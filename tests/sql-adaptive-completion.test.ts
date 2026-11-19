@@ -265,3 +265,71 @@ describe("context-aware SQL completion", () => {
     });
   });
 });
+
+describe.each<Engine>(["trino", "clickhouse"])(
+  "common SQL features in %s",
+  (engine) => {
+    it("offers common functions offline and excludes window and aggregate functions from JOIN conditions", () => {
+      for (const name of [
+        "coalesce",
+        "count",
+        "lower",
+        "row_number",
+        "sqrt",
+        "sum",
+      ])
+        expect(complete(`SELECT ${name}|`, engine)).toContainEqual(
+          expect.objectContaining({ label: name, kind: "function" }),
+        );
+      const on = (prefix: string) =>
+        complete(
+          `SELECT * FROM sales s JOIN customers c ON ${prefix}|`,
+          engine,
+        );
+      expect(on("low")).toContainEqual(
+        expect.objectContaining({ label: "lower", kind: "function" }),
+      );
+      for (const name of ["row_number", "sum"])
+        expect(on(name).map((item) => item.label)).not.toContain(name);
+    });
+  },
+);
+
+it("uses custom Trino functions, descriptions and kinds from the active server", () => {
+  const catalog: SqlFunctionCatalog = {
+    functions: [
+      {
+        name: "regional_total",
+        isAggregate: true,
+        description: "Сумма по региону",
+      },
+      { name: "regional_rank", isAggregate: false, isWindow: true },
+      { name: "regional_code", isAggregate: false },
+    ],
+    aggregateCombinators: [],
+  };
+  const items = complete("SELECT regional_|", "trino", catalog);
+  expect(items.find((item) => item.label === "regional_total")).toMatchObject({
+    kind: "function",
+    documentation: "Сумма по региону",
+  });
+  const where = complete(
+    "SELECT * FROM sales WHERE regional_|",
+    "trino",
+    catalog,
+  );
+  expect(
+    where.filter((item) => item.kind === "function").map((item) => item.label),
+  ).toEqual(["regional_code"]);
+  expect(
+    complete(
+      "SELECT regional_total(amount) AS subtotal FROM sales GROUP BY |",
+      "trino",
+      catalog,
+    ).some(
+      (item) =>
+        item.detail === "Из SELECT" &&
+        item.insertText.includes("regional_total"),
+    ),
+  ).toBe(false);
+});

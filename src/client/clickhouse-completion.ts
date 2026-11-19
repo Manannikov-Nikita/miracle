@@ -1,5 +1,11 @@
 import type { SqlFunction, SqlFunctionCatalog } from "../shared/types";
+import { commonSqlFunctions, sqlFunctionSuggestion } from "./sql-functions";
 import type { SqlSuggestion } from "./sql-completion";
+import {
+  nameRelevance,
+  prepareSearchQuery,
+  relevanceScore,
+} from "../shared/search-relevance";
 
 export const clickhouseKeywords = [
   "ARRAY JOIN",
@@ -646,6 +652,14 @@ const builtinFunctions: SqlFunction[] = [
     isAggregate: true,
   })),
 ];
+const offlineNames = new Set(
+  builtinFunctions.map((fn) => fn.name.toLowerCase()),
+);
+builtinFunctions.push(
+  ...commonSqlFunctions.filter(
+    (fn) => !offlineNames.has(fn.name.toLowerCase()),
+  ),
+);
 const builtinByName = new Map(
   builtinFunctions.map((fn) => [fn.name.toLowerCase(), fn]),
 );
@@ -766,76 +780,78 @@ export function isClickhouseAggregateFunction(
   return false;
 }
 
-function functionSuggestion(fn: SqlFunction): SqlSuggestion {
-  const fallback = builtinByName.get(fn.name.toLowerCase());
-  return {
-    label: fn.name,
-    insertText: fn.name,
-    kind: "function",
-    detail: fn.isAggregate
-      ? "Агрегатная функция ClickHouse"
-      : "Функция ClickHouse",
-    documentation:
-      [fn.syntax || fallback?.syntax, fn.description || fallback?.description]
-        .filter(Boolean)
-        .join("\n\n") || fn.name,
-  };
-}
-
 export function clickhouseFunctionSuggestions(
   prefix: string,
   catalog?: SqlFunctionCatalog,
+  rowExpression = false,
 ): SqlSuggestion[] {
   const functions = catalog?.functions ?? builtinFunctions;
   const suggestions = new Map(
-    functions.map((fn) => [fn.name, functionSuggestion(fn)]),
+    functions
+      .filter(
+        (fn) =>
+          !rowExpression ||
+          (!fn.isAggregate &&
+            !windowOnly.has(fn.name.toLowerCase()) &&
+            fn.name.toLowerCase() !== "grouping"),
+      )
+      .map((fn) => [
+        fn.name,
+        sqlFunctionSuggestion(
+          fn,
+          "clickhouse",
+          builtinByName.get(fn.name.toLowerCase()),
+        ),
+      ]),
   );
   const available = new Set(
     catalog?.aggregateCombinators ?? Object.keys(combinatorDescriptions),
   );
-  const typed = prefix.toLowerCase();
-  if (!typed) return [...suggestions.values()];
+  if (!prefix || rowExpression) return [...suggestions.values()];
+  const query = prepareSearchQuery(prefix);
   const aggregates = functions.filter(
     (fn) => fn.isAggregate && !windowOnly.has(fn.name.toLowerCase()),
   );
   const patterns = suffixPatterns.filter((suffixes) =>
     suffixes.every((suffix) => available.has(suffix)),
   );
-  let generated = 0;
-  // Search only on demand and keep the same generation cap. Reserve it for
-  // prefix matches first, even when internal matches occur earlier in metadata.
-  for (const prefixMatch of [true, false]) {
-    for (const fn of aggregates) {
-      const base = fn.name.toLowerCase();
-      if (prefixMatch && !base.startsWith(typed) && !typed.startsWith(base))
+  // Keep only one page per relevance score while scanning the combinators.
+  // Strong matches near the end of the server catalog still make the page.
+  const limit = 120;
+  const ranked = new Map<
+    number,
+    Map<string, { base: string; suffixes: string[] }>
+  >();
+  for (const fn of aggregates) {
+    for (const suffixes of patterns) {
+      if (
+        suffixes.includes("SimpleState") &&
+        !simpleStateFunctions.has(fn.name)
+      )
         continue;
-      for (const suffixes of patterns) {
-        if (
-          suffixes.includes("SimpleState") &&
-          !simpleStateFunctions.has(fn.name)
-        )
-          continue;
-        const name = fn.name + suffixes.join("");
-        const normalized = name.toLowerCase();
-        if (
-          !(prefixMatch
-            ? normalized.startsWith(typed)
-            : normalized.includes(typed)) ||
-          suggestions.has(name)
-        )
-          continue;
-        suggestions.set(name, {
-          label: name,
-          insertText: name,
-          kind: "function",
-          detail: `Агрегатная функция ClickHouse · ${suffixes.join(" + ")}`,
-          documentation: [
-            `${name} — ${fn.name} с комбинаторами ${suffixes.join(" + ")}.`,
-            ...suffixes.map((suffix) => combinatorDescriptions[suffix]),
-          ].join("\n\n"),
-        });
-        if (++generated >= 120) return [...suggestions.values()];
-      }
+      const name = fn.name + suffixes.join("");
+      if (suggestions.has(name)) continue;
+      const score = relevanceScore(nameRelevance(name, query));
+      if (!score) continue;
+      let bucket = ranked.get(score);
+      if (!bucket) ranked.set(score, (bucket = new Map()));
+      if (bucket.size < limit) bucket.set(name, { base: fn.name, suffixes });
+    }
+  }
+  let generated = 0;
+  for (const [, bucket] of [...ranked].sort(([a], [b]) => b - a)) {
+    for (const [name, { base, suffixes }] of bucket) {
+      suggestions.set(name, {
+        label: name,
+        insertText: name,
+        kind: "function",
+        detail: `Агрегатная функция ClickHouse · ${suffixes.join(" + ")}`,
+        documentation: [
+          `${name} — ${base} с комбинаторами ${suffixes.join(" + ")}.`,
+          ...suffixes.map((suffix) => combinatorDescriptions[suffix]),
+        ].join("\n\n"),
+      });
+      if (++generated >= limit) return [...suggestions.values()];
     }
   }
   return [...suggestions.values()];

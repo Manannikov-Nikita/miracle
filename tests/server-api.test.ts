@@ -677,18 +677,6 @@ it("reads the live ClickHouse function catalog without exposing credentials or i
   expect(catalog.aggregateCombinators).not.toContain("Null");
   expect(response.body).not.toContain("miracle_reader_local");
   expect(response.body).not.toContain("create_query");
-  const trino = await request("POST", "/api/connections", {
-    name: "Trino metadata isolation",
-    engine: "trino",
-    url: "http://127.0.0.1:18080",
-    username: "miracle",
-  });
-  expect(trino.statusCode).toBe(201);
-  expect(
-    (
-      await request("GET", `/api/connections/${trino.json().id}/functions`)
-    ).json(),
-  ).toEqual({ functions: [], aggregateCombinators: [] });
 });
 it("rolls back a board document and all result references together when a referenced snapshot is absent", async () => {
   const result = app.miracle.db.query(

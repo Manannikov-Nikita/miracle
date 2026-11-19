@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { fuzzyScore } from "../node_modules/monaco-editor/esm/vs/base/common/filters.js";
-import { sqlSuggestions } from "../src/client/sql-completion";
+import {
+  sqlCompletionInput,
+  sqlSuggestions,
+} from "../src/client/sql-completion";
 import { clickhouseFunctionSuggestions } from "../src/client/clickhouse-completion";
 import type { SchemaTable } from "../src/shared/types";
 
@@ -17,6 +20,125 @@ const tables: SchemaTable[] = [
 ];
 
 describe("SQL substring completion", () => {
+  it.each(["trino", "clickhouse"] as const)(
+    "replaces the entire Unicode word at the cursor while retaining its qualifier in %s",
+    (engine) => {
+      const sql =
+        "SELECT s.cafe\u0301_draft FROM demo.sales AS s JOIN demo.other AS o ON o.id=s.id";
+      const cursor = sql.indexOf("_draft");
+      const input = sqlCompletionInput(sql, cursor, engine);
+      expect(input.prefix).toBe("cafe\u0301");
+      expect(sql.slice(input.start, input.end)).toBe("cafe\u0301_draft");
+      const sources = [
+        {
+          schema: "demo",
+          name: "sales",
+          columns: [{ name: "café_total", type: "Int64" }],
+        },
+        {
+          schema: "demo",
+          name: "other",
+          columns: [{ name: "café_other", type: "Int64" }],
+        },
+      ];
+      const items = sqlSuggestions(
+        input.sql,
+        input.before,
+        sources,
+        { engine },
+        undefined,
+        { prefix: input.prefix },
+      );
+      expect(items.map((item) => item.insertText)).toEqual(["café_total"]);
+      expect(
+        sql.slice(0, input.start) + items[0].insertText + sql.slice(input.end),
+      ).toContain("s.café_total FROM");
+      expect(
+        sqlCompletionInput("SELECT a.column$unit", 18, engine).prefix,
+      ).toBe("column$un");
+    },
+  );
+  it.each([
+    ["trino", '"'],
+    ["clickhouse", "`"],
+  ] as const)(
+    "searches inside a quoted %s identifier using all the words and consumes its closing quote",
+    (engine, delimiter) => {
+      const sql = `SELECT s.${delimiter}margin order draft${delimiter} FROM demo.sales s`;
+      const input = sqlCompletionInput(sql, sql.indexOf(" draft"), engine);
+      expect(input).toMatchObject({
+        quoted: true,
+        prefix: "margin order",
+        before: "SELECT s.",
+      });
+      const items = sqlSuggestions(
+        input.sql,
+        input.before,
+        [
+          {
+            schema: "demo",
+            name: "sales",
+            columns: [{ name: "order margin", type: "Int64" }],
+          },
+        ],
+        { engine },
+        undefined,
+        { prefix: input.prefix },
+      );
+      expect(items.map((item) => item.insertText)).toEqual(['"order margin"']);
+      expect(
+        sql.slice(0, input.start) + items[0].insertText + sql.slice(input.end),
+      ).toBe('SELECT s."order margin" FROM demo.sales s');
+    },
+  );
+  it.each(["trino", "clickhouse"] as const)(
+    "uses workspace-search relevance before the %s completion limit",
+    (engine) => {
+      const metadata = [
+        "monthly_revenue",
+        "year_revenue",
+        "archive_revenue_year",
+        "revenue_year_to_date",
+        "revenue_year",
+        "cost",
+      ].map((name) => ({ schema: "demo", name }));
+      const sql = "SELECT * FROM demo.ReVeNuE_YeAr";
+      const items = sqlSuggestions(sql, sql, metadata, { engine }, undefined, {
+        prefix: "ReVeNuE_YeAr",
+        limit: 5,
+      });
+      expect(items.map((item) => item.label)).toEqual([
+        "revenue_year",
+        "revenue_year_to_date",
+        "archive_revenue_year",
+        "year_revenue",
+        "monthly_revenue",
+      ]);
+      expect(items.every((item) => item.filterText === "ReVeNuE_YeAr")).toBe(
+        true,
+      );
+    },
+  );
+  it.each(["trino", "clickhouse"] as const)(
+    "recognizes Unicode equivalents and Russian word forms in %s",
+    (engine) => {
+      const metadata = [
+        { schema: "demo", name: "café" },
+        { schema: "demo", name: "Выручка_мая" },
+      ];
+      for (const [prefix, name] of [
+        ["cafe\u0301", "café"],
+        ["выручки", "Выручка_мая"],
+      ]) {
+        const sql = `SELECT * FROM demo.${prefix}`;
+        expect(
+          sqlSuggestions(sql, sql, metadata, { engine }, undefined, {
+            prefix,
+          }).map((item) => item.label),
+        ).toEqual([name]);
+      }
+    },
+  );
   it.each([
     ["umIf", "sumIf"],
     ["OrNull", "sumOrNull"],
@@ -54,6 +176,22 @@ describe("SQL substring completion", () => {
     expect(generated).toHaveLength(120);
     expect(generated[0].label).toBe("sumIf");
     expect(generated.at(-1)?.label).toBe("oldSum118If");
+  });
+
+  it("keeps a late exact ClickHouse combinator ahead of a full page of prefixes", () => {
+    const items = clickhouseFunctionSuggestions("sumIf", {
+      functions: [
+        ...Array.from({ length: 130 }, (_, index) => ({
+          name: `sumIfPrevious${index}`,
+          isAggregate: true,
+        })),
+        { name: "sum", isAggregate: true },
+      ],
+      aggregateCombinators: ["If"],
+    });
+    expect(items.filter((item) => item.label.endsWith("If"))[0].label).toBe(
+      "sumIf",
+    );
   });
 
   it("keeps generated internal matches out of row expressions and obeys server combinators", () => {

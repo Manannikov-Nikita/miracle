@@ -5,7 +5,6 @@ import { z } from "zod";
 import type { Board, QueryDocument } from "../shared/types.js";
 import {
   SEARCH_GROUPS,
-  normalizeSearchText,
   searchSnippet,
   type SearchGroupKey,
   type SearchResponse,
@@ -16,9 +15,11 @@ import { scanProjectTextFiles } from "./project-files.js";
 import type { ProjectStore } from "./project-store.js";
 import {
   findRelevantMatch,
+  nameRelevance,
   prepareSearchQuery,
+  relevanceScore,
   type PreparedSearchQuery,
-} from "./search-relevance.js";
+} from "../shared/search-relevance.js";
 
 type CanvasTarget = Extract<SearchTarget, { kind: "board" | "presentation" }>;
 type Candidate = SearchResult & {
@@ -50,23 +51,11 @@ function nameResult(
   path: string,
   query: PreparedSearchQuery,
 ) {
-  const title = findRelevantMatch(name, query);
-  const location = path ? findRelevantMatch(path, query) : undefined;
-  const needle = normalizeSearchText(query.query);
-  const folded = normalizeSearchText(name);
+  const title = nameRelevance(name, query);
+  const location = path ? nameRelevance(path, query, true) : undefined;
   return bestResult(
-    title && {
-      ...base,
-      coverage: title.coverage,
-      phrase: title.phrase,
-      rank: folded === needle ? 0 : folded.startsWith(needle) ? 1 : 2,
-    },
-    location && {
-      ...base,
-      coverage: location.coverage,
-      phrase: location.phrase,
-      rank: normalizeSearchText(path).startsWith(needle) ? 3 : 4,
-    },
+    title && { ...base, ...title },
+    location && { ...base, ...location },
   );
 }
 function textResult(
@@ -187,7 +176,7 @@ export async function searchWorkspace(
         .get(type)!
         .items.map(({ rank, coverage, phrase, ...result }) => ({
           ...result,
-          relevance: coverage * 100 + Number(phrase) * 10 + (5 - rank),
+          relevance: relevanceScore({ rank, coverage, phrase }),
         })),
     })),
     incomplete,

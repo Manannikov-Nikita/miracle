@@ -23,7 +23,7 @@ import {
 import {
   findRelevantMatch,
   prepareSearchQuery,
-} from "../src/server/search-relevance";
+} from "../src/shared/search-relevance";
 import {
   findSearchMatch,
   resolveSearchMatch,

@@ -33,9 +33,7 @@ describe("source search highlighting", () => {
     expect(render("😀Amount_😀amount", "😀a")).toBe(
       `${mark("😀A")}mount_${mark("😀a")}mount`,
     );
-    expect(render("A\u030A_amount", "a")).toBe(
-      `${mark("A\u030A")}_${mark("a")}mount`,
-    );
+    expect(render("A\u030A_amount", "å")).toBe(`${mark("A\u030A")}_amount`);
   });
 
   it("uses the same contextual lowercase search as metadata filtering", () => {
@@ -125,5 +123,11 @@ describe("source search highlighting", () => {
     );
     expect(columnType).toContain(`sales_${mark("column")}`);
     expect(columnType).toContain(`${mark("Sales")}Type`);
+    const reordered = renderToStaticMarkup(
+      createElement(SourceSchemaTree, { ...props, filter: "salestype column" }),
+    );
+    expect(reordered).toContain('class="source-column"');
+    expect(reordered).toContain(`sales_${mark("column")}`);
+    expect(reordered).toContain(mark("SalesType"));
   });
 });

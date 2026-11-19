@@ -36,7 +36,7 @@ import WorkspaceRail from "./components/WorkspaceRail";
 import WorkspaceSearch, {
   type SearchNavigation,
 } from "./components/WorkspaceSearch";
-import ColorSettings from "./colors/ColorSettings";
+import SettingsDialog from "./components/SettingsDialog";
 import ProjectGitButton, {
   type ProjectGitEditorState,
 } from "./git/ProjectGitButton";
@@ -605,7 +605,7 @@ export default function App() {
           }}
           onNotify={notify}
         />
-        <ColorSettings open={settingsOpen} onOpenChange={setSettingsOpen} />
+        <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
         <Modal
           open={helpOpen}
           onOpenChange={setHelpOpen}
@@ -622,6 +622,7 @@ export default function App() {
                 "Выполнить запрос под курсором или выделение",
                 "⌘ / Ctrl + Enter",
               ],
+              ["Найти в SQL-запросе", "⌘F / Ctrl+F"],
               ["Форматировать SQL", "⌥⌘L / Ctrl+Alt+L"],
               ["Подсказки SQL", "⌘I / Ctrl+Space"],
               ["Перейти по словам", "⌥ / Ctrl + ← / →"],

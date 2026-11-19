@@ -1,4 +1,5 @@
 import type { Engine, SqlFunctionCatalog } from "../shared/types";
+import { trinoAggregates } from "./sql-functions";
 import { isClickhouseAggregateFunction } from "./clickhouse-completion";
 import {
   tokenizeSqlContext,
@@ -58,11 +59,6 @@ const scalarFunctions = new Set(
     " ",
   ),
 );
-const trinoAggregates = new Set(
-  `any_value arbitrary array_agg avg bool_and bool_or checksum count count_if every geometric_mean max max_by min min_by sum listagg bitwise_and_agg bitwise_or_agg bitwise_xor_agg histogram map_agg map_union multimap_agg approx_distinct approx_most_frequent approx_percentile approx_set merge qdigest_agg tdigest_agg numeric_histogram corr covar_pop covar_samp kurtosis regr_intercept regr_slope skewness stddev stddev_pop stddev_samp variance var_pop var_samp reduce_agg`.split(
-    " ",
-  ),
-);
 const windowOnly = new Set(
   `rank denserank dense_rank percentrank percent_rank row_number rownumber ntile lag lead laginframe leadinframe first_value last_value nth_value nonnegativederivative grouping`.split(
     " ",
@@ -87,7 +83,12 @@ const aggregate = (name: string, options: SqlValidationOptions) => {
   if (windowOnly.has(lower)) return false;
   return options.engine === "clickhouse"
     ? isClickhouseAggregateFunction(name, options.functions)
-    : trinoAggregates.has(lower);
+    : trinoAggregates.has(lower) ||
+        Boolean(
+          options.functions?.functions.some(
+            (fn) => fn.name.toLowerCase() === lower && fn.isAggregate,
+          ),
+        );
 };
 const scalar = (name: string, options: SqlValidationOptions) =>
   scalarFunctions.has(unquote(name).toLowerCase()) ||

@@ -768,9 +768,36 @@ export async function buildApp(
       async (req): Promise<SqlFunctionCatalog> => {
         need(req);
         const c = await connection(uuid(req));
-        if (c.engine !== "clickhouse")
-          return { functions: [], aggregateCombinators: [] };
         try {
+          if (c.engine === "trino") {
+            const result = await engineMetadata(c, "SHOW FUNCTIONS");
+            const functions = new Map<
+              string,
+              SqlFunctionCatalog["functions"][number]
+            >();
+            // SHOW FUNCTIONS lists one row per overload, in name/signature order.
+            for (const [
+              name,
+              returnType,
+              args,
+              kind,
+              ,
+              description,
+            ] of result.rows) {
+              if (typeof name !== "string" || functions.has(name)) continue;
+              functions.set(name, {
+                name,
+                isAggregate: kind === "aggregate",
+                ...(kind === "window" ? { isWindow: true } : {}),
+                syntax: `${name}(${args ?? ""}) → ${returnType}`,
+                ...(description ? { description: String(description) } : {}),
+              });
+            }
+            return {
+              functions: [...functions.values()],
+              aggregateCombinators: [],
+            };
+          }
           // These columns are available in older ClickHouse versions as well.
           // Generated combinations are not individual rows in system.functions.
           const [functions, combinators] = await Promise.all([
@@ -1285,7 +1312,9 @@ export async function buildApp(
             .number()
             .int()
             .min(0)
-            .max(VISUAL_TABLE_LIMITS.sourceRows + VISUAL_TABLE_LIMITS.manualRows)
+            .max(
+              VISUAL_TABLE_LIMITS.sourceRows + VISUAL_TABLE_LIMITS.manualRows,
+            )
             .optional(),
           limit: z
             .number()

@@ -37,7 +37,7 @@ type Token = {
 type Scope = { start: number; end: number; index: number; depth: number };
 type Clause = { name?: SqlCompletionClause; start: number; body: number };
 
-const word = /[\p{L}_$][\p{L}\p{N}_$]*/uy;
+const word = /[\p{L}_$][\p{L}\p{N}\p{M}_$]*/uy;
 const number = /(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/y;
 const isWord = (token: Token | undefined, text: string) =>
   token?.kind === "word" && token.text.toUpperCase() === text;
@@ -58,6 +58,7 @@ function tokenize(sql: string, engine?: Engine) {
   const clean = sql.split("");
   let depth = 0;
   let complete = true;
+  let inCode = true;
   for (let i = 0; i < sql.length;) {
     const start = i;
     if (/\s/.test(sql[i])) {
@@ -71,6 +72,7 @@ function tokenize(sql: string, engine?: Engine) {
     ) {
       if (sql.startsWith("--", i) || sql[i] === "#") {
         while (i < sql.length && sql[i] !== "\n") i++;
+        if (i === sql.length) inCode = false;
       } else {
         let nesting = 1;
         i += 2;
@@ -134,7 +136,12 @@ function tokenize(sql: string, engine?: Engine) {
     tokens.push({ kind, text, start, end: i, depth });
     if (kind === "symbol" && open(text)) depth++;
   }
-  return { tokens, clean: clean.join(""), complete };
+  return {
+    tokens,
+    clean: clean.join(""),
+    complete,
+    inCode: inCode && complete,
+  };
 }
 
 // Shared structural primitives retain UTF-16 offsets. Semantic callers must
@@ -147,6 +154,11 @@ export {
   projection as sqlProjection,
 };
 export type { Token as SqlContextToken, Scope as SqlQueryScope };
+
+export function sqlStructure(sql: string, engine?: Engine) {
+  const { tokens, clean } = tokenize(sql, engine);
+  return { tokens, clean, scopes: queryScopes(tokens, sql.length) };
+}
 
 function queryScopes(tokens: Token[], length: number) {
   const scopes: Scope[] = [];
@@ -495,10 +507,10 @@ export function sqlCompletionContext(
   sql: string,
   cursor: number,
   engine?: Engine,
+  structure = sqlStructure(sql, engine),
 ): SqlCompletionContext {
   cursor = Math.max(0, Math.min(cursor, sql.length));
-  const { tokens, clean } = tokenize(sql, engine);
-  const scopes = queryScopes(tokens, sql.length);
+  const { tokens, clean, scopes } = structure;
   const scope = scopes
     .filter((item) => item.start <= cursor && item.end >= cursor)
     .sort((a, b) => b.depth - a.depth || b.start - a.start)[0];
@@ -546,16 +558,20 @@ export function sqlCompletionContext(
     .filter((item): item is SqlProjection => item !== undefined);
   return {
     clause,
-    scopeSql: visibleScope(sql, scope, scopes, tokens),
-    outerScopes: scopes
-      .filter(
-        (outer) =>
-          outer.depth < scope.depth &&
-          outer.start < scope.start &&
-          outer.end >= scope.end,
-      )
-      .sort((a, b) => b.depth - a.depth)
-      .map((outer) => visibleScope(sql, outer, scopes, tokens)),
+    get scopeSql() {
+      return visibleScope(sql, scope, scopes, tokens);
+    },
+    get outerScopes() {
+      return scopes
+        .filter(
+          (outer) =>
+            outer.depth < scope.depth &&
+            outer.start < scope.start &&
+            outer.end >= scope.end,
+        )
+        .sort((a, b) => b.depth - a.depth)
+        .map((outer) => visibleScope(sql, outer, scopes, tokens));
+    },
     projections,
     groupBy: completedList("groupBy", clauses, tokens, clean, scope, cursor),
     orderBy: completedList("orderBy", clauses, tokens, clean, scope, cursor),

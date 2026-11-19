@@ -167,7 +167,12 @@ beforeEach(() => {
     configurable: true,
     value() {},
   });
-  metadata = createMetadataStore(async <T>() => ({ items: [] }) as T);
+  metadata = createMetadataStore(
+    async <T>(path: string) =>
+      (path.endsWith("/functions")
+        ? { functions: [], aggregateCombinators: [] }
+        : { items: [] }) as T,
+  );
   currentRun = {
     id: "run",
     source,

@@ -31,6 +31,7 @@ import {
   FolderOpen,
   DownloadSimple,
   CalendarBlank,
+  MagnifyingGlass,
 } from "@phosphor-icons/react";
 import type {
   Connection,
@@ -89,6 +90,7 @@ import {
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
 import { hasDatePlaceholder } from "../../shared/date-batch";
 import DateBatchDialog from "./DateBatchDialog";
+import SqlDocumentFind from "./SqlDocumentFind";
 import DateBatchProgress from "./DateBatchProgress";
 import { QueryDuration } from "./QueryTiming";
 import { EmptyState, ErrorBox, IconButton, Modal, Spinner } from "./UI";
@@ -97,8 +99,13 @@ import ResultCanvasActions from "./ResultCanvasActions";
 import { Select } from "./Select";
 import { formatSql, sqlFileName } from "../sql-files";
 import { sqlStatementAt } from "../sql-statements";
+import SqlRelationColors from "./SqlRelationColors";
 import { attachSqlDiagnostics } from "../sql-diagnostics-controller";
-import { createSqlMetadataLoader, sqlSuggestions } from "../sql-completion";
+import {
+  createSqlMetadataLoader,
+  sqlCompletionInput,
+  sqlSuggestions,
+} from "../sql-completion";
 import type { MetadataStore } from "../metadata-store";
 import {
   clickhouseSqlConfiguration,
@@ -437,6 +444,14 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
   const [saving, setSaving] = useState(false);
   const [saveOpen, setSaveOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
+  const [findDocumentId, setFindDocumentId] = useState<string | null>(null);
+  useEffect(() => {
+    setFindDocumentId((id) =>
+      id === visibleId && p.visible !== false ? id : null,
+    );
+  }, [visibleId, p.visible]);
+  const findField = useRef<HTMLInputElement | null>(null);
+  const findFromMenu = useRef(false);
   const [saveName, setSaveName] = useState("");
   const [saveError, setSaveError] = useState("");
   const [batchRequest, setBatchRequest] = useState<{
@@ -452,6 +467,8 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
   );
 
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
+  const [mountedSqlEditor, setMountedSqlEditor] =
+    useState<monaco.editor.IStandaloneCodeEditor | null>(null);
   const sqlDiagnostics = useRef<ReturnType<typeof attachSqlDiagnostics> | null>(
     null,
   );
@@ -525,6 +542,13 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
   const saveAction = useRef<() => void>(() => {});
   const importInput = useRef<HTMLInputElement>(null);
   const group = useGroupRef();
+  function openDocumentFind() {
+    if (group.current?.getLayout().editor === 0)
+      group.current.setLayout({ editor: 55, results: 45 });
+    setFindDocumentId(active.id);
+    findField.current?.focus();
+    findField.current?.select();
+  }
   useEffect(() => {
     const reset = () => group.current?.setLayout({ editor: 55, results: 45 });
     window.addEventListener("miracle:reset-layout", reset);
@@ -563,6 +587,7 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
   const activeLanguage = sqlLanguageForEngine(connection?.engine);
   const activeLanguageRef = useRef(activeLanguage);
   activeLanguageRef.current = activeLanguage;
+  const validationCatalog = useRef<SqlFunctionCatalog | undefined>(undefined);
   const validationEngine = useRef(connection?.engine);
   validationEngine.current = connection?.engine;
   useEffect(() => {
@@ -1593,8 +1618,6 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
         catalog: active.catalog ?? connection.catalog,
         schema: active.schema ?? connection.schema,
       });
-    if (connection?.engine === "clickhouse")
-      void completionMetadata.functionCatalog(connection.id).catch(() => {});
   }, [
     connection,
     active.database,
@@ -1604,10 +1627,27 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
     completionMetadata,
   ]);
   useEffect(() => {
+    validationCatalog.current = undefined;
+    if (!connection?.id) return;
+    let active = true;
+    void completionMetadata
+      .functionCatalog(connection.id)
+      .then((catalog) => {
+        if (active) {
+          validationCatalog.current = catalog;
+          sqlDiagnostics.current?.refresh();
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [connection?.id, completionMetadata]);
+  useEffect(() => {
     const provider = monaco.languages.registerCompletionItemProvider(
       ["sql", clickhouseSqlLanguageId],
       {
-        triggerCharacters: ["."],
+        triggerCharacters: [".", '"', "`"],
         async provideCompletionItems(model, position, _context, token) {
           if (model !== editorRef.current?.getModel())
             return { suggestions: [] };
@@ -1624,13 +1664,13 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
           };
           const sql = model.getValue();
           const modelVersion = model.getVersionId();
-          const beforeCursor = sql.slice(0, model.getOffsetAt(position));
-          const word = model.getWordUntilPosition(position);
+          const offset = model.getOffsetAt(position);
+          const input = sqlCompletionInput(sql, offset, context.engine);
           const range = {
             startLineNumber: position.lineNumber,
             endLineNumber: position.lineNumber,
-            startColumn: word.startColumn,
-            endColumn: word.endColumn,
+            startColumn: position.column - (offset - input.start),
+            endColumn: position.column + (input.end - offset),
           };
           let tables: SchemaTable[] = connectionId
             ? p.metadata.getTables(connectionId)
@@ -1639,19 +1679,13 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
           if (connectionId) {
             const requests = [
               completionMetadata
-                .tables(connectionId, sql, context, beforeCursor)
+                .tables(connectionId, input.sql, context, input.before)
                 .then((value) => {
                   tables = value;
                 }),
-              ...(context.engine === "clickhouse"
-                ? [
-                    completionMetadata
-                      .functionCatalog(connectionId)
-                      .then((value) => {
-                        functions = value;
-                      }),
-                  ]
-                : []),
+              completionMetadata.functionCatalog(connectionId).then((value) => {
+                functions = value;
+              }),
             ];
             // Do not hold basic dialect completions behind a slow/offline source.
             // Requests keep warming the per-connection cache for the next prefix.
@@ -1683,14 +1717,15 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
             ? p.metadata.getSnapshot(connectionId)
             : undefined;
           const suggestions = sqlSuggestions(
-            sql,
-            beforeCursor,
+            input.sql,
+            input.before,
             tables,
             context,
             functions,
             {
               schemas: snapshot?.schemas,
-              prefix: word.word,
+              prefix: input.prefix,
+              quotedIdentifier: input.quoted,
               limit: 200,
             },
           );
@@ -1707,6 +1742,9 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
             incomplete: true,
             suggestions: suggestions.map((suggestion) => ({
               ...suggestion,
+              ...(input.quoted
+                ? { filterText: sql.slice(input.start, offset) }
+                : {}),
               kind: kinds[suggestion.kind],
               range,
             })),
@@ -1943,6 +1981,11 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
 
   const mount: OnMount = (editor) => {
     editorRef.current = editor;
+    setMountedSqlEditor(editor);
+    editor.onDidDispose(() => {
+      if (editorRef.current === editor) editorRef.current = null;
+      setMountedSqlEditor((current) => (current === editor ? null : current));
+    });
     const updateModelLanguage = () => {
       const model = editor.getModel();
       if (model)
@@ -1953,6 +1996,7 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
     sqlDiagnostics.current?.dispose();
     sqlDiagnostics.current = attachSqlDiagnostics(editor, monaco, () => ({
       engine: validationEngine.current,
+      functions: validationCatalog.current,
     }));
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () =>
       runAction.current(),
@@ -2139,6 +2183,21 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
     <section
       className="sql-workspace"
       aria-label="Редактор проекта"
+      onKeyDownCapture={(event) => {
+        if (
+          !activeTextFile &&
+          mountedSqlEditor &&
+          (event.metaKey || event.ctrlKey) &&
+          !event.altKey &&
+          !event.shiftKey &&
+          (event.code === "KeyF" || event.key.toLowerCase() === "f") &&
+          event.currentTarget.contains(event.target as Node)
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          openDocumentFind();
+        }
+      }}
       // Monaco's EditContext uses a div, which document-level canvas shortcuts
       // do not recognize as an input. Let the editor handle keys, then isolate
       // them from the adjacent board (including Space and Backspace/Delete).
@@ -2408,6 +2467,12 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
                     sideOffset={6}
                     collisionPadding={8}
                     onCloseAutoFocus={(event) => {
+                      if (findFromMenu.current) {
+                        findFromMenu.current = false;
+                        event.preventDefault();
+                        findField.current?.focus();
+                        return;
+                      }
                       if (contextOpen) {
                         event.preventDefault();
                         return;
@@ -2420,6 +2485,16 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
                       }
                     }}
                   >
+                    <DropdownMenu.Item
+                      disabled={!mountedSqlEditor}
+                      onSelect={() => {
+                        findFromMenu.current = true;
+                        openDocumentFind();
+                      }}
+                    >
+                      <MagnifyingGlass size={16} /> Найти в SQL
+                      <span>⌘ / Ctrl + F</span>
+                    </DropdownMenu.Item>
                     <DropdownMenu.Item
                       onSelect={() => importInput.current?.click()}
                     >
@@ -2503,6 +2578,16 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
               )}
             </div>
           </div>
+          {findDocumentId === active.id && mountedSqlEditor && (
+            <SqlDocumentFind
+              editor={mountedSqlEditor}
+              field={findField}
+              onClose={() => {
+                setFindDocumentId(null);
+                mountedSqlEditor.focus();
+              }}
+            />
+          )}
           <Group
             orientation="vertical"
             groupRef={group}
@@ -2571,6 +2656,10 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
                     }}
                   />
                 )}
+                <SqlRelationColors
+                  editor={mountedSqlEditor}
+                  engine={connection?.engine}
+                />
                 <div className="editor-status">
                   <span>
                     {!connection

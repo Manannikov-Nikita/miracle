@@ -5,6 +5,12 @@ import type {
   SqlFunctionCatalog,
 } from "../shared/types";
 import type { MetadataSchema } from "../shared/metadata";
+import {
+  nameRelevance,
+  prepareSearchQuery,
+  relevanceScore,
+  type PreparedSearchQuery,
+} from "../shared/search-relevance";
 import type { MetadataStore } from "./metadata-store";
 import {
   clickhouseFunctionSuggestions,
@@ -14,7 +20,21 @@ import {
 import {
   sqlCompletionContext,
   sqlExpressionKey,
+  sqlStructure,
+  tokenizeSqlContext,
 } from "./sql-completion-context";
+
+import {
+  standardFunctionSuggestions,
+  trinoNonScalarFunction,
+} from "./sql-functions";
+
+import {
+  sqlRelationResolver,
+  sqlRelations,
+  sqlRelationScopes,
+  type SqlRelation,
+} from "./sql-relations";
 
 type Context = Pick<QuerySource, "database" | "catalog" | "schema"> & {
   engine?: Engine;
@@ -31,25 +51,32 @@ export interface SqlSuggestion {
 
 interface RankedSuggestion {
   item: SqlSuggestion;
-  rank: 0 | 1;
+  rank: number;
 }
 
 function matchSuggestion(
   item: SqlSuggestion,
   choices: string[],
-  prefix: string | undefined,
+  query: PreparedSearchQuery | undefined,
+  path?: string,
 ): RankedSuggestion | undefined {
-  if (!prefix) return { item, rank: 0 };
-  const typed = prefix.toLocaleLowerCase();
-  const starts = choices.some((value) =>
-    value.toLocaleLowerCase().startsWith(typed),
-  );
-  if (
-    !starts &&
-    !choices.some((value) => value.toLocaleLowerCase().includes(typed))
-  )
-    return;
-  const rank = starts ? 0 : 1;
+  if (!query) return { item, rank: 0 };
+  let score = 0;
+  for (const name of choices) {
+    const match = nameRelevance(name, query);
+    if (match) score = Math.max(score, relevanceScore(match));
+  }
+  if (path) {
+    const match = nameRelevance(path, query, true);
+    if (match) score = Math.max(score, relevanceScore(match));
+  }
+  if (!score) return;
+  const bestScore = relevanceScore({
+    coverage: Math.max(1, query.terms.length),
+    phrase: true,
+    rank: 0,
+  });
+  const rank = bestScore - score;
   return {
     rank,
     item: {
@@ -57,8 +84,8 @@ function matchSuggestion(
       // Monaco rejects weak internal matches and scores before sortText. Give
       // every accepted match the same score so our context/rank can order it.
       // The provider must refresh this list when the typed word changes.
-      filterText: prefix,
-      sortText: `${rank}:${item.sortText || `2:${item.label}`}`,
+      filterText: query.query,
+      sortText: `${String(rank).padStart(9, "0")}:${item.sortText || `2:${item.label}`}`,
     },
   };
 }
@@ -73,6 +100,10 @@ const keywords = [
   "RIGHT JOIN",
   "FULL JOIN",
   "CROSS JOIN",
+  "LEFT OUTER JOIN",
+  "RIGHT OUTER JOIN",
+  "FULL OUTER JOIN",
+  "USING",
   "ON",
   "AS",
   "AND",
@@ -91,7 +122,10 @@ const keywords = [
   "HAVING",
   "LIMIT",
   "OFFSET",
+  "UNION",
   "UNION ALL",
+  "NULLS FIRST",
+  "NULLS LAST",
   "WITH",
   "CASE",
   "WHEN",
@@ -100,11 +134,6 @@ const keywords = [
   "END",
   "ASC",
   "DESC",
-  "COUNT",
-  "SUM",
-  "AVG",
-  "MIN",
-  "MAX",
   "OVER",
   "PARTITION BY",
 ];
@@ -144,17 +173,24 @@ const sortingKeywords = new Set([
   "OFFSET",
   "FETCH",
   "WITH FILL",
+]);
+const identifier =
+  '(?:[\\p{L}_$][\\p{L}\\p{N}\\p{M}_$]*|"(?:[^"]|"")+"|`(?:[^`]|``)+`)';
+const qualifiedIdentifier = `${identifier}(?:\\s*\\.\\s*${identifier}){0,2}`;
+const reserved = new Set(keywords.flatMap((word) => word.split(" ")));
+for (const word of [
+  "OUTER",
+  "USING",
+  "SET",
+  "VALUES",
+  "FETCH",
+  "QUALIFY",
   "COUNT",
   "SUM",
   "AVG",
   "MIN",
   "MAX",
-]);
-const identifier =
-  '(?:[\\p{L}_$][\\p{L}\\p{N}_$]*|"(?:[^"]|"")+"|`(?:[^`]|``)+`)';
-const qualifiedIdentifier = `${identifier}(?:\\s*\\.\\s*${identifier}){0,2}`;
-const reserved = new Set(keywords.flatMap((word) => word.split(" ")));
-for (const word of ["OUTER", "USING", "SET", "VALUES", "FETCH", "QUALIFY"])
+])
   reserved.add(word);
 const clickhouseReserved = new Set([
   ...reserved,
@@ -180,15 +216,78 @@ const matches = (actual: string[], suffix: string[]) =>
       normalize(part) === normalize(actual[actual.length - suffix.length + i]),
   );
 const quote = (value: string, context: Context = {}) =>
-  /^[\p{L}_$][\p{L}\p{N}_$]*$/u.test(value) &&
+  /^[\p{L}_$][\p{L}\p{N}\p{M}_$]*$/u.test(value) &&
   !reservedFor(context).has(value.toUpperCase())
     ? value
     : `"${value.replace(/"/g, '""')}"`;
 
+// Monaco's generic word boundaries split SQL identifiers (notably at $).
+// Replace the current component, including any suffix to the right of the
+// cursor, and keep a preceding schema or JOIN alias intact.
+export function sqlCompletionInput(
+  sql: string,
+  offset: number,
+  engine?: Engine,
+) {
+  const lineStart = sql.lastIndexOf("\n", offset - 1) + 1;
+  const before = sql.slice(0, offset);
+  const linePrefix = before.slice(lineStart);
+  const left = linePrefix.match(/[\p{L}\p{N}\p{M}_$]*$/u)![0];
+  const right = sql.slice(offset).match(/^[\p{L}\p{N}\p{M}_$]*/u)![0];
+  const ordinary = {
+    sql,
+    before,
+    prefix: left,
+    start: offset - left.length,
+    end: offset + right.length,
+    quoted: false,
+  };
+  if (!/["`]/.test(linePrefix)) return ordinary;
+  const scanned = tokenizeSqlContext(before, engine);
+  const token = scanned.tokens.at(-1);
+  if (
+    scanned.inCode ||
+    token?.kind !== "quoted" ||
+    token.start < lineStart ||
+    token.end !== offset
+  )
+    return ordinary;
+  const delimiter = token.text[0];
+  if (delimiter === "`" && engine !== "clickhouse") return ordinary;
+  let end = ordinary.end;
+  for (
+    let i = offset;
+    i < sql.length && sql[i] !== "\n" && sql[i] !== "\r";
+    i++
+  ) {
+    if (engine === "clickhouse" && sql[i] === "\\") i++;
+    else if (sql[i] === delimiter) {
+      if (sql[i + 1] === delimiter) i++;
+      else {
+        end = i + 1;
+        break;
+      }
+    }
+  }
+  const prefix = token.text
+    .slice(1)
+    .replaceAll(delimiter + delimiter, delimiter);
+  return {
+    before: sql.slice(0, token.start),
+    sql: sql.slice(0, token.start) + sql.slice(end),
+    prefix,
+    start: token.start,
+    end,
+    quoted: true,
+  };
+}
+
 function qualifierAtCursor(beforeCursor: string) {
-  const prefix = beforeCursor.slice(beforeCursor.lastIndexOf("\n") + 1);
-  const match = prefix.match(
-    new RegExp(`(${qualifiedIdentifier})\\.([\\p{L}\\p{N}_$]*)$`, "u"),
+  const match = beforeCursor.match(
+    new RegExp(
+      `(${qualifiedIdentifier})\\s*\\.\\s*([\\p{L}\\p{N}\\p{M}_$]*)$`,
+      "u",
+    ),
   );
   return match ? parts(match[1]) : [];
 }
@@ -196,48 +295,17 @@ function qualifierAtCursor(beforeCursor: string) {
 // Preserve offsets and quoted identifiers while masking literals/comments. The
 // cursor state also prevents suggestions inside an unfinished literal/comment.
 function scanSql(sql: string, backslashEscapes = false) {
-  const chars = sql.split("");
-  let state: "code" | "string" | "line" | "block" | "double" | "backtick" =
-    "code";
-  const mask = (index: number) => {
-    if (chars[index] !== "\n") chars[index] = " ";
-  };
-  for (let i = 0; i < chars.length; i++) {
-    const current = sql[i];
-    const next = sql[i + 1];
-    if (state === "line") {
-      if (current === "\n") state = "code";
-      else mask(i);
-    } else if (state === "block") {
-      mask(i);
-      if (current === "*" && next === "/") {
-        mask(++i);
-        state = "code";
-      }
-    } else if (state === "string") {
-      mask(i);
-      if (backslashEscapes && current === "\\" && next !== undefined) mask(++i);
-      else if (current === "'" && next === "'") mask(++i);
-      else if (current === "'") state = "code";
-    } else if (state === "double" || state === "backtick") {
-      const delimiter = state === "double" ? '"' : "`";
-      if (current === delimiter && next === delimiter) i++;
-      else if (current === delimiter) state = "code";
-    } else if (current === "-" && next === "-") {
-      mask(i);
-      mask(++i);
-      state = "line";
-    } else if (current === "/" && next === "*") {
-      mask(i);
-      mask(++i);
-      state = "block";
-    } else if (current === "'") {
-      mask(i);
-      state = "string";
-    } else if (current === '"') state = "double";
-    else if (current === "`") state = "backtick";
+  const { tokens, clean, inCode } = tokenizeSqlContext(
+    sql,
+    backslashEscapes ? "clickhouse" : "trino",
+  );
+  const chars = clean.split("");
+  for (const token of tokens) {
+    if (token.kind !== "string") continue;
+    for (let i = token.start; i < token.end; i++)
+      if (chars[i] !== "\n") chars[i] = " ";
   }
-  return { code: chars.join(""), inCode: state === "code" };
+  return { code: chars.join(""), inCode };
 }
 
 function keywordSuggestion(
@@ -247,7 +315,7 @@ function keywordSuggestion(
   const words = keyword.split(" ");
   // Monaco replaces the current word. Strip only complete preceding words so
   // accepting JOIN after ARRAY or ARRAY J produces exactly ARRAY JOIN.
-  const typed = codeBeforeCursor.match(/[\p{L}\p{N}_$]*$/u)?.[0] || "";
+  const typed = codeBeforeCursor.match(/[\p{L}\p{N}\p{M}_$]*$/u)?.[0] || "";
   const preceding = codeBeforeCursor.slice(
     0,
     codeBeforeCursor.length - typed.length,
@@ -278,32 +346,20 @@ function keywordSuggestion(
   return { label: keyword, insertText: keyword, kind: "keyword" };
 }
 
-function references(sql: string, context: Context = {}) {
-  const dialectReserved = reservedFor(context);
-  const expression = new RegExp(
-    `\\b(?:FROM|JOIN)\\s+(${qualifiedIdentifier})(?:\\s+(?:AS\\s+)?((?!(?:${[...dialectReserved].join("|")})\\b)${identifier}))?`,
-    "giu",
+function tablesForPath(
+  path: string[],
+  tables: SchemaTable[],
+  context: Context,
+) {
+  if (!path.length) return [];
+  const candidates = tables.filter((table) => matches(tableParts(table), path));
+  const preferred = candidates.filter(
+    (table) =>
+      (!context.catalog || table.catalog === context.catalog) &&
+      (!(context.schema || context.database) ||
+        table.schema === (context.schema || context.database)),
   );
-  const code = scanSql(sql, context.engine === "clickhouse").code;
-  return [...code.matchAll(expression)]
-    .filter(
-      (match) =>
-        context.engine !== "clickhouse" ||
-        !/\bARRAY\s+$/i.test(code.slice(0, match.index)),
-    )
-    .map((match) => {
-      const start =
-        match.index! + /^(?:FROM|JOIN)\s+/i.exec(match[0])![0].length;
-      return {
-        path: parts(match[1]),
-        start,
-        end: start + match[1].length,
-        alias:
-          match[2] && !dialectReserved.has(match[2].toUpperCase())
-            ? parts(match[2])[0]
-            : undefined,
-      };
-    });
+  return preferred.length ? preferred : candidates;
 }
 
 export function referencedSqlTables(
@@ -311,81 +367,71 @@ export function referencedSqlTables(
   tables: SchemaTable[],
   context: Context = {},
 ) {
-  const selected = new Set<SchemaTable>();
-  for (const reference of references(sql, context)) {
-    const candidates = tables.filter((table) =>
-      matches(tableParts(table), reference.path),
-    );
-    const preferred = candidates.filter(
-      (table) =>
-        (!context.catalog || table.catalog === context.catalog) &&
-        (!(context.schema || context.database) ||
-          table.schema === (context.schema || context.database)),
-    );
-    for (const table of preferred.length ? preferred : candidates)
-      selected.add(table);
-  }
-  return [...selected];
+  const relations = sqlRelations(
+    sqlStructure(sql, context.engine),
+    context.engine,
+  );
+  return referencedTablesFromRelations(relations, tables, context);
 }
 
-// Trino has no function metadata endpoint here. Keep its documented aggregates
-// separate from ClickHouse's dialect/catalog-aware classification.
-const trinoAggregates = new Set([
-  "any_value",
-  "arbitrary",
-  "array_agg",
-  "avg",
-  "bool_and",
-  "bool_or",
-  "checksum",
-  "count",
-  "count_if",
-  "every",
-  "geometric_mean",
-  "listagg",
-  "max",
-  "max_by",
-  "min",
-  "min_by",
-  "sum",
-  "bitwise_and_agg",
-  "bitwise_or_agg",
-  "bitwise_xor_agg",
-  "histogram",
-  "map_agg",
-  "map_union",
-  "multimap_agg",
-  "approx_distinct",
-  "approx_most_frequent",
-  "approx_percentile",
-  "numeric_histogram",
-  "corr",
-  "covar_pop",
-  "covar_samp",
-  "kurtosis",
-  "regr_intercept",
-  "regr_slope",
-  "skewness",
-  "stddev",
-  "stddev_pop",
-  "stddev_samp",
-  "variance",
-  "var_pop",
-  "var_samp",
-  "reduce_agg",
-  "grouping",
-  "rank",
-  "dense_rank",
-  "percent_rank",
-  "row_number",
-  "ntile",
-  "lag",
-  "lead",
-  "first_value",
-  "last_value",
-  "nth_value",
-  "cume_dist",
-]);
+function referencedTablesFromRelations(
+  relations: SqlRelation[],
+  tables: SchemaTable[],
+  context: Context,
+) {
+  return [
+    ...new Set(
+      relations.flatMap((relation) =>
+        relation.output ? [] : tablesForPath(relation.path, tables, context),
+      ),
+    ),
+  ];
+}
+
+function resolveRelationTables(
+  relations: SqlRelation[],
+  tables: SchemaTable[],
+  context: Context,
+  resolve: ReturnType<typeof sqlRelationResolver>,
+) {
+  const cache = new Map<SqlRelation, SchemaTable[]>();
+  function load(relation: SqlRelation): SchemaTable[] {
+    const cached = cache.get(relation);
+    if (cached) return cached;
+    if (!relation.output) {
+      const physical = tablesForPath(relation.path, tables, context);
+      cache.set(relation, physical);
+      return physical;
+    }
+    const { scope, columns: names, stars } = relation.output;
+    const columns = new Map(names.map((name) => [name, { name, type: "" }]));
+    // Publish before expanding stars so a cyclic reference cannot recurse.
+    cache.set(relation, []);
+    if (scope) {
+      for (const qualifier of stars) {
+        const sources = qualifier.length
+          ? [resolve([scope], qualifier)]
+          : relations.filter((source) => source.scope === scope);
+        for (const source of sources) {
+          if (!source) continue;
+          for (const table of load(source))
+            for (const column of table.columns ?? [])
+              columns.set(column.name, column);
+        }
+      }
+    }
+    const result = [
+      {
+        schema: "",
+        name: relation.path.at(-1) ?? relation.alias ?? "",
+        columns: [...columns.values()],
+      },
+    ];
+    cache.set(relation, result);
+    return result;
+  }
+  return load;
+}
 
 function projectionSuggestions(
   analysis: ReturnType<typeof sqlCompletionContext>,
@@ -393,7 +439,7 @@ function projectionSuggestions(
   context: Context,
   catalog: SqlFunctionCatalog | undefined,
   columnTables: SchemaTable[],
-  prefix: string | undefined,
+  query: PreparedSearchQuery | undefined,
 ) {
   const suggestions: RankedSuggestion[] = [];
   const excluded = new Set<string>();
@@ -412,7 +458,7 @@ function projectionSuggestions(
         projection.functionNames.some((name) =>
           context.engine === "clickhouse"
             ? isClickhouseAggregateFunction(name, catalog)
-            : trinoAggregates.has(normalize(name)),
+            : trinoNonScalarFunction(name, catalog),
         ),
     ),
   );
@@ -498,7 +544,7 @@ function projectionSuggestions(
         sortText: `0:select:${String(index).padStart(5, "0")}`,
       },
       choices,
-      prefix,
+      query,
     );
     if (matched) suggestions.push(matched);
   });
@@ -512,63 +558,72 @@ export function sqlSuggestions(
   tables: SchemaTable[],
   context: Context = {},
   catalog?: SqlFunctionCatalog,
-  options: { schemas?: MetadataSchema[]; prefix?: string; limit?: number } = {},
+  options: {
+    schemas?: MetadataSchema[];
+    prefix?: string;
+    limit?: number;
+    quotedIdentifier?: boolean;
+  } = {},
 ): SqlSuggestion[] {
   const scanned = scanSql(beforeCursor, context.engine === "clickhouse");
   if (!scanned.inCode) return [];
-  const qualifier = qualifierAtCursor(beforeCursor);
+  const qualifier = qualifierAtCursor(scanned.code);
+  const structure = sqlStructure(sql, context.engine);
   const analysis = sqlCompletionContext(
     sql,
     beforeCursor.length,
     context.engine,
+    structure,
   );
   const suggestions: RankedSuggestion[] = [];
   const limit = options.limit ?? Infinity;
-  const prefix = options.prefix?.toLocaleLowerCase();
+  const query = options.prefix ? prepareSearchQuery(options.prefix) : undefined;
   const counts = new Map<string, number>();
   const canAdd = (kind: SqlSuggestion["kind"]) =>
-    (counts.get(`${kind}:0`) || 0) < limit ||
-    (Boolean(prefix) && (counts.get(`${kind}:1`) || 0) < limit);
-  const accepts = (label: string) =>
-    prefix === undefined || label.toLocaleLowerCase().includes(prefix);
+    (counts.get(`${kind}:0`) || 0) < limit;
   const add = (
     item: SqlSuggestion,
     choices = [item.filterText || item.label],
+    path?: string,
   ) => {
-    const matched = matchSuggestion(item, choices, options.prefix);
+    const matched = matchSuggestion(item, choices, query, path);
     if (!matched) return;
     const key = `${item.kind}:${matched.rank}`;
     if ((counts.get(key) || 0) >= limit) return;
     counts.set(key, (counts.get(key) || 0) + 1);
     suggestions.push(matched);
   };
-  const referenced = referencedSqlTables(analysis.scopeSql, tables, context);
+  const scopes = sqlRelationScopes(structure.scopes, beforeCursor.length);
+  const relations = sqlRelations(structure, context.engine).filter(
+    (relation) =>
+      analysis.clause !== "on" ||
+      relation.scope !== scopes[0] ||
+      relation.start < beforeCursor.length,
+  );
+  const resolve = sqlRelationResolver(relations, context.engine);
+  const local = relations.filter((relation) => relation.scope === scopes[0]);
+  const sourceClause = analysis.clause === "from" || analysis.clause === "join";
   const aliasReference =
-    qualifier.length === 1
-      ? [analysis.scopeSql, ...analysis.outerScopes]
-          .flatMap((scope) => references(scope, context))
-          .find(
-            (reference) =>
-              reference.alias &&
-              normalize(reference.alias) === normalize(qualifier[0]),
-          )
-      : undefined;
-  const columnTables = qualifier.length
-    ? aliasReference
-      ? referencedSqlTables(
-          `FROM ${aliasReference.path.map((part) => quote(part, context)).join(".")}`,
-          tables,
-          context,
-        )
-      : tables.filter((table) => matches(tableParts(table), qualifier))
-    : referenced;
+    qualifier.length && !sourceClause ? resolve(scopes, qualifier) : undefined;
+  const load = resolveRelationTables(relations, tables, context, resolve);
+  const bind = (relation: SqlRelation) =>
+    load(relation).map((table) => ({ table, relation }));
+  const bindings: { table: SchemaTable; relation?: SqlRelation }[] =
+    aliasReference
+      ? bind(aliasReference)
+      : qualifier.length
+        ? tables
+            .filter((table) => matches(tableParts(table), qualifier))
+            .map((table) => ({ table }))
+        : local.flatMap(bind);
+  const columnTables = bindings.map(({ table }) => table);
   const projected = projectionSuggestions(
     analysis,
     qualifier,
     context,
     catalog,
     columnTables,
-    options.prefix,
+    query,
   );
   const projectionKeys = new Set(
     projected.suggestions.map(({ item }) =>
@@ -583,53 +638,96 @@ export function sqlSuggestions(
     "having",
     "orderBy",
   ].includes(analysis.clause || "");
-  const sourceClause = analysis.clause === "from" || analysis.clause === "join";
   const rowExpression = ["groupBy", "where", "on"].includes(
     analysis.clause || "",
   );
-  for (const table of columnTables) {
+  // Aliases are already known while metadata is loading. Offer the bindings
+  // visible here, respecting the same shadowing as completion after a dot.
+  if (!qualifier.length && !sourceClause) {
+    const seen = new Set<string>();
+    for (const scope of scopes) {
+      for (const relation of relations) {
+        if (relation.scope !== scope) continue;
+        const name = relation.alias ?? relation.path.at(-1);
+        if (!name) continue;
+        const key = context.engine === "clickhouse" ? name : normalize(name);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (relation.aliasToken)
+          add(
+            {
+              label: name,
+              insertText: relation.aliasToken.text,
+              kind: "table",
+              detail:
+                relation.names.map((token) => token.text).join(".") ||
+                "Подзапрос",
+              sortText: `1:alias:${name}`,
+            },
+            [name],
+          );
+      }
+    }
+  }
+  for (const { table, relation } of bindings) {
+    // Preserve the SQL qualifier, including user quotes, for joined sources.
+    // This also keeps two uses of the same physical table distinct.
+    const source =
+      relation?.aliasToken?.text ??
+      relation?.names.map((token) => token.text).join(".");
+    const qualify = !qualifier.length && local.length > 1 && source;
     for (const column of table.columns || []) {
-      if (!canAdd("column")) break;
       const inserted = quote(column.name, context);
-      const columnKey = sqlExpressionKey(
-        [...qualifier.map((part) => quote(part, context)), inserted].join("."),
-        context.engine,
-      );
+      const insertText = qualify ? `${source}.${inserted}` : inserted;
+      const columnKey =
+        projected.excluded.size &&
+        sqlExpressionKey(
+          [...qualifier.map((part) => quote(part, context)), insertText].join(
+            ".",
+          ),
+          context.engine,
+        );
       if (
-        accepts(column.name) &&
-        !projectionKeys.has(sqlExpressionKey(inserted, context.engine)) &&
-        !projected.excluded.has(columnKey)
+        (!projectionKeys.size ||
+          !projectionKeys.has(sqlExpressionKey(insertText, context.engine))) &&
+        (!columnKey || !projected.excluded.has(columnKey))
       )
-        add({
-          label: column.name,
-          insertText: inserted,
-          kind: "column",
-          detail: `${tableParts(table).join(".")} · ${column.type}`,
-          ...(expressionClause && !qualifier.length
-            ? { sortText: `1:column:${column.name}` }
-            : {}),
-        });
+        add(
+          {
+            label: qualify ? insertText : column.name,
+            insertText,
+            kind: "column",
+            detail: [tableParts(table).join("."), column.type]
+              .filter(Boolean)
+              .join(" · "),
+            ...(expressionClause && !qualifier.length
+              ? { sortText: `1:column:${column.name}` }
+              : {}),
+          },
+          [column.name, insertText],
+        );
     }
   }
   if (!aliasReference) {
     for (const table of tables) {
       if (!canAdd("table")) break;
       const path = tableParts(table);
-      if (
-        accepts(table.name) &&
-        (!qualifier.length || matches(path.slice(0, -1), qualifier))
-      )
-        add({
-          label: table.name,
-          insertText: qualifier.length
-            ? quote(table.name, context)
-            : path.map((part) => quote(part, context)).join("."),
-          kind: "table",
-          detail: path.slice(0, -1).join("."),
-          ...(sourceClause && !qualifier.length
-            ? { sortText: `1:table:${table.name}` }
-            : {}),
-        });
+      if (!qualifier.length || matches(path.slice(0, -1), qualifier))
+        add(
+          {
+            label: table.name,
+            insertText: qualifier.length
+              ? quote(table.name, context)
+              : path.map((part) => quote(part, context)).join("."),
+            kind: "table",
+            detail: path.slice(0, -1).join("."),
+            ...(sourceClause && !qualifier.length
+              ? { sortText: `1:table:${table.name}` }
+              : {}),
+          },
+          [table.name],
+          qualifier.length ? undefined : path.join("."),
+        );
     }
     const schemas = new Map<string, { insertText: string; name: string }>();
     for (const scope of options.schemas || tables) {
@@ -649,29 +747,23 @@ export function sqlSuggestions(
     }
     for (const [label, { insertText, name }] of schemas) {
       if (!canAdd("schema")) break;
-      if (accepts(label) || accepts(name))
-        add(
-          {
-            label,
-            insertText,
-            kind: "schema",
-            ...(sourceClause && !qualifier.length
-              ? { sortText: `1:schema:${label}` }
-              : {}),
-          },
-          [label, name],
-        );
+      add(
+        {
+          label,
+          insertText,
+          kind: "schema",
+          ...(sourceClause && !qualifier.length
+            ? { sortText: `1:schema:${label}` }
+            : {}),
+        },
+        [name],
+        label,
+      );
     }
-    if (!qualifier.length) {
+    if (!qualifier.length && !options.quotedIdentifier) {
       const vocabulary =
         context.engine === "clickhouse"
-          ? [
-              ...keywords.filter(
-                (keyword) =>
-                  !["COUNT", "SUM", "AVG", "MIN", "MAX"].includes(keyword),
-              ),
-              ...clickhouseKeywords,
-            ]
+          ? [...keywords, ...clickhouseKeywords]
           : keywords;
       for (const keyword of vocabulary) {
         if (!canAdd("keyword")) break;
@@ -679,31 +771,33 @@ export function sqlSuggestions(
           continue;
         if (analysis.clause === "orderBy" && !sortingKeywords.has(keyword))
           continue;
-        if (rowExpression && trinoAggregates.has(normalize(keyword))) continue;
         const item = keywordSuggestion(keyword, scanned.code);
-        if (accepts(item.filterText || item.insertText))
-          add(item, [item.filterText || item.insertText]);
+        add(item, [item.filterText || item.insertText]);
       }
-      if (context.engine === "clickhouse") {
-        const prefix =
-          scanned.code.match(/[\p{L}_$][\p{L}\p{N}_$]*$/u)?.[0] || "";
-        for (const item of clickhouseFunctionSuggestions(prefix, catalog)) {
-          if (!canAdd("function")) break;
-          if (
-            rowExpression &&
-            isClickhouseAggregateFunction(item.label, catalog)
-          )
-            continue;
-          if (accepts(item.filterText || item.label)) add(item);
-        }
+      const functionPrefix =
+        scanned.code.match(/[\p{L}_$][\p{L}\p{N}\p{M}_$]*$/u)?.[0] || "";
+      const functions =
+        context.engine === "clickhouse"
+          ? clickhouseFunctionSuggestions(
+              functionPrefix,
+              catalog,
+              rowExpression,
+            )
+          : standardFunctionSuggestions(context.engine, catalog, rowExpression);
+      for (const item of functions) {
+        if (!canAdd("function")) break;
+        add(item);
       }
     }
   }
-  // Reserve capacity separately for prefixes and internal matches: an early
-  // substring bucket must not hide better matches later in a large catalog.
-  // Within each rank retain SELECT priority and category diversity.
+  // Apply the limit after relevance so a large catalog cannot hide late exact
+  // matches. Within each rank retain SELECT priority and category diversity.
   const bounded: SqlSuggestion[] = [];
-  for (const rank of [0, 1]) {
+  const ranks = new Set(
+    [...projected.suggestions, ...suggestions].map((entry) => entry.rank),
+  );
+  for (const rank of [...ranks].sort((a, b) => a - b)) {
+    if (bounded.length >= limit) break;
     const preferred = projected.suggestions
       .filter((entry) => entry.rank === rank)
       .slice(0, Math.max(0, limit - bounded.length))
@@ -744,7 +838,8 @@ export function createSqlMetadataLoader(metadata: MetadataStore) {
       beforeCursor = sql,
     ) {
       metadata.activate(connectionId, context);
-      const qualifier = qualifierAtCursor(beforeCursor);
+      const { code } = scanSql(beforeCursor, context.engine === "clickhouse");
+      const qualifier = qualifierAtCursor(code);
       const scopes = new Map<string, MetadataSchema>();
       const wanted = new Map<string, SchemaTable>();
       const addScope = (scope: MetadataSchema) => {
@@ -772,7 +867,9 @@ export function createSqlMetadataLoader(metadata: MetadataStore) {
             name: path[0],
           });
       };
-      const sqlReferences = references(sql, context);
+      const structure = sqlStructure(sql, context.engine);
+      const relations = sqlRelations(structure, context.engine);
+      const sqlReferences = relations.filter((relation) => !relation.output);
       const cursor = beforeCursor.length;
       for (const reference of sqlReferences) {
         const trailingDot =
@@ -795,11 +892,10 @@ export function createSqlMetadataLoader(metadata: MetadataStore) {
         } else resolve(reference.path);
       }
       const alias =
-        qualifier.length === 1 &&
-        sqlReferences.some(
-          (reference) =>
-            reference.alias &&
-            normalize(reference.alias) === normalize(qualifier[0]),
+        qualifier.length > 0 &&
+        sqlRelationResolver(relations, context.engine)(
+          sqlRelationScopes(structure.scopes, cursor),
+          qualifier,
         );
       const knownSchemas = metadata.getSnapshot(connectionId).schemas;
       const matchingSchemas = knownSchemas.filter((scope) =>
@@ -810,9 +906,7 @@ export function createSqlMetadataLoader(metadata: MetadataStore) {
           qualifier,
         ),
       );
-      const relationQualifier = /\b(?:FROM|JOIN)\s+[^,;]*$/i.test(
-        scanSql(beforeCursor, context.engine === "clickhouse").code,
-      );
+      const relationQualifier = /\b(?:FROM|JOIN)\s+[^,;]*$/i.test(code);
       if (qualifier.length && !alias) {
         if (matchingSchemas.length) {
           for (const scope of matchingSchemas) addScope(scope);
@@ -830,8 +924,8 @@ export function createSqlMetadataLoader(metadata: MetadataStore) {
             );
         } else resolve(qualifier);
       }
-      for (const table of referencedSqlTables(
-        sql,
+      for (const table of referencedTablesFromRelations(
+        relations,
         metadata.getTables(connectionId),
         context,
       ))
@@ -865,7 +959,7 @@ export function createSqlMetadataLoader(metadata: MetadataStore) {
       // discovered while the explicit requests above were running.
       const cached = metadata.getTables(connectionId);
       await Promise.allSettled(
-        referencedSqlTables(sql, cached, context)
+        referencedTablesFromRelations(relations, cached, context)
           .filter((table) => !table.columns)
           .map((table) => metadata.loadColumns(connectionId, table)),
       );

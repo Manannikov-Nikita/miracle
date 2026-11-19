@@ -81,6 +81,7 @@ export interface SchemaTable {
 export interface SqlFunction {
   name: string;
   isAggregate: boolean;
+  isWindow?: boolean;
   description?: string;
   syntax?: string;
 }

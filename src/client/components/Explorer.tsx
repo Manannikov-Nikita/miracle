@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -23,6 +24,14 @@ import type {
   QuerySource,
 } from "../../shared/types";
 import { api } from "../api";
+import {
+  findRelevantMatch,
+  nameRelevance,
+  prepareSearchQuery,
+  rankSearchItems,
+  relevanceScore,
+} from "../../shared/search-relevance";
+import { searchSnippet } from "../../shared/workspace-search";
 import { ErrorBox, IconButton } from "./UI";
 import type { MetadataStore } from "../metadata-store";
 import SourceSchemaTree, { type ExplorerSourceView } from "./SourceSchemaTree";
@@ -157,13 +166,36 @@ export default function Explorer({
       : kind === "queries"
         ? "Проводник проекта"
         : "История запросов";
-  const search = filter.trim().toLowerCase();
-  const visibleQueries = queries.filter((q) =>
-    q.name.toLowerCase().includes(search),
-  );
-  const visibleHistory = history.filter((r) =>
-    r.source.sql.toLowerCase().includes(search),
-  );
+  const search = filter.trim();
+  const query = useMemo(() => prepareSearchQuery(search), [search]);
+  const visibleQueries = useMemo(() => {
+    if (!search || kind !== "queries") return queries;
+    return rankSearchItems(queries, (item) => {
+      const body = findRelevantMatch(item.sql, query);
+      return Math.max(
+        relevanceScore(nameRelevance(item.name, query)),
+        body ? relevanceScore({ ...body, rank: 5 }) : 0,
+      );
+    }).map((hit) => hit.item);
+  }, [queries, query, search, kind]);
+  const visibleHistory = useMemo(() => {
+    if (!search || kind !== "history")
+      return history.map((run) => ({ run, snippet: undefined }));
+    return history
+      .flatMap((run) => {
+        const body = findRelevantMatch(run.source.sql, query);
+        return body
+          ? [
+              {
+                run,
+                snippet: searchSnippet(run.source.sql, body.match).text,
+                score: relevanceScore({ ...body, rank: 5 }),
+              },
+            ]
+          : [];
+      })
+      .sort((a, b) => b.score - a.score);
+  }, [history, query, search, kind]);
   return (
     <aside
       className={`explorer ${onClose ? "explorer-drawer" : ""}${kind === "sources" && fullNames ? " explorer-full-names" : ""}`}
@@ -335,7 +367,10 @@ export default function Explorer({
                 >
                   <Code size={15} />
                   <span>
-                    {q.name.endsWith(".sql") ? q.name : q.name + ".sql"}
+                    <SearchHighlight
+                      text={q.name.endsWith(".sql") ? q.name : q.name + ".sql"}
+                      query={filter}
+                    />
                   </span>
                   <AgentWorkIndicator
                     compact
@@ -351,7 +386,7 @@ export default function Explorer({
         {kind === "history" && (
           <>
             <div className="explorer-section-label">ПОСЛЕДНИЕ ЗАПУСКИ</div>
-            {visibleHistory.map((r) => (
+            {visibleHistory.map(({ run: r, snippet }) => (
               <button
                 key={r.id}
                 className="history-item"
@@ -360,10 +395,14 @@ export default function Explorer({
                 <span className={`history-dot ${r.status}`} />
                 <div>
                   <code>
-                    {r.source.sql
-                      .replace(/--[^\n]*/g, "")
-                      .trim()
-                      .slice(0, 90)}
+                    {snippet ? (
+                      <SearchHighlight text={snippet} query={filter} />
+                    ) : (
+                      r.source.sql
+                        .replace(/--[^\n]*/g, "")
+                        .trim()
+                        .slice(0, 90)
+                    )}
                   </code>
                   <small>
                     {new Date(r.startedAt).toLocaleString("ru-RU", {

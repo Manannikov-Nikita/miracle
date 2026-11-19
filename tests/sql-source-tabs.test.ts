@@ -150,7 +150,12 @@ describe("chart source SQL tabs", () => {
       workspaceId: "source-tab-test",
       connections,
       activeConnectionId: "trino",
-      metadata: createMetadataStore(async <T>() => ({ items: [] }) as T),
+      metadata: createMetadataStore(
+        async <T>(path: string) =>
+          (path.endsWith("/functions")
+            ? { functions: [], aggregateCombinators: [] }
+            : { items: [] }) as T,
+      ),
       onConnectionChange: vi.fn(),
       onSourceConsumed: vi.fn(),
       onSavedConsumed: vi.fn(),
