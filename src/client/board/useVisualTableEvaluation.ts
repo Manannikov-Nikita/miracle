@@ -5,6 +5,23 @@ import type {
 } from "../../shared/visual-table";
 import { evaluateVisualTable } from "../api";
 
+// A board can open many snapshots at once; DuckDB evaluates two tables at a time.
+const waiting = new Set<() => void>();
+let running = 0;
+function scheduleEvaluation(evaluate: () => Promise<void>) {
+  function start() {
+    waiting.delete(start);
+    running++;
+    void evaluate().finally(() => {
+      running--;
+      waiting.values().next().value?.();
+    });
+  }
+  if (running < 2) start();
+  else waiting.add(start);
+  return () => waiting.delete(start);
+}
+
 /** Every mounted table owns its request; late completions never cross revisions. */
 export function useVisualTableEvaluation(
   table: VisualTableSpec,
@@ -12,7 +29,6 @@ export function useVisualTableEvaluation(
 ) {
   const key = JSON.stringify([table, offset]);
   const scope = table.sourceResultSetId ?? "manual";
-  const sequence = useRef(0);
   const latest = useRef(table);
   latest.current = table;
   const [last, setLast] = useState<{
@@ -20,39 +36,49 @@ export function useVisualTableEvaluation(
     scope: string;
     data: VisualTableResult;
   }>();
-  const [failure, setFailure] = useState<{ key: string; message: string }>();
+  const [failure, setFailure] = useState<{
+    key: string;
+    message: string;
+    code?: string;
+  }>();
   const [busy, setBusy] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
-    const own = ++sequence.current;
     setBusy(true);
     setFailure(undefined);
-    evaluateVisualTable(
-      {
-        table: latest.current,
-        resultSetId: latest.current.sourceResultSetId,
-        offset,
-        limit: 500,
-      },
-      controller.signal,
-    )
-      .then((data) => {
-        if (own === sequence.current && !controller.signal.aborted)
-          setLast({ key, scope, data });
-      })
-      .catch((error) => {
-        if (own === sequence.current && !controller.signal.aborted)
+    const spec = latest.current;
+    const cancelQueued = scheduleEvaluation(async () => {
+      try {
+        const data = await evaluateVisualTable(
+          {
+            table: spec,
+            resultSetId: spec.sourceResultSetId,
+            offset,
+            limit: 500,
+          },
+          controller.signal,
+        );
+        if (!controller.signal.aborted) setLast({ key, scope, data });
+      } catch (error) {
+        if (!controller.signal.aborted) {
           setFailure({
             key,
+            code:
+              error instanceof Error &&
+              "code" in error &&
+              typeof error.code === "string"
+                ? error.code
+                : undefined,
             message: error instanceof Error ? error.message : String(error),
           });
-      })
-      .finally(() => {
-        if (own === sequence.current && !controller.signal.aborted)
-          setBusy(false);
-      });
+        }
+      } finally {
+        if (!controller.signal.aborted) setBusy(false);
+      }
+    });
     return () => {
+      cancelQueued();
       controller.abort();
     };
   }, [key, scope, offset, attempt]);
@@ -60,6 +86,7 @@ export function useVisualTableEvaluation(
   return {
     data,
     error: failure?.key === key ? failure.message : undefined,
+    errorCode: failure?.key === key ? failure.code : undefined,
     busy,
     stale: Boolean(data && last?.key !== key),
     retry: () => setAttempt((value) => value + 1),

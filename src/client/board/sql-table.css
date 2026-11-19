@@ -89,10 +89,6 @@
   color: var(--sql-table-accent);
   background: color-mix(in srgb, var(--sql-table-accent) 12%, transparent);
 }
-.sql-table-toolbar .sql-table-exit {
-  margin-left: auto;
-  font-size: 11px;
-}
 .sql-table-grid {
   flex: 1;
   min-height: 0;
@@ -352,6 +348,9 @@
 }
 .board-sql-table .ag-cell.sql-table-source-cell {
   background-color: color-mix(in srgb, var(--sql-table-accent) 9%, transparent);
+}
+[data-board-table-card] .ag-cell.sql-table-source-cell {
+  background-color: transparent;
 }
 .sql-table-source-legend {
   display: inline-flex;

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { act, createElement, useState } from "react";
+import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import ResultView, { ChartSettings } from "../src/client/board/ResultView";
 import {
@@ -13,7 +13,10 @@ import {
   BoardTableMenuContext,
   createTableMenuRegistry,
 } from "../src/client/board/board-table-menu";
-import type { VisualTableSpec } from "../src/shared/visual-table";
+import {
+  createResultVisualTable,
+  VISUAL_TABLE_VALUE_UNSUPPORTED,
+} from "../src/shared/visual-table";
 import * as clipboard from "../src/client/clipboard-text";
 
 vi.mock("../src/client/api", () => ({
@@ -111,7 +114,7 @@ const markColors = () =>
     node.getAttribute("fill"),
   );
 
-it("replaces the SQL snapshot menu with formula commands and restores a working Markdown copy", async ({
+it("opens an unsaved SQL snapshot directly in the grid with editing and Markdown commands", async ({
   onTestFinished,
 }) => {
   Object.defineProperty(HTMLElement.prototype, "scrollTo", {
@@ -131,7 +134,10 @@ it("replaces the SQL snapshot menu with formula commands and restores a working 
   );
   vi.mocked(evaluateVisualTable).mockImplementation(async ({ table }) => ({
     columns: table.columns,
-    rows: [],
+    rows: rows.map(([city, jan, feb], index) => ({
+      id: `${result.id}:${index}`,
+      values: { city, jan, feb },
+    })),
     summaries: {},
     sql: "SELECT * FROM source",
     parameters: [],
@@ -142,51 +148,39 @@ it("replaces the SQL snapshot menu with formula commands and restores a working 
     elapsedMs: 1,
   }));
   const registry = createTableMenuRegistry();
-  function Snapshot() {
-    const [enabled, setEnabled] = useState(false);
-    const [spec, setSpec] = useState<VisualTableSpec>();
-    return createElement(ResultView, {
-      id: result.id,
-      view: "table",
-      visualTable: spec,
-      visualTableEnabled: enabled,
-      onVisualTableChange: setSpec,
-      onVisualTableToggle: (next, definition) => {
-        if (definition) setSpec(definition);
-        setEnabled(next);
-      },
-    });
-  }
+  const save = vi.fn();
   const commands = () => registry.getItems().map((item) => item.label);
   const choose = (label: string) =>
     act(async () => {
-      registry.getItems().find((item) => item.label === label)!.onSelect!();
+      await registry.getItems().find((item) => item.label === label)!
+        .onSelect!();
     });
   const copy = "Скопировать таблицу в Markdown";
-  await act(async () =>
+  await act(async () => {
+    await import("../src/client/board/SqlTableView");
     root.render(
       createElement(
         BoardTableMenuContext.Provider,
         { value: registry },
-        createElement(Snapshot),
+        createElement(ResultView, {
+          id: result.id,
+          view: "table",
+          visualTableEnabled: false,
+          onVisualTableChange: save,
+        }),
       ),
-    ),
-  );
-  expect(commands().sort()).toEqual([copy, "Формулы"].sort());
-  expect(host.querySelector(".board-table-formulas-toggle")).toBeNull();
-  await choose("Формулы");
-  await act(async () => {
-    await import("../src/client/board/SqlTableView");
+    );
   });
   await vi.waitFor(() =>
     expect(host.querySelector(".ag-root-wrapper")).not.toBeNull(),
   );
-  expect(commands()).toContain("Обычный вид");
+  expect(save).not.toHaveBeenCalled();
+  expect(commands()).toContain("Добавить столбец");
+  expect(commands()).toContain(copy);
   expect(commands()).not.toContain("Формулы");
-  expect(commands()).not.toContain(copy);
-  await choose("Обычный вид");
-  expect(host.querySelector(".table-view")).not.toBeNull();
-  expect(commands().sort()).toEqual([copy, "Формулы"].sort());
+  expect(commands()).not.toContain("Обычный вид");
+  expect(host.querySelector(".sql-table-toolbar")).toBeNull();
+  expect(host.querySelector(".sql-table-source-legend")).toBeNull();
   const write = vi.spyOn(clipboard, "writeClipboardText").mockResolvedValue();
   try {
     await choose(copy);
@@ -198,6 +192,69 @@ it("replaces the SQL snapshot menu with formula commands and restores a working 
   } finally {
     write.mockRestore();
   }
+});
+
+it("reads an incompatible source as a snapshot and keeps errors on a saved grid with edits", async ({
+  onTestFinished,
+}) => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  Object.defineProperty(HTMLElement.prototype, "scrollTo", {
+    configurable: true,
+    value: vi.fn(),
+  });
+  onTestFinished(() =>
+    Reflect.deleteProperty(HTMLElement.prototype, "scrollTo"),
+  );
+  const error = Object.assign(new Error("Неподдерживаемая точность"), {
+    code: VISUAL_TABLE_VALUE_UNSUPPORTED,
+  });
+  vi.mocked(evaluateVisualTable).mockRejectedValue(error);
+  await act(async () => {
+    await import("../src/client/board/SqlTableView");
+    root.render(createElement(ResultView, { id: result.id, view: "table" }));
+  });
+  await act(async () => {
+    await import("../src/client/board/SnapshotTableGrid");
+  });
+  await vi.waitFor(() =>
+    expect(
+      host.querySelector(
+        '[aria-label="Таблица результата SQL"] .ag-root-wrapper',
+      ),
+    ).not.toBeNull(),
+  );
+  expect(host.textContent).not.toContain(error.message);
+  const saved = createResultVisualTable(result);
+  saved.columns.push({
+    id: "double",
+    name: "Удвоенная",
+    type: "number",
+    formula: "[Январь] * 2",
+  });
+  await act(async () =>
+    root.render(
+      createElement(ResultView, {
+        id: result.id,
+        view: "table",
+        visualTableEnabled: false,
+        visualTable: saved,
+      }),
+    ),
+  );
+  await vi.waitFor(() => expect(host.textContent).toContain(error.message));
+  expect(
+    host.querySelector('[aria-label="Таблица результата SQL"]'),
+  ).toBeNull();
+  expect(vi.mocked(evaluateVisualTable).mock.lastCall?.[0].table).toEqual(
+    saved,
+  );
 });
 
 it("updates presentation chart contrast when the slide background changes without rereading data", async () => {

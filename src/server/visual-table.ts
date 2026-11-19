@@ -8,6 +8,7 @@ import { setImmediate as yieldImmediate } from "node:timers/promises";
 import type { Cell, ResultSet } from "../shared/types.js";
 import {
   VISUAL_TABLE_LIMITS as limits,
+  VISUAL_TABLE_VALUE_UNSUPPORTED,
   isVisualTableNumeric,
   createResultVisualTable,
   visualTableSourceSchema,
@@ -32,6 +33,8 @@ export interface EvaluateVisualTableInput {
 const quote = (value: string) => `"${value.replaceAll('"', '""')}"`;
 const issue = (message: string, statusCode = 422) =>
   Object.assign(new Error(message), { statusCode });
+const unsupportedValue = (message: string) =>
+  Object.assign(issue(message), { code: VISUAL_TABLE_VALUE_UNSUPPORTED });
 const executionMs = 15000;
 const maxExpressionBytes = 256 * 1024;
 const maxCompiledSqlBytes = 1024 * 1024;
@@ -103,7 +106,7 @@ function release() {
 
 function decimal(value: VisualTableScalar): Decimal {
   if (value === null || !isVisualTableNumeric(value))
-    throw issue(
+    throw unsupportedValue(
       "Число не поддерживается без потери точности. Используйте десятичную строку.",
     );
   const parsed = new Decimal(String(value).trim());
@@ -112,7 +115,7 @@ function decimal(value: VisualTableScalar): Decimal {
     Math.max(0, parsed.e + 1) + parsed.decimalPlaces() > 38 ||
     parsed.decimalPlaces() > 38
   )
-    throw issue(
+    throw unsupportedValue(
       "Число превышает поддерживаемую точность DuckDB: 38 десятичных разрядов.",
     );
   return parsed;
@@ -127,7 +130,7 @@ function numericType(values: Iterable<VisualTableScalar>): string {
     scale = Math.max(scale, parsed.decimalPlaces());
   }
   if (integers + scale > 38)
-    throw issue(
+    throw unsupportedValue(
       "Столбец содержит числа, которые нельзя совместить без потери точности.",
     );
   return `DECIMAL(${Math.max(1, integers + scale)},${scale})`;
@@ -143,7 +146,9 @@ function inputValue(
   }
   if (column.type === "boolean") {
     if (typeof value !== "boolean")
-      throw issue(`«${column.name}»: ожидается логическое значение.`);
+      throw unsupportedValue(
+        `«${column.name}»: ожидается логическое значение.`,
+      );
     return value;
   }
   const text =
@@ -153,7 +158,9 @@ function inputValue(
         ? JSON.stringify(value)
         : String(value);
   if (text.length > limits.cellLength)
-    throw issue(`«${column.name}»: значение превышает 10 000 символов.`);
+    throw unsupportedValue(
+      `«${column.name}»: значение превышает 10 000 символов.`,
+    );
   return text;
 }
 function validateInput(input: EvaluateVisualTableInput) {
@@ -250,7 +257,7 @@ function compile(
   const ctes: string[] = [];
   const addCte = (sql: string) => ctes.push(retainSql(sql));
   addCte(
-    `source AS (\n  SELECT "__row_id", ${table.columns.map((c) => `CAST(${alias.get(c.id)} AS ${types.get(c.id)}) AS ${alias.get(c.id)}`).join(", ")}\n  FROM visual_source\n)`,
+    `source AS (\n  SELECT "__row_id", "__order", ${table.columns.map((c) => `CAST(${alias.get(c.id)} AS ${types.get(c.id)}) AS ${alias.get(c.id)}`).join(", ")}\n  FROM visual_source\n)`,
   );
   let current = "source",
     stage = 0;
@@ -534,13 +541,10 @@ function compile(
     ["WITH\n", ...ctes.flatMap((cte, i) => (i ? [",\n", cte] : [cte])), "\n"],
     maxCompiledSqlBytes,
   );
-  const order = table.sort
-    ? `${alias.get(table.sort.columnId)} ${table.sort.direction.toUpperCase()} NULLS LAST, "__row_id"`
-    : '"__order"';
-  // Numeric original order is separate from row IDs, so UUIDs or :10 cannot change the source order.
+  // Use the original numeric row order to keep ties stable across pages.
   const rowOrder = table.sort
-    ? order
-    : `(SELECT "__order" FROM visual_source WHERE visual_source."__row_id" = ${current}."__row_id")`;
+    ? `${current}.${alias.get(table.sort.columnId)} ${table.sort.direction.toUpperCase()} NULLS LAST, ${current}."__order"`
+    : `${current}."__order"`;
   const sql = `${prefix}SELECT "__row_id", ${table.columns.map((c) => `${alias.get(c.id)} AS ${quote(c.name)}`).join(", ")}\nFROM ${current}\nORDER BY ${rowOrder}\nLIMIT ${limit} OFFSET ${offset};`;
   const summaries = table.columns.filter(
     (c) => c.summary && c.summary !== "none",

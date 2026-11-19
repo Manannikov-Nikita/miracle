@@ -573,37 +573,6 @@
   :is(.chart-skeleton, .chart-skeleton *, .chart-load-announcement) {
   animation-play-state: paused !important;
 }
-.board-table-with-formulas {
-  height: 100%;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-.board-table-with-formulas > .board-table {
-  flex: 1;
-  min-height: 0;
-}
-.board-table-formulas-toggle {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 4px 8px;
-  border-bottom: 1px solid var(--board-border-subtle);
-}
-.board-table-formulas-toggle > span {
-  font-size: 11px;
-  color: var(--board-text);
-}
-.board-table-formulas-toggle button {
-  border: 1px solid var(--board-border);
-  border-radius: 4px;
-  color: var(--board-text);
-  background: var(--board-raised);
-  padding: 3px 8px;
-  cursor: pointer;
-  font-size: 11px;
-}
 .board-table-tool-preview {
   width: 100%;
   border-collapse: collapse;

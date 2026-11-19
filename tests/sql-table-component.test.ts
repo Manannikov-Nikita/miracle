@@ -29,11 +29,13 @@ function Harness({
   onKeyDown,
   initialSpec,
   card = false,
+  allowReaderSort = false,
 }: {
   editable?: boolean;
   onKeyDown?: () => void;
   initialSpec?: VisualTableSpec;
   card?: boolean;
+  allowReaderSort?: boolean;
 }) {
   const [table, setTable] = useState(
     () => initialSpec ?? createEmptyVisualTable(),
@@ -43,6 +45,7 @@ function Harness({
   const view = createElement(SqlTableView, {
     spec: table,
     editable,
+    allowReaderSort,
     onChange: setTable,
   });
   return createElement(
@@ -229,6 +232,21 @@ it("keeps the read-only table free of mutating controls", async () => {
   expect(button("Добавить столбец")).toBeUndefined();
   expect(button("Отменить изменение таблицы")).toBeUndefined();
   expect(host.querySelector('[aria-label="Тип нового столбца"]')).toBeNull();
+});
+it("sorts a read-only SQL grid for the viewer without changing the board", async () => {
+  await act(async () =>
+    root.render(
+      createElement(Harness, { editable: false, allowReaderSort: true }),
+    ),
+  );
+  const column = current.columns[0];
+  await act(async () => button(`Сортировка: ${column.name}`).click());
+  expect(evaluate.mock.lastCall?.[0].table.sort).toEqual({
+    columnId: column.id,
+    direction: "asc",
+  });
+  expect(current.sort).toBeUndefined();
+  expect(button(`Редактировать столбец ${column.name}`)).toBeUndefined();
 });
 it("does not let a cell-level keyboard event bubble to the board", async () => {
   const key = vi.fn();

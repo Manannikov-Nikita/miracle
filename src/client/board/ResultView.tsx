@@ -8,10 +8,7 @@ import {
   Suspense,
   type ComponentProps,
 } from "react";
-import {
-  createResultVisualTable,
-  type VisualTableSpec,
-} from "../../shared/visual-table";
+import type { VisualTableSpec } from "../../shared/visual-table";
 import type {
   Cell,
   ChartMetricStyle,
@@ -31,7 +28,7 @@ import { isNumericColumn } from "./model";
 import BoardChartPlot from "./BoardChartPlot";
 import ChartLoadFrame from "./ChartLoadFrame";
 import TableView from "./TableView";
-import { useBoardTableMenu } from "./board-table-menu";
+import { resolveBoardSqlTable, savedBoardSqlTable } from "./board-sql-table";
 import ChartTypePicker from "./ChartTypePicker";
 import HistogramBinCount from "./HistogramBinCount";
 import type { CustomChartSpec } from "../../shared/custom-charts";
@@ -610,7 +607,6 @@ export default function ResultView({
   visualTable,
   visualTableEnabled,
   onVisualTableChange,
-  onVisualTableToggle,
 }: {
   boardId?: string;
   nodeId?: string;
@@ -628,7 +624,6 @@ export default function ResultView({
   visualTable?: VisualTableSpec;
   visualTableEnabled?: boolean;
   onVisualTableChange?: (table: VisualTableSpec) => void;
-  onVisualTableToggle?: (enabled: boolean, table?: VisualTableSpec) => void;
 }) {
   const [result, setResult] = useState<ResultSet | null>(null);
   const [rows, setRows] = useState<Cell[][]>([]);
@@ -636,7 +631,30 @@ export default function ResultView({
   const error = failure?.id === id ? failure.error : undefined;
   const [retry, setRetry] = useState(0);
   const [showCustomTable, setShowCustomTable] = useState(false);
-  const [visualError, setVisualError] = useState("");
+  const [unsupportedSource, setUnsupportedSource] = useState<string>();
+  const savedGrid = presentationBackground
+    ? visualTableEnabled
+      ? visualTable
+      : undefined
+    : savedBoardSqlTable(
+        { visualTable, visualTableEnabled, table, visibleColumns },
+        result ?? undefined,
+      );
+  const gridSpec = useMemo(() => {
+    if (view !== "table" || result?.id !== id) return;
+    if (presentationBackground) return savedGrid;
+    if (!savedGrid && unsupportedSource === id) return;
+    return resolveBoardSqlTable(result, savedGrid, table, visibleColumns);
+  }, [
+    view,
+    result,
+    id,
+    presentationBackground,
+    savedGrid,
+    table,
+    visibleColumns,
+    unsupportedSource,
+  ]);
   useEffect(() => setShowCustomTable(false), [id, view, boardId, nodeId]);
   useEffect(() => {
     let live = true;
@@ -659,25 +677,6 @@ export default function ResultView({
       live = false;
     };
   }, [id, retry]);
-  const canEnableFormulas = Boolean(
-    view === "table" &&
-    onVisualTableToggle &&
-    result?.id === id &&
-    !error &&
-    !(visualTableEnabled && visualTable),
-  );
-  function enableFormulas() {
-    if (!result || !onVisualTableToggle) return;
-    try {
-      onVisualTableToggle(true, visualTable ?? createResultVisualTable(result));
-      setVisualError("");
-    } catch (error) {
-      setVisualError((error as Error).message);
-    }
-  }
-  const inTableCard = useBoardTableMenu(
-    canEnableFormulas ? [{ label: "Формулы", onSelect: enableFormulas }] : [],
-  );
   if (view === "custom" && !showCustomTable) {
     if (!customChart || !boardId || !nodeId)
       return (
@@ -734,45 +733,33 @@ export default function ResultView({
     <div className="board-loading" role="status">
       Загрузка снимка…
     </div>
-  ) : view === "table" && visualTableEnabled && visualTable ? (
+  ) : gridSpec ? (
     <Suspense fallback={<div className="board-loading">Загрузка таблицы…</div>}>
       <SqlTableView
         key={`${boardId}:${nodeId}`}
-        spec={visualTable}
+        spec={gridSpec}
         result={result}
         editable={!!onVisualTableChange}
         onChange={onVisualTableChange}
         presentationBackground={presentationBackground}
-        onExit={
-          onVisualTableToggle ? () => onVisualTableToggle(false) : undefined
+        allowReaderSort={!presentationBackground}
+        onUnsupportedSource={
+          !presentationBackground && !savedGrid
+            ? () => setUnsupportedSource(id)
+            : undefined
         }
       />
     </Suspense>
   ) : (
-    <div className="board-table-with-formulas">
-      {canEnableFormulas && (visualError || !inTableCard) && (
-        <div className="board-table-formulas-toggle">
-          {visualError && <span role="alert">{visualError}</span>}
-          {!inTableCard && (
-            <button
-              type="button"
-              onClick={enableFormulas}
-              title="Редактировать значения и формулы над исходным снимком SQL"
-            >
-              ƒ Формулы
-            </button>
-          )}
-        </div>
-      )}
-      <TableView
-        key={id}
-        result={result}
-        initialRows={rows}
-        spec={table}
-        visibleColumns={visibleColumns}
-        onChange={onTableChange}
-      />
-    </div>
+    <TableView
+      key={id}
+      boardGrid={!presentationBackground}
+      result={result}
+      initialRows={rows}
+      spec={table}
+      visibleColumns={visibleColumns}
+      onChange={onTableChange}
+    />
   );
   return view === "custom" ? (
     <div className="board-custom-table-preview">

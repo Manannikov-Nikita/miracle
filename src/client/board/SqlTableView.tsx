@@ -8,14 +8,7 @@ import {
   type ClipboardEvent,
   type KeyboardEvent,
 } from "react";
-import {
-  AllCommunityModule,
-  createGrid,
-  ModuleRegistry,
-  themeQuartz,
-  type ColDef,
-  type GridApi,
-} from "ag-grid-community";
+import { createGrid, type ColDef, type GridApi } from "ag-grid-community";
 import {
   ArrowCounterClockwise,
   ArrowClockwise,
@@ -24,6 +17,7 @@ import {
   CaretRight,
   Code,
   Funnel,
+  Copy,
   Plus,
   Trash,
   SlidersHorizontal,
@@ -33,6 +27,7 @@ import {
 import type { ResultSet } from "../../shared/types";
 import {
   createResultVisualTable,
+  VISUAL_TABLE_VALUE_UNSUPPORTED,
   canEditVisualTableCell,
   isVisualTableSourceCell,
   renameVisualTableColumn,
@@ -51,18 +46,21 @@ import SqlTableColumnEditor, {
   type SqlTableColumnDraft,
 } from "./SqlTableColumnEditor";
 import { SqlTableHeader, type SqlTableHeaderOptions } from "./SqlTableHeader";
+import { boardTableGridOptions } from "./board-table-grid";
 import { parseSqlTableCell, formatSqlTableCell } from "./sql-table-model";
 import { useVisualTableEvaluation } from "./useVisualTableEvaluation";
+import { writeClipboardText } from "../clipboard-text";
+import { visualTableMarkdown } from "./visual-table-markdown";
 import "./sql-table.css";
 
-ModuleRegistry.registerModules([AllCommunityModule]);
 type Props = {
   spec: VisualTableSpec;
   result?: ResultSet;
   editable?: boolean;
   presentationBackground?: string;
   onChange?: (spec: VisualTableSpec) => void;
-  onExit?: () => void;
+  allowReaderSort?: boolean;
+  onUnsupportedSource?: () => void;
 };
 type HistoryEntry = { before: VisualTableSpec; after: VisualTableSpec };
 const columnEditorOpened = "miracle:column-editor-opened";
@@ -81,8 +79,25 @@ const filterOps = {
 };
 
 export default function SqlTableView(props: Props) {
-  const { spec, result, presentationBackground, onExit } = props;
+  const {
+    result,
+    presentationBackground,
+    allowReaderSort = false,
+    onUnsupportedSource,
+  } = props;
   const editable = Boolean(props.editable && props.onChange);
+  const [readerSort, setReaderSort] = useState<{
+    scope: string;
+    sort: VisualTableSpec["sort"];
+  }>();
+  const sortScope = JSON.stringify([
+    props.spec.sourceResultSetId,
+    props.spec.sort,
+  ]);
+  const spec =
+    !editable && allowReaderSort && readerSort?.scope === sortScope
+      ? { ...props.spec, sort: readerSort.sort }
+      : props.spec;
   const [expanded, setExpanded] = useState(false);
   const [showSql, setShowSql] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
@@ -97,6 +112,7 @@ export default function SqlTableView(props: Props) {
   const [filterValue, setFilterValue] = useState("");
   const [selectedRow, setSelectedRow] = useState<string>();
   const [rowNotice, setRowNotice] = useState<string>();
+  const [copying, setCopying] = useState(false);
   const pendingRow = useRef<string | undefined>(undefined);
   const [, historyTick] = useState(0);
   const history = useRef<HistoryEntry[]>([]),
@@ -112,8 +128,8 @@ export default function SqlTableView(props: Props) {
   }, []);
   const trigger = useRef<HTMLButtonElement>(null),
     focusColumn = useRef<string | undefined>(undefined);
-  const latest = useRef({ ...props, editable, editingColumn });
-  latest.current = { ...props, editable, editingColumn };
+  const latest = useRef({ ...props, spec, editable, editingColumn, sortScope });
+  latest.current = { ...props, spec, editable, editingColumn, sortScope };
   useLayoutEffect(() => {
     const board = mountedHost?.closest(".board-workspace");
     if (!board) return;
@@ -142,6 +158,10 @@ export default function SqlTableView(props: Props) {
     [claimColumnEditor],
   );
   const evaluation = useVisualTableEvaluation(spec, offset);
+  useEffect(() => {
+    if (evaluation.errorCode === VISUAL_TABLE_VALUE_UNSUPPORTED)
+      onUnsupportedSource?.();
+  }, [evaluation.errorCode, onUnsupportedSource]);
   const mismatch = Boolean(
     result && spec.sourceResultSetId && result.id !== spec.sourceResultSetId,
   );
@@ -253,22 +273,26 @@ export default function SqlTableView(props: Props) {
           },
           definition: column,
           editable: latest.current.editable,
+          sortable: latest.current.editable || latest.current.allowReaderSort,
           direction:
             latest.current.spec.sort?.columnId === column.id
               ? latest.current.spec.sort.direction
               : undefined,
           selected: latest.current.editingColumn === column.id,
           openEditor: () => openColumnEditor(column.id),
-          sort: () =>
-            change((current) => ({
-              ...current,
-              sort:
-                current.sort?.columnId !== column.id
-                  ? { columnId: column.id, direction: "asc" }
-                  : current.sort.direction === "asc"
-                    ? { columnId: column.id, direction: "desc" }
-                    : undefined,
-            })),
+          sort: () => {
+            const current = latest.current;
+            const previous = current.spec.sort;
+            const sort: VisualTableSpec["sort"] =
+              previous?.columnId !== column.id
+                ? { columnId: column.id, direction: "asc" }
+                : previous.direction === "asc"
+                  ? { columnId: column.id, direction: "desc" }
+                  : undefined;
+            if (current.editable) change((table) => ({ ...table, sort }));
+            else if (current.allowReaderSort)
+              setReaderSort({ scope: current.sortScope, sort });
+          },
         },
         width: column.width ?? (column.formula ? 210 : 160),
         flex: column.width ? undefined : 1,
@@ -338,19 +362,7 @@ export default function SqlTableView(props: Props) {
   useLayoutEffect(() => {
     if (!mountedHost) return;
     const api = createGrid<VisualTableRow>(mountedHost, {
-      theme: themeQuartz.withParams({
-        backgroundColor: "var(--sql-table-bg)",
-        foregroundColor: "var(--sql-table-text)",
-        headerBackgroundColor:
-          "var(--sql-table-header-bg, var(--sql-table-raised))",
-        borderColor: "var(--sql-table-border)",
-        accentColor: "var(--sql-table-accent)",
-        chromeBackgroundColor: "var(--sql-table-raised)",
-        fontFamily: "var(--font-sans, system-ui, sans-serif)",
-        fontSize: 12,
-        spacing: 4,
-        wrapperBorderRadius: 0,
-      }),
+      ...boardTableGridOptions,
       columnDefs: definitions(),
       rowData: [],
       getRowId: (p) => p.data.id,
@@ -371,14 +383,8 @@ export default function SqlTableView(props: Props) {
         suppressMovable: true,
         suppressHeaderMenuButton: true,
       },
-      headerHeight: 36,
-      rowHeight: 30,
       readOnlyEdit: true,
       stopEditingWhenCellsLoseFocus: true,
-      enableCellTextSelection: true,
-      animateRows: false,
-      tooltipShowDelay: 300,
-      localeText: { noRowsToShow: "Нет строк", loadingOoo: "Загрузка…" },
       onCellEditRequest: (event) => {
         if (event.data && !event.node.rowPinned)
           editCell(event.data.id, event.column.getColId(), event.newValue);
@@ -657,9 +663,30 @@ export default function SqlTableView(props: Props) {
   };
   const toggleFilters = () => setShowFilters((shown) => !shown);
   const toggleSql = () => setShowSql((shown) => !shown);
+  const copyDisabled =
+    !evaluation.data || evaluation.busy || evaluation.stale || copying;
+  async function copyMarkdown() {
+    if (!evaluation.data || copyDisabled) return;
+    setCopying(true);
+    try {
+      await writeClipboardText(visualTableMarkdown(spec, evaluation.data));
+      setRowNotice("Скопировано в Markdown");
+    } catch {
+      setRowNotice("Не удалось скопировать таблицу");
+    } finally {
+      setCopying(false);
+    }
+  }
   const menuItems: BoardTableMenuItem[] = [];
   if (!presentationBackground && !expanded) {
-    menuItems.push({ label: "Развернуть таблицу", onSelect: expand });
+    menuItems.push(
+      { label: "Развернуть таблицу", onSelect: expand },
+      {
+        label: "Скопировать таблицу в Markdown",
+        disabled: copyDisabled,
+        onSelect: copyMarkdown,
+      },
+    );
     if (editable) {
       menuItems.push(
         { label: "Добавить строку", onSelect: addRow, disabled: !canAddRow },
@@ -702,7 +729,6 @@ export default function SqlTableView(props: Props) {
       onSelect: toggleSql,
       checked: showSql,
     });
-    if (onExit) menuItems.push({ label: "Обычный вид", onSelect: onExit });
   }
   const boardCard = useBoardTableMenu(menuItems);
   const inlineControls = !boardCard || expanded;
@@ -810,6 +836,14 @@ export default function SqlTableView(props: Props) {
           >
             <Code size={16} />
           </button>
+          <button
+            onClick={copyMarkdown}
+            disabled={copyDisabled}
+            aria-label="Скопировать таблицу в Markdown"
+            title="Скопировать таблицу в Markdown"
+          >
+            <Copy size={15} />
+          </button>
           {!expanded && (
             <button
               ref={trigger}
@@ -818,15 +852,6 @@ export default function SqlTableView(props: Props) {
               title="Развернуть таблицу"
             >
               <ArrowsOut size={15} />
-            </button>
-          )}
-          {onExit && (
-            <button
-              className="sql-table-exit"
-              onClick={onExit}
-              title="Вернуться к настройкам обычной таблицы"
-            >
-              Обычный вид
             </button>
           )}
         </div>
@@ -989,7 +1014,7 @@ export default function SqlTableView(props: Props) {
                 ? `${spec.filters?.length ? "После фильтров" : "Строк"}: ${evaluation.data.totalRowCount.toLocaleString("ru-RU")}`
                 : "Загрузка…"}
           </span>
-          {spec.sourceResultSetId && (
+          {spec.sourceResultSetId && inlineControls && (
             <span
               className="sql-table-source-legend"
               title="Исходные значения SQL защищены от редактирования"

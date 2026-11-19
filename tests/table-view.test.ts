@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { getGridApi } from "ag-grid-community";
 import type { Cell, ResultSet } from "../src/shared/types";
 import type { TableSpec } from "../src/shared/tableTypes";
 import TableView from "../src/client/board/TableView";
@@ -106,6 +107,85 @@ describe("table snapshot rendering", () => {
   function names() {
     return bodyRows().map((row) => row.querySelector("td")?.textContent);
   }
+
+  it("renders a saved pivot and its formatting in the board grid and allows read-only sorting", async () => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+        unobserve() {}
+      },
+    );
+    const result = resultSet(3);
+    result.columns.push({ id: "period", name: "Период", type: "String" });
+    const rows: Cell[][] = [
+      ["B", "1250.50", "Q1"],
+      ["A", "15", "Q1"],
+      ["A", "20", "Q2"],
+    ];
+    const spec: TableSpec = {
+      ...createTableSpec(result.columns),
+      pivot: {
+        row: "name",
+        column: "period",
+        value: "value",
+        aggregate: "sum",
+      },
+      columns: {
+        name: { label: "Клиент", width: 140 },
+        value: { format: "currency", currency: "RUB" },
+      },
+      frozenColumns: 1,
+    };
+    vi.mocked(api).mockResolvedValue({ result, rows });
+    await act(async () => {
+      await import("../src/client/board/SnapshotTableGrid");
+      root.render(
+        createElement(TableView, {
+          boardGrid: true,
+          result,
+          initialRows: rows,
+          spec,
+        }),
+      );
+    });
+    const headings = () =>
+      [...container.querySelectorAll(".sql-table-column-name")].map(
+        (el) => el.textContent,
+      );
+    await vi.waitFor(() => expect(headings()).toContain("Клиент"));
+    expect(headings()).toEqual(expect.arrayContaining(["Q1", "Q2"]));
+    const grid = getGridApi(
+      container.querySelector<HTMLElement>(".ag-root-wrapper")!,
+    )!;
+    expect(grid.getColumn("name")?.getColDef().pinned).toBe("left");
+    const q1 = grid
+      .getColumns()!
+      .find((col) => col.getColDef().headerName === "Q1")!;
+    expect(
+      grid.getCellValue({
+        rowNode: grid.getDisplayedRowAtIndex(0)!,
+        colKey: q1,
+        useFormatter: true,
+      }),
+    ).toBe("₽1,250.50");
+    expect(container.querySelector("thead")).toBeNull();
+    expect(container.textContent).toContain("Строк: 2");
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="Сортировка: Клиент"]')!
+        .click(),
+    );
+    expect(spec.sort).toBeUndefined();
+    await vi.waitFor(() =>
+      expect(
+        container.querySelector('[aria-label="Сортировка: Клиент"]')
+          ?.textContent,
+      ).toBe("↑"),
+    );
+    expect(uncaught).toEqual([]);
+  });
 
   it("copies the full formatted and filtered table as Markdown, not just its page", async () => {
     const result = resultSet(205);

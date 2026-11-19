@@ -1,12 +1,12 @@
 import type { IHeaderParams } from "ag-grid-community";
-import type { VisualTableColumn } from "../../shared/visual-table";
 
 export type SqlTableHeaderOptions = {
-  definition: VisualTableColumn;
+  definition: { id: string; name: string };
   editable: boolean;
+  sortable?: boolean;
   selected?: boolean;
   direction?: "asc" | "desc";
-  openEditor: () => void;
+  openEditor?: () => void;
   sort: () => void;
   register?: (header: SqlTableHeader) => void;
   unregister?: (header: SqlTableHeader) => void;
@@ -30,10 +30,10 @@ export class SqlTableHeader {
     this.name.dataset.columnName = params.definition.id;
     if (this.name instanceof HTMLButtonElement) {
       this.name.type = "button";
-      this.name.addEventListener("click", () => this.params.openEditor());
+      this.name.addEventListener("click", () => this.params.openEditor?.());
     }
     title.append(this.name);
-    if (params.editable) {
+    if (params.sortable ?? params.editable) {
       // AG Grid places its resize target beside the custom header content.
       params.eGridHeader
         .querySelector(".ag-header-cell-resize")
@@ -68,6 +68,14 @@ export class SqlTableHeader {
       );
     }
     if (this.sort) {
+      this.params.eGridHeader.setAttribute(
+        "aria-sort",
+        this.params.direction === "asc"
+          ? "ascending"
+          : this.params.direction === "desc"
+            ? "descending"
+            : "none",
+      );
       this.sort.textContent =
         this.params.direction === "asc"
           ? "↑"
@@ -89,7 +97,8 @@ export class SqlTableHeader {
   refresh(params: HeaderParams) {
     if (
       params.definition.id !== this.params.definition.id ||
-      params.editable !== this.params.editable
+      params.editable !== this.params.editable ||
+      params.sortable !== this.params.sortable
     )
       return false;
     this.params = params;

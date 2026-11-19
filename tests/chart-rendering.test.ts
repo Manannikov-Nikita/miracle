@@ -237,8 +237,9 @@ describe("chart settings validation lifecycle", () => {
     ).toBeTruthy();
     await render({ ...valid, y: [] });
     expect(container.querySelector(".bk-chart")).toBeNull();
+    await import("../src/client/board/SnapshotTableGrid");
     await render(scatter, "table");
-    expect(container.querySelector("table")).toBeTruthy();
+    expect(container.querySelector('[role="grid"]')).toBeTruthy();
     await render(scatter);
     expect(observers.size).toBeGreaterThan(0);
     await act(async () => root.render(null));

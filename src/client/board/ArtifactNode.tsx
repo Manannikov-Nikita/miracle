@@ -132,16 +132,8 @@ const ArtifactResult = memo(function ArtifactResult({
       visualTableEnabled={data.visualTableEnabled}
       onVisualTableChange={
         inlineEditable
-          ? (visualTable) => actions.update(id, { visualTable })
-          : undefined
-      }
-      onVisualTableToggle={
-        inlineEditable
-          ? (enabled, visualTable) =>
-              actions.update(id, {
-                visualTableEnabled: enabled,
-                ...(visualTable ? { visualTable } : {}),
-              })
+          ? (visualTable) =>
+              actions.update(id, { visualTable, visualTableEnabled: true })
           : undefined
       }
       onMetadata={actions.metadata}

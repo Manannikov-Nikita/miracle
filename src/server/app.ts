@@ -1360,10 +1360,12 @@ export async function buildApp(
           limit: input.limit,
         });
       } catch (error) {
-        const status = (error as { statusCode?: number }).statusCode;
+        const failure = error as Error & { statusCode?: number; code?: string };
+        const status = failure.statusCode;
         throw err(
           status && [404, 408, 422, 429].includes(status) ? status : 422,
-          (error as Error).message,
+          failure.message,
+          failure.code,
         );
       } finally {
         pendingVisualTableEvaluations--;

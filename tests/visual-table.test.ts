@@ -7,6 +7,7 @@ import {
   renameVisualTableColumn,
   setVisualTableCell,
   visualTableSpecSchema,
+  VISUAL_TABLE_VALUE_UNSUPPORTED,
 } from "../src/shared/visual-table";
 import type { ResultSet } from "../src/shared/types";
 
@@ -240,6 +241,23 @@ describe("DuckDB visual transformations", () => {
     expect(output.rows.map((r) => r.id)).toEqual(["one"]);
     expect(String(output.summaries.amount)).toBe("7800");
   });
+  it("keeps equal sorted values in snapshot order across page boundaries", async () => {
+    const snapshot = { ...result, rowCount: 14 };
+    const table = createResultVisualTable(snapshot);
+    table.sort = { columnId: table.columns[0].id, direction: "asc" };
+    const output = await evaluateVisualTable({
+      table,
+      source: {
+        result: snapshot,
+        rows: Array.from({ length: 14 }, (_, i) => [1, i]),
+      },
+      offset: 9,
+      limit: 3,
+    });
+    expect(output.rows.map((row) => row.id)).toEqual(
+      [9, 10, 11].map((i) => `${snapshot.id}:${i}`),
+    );
+  });
   it("evaluates window aggregates and parameterizes quoted scalar strings", async () => {
     const table = manual();
     table.columns.push({
@@ -303,7 +321,10 @@ describe("DuckDB visual transformations", () => {
           ],
         },
       }),
-    ).rejects.toThrow(/точност/);
+    ).rejects.toMatchObject({
+      code: VISUAL_TABLE_VALUE_UNSUPPORTED,
+      message: expect.stringMatching(/точност/),
+    });
   });
   it.each([
     "read_csv('/etc/passwd')",

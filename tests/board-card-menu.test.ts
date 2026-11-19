@@ -173,7 +173,7 @@ it("updates registered table commands as the grid changes, including submenus an
     return [
       createElement(Commands, {
         key: "wrapper",
-        items: [{ label: "Формулы", checked: true }],
+        items: [{ label: "Фильтры таблицы", checked: true }],
       }),
       createElement(Commands, {
         key: "grid",

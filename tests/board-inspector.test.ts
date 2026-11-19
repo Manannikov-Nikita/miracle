@@ -10,7 +10,10 @@ import {
 } from "../src/client/board/tableModel";
 import type { BoardNode, ResultSet, TableSpec } from "../src/shared/types";
 import type { TableColumnOptions } from "../src/shared/tableTypes";
-import { createEmptyVisualTable } from "../src/shared/visual-table";
+import {
+  createEmptyVisualTable,
+  createResultVisualTable,
+} from "../src/shared/visual-table";
 
 // Chart settings read the full saved table to discover columns produced by pivot.
 vi.mock("../src/client/api", () => ({
@@ -576,6 +579,37 @@ describe("board inspector settings integration", () => {
       expect(current.data.visibleColumns).toEqual(["month"]);
     },
   );
+
+  it.each([true, false])(
+    "uses the saved grid's settings regardless of the legacy enabled flag %s",
+    async (enabled) => {
+      const snapshot = { ...result, id: crypto.randomUUID() };
+      const node = createResultNode(snapshot);
+      node.data.visualTable = createResultVisualTable(snapshot);
+      node.data.visualTableEnabled = enabled;
+      await render(node, { result: snapshot });
+      expect(
+        container.querySelector(".board-inspector-hint")?.textContent,
+      ).toContain("Формулы");
+      expect(
+        container.querySelector('[aria-label="Раздел настроек таблицы"]'),
+      ).toBeNull();
+      expect(button("Таблица").getAttribute("aria-pressed")).toBe("true");
+      expect(button("График").disabled).toBe(false);
+    },
+  );
+
+  it("keeps active snapshot settings when an old board also contains a disabled formula sheet", async () => {
+    const node = fixture("table");
+    const snapshot = { ...result, id: crypto.randomUUID() };
+    node.data.visualTable = createResultVisualTable(snapshot);
+    node.data.visualTableEnabled = false;
+    await render(node, { result: snapshot });
+    expect(
+      container.querySelector('[aria-label="Раздел настроек таблицы"]'),
+    ).not.toBeNull();
+    expect(container.querySelector(".board-inspector-hint")).toBeNull();
+  });
 
   it("edits the graph while preserving the independent table configuration", async () => {
     const node = fixture();

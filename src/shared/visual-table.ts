@@ -57,6 +57,7 @@ export interface VisualTableResult {
   parameters: VisualTableScalar[];
   elapsedMs: number;
 }
+export const VISUAL_TABLE_VALUE_UNSUPPORTED = "VISUAL_TABLE_VALUE_UNSUPPORTED";
 export const VISUAL_TABLE_LIMITS = {
   columns: 100,
   manualRows: 1000,

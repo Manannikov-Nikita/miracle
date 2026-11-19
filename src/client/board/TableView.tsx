@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useEffect,
   useMemo,
   useRef,
@@ -14,11 +16,7 @@ import {
   MarkdownLogo,
 } from "@phosphor-icons/react";
 import type { Cell, ResultSet } from "../../shared/types";
-import type {
-  TableColor,
-  TableSpec,
-  TableViewColumn,
-} from "../../shared/tableTypes";
+import type { TableSpec, TableViewColumn } from "../../shared/tableTypes";
 import { getResultRows } from "../api";
 import { ErrorBox } from "../components/UI";
 import { cellText, isNumericColumn } from "./model";
@@ -26,31 +24,21 @@ import {
   buildTable,
   createTableSpec,
   formatTableCell,
+  formatTableSummary,
+  summaryNames,
+  tablePalette,
   tableBarPercent,
 } from "./tableModel";
 import { acquireTableSnapshot } from "./tableSnapshot";
 import { tableToMarkdown } from "../../shared/markdown-table";
 import { writeClipboardText } from "../clipboard-text";
 import { useBoardTableMenu } from "./board-table-menu";
+import BoardTableSurface from "./BoardTableSurface";
 import "./table-view.css";
 
-const pageSize = 200;
-const palette: Record<TableColor, string> = {
-  green: "#91cbb3",
-  yellow: "#e7bd7e",
-  red: "#ef9c9c",
-  blue: "#91b5ff",
-  purple: "#c5a4eb",
-};
-const summaryNames = {
-  sum: "Σ",
-  avg: "Среднее",
-  min: "Мин",
-  max: "Макс",
-  count: "Кол-во",
-  none: "",
-};
+const SnapshotTableGrid = lazy(() => import("./SnapshotTableGrid"));
 
+const pageSize = 200;
 function contentKey(value: unknown) {
   return JSON.stringify(value, (_key, part) =>
     part && typeof part === "object" && !Array.isArray(part)
@@ -69,9 +57,11 @@ export default function TableView({
   spec: savedSpec,
   visibleColumns,
   onChange,
+  boardGrid = false,
 }: {
   result: ResultSet;
   initialRows: Cell[][];
+  boardGrid?: boolean;
   spec?: TableSpec;
   visibleColumns?: string[];
   onChange?: (spec: TableSpec) => void;
@@ -113,6 +103,7 @@ export default function TableView({
       (c) => (c.summary && c.summary !== "none") || c.display === "bar",
     ),
   );
+  const [expanded, setExpanded] = useState(false);
   const [offset, setOffset] = useState(0);
   const [rows, setRows] = useState<Cell[][]>(initialRows);
   const [busy, setBusy] = useState(false);
@@ -124,11 +115,10 @@ export default function TableView({
   const [loadedFull, setLoadedFull] = useState(false);
   const [loadedOffset, setLoadedOffset] = useState(0);
   const [loadedId, setLoadedId] = useState(result.id);
-  const host = useRef<HTMLDivElement>(null);
+  const [host, setHost] = useState<HTMLDivElement | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const element = host.current;
-    if (!element) return;
+    if (!host) return;
     if (typeof IntersectionObserver === "undefined") {
       setVisible(true);
       return;
@@ -137,9 +127,9 @@ export default function TableView({
       (entries) => setVisible(entries.some((entry) => entry.isIntersecting)),
       { rootMargin: "100px" },
     );
-    observer.observe(element);
+    observer.observe(host);
     return () => observer.disconnect();
-  }, []);
+  }, [host]);
   useEffect(() => {
     setOffset(0);
     scroll.current?.scrollTo(0, 0);
@@ -214,13 +204,17 @@ export default function TableView({
     offset,
     Math.max(0, Math.floor((total - 1) / pageSize) * pageSize),
   );
-  const pageRows = full
-    ? (data?.rows.slice(safeOffset, safeOffset + pageSize) ?? [])
-    : (data?.rows ?? []);
+  const pageRows = useMemo(
+    () =>
+      full
+        ? (data?.rows.slice(safeOffset, safeOffset + pageSize) ?? [])
+        : (data?.rows ?? []),
+    [data, full, safeOffset],
+  );
   const columns = data?.columns ?? [];
   const rowHeight = spec.density === "comfortable" ? 38 : 28;
   const virtual = useVirtualizer({
-    count: pageRows.length,
+    count: boardGrid ? 0 : pageRows.length,
     getScrollElement: () => scroll.current,
     estimateSize: () => rowHeight,
     overscan: 6,
@@ -302,6 +296,14 @@ export default function TableView({
   const inTableCard = useBoardTableMenu(
     !failure && data && columns.length
       ? [
+          ...(boardGrid
+            ? [
+                {
+                  label: "Развернуть таблицу",
+                  onSelect: () => setExpanded(true),
+                },
+              ]
+            : []),
           {
             label: "Скопировать таблицу в Markdown",
             disabled: copying || busy,
@@ -310,10 +312,14 @@ export default function TableView({
         ]
       : [],
   );
-  return (
+  const content = (
     <div
-      className={`board-result table-view${spec.wrap ? " table-view-wrap" : ""}`}
-      ref={host}
+      className={
+        boardGrid
+          ? `board-sql-table ${inTableCard && onChange && !expanded ? "board-table-draggable-grid" : "nodrag"} nopan nowheel nokey`
+          : `board-result table-view${spec.wrap ? " table-view-wrap" : ""}`
+      }
+      ref={setHost}
       style={{ "--table-row-height": `${rowHeight}px` } as CSSProperties}
     >
       {failure ? (
@@ -352,179 +358,193 @@ export default function TableView({
         </div>
       ) : (
         <>
-          <div
-            className="board-table-scroll nowheel"
-            ref={scroll}
-            aria-busy={busy}
-          >
-            <table
-              style={{
-                width: columns.reduce((n, c) => n + width(c), 0),
-                minWidth: 0,
-              }}
+          {boardGrid ? (
+            <Suspense
+              fallback={<div className="board-loading">Загрузка таблицы…</div>}
             >
-              <colgroup>
-                {columns.map((column) => (
-                  <col key={column.id} style={{ width: width(column) }} />
-                ))}
-              </colgroup>
-              <thead>
-                <tr
-                  className={
-                    inTableCard && onChange
-                      ? "board-table-column-drag"
-                      : undefined
-                  }
-                >
-                  {columns.map((column, index) => (
-                    <th
-                      key={column.id}
-                      style={{
-                        ...cellStyle(column, index),
-                        zIndex: index < frozen ? 4 : 3,
-                      }}
-                      aria-sort={
-                        spec.sort?.column === column.id
-                          ? spec.sort.direction === "asc"
-                            ? "ascending"
-                            : "descending"
-                          : "none"
-                      }
-                    >
-                      <button
-                        className="table-header-sort"
-                        title={
-                          onChange
-                            ? "Сортировать таблицу"
-                            : "Сортировать для просмотра"
-                        }
-                        onClick={() => sort(column)}
-                      >
-                        <span>{column.options.label || column.name}</span>
-                        {spec.sort?.column === column.id &&
-                          (spec.sort.direction === "asc" ? (
-                            <CaretUp size={12} />
-                          ) : (
-                            <CaretDown size={12} />
-                          ))}
-                      </button>
-                      <small title={column.type}>{column.type}</small>
-                    </th>
+              <SnapshotTableGrid
+                data={data}
+                rows={pageRows}
+                spec={spec}
+                onSort={sort}
+                onResize={
+                  onChange
+                    ? (id, width) =>
+                        onChange({
+                          ...authoredSpec,
+                          columns: {
+                            ...authoredSpec.columns,
+                            [id]: { ...authoredSpec.columns?.[id], width },
+                          },
+                        })
+                    : undefined
+                }
+              />
+            </Suspense>
+          ) : (
+            <div
+              className="board-table-scroll nowheel"
+              ref={scroll}
+              aria-busy={busy}
+            >
+              <table
+                style={{
+                  width: columns.reduce((n, c) => n + width(c), 0),
+                  minWidth: 0,
+                }}
+              >
+                <colgroup>
+                  {columns.map((column) => (
+                    <col key={column.id} style={{ width: width(column) }} />
                   ))}
-                </tr>
-              </thead>
-              <tbody>
-                {top > 0 && (
-                  <tr aria-hidden="true" className="table-view-spacer">
-                    <td colSpan={columns.length} style={{ height: top }} />
-                  </tr>
-                )}
-                {items.map((item) => (
+                </colgroup>
+                <thead>
                   <tr
-                    key={item.key}
-                    data-index={item.index}
-                    ref={virtual.measureElement}
-                    className="table-view-row"
+                    className={
+                      inTableCard && onChange
+                        ? "board-table-column-drag"
+                        : undefined
+                    }
                   >
-                    {columns.map((column, index) => {
-                      const value = pageRows[item.index][index];
-                      const display = formatTableCell(
-                        value,
-                        column,
-                        column.options,
-                      );
-                      const color = display.color
-                        ? palette[display.color]
-                        : undefined;
-                      const mode = column.options.display;
-                      const range = data.ranges[column.id];
-                      return (
-                        <td
-                          key={column.id}
-                          style={{
-                            ...cellStyle(column, index),
-                            ...(mode === "color-text" && color
-                              ? { color }
-                              : {}),
-                            ...(mode === "color-background" && color
-                              ? {
-                                  backgroundColor: `color-mix(in srgb, ${color} 20%, #202329)`,
-                                }
-                              : {}),
-                          }}
-                          className={`${value === null ? "board-null " : ""}${index < frozen ? "table-cell-frozen" : ""}`}
-                          title={cellText(value)}
-                        >
-                          {mode === "bar" && range && value !== null && (
-                            <span
-                              aria-hidden="true"
-                              className="table-cell-bar"
-                              style={{
-                                width: `${tableBarPercent(value, range)}%`,
-                                backgroundColor: color ?? palette.blue,
-                              }}
-                            />
-                          )}
-                          <span className="table-cell-text">
-                            {display.text}
-                          </span>
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
-                {bottom > 0 && (
-                  <tr aria-hidden="true" className="table-view-spacer">
-                    <td colSpan={columns.length} style={{ height: bottom }} />
-                  </tr>
-                )}
-              </tbody>
-              {Object.keys(data.summaries).length > 0 && (
-                <tfoot>
-                  <tr>
                     {columns.map((column, index) => (
-                      <td key={column.id} style={cellStyle(column, index)}>
-                        {Object.hasOwn(data.summaries, column.id) && (
-                          <>
-                            <small>
-                              {summaryNames[column.options.summary ?? "none"]}
-                            </small>
-                            <span title={cellText(data.summaries[column.id])}>
-                              {
-                                formatTableCell(
-                                  data.summaries[column.id],
-                                  column,
-                                  {
-                                    ...column.options,
-                                    mappings: [],
-                                    format:
-                                      column.options.summary === "count"
-                                        ? "number"
-                                        : column.options.format,
-                                    ...(column.options.summary === "count"
-                                      ? { decimals: 0, prefix: "", suffix: "" }
-                                      : {}),
-                                  },
-                                ).text
-                              }
-                            </span>
-                          </>
-                        )}
-                      </td>
+                      <th
+                        key={column.id}
+                        style={{
+                          ...cellStyle(column, index),
+                          zIndex: index < frozen ? 4 : 3,
+                        }}
+                        aria-sort={
+                          spec.sort?.column === column.id
+                            ? spec.sort.direction === "asc"
+                              ? "ascending"
+                              : "descending"
+                            : "none"
+                        }
+                      >
+                        <button
+                          className="table-header-sort"
+                          title={
+                            onChange
+                              ? "Сортировать таблицу"
+                              : "Сортировать для просмотра"
+                          }
+                          onClick={() => sort(column)}
+                        >
+                          <span>{column.options.label || column.name}</span>
+                          {spec.sort?.column === column.id &&
+                            (spec.sort.direction === "asc" ? (
+                              <CaretUp size={12} />
+                            ) : (
+                              <CaretDown size={12} />
+                            ))}
+                        </button>
+                        <small title={column.type}>{column.type}</small>
+                      </th>
                     ))}
                   </tr>
-                </tfoot>
+                </thead>
+                <tbody>
+                  {top > 0 && (
+                    <tr aria-hidden="true" className="table-view-spacer">
+                      <td colSpan={columns.length} style={{ height: top }} />
+                    </tr>
+                  )}
+                  {items.map((item) => (
+                    <tr
+                      key={item.key}
+                      data-index={item.index}
+                      ref={virtual.measureElement}
+                      className="table-view-row"
+                    >
+                      {columns.map((column, index) => {
+                        const value = pageRows[item.index][index];
+                        const display = formatTableCell(
+                          value,
+                          column,
+                          column.options,
+                        );
+                        const color = display.color
+                          ? tablePalette[display.color]
+                          : undefined;
+                        const mode = column.options.display;
+                        const range = data.ranges[column.id];
+                        return (
+                          <td
+                            key={column.id}
+                            style={{
+                              ...cellStyle(column, index),
+                              ...(mode === "color-text" && color
+                                ? { color }
+                                : {}),
+                              ...(mode === "color-background" && color
+                                ? {
+                                    backgroundColor: `color-mix(in srgb, ${color} 20%, #202329)`,
+                                  }
+                                : {}),
+                            }}
+                            className={`${value === null ? "board-null " : ""}${index < frozen ? "table-cell-frozen" : ""}`}
+                            title={cellText(value)}
+                          >
+                            {mode === "bar" && range && value !== null && (
+                              <span
+                                aria-hidden="true"
+                                className="table-cell-bar"
+                                style={{
+                                  width: `${tableBarPercent(value, range)}%`,
+                                  backgroundColor: color ?? tablePalette.blue,
+                                }}
+                              />
+                            )}
+                            <span className="table-cell-text">
+                              {display.text}
+                            </span>
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                  {bottom > 0 && (
+                    <tr aria-hidden="true" className="table-view-spacer">
+                      <td colSpan={columns.length} style={{ height: bottom }} />
+                    </tr>
+                  )}
+                </tbody>
+                {Object.keys(data.summaries).length > 0 && (
+                  <tfoot>
+                    <tr>
+                      {columns.map((column, index) => (
+                        <td key={column.id} style={cellStyle(column, index)}>
+                          {Object.hasOwn(data.summaries, column.id) && (
+                            <>
+                              <small>
+                                {summaryNames[column.options.summary ?? "none"]}
+                              </small>
+                              <span title={cellText(data.summaries[column.id])}>
+                                {formatTableSummary(
+                                  data.summaries[column.id],
+                                  column,
+                                )}
+                              </span>
+                            </>
+                          )}
+                        </td>
+                      ))}
+                    </tr>
+                  </tfoot>
+                )}
+              </table>
+              {!pageRows.length && (
+                <p className="board-loading">
+                  {spec.filters?.length
+                    ? "Нет строк, подходящих под фильтры."
+                    : "В результате нет строк."}
+                </p>
               )}
-            </table>
-            {!pageRows.length && (
-              <p className="board-loading">
-                {spec.filters?.length
-                  ? "Нет строк, подходящих под фильтры."
-                  : "В результате нет строк."}
-              </p>
-            )}
-          </div>
-          <div className="board-table-footer">
+            </div>
+          )}
+          <div
+            className={boardGrid ? "sql-table-footer" : "board-table-footer"}
+          >
             <span
               title={
                 full
@@ -532,23 +552,29 @@ export default function TableView({
                   : "Сохранённый снимок запроса"
               }
             >
-              {total ? safeOffset + 1 : 0}–
-              {Math.min(safeOffset + pageRows.length, total)} из{" "}
-              {total.toLocaleString("ru-RU")}
-              {spec.pivot
-                ? " · сводная"
-                : spec.reshape
-                  ? ` · ${spec.reshape.kind}`
-                  : ""}
-              {spec.filters?.length
-                ? ` · от ${result.rowCount.toLocaleString("ru-RU")}`
-                : ""}
-              {busy ? " · загрузка" : ""}
+              {boardGrid ? (
+                `${spec.filters?.length ? "После фильтров" : "Строк"}: ${total.toLocaleString("ru-RU")}`
+              ) : (
+                <>
+                  {total ? safeOffset + 1 : 0}–
+                  {Math.min(safeOffset + pageRows.length, total)} из{" "}
+                  {total.toLocaleString("ru-RU")}
+                  {spec.pivot
+                    ? " · сводная"
+                    : spec.reshape
+                      ? ` · ${spec.reshape.kind}`
+                      : ""}
+                  {spec.filters?.length
+                    ? ` · от ${result.rowCount.toLocaleString("ru-RU")}`
+                    : ""}
+                  {busy ? " · загрузка" : ""}
+                </>
+              )}
             </span>
             <span className="table-copy-status" role="status">
               {copyStatus}
             </span>
-            {!inTableCard && (
+            {(!inTableCard || expanded) && (
               <button
                 type="button"
                 aria-label="Скопировать таблицу в Markdown"
@@ -576,6 +602,11 @@ export default function TableView({
                 >
                   <CaretLeft size={16} aria-hidden="true" />
                 </button>
+                {boardGrid && (
+                  <span>
+                    {safeOffset + 1}–{Math.min(safeOffset + pageSize, total)}
+                  </span>
+                )}
                 <button
                   disabled={safeOffset + pageSize >= total || busy}
                   aria-label="Следующая страница"
@@ -593,5 +624,12 @@ export default function TableView({
         </>
       )}
     </div>
+  );
+  return boardGrid ? (
+    <BoardTableSurface expanded={expanded} onClose={() => setExpanded(false)}>
+      {content}
+    </BoardTableSurface>
+  ) : (
+    content
   );
 }

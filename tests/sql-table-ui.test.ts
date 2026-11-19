@@ -11,6 +11,7 @@ import {
   formatSqlTableCell,
 } from "../src/client/board/sql-table-model";
 import { useVisualTableEvaluation } from "../src/client/board/useVisualTableEvaluation";
+import { visualTableMarkdown } from "../src/client/board/visual-table-markdown";
 
 const evaluate = vi.hoisted(() => vi.fn());
 vi.mock("../src/client/api", () => ({ evaluateVisualTable: evaluate }));
@@ -78,6 +79,20 @@ it("keeps exact numeric input and text whitespace without JS Number coercion", (
     ),
   ).toBe("9007199254740993,123456789");
 });
+it("copies every evaluated row in table order and with grid formatting", async () => {
+  const table = spec("1");
+  const firstPage = { ...response("1234.5"), totalRowCount: 2 };
+  evaluate.mockResolvedValueOnce({ ...response("0"), offset: 1 });
+  expect(await visualTableMarkdown(table, firstPage)).toBe(
+    "| Сумма |\n| --- |\n| 1\u00a0234,5 |\n| 0 |",
+  );
+  expect(evaluate).toHaveBeenCalledExactlyOnceWith({
+    table,
+    resultSetId: undefined,
+    offset: 1,
+    limit: 2000,
+  });
+});
 it("does not replace newer query data when an aborted older request resolves", async () => {
   const older = deferred<VisualTableResult>(),
     newer = deferred<VisualTableResult>();
@@ -110,8 +125,36 @@ it("keeps the last successful rows and marks them stale after a formula error", 
   expect(output.stale).toBe(true);
   expect(output.error).toContain("Ошибка");
 });
+it("limits simultaneous evaluations and skips cards removed while waiting", async () => {
+  const pending = deferred<VisualTableResult>();
+  evaluate.mockReturnValue(pending.promise);
+  const renderCards = (ids: number[]) =>
+    act(async () => {
+      root.render(
+        createElement(
+          "div",
+          null,
+          ids.map((id) =>
+            createElement(Harness, { key: id, table: spec(String(id)) }),
+          ),
+        ),
+      );
+    });
+  await renderCards([1, 2, 3, 4, 5]);
+  expect(evaluate).toHaveBeenCalledTimes(2);
+  await renderCards([1, 2, 3, 5]);
+  await act(async () => pending.resolve(response("0")));
+  expect(
+    evaluate.mock.calls.map(([{ table }]) => table.columns[0].formula),
+  ).toEqual(["1", "2", "3", "5"]);
+});
 it("aborts an evaluation when its table is unmounted", async () => {
-  evaluate.mockReturnValue(new Promise(() => {}));
+  evaluate.mockImplementation(
+    (_input, signal: AbortSignal) =>
+      new Promise((_resolve, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason)),
+      ),
+  );
   await act(async () => root.render(createElement(Harness, { table: spec() })));
   const signal = evaluate.mock.calls[0][1] as AbortSignal;
   await act(async () => root.render(null));

@@ -11,6 +11,7 @@ import {
   hasBoardCardHeading,
 } from "../../shared/board-card-heading";
 import TableSettings from "./TableSettings";
+import { savedBoardSqlTable } from "./board-sql-table";
 import { createTableSpec } from "./tableModel";
 import CustomChartDetails from "./CustomChartDetails";
 import MarkdownEditor from "./MarkdownEditor";
@@ -61,6 +62,11 @@ export default function Inspector({
   const firstField = useRef<HTMLInputElement>(null);
   const panel = useRef<HTMLElement>(null);
   const showCardHeadings = !presentation && hasBoardCardHeading(node.data);
+  const tableView =
+    node.data.kind === "result" && (node.data.view ?? "table") === "table";
+  const usesSavedGrid = presentation
+    ? node.data.visualTable && node.data.visualTableEnabled
+    : savedBoardSqlTable(node.data, result ?? undefined);
   useLayoutEffect(() => {
     const trigger = document.activeElement as HTMLElement | null;
     const element = panel.current;
@@ -340,30 +346,27 @@ export default function Inspector({
                 }}
               />
             )}
-            {(!node.data.view || node.data.view === "table") &&
-              node.data.visualTableEnabled && (
-                <p className="board-inspector-hint">
-                  Формулы, типы столбцов и итоги редактируются прямо в таблице.
-                  График использует исходный снимок и настройки обычной таблицы.
-                </p>
-              )}
-            {(!node.data.view || node.data.view === "table") &&
-              !node.data.visualTableEnabled &&
-              result && (
-                <TableSettings
-                  key={node.id}
-                  result={result}
-                  spec={
-                    node.data.table ??
-                    createTableSpec(result.columns, node.data.visibleColumns)
-                  }
-                  disabled={!editable}
-                  onChange={(table) => {
-                    if (editable)
-                      change({ ...node, data: { ...node.data, table } });
-                  }}
-                />
-              )}
+            {tableView && usesSavedGrid && (
+              <p className="board-inspector-hint">
+                Формулы, типы столбцов и итоги редактируются прямо в таблице.
+                График строится по исходному SQL-снимку.
+              </p>
+            )}
+            {tableView && !usesSavedGrid && result && (
+              <TableSettings
+                key={node.id}
+                result={result}
+                spec={
+                  node.data.table ??
+                  createTableSpec(result.columns, node.data.visibleColumns)
+                }
+                disabled={!editable}
+                onChange={(table) => {
+                  if (editable)
+                    change({ ...node, data: { ...node.data, table } });
+                }}
+              />
+            )}
             <details key={`source:${node.id}`} className="board-source-details">
               <summary>Источник</summary>
               <div className="board-source-content">
