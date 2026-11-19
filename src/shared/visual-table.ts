@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { Column, ResultSet } from "./types.js";
+import { tableColumnWidths } from "./tableTypes.js";
 import { isNumericColumn } from "./column-types.js";
 import { renameVisualFormulaReferences } from "./visual-table-formula.js";
 
@@ -151,7 +152,12 @@ export const visualTableSpecSchema: z.ZodType<VisualTableSpec> = z
             summary: z
               .enum(["none", "sum", "avg", "min", "max", "count"])
               .optional(),
-            width: z.number().int().min(60).max(2000).optional(),
+            width: z
+              .number()
+              .int()
+              .min(tableColumnWidths.visual.min)
+              .max(tableColumnWidths.visual.max)
+              .optional(),
           })
           .strict(),
       )
@@ -267,6 +273,59 @@ export const visualTableSpecSchema: z.ZodType<VisualTableSpec> = z
     )
       fail("Настройки и локальные правки таблицы превышают 1 MiB.");
   });
+// Earlier servers sometimes returned ZodError.message as a string over HTTP.
+// Restrict conversion to the issue format so database and network diagnostics survive.
+const serializedIssues = z
+  .array(
+    z.object({
+      code: z.enum([
+        "invalid_type",
+        "too_big",
+        "too_small",
+        "invalid_format",
+        "not_multiple_of",
+        "unrecognized_keys",
+        "invalid_union",
+        "invalid_key",
+        "invalid_element",
+        "invalid_value",
+        "custom",
+      ]),
+      path: z.array(z.union([z.string(), z.number().int()])),
+      message: z.string(),
+    }),
+  )
+  .nonempty();
+
+export function visualTableErrorMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  let issue: { code: string; path: PropertyKey[]; message: string } | undefined;
+  if (error instanceof z.ZodError) issue = error.issues[0];
+  else {
+    if (!message.trimStart().startsWith("[")) return message;
+    try {
+      const parsed = serializedIssues.safeParse(JSON.parse(message));
+      if (!parsed.success) return message;
+      issue = parsed.data[0];
+    } catch {
+      return message;
+    }
+  }
+  if (issue?.code === "custom") return issue.message;
+  switch (issue?.path.at(-1)) {
+    case "width":
+      return `Ширина столбца должна быть целым числом от ${tableColumnWidths.visual.min} до ${tableColumnWidths.visual.max} пикселей.`;
+    case "formula":
+      return "Сократите формулу до 2 000 символов.";
+    case "name":
+      return "Введите название столбца длиной от 1 до 200 символов.";
+    case "value":
+      return "Проверьте тип и длину введённого значения.";
+    default:
+      return "Проверьте параметры таблицы.";
+  }
+}
+
 export function visualTableSourceSchema(columns: Column[]): string {
   return JSON.stringify(columns.map((c) => [c.id, c.name, c.type]));
 }

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import type {
-  VisualTableResult,
-  VisualTableSpec,
+import {
+  visualTableErrorMessage,
+  type VisualTableResult,
+  type VisualTableSpec,
 } from "../../shared/visual-table";
 import { evaluateVisualTable } from "../api";
 
@@ -70,7 +71,7 @@ export function useVisualTableEvaluation(
               typeof error.code === "string"
                 ? error.code
                 : undefined,
-            message: error instanceof Error ? error.message : String(error),
+            message: visualTableErrorMessage(error),
           });
         }
       } finally {

@@ -9,6 +9,7 @@ import type {
   TableFormat,
   TableSpec,
 } from "../../shared/tableTypes";
+import { tableColumnWidths } from "../../shared/tableTypes";
 import {
   createTableSpec,
   tableReshapeIds,
@@ -474,8 +475,8 @@ function ColumnSettings({
             placeholder="Авто"
             numeric
             integer
-            min={80}
-            max={800}
+            min={tableColumnWidths.snapshot.min}
+            max={tableColumnWidths.snapshot.max}
             disabled={disabled}
             change={(width) =>
               change({ width: width ? Number(width) : undefined })

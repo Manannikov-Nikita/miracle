@@ -8,6 +8,7 @@ import {
 } from "./custom-chart-data.js";
 import { tableSpecSchema } from "../shared/table-schema.js";
 import {
+  visualTableErrorMessage,
   visualTableSpecSchema,
   VISUAL_TABLE_LIMITS,
 } from "../shared/visual-table.js";
@@ -350,9 +351,13 @@ export async function buildApp(
           .code(e.statusCode)
           .send({ error: e.message, code: e.code, details: e.details });
       if (e instanceof z.ZodError)
-        return reply
-          .code(400)
-          .send({ error: e.issues[0]?.message || "Некорректные данные" });
+        return reply.code(400).send({
+          error:
+            req.url.split("?")[0] === "/api/visual-table/evaluate" ||
+            e.issues[0]?.path.includes("visualTable")
+              ? visualTableErrorMessage(e)
+              : e.issues[0]?.message || "Некорректные данные",
+        });
       if (e.errcode === 2067 || e.errcode === 1555)
         return reply
           .code(409)
@@ -1364,7 +1369,7 @@ export async function buildApp(
         const status = failure.statusCode;
         throw err(
           status && [404, 408, 422, 429].includes(status) ? status : 422,
-          failure.message,
+          visualTableErrorMessage(error),
           failure.code,
         );
       } finally {

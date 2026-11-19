@@ -369,14 +369,12 @@ export default function TableView({
                 onSort={sort}
                 onResize={
                   onChange
-                    ? (id, width) =>
-                        onChange({
-                          ...authoredSpec,
-                          columns: {
-                            ...authoredSpec.columns,
-                            [id]: { ...authoredSpec.columns?.[id], width },
-                          },
-                        })
+                    ? (widths) => {
+                        const columns = { ...authoredSpec.columns };
+                        for (const [id, width] of widths)
+                          columns[id] = { ...columns[id], width };
+                        onChange({ ...authoredSpec, columns });
+                      }
                     : undefined
                 }
               />

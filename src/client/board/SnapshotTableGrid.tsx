@@ -6,7 +6,11 @@ import type {
   TableViewData,
 } from "../../shared/tableTypes";
 import type { Cell } from "../../shared/types";
-import { boardTableGridOptions } from "./board-table-grid";
+import { tableColumnWidths } from "../../shared/tableTypes";
+import {
+  boardTableGridOptions,
+  userResizedColumnWidths,
+} from "./board-table-grid";
 import { SqlTableHeader, type SqlTableHeaderOptions } from "./SqlTableHeader";
 import { cellText, isNumericColumn } from "./model";
 import {
@@ -30,7 +34,7 @@ export default function SnapshotTableGrid({
   rows: Cell[][];
   spec: TableSpec;
   onSort: (column: TableViewColumn) => void;
-  onResize?: (id: string, width: number) => void;
+  onResize?: (widths: ReadonlyMap<string, number>) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const grid = useRef<GridApi<Cell[]> | undefined>(undefined);
@@ -55,8 +59,8 @@ export default function SnapshotTableGrid({
             sort: () => callbacks.current.onSort(column),
           } satisfies SqlTableHeaderOptions,
           width: options.width ?? 160,
-          minWidth: options.width ? 80 : 130,
-          maxWidth: 800,
+          minWidth: options.width ? tableColumnWidths.snapshot.min : 130,
+          maxWidth: tableColumnWidths.snapshot.max,
           flex: options.width ? undefined : 1,
           pinned: index < (spec.frozenColumns ?? 0) ? "left" : null,
           wrapText: spec.wrap,
@@ -109,12 +113,13 @@ export default function SnapshotTableGrid({
         suppressMovable: true,
         suppressHeaderMenuButton: true,
       },
-      onColumnResized: ({ finished, source, column }) => {
-        if (finished && source === "uiColumnResized" && column)
-          callbacks.current.onResize?.(
-            column.getColId(),
-            column.getActualWidth(),
-          );
+      onColumnResized: (event) => {
+        if (!callbacks.current.onResize) return;
+        const widths = userResizedColumnWidths(
+          event,
+          tableColumnWidths.snapshot,
+        );
+        if (widths.size) callbacks.current.onResize(widths);
       },
     });
     grid.current = api;

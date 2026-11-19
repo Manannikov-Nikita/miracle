@@ -224,6 +224,48 @@ it("adds a manual row and keeps table undo and redo scoped to that definition", 
   await act(async () => button("Повторить изменение таблицы").click());
   expect(current.rows).toHaveLength(before + 1);
 });
+it("saves fractional user resizes as whole pixels in one undo step", async () => {
+  await act(async () => root.render(createElement(Harness, { card: true })));
+  const api = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
+  const [first, second] = current.columns;
+  const resize = (
+    widths: { key: string; newWidth: number }[],
+    finished = true,
+  ) =>
+    act(async () => {
+      const dispatched = new Promise<void>((resolve) => {
+        const done = () => {
+          api.removeEventListener("columnResized", done);
+          resolve();
+        };
+        api.addEventListener("columnResized", done);
+      });
+      api.setColumnWidths(widths, finished, "uiColumnResized");
+      await dispatched;
+    });
+  await resize([{ key: first.id, newWidth: 167.5 }], false);
+  expect(current.columns[0].width).toBeUndefined();
+  await resize([{ key: first.id, newWidth: 167.5 }]);
+  await vi.waitFor(() => expect(current.columns[0].width).toBe(168));
+  await resize([
+    { key: first.id, newWidth: 200.25 },
+    { key: second.id, newWidth: 153.75 },
+  ]);
+  await vi.waitFor(() =>
+    expect(current.columns.map((c) => c.width)).toEqual([200, 154, undefined]),
+  );
+  await openCardMenu();
+  await act(async () => menuItem("Отменить изменение таблицы")!.click());
+  expect(current.columns.map((c) => c.width)).toEqual([
+    168,
+    undefined,
+    undefined,
+  ]);
+  expect(api.getColumn(first.id)?.getMaxWidth()).toBe(2000);
+  expect(api.getColumn(first.id)?.getActualWidth()).toBe(168);
+  expect(api.getColumn(second.id)?.getFlex()).toBe(1);
+  expect(host.querySelector(".sql-table-error")).toBeNull();
+});
 it("keeps the read-only table free of mutating controls", async () => {
   await act(async () =>
     root.render(createElement(Harness, { editable: false })),
@@ -445,6 +487,45 @@ const sqlSpec = (): VisualTableSpec => ({
   rows: [{ id: "manual", values: { price: "30" } }],
   edits: [],
 });
+it("prevents submitting an invalid numeric filter without changing the grid", async () => {
+  await act(async () =>
+    root.render(createElement(Harness, { initialSpec: sqlSpec() })),
+  );
+  await act(async () => button("Фильтры таблицы").click());
+  const form = host.querySelector<HTMLFormElement>(".sql-table-filters form")!;
+  const operator = form.querySelector<HTMLSelectElement>(
+    '[aria-label="Условие фильтра"]',
+  )!;
+  await act(async () => {
+    operator.value = "gt";
+    operator.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const submit = form.querySelector<HTMLButtonElement>('[type="submit"]')!;
+  const input = form.querySelector<HTMLInputElement>("input")!;
+  const fill = async (value: string) =>
+    act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  await fill("дорого");
+  expect(submit.disabled).toBe(true);
+  await act(async () =>
+    form.dispatchEvent(
+      new Event("submit", { bubbles: true, cancelable: true }),
+    ),
+  );
+  expect(current.filters).toBeUndefined();
+  await fill("3,5");
+  expect(submit.disabled).toBe(false);
+  await act(async () => submit.click());
+  expect(current.filters).toEqual([
+    { columnId: "price", op: "gt", value: "3.5" },
+  ]);
+});
+
 it("protects SQL snapshot cells from editing and paste but allows manual cells", async () => {
   await act(async () =>
     root.render(createElement(Harness, { initialSpec: sqlSpec() })),

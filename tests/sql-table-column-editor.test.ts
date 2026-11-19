@@ -73,14 +73,27 @@ it("requires a valid expression and saves only after its table evaluates", async
       }),
     ),
   );
+  expect(button("Добавить столбец").disabled).toBe(true);
   await act(async () => button("Добавить столбец").click());
   expect(save).not.toHaveBeenCalled();
   expect(evaluate).not.toHaveBeenCalled();
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain(
-    "выражение",
-  );
+  expect(host.textContent).toContain("Введите SQL-выражение");
   await fill("Название столбца", "Стоимость");
   await fill("SQL-выражение столбца", '"Количество" * 10');
+  await fill("Название столбца", "Количество");
+  expect(button("Добавить столбец").disabled).toBe(true);
+  await act(async () =>
+    field("Название столбца").dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        ctrlKey: true,
+        bubbles: true,
+      }),
+    ),
+  );
+  expect(evaluate).not.toHaveBeenCalled();
+  await fill("Название столбца", "Стоимость");
+  expect(button("Добавить столбец").disabled).toBe(false);
   await act(async () => button("Добавить столбец").click());
   expect(evaluate).toHaveBeenCalledOnce();
   expect(evaluate.mock.calls[0][0].table.columns).toHaveLength(2);
@@ -285,13 +298,13 @@ it("keeps a referenced column and lists the dependent formulas instead of deleti
       }),
     ),
   );
+  expect(button("Удалить столбец").disabled).toBe(true);
+  expect(button("Удалить столбец").title).toContain("Стоимость");
   await act(async () => button("Удалить столбец").click());
   expect(remove).not.toHaveBeenCalled();
   expect(close).not.toHaveBeenCalled();
   expect(document.querySelector('[role="complementary"]')).not.toBeNull();
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain(
-    "Стоимость",
-  );
+  expect(document.querySelector('[role="alert"]')).toBeNull();
 });
 
 it("aborts pending validation before deleting an unreferenced column", async () => {

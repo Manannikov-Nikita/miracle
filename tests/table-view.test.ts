@@ -215,6 +215,57 @@ describe("table snapshot rendering", () => {
     expect(copied).not.toContain("Значение");
   });
 
+  it("saves whole-pixel widths together after resizing snapshot columns", async () => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+        unobserve() {}
+      },
+    );
+    const result = resultSet();
+    const onChange = vi.fn();
+    const spec = createTableSpec(result.columns);
+    spec.columns = { name: { label: "Имя" } };
+    await act(async () => {
+      await import("../src/client/board/SnapshotTableGrid");
+      root.render(
+        createElement(TableView, {
+          boardGrid: true,
+          result,
+          initialRows: [
+            ["A", 1],
+            ["B", 2],
+          ],
+          spec,
+          onChange,
+        }),
+      );
+    });
+    await vi.waitFor(() =>
+      expect(container.querySelector(".ag-root-wrapper")).not.toBeNull(),
+    );
+    const grid = getGridApi(
+      container.querySelector<HTMLElement>(".ag-root-wrapper")!,
+    )!;
+    await act(async () =>
+      grid.setColumnWidths(
+        [
+          { key: "name", newWidth: 160.25 },
+          { key: "value", newWidth: 200.75 },
+        ],
+        true,
+        "uiColumnResized",
+      ),
+    );
+    await vi.waitFor(() => expect(onChange).toHaveBeenCalledOnce());
+    expect(onChange.mock.calls[0][0].columns).toEqual({
+      name: { label: "Имя", width: 160 },
+      value: { width: 201 },
+    });
+  });
+
   it("reports clipboard failure instead of claiming a successful Markdown copy", async () => {
     const result = resultSet();
     const rows: Cell[][] = [["A", "1"]];

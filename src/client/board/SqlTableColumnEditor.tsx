@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Editor, { type OnMount } from "@monaco-editor/react";
 import { Trash, X } from "@phosphor-icons/react";
 import {
   renameVisualTableColumn,
+  visualTableErrorMessage,
   visualTableSpecSchema,
   VISUAL_TABLE_LIMITS,
   type VisualTableColumn,
@@ -77,6 +78,35 @@ export default function SqlTableColumnEditor({
   const closed = useRef(false);
   const editor = useRef<Parameters<OnMount>[0] | null>(null);
   const source = Boolean(initial.current?.sourceColumnId);
+  const normalizedName = name.trim().toLocaleLowerCase();
+  let draftHint: string | undefined;
+  if (!normalizedName) draftHint = "Введите название столбца.";
+  else if (
+    spec.columns.some(
+      (c) => c.id !== id && c.name.toLocaleLowerCase() === normalizedName,
+    )
+  )
+    draftHint = "Столбец с таким названием уже есть.";
+  else if (!columnId && !formula.trim())
+    draftHint = "Введите SQL-выражение для нового столбца.";
+  else if (formula.trim().length > VISUAL_TABLE_LIMITS.formulaLength)
+    draftHint = "Сократите формулу до 2 000 символов.";
+  const removeHint = useMemo(() => {
+    if (!columnId || source || spec.columns.length <= 1) return;
+    try {
+      const dependents = spec.columns.filter((item) =>
+        item.id !== id && item.formula?.trim()
+          ? visualFormulaDependencies(
+              parseVisualTableFormula(item.formula, spec.columns),
+            ).includes(id)
+          : false,
+      );
+      if (dependents.length)
+        return `Перед удалением измените формулы в столбцах ${dependents.map((item) => `«${item.name}»`).join(", ")}.`;
+    } catch (failure) {
+      return visualTableErrorMessage(failure);
+    }
+  }, [columnId, id, source, spec.columns]);
   const nameInput = useRef<HTMLInputElement>(null);
   const draftChange = useRef(onDraftChange);
   draftChange.current = onDraftChange;
@@ -118,7 +148,7 @@ export default function SqlTableColumnEditor({
     onClose();
   };
   const save = async () => {
-    if (saving || closed.current) return;
+    if (saving || closed.current || draftHint) return;
     try {
       const current = latestSpec.current;
       const existing = current.columns.find((column) => column.id === id);
@@ -126,9 +156,6 @@ export default function SqlTableColumnEditor({
         throw new Error(
           "Этот столбец уже удалён. Закройте редактор и откройте таблицу заново.",
         );
-      if (!name.trim()) throw new Error("Введите название столбца.");
-      if (!columnId && !formula.trim())
-        throw new Error("Введите SQL-выражение для нового столбца.");
       const renamed = existing
         ? renameVisualTableColumn(current, id, name.trim())
         : current;
@@ -150,14 +177,12 @@ export default function SqlTableColumnEditor({
         formula: nextFormula,
         summary,
       };
-      const parsed = visualTableSpecSchema.safeParse({
+      const candidate = visualTableSpecSchema.parse({
         ...renamed,
         columns: existing
           ? renamed.columns.map((item) => (item.id === id ? column : item))
           : [...renamed.columns, column],
       });
-      if (!parsed.success) throw new Error(parsed.error.issues[0].message);
-      const candidate = parsed.data;
       for (const item of candidate.columns) {
         if (item.formula?.trim())
           parseVisualTableFormula(item.formula, candidate.columns);
@@ -190,9 +215,7 @@ export default function SqlTableColumnEditor({
           !closed.current &&
           request.current === controller
         )
-          setError(
-            failure instanceof Error ? failure.message : String(failure),
-          );
+          setError(visualTableErrorMessage(failure));
       } finally {
         if (request.current === controller) {
           request.current = undefined;
@@ -204,13 +227,13 @@ export default function SqlTableColumnEditor({
         !closed.current &&
         !(failure instanceof DOMException && failure.name === "AbortError")
       )
-        setError(failure instanceof Error ? failure.message : String(failure));
+        setError(visualTableErrorMessage(failure));
     }
   };
   const saveRef = useRef(save);
   saveRef.current = save;
   const remove = () => {
-    if (!onRemove || closed.current) return;
+    if (!onRemove || closed.current || removeHint) return;
     invalidate();
     try {
       const current = latestSpec.current;
@@ -218,22 +241,11 @@ export default function SqlTableColumnEditor({
       if (!column) throw new Error("Этот столбец уже удалён.");
       if (column.sourceColumnId || current.columns.length <= 1)
         throw new Error("Этот столбец нельзя удалить.");
-      const dependents = current.columns.filter((item) =>
-        item.id !== id && item.formula?.trim()
-          ? visualFormulaDependencies(
-              parseVisualTableFormula(item.formula, current.columns),
-            ).includes(id)
-          : false,
-      );
-      if (dependents.length)
-        throw new Error(
-          `Столбец используется в формулах: ${dependents.map((item) => `«${item.name}»`).join(", ")}. Сначала измените эти выражения.`,
-        );
       closed.current = true;
       if (onRemove(id) === false) closed.current = false;
     } catch (failure) {
       closed.current = false;
-      setError(failure instanceof Error ? failure.message : String(failure));
+      setError(visualTableErrorMessage(failure));
     }
   };
   const insertColumn = (column: VisualTableColumn) => {
@@ -433,6 +445,8 @@ export default function SqlTableColumnEditor({
               </span>
             )}
           </p>
+          {draftHint && <p className="sql-column-hint">{draftHint}</p>}
+          {removeHint && <p className="sql-column-hint">{removeHint}</p>}
           {error && (
             <div className="sql-column-error" role="alert">
               {error}
@@ -444,6 +458,8 @@ export default function SqlTableColumnEditor({
             <button
               type="button"
               className="sql-column-remove"
+              disabled={Boolean(removeHint)}
+              title={removeHint}
               onClick={remove}
             >
               <Trash size={15} />
@@ -453,7 +469,11 @@ export default function SqlTableColumnEditor({
           <button type="button" onClick={close}>
             Отмена
           </button>
-          <button type="submit" className="primary" disabled={saving}>
+          <button
+            type="submit"
+            className="primary"
+            disabled={saving || Boolean(draftHint)}
+          >
             {saving ? "Проверка…" : columnId ? "Сохранить" : "Добавить столбец"}
           </button>
         </div>

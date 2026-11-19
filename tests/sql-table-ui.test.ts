@@ -125,6 +125,36 @@ it("keeps the last successful rows and marks them stale after a formula error", 
   expect(output.stale).toBe(true);
   expect(output.error).toContain("Ошибка");
 });
+it("translates serialized validation issues from older servers and keeps other diagnostics", async () => {
+  const issue = {
+    code: "invalid_type",
+    expected: "int",
+    format: "safeint",
+    path: ["columns", 0, "width"],
+    message: "Invalid input: expected int, received number",
+  };
+  evaluate.mockRejectedValueOnce(new Error(JSON.stringify([issue])));
+  await act(async () =>
+    root.render(createElement(Harness, { table: spec("1") })),
+  );
+  expect(output.error).toBe(
+    "Ширина столбца должна быть целым числом от 60 до 2000 пикселей.",
+  );
+  const diagnostic = "[DuckDB] Connection closed";
+  evaluate.mockRejectedValueOnce(new Error(diagnostic));
+  await act(async () =>
+    root.render(createElement(Harness, { table: spec("2") })),
+  );
+  expect(output.error).toBe(diagnostic);
+  const unrelated = JSON.stringify([
+    { code: "DB_ERROR", path: ["table"], message: "Connection closed" },
+  ]);
+  evaluate.mockRejectedValueOnce(new Error(unrelated));
+  await act(async () =>
+    root.render(createElement(Harness, { table: spec("3") })),
+  );
+  expect(output.error).toBe(unrelated);
+});
 it("limits simultaneous evaluations and skips cards removed while waiting", async () => {
   const pending = deferred<VisualTableResult>();
   evaluate.mockReturnValue(pending.promise);

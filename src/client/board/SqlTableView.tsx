@@ -9,6 +9,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { createGrid, type ColDef, type GridApi } from "ag-grid-community";
+import { tableColumnWidths } from "../../shared/tableTypes";
 import {
   ArrowCounterClockwise,
   ArrowClockwise,
@@ -28,11 +29,14 @@ import type { ResultSet } from "../../shared/types";
 import {
   createResultVisualTable,
   VISUAL_TABLE_VALUE_UNSUPPORTED,
+  VISUAL_TABLE_LIMITS,
+  isVisualTableNumeric,
   canEditVisualTableCell,
   isVisualTableSourceCell,
   renameVisualTableColumn,
   setVisualTableCell,
   visualTableSourceSchema,
+  visualTableErrorMessage,
   visualTableSpecSchema,
   type VisualTableColumn,
   type VisualTableRow,
@@ -46,7 +50,10 @@ import SqlTableColumnEditor, {
   type SqlTableColumnDraft,
 } from "./SqlTableColumnEditor";
 import { SqlTableHeader, type SqlTableHeaderOptions } from "./SqlTableHeader";
-import { boardTableGridOptions } from "./board-table-grid";
+import {
+  boardTableGridOptions,
+  userResizedColumnWidths,
+} from "./board-table-grid";
 import { parseSqlTableCell, formatSqlTableCell } from "./sql-table-model";
 import { useVisualTableEvaluation } from "./useVisualTableEvaluation";
 import { writeClipboardText } from "../clipboard-text";
@@ -103,7 +110,6 @@ export default function SqlTableView(props: Props) {
   const [showFilters, setShowFilters] = useState(false);
   const [adopting, setAdopting] = useState(false);
   const [offset, setOffset] = useState(0);
-  const [localError, setLocalError] = useState<string>();
   const [editingColumn, setEditingColumn] = useState<string | null>();
   const columnDrafts = useRef(new Map<string, SqlTableColumnDraft>());
   const columnEditorOwner = useRef({});
@@ -206,12 +212,12 @@ export default function SqlTableView(props: Props) {
         history.current.push({ before: current.spec, after: next });
         history.current = history.current.slice(-20);
         future.current = [];
-        setLocalError(undefined);
+        setRowNotice(undefined);
         current.onChange(next);
         historyTick((value) => value + 1);
         return true;
       } catch (error) {
-        setLocalError(error instanceof Error ? error.message : String(error));
+        setRowNotice(visualTableErrorMessage(error));
         return false;
       }
     },
@@ -233,7 +239,6 @@ export default function SqlTableView(props: Props) {
     }
     from.current.pop();
     to.current.push(entry);
-    setLocalError(undefined);
     current.onChange(back ? entry.before : entry.after);
     historyTick((v) => v + 1);
   }, []);
@@ -251,9 +256,7 @@ export default function SqlTableView(props: Props) {
           setVisualTableCell(current, rowId, columnId, value),
         );
       } catch (error) {
-        setLocalError(
-          `${column.name}: ${error instanceof Error ? error.message : String(error)}`,
-        );
+        setRowNotice(`«${column.name}». ${visualTableErrorMessage(error)}`);
       }
     },
     [change],
@@ -296,7 +299,8 @@ export default function SqlTableView(props: Props) {
         },
         width: column.width ?? (column.formula ? 210 : 160),
         flex: column.width ? undefined : 1,
-        minWidth: 130,
+        minWidth: column.width ? tableColumnWidths.visual.min : 130,
+        maxWidth: tableColumnWidths.visual.max,
         valueGetter: (params) => params.data?.values[column.id],
         valueFormatter: (params) =>
           formatSqlTableCell(params.value, column.type),
@@ -398,19 +402,17 @@ export default function SqlTableView(props: Props) {
       onCellContextMenu: ({ data, node }) =>
         setSelectedRow(node.rowPinned ? undefined : data?.id),
       onColumnResized: (event) => {
-        if (
-          event.finished &&
-          event.source === "uiColumnResized" &&
-          event.column
-        )
-          change((current) => ({
-            ...current,
-            columns: current.columns.map((c) =>
-              c.id === event.column!.getColId()
-                ? { ...c, width: event.column!.getActualWidth() }
-                : c,
-            ),
-          }));
+        if (!latest.current.editable) return;
+        const widths = userResizedColumnWidths(event, tableColumnWidths.visual);
+        if (!widths.size) return;
+        change((current) => ({
+          ...current,
+          columns: current.columns.map((column) =>
+            widths.has(column.id)
+              ? { ...column, width: widths.get(column.id) }
+              : column,
+          ),
+        }));
       },
     });
     grid.current = api;
@@ -449,6 +451,8 @@ export default function SqlTableView(props: Props) {
         )?.width;
         if (width !== undefined && width !== column.getActualWidth())
           api.setColumnWidths([{ key: id, newWidth: width }]);
+        else if (editable && width === undefined && !column.getFlex())
+          api.applyColumnState({ state: [{ colId: id, flex: 1 }] });
       }
     }
     if (focusColumn.current) {
@@ -662,6 +666,20 @@ export default function SqlTableView(props: Props) {
     setExpanded(true);
   };
   const toggleFilters = () => setShowFilters((shown) => !shown);
+  const filterType = spec.columns.find((c) => c.id === filterColumn)?.type;
+  const filterNeedsValue = filterOp !== "isNull" && filterOp !== "notNull";
+  const numberFilter =
+    filterNeedsValue && filterOp !== "contains" && filterType === "number";
+  const booleanFilter =
+    filterNeedsValue && filterOp !== "contains" && filterType === "boolean";
+  const filterArgument = numberFilter
+    ? filterValue.trim().replace(",", ".")
+    : filterValue;
+  const canAddFilter =
+    Boolean(filterType) &&
+    (spec.filters?.length ?? 0) < VISUAL_TABLE_LIMITS.filters &&
+    (!numberFilter || isVisualTableNumeric(filterArgument)) &&
+    (!booleanFilter || ["true", "false"].includes(filterArgument));
   const toggleSql = () => setShowSql((shown) => !shown);
   const copyDisabled =
     !evaluation.data || evaluation.busy || evaluation.stale || copying;
@@ -737,7 +755,6 @@ export default function SqlTableView(props: Props) {
     gridHost.current
       ?.closest<HTMLElement>(".react-flow__node")
       ?.focus({ preventScroll: true });
-  const error = localError ?? evaluation.error;
   const presentationStyle = presentationBackground
     ? ({
         "--sql-table-bg": presentationBackground,
@@ -893,6 +910,7 @@ export default function SqlTableView(props: Props) {
           <form
             onSubmit={(event) => {
               event.preventDefault();
+              if (!canAddFilter) return;
               change((current) => ({
                 ...current,
                 filters: [
@@ -900,8 +918,8 @@ export default function SqlTableView(props: Props) {
                   {
                     columnId: filterColumn,
                     op: filterOp,
-                    ...(!["isNull", "notNull"].includes(filterOp) && {
-                      value: filterValue,
+                    ...(filterNeedsValue && {
+                      value: filterArgument,
                     }),
                   },
                 ],
@@ -933,34 +951,40 @@ export default function SqlTableView(props: Props) {
                 </option>
               ))}
             </select>
-            {!["isNull", "notNull"].includes(filterOp) && (
-              <input
+            {booleanFilter ? (
+              <select
                 aria-label="Значение фильтра"
                 value={filterValue}
                 onChange={(event) => setFilterValue(event.target.value)}
-                placeholder="Значение"
-              />
+              >
+                <option value="">Выберите значение</option>
+                <option value="true">Да</option>
+                <option value="false">Нет</option>
+              </select>
+            ) : (
+              filterNeedsValue && (
+                <input
+                  aria-label="Значение фильтра"
+                  maxLength={VISUAL_TABLE_LIMITS.cellLength}
+                  value={filterValue}
+                  onChange={(event) => setFilterValue(event.target.value)}
+                  placeholder={numberFilter ? "Введите число" : "Значение"}
+                />
+              )
             )}
-            <button type="submit" disabled={(spec.filters?.length ?? 0) >= 20}>
+            <button type="submit" disabled={!canAddFilter}>
               Добавить
             </button>
           </form>
         </div>
       )}
-      {error && (
+      {evaluation.error && (
         <div className="sql-table-error" role="alert">
-          <span>{error}</span>
+          <span>{evaluation.error}</span>
           {evaluation.data && (
             <small>Показан последний успешный результат.</small>
           )}
-          <button
-            onClick={() => {
-              setLocalError(undefined);
-              evaluation.retry();
-            }}
-          >
-            Повторить
-          </button>
+          <button onClick={evaluation.retry}>Повторить</button>
         </div>
       )}
       <div className="sql-table-grid-area">

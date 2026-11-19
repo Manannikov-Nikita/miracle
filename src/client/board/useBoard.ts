@@ -9,6 +9,10 @@ import type {
   BoardKind,
   BoardSummary,
 } from "../../shared/types";
+import {
+  normalizeTableColumnWidth,
+  tableColumnWidths,
+} from "../../shared/tableTypes";
 import { api } from "../api";
 import { useProjectSync } from "../agents/ProjectSync";
 import { emptyDocument } from "./model";
@@ -77,6 +81,22 @@ type ParkedDraft = {
   baseRevision: number;
   document: BoardDocument;
 };
+// Older grids could persist fractional CSS pixels in browser drafts before
+// the server validated the board. Repair only the freshly decoded local copy.
+function restoreDraftTableWidths(document: BoardDocument) {
+  if (!Array.isArray(document?.nodes)) return;
+  for (const node of document.nodes) {
+    if (node?.data?.kind !== "result") continue;
+    for (const column of Object.values(node.data.table?.columns ?? {})) {
+      if (typeof column?.width !== "number") continue;
+      const width = normalizeTableColumnWidth(
+        column.width,
+        tableColumnWidths.snapshot,
+      );
+      if (width !== undefined) column.width = width;
+    }
+  }
+}
 export function useBoard(
   workspaceId: string,
   notify: (text: string, tone?: "error" | "success" | "info") => void,
@@ -299,6 +319,8 @@ export function useBoard(
           parkedRef.current = JSON.parse(
             localStorage.getItem(agentDraftKey(workspaceId, id)) || "[]",
           );
+          for (const draft of parkedRef.current)
+            restoreDraftTableWidths(draft?.document);
         } catch {
           parkedRef.current = [];
         }
@@ -322,6 +344,7 @@ export function useBoard(
               Array.isArray(draft.document.nodes) &&
               Array.isArray(draft.document.edges)
             ) {
+              restoreDraftTableWidths(draft.document);
               if (
                 draft.document.viewport &&
                 !readBoardViewport(workspaceId, id)
