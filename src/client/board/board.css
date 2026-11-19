@@ -162,6 +162,11 @@
 .board-warning {
   color: var(--board-warning);
 }
+.dropdown-menu.board-card-menu {
+  max-height: var(--radix-context-menu-content-available-height);
+  max-width: calc(100vw - 16px);
+  overflow: auto;
+}
 .dropdown-menu .board-menu-danger {
   color: var(--danger, #e6a0a5);
 }
@@ -478,7 +483,7 @@
   white-space: nowrap;
   flex: 1;
 }
-.board-node-header.board-chart-heading {
+.board-node-header.board-card-heading {
   height: auto;
   min-height: 28px;
   max-height: 55%;
@@ -489,11 +494,11 @@
   border: 0;
   overflow: hidden;
 }
-.board-chart-captions {
+.board-card-captions {
   flex: 1;
   min-width: 0;
 }
-.board-chart-captions > :is(h3, p) {
+.board-card-captions > :is(h3, p) {
   margin: 0;
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -501,20 +506,20 @@
   overflow: hidden;
   overflow-wrap: anywhere;
 }
-.board-chart-captions h3 {
-  font-size: var(--chart-title-size);
+.board-card-captions h3 {
+  font-size: var(--card-title-size);
   line-height: 1.2;
   font-weight: 600;
   color: var(--board-text);
 }
-.board-chart-captions p {
-  font-size: var(--chart-subtitle-size);
+.board-card-captions p {
+  font-size: var(--card-subtitle-size);
   line-height: 1.35;
   font-weight: 400;
   color: var(--board-muted);
   white-space: pre-line;
 }
-.board-chart-captions h3 + p {
+.board-card-captions h3 + p {
   margin-top: 4px;
 }
 .board-node-kind {
@@ -876,12 +881,12 @@ textarea.board-inspector-content-editor {
   flex-direction: column;
   gap: 14px;
 }
-.board-chart-heading-fields {
+.board-card-heading-fields {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 74px;
   gap: 10px 8px;
 }
-.board-chart-heading-fields label {
+.board-card-heading-fields label {
   min-width: 0;
 }
 .board-inspector label,

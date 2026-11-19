@@ -24,17 +24,14 @@ import {
   type NodeProps,
   type Node,
 } from "@xyflow/react";
-import {
-  ArrowClockwise,
-  Code,
-  FileMd,
-  SlidersHorizontal,
-  Table,
-  Trash,
-} from "@phosphor-icons/react";
+import { Code, FileMd, SlidersHorizontal, Trash } from "@phosphor-icons/react";
 import type { BoardNodeData, ResultSet } from "../../shared/types";
-import { CHART_HEADING_SIZES } from "../../shared/chart-appearance";
-import ChartCardMenu from "./ChartCardMenu";
+import {
+  BOARD_CARD_HEADING_SIZES,
+  hasBoardCardHeading,
+} from "../../shared/board-card-heading";
+import BoardCardMenu from "./BoardCardMenu";
+import { preserveTableTextMenu } from "./board-table-menu";
 import ResultView from "./ResultView";
 import { BoardChartOverviewContext } from "./board-chart-overview";
 import { useCanvasChartViewport } from "./useCanvasChartViewport";
@@ -80,7 +77,7 @@ export const BoardActions = createContext<{
   remove: (id: string) => void;
   refresh: (id: string) => void;
   openSource: (id: string) => void;
-  inspect: (id: string) => void;
+  inspect: (id: string, focusHeading?: boolean) => void;
   metadata: (result: ResultSet) => void;
   resizeStart: (id: string, sides: ResizeSides, raw: ResizeParams) => void;
   resize: (id: string, raw: ResizeParams, moved: boolean) => void;
@@ -193,10 +190,10 @@ function ArtifactNode({
   const zoom = useStore(needsZoom ? selectZoom : unitZoom);
   const canvasChart =
     data.kind === "result" && data.view === "chart" && !presentation;
-  const chartCard =
-    !presentation &&
-    data.kind === "result" &&
-    (data.view === "chart" || data.view === "custom");
+  const cardHeading = !presentation && hasBoardCardHeading(data);
+  const tableCard =
+    cardHeading &&
+    (data.kind === "table" || (data.view ?? "table") === "table");
   const chartViewport = useCanvasChartViewport(
     content,
     canvasChart,
@@ -278,7 +275,10 @@ function ArtifactNode({
   const article = (
     <article
       className={`board-artifact board-artifact-${data.kind}${presentation ? " presentation-artifact" : ""}${selected ? " board-artifact-selected" : ""}${work ? " agent-work-active" : ""}`}
-      aria-label={data.title || (chartCard ? "График" : undefined)}
+      aria-label={
+        data.title ||
+        (cardHeading ? (tableCard ? "Таблица" : "График") : undefined)
+      }
       data-chart-overview={chartViewport.overview || undefined}
       inert={actions.inspectPresentationCharts && !inspectable}
       data-agent-worker={work?.worker?.id}
@@ -419,35 +419,31 @@ function ArtifactNode({
           <AgentWorkIndicator work={work} />
         </div>
       )}
-      {chartCard && (
+      {cardHeading && (
         <header
-          className="board-node-header board-chart-heading"
-          onDoubleClick={() => actions.inspect(id)}
+          className="board-node-header board-card-heading"
+          onDoubleClick={() => actions.inspect(id, true)}
           style={
             {
-              "--chart-title-size": `${data.titleFontSize ?? CHART_HEADING_SIZES.title}px`,
-              "--chart-subtitle-size": `${data.subtitleFontSize ?? CHART_HEADING_SIZES.subtitle}px`,
+              "--card-title-size": `${data.titleFontSize ?? BOARD_CARD_HEADING_SIZES.title}px`,
+              "--card-subtitle-size": `${data.subtitleFontSize ?? BOARD_CARD_HEADING_SIZES.subtitle}px`,
             } as CSSProperties
           }
         >
-          <div className="board-chart-captions">
+          <div className="board-card-captions">
             {data.title && <h3 title={data.title}>{data.title}</h3>}
             {data.subtitle && <p title={data.subtitle}>{data.subtitle}</p>}
           </div>
           <AgentWorkIndicator work={work} compact={!work?.worker} />
         </header>
       )}
-      {!presentation && !freeform && !chartCard && (
+      {!presentation && !freeform && !cardHeading && (
         <header className="board-node-header">
           <AgentWorkIndicator work={work} compact={!work?.worker} />
           {data.kind !== "note" && (
             <>
               <span className="board-node-kind" aria-hidden="true">
-                {data.kind === "markdown" ? (
-                  <FileMd size={16} />
-                ) : (
-                  <Table size={16} />
-                )}
+                <FileMd size={16} />
               </span>
               <strong title={data.title}>{data.title}</strong>
             </>
@@ -471,23 +467,6 @@ function ArtifactNode({
                 <Code size={16} aria-hidden="true" />
               </button>
             )}
-            {editable && data.kind === "result" && (
-              <button
-                title="Обновить по закреплённому SQL"
-                disabled={actions.busy[id]}
-                aria-label={
-                  actions.busy[id] ? "Обновление снимка" : "Обновить снимок"
-                }
-                aria-busy={actions.busy[id] || undefined}
-                onClick={() => actions.refresh(id)}
-              >
-                <ArrowClockwise
-                  size={15}
-                  className={actions.busy[id] ? "board-refreshing" : undefined}
-                  aria-hidden="true"
-                />
-              </button>
-            )}
             {editable && (
               <button
                 disabled={!(actions.canRemoveNode?.(id) ?? true)}
@@ -503,6 +482,7 @@ function ArtifactNode({
       )}
       <div
         ref={content}
+        onContextMenu={tableCard ? preserveTableTextMenu : undefined}
         data-inspectable-chart={inspectable || undefined}
         data-canvas-chart={canvasChart || undefined}
         className={`board-node-body${presentation ? " presentation-node-content" : freeform ? "" : " nodrag nopan"}${freeform || (data.kind === "result" && data.view === "chart") ? "" : " nowheel"}`}
@@ -581,10 +561,10 @@ function ArtifactNode({
       </div>
     </article>
   );
-  return !presentation && data.kind === "result" ? (
-    <ChartCardMenu id={id} data={data} actions={actions} enabled={chartCard}>
+  return cardHeading ? (
+    <BoardCardMenu id={id} data={data} actions={actions}>
       {article}
-    </ChartCardMenu>
+    </BoardCardMenu>
   ) : (
     article
   );

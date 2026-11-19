@@ -9,13 +9,6 @@ import type {
 export const CHART_SERIES_COLOR_KEY_LIMIT = 10000;
 export const CHART_SERIES_COLOR_LIMIT = 5000;
 export const CHART_METRIC_LIMIT = 20;
-export const CHART_HEADING_SIZES = {
-  title: 18,
-  subtitle: 13,
-  min: 8,
-  max: 144,
-} as const;
-export const CHART_SUBTITLE_LIMIT = 1000;
 export const CHART_POINT_LIMIT = 5000;
 export const HISTOGRAM_BIN_LIMIT = 100;
 export const CHART_MARK_RULE_LIMIT = 32;

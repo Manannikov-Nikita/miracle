@@ -10,6 +10,7 @@ import {
 } from "../src/client/board/tableModel";
 import type { BoardNode, ResultSet, TableSpec } from "../src/shared/types";
 import type { TableColumnOptions } from "../src/shared/tableTypes";
+import { createEmptyVisualTable } from "../src/shared/visual-table";
 
 // Chart settings read the full saved table to discover columns produced by pivot.
 vi.mock("../src/client/api", () => ({
@@ -361,11 +362,27 @@ describe("board inspector settings integration", () => {
     });
   }
   const currentColumn = () => current.data.table!.columns!.month;
-  it.each(["chart", "custom"] as const)(
+  it.each([
+    "chart",
+    "custom",
+    "table",
+    "legacy table",
+    "manual table",
+  ] as const)(
     "edits both headings and sizes on %s cards without changing their data",
     async (view) => {
       const node = fixture();
-      node.data.view = view;
+      if (view === "manual table") {
+        node.data = {
+          kind: "table",
+          title: "Прибыль",
+          visualTable: createEmptyVisualTable(),
+        };
+      } else if (view === "legacy table") {
+        delete node.data.view;
+      } else {
+        node.data.view = view;
+      }
       if (view === "custom") {
         node.data.customChart = {
           version: 1,
@@ -398,16 +415,19 @@ describe("board inspector settings integration", () => {
       expect(current.data.subtitleFontSize).toBe(16);
     },
   );
-  it("makes chart heading inputs read-only for a locked card", async () => {
-    await render(fixture(), { editable: false });
-    expect(input("Заголовок").readOnly).toBe(true);
-    expect(input("Подзаголовок").readOnly).toBe(true);
-    expect(input("Размер заголовка, пикс.").disabled).toBe(true);
-    expect(input("Размер подзаголовка, пикс.").disabled).toBe(true);
-    expect(changes).toEqual([]);
-  });
+  it.each(["table", "chart"] as const)(
+    "disables heading edits for a locked %s",
+    async (view) => {
+      await render(fixture(view), { editable: false });
+      expect(input("Заголовок").readOnly).toBe(true);
+      expect(input("Подзаголовок").readOnly).toBe(true);
+      expect(input("Размер заголовка, пикс.").disabled).toBe(true);
+      expect(input("Размер подзаголовка, пикс.").disabled).toBe(true);
+      expect(changes).toEqual([]);
+    },
+  );
   it.each([
-    { view: "table" as const, presentation: false },
+    { view: "table" as const, presentation: true },
     { view: "chart" as const, presentation: true },
   ])(
     "keeps board typography controls out of %j",

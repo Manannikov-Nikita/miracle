@@ -4,11 +4,12 @@ import { ArrowsClockwise, Code, X } from "@phosphor-icons/react";
 import { ChartSettings } from "./ResultView";
 import { defaultChart } from "./model";
 import { firstChartFrame } from "../../shared/chart-size";
+import { CHART_POINT_LIMIT } from "../../shared/chart-appearance";
 import {
-  CHART_HEADING_SIZES,
-  CHART_POINT_LIMIT,
-  CHART_SUBTITLE_LIMIT,
-} from "../../shared/chart-appearance";
+  BOARD_CARD_HEADING_SIZES,
+  BOARD_CARD_SUBTITLE_LIMIT,
+  hasBoardCardHeading,
+} from "../../shared/board-card-heading";
 import TableSettings from "./TableSettings";
 import { createTableSpec } from "./tableModel";
 import CustomChartDetails from "./CustomChartDetails";
@@ -16,7 +17,7 @@ import MarkdownEditor from "./MarkdownEditor";
 import ShapeSettings, { NumberField } from "./ShapeSettings";
 import TextBlockSettings from "./TextBlockSettings";
 
-const chartHeadingFields = [
+const cardHeadingFields = [
   {
     text: "title",
     size: "titleFontSize",
@@ -29,7 +30,7 @@ const chartHeadingFields = [
     size: "subtitleFontSize",
     label: "Подзаголовок",
     sizeLabel: "Размер подзаголовка, пикс.",
-    maxLength: CHART_SUBTITLE_LIMIT,
+    maxLength: BOARD_CARD_SUBTITLE_LIMIT,
   },
 ] as const;
 export default function Inspector({
@@ -59,10 +60,7 @@ export default function Inspector({
 }) {
   const firstField = useRef<HTMLInputElement>(null);
   const panel = useRef<HTMLElement>(null);
-  const showChartHeadings =
-    !presentation &&
-    node.data.kind === "result" &&
-    (node.data.view === "chart" || node.data.view === "custom");
+  const showCardHeadings = !presentation && hasBoardCardHeading(node.data);
   useLayoutEffect(() => {
     const trigger = document.activeElement as HTMLElement | null;
     const element = panel.current;
@@ -91,9 +89,9 @@ export default function Inspector({
         </button>
       </header>
       <div className="board-inspector-body">
-        {showChartHeadings && (
-          <div className="board-chart-heading-fields" key={node.id}>
-            {chartHeadingFields.map((field) => (
+        {showCardHeadings && (
+          <div className="board-card-heading-fields" key={node.id}>
+            {cardHeadingFields.map((field) => (
               <Fragment key={field.text}>
                 <label>
                   {field.label}
@@ -119,10 +117,11 @@ export default function Inspector({
                   label="Размер, px"
                   ariaLabel={field.sizeLabel}
                   value={
-                    node.data[field.size] ?? CHART_HEADING_SIZES[field.text]
+                    node.data[field.size] ??
+                    BOARD_CARD_HEADING_SIZES[field.text]
                   }
-                  min={CHART_HEADING_SIZES.min}
-                  max={CHART_HEADING_SIZES.max}
+                  min={BOARD_CARD_HEADING_SIZES.min}
+                  max={BOARD_CARD_HEADING_SIZES.max}
                   disabled={!editable}
                   onChange={(size) => {
                     if (editable)
@@ -136,7 +135,7 @@ export default function Inspector({
             ))}
           </div>
         )}
-        {!showChartHeadings && node.data.kind !== "shape" && (
+        {!showCardHeadings && node.data.kind !== "shape" && (
           <label>
             Название
             <input

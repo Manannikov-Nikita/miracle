@@ -13,8 +13,8 @@ import type { AgentManager, ActiveAgent } from "./manager.js";
 import { entityWorkInput } from "./entity-work.js";
 import { shapeSpecSchema } from "../../shared/shapes.js";
 import { textStyleSchema } from "../../shared/text-style.js";
-import { chartHeadingFontSizeSchema } from "../../shared/board-schema.js";
-import { CHART_SUBTITLE_LIMIT } from "../../shared/chart-appearance.js";
+import { cardHeadingFontSizeSchema } from "../../shared/board-schema.js";
+import { BOARD_CARD_SUBTITLE_LIMIT } from "../../shared/board-card-heading.js";
 import { miracleToolFailure, miracleToolSummary } from "./tool-activity.js";
 import {
   readBoardScene,
@@ -119,9 +119,13 @@ const nodePatchSchema = {
       type: "object",
       properties: {
         title: string,
-        subtitle: { type: "string", maxLength: CHART_SUBTITLE_LIMIT },
-        titleFontSize: z.toJSONSchema(chartHeadingFontSizeSchema),
-        subtitleFontSize: z.toJSONSchema(chartHeadingFontSizeSchema),
+        subtitle: {
+          type: "string",
+          maxLength: BOARD_CARD_SUBTITLE_LIMIT,
+          description: "Optional second line on board table and chart cards.",
+        },
+        titleFontSize: z.toJSONSchema(cardHeadingFontSizeSchema),
+        subtitleFontSize: z.toJSONSchema(cardHeadingFontSizeSchema),
         kind: {
           type: "string",
           enum: [

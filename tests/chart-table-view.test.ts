@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { act, createElement } from "react";
+import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import ResultView, { ChartSettings } from "../src/client/board/ResultView";
 import {
@@ -8,9 +8,19 @@ import {
   tableReshapeIds,
 } from "../src/client/board/tableModel";
 import type { ResultSet, TableSpec } from "../src/shared/types";
-import { api, getResultRows } from "../src/client/api";
+import { api, evaluateVisualTable, getResultRows } from "../src/client/api";
+import {
+  BoardTableMenuContext,
+  createTableMenuRegistry,
+} from "../src/client/board/board-table-menu";
+import type { VisualTableSpec } from "../src/shared/visual-table";
+import * as clipboard from "../src/client/clipboard-text";
 
-vi.mock("../src/client/api", () => ({ api: vi.fn(), getResultRows: vi.fn() }));
+vi.mock("../src/client/api", () => ({
+  api: vi.fn(),
+  getResultRows: vi.fn(),
+  evaluateVisualTable: vi.fn(),
+}));
 vi.mock("../src/client/components/Select", () => ({
   Select: (props: any) =>
     createElement(
@@ -100,6 +110,95 @@ const markColors = () =>
   [...host.querySelectorAll(".bk-bar")].map((node) =>
     node.getAttribute("fill"),
   );
+
+it("replaces the SQL snapshot menu with formula commands and restores a working Markdown copy", async ({
+  onTestFinished,
+}) => {
+  Object.defineProperty(HTMLElement.prototype, "scrollTo", {
+    configurable: true,
+    value: vi.fn(),
+  });
+  onTestFinished(() => {
+    Reflect.deleteProperty(HTMLElement.prototype, "scrollTo");
+  });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  vi.mocked(evaluateVisualTable).mockImplementation(async ({ table }) => ({
+    columns: table.columns,
+    rows: [],
+    summaries: {},
+    sql: "SELECT * FROM source",
+    parameters: [],
+    sourceRowCount: result.rowCount,
+    totalRowCount: result.rowCount,
+    offset: 0,
+    limit: 500,
+    elapsedMs: 1,
+  }));
+  const registry = createTableMenuRegistry();
+  function Snapshot() {
+    const [enabled, setEnabled] = useState(false);
+    const [spec, setSpec] = useState<VisualTableSpec>();
+    return createElement(ResultView, {
+      id: result.id,
+      view: "table",
+      visualTable: spec,
+      visualTableEnabled: enabled,
+      onVisualTableChange: setSpec,
+      onVisualTableToggle: (next, definition) => {
+        if (definition) setSpec(definition);
+        setEnabled(next);
+      },
+    });
+  }
+  const commands = () => registry.getItems().map((item) => item.label);
+  const choose = (label: string) =>
+    act(async () => {
+      registry.getItems().find((item) => item.label === label)!.onSelect!();
+    });
+  const copy = "Скопировать таблицу в Markdown";
+  await act(async () =>
+    root.render(
+      createElement(
+        BoardTableMenuContext.Provider,
+        { value: registry },
+        createElement(Snapshot),
+      ),
+    ),
+  );
+  expect(commands().sort()).toEqual([copy, "Формулы"].sort());
+  expect(host.querySelector(".board-table-formulas-toggle")).toBeNull();
+  await choose("Формулы");
+  await act(async () => {
+    await import("../src/client/board/SqlTableView");
+  });
+  await vi.waitFor(() =>
+    expect(host.querySelector(".ag-root-wrapper")).not.toBeNull(),
+  );
+  expect(commands()).toContain("Обычный вид");
+  expect(commands()).not.toContain("Формулы");
+  expect(commands()).not.toContain(copy);
+  await choose("Обычный вид");
+  expect(host.querySelector(".table-view")).not.toBeNull();
+  expect(commands().sort()).toEqual([copy, "Формулы"].sort());
+  const write = vi.spyOn(clipboard, "writeClipboardText").mockResolvedValue();
+  try {
+    await choose(copy);
+    expect(write).toHaveBeenCalledOnce();
+    expect(await write.mock.calls[0][0]).toContain(
+      "| Город | Январь | Февраль |",
+    );
+    expect(await write.mock.calls[0][0]).toContain("| C | 30 | 300 |");
+  } finally {
+    write.mockRestore();
+  }
+});
 
 it("updates presentation chart contrast when the slide background changes without rereading data", async () => {
   const table = createTableSpec(result.columns);

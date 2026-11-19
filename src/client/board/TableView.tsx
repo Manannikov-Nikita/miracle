@@ -31,6 +31,7 @@ import {
 import { acquireTableSnapshot } from "./tableSnapshot";
 import { tableToMarkdown } from "../../shared/markdown-table";
 import { writeClipboardText } from "../clipboard-text";
+import { useBoardTableMenu } from "./board-table-menu";
 import "./table-view.css";
 
 const pageSize = 200;
@@ -298,6 +299,17 @@ export default function TableView({
       setCopying(false);
     }
   }
+  const inTableCard = useBoardTableMenu(
+    !failure && data && columns.length
+      ? [
+          {
+            label: "Скопировать таблицу в Markdown",
+            disabled: copying || busy,
+            onSelect: () => void copyMarkdown(),
+          },
+        ]
+      : [],
+  );
   return (
     <div
       className={`board-result table-view${spec.wrap ? " table-view-wrap" : ""}`}
@@ -530,19 +542,21 @@ export default function TableView({
             <span className="table-copy-status" role="status">
               {copyStatus}
             </span>
-            <button
-              type="button"
-              aria-label="Скопировать таблицу в Markdown"
-              title={
-                copying
-                  ? "Копирование таблицы…"
-                  : "Скопировать всю таблицу в Markdown"
-              }
-              disabled={copying || busy}
-              onClick={() => void copyMarkdown()}
-            >
-              <MarkdownLogo size={16} aria-hidden="true" />
-            </button>
+            {!inTableCard && (
+              <button
+                type="button"
+                aria-label="Скопировать таблицу в Markdown"
+                title={
+                  copying
+                    ? "Копирование таблицы…"
+                    : "Скопировать всю таблицу в Markdown"
+                }
+                disabled={copying || busy}
+                onClick={() => void copyMarkdown()}
+              >
+                <MarkdownLogo size={16} aria-hidden="true" />
+              </button>
+            )}
             {(total > pageSize || safeOffset > 0) && (
               <>
                 <button

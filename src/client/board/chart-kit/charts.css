@@ -245,8 +245,8 @@
 }
 
 /* World-space sizes keep titles distinct even at the board's minimum zoom. */
-.board-artifact[data-chart-overview] .board-chart-captions h3 {
-  font-size: calc(var(--chart-title-size) * 1.9);
+.board-artifact[data-chart-overview] .board-card-captions h3 {
+  font-size: calc(var(--card-title-size) * 1.9);
   -webkit-line-clamp: 1;
 }
 .bk-chart[data-detail="thumbnail"] {

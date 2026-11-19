@@ -195,11 +195,17 @@ describe("board trackpad scrolling", () => {
     };
     return { watched, makeObserver, disconnect, notify };
   }
-  it("renders chart captions in the drag handle without header buttons for both chart views", async () => {
-    for (const view of ["chart", "custom"] as const) {
+  it("renders editable captions in the drag handle of chart and table cards, including legacy SQL tables", async () => {
+    for (const variant of [
+      { kind: "result", view: "chart" },
+      { kind: "result", view: "custom" },
+      { kind: "result", view: "table" },
+      { kind: "result" },
+      { kind: "table" },
+    ] as const) {
       await render({
-        ...chart,
-        view,
+        title: "Catalog",
+        ...variant,
         subtitle: "Five categories",
         titleFontSize: 26,
         subtitleFontSize: 14,
@@ -207,18 +213,23 @@ describe("board trackpad scrolling", () => {
       const header = host.querySelector<HTMLElement>(
         "article .board-node-header",
       )!;
-      expect(header.querySelector("h3")?.textContent).toBe("Chart");
+      expect(header.querySelector("h3")?.textContent).toBe("Catalog");
       expect(header.querySelector("p")?.textContent).toBe("Five categories");
-      expect(header.style.getPropertyValue("--chart-title-size")).toBe("26px");
-      expect(header.style.getPropertyValue("--chart-subtitle-size")).toBe(
+      expect(header.style.getPropertyValue("--card-title-size")).toBe("26px");
+      expect(header.style.getPropertyValue("--card-subtitle-size")).toBe(
         "14px",
       );
       expect(header.querySelector("button")).toBeNull();
     }
     await render(chart);
-    expect(host.querySelector(".board-chart-captions p")).toBeNull();
-    await render({ ...chart, view: "table" });
-    expect(host.querySelector(".board-chart-captions")).toBeNull();
+    expect(host.querySelector(".board-card-captions p")).toBeNull();
+    await render({ kind: "table", title: "" });
+    expect(host.querySelector("article")?.getAttribute("aria-label")).toBe(
+      "Таблица",
+    );
+    expect(host.querySelector(".board-card-captions p")).toBeNull();
+    await render({ kind: "markdown", title: "Article" });
+    expect(host.querySelector(".board-card-captions")).toBeNull();
     expect(host.querySelector(".board-node-toolbar button")).not.toBeNull();
   });
   it("loads only nearby canvas charts, keeps their legend state on return and shares an observer", async () => {

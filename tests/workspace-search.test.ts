@@ -31,7 +31,8 @@ import {
 } from "../src/shared/workspace-search";
 import { MAX_PROJECT_FILE_BYTES } from "../src/shared/project-files";
 import { readCanvasSearchText } from "../src/shared/canvas-search-text";
-import type { BoardDocument } from "../src/shared/types";
+import type { BoardDocument, BoardNodeData } from "../src/shared/types";
+import { createEmptyVisualTable } from "../src/shared/visual-table";
 
 vi.mock("node:fs/promises", async (original) => {
   const actual = await original<typeof fs>();
@@ -310,9 +311,15 @@ it("extracts meaningful canvas labels and SQL without searching settings or cust
   expect(await items("987654321")).toEqual([]);
 });
 
-it.each(["chart", "custom"] as const)(
-  "finds a visible %s card subtitle and can still resolve its navigation target",
-  async (view) => {
+it.each([
+  { kind: "result", view: "chart" },
+  { kind: "result", view: "custom" },
+  { kind: "result", view: "table" },
+  { kind: "result" },
+  { kind: "table", visualTable: createEmptyVisualTable() },
+] satisfies Pick<BoardNodeData, "kind" | "view" | "visualTable">[])(
+  "finds the visible subtitle for $kind/$view and resolves its navigation target",
+  async (data) => {
     const subtitle = "Срез заказов за ноябрь";
     const document: BoardDocument = {
       schemaVersion: 1,
@@ -321,17 +328,17 @@ it.each(["chart", "custom"] as const)(
           id: "card",
           type: "artifact",
           position: { x: 0, y: 0 },
-          data: { kind: "result", view, title: "Продажи", subtitle },
+          data: { ...data, title: "Продажи", subtitle },
         },
       ],
       edges: [],
     };
     const id = board("Доска", document);
-    board("Таблица", {
+    board("Заметка", {
       ...document,
       nodes: document.nodes.map((n) => ({
         ...n,
-        data: { ...n.data, view: "table" },
+        data: { kind: "note", title: n.data.title, subtitle },
       })),
     });
     board("Презентация", { ...document, kind: "presentation" });
@@ -357,7 +364,7 @@ it.each(["chart", "custom"] as const)(
       start: 13,
       end: 22,
     });
-    document.nodes[0].data.view = "table";
+    document.nodes[0].data.kind = "note";
     expect(readCanvasSearchText(saved, target)).toBeUndefined();
   },
 );

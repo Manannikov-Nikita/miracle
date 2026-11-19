@@ -70,6 +70,7 @@ import type {
   ResultSet,
 } from "../../shared/types";
 import { api, waitForRun } from "../api";
+import { hasBoardCardHeading } from "../../shared/board-card-heading";
 import { DEFAULT_RESULT_SIZE } from "../../shared/chart-size";
 import {
   readCanvasSearchText,
@@ -2533,7 +2534,7 @@ function Workspace({
     [store.current, onOpenSource],
   );
   const inspectNode = useCallback(
-    (id: string) => {
+    (id: string, focusHeading = false) => {
       const node = store.current.current?.document.nodes.find(
         (n) => n.id === id,
       );
@@ -2542,6 +2543,14 @@ function Workspace({
       selectNodes(new Set([id]));
       setSelectedEdge(null);
       setInspecting(true);
+      if (focusHeading)
+        requestAnimationFrame(() => {
+          workspaceRef.current
+            ?.querySelector<HTMLInputElement>(
+              ".board-card-heading-fields input",
+            )
+            ?.focus({ preventScroll: true });
+        });
     },
     [store.current, presentation],
   );
@@ -2739,31 +2748,33 @@ function Workspace({
         }
       }}
       onKeyDown={(e) => {
+        const target = e.target as HTMLElement;
         if (
           e.defaultPrevented ||
           e.nativeEvent.isComposing ||
           !active ||
           !workspaceRef.current?.contains(e.target as Node) ||
-          (e.target as HTMLElement).closest(
-            "input,textarea,select,[contenteditable=true],.board-sql-table",
-          )
+          target.closest("input,textarea,select,[contenteditable=true]")
         )
           return;
         if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
-          const target = e.target as Element;
           const node = target.closest(".react-flow__node");
           const card =
-            node?.querySelector<HTMLElement>("[data-chart-card-menu]") ??
+            node?.querySelector<HTMLElement>("[data-board-card-menu]") ??
             (target === workspaceRef.current && selectionRef.current.size === 1
               ? canvasRef.current?.querySelector<HTMLElement>(
-                  ".board-artifact-selected[data-chart-card-menu]",
+                  ".board-artifact-selected[data-board-card-menu]",
                 )
               : null);
           if (card) {
             e.preventDefault();
             e.stopPropagation();
-            const bounds = card.getBoundingClientRect();
-            card.dispatchEvent(
+            const anchor =
+              target.closest(".board-sql-table") && card.contains(target)
+                ? target
+                : card;
+            const bounds = anchor.getBoundingClientRect();
+            anchor.dispatchEvent(
               new MouseEvent("contextmenu", {
                 bubbles: true,
                 cancelable: true,
@@ -2775,6 +2786,7 @@ function Workspace({
           }
           return;
         }
+        if (target.closest(".board-sql-table")) return;
         if (
           presentation &&
           editable &&
@@ -3116,7 +3128,7 @@ function Workspace({
                 onNodeContextMenu={(event, node) => {
                   if (
                     !(event.target instanceof Element) ||
-                    !event.target.closest("[data-chart-card-menu]")
+                    !event.target.closest("[data-board-card-menu]")
                   )
                     return;
                   setSelected(node.id);
@@ -3700,15 +3712,10 @@ function Workspace({
               editable={editable && store.canEditNode(selectedNode.id)}
               close={() => {
                 setInspecting(false);
-                if (
-                  !presentation &&
-                  selectedNode.data.kind === "result" &&
-                  (selectedNode.data.view === "chart" ||
-                    selectedNode.data.view === "custom")
-                )
+                if (!presentation && hasBoardCardHeading(selectedNode.data))
                   canvasRef.current
                     ?.querySelector<HTMLElement>(
-                      ".board-artifact-selected[data-chart-card-menu]",
+                      ".board-artifact-selected[data-board-card-menu]",
                     )
                     ?.closest<HTMLElement>(".react-flow__node")
                     ?.focus({ preventScroll: true });

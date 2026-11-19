@@ -1,4 +1,5 @@
 import type { Board, BoardNode } from "./types.js";
+import { hasBoardCardHeading } from "./board-card-heading.js";
 import type { SearchTarget } from "./workspace-search.js";
 
 export type CanvasSearchTarget = Extract<
@@ -6,12 +7,8 @@ export type CanvasSearchTarget = Extract<
   { kind: "board" | "presentation" }
 >;
 
-export function boardChartSubtitle(board: Board, node: BoardNode) {
-  if (
-    board.document.kind !== "presentation" &&
-    node.data.kind === "result" &&
-    (node.data.view === "chart" || node.data.view === "custom")
-  )
+export function boardCardSubtitle(board: Board, node: BoardNode) {
+  if (board.document.kind !== "presentation" && hasBoardCardHeading(node.data))
     return node.data.subtitle;
 }
 
@@ -33,7 +30,7 @@ export function readCanvasSearchText(
     case "node.title":
       return node.data.title;
     case "node.subtitle":
-      return boardChartSubtitle(board, node);
+      return boardCardSubtitle(board, node);
     case "node.text":
       return node.data.text;
     case "node.source.sql":

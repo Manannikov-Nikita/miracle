@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement, useState } from "react";
+import { act, createElement, useContext, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { getGridApi } from "ag-grid-community";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -9,6 +9,8 @@ import {
   type VisualTableSpec,
 } from "../src/shared/visual-table";
 import SqlTableView from "../src/client/board/SqlTableView";
+import BoardCardMenu from "../src/client/board/BoardCardMenu";
+import { BoardActions } from "../src/client/board/ArtifactNode";
 
 const evaluate = vi.hoisted(() => vi.fn());
 vi.mock("../src/client/api", () => ({ evaluateVisualTable: evaluate }));
@@ -26,19 +28,38 @@ function Harness({
   editable = true,
   onKeyDown,
   initialSpec,
+  card = false,
 }: {
   editable?: boolean;
   onKeyDown?: () => void;
   initialSpec?: VisualTableSpec;
+  card?: boolean;
 }) {
   const [table, setTable] = useState(
     () => initialSpec ?? createEmptyVisualTable(),
   );
   current = table;
+  const actions = useContext(BoardActions);
+  const view = createElement(SqlTableView, {
+    spec: table,
+    editable,
+    onChange: setTable,
+  });
   return createElement(
     "div",
     { onKeyDown, className: "board-workspace" },
-    createElement(SqlTableView, { spec: table, editable, onChange: setTable }),
+    card
+      ? createElement(
+          "div",
+          { className: "react-flow__node", tabIndex: 0 },
+          createElement(BoardCardMenu, {
+            id: "table",
+            data: { kind: "table", title: "Каталог", visualTable: table },
+            actions: { ...actions, editable },
+            children: createElement("article", null, view),
+          }),
+        )
+      : view,
   );
 }
 beforeEach(() => {
@@ -92,6 +113,95 @@ const button = (label: string) =>
   Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(
     (b) => b.getAttribute("aria-label") === label || b.title === label,
   )!;
+async function openCardMenu(target = host.querySelector("article")!) {
+  await act(async () => {
+    target.dispatchEvent(
+      new MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        button: 2,
+      }),
+    );
+  });
+}
+function menuItem(label: string) {
+  return Array.from(
+    document.querySelectorAll<HTMLElement>('[role^="menuitem"]'),
+  ).find((item) => item.textContent === label);
+}
+it("puts compact table commands in the card menu and restores the card after expanding", async () => {
+  await act(async () => root.render(createElement(Harness, { card: true })));
+  expect(
+    host.querySelector(
+      ".sql-table-toolbar, .sql-table-add-row, .sql-table-add-column",
+    ),
+  ).toBeNull();
+  await openCardMenu();
+  expect(menuItem("Настройки столбцов")).toBeDefined();
+  expect(
+    menuItem("Отменить изменение таблицы")?.getAttribute("aria-disabled"),
+  ).toBe("true");
+  const rows = current.rows!.length;
+  await act(async () => menuItem("Добавить строку")!.click());
+  expect(current.rows).toHaveLength(rows + 1);
+  await openCardMenu();
+  await act(async () => menuItem("Отменить изменение таблицы")!.click());
+  expect(current.rows).toHaveLength(rows);
+  await openCardMenu();
+  await act(async () => menuItem("Фильтры таблицы")!.click());
+  await vi.waitFor(() =>
+    expect(document.activeElement).toBe(
+      host.querySelector('[aria-label="Столбец фильтра"]'),
+    ),
+  );
+  await openCardMenu();
+  expect(menuItem("Фильтры таблицы")?.getAttribute("aria-checked")).toBe(
+    "true",
+  );
+  await act(async () => menuItem("Фильтры таблицы")!.click());
+  expect(host.querySelector(".sql-table-filters")).toBeNull();
+  await openCardMenu();
+  await act(async () => menuItem("Развернуть таблицу")!.click());
+  expect(
+    host.querySelector(".board-table-surface-expanded .sql-table-toolbar"),
+  ).not.toBeNull();
+  await act(async () => button("Вернуться на доску").click());
+  await vi.waitFor(() =>
+    expect(document.activeElement).toBe(
+      host.querySelector(".react-flow__node"),
+    ),
+  );
+  expect(host.querySelector(".sql-table-toolbar")).toBeNull();
+});
+it("deletes the manual row under the pointer and protects SQL source rows", async () => {
+  const spec = sqlSpec();
+  spec.rows!.push({ id: "second", values: { price: "50" } });
+  await act(async () =>
+    root.render(createElement(Harness, { card: true, initialSpec: spec })),
+  );
+  const clickRow = (index: number) =>
+    openCardMenu(
+      host.querySelector<HTMLElement>(
+        `.ag-row[row-index="${index}"] [col-id="price"]`,
+      )!,
+    );
+  const api = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
+  await act(async () => api.setFocusedCell(1, "price"));
+  await clickRow(2);
+  await vi.waitFor(() =>
+    expect(
+      menuItem("Удалить выбранную строку")?.hasAttribute("aria-disabled"),
+    ).toBe(false),
+  );
+  await act(async () => menuItem("Удалить выбранную строку")!.click());
+  expect(current.rows?.map((row) => row.id)).toEqual(["manual"]);
+  await clickRow(0);
+  await vi.waitFor(() =>
+    expect(
+      menuItem("Удалить выбранную строку")?.getAttribute("aria-disabled"),
+    ).toBe("true"),
+  );
+});
 it("adds a manual row and keeps table undo and redo scoped to that definition", async () => {
   await act(async () => root.render(createElement(Harness)));
   const before = current.rows!.length;

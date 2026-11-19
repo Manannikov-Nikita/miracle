@@ -46,6 +46,7 @@ import {
 import { Modal } from "../components/UI";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import BoardTableSurface from "./BoardTableSurface";
+import { useBoardTableMenu, type BoardTableMenuItem } from "./board-table-menu";
 import SqlTableColumnEditor, {
   type SqlTableColumnDraft,
 } from "./SqlTableColumnEditor";
@@ -387,6 +388,8 @@ export default function SqlTableView(props: Props) {
             ? undefined
             : grid.current?.getDisplayedRowAtIndex(event.rowIndex)?.data?.id,
         ),
+      onCellContextMenu: ({ data, node }) =>
+        setSelectedRow(node.rowPinned ? undefined : data?.id),
       onColumnResized: (event) => {
         if (
           event.finished &&
@@ -591,15 +594,14 @@ export default function SqlTableView(props: Props) {
     setAdopting(false);
   };
   const keydown = (event: KeyboardEvent) => {
+    const contextualKey =
+      event.key === "ContextMenu" || (event.shiftKey && event.key === "F10");
+    const input = (event.target as HTMLElement).closest(
+      "input,textarea,select,[contenteditable=true]",
+    );
+    if (contextualKey && boardCard && !expanded && !input) return;
     event.stopPropagation();
-    if (
-      !editable ||
-      event.defaultPrevented ||
-      (event.target as HTMLElement).closest(
-        "input,textarea,select,[contenteditable=true]",
-      )
-    )
-      return;
+    if (!editable || event.defaultPrevented || input) return;
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z") {
       event.preventDefault();
       travel(!event.shiftKey);
@@ -640,6 +642,73 @@ export default function SqlTableView(props: Props) {
     editable &&
     Boolean(future.current.length) &&
     equals(spec, future.current.at(-1)?.before);
+  const canAddRow =
+    (spec.rows?.length ?? 0) < 1000 &&
+    !!evaluation.data &&
+    !evaluation.busy &&
+    !evaluation.stale;
+  const canRemoveRow =
+    !!selectedRow && spec.rows?.some((row) => row.id === selectedRow);
+  const expand = () => {
+    grid.current?.stopEditing();
+    claimColumnEditor();
+    setExpanded(true);
+  };
+  const toggleFilters = () => setShowFilters((shown) => !shown);
+  const toggleSql = () => setShowSql((shown) => !shown);
+  const menuItems: BoardTableMenuItem[] = [];
+  if (!presentationBackground && !expanded) {
+    menuItems.push({ label: "Развернуть таблицу", onSelect: expand });
+    if (editable) {
+      menuItems.push(
+        { label: "Добавить строку", onSelect: addRow, disabled: !canAddRow },
+        {
+          label: "Добавить столбец",
+          onSelect: () => openColumnEditor(null),
+          disabled: spec.columns.length >= 100,
+        },
+        {
+          label: "Настройки столбцов",
+          children: spec.columns.map((column) => ({
+            label: column.name,
+            onSelect: () => openColumnEditor(column.id),
+          })),
+        },
+        {
+          label: "Удалить выбранную строку",
+          onSelect: removeRow,
+          disabled: !canRemoveRow,
+        },
+        {
+          label: "Фильтры таблицы",
+          onSelect: toggleFilters,
+          checked: showFilters,
+        },
+        {
+          label: "Отменить изменение таблицы",
+          onSelect: () => travel(true),
+          disabled: !canUndo,
+        },
+        {
+          label: "Повторить изменение таблицы",
+          onSelect: () => travel(false),
+          disabled: !canRedo,
+        },
+      );
+    }
+    menuItems.push({
+      label: "Показать SQL таблицы",
+      onSelect: toggleSql,
+      checked: showSql,
+    });
+    if (onExit) menuItems.push({ label: "Обычный вид", onSelect: onExit });
+  }
+  const boardCard = useBoardTableMenu(menuItems);
+  const inlineControls = !boardCard || expanded;
+  const focusCard = () =>
+    gridHost.current
+      ?.closest<HTMLElement>(".react-flow__node")
+      ?.focus({ preventScroll: true });
   const error = localError ?? evaluation.error;
   const presentationStyle = presentationBackground
     ? ({
@@ -657,7 +726,7 @@ export default function SqlTableView(props: Props) {
       onCopy={(event) => clipboard(event)}
       onPaste={(event) => clipboard(event, true)}
     >
-      {!presentationBackground && (
+      {!presentationBackground && inlineControls && (
         <div
           className="sql-table-toolbar"
           role="toolbar"
@@ -708,21 +777,20 @@ export default function SqlTableView(props: Props) {
                   </DropdownMenu.Content>
                 </DropdownMenu.Portal>
               </DropdownMenu.Root>
-              {selectedRow &&
-                spec.rows?.some((row) => row.id === selectedRow) && (
-                  <button
-                    onClick={removeRow}
-                    aria-label="Удалить выбранную строку"
-                    title="Удалить выбранную строку"
-                  >
-                    <Trash size={14} />
-                  </button>
-                )}
+              {canRemoveRow && (
+                <button
+                  onClick={removeRow}
+                  aria-label="Удалить выбранную строку"
+                  title="Удалить выбранную строку"
+                >
+                  <Trash size={14} />
+                </button>
+              )}
             </>
           )}
           {editable && (
             <button
-              onClick={() => setShowFilters((v) => !v)}
+              onClick={toggleFilters}
               aria-label="Фильтры таблицы"
               aria-expanded={showFilters}
               aria-pressed={Boolean(spec.filters?.length)}
@@ -733,7 +801,7 @@ export default function SqlTableView(props: Props) {
             </button>
           )}
           <button
-            onClick={() => setShowSql((v) => !v)}
+            onClick={toggleSql}
             aria-label="Показать SQL таблицы"
             aria-expanded={showSql}
             title="Показать SQL"
@@ -743,11 +811,7 @@ export default function SqlTableView(props: Props) {
           {!expanded && (
             <button
               ref={trigger}
-              onClick={() => {
-                grid.current?.stopEditing();
-                claimColumnEditor();
-                setExpanded(true);
-              }}
+              onClick={expand}
               aria-label="Развернуть таблицу"
               title="Развернуть таблицу"
             >
@@ -818,6 +882,7 @@ export default function SqlTableView(props: Props) {
             }}
           >
             <select
+              autoFocus={boardCard && !expanded}
               aria-label="Столбец фильтра"
               value={filterColumn}
               onChange={(event) => setFilterColumn(event.target.value)}
@@ -878,7 +943,7 @@ export default function SqlTableView(props: Props) {
           aria-label="Редактируемая таблица"
           aria-busy={evaluation.busy}
         />
-        {editable && (
+        {editable && inlineControls && (
           <button
             className="sql-table-add-column"
             onClick={() => openColumnEditor(null)}
@@ -890,16 +955,11 @@ export default function SqlTableView(props: Props) {
           </button>
         )}
       </div>
-      {editable && (
+      {editable && inlineControls && (
         <button
           className="sql-table-add-row"
           onClick={addRow}
-          disabled={
-            (spec.rows?.length ?? 0) >= 1000 ||
-            evaluation.busy ||
-            evaluation.stale ||
-            !evaluation.data
-          }
+          disabled={!canAddRow}
           title="Добавить строку"
           aria-label="Добавить строку"
         >
@@ -1014,6 +1074,8 @@ export default function SqlTableView(props: Props) {
                     )
                       .find((element) => element.dataset.columnName === id)
                       ?.focus();
+                  } else if (boardCard && !expanded) {
+                    focusCard();
                   } else {
                     gridHost.current
                       ?.closest(".board-sql-table")
@@ -1032,7 +1094,9 @@ export default function SqlTableView(props: Props) {
         onClose={() => {
           grid.current?.stopEditing();
           setExpanded(false);
-          requestAnimationFrame(() => trigger.current?.focus());
+          requestAnimationFrame(() =>
+            boardCard ? focusCard() : trigger.current?.focus(),
+          );
         }}
       >
         {body}

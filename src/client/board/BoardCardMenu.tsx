@@ -8,65 +8,79 @@ import {
 } from "@phosphor-icons/react";
 import type { BoardNodeData } from "../../shared/types";
 import type { BoardActions } from "./ArtifactNode";
+import {
+  BoardTableMenuCommands,
+  BoardTableMenuContext,
+  createTableMenuRegistry,
+} from "./board-table-menu";
 
-export default function ChartCardMenu({
+export default function BoardCardMenu({
   id,
-  enabled,
   data,
   actions,
   children,
 }: {
   id: string;
-  enabled: boolean;
   data: BoardNodeData;
   actions: ContextType<typeof BoardActions>;
   children: ReactElement;
 }) {
   const editable = actions.editable && (actions.canEditNode?.(id) ?? true);
-  const [open, setOpen] = useState(false);
-  if (open && !enabled) setOpen(false);
+  const table =
+    data.kind === "table" ||
+    (data.kind === "result" && (data.view ?? "table") === "table");
+  const [tableMenu] = useState(createTableMenuRegistry);
   const trigger = useRef<HTMLElement>(null);
-  const focusAfterClose = useRef<"properties" | "source" | "chart" | null>(
-    null,
-  );
+  const focusAfterClose = useRef<"properties" | "source" | "card" | null>(null);
   return (
     <ContextMenu.Root
       modal={false}
-      open={open && enabled}
       onOpenChange={(open) => {
         if (open) focusAfterClose.current = null;
-        setOpen(open);
       }}
     >
-      <ContextMenu.Trigger
-        asChild
-        ref={trigger}
-        disabled={!enabled}
-        data-chart-card-menu={enabled ? id : undefined}
-        aria-haspopup={enabled ? "menu" : undefined}
-      >
-        {children}
-      </ContextMenu.Trigger>
+      <BoardTableMenuContext.Provider value={table ? tableMenu : null}>
+        <ContextMenu.Trigger
+          asChild
+          ref={trigger}
+          data-board-card-menu={id}
+          aria-haspopup="menu"
+        >
+          {children}
+        </ContextMenu.Trigger>
+      </BoardTableMenuContext.Provider>
       <ContextMenu.Portal>
         <ContextMenu.Content
-          aria-label="Действия с графиком"
-          className="dropdown-menu nodrag nopan nowheel"
+          aria-label={table ? "Действия с таблицей" : "Действия с графиком"}
+          className="dropdown-menu board-card-menu nodrag nopan nowheel"
           collisionPadding={8}
           onEscapeKeyDown={() => {
-            focusAfterClose.current = "chart";
+            focusAfterClose.current = "card";
           }}
           onCloseAutoFocus={(event) => {
             const destination = focusAfterClose.current;
-            if (!destination) return;
+            if (!destination) {
+              // A table command can focus its filter form, column editor or
+              // expanded grid before Radix restores the previous grid cell.
+              const focused = trigger.current?.ownerDocument.activeElement;
+              if (
+                table &&
+                focused &&
+                focused !== focused.ownerDocument.body &&
+                !focused.closest("[data-radix-menu-content]")
+              )
+                event.preventDefault();
+              return;
+            }
             event.preventDefault();
             if (destination === "properties") {
               trigger.current
                 ?.closest(".board-workspace")
                 ?.querySelector<HTMLInputElement>(
-                  ".board-chart-heading-fields input",
+                  ".board-card-heading-fields input",
                 )
                 ?.focus({ preventScroll: true });
-            } else if (destination === "chart") {
+            } else if (destination === "card") {
               trigger.current
                 ?.closest<HTMLElement>(".react-flow__node")
                 ?.focus({ preventScroll: true });
@@ -83,7 +97,7 @@ export default function ChartCardMenu({
             }}
           >
             <SlidersHorizontal size={16} aria-hidden="true" />
-            Свойства графика
+            {table ? "Свойства таблицы" : "Свойства графика"}
           </ContextMenu.Item>
           {data.source && (
             <ContextMenu.Item
@@ -96,15 +110,18 @@ export default function ChartCardMenu({
               Открыть исходный SQL
             </ContextMenu.Item>
           )}
+          {actions.editable && data.kind === "result" && (
+            <ContextMenu.Item
+              disabled={!editable || actions.busy[id]}
+              onSelect={() => actions.refresh(id)}
+            >
+              <ArrowClockwise size={16} aria-hidden="true" />
+              {actions.busy[id] ? "Обновление снимка…" : "Обновить снимок"}
+            </ContextMenu.Item>
+          )}
+          {table && <BoardTableMenuCommands registry={tableMenu} />}
           {actions.editable && (
             <>
-              <ContextMenu.Item
-                disabled={!editable || actions.busy[id]}
-                onSelect={() => actions.refresh(id)}
-              >
-                <ArrowClockwise size={16} aria-hidden="true" />
-                {actions.busy[id] ? "Обновление снимка…" : "Обновить снимок"}
-              </ContextMenu.Item>
               <ContextMenu.Separator />
               <ContextMenu.Item
                 className="board-menu-danger"

@@ -31,6 +31,7 @@ import { isNumericColumn } from "./model";
 import BoardChartPlot from "./BoardChartPlot";
 import ChartLoadFrame from "./ChartLoadFrame";
 import TableView from "./TableView";
+import { useBoardTableMenu } from "./board-table-menu";
 import ChartTypePicker from "./ChartTypePicker";
 import HistogramBinCount from "./HistogramBinCount";
 import type { CustomChartSpec } from "../../shared/custom-charts";
@@ -658,6 +659,25 @@ export default function ResultView({
       live = false;
     };
   }, [id, retry]);
+  const canEnableFormulas = Boolean(
+    view === "table" &&
+    onVisualTableToggle &&
+    result?.id === id &&
+    !error &&
+    !(visualTableEnabled && visualTable),
+  );
+  function enableFormulas() {
+    if (!result || !onVisualTableToggle) return;
+    try {
+      onVisualTableToggle(true, visualTable ?? createResultVisualTable(result));
+      setVisualError("");
+    } catch (error) {
+      setVisualError((error as Error).message);
+    }
+  }
+  const inTableCard = useBoardTableMenu(
+    canEnableFormulas ? [{ label: "Формулы", onSelect: enableFormulas }] : [],
+  );
   if (view === "custom" && !showCustomTable) {
     if (!customChart || !boardId || !nodeId)
       return (
@@ -730,26 +750,18 @@ export default function ResultView({
     </Suspense>
   ) : (
     <div className="board-table-with-formulas">
-      {view === "table" && onVisualTableToggle && (
+      {canEnableFormulas && (visualError || !inTableCard) && (
         <div className="board-table-formulas-toggle">
           {visualError && <span role="alert">{visualError}</span>}
-          <button
-            type="button"
-            onClick={() => {
-              try {
-                onVisualTableToggle(
-                  true,
-                  visualTable ?? createResultVisualTable(result),
-                );
-                setVisualError("");
-              } catch (error) {
-                setVisualError((error as Error).message);
-              }
-            }}
-            title="Редактировать значения и формулы над исходным снимком SQL"
-          >
-            ƒ Формулы
-          </button>
+          {!inTableCard && (
+            <button
+              type="button"
+              onClick={enableFormulas}
+              title="Редактировать значения и формулы над исходным снимком SQL"
+            >
+              ƒ Формулы
+            </button>
+          )}
         </div>
       )}
       <TableView
