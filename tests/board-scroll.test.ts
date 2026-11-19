@@ -223,11 +223,22 @@ describe("board trackpad scrolling", () => {
     }
     await render(chart);
     expect(host.querySelector(".board-card-captions p")).toBeNull();
-    await render({ kind: "table", title: "" });
-    expect(host.querySelector("article")?.getAttribute("aria-label")).toBe(
-      "Таблица",
-    );
-    expect(host.querySelector(".board-card-captions p")).toBeNull();
+    for (const kind of ["table", "result"] as const) {
+      await render({ kind, title: " ", subtitle: "  " });
+      expect(host.querySelector("article")?.getAttribute("aria-label")).toBe(
+        "Таблица",
+      );
+      expect(host.querySelector("article header")).toBeNull();
+      expect(
+        host.querySelector("article[data-captionless-table]"),
+      ).not.toBeNull();
+
+      await render({ kind, title: "", subtitle: "Только подзаголовок" });
+      expect(host.querySelector("article header h3")).toBeNull();
+      expect(host.querySelector("article header p")?.textContent).toBe(
+        "Только подзаголовок",
+      );
+    }
     await render({ kind: "markdown", title: "Article" });
     expect(host.querySelector(".board-card-captions")).toBeNull();
     expect(host.querySelector(".board-node-toolbar button")).not.toBeNull();

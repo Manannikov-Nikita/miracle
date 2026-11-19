@@ -70,7 +70,10 @@ import type {
   ResultSet,
 } from "../../shared/types";
 import { api, waitForRun } from "../api";
-import { hasBoardCardHeading } from "../../shared/board-card-heading";
+import {
+  boardCardLabel,
+  hasBoardCardHeading,
+} from "../../shared/board-card-heading";
 import { DEFAULT_RESULT_SIZE } from "../../shared/chart-size";
 import {
   readCanvasSearchText,
@@ -424,7 +427,10 @@ function Workspace({
                     node.slideId === slideRef.current &&
                     selectionRef.current.has(node.id),
                 )
-                .map((node) => ({ id: node.id, title: node.data.title })) || [],
+                .map((node) => ({
+                  id: node.id,
+                  title: boardCardLabel(node.data),
+                })) || [],
             ...(edge
               ? {
                   boardEdges: [
@@ -1252,7 +1258,7 @@ function Workspace({
         const node = createResultNode(
           result,
           position ?? centerPoint,
-          target.document.nodes,
+          target.document,
         );
         node.slideId = id;
         const document = {
@@ -1533,7 +1539,7 @@ function Workspace({
           x: window.innerWidth * 0.68,
           y: window.innerHeight * 0.35,
         });
-      const node = createResultNode(result, point, existing.document.nodes);
+      const node = createResultNode(result, point, existing.document);
       change({
         ...existing.document,
         nodes: [...existing.document.nodes, node],
@@ -1792,7 +1798,7 @@ function Workspace({
           runId: run.id,
           boardId,
           nodeId: id,
-          title: node.data.title,
+          title: boardCardLabel(node.data),
           sourceRevision,
           resultSetId: node.data.resultSetId,
         };
@@ -2529,7 +2535,8 @@ function Workspace({
       const node = store.current.current?.document.nodes.find(
         (n) => n.id === id,
       );
-      if (node?.data.source) onOpenSource(node.data.source, node.data.title);
+      if (node?.data.source)
+        onOpenSource(node.data.source, boardCardLabel(node.data));
     },
     [store.current, onOpenSource],
   );
@@ -2633,7 +2640,7 @@ function Workspace({
           !canvasFocusTarget(event.target) ||
           !canvasRef.current?.contains(event.target) ||
           !event.target.closest(
-            ".board-node-header,.board-shape-content,.board-text-content,.presentation-artifact,.react-flow__pane,.react-flow__nodesselection-rect",
+            ".board-node-header,.board-table-drag-handle,.board-shape-content,.board-text-content,.presentation-artifact,.react-flow__pane,.react-flow__nodesselection-rect",
           )
         )
           return;
@@ -3869,9 +3876,9 @@ function Workspace({
           <Dialog.Content className="board-dialog">
             <Dialog.Title>Заменить источник блока?</Dialog.Title>
             <Dialog.Description>
-              Блок «{selectedNode?.data.title}» получит последний добавленный
-              результат и его SQL. Настройки графика будут сброшены. Другие
-              блоки сохранят свои источники.
+              Блок «{selectedNode && boardCardLabel(selectedNode.data)}» получит
+              последний добавленный результат и его SQL. Настройки графика будут
+              сброшены. Другие блоки сохранят свои источники.
             </Dialog.Description>
             <div className="board-dialog-actions">
               <button onClick={() => setRebind(null)}>Отмена</button>

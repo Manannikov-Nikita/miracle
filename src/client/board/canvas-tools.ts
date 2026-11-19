@@ -24,7 +24,7 @@ export function createToolNode(
       height: 420,
       data: {
         kind: "table",
-        title: "Таблица",
+        title: options.slideId ? "Таблица" : "",
         visualTable: createEmptyVisualTable(),
       },
     };

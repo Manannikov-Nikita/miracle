@@ -57,7 +57,7 @@ export function toArtifactFlowNode(
           ? ".board-image-content"
           : node.data.kind === "text"
             ? ".board-text-content"
-            : ".board-node-header",
+            : ".board-node-header, .board-table-drag-handle",
     // These nodes have explicit sizes. React Flow resets internal measurements
     // when controlled nodes change, so the resizer needs them on every render.
     measured: { width: renderedWidth, height: renderedHeight },

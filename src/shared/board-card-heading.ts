@@ -11,3 +11,17 @@ export const BOARD_CARD_SUBTITLE_LIMIT = 1000;
 export function hasBoardCardHeading(data: BoardNodeData) {
   return data.kind === "table" || data.kind === "result";
 }
+
+export function isBoardTableCard(data: BoardNodeData) {
+  return (
+    data.kind === "table" ||
+    (data.kind === "result" && (data.view ?? "table") === "table")
+  );
+}
+
+// Untitled cards still need a name in menus, dialogs and accessibility labels.
+export function boardCardLabel(data: BoardNodeData) {
+  if (data.title.trim()) return data.title;
+  if (isBoardTableCard(data)) return "Таблица";
+  return data.kind === "result" ? "График" : "Блок";
+}

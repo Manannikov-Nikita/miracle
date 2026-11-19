@@ -24,11 +24,19 @@ import {
   type NodeProps,
   type Node,
 } from "@xyflow/react";
-import { Code, FileMd, SlidersHorizontal, Trash } from "@phosphor-icons/react";
+import {
+  Code,
+  DotsSixVertical,
+  FileMd,
+  SlidersHorizontal,
+  Trash,
+} from "@phosphor-icons/react";
 import type { BoardNodeData, ResultSet } from "../../shared/types";
 import {
   BOARD_CARD_HEADING_SIZES,
+  boardCardLabel,
   hasBoardCardHeading,
+  isBoardTableCard,
 } from "../../shared/board-card-heading";
 import BoardCardMenu from "./BoardCardMenu";
 import { preserveTableTextMenu } from "./board-table-menu";
@@ -191,9 +199,10 @@ function ArtifactNode({
   const canvasChart =
     data.kind === "result" && data.view === "chart" && !presentation;
   const cardHeading = !presentation && hasBoardCardHeading(data);
-  const tableCard =
-    cardHeading &&
-    (data.kind === "table" || (data.view ?? "table") === "table");
+  const tableCard = !presentation && isBoardTableCard(data);
+  const captionlessTable =
+    tableCard && !data.title.trim() && !data.subtitle?.trim();
+  const nodeLabel = boardCardLabel(data);
   const chartViewport = useCanvasChartViewport(
     content,
     canvasChart,
@@ -275,10 +284,9 @@ function ArtifactNode({
   const article = (
     <article
       className={`board-artifact board-artifact-${data.kind}${presentation ? " presentation-artifact" : ""}${selected ? " board-artifact-selected" : ""}${work ? " agent-work-active" : ""}`}
-      aria-label={
-        data.title ||
-        (cardHeading ? (tableCard ? "Таблица" : "График") : undefined)
-      }
+      aria-label={cardHeading ? nodeLabel : data.title || undefined}
+      data-board-table-card={tableCard || undefined}
+      data-captionless-table={captionlessTable || undefined}
       data-chart-overview={chartViewport.overview || undefined}
       inert={actions.inspectPresentationCharts && !inspectable}
       data-agent-worker={work?.worker?.id}
@@ -410,16 +418,22 @@ function ArtifactNode({
           aria-label={
             shapeType === "line"
               ? undefined
-              : `Соединить ${label.toLowerCase()}: ${data.title}`
+              : `Соединить ${label.toLowerCase()}: ${nodeLabel}`
           }
         />
       ))}
-      {work?.worker && (presentation || freeform) && (
+      {((work?.worker && (presentation || freeform)) ||
+        (work && captionlessTable)) && (
         <div className="board-node-agent-indicator">
-          <AgentWorkIndicator work={work} />
+          <AgentWorkIndicator work={work} compact={!work?.worker} />
         </div>
       )}
-      {cardHeading && (
+      {captionlessTable && editable && (
+        <span className="board-table-drag-handle" title="Переместить таблицу">
+          <DotsSixVertical size={16} aria-hidden="true" />
+        </span>
+      )}
+      {cardHeading && !captionlessTable && (
         <header
           className="board-node-header board-card-heading"
           onDoubleClick={() => actions.inspect(id, true)}
@@ -431,8 +445,10 @@ function ArtifactNode({
           }
         >
           <div className="board-card-captions">
-            {data.title && <h3 title={data.title}>{data.title}</h3>}
-            {data.subtitle && <p title={data.subtitle}>{data.subtitle}</p>}
+            {data.title.trim() && <h3 title={data.title}>{data.title}</h3>}
+            {data.subtitle?.trim() && (
+              <p title={data.subtitle}>{data.subtitle}</p>
+            )}
           </div>
           <AgentWorkIndicator work={work} compact={!work?.worker} />
         </header>

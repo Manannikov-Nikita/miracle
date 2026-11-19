@@ -35,18 +35,22 @@ export const emptyDocument = (): BoardDocument => ({
 export function createResultNode(
   result: ResultSet,
   position = { x: 80, y: 80 },
-  existingNodes: readonly BoardNode[] = [],
+  document?: BoardDocument,
 ): BoardNode {
-  const titles = new Set(existingNodes.map((node) => node.data.title));
-  let number = 1;
-  while (titles.has(`Результат запроса (${number})`)) number += 1;
+  let title = "";
+  if (document?.kind === "presentation") {
+    const titles = new Set(document.nodes.map((node) => node.data.title));
+    let number = 1;
+    while (titles.has(`Результат запроса (${number})`)) number += 1;
+    title = `Результат запроса (${number})`;
+  }
   return {
     id: crypto.randomUUID(),
     type: "artifact",
     position,
     ...DEFAULT_RESULT_SIZE,
     data: {
-      title: `Результат запроса (${number})`,
+      title,
       kind: "result",
       resultSetId: result.id,
       source: { ...result.source },

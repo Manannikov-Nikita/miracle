@@ -68,9 +68,7 @@ export default function CanvasToolPreview({
           className={`board-artifact board-artifact-${node.data.kind}${presentation ? " presentation-artifact" : ""}`}
         >
           {!presentation &&
-            (tool.kind === "note" ||
-              tool.kind === "markdown" ||
-              tool.kind === "table") && (
+            (tool.kind === "note" || tool.kind === "markdown") && (
               <header className="board-node-header">
                 {tool.kind !== "note" && <strong>{node.data.title}</strong>}
               </header>

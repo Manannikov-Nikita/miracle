@@ -6,6 +6,7 @@ import {
   SlidersHorizontal,
   Trash,
 } from "@phosphor-icons/react";
+import { isBoardTableCard } from "../../shared/board-card-heading";
 import type { BoardNodeData } from "../../shared/types";
 import type { BoardActions } from "./ArtifactNode";
 import {
@@ -26,9 +27,7 @@ export default function BoardCardMenu({
   children: ReactElement;
 }) {
   const editable = actions.editable && (actions.canEditNode?.(id) ?? true);
-  const table =
-    data.kind === "table" ||
-    (data.kind === "result" && (data.view ?? "table") === "table");
+  const table = isBoardTableCard(data);
   const [tableMenu] = useState(createTableMenuRegistry);
   const trigger = useRef<HTMLElement>(null);
   const focusAfterClose = useRef<"properties" | "source" | "card" | null>(null);

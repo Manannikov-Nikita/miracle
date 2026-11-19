@@ -341,7 +341,7 @@ export default function SqlTableView(props: Props) {
       theme: themeQuartz.withParams({
         backgroundColor: "var(--sql-table-bg)",
         foregroundColor: "var(--sql-table-text)",
-        headerBackgroundColor: "var(--sql-table-raised)",
+        headerBackgroundColor: "var(--sql-table-header-bg, var(--sql-table-raised))",
         borderColor: "var(--sql-table-border)",
         accentColor: "var(--sql-table-accent)",
         chromeBackgroundColor: "var(--sql-table-raised)",

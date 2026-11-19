@@ -18,6 +18,14 @@ describe("editable table board contract", () => {
       { id: "b" },
     )!;
     expect(a.data.kind).toBe("table");
+    expect(a.data.title).toBe("");
+    expect(
+      createToolNode(
+        { kind: "table" },
+        { x: 400, y: 300 },
+        { id: "slide-table", slideId: "slide" },
+      )?.data.title,
+    ).toBe("Таблица");
     expect(a.position.x + a.width! / 2).toBe(400);
     expect(a.position.y + a.height! / 2).toBe(300);
     expect(a.data.visualTable?.rows?.length).toBeGreaterThan(0);

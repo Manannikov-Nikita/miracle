@@ -149,6 +149,83 @@ async function move(x: number, dragging = true) {
   );
 }
 
+it("moves a captionless table by its side grip and leaves its columns interactive", async () => {
+  const position = { x: 140, y: 180 };
+  board.document.nodes.push({
+    id: "table",
+    type: "artifact",
+    position,
+    data: { kind: "result", title: "", view: "table", resultSetId: "snapshot" },
+  });
+  const boardFetch = globalThis.fetch;
+  vi.stubGlobal("fetch", (path: string, options?: RequestInit) =>
+    path.startsWith("/api/result-sets/snapshot/rows")
+      ? Promise.resolve(
+          Response.json({
+            result: {
+              id: "snapshot",
+              columns: [{ id: "n", name: "Число", type: "Int64" }],
+              rowCount: 1,
+              byteCount: 8,
+              createdAt: "2026-11-19T12:00:00Z",
+              source: { sql: "SELECT 1", connectionId: "source" },
+            },
+            rows: [[1]],
+            total: 1,
+            offset: 0,
+          }),
+        )
+      : boardFetch(path, options),
+  );
+  Object.defineProperty(HTMLElement.prototype, "scrollTo", {
+    configurable: true,
+    value: vi.fn(),
+  });
+  try {
+    await open();
+    const node = host.querySelector<HTMLElement>(
+      '.react-flow__node[data-id="table"]',
+    )!;
+    const grip = node.querySelector<HTMLElement>(".board-table-drag-handle")!;
+    const column = node.querySelector<HTMLElement>(".table-header-sort")!;
+    const tablePosition = () =>
+      probe.flow.nodes!.find((n) => n.id === "table")!.position;
+    const drag = async (target: HTMLElement) => {
+      const view = target.ownerDocument.defaultView!;
+      const events = [
+        [target, "mousedown", 200],
+        [view, "mousemove", 210],
+        [view, "mousemove", 245],
+        [view, "mouseup", 245],
+      ] as const;
+      for (const [element, type, x] of events)
+        await act(async () => {
+          const event = new MouseEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            clientX: x,
+            clientY: 220,
+          });
+          // jsdom rejects Vitest's window proxy in MouseEventInit. D3 uses
+          // the view to capture mouse moves outside its original drag handle.
+          Object.defineProperty(event, "view", { value: view });
+          element.dispatchEvent(event);
+        });
+      // D3 suppresses the click immediately following a drag for one tick.
+      await act(() => vi.advanceTimersByTimeAsync(0));
+    };
+    expect(grip).toBeTruthy();
+    expect(column).toBeTruthy();
+    await drag(column);
+    expect(tablePosition()).toEqual(position);
+    await drag(grip);
+    expect(tablePosition().x).toBeGreaterThan(position.x);
+    expect(tablePosition().y).toBe(position.y);
+  } finally {
+    Reflect.deleteProperty(HTMLElement.prototype, "scrollTo");
+  }
+});
+
 it("keeps unchanged card contents out of position-only drag updates", async () => {
   await open();
   await move(123);

@@ -8,7 +8,7 @@ import {
   rebindResult,
   removeNode,
 } from "../src/client/board/model";
-import type { ResultSet } from "../src/shared/types";
+import type { BoardDocument, ResultSet } from "../src/shared/types";
 const result: ResultSet = {
   id: "r1",
   columns: [
@@ -21,6 +21,18 @@ const result: ResultSet = {
   source: { connectionId: "c1", sql: "select 1" },
 };
 describe("board snapshots", () => {
+  it("starts board tables without a heading and keeps numbered names on slides", () => {
+    const board: BoardDocument = { schemaVersion: 1, nodes: [], edges: [] };
+    expect(createResultNode(result).data.title).toBe("");
+    expect(createResultNode(result, undefined, board).data.title).toBe("");
+    const slides: BoardDocument = { ...board, kind: "presentation" };
+    const first = createResultNode(result, undefined, slides);
+    expect(first.data.title).toBe("Результат запроса (1)");
+    expect(
+      createResultNode(result, undefined, { ...slides, nodes: [first] }).data
+        .title,
+    ).toBe("Результат запроса (2)");
+  });
   it("refreshes a custom snapshot with omitted source revision and retains its source", () => {
     const node = createResultNode(result);
     delete node.data.sourceRevision;
