@@ -85,8 +85,31 @@ describe("client instance-bound local session", () => {
     const { openLocalSession, api } = await import("../src/client/api");
     await openLocalSession();
     await expect(api("/api/editor-documents")).rejects.toMatchObject({
-      code: "WORKSPACE_CHANGED",
+      code: "INSTANCE_CHANGED",
     });
     expect(fetch).toHaveBeenCalledTimes(3);
+  });
+  it("locks the old document when the reauthenticated SSE request sees a new instance", async () => {
+    const session = { workspaceId: "ws", instanceId: "a", csrfToken: "csrf" };
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(response(session))
+      .mockResolvedValueOnce(response({}, 401))
+      .mockResolvedValueOnce(response(session))
+      .mockResolvedValueOnce(response({ code: "INSTANCE_CHANGED" }, 409));
+    vi.stubGlobal("fetch", fetch);
+    const { api, openLocalSession, openEventStream } =
+      await import("../src/client/api");
+    await openLocalSession();
+    const stream = () => openEventStream(0, new AbortController().signal);
+    await expect(stream()).rejects.toMatchObject({ code: "INSTANCE_CHANGED" });
+    await expect(
+      api("/api/chats", { method: "POST", body: "{}" }),
+    ).rejects.toMatchObject({ code: "INSTANCE_CHANGED" });
+    await expect(openLocalSession()).rejects.toMatchObject({
+      code: "INSTANCE_CHANGED",
+    });
+    await expect(stream()).rejects.toMatchObject({ code: "INSTANCE_CHANGED" });
+    expect(fetch).toHaveBeenCalledTimes(4);
   });
 });

@@ -171,14 +171,17 @@ export function useProjectTargetContext() {
 }
 export function ProjectSyncProvider({
   workspaceId,
+  reloadRequired = false,
   children,
 }: {
   workspaceId: string;
+  reloadRequired?: boolean;
   children: ReactNode;
 }) {
   const sync = useMemo(() => new ProjectSync(), [workspaceId]);
   const [connected, setConnected] = useState(true);
   useEffect(() => {
+    if (reloadRequired) return;
     const controller = new AbortController();
     let cursor = 0,
       timer: ReturnType<typeof setTimeout> | undefined;
@@ -224,10 +227,10 @@ export function ProjectSyncProvider({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [sync]);
+  }, [sync, reloadRequired]);
   return (
     <Context.Provider value={sync}>
-      {!connected && (
+      {!connected && !reloadRequired && (
         <div className="project-connection-status" role="status">
           Переподключаемся к проекту… Черновики сохранены в браузере.
         </div>

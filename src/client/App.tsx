@@ -20,7 +20,12 @@ import type {
   ProjectFileDeleter,
   ProjectFileMover,
 } from "./project-file-drafts";
-import { api, openLocalSession } from "./api";
+import {
+  api,
+  openLocalSession,
+  requiresSessionReload,
+  type ApiRequestError,
+} from "./api";
 import { createMetadataStore } from "./metadata-store";
 import { Brand, ErrorBox, Modal, Spinner, Toasts } from "./components/UI";
 import Connections from "./components/Connections";
@@ -68,8 +73,8 @@ const PANE_DIVIDER_LABEL: Record<PairMode, string> = {
 export default function App() {
   const [workspaceId, setWorkspaceId] = useState("");
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState("");
-  const [workspaceError, setWorkspaceError] = useState("");
+  const [loadError, setLoadError] = useState<Error>();
+  const [workspaceError, setWorkspaceError] = useState<ApiRequestError>();
   const [connections, setConnections] = useState<Connection[]>([]);
   const [connectionId, setConnectionId] = useState("");
   const metadata = useMemo(() => createMetadataStore(api), [workspaceId]);
@@ -196,19 +201,19 @@ export default function App() {
   }, [workspaceId, paneMode, focusedPane, explorer]);
   async function loadWorkspace() {
     setLoading(true);
-    setLoadError("");
+    setLoadError(undefined);
     try {
       const session = await openLocalSession();
       acceptWorkspace(session.workspaceId);
     } catch (e) {
-      setLoadError((e as Error).message);
+      setLoadError(e instanceof Error ? e : new Error(String(e)));
     } finally {
       setLoading(false);
     }
   }
   useEffect(() => {
     const changed = (event: Event) =>
-      setWorkspaceError((event as CustomEvent<string>).detail);
+      setWorkspaceError((event as CustomEvent<ApiRequestError>).detail);
     window.addEventListener("miracle:workspace-changed", changed);
     void loadWorkspace();
     return () => {
@@ -319,21 +324,43 @@ export default function App() {
         </span>
       </div>
     );
+  const reloadAction = (
+    <button
+      type="button"
+      className="button primary"
+      onClick={() => location.reload()}
+    >
+      Перезагрузить страницу
+    </button>
+  );
   if (loadError)
     return (
       <div className="app-loading">
         <Brand large />
-        <ErrorBox>{loadError}</ErrorBox>
-        <button className="button primary" onClick={loadWorkspace}>
-          Подключиться снова
-        </button>
+        <ErrorBox
+          error={loadError}
+          actions={
+            requiresSessionReload(loadError) ? (
+              reloadAction
+            ) : (
+              <button className="button primary" onClick={loadWorkspace}>
+                Подключиться снова
+              </button>
+            )
+          }
+        />
       </div>
     );
   return (
-    <ProjectSyncProvider workspaceId={workspaceId}>
+    <ProjectSyncProvider
+      workspaceId={workspaceId}
+      reloadRequired={!!workspaceError}
+    >
       <QueryEvents onChanged={() => setQueryRevision((r) => r + 1)} />
       <div className="app-shell">
-        {workspaceError && <ErrorBox>{workspaceError}</ErrorBox>}
+        {workspaceError && (
+          <ErrorBox error={workspaceError} actions={reloadAction} />
+        )}
         <div className="workspace-body">
           <WorkspaceRail
             mode={paneMode}

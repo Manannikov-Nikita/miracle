@@ -309,7 +309,11 @@ it("rejects a stale workspace namespace even with the current workspace cookie",
     const response = await current.inject({
       method,
       url: "/api/boards",
-      headers: { ...b.headers, "x-miracle-workspace": a.body.workspaceId },
+      headers: {
+        ...b.headers,
+        "x-miracle-workspace": a.body.workspaceId,
+        "x-miracle-instance": a.body.instanceId,
+      },
       ...(method === "POST" ? { payload: { name: "Must not write" } } : {}),
     });
     expect(response.statusCode, response.body).toBe(409);

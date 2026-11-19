@@ -28,17 +28,31 @@ let sessionRefresh: Promise<LocalSession> | undefined;
 let workspaceId: string | undefined;
 let instanceId: string | undefined;
 let workspaceChanged: ApiRequestError | undefined;
-function changedWorkspace(): ApiRequestError {
+function isBindingCode(
+  code: unknown,
+): code is "WORKSPACE_CHANGED" | "INSTANCE_CHANGED" {
+  return code === "WORKSPACE_CHANGED" || code === "INSTANCE_CHANGED";
+}
+export function requiresSessionReload(
+  error: unknown,
+): error is ApiRequestError {
+  return error instanceof ApiRequestError && isBindingCode(error.code);
+}
+function changedWorkspace(
+  code: "WORKSPACE_CHANGED" | "INSTANCE_CHANGED",
+): ApiRequestError {
   if (!workspaceChanged) {
     csrf = "";
     workspaceChanged = new ApiRequestError(
-      "Сервер открыл другую рабочую область. Перезагрузите страницу, чтобы продолжить. Ваши черновики остаются в этой вкладке.",
+      code === "INSTANCE_CHANGED"
+        ? "По этому адресу работает новый экземпляр Miracle. Перезагрузите страницу, чтобы подключиться."
+        : "Сервер открыл другую рабочую область. Перезагрузите страницу, чтобы открыть текущий проект.",
       409,
-      "WORKSPACE_CHANGED",
+      code,
     );
     window.dispatchEvent(
       new CustomEvent("miracle:workspace-changed", {
-        detail: workspaceChanged.message,
+        detail: workspaceChanged,
       }),
     );
   }
@@ -49,11 +63,11 @@ export function openLocalSession(): Promise<LocalSession> {
   if (!sessionRefresh) {
     sessionRefresh = request<LocalSession>("/api/session", {})
       .then((session) => {
-        if (
-          (workspaceId && session.workspaceId !== workspaceId) ||
-          (instanceId && session.instanceId !== instanceId)
-        )
-          throw changedWorkspace();
+        if (workspaceId && session.workspaceId !== workspaceId)
+          throw changedWorkspace("WORKSPACE_CHANGED");
+        if (instanceId && session.instanceId !== instanceId)
+          throw changedWorkspace("INSTANCE_CHANGED");
+        if (workspaceChanged) throw workspaceChanged;
         workspaceId = session.workspaceId;
         instanceId = session.instanceId;
         setCsrfToken(session.csrfToken);
@@ -93,11 +107,8 @@ async function request<T>(path: string, options: RequestInit): Promise<T> {
       : await response
           .json()
           .catch(() => ({ error: "Сервер вернул некорректный ответ" }));
-  if (
-    response.status === 409 &&
-    ["WORKSPACE_CHANGED", "INSTANCE_CHANGED"].includes(data?.code)
-  )
-    throw changedWorkspace();
+  if (response.status === 409 && isBindingCode(data?.code))
+    throw changedWorkspace(data.code);
   if (!response.ok)
     throw new ApiRequestError(
       data?.error || `Ошибка ${response.status}`,
@@ -187,42 +198,27 @@ export async function openEventStream(
   after: number,
   signal: AbortSignal,
 ): Promise<Response> {
-  if (workspaceChanged) throw workspaceChanged;
-  const headers = new Headers({ Accept: "text/event-stream" });
-  if (workspaceId) headers.set("X-Miracle-Workspace", workspaceId);
-  if (instanceId) headers.set("X-Miracle-Instance", instanceId);
-  const response = await fetch(`/api/events?after=${after}`, {
-    headers,
-    signal,
-    credentials: "same-origin",
-  });
-  if (response.status === 401 || response.status === 403) {
-    await openLocalSession();
-    signal.throwIfAborted();
-    const refreshed = new Headers({
-      Accept: "text/event-stream",
-      "X-Miracle-Workspace": workspaceId || "",
-      "X-Miracle-Instance": instanceId || "",
-    });
-    const retry = await fetch(`/api/events?after=${after}`, {
-      headers: refreshed,
+  const read = () => {
+    if (workspaceChanged) throw workspaceChanged;
+    const headers = new Headers({ Accept: "text/event-stream" });
+    if (workspaceId) headers.set("X-Miracle-Workspace", workspaceId);
+    if (instanceId) headers.set("X-Miracle-Instance", instanceId);
+    return fetch(`/api/events?after=${after}`, {
+      headers,
       signal,
       credentials: "same-origin",
     });
-    if (!retry.ok)
-      throw new ApiRequestError(
-        "Не удалось подключиться к событиям проекта",
-        retry.status,
-      );
-    return retry;
+  };
+  let response = await read();
+  if (response.status === 401 || response.status === 403) {
+    await openLocalSession();
+    signal.throwIfAborted();
+    response = await read();
   }
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
-    if (
-      response.status === 409 &&
-      ["WORKSPACE_CHANGED", "INSTANCE_CHANGED"].includes(data.code)
-    )
-      throw changedWorkspace();
+    if (response.status === 409 && isBindingCode(data.code))
+      throw changedWorkspace(data.code);
     throw new ApiRequestError(
       data.error || "Не удалось подключиться к событиям проекта",
       response.status,

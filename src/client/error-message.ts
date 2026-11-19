@@ -59,9 +59,16 @@ export function describeError(
     );
 
   if (
-    /WORKSPACE_CHANGED|INSTANCE_CHANGED|рабочая область изменилась|экземпляр проекта изменился/i.test(
-      text,
-    )
+    code === "INSTANCE_CHANGED" ||
+    /новый экземпляр Miracle|экземпляр проекта изменился/i.test(message)
+  )
+    return result(
+      "По этому адресу работает новый экземпляр Miracle.",
+      "Сохраните нужные черновики и перезагрузите страницу, чтобы подключиться.",
+    );
+  if (
+    code === "WORKSPACE_CHANGED" ||
+    /рабочая область изменилась|другую рабочую область/i.test(message)
   )
     return result(
       "Сервер открыл другую рабочую область.",

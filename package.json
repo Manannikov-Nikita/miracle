@@ -7,8 +7,8 @@
     "node": ">=24.22.2"
   },
   "scripts": {
-    "dev": "concurrently -k -n api,web \"tsx watch src/server/index.ts\" \"vite --host 127.0.0.1 --port 5178\"",
-    "dev:api": "tsx watch src/server/index.ts",
+    "dev": "concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"",
+    "dev:api": "node scripts/dev-api.mjs",
     "dev:web": "vite --host 127.0.0.1 --port 5178",
     "build": "npm run typecheck && vite build && node scripts/build-server.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json",

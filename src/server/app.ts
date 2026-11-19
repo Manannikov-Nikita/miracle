@@ -396,15 +396,6 @@ export async function buildApp(
       if (path === "/api/session" && req.method === "GET") return;
       if (!req.sessionId)
         throw err(401, "Локальная сессия завершена", "LOCAL_SESSION_EXPIRED");
-      if (
-        req.headers["x-miracle-instance"] !== undefined &&
-        req.headers["x-miracle-instance"] !== instanceId
-      )
-        throw err(
-          409,
-          "Экземпляр проекта изменился. Перезагрузите страницу",
-          "WORKSPACE_CHANGED",
-        );
       const requestedWorkspace = req.headers["x-miracle-workspace"];
       if (
         requestedWorkspace !== undefined &&
@@ -414,6 +405,15 @@ export async function buildApp(
           409,
           "Рабочая область изменилась. Перезагрузите страницу",
           "WORKSPACE_CHANGED",
+        );
+      if (
+        req.headers["x-miracle-instance"] !== undefined &&
+        req.headers["x-miracle-instance"] !== instanceId
+      )
+        throw err(
+          409,
+          "По этому адресу работает новый экземпляр Miracle. Перезагрузите страницу",
+          "INSTANCE_CHANGED",
         );
       if (!["GET", "HEAD", "OPTIONS"].includes(req.method)) {
         const token = req.headers["x-csrf-token"];
