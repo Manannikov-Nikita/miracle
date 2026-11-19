@@ -363,30 +363,6 @@
 .board-artifact[data-captionless-table] > .board-node-body {
   border-radius: inherit;
 }
-.board-table-drag-handle {
-  position: absolute;
-  top: max(8px, calc(9 * var(--board-resize-unit)));
-  right: 100%;
-  /* The left resize strip extends outside the card. Keep the grip above
-     it, while the corner resize controls retain priority. */
-  z-index: 4;
-  display: grid;
-  place-items: center;
-  width: max(20px, calc(20 * var(--board-resize-unit)));
-  height: max(28px, calc(24 * var(--board-resize-unit)));
-  color: var(--board-muted);
-  opacity: 0;
-  pointer-events: none;
-  cursor: grab;
-}
-.board-artifact:is(:hover, .board-artifact-selected) > .board-table-drag-handle,
-.react-flow__node:focus-within .board-table-drag-handle {
-  opacity: 1;
-  pointer-events: auto;
-}
-.board-table-drag-handle:active {
-  cursor: grabbing;
-}
 .board-artifact-selected {
   border-color: var(--board-accent);
 }
@@ -1503,7 +1479,11 @@ textarea.board-inspector-content-editor {
 
 .board-copy-dragging .react-flow__node,
 .board-copy-dragging .board-node-header,
-.board-copy-dragging .board-table-drag-handle,
+.board-copy-dragging
+  :is(.board-table-column-drag, .board-table-draggable-grid .ag-header),
+.board-copy-dragging
+  :is(.board-table-column-drag, .board-table-draggable-grid .ag-header)
+  button,
 .board-copy-dragging .react-flow__nodesselection-rect {
   cursor: copy !important;
 }

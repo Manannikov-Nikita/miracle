@@ -341,7 +341,8 @@ export default function SqlTableView(props: Props) {
       theme: themeQuartz.withParams({
         backgroundColor: "var(--sql-table-bg)",
         foregroundColor: "var(--sql-table-text)",
-        headerBackgroundColor: "var(--sql-table-header-bg, var(--sql-table-raised))",
+        headerBackgroundColor:
+          "var(--sql-table-header-bg, var(--sql-table-raised))",
         borderColor: "var(--sql-table-border)",
         accentColor: "var(--sql-table-accent)",
         chromeBackgroundColor: "var(--sql-table-raised)",
@@ -705,6 +706,7 @@ export default function SqlTableView(props: Props) {
   }
   const boardCard = useBoardTableMenu(menuItems);
   const inlineControls = !boardCard || expanded;
+  const draggableHeader = boardCard && !expanded && editable;
   const focusCard = () =>
     gridHost.current
       ?.closest<HTMLElement>(".react-flow__node")
@@ -720,7 +722,7 @@ export default function SqlTableView(props: Props) {
     : undefined;
   const body = (
     <div
-      className={`board-sql-table nodrag nopan nowheel nokey${expanded ? " sql-table-expanded" : ""}`}
+      className={`board-sql-table ${draggableHeader ? "board-table-draggable-grid" : "nodrag"} nopan nowheel nokey${expanded ? " sql-table-expanded" : ""}`}
       style={presentationStyle}
       onKeyDown={keydown}
       onCopy={(event) => clipboard(event)}

@@ -131,6 +131,14 @@ function menuItem(label: string) {
 }
 it("puts compact table commands in the card menu and restores the card after expanding", async () => {
   await act(async () => root.render(createElement(Harness, { card: true })));
+  const header = host.querySelector<HTMLElement>(
+    ".board-table-draggable-grid .ag-header",
+  )!;
+  expect(
+    header.querySelector(".sql-table-column-name")!.closest(".nodrag"),
+  ).toBeNull();
+  expect(header.querySelector(".ag-header-cell-resize.nodrag")).not.toBeNull();
+  expect(header.querySelector(".sql-table-column-sort.nodrag")).not.toBeNull();
   expect(
     host.querySelector(
       ".sql-table-toolbar, .sql-table-add-row, .sql-table-add-column",
@@ -162,6 +170,7 @@ it("puts compact table commands in the card menu and restores the card after exp
   expect(host.querySelector(".sql-table-filters")).toBeNull();
   await openCardMenu();
   await act(async () => menuItem("Развернуть таблицу")!.click());
+  expect(host.querySelector(".board-table-draggable-grid")).toBeNull();
   expect(
     host.querySelector(".board-table-surface-expanded .sql-table-toolbar"),
   ).not.toBeNull();

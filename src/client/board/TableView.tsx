@@ -369,7 +369,13 @@ export default function TableView({
                 ))}
               </colgroup>
               <thead>
-                <tr>
+                <tr
+                  className={
+                    inTableCard && onChange
+                      ? "board-table-column-drag"
+                      : undefined
+                  }
+                >
                   {columns.map((column, index) => (
                     <th
                       key={column.id}

@@ -132,7 +132,7 @@ import {
 import { useBoard } from "./useBoard";
 import { isLargeChartBoard } from "./board-chart-overview";
 import { readBoardViewport, saveBoardViewport } from "./viewport";
-import { applyBoardNodeChanges } from "./flow-nodes";
+import { applyBoardNodeChanges, tableHeaderDragSelector } from "./flow-nodes";
 import { getNodeVisualBounds } from "./shape-geometry";
 import { boardHandleSide } from "./connection-sides";
 import {
@@ -2640,7 +2640,7 @@ function Workspace({
           !canvasFocusTarget(event.target) ||
           !canvasRef.current?.contains(event.target) ||
           !event.target.closest(
-            ".board-node-header,.board-table-drag-handle,.board-shape-content,.board-text-content,.presentation-artifact,.react-flow__pane,.react-flow__nodesselection-rect",
+            `.board-node-header,.board-shape-content,.board-text-content,.presentation-artifact,.react-flow__pane,.react-flow__nodesselection-rect,${tableHeaderDragSelector}`,
           )
         )
           return;

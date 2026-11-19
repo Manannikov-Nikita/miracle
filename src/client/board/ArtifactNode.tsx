@@ -24,13 +24,7 @@ import {
   type NodeProps,
   type Node,
 } from "@xyflow/react";
-import {
-  Code,
-  DotsSixVertical,
-  FileMd,
-  SlidersHorizontal,
-  Trash,
-} from "@phosphor-icons/react";
+import { Code, FileMd, SlidersHorizontal, Trash } from "@phosphor-icons/react";
 import type { BoardNodeData, ResultSet } from "../../shared/types";
 import {
   BOARD_CARD_HEADING_SIZES,
@@ -428,11 +422,6 @@ function ArtifactNode({
           <AgentWorkIndicator work={work} compact={!work?.worker} />
         </div>
       )}
-      {captionlessTable && editable && (
-        <span className="board-table-drag-handle" title="Переместить таблицу">
-          <DotsSixVertical size={16} aria-hidden="true" />
-        </span>
-      )}
       {cardHeading && !captionlessTable && (
         <header
           className="board-node-header board-card-heading"
@@ -501,7 +490,17 @@ function ArtifactNode({
         onContextMenu={tableCard ? preserveTableTextMenu : undefined}
         data-inspectable-chart={inspectable || undefined}
         data-canvas-chart={canvasChart || undefined}
-        className={`board-node-body${presentation ? " presentation-node-content" : freeform ? "" : " nodrag nopan"}${freeform || (data.kind === "result" && data.view === "chart") ? "" : " nowheel"}`}
+        className={[
+          "board-node-body",
+          presentation && "presentation-node-content",
+          !presentation && !freeform && "nopan",
+          !presentation && !freeform && !tableCard && "nodrag",
+          !freeform &&
+            !(data.kind === "result" && data.view === "chart") &&
+            "nowheel",
+        ]
+          .filter(Boolean)
+          .join(" ")}
       >
         {data.kind === "table" && data.visualTable && (
           <Suspense

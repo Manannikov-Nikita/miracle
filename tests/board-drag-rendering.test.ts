@@ -149,7 +149,7 @@ async function move(x: number, dragging = true) {
   );
 }
 
-it("moves a captionless table by its side grip and leaves its columns interactive", async () => {
+it("drags a board table from the column name, still sorts on click and leaves cells selectable", async () => {
   const position = { x: 140, y: 180 };
   board.document.nodes.push({
     id: "table",
@@ -181,13 +181,15 @@ it("moves a captionless table by its side grip and leaves its columns interactiv
     configurable: true,
     value: vi.fn(),
   });
+  // Give the virtual scroller a viewport so that a real data cell mounts.
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(300);
   try {
     await open();
     const node = host.querySelector<HTMLElement>(
       '.react-flow__node[data-id="table"]',
     )!;
-    const grip = node.querySelector<HTMLElement>(".board-table-drag-handle")!;
-    const column = node.querySelector<HTMLElement>(".table-header-sort")!;
+    const column = node.querySelector<HTMLButtonElement>(".table-header-sort")!;
+    const cell = node.querySelector<HTMLTableCellElement>("tbody td")!;
     const tablePosition = () =>
       probe.flow.nodes!.find((n) => n.id === "table")!.position;
     const drag = async (target: HTMLElement) => {
@@ -197,6 +199,7 @@ it("moves a captionless table by its side grip and leaves its columns interactiv
         [view, "mousemove", 210],
         [view, "mousemove", 245],
         [view, "mouseup", 245],
+        [target, "click", 245],
       ] as const;
       for (const [element, type, x] of events)
         await act(async () => {
@@ -214,13 +217,18 @@ it("moves a captionless table by its side grip and leaves its columns interactiv
       // D3 suppresses the click immediately following a drag for one tick.
       await act(() => vi.advanceTimersByTimeAsync(0));
     };
-    expect(grip).toBeTruthy();
-    expect(column).toBeTruthy();
-    await drag(column);
+    expect(cell.textContent).toBe("1");
+    await drag(cell);
     expect(tablePosition()).toEqual(position);
-    await drag(grip);
+    expect(node.querySelector(".board-table-drag-handle")).toBeNull();
+    await drag(column);
     expect(tablePosition().x).toBeGreaterThan(position.x);
     expect(tablePosition().y).toBe(position.y);
+    expect(column.closest("th")!.getAttribute("aria-sort")).toBe("none");
+    await act(async () => column.click());
+    expect(
+      probe.flow.nodes!.find((n) => n.id === "table")?.data.table,
+    ).toMatchObject({ sort: { column: "n", direction: "asc" } });
   } finally {
     Reflect.deleteProperty(HTMLElement.prototype, "scrollTo");
   }

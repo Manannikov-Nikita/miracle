@@ -124,6 +124,7 @@ it("opens the selected column from its title while sorting remains independent",
     sort = vi.fn();
   const header = new SqlTableHeader();
   const params = {
+    eGridHeader: document.createElement("div"),
     definition: {
       id: "amount",
       name: "Сумма",

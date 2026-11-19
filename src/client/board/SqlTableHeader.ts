@@ -34,9 +34,13 @@ export class SqlTableHeader {
     }
     title.append(this.name);
     if (params.editable) {
+      // AG Grid places its resize target beside the custom header content.
+      params.eGridHeader
+        .querySelector(".ag-header-cell-resize")
+        ?.classList.add("nodrag");
       const sort = (this.sort = document.createElement("button"));
       sort.type = "button";
-      sort.className = "sql-table-column-sort";
+      sort.className = "sql-table-column-sort nodrag";
       sort.title = "Сортировка по столбцу";
       sort.addEventListener("click", () => this.params.sort());
       title.append(sort);
