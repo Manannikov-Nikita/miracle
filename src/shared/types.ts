@@ -191,6 +191,9 @@ export interface ChartSpec {
 }
 export interface BoardNodeData {
   title: string;
+  subtitle?: string;
+  titleFontSize?: number;
+  subtitleFontSize?: number;
   kind: "result" | "note" | "markdown" | "shape" | "text" | "image" | "table";
   visualTable?: VisualTableSpec;
   visualTableEnabled?: boolean;

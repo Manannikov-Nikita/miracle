@@ -2540,6 +2540,7 @@ function Workspace({
       if (!node || (!presentation && node.data.kind === "note")) return;
       setSelected(id);
       selectNodes(new Set([id]));
+      setSelectedEdge(null);
       setInspecting(true);
     },
     [store.current, presentation],
@@ -2748,6 +2749,32 @@ function Workspace({
           )
         )
           return;
+        if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+          const target = e.target as Element;
+          const node = target.closest(".react-flow__node");
+          const card =
+            node?.querySelector<HTMLElement>("[data-chart-card-menu]") ??
+            (target === workspaceRef.current && selectionRef.current.size === 1
+              ? canvasRef.current?.querySelector<HTMLElement>(
+                  ".board-artifact-selected[data-chart-card-menu]",
+                )
+              : null);
+          if (card) {
+            e.preventDefault();
+            e.stopPropagation();
+            const bounds = card.getBoundingClientRect();
+            card.dispatchEvent(
+              new MouseEvent("contextmenu", {
+                bubbles: true,
+                cancelable: true,
+                button: 2,
+                clientX: bounds.left + 12,
+                clientY: bounds.top + 12,
+              }),
+            );
+          }
+          return;
+        }
         if (
           presentation &&
           editable &&
@@ -3086,6 +3113,16 @@ function Workspace({
                   store.canEditNode(connection.source) &&
                   store.canEditNode(connection.target)
                 }
+                onNodeContextMenu={(event, node) => {
+                  if (
+                    !(event.target instanceof Element) ||
+                    !event.target.closest("[data-chart-card-menu]")
+                  )
+                    return;
+                  setSelected(node.id);
+                  selectNodes(new Set([node.id]));
+                  setSelectedEdge(null);
+                }}
                 onNodeClick={(event, node) => {
                   if (node.type !== "artifact") return;
                   if (selectionRef.current.has(node.id)) setSelected(node.id);
@@ -3661,7 +3698,21 @@ function Workspace({
                   : undefined
               }
               editable={editable && store.canEditNode(selectedNode.id)}
-              close={() => setInspecting(false)}
+              close={() => {
+                setInspecting(false);
+                if (
+                  !presentation &&
+                  selectedNode.data.kind === "result" &&
+                  (selectedNode.data.view === "chart" ||
+                    selectedNode.data.view === "custom")
+                )
+                  canvasRef.current
+                    ?.querySelector<HTMLElement>(
+                      ".board-artifact-selected[data-chart-card-menu]",
+                    )
+                    ?.closest<HTMLElement>(".react-flow__node")
+                    ?.focus({ preventScroll: true });
+              }}
               change={(node) => {
                 const current = store.current.current;
                 if (

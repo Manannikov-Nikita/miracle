@@ -155,11 +155,12 @@ async (page) => {
     checks.push("table/custom switching preserves source");
     const preview = await request("GET", `/api/result-sets/${first.data.resultSetId}/rows?offset=0&limit=1`);
     await patchFirst({view: "chart", chart: {kind: "bar", x: preview.result.columns[0].id, y: [preview.result.columns[1].id], legend: true}});
-    await article.locator("canvas").waitFor();
+    await article.locator('svg[role="img"]').waitFor();
     await patchFirst({view: "custom"});
     await chart.locator("svg").waitFor();
     checks.push("ordinary chart still renders");
-    await article.getByRole("button", {name: "Обновить снимок", exact: true}).click();
+    await article.locator(".board-node-header").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Обновить снимок", exact: true }).click();
     let refreshed;
     for (let i = 0; i < 100; i++) {
       const board = await request("GET", `/api/boards/${summary.id}`);

@@ -30,6 +30,8 @@ import {
   searchSnippet,
 } from "../src/shared/workspace-search";
 import { MAX_PROJECT_FILE_BYTES } from "../src/shared/project-files";
+import { readCanvasSearchText } from "../src/shared/canvas-search-text";
+import type { BoardDocument } from "../src/shared/types";
 
 vi.mock("node:fs/promises", async (original) => {
   const actual = await original<typeof fs>();
@@ -307,6 +309,58 @@ it("extracts meaningful canvas labels and SQL without searching settings or cust
   expect(await items("hidden_secret")).toEqual([]);
   expect(await items("987654321")).toEqual([]);
 });
+
+it.each(["chart", "custom"] as const)(
+  "finds a visible %s card subtitle and can still resolve its navigation target",
+  async (view) => {
+    const subtitle = "Срез заказов за ноябрь";
+    const document: BoardDocument = {
+      schemaVersion: 1,
+      nodes: [
+        {
+          id: "card",
+          type: "artifact",
+          position: { x: 0, y: 0 },
+          data: { kind: "result", view, title: "Продажи", subtitle },
+        },
+      ],
+      edges: [],
+    };
+    const id = board("Доска", document);
+    board("Таблица", {
+      ...document,
+      nodes: document.nodes.map((n) => ({
+        ...n,
+        data: { ...n.data, view: "table" },
+      })),
+    });
+    board("Презентация", { ...document, kind: "presentation" });
+    const results = await items("за ноябрь");
+    expect(results).toHaveLength(1);
+    const { target } = results[0];
+    expect(target).toMatchObject({
+      kind: "board",
+      id,
+      nodeId: "card",
+      field: "node.subtitle",
+    });
+    if (target.kind !== "board") throw new Error("Expected a board result");
+    const saved = {
+      id,
+      name: "Доска",
+      updatedAt: "",
+      revision: target.revision,
+      document,
+    };
+    expect(readCanvasSearchText(saved, target)).toBe(subtitle);
+    expect(resolveSearchMatch(subtitle, target.match!)).toEqual({
+      start: 13,
+      end: 22,
+    });
+    document.nodes[0].data.view = "table";
+    expect(readCanvasSearchText(saved, target)).toBeUndefined();
+  },
+);
 
 it("does not expose internal, linked, binary, invalid UTF8 or oversized files", async () => {
   for (const directory of [

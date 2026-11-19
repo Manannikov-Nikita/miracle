@@ -65,8 +65,9 @@ function ColorField({
   );
 }
 
-function NumberField({
+export function NumberField({
   label,
+  ariaLabel = label,
   value,
   min,
   max,
@@ -75,6 +76,7 @@ function NumberField({
   onChange,
 }: {
   label: string;
+  ariaLabel?: string;
   value: number;
   min: number;
   max: number;
@@ -95,7 +97,7 @@ function NumberField({
       {label}
       <input
         type="number"
-        aria-label={label}
+        aria-label={ariaLabel}
         aria-invalid={!valid || undefined}
         min={min}
         max={max}

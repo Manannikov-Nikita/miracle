@@ -38,6 +38,36 @@ const documentWith = (chart: unknown) => ({
 });
 
 describe("chart appearance persistence", () => {
+  it("stores independent heading sizes and rejects malformed card captions", () => {
+    const document = documentWith(base);
+    const data = document.nodes[0].data;
+    Object.assign(data, {
+      kind: "result",
+      view: "chart",
+      resultSetId: "bff95fc4-36db-4803-8081-5fa2888fac13",
+      source: {
+        connectionId: "bff95fc4-36db-4803-8081-5fa2888fac14",
+        sql: "SELECT 1",
+      },
+    });
+    expect(boardDocumentSchema.parse(document)).toEqual(document);
+    Object.assign(data, {
+      subtitle: "По месяцам",
+      titleFontSize: 32,
+      subtitleFontSize: 16,
+    });
+    expect(boardDocumentSchema.parse(document)).toEqual(document);
+    for (const invalid of [
+      { titleFontSize: 0 },
+      { subtitleFontSize: 145 },
+      { subtitleFontSize: "large" },
+      { subtitle: "x".repeat(1001) },
+    ]) {
+      const copy = structuredClone(document);
+      Object.assign(copy.nodes[0].data, invalid);
+      expect(boardDocumentSchema.safeParse(copy).success).toBe(false);
+    }
+  });
   it("round-trips appearance settings while keeping legacy charts unchanged", () => {
     const settings = {
       ...base,

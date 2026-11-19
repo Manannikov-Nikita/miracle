@@ -13,6 +13,8 @@ import type { AgentManager, ActiveAgent } from "./manager.js";
 import { entityWorkInput } from "./entity-work.js";
 import { shapeSpecSchema } from "../../shared/shapes.js";
 import { textStyleSchema } from "../../shared/text-style.js";
+import { chartHeadingFontSizeSchema } from "../../shared/board-schema.js";
+import { CHART_SUBTITLE_LIMIT } from "../../shared/chart-appearance.js";
 import { miracleToolFailure, miracleToolSummary } from "./tool-activity.js";
 import {
   readBoardScene,
@@ -117,6 +119,9 @@ const nodePatchSchema = {
       type: "object",
       properties: {
         title: string,
+        subtitle: { type: "string", maxLength: CHART_SUBTITLE_LIMIT },
+        titleFontSize: z.toJSONSchema(chartHeadingFontSizeSchema),
+        subtitleFontSize: z.toJSONSchema(chartHeadingFontSizeSchema),
         kind: {
           type: "string",
           enum: [

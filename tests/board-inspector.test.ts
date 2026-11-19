@@ -361,6 +361,64 @@ describe("board inspector settings integration", () => {
     });
   }
   const currentColumn = () => current.data.table!.columns!.month;
+  it.each(["chart", "custom"] as const)(
+    "edits both headings and sizes on %s cards without changing their data",
+    async (view) => {
+      const node = fixture();
+      node.data.view = view;
+      if (view === "custom") {
+        node.data.customChart = {
+          version: 1,
+          description: "Демо",
+          html: "",
+          css: "",
+          javascript: "",
+        };
+      }
+      await render(node, { missingMetadata: true });
+      expect(input("Заголовок").value).toBe(node.data.title);
+      expect(input("Подзаголовок").value).toBe("");
+      expect(input("Размер заголовка, пикс.").value).toBe("18");
+      expect(input("Размер подзаголовка, пикс.").value).toBe("13");
+      await edit(input("Заголовок"), "Годовая выручка");
+      await edit(input("Подзаголовок"), "По месяцам");
+      await edit(input("Размер заголовка, пикс."), "32");
+      await edit(input("Размер подзаголовка, пикс."), "16");
+      expect(current.data).toEqual({
+        ...node.data,
+        title: "Годовая выручка",
+        subtitle: "По месяцам",
+        titleFontSize: 32,
+        subtitleFontSize: 16,
+      });
+      await edit(input("Размер заголовка, пикс."), "999");
+      expect(input("Размер заголовка, пикс.").value).toBe("32");
+      await edit(input("Подзаголовок"), "");
+      expect(current.data.subtitle).toBe("");
+      expect(current.data.subtitleFontSize).toBe(16);
+    },
+  );
+  it("makes chart heading inputs read-only for a locked card", async () => {
+    await render(fixture(), { editable: false });
+    expect(input("Заголовок").readOnly).toBe(true);
+    expect(input("Подзаголовок").readOnly).toBe(true);
+    expect(input("Размер заголовка, пикс.").disabled).toBe(true);
+    expect(input("Размер подзаголовка, пикс.").disabled).toBe(true);
+    expect(changes).toEqual([]);
+  });
+  it.each([
+    { view: "table" as const, presentation: false },
+    { view: "chart" as const, presentation: true },
+  ])(
+    "keeps board typography controls out of %j",
+    async ({ view, presentation }) => {
+      await render(fixture(view), { presentation });
+      expect(
+        container.querySelector('input[aria-label="Подзаголовок"]'),
+      ).toBeNull();
+      expect(container.querySelector('input[maxlength="500"]')).not.toBeNull();
+    },
+  );
   const formatted = (value: string | null) =>
     formatTableCell(value, result.columns[0], currentColumn());
 

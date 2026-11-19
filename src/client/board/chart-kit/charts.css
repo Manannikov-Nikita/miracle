@@ -245,28 +245,9 @@
 }
 
 /* World-space sizes keep titles distinct even at the board's minimum zoom. */
-.board-artifact[data-chart-overview] .board-node-header {
-  height: 54px;
-  min-height: 54px;
-  padding-inline: 16px;
-  gap: 10px;
-}
-.board-artifact[data-chart-overview] .board-node-header strong {
-  font-size: 34px;
-  line-height: 1.2;
-}
-.board-artifact[data-chart-overview] .board-node-kind {
-  display: none;
-}
-.board-artifact[data-chart-overview]:not(
-    :hover,
-    :focus-within,
-    .board-artifact-selected
-  )
-  .board-node-toolbar {
-  position: absolute;
-  right: 16px;
-  pointer-events: none;
+.board-artifact[data-chart-overview] .board-chart-captions h3 {
+  font-size: calc(var(--chart-title-size) * 1.9);
+  -webkit-line-clamp: 1;
 }
 .bk-chart[data-detail="thumbnail"] {
   padding: 4% 5%;

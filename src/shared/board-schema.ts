@@ -12,7 +12,9 @@ import { boardKind, PRESENTATION_MAX_SLIDES } from "./presentation.js";
 import { shapeSpecSchema } from "./shapes.js";
 import { textStyleSchema } from "./text-style.js";
 import {
+  CHART_HEADING_SIZES,
   CHART_METRIC_LIMIT,
+  CHART_SUBTITLE_LIMIT,
   HISTOGRAM_BIN_LIMIT,
   CHART_SERIES_COLOR_KEY_LIMIT,
   CHART_SERIES_COLOR_LIMIT,
@@ -42,6 +44,10 @@ export const sourceSchema = z.object({
   schema: z.string().max(200).optional(),
 });
 const identifier = z.string().min(1).max(200);
+export const chartHeadingFontSizeSchema = z
+  .number()
+  .min(CHART_HEADING_SIZES.min)
+  .max(CHART_HEADING_SIZES.max);
 const finite = z.number().finite().min(-1000000).max(1000000);
 export const chartSpecSchema = z.object({
   kind: z.enum([
@@ -139,6 +145,9 @@ export const boardDocumentSchema = z
           data: z
             .object({
               title: z.string().max(500),
+              subtitle: z.string().max(CHART_SUBTITLE_LIMIT).optional(),
+              titleFontSize: chartHeadingFontSizeSchema.optional(),
+              subtitleFontSize: chartHeadingFontSizeSchema.optional(),
               kind: z.enum([
                 "result",
                 "note",

@@ -478,6 +478,45 @@
   white-space: nowrap;
   flex: 1;
 }
+.board-node-header.board-chart-heading {
+  height: auto;
+  min-height: 28px;
+  max-height: 55%;
+  flex: 0 0 auto;
+  align-items: flex-start;
+  padding: 12px 16px 4px;
+  background: transparent;
+  border: 0;
+  overflow: hidden;
+}
+.board-chart-captions {
+  flex: 1;
+  min-width: 0;
+}
+.board-chart-captions > :is(h3, p) {
+  margin: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.board-chart-captions h3 {
+  font-size: var(--chart-title-size);
+  line-height: 1.2;
+  font-weight: 600;
+  color: var(--board-text);
+}
+.board-chart-captions p {
+  font-size: var(--chart-subtitle-size);
+  line-height: 1.35;
+  font-weight: 400;
+  color: var(--board-muted);
+  white-space: pre-line;
+}
+.board-chart-captions h3 + p {
+  margin-top: 4px;
+}
 .board-node-kind {
   display: flex;
   color: var(--board-muted);
@@ -836,6 +875,14 @@ textarea.board-inspector-content-editor {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+.board-chart-heading-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 74px;
+  gap: 10px 8px;
+}
+.board-chart-heading-fields label {
+  min-width: 0;
 }
 .board-inspector label,
 .board-dialog label,

@@ -3,6 +3,7 @@ import { extname } from "node:path";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { Board, QueryDocument } from "../shared/types.js";
+import { boardChartSubtitle } from "../shared/canvas-search-text.js";
 import {
   SEARCH_GROUPS,
   searchSnippet,
@@ -108,6 +109,7 @@ function canvasResult(
     const address = { nodeId: node.id, slideId: node.slideId };
     const fields: [string, string | undefined][] = [
       ["node.title", node.data.title],
+      ["node.subtitle", boardChartSubtitle(board, node)],
       ["node.text", node.data.text],
       ["node.source.sql", node.data.source?.sql],
       ["node.chart.xLabel", node.data.chart?.xLabel],
