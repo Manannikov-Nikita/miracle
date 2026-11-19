@@ -1,12 +1,15 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+// Preserve the browser's Host so the API can validate the configured app origin.
+const apiProxy = { target: "http://127.0.0.1:3001", changeOrigin: false };
+
 export default defineConfig({
   plugins: [react()],
   build: { outDir: "dist/client" },
   server: {
     proxy: {
-      "/api": "http://127.0.0.1:3001",
-      "/agent": "http://127.0.0.1:3001",
+      "/api": apiProxy,
+      "/agent": apiProxy,
     },
   },
   test: {
