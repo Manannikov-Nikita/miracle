@@ -9,6 +9,8 @@ import {
   removeNode,
 } from "../src/client/board/model";
 import type { BoardDocument, ResultSet } from "../src/shared/types";
+import { createToolNode } from "../src/client/board/canvas-tools";
+import { withBoardTableTitles } from "../src/shared/board-card-heading";
 const result: ResultSet = {
   id: "r1",
   columns: [
@@ -21,10 +23,24 @@ const result: ResultSet = {
   source: { connectionId: "c1", sql: "select 1" },
 };
 describe("board snapshots", () => {
-  it("starts board tables without a heading and keeps numbered names on slides", () => {
+  it("numbers SQL and manual tables together on each board and keeps slide naming", () => {
     const board: BoardDocument = { schemaVersion: 1, nodes: [], edges: [] };
-    expect(createResultNode(result).data.title).toBe("");
-    expect(createResultNode(result, undefined, board).data.title).toBe("");
+    expect(createResultNode(result).data.title).toBe("Таблица 1");
+    const manual = createToolNode(
+      { kind: "table" },
+      { x: 0, y: 0 },
+      { id: "manual" },
+    )!;
+    const sql = createResultNode(result, undefined, {
+      ...board,
+      nodes: [manual],
+    });
+    expect(sql.data.title).toBe("Таблица 2");
+    manual.data.title = "Заказы";
+    expect(
+      createResultNode(result, undefined, { ...board, nodes: [manual, sql] })
+        .data.title,
+    ).toBe("Таблица 1");
     const slides: BoardDocument = { ...board, kind: "presentation" };
     const first = createResultNode(result, undefined, slides);
     expect(first.data.title).toBe("Результат запроса (1)");
@@ -32,6 +48,32 @@ describe("board snapshots", () => {
       createResultNode(result, undefined, { ...slides, nodes: [first] }).data
         .title,
     ).toBe("Результат запроса (2)");
+  });
+  it("restores unnamed SQL table cards while respecting numbered and unnamed charts", () => {
+    const resultNode = createResultNode(result);
+    const card = (id: string, title: string, view?: "table" | "chart") => ({
+      ...resultNode,
+      id,
+      data: { ...resultNode.data, title, view },
+    });
+    const board: BoardDocument = {
+      schemaVersion: 1,
+      edges: [],
+      nodes: [
+        card("sql", ""),
+        card("numbered-chart", "Таблица 1", "chart"),
+        card("chart", "", "chart"),
+      ],
+    };
+    const restored = withBoardTableTitles(board);
+    expect(restored.nodes.map((node) => node.data.title)).toEqual([
+      "Таблица 2",
+      "Таблица 1",
+      "",
+    ]);
+    expect(withBoardTableTitles(restored)).toBe(restored);
+    const slides = { ...board, kind: "presentation" as const };
+    expect(withBoardTableTitles(slides)).toBe(slides);
   });
   it("refreshes a custom snapshot with omitted source revision and retains its source", () => {
     const node = createResultNode(result);

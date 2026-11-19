@@ -14,6 +14,7 @@ import {
   boardValuesEqual,
   mergeBoardDocuments,
 } from "../shared/board-merge.js";
+import { withBoardTableTitles } from "../shared/board-card-heading.js";
 import { CHART_POINT_LIMIT } from "../shared/chart-appearance.js";
 import { DEFAULT_CHART_SIZE, firstChartFrame } from "../shared/chart-size.js";
 import { getNodeVisualBounds } from "../shared/board-geometry.js";
@@ -49,7 +50,7 @@ const boardDto = (r: any): Board => ({
   id: r.id,
   name: r.name,
   revision: r.revision,
-  document: r.document,
+  document: withBoardTableTitles(r.document),
   updatedAt: new Date(r.updated_at).toISOString(),
 });
 const queryDto = (r: any): QueryDocument => ({
@@ -254,7 +255,8 @@ export class WorkspaceOperations {
         "Версия доски недоступна. Прочитайте доску заново",
         "REVISION_CONFLICT",
       );
-    return JSON.parse(row.payload) as Board;
+    const board = JSON.parse(row.payload) as Board;
+    return { ...board, document: withBoardTableTitles(board.document) };
   }
   private customChartIdentity(boardId: string, nodeId: string) {
     const node = this.board(boardId).document.nodes.find(
@@ -387,10 +389,10 @@ export class WorkspaceOperations {
       request,
       () => {
         const initial = request.document ?? emptyPresentationDocument();
-        const document = {
-          ...initial,
-          nodes: initial.nodes.map(withNewChartSize),
-        };
+        const document = withBoardTableTitles(
+          { ...initial, nodes: initial.nodes.map(withNewChartSize) },
+          [],
+        );
         if (b.kind !== undefined && b.kind !== boardKind(document))
           throw problem(
             400,
@@ -501,24 +503,27 @@ export class WorkspaceOperations {
             "Затронутый объект доски изменён. Прочитайте его заново",
             "REVISION_CONFLICT",
           );
-        const document = boardDocumentSchema.parse({
-          ...merged.document,
-          nodes: merged.document.nodes.map((node) => {
-            const old = current.document.nodes.find((n) => n.id === node.id);
-            return old && !boardValuesEqual(old.data.source, node.data.source)
-              ? {
-                  ...node,
-                  data: {
-                    ...node.data,
-                    sourceRevision: Math.max(
-                      (old.data.sourceRevision ?? 0) + 1,
-                      node.data.sourceRevision ?? 0,
-                    ),
-                  },
-                }
-              : node;
+        const document = withBoardTableTitles(
+          boardDocumentSchema.parse({
+            ...merged.document,
+            nodes: merged.document.nodes.map((node) => {
+              const old = current.document.nodes.find((n) => n.id === node.id);
+              return old && !boardValuesEqual(old.data.source, node.data.source)
+                ? {
+                    ...node,
+                    data: {
+                      ...node.data,
+                      sourceRevision: Math.max(
+                        (old.data.sourceRevision ?? 0) + 1,
+                        node.data.sourceRevision ?? 0,
+                      ),
+                    },
+                  }
+                : node;
+            }),
           }),
-        });
+          current.document.nodes,
+        );
         checkBoardSize(document);
         const nextName =
           b.name !== undefined && b.name !== base.name ? b.name : current.name;

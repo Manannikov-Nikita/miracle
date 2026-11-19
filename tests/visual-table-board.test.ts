@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { createToolNode } from "../src/client/board/canvas-tools";
 import { nativeBoardClipboardTarget } from "../src/client/board/clipboard";
 import { boardDocumentSchema } from "../src/shared/board-schema";
+import { nextBoardTableTitle } from "../src/shared/board-card-heading";
 import { createEmptyVisualTable } from "../src/shared/visual-table";
 
 describe("editable table board contract", () => {
@@ -15,10 +16,11 @@ describe("editable table board contract", () => {
     const b = createToolNode(
       { kind: "table" },
       { x: 400, y: 300 },
-      { id: "b" },
+      { id: "b", tableTitle: nextBoardTableTitle([a]) },
     )!;
     expect(a.data.kind).toBe("table");
-    expect(a.data.title).toBe("");
+    expect(a.data.title).toBe("Таблица 1");
+    expect(b.data.title).toBe("Таблица 2");
     expect(
       createToolNode(
         { kind: "table" },

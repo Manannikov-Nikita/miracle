@@ -149,13 +149,18 @@ async function move(x: number, dragging = true) {
   );
 }
 
-it("drags a board table from the column name, still sorts on click and leaves cells selectable", async () => {
+it("moves a named table by its title or column header and keeps its actions in the context menu", async () => {
   const position = { x: 140, y: 180 };
   board.document.nodes.push({
     id: "table",
     type: "artifact",
     position,
-    data: { kind: "result", title: "", view: "table", resultSetId: "snapshot" },
+    data: {
+      kind: "result",
+      title: "Таблица 1",
+      view: "table",
+      resultSetId: "snapshot",
+    },
   });
   const boardFetch = globalThis.fetch;
   vi.stubGlobal("fetch", (path: string, options?: RequestInit) =>
@@ -189,6 +194,7 @@ it("drags a board table from the column name, still sorts on click and leaves ce
       '.react-flow__node[data-id="table"]',
     )!;
     const column = node.querySelector<HTMLButtonElement>(".table-header-sort")!;
+    const heading = node.querySelector<HTMLElement>(".board-card-heading h3")!;
     const cell = node.querySelector<HTMLTableCellElement>("tbody td")!;
     const tablePosition = () =>
       probe.flow.nodes!.find((n) => n.id === "table")!.position;
@@ -218,17 +224,35 @@ it("drags a board table from the column name, still sorts on click and leaves ce
       await act(() => vi.advanceTimersByTimeAsync(0));
     };
     expect(cell.textContent).toBe("1");
+    expect(heading.textContent).toBe("Таблица 1");
+    expect(heading.closest("header")!.querySelector("button")).toBeNull();
     await drag(cell);
     expect(tablePosition()).toEqual(position);
     expect(node.querySelector(".board-table-drag-handle")).toBeNull();
     await drag(column);
     expect(tablePosition().x).toBeGreaterThan(position.x);
     expect(tablePosition().y).toBe(position.y);
+    const afterColumnDrag = tablePosition().x;
+    await drag(heading);
+    expect(tablePosition().x).toBeGreaterThan(afterColumnDrag);
     expect(column.closest("th")!.getAttribute("aria-sort")).toBe("none");
     await act(async () => column.click());
     expect(
       probe.flow.nodes!.find((n) => n.id === "table")?.data.table,
     ).toMatchObject({ sort: { column: "n", direction: "asc" } });
+    await act(async () =>
+      heading.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          button: 2,
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
+    const menu = document.querySelector(
+      '[role="menu"][aria-label="Действия с таблицей"]',
+    );
+    expect(menu?.textContent).toContain("Свойства таблицы");
   } finally {
     Reflect.deleteProperty(HTMLElement.prototype, "scrollTo");
   }

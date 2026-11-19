@@ -325,6 +325,19 @@ describe("board clipboard", () => {
     });
   });
 
+  it("allocates a free default number to each copied table", async () => {
+    boards[0].document.nodes[0].data.title = "Таблица 1";
+    await open();
+    const data = await copied(["a"]);
+    await event("paste", data);
+    await event("paste", data);
+    expect(
+      nodes()
+        .filter((node) => node.data.kind === "result")
+        .map((node) => node.data.title),
+    ).toEqual(["Таблица 1", "Таблица 2", "Таблица 3"]);
+  });
+
   it("leaves native text editing and selected table text alone", async () => {
     await open();
     const data = await copied();

@@ -73,6 +73,8 @@ import { api, waitForRun } from "../api";
 import {
   boardCardLabel,
   hasBoardCardHeading,
+  nextBoardTableTitle,
+  withBoardTableTitles,
 } from "../../shared/board-card-heading";
 import { DEFAULT_RESULT_SIZE } from "../../shared/chart-size";
 import {
@@ -1462,10 +1464,14 @@ function Workspace({
           ))
       );
     },
-    toolAppearance: () => ({
+    toolAppearance: (tool) => ({
       zoom: flow.getZoom(),
       presentation,
       background: slide?.background,
+      tableTitle:
+        tool.kind === "table" && !presentation
+          ? nextBoardTableTitle(store.current.current?.document.nodes ?? [])
+          : undefined,
     }),
     createTool: (tool, destination, point) =>
       insertTool(tool, destination, point),
@@ -1499,7 +1505,7 @@ function Workspace({
           registryHandle.current!.openSearchResult!(...args),
         acceptsToolPoint: (point) =>
           registryHandle.current!.acceptsToolPoint!(point),
-        toolAppearance: () => registryHandle.current!.toolAppearance!(),
+        toolAppearance: (tool) => registryHandle.current!.toolAppearance!(tool),
         createTool: (...args) => registryHandle.current!.createTool!(...args),
         destination: () => registryHandle.current!.destination(),
         ready: () => registryHandle.current!.ready!(),
@@ -1964,6 +1970,10 @@ function Workspace({
       id: crypto.randomUUID(),
       slideId,
       textColor: toolTextColor(),
+      tableTitle:
+        kind === "table" && !slideId
+          ? nextBoardTableTitle(current.document.nodes)
+          : undefined,
     })!;
     const document = {
       ...current.document,
@@ -2047,11 +2057,10 @@ function Workspace({
     },
   });
   const toolPreviewAppearance = toolDrag.preview
-    ? (registry?.toolTarget(toolDrag.preview.point)?.toolAppearance?.() ?? {
-        zoom: flow.getZoom(),
-        presentation,
-        background: slide?.background,
-      })
+    ? (registry
+        ?.toolTarget(toolDrag.preview.point)
+        ?.toolAppearance?.(toolDrag.preview.tool) ??
+      registryHandle.current.toolAppearance!(toolDrag.preview.tool))
     : null;
   const onNodesChange = (incoming: NodeChange<BoardCanvasNode>[]) => {
     const current = store.current.current;
@@ -2219,11 +2228,14 @@ function Workspace({
         edgeIds: new Set(edges.map((edge) => edge.id)),
         cancelled: false,
       };
-      workingDocument = {
-        ...current.document,
-        nodes: [...current.document.nodes, ...copies],
-        edges: [...current.document.edges, ...edges],
-      };
+      workingDocument = withBoardTableTitles(
+        {
+          ...current.document,
+          nodes: [...current.document.nodes, ...copies],
+          edges: [...current.document.edges, ...edges],
+        },
+        current.document.nodes,
+      );
       try {
         if (presentation) validateCanvasInsertion(workingDocument);
       } catch (error) {

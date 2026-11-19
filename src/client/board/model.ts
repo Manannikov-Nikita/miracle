@@ -1,6 +1,7 @@
 import { isDateColumn, isNumericColumn } from "../../shared/column-types";
 import { compareDateValues } from "../../shared/date-values";
 import { applyChartMarkRules, type ChartSourceRows } from "./chart-mark-rules";
+import { nextBoardTableTitle } from "../../shared/board-card-heading";
 import { DEFAULT_RESULT_SIZE } from "../../shared/chart-size";
 import {
   autoHistogramBins,
@@ -37,12 +38,14 @@ export function createResultNode(
   position = { x: 80, y: 80 },
   document?: BoardDocument,
 ): BoardNode {
-  let title = "";
+  let title: string;
   if (document?.kind === "presentation") {
     const titles = new Set(document.nodes.map((node) => node.data.title));
     let number = 1;
     while (titles.has(`Результат запроса (${number})`)) number += 1;
     title = `Результат запроса (${number})`;
+  } else {
+    title = nextBoardTableTitle(document?.nodes);
   }
   return {
     id: crypto.randomUUID(),
