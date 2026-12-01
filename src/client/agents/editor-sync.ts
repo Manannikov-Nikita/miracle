@@ -1,3 +1,4 @@
+import { StringSHA1 } from "monaco-editor/base/common/hash.js";
 import type { EditorDocument } from "../../shared/agents";
 import type { DateRangeOptions } from "../../shared/types";
 import { ApiRequestError } from "../api";
@@ -45,7 +46,7 @@ export function documentToTab(doc: EditorDocument): EditorTab {
 }
 export function tabFields(tab: EditorTab) {
   return {
-    name: tab.name,
+    name: tab.name.trim(),
     sql: tab.sql,
     connectionId: tab.connectionId,
     database: tab.database,
@@ -67,42 +68,90 @@ export function tabFields(tab: EditorTab) {
   };
 }
 const fingerprint = (tab: EditorTab) => JSON.stringify(tabFields(tab));
-/** Rebase independent fields; two different edits of the same field require a choice. */
+const same = (a: unknown, b: unknown) =>
+  JSON.stringify(a) === JSON.stringify(b);
+type Fields = ReturnType<typeof tabFields>;
+const sourceFields = (f: Fields) => [
+  f.sql,
+  f.connectionId,
+  f.database,
+  f.catalog,
+  f.schema,
+  f.dateRange,
+];
+const queryBinding = (f: Fields) => [f.queryId, f.queryRevision];
+const runFields = (f: Fields) => [f.runId, f.resultSetId];
+
+// Each window must POST the same UUID for the same draft. The source revision
+// distinguishes fresh typing after an earlier copy was edited. Cursor positions
+// and query execution metadata are not changes to the draft itself.
+function recoveryCopyId(tab: EditorTab) {
+  const fields = tabFields(tab);
+  const hash = new StringSHA1();
+  hash.update(
+    JSON.stringify([
+      "miracle:sql-draft",
+      tab.id,
+      tab.documentRevision,
+      fields.name,
+      fields.queryId,
+      sourceFields(fields),
+    ]),
+  );
+  const hex = hash.digest();
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    "8" + hex.slice(13, 16),
+    "a" + hex.slice(17, 20),
+    hex.slice(20, 32),
+  ].join("-");
+}
+
+/** Rebase independent edits. A SQL source and the connection it runs on move together. */
 function mergeRemote(
-  base: EditorDocument,
+  base: EditorDocument | undefined,
   local: EditorTab,
   remote: EditorDocument,
+  submitted?: EditorTab,
 ): EditorTab | null {
-  const before = tabFields(documentToTab(base));
+  const sent = submitted && tabFields(submitted);
+  // A new document returned at revision > 1 has already been created and
+  // subsequently edited. Rebase newer local typing on its original POST.
+  const before = base
+    ? tabFields(documentToTab(base))
+    : remote.revision > 1
+      ? sent
+      : undefined;
   const mine = tabFields(local);
   const theirs = tabFields(documentToTab(remote));
-  // SQL and its execution context are one edit: never retarget an agent's SQL
-  // to a connection/database that the user changed concurrently.
-  const source = ({
-    sql,
-    connectionId,
-    database,
-    catalog,
-    schema,
-    dateRange,
-  }: typeof mine) =>
-    JSON.stringify({ sql, connectionId, database, catalog, schema, dateRange });
-  if (
-    source(mine) !== source(before) &&
-    source(theirs) !== source(before) &&
-    source(mine) !== source(theirs)
-  )
+  // These groups describe authored work. Concurrent runs of the same SQL
+  // update execution metadata, which can simply converge on the server result.
+  // Undo can return to the old base after a write has gone out. That undo
+  // is a local edit, and a server echo of the submitted value is not a rival edit.
+  const localChanged = (select: (fields: Fields) => unknown) =>
+    !before ||
+    !same(select(mine), select(before)) ||
+    (sent && !same(select(mine), select(sent)));
+  const remoteChanged = (select: (fields: Fields) => unknown) =>
+    (!before || !same(select(theirs), select(before))) &&
+    (!sent || !same(select(theirs), select(sent)));
+  const overlap = (select: (fields: Fields) => unknown) =>
+    localChanged(select) &&
+    remoteChanged(select) &&
+    !same(select(mine), select(theirs));
+  if (overlap(sourceFields) || overlap(queryBinding) || overlap((f) => f.name))
     return null;
+
   const merged = { ...theirs };
-  for (const key of Object.keys(mine) as (keyof typeof mine)[]) {
-    const value = JSON.stringify(mine[key]);
-    if (value === JSON.stringify(before[key])) continue;
-    if (
-      JSON.stringify(theirs[key]) !== JSON.stringify(before[key]) &&
-      JSON.stringify(theirs[key]) !== value
-    )
-      return null;
-    Object.assign(merged, { [key]: mine[key] });
+  for (const key of Object.keys(mine) as (keyof Fields)[]) {
+    if (key === "runId" || key === "resultSetId") continue;
+    if (localChanged((fields) => fields[key]))
+      Object.assign(merged, { [key]: mine[key] });
+  }
+  if (!remoteChanged(runFields)) {
+    merged.runId = mine.runId;
+    merged.resultSetId = mine.resultSetId;
   }
   const { queryRevision, ...fields } = merged;
   return {
@@ -116,15 +165,25 @@ function mergeRemote(
   };
 }
 type Request = <T>(path: string, options?: RequestInit) => Promise<T>;
+type RecoveryTab = EditorTab & {
+  recoveryBase?: EditorDocument;
+  recoveryWrite?: { mutationId: string; snapshot?: EditorTab };
+};
 /** Owns server revisions independently from saved-query revisions and Monaco view state. */
 export class EditorSync {
   tabs: EditorTab[];
-  readonly conflicts = new Map<string, EditorDocument | null>();
+  private followingDraft = new Set<{ id: string }>();
+  private writes = new Map<string, Promise<void>>();
+  private deleting = new Set<string>();
   private base = new Map<string, EditorDocument>();
-  private inFlight = new Map<string, string>();
   private retries = new Map<
     string,
-    { fingerprint: string; mutationId: string }
+    {
+      snapshot: EditorTab;
+      fingerprint: string;
+      mutationId: string;
+      baseRevision?: number;
+    }
   >();
   private pending?: Promise<void>;
   constructor(
@@ -132,6 +191,8 @@ export class EditorSync {
     private request: Request,
     private changed: (tabs: EditorTab[]) => void,
     private locked: (tab: EditorTab) => boolean = () => false,
+    private forked?: (originalId: string, draftId: string) => void,
+    private waitForRefresh?: () => Promise<void> | undefined,
   ) {
     this.tabs = documents.map(documentToTab);
     for (const doc of documents) this.base.set(doc.id, doc);
@@ -139,47 +200,164 @@ export class EditorSync {
   local(tabs: EditorTab[]) {
     this.tabs = tabs;
   }
-  restore(tabs: EditorTab[]) {
+  restore(tabs: RecoveryTab[]) {
     this.tabs = tabs;
-    for (const tab of tabs) {
-      const base = this.base.get(tab.id);
-      if (!base && tab.documentRevision !== undefined)
-        this.conflicts.set(tab.id, null);
+    for (const recovered of tabs) {
+      const { recoveryBase, recoveryWrite, ...tab } = recovered;
+      const remote = this.base.get(tab.id);
+      const submitted = recoveryWrite && (recoveryWrite.snapshot ?? tab);
+      let next = recoveryBase || recoveryWrite ? tab : recovered;
       if (
-        base &&
-        tab.documentRevision !== undefined &&
-        tab.documentRevision !== base.revision &&
-        this.dirty(tab)
-      )
-        this.conflicts.set(tab.id, base);
+        recoveryWrite &&
+        submitted &&
+        remote?.revision === tab.documentRevision
+      ) {
+        this.retries.set(tab.id, {
+          snapshot: submitted,
+          fingerprint: fingerprint(submitted),
+          mutationId: recoveryWrite.mutationId,
+          baseRevision: tab.documentRevision,
+        });
+      }
+      if (!remote) {
+        if (tab.documentRevision !== undefined) {
+          this.fork(tab);
+          continue;
+        }
+      } else if (tab.documentRevision !== remote.revision) {
+        const server = documentToTab(remote);
+        const base =
+          recoveryBase?.id === tab.id &&
+          recoveryBase.revision === tab.documentRevision
+            ? recoveryBase
+            : undefined;
+        if (base || submitted) {
+          const merged = mergeRemote(base, tab, remote, submitted);
+          if (!merged) {
+            this.fork(tab, remote);
+            continue;
+          }
+          next = merged;
+        } else {
+          // Older recovery records have no merge base. Equal authored content
+          // needs no second tab even if a newer run changed the result ID.
+          const mine = tabFields(tab),
+            theirs = tabFields(server);
+          if (
+            mine.name !== theirs.name ||
+            mine.queryId !== theirs.queryId ||
+            !same(sourceFields(mine), sourceFields(theirs))
+          ) {
+            this.fork(tab, remote);
+            continue;
+          }
+          next = { ...server, cursor: tab.cursor, scrollTop: tab.scrollTop };
+        }
+      }
+      if (next !== recovered)
+        this.tabs = this.tabs.map((t) => (t.id === tab.id ? next : t));
     }
+    return this.tabs;
+  }
+  recoveryTabs(): RecoveryTab[] {
+    return this.tabs
+      .filter((t) => this.dirty(t))
+      .map((tab) => {
+        const recoveryBase = this.base.get(tab.id);
+        const write = this.retries.get(tab.id);
+        if (!write || write.baseRevision !== recoveryBase?.revision)
+          return { ...tab, recoveryBase };
+        return {
+          ...tab,
+          recoveryBase,
+          recoveryWrite: {
+            mutationId: write.mutationId,
+            snapshot:
+              fingerprint(tab) === write.fingerprint
+                ? undefined
+                : write.snapshot,
+          },
+        };
+      });
+  }
+  private fork(local: EditorTab, remote?: EditorDocument) {
+    const suffix = " (копия)";
+    const id = recoveryCopyId(local);
+    const saved = this.base.get(id);
+    const existing =
+      this.tabs.find((tab) => tab.id === id) ?? (saved && documentToTab(saved));
+    let copy: EditorTab;
+    if (existing) {
+      copy =
+        existing.sql === local.sql
+          ? {
+              ...existing,
+              cursor: local.cursor ?? existing.cursor,
+              scrollTop: local.scrollTop ?? existing.scrollTop,
+            }
+          : existing;
+    } else {
+      copy = {
+        ...local,
+        id,
+        name: local.name.trim().slice(0, 200 - suffix.length) + suffix,
+        documentRevision: undefined,
+        externalSqlRevision: undefined,
+        queryId: undefined,
+        revision: undefined,
+      };
+      // Another window may already be saving this ID. Keep the original POST
+      // even if the user types again before autosave or reloads in the meantime.
+      this.retries.set(id, {
+        snapshot: copy,
+        fingerprint: fingerprint(copy),
+        mutationId: crypto.randomUUID(),
+      });
+    }
+    if (remote) this.base.set(local.id, remote);
+    else this.base.delete(local.id);
+    this.retries.delete(local.id);
+    this.tabs = this.tabs
+      .filter((tab) => tab.id !== id)
+      .flatMap((tab) => {
+        if (tab.id !== local.id) return [tab];
+        return remote ? [copy, documentToTab(remote)] : [copy];
+      });
+    for (const target of this.followingDraft) {
+      if (target.id === local.id) target.id = copy.id;
+    }
+    this.forked?.(local.id, copy.id);
   }
   dirty(tab: EditorTab) {
     const base = this.base.get(tab.id);
-    return !base || fingerprint(tab) !== fingerprint(documentToTab(base));
+    // A lost or pending reply can also precede a local undo back to the old base.
+    const attempt = this.retries.get(tab.id);
+    return (
+      !base ||
+      attempt?.baseRevision === base.revision ||
+      fingerprint(tab) !== fingerprint(documentToTab(base))
+    );
   }
   private publish() {
     this.changed([...this.tabs]);
   }
   receive(doc: EditorDocument) {
     const base = this.base.get(doc.id);
-    const conflicting = this.conflicts.get(doc.id);
-    if (
-      doc.revision <= Math.max(base?.revision ?? 0, conflicting?.revision ?? 0)
-    )
-      return;
+    if (doc.revision <= (base?.revision ?? 0)) return;
     const local = this.tabs.find((t) => t.id === doc.id);
     const replacement = documentToTab(doc);
     const mark = fingerprint(replacement);
+    const attempt = this.retries.get(doc.id);
+    const submitted =
+      attempt?.baseRevision === base?.revision ? attempt?.snapshot : undefined;
     const acknowledged =
-      this.inFlight.get(doc.id) === mark ||
-      this.retries.get(doc.id)?.fingerprint === mark;
+      attempt?.fingerprint === mark && attempt.baseRevision === base?.revision;
     const next = !local
       ? replacement
       : acknowledged
         ? { ...local, documentRevision: doc.revision }
-        : base
-          ? mergeRemote(base, local, doc)
+        : base || submitted
+          ? mergeRemote(base, local, doc, submitted)
           : fingerprint(local) === mark
             ? {
                 ...replacement,
@@ -188,12 +366,11 @@ export class EditorSync {
               }
             : null;
     if (!next) {
-      this.conflicts.set(doc.id, doc);
+      this.fork(local!, doc);
       this.publish();
       return;
     }
     this.base.set(doc.id, doc);
-    this.conflicts.delete(doc.id);
     this.tabs = local
       ? this.tabs.map((t) => (t.id === doc.id ? next : t))
       : [...this.tabs, next];
@@ -201,8 +378,8 @@ export class EditorSync {
   }
   deleted(id: string) {
     const tab = this.tabs.find((t) => t.id === id);
-    if (tab && this.dirty(tab)) {
-      this.conflicts.set(id, null);
+    if (tab && this.dirty(tab) && !this.deleting.has(id)) {
+      this.fork(tab);
       this.publish();
       return;
     }
@@ -214,39 +391,14 @@ export class EditorSync {
     return new Map([...this.base].map(([id, doc]) => [id, doc.revision]));
   }
   reconcile(documents: EditorDocument[], expected?: Map<string, number>) {
-    for (const doc of documents) this.receive(doc);
+    for (const doc of documents) {
+      // A deletion received after this list was requested is newer than the list.
+      if (!expected?.has(doc.id) || this.base.has(doc.id)) this.receive(doc);
+    }
     const ids = new Set(documents.map((d) => d.id));
     for (const [id, doc] of this.base)
       if (!ids.has(id) && (!expected || expected.get(id) === doc.revision))
         this.deleted(id);
-  }
-  useServer(id: string) {
-    const remote = this.conflicts.get(id);
-    if (remote === undefined) return;
-    this.conflicts.delete(id);
-    this.base.delete(id);
-    if (remote) {
-      this.tabs = this.tabs.filter((t) => t.id !== id);
-      this.receive(remote);
-    } else {
-      this.tabs = this.tabs.filter((t) => t.id !== id);
-      this.publish();
-    }
-  }
-  keepAsCopy(id: string) {
-    const tab = this.tabs.find((t) => t.id === id);
-    if (!tab) return;
-    const copy = {
-      ...tab,
-      id: crypto.randomUUID(),
-      name: `${tab.name} (копия)`,
-      documentRevision: undefined,
-      queryId: undefined,
-      revision: undefined,
-    };
-    this.useServer(id);
-    this.tabs = [...this.tabs, copy];
-    this.publish();
   }
   flush(): Promise<void> {
     if (this.pending) return this.pending;
@@ -256,108 +408,170 @@ export class EditorSync {
     return this.pending;
   }
   private async save() {
-    if (this.conflicts.size)
-      throw new Error(
-        "Разрешите конфликт SQL перед отправкой сообщения. Локальные изменения сохранены в браузере.",
+    for (;;) {
+      const dirty = this.tabs.filter(
+        (tab) => !this.deleting.has(tab.id) && this.dirty(tab),
       );
-    // Repeat only for edits made while a request was in flight.
-    for (let pass = 0; pass < 20; pass++) {
-      if (this.conflicts.size)
-        throw new Error("Разрешите конфликт SQL перед отправкой сообщения.");
-      const snapshot = this.tabs.find((t) => this.dirty(t) && !this.locked(t));
-      if (!snapshot) {
-        const blocked = this.tabs.find((t) => this.dirty(t));
-        if (blocked) this.assertUnlocked(blocked);
+      const refresh = dirty.length && this.waitForRefresh?.();
+      if (refresh) {
+        await refresh;
+        continue;
+      }
+      const next = dirty.find((tab) => !this.locked(tab));
+      if (!next) {
+        if (dirty.length) this.assertUnlocked(dirty[0]);
         return;
       }
-      this.assertUnlocked(snapshot);
-      const fields = tabFields(snapshot),
-        mark = fingerprint(snapshot),
-        base = this.base.get(snapshot.id);
-      const previous = this.retries.get(snapshot.id);
-      const mutationId =
-        previous?.fingerprint === mark
-          ? previous.mutationId
-          : crypto.randomUUID();
-      this.retries.set(snapshot.id, { fingerprint: mark, mutationId });
-      this.inFlight.set(snapshot.id, mark);
-      try {
-        const saved = await this.request<EditorDocument>(
-          base
-            ? `/api/editor-documents/${snapshot.id}`
-            : "/api/editor-documents",
-          {
-            method: base ? "PATCH" : "POST",
-            body: JSON.stringify({
-              ...Object.fromEntries(
-                Object.entries(fields).map(([key, value]) => [
-                  key,
-                  base && value === undefined ? null : value,
-                ]),
-              ),
-              ...(base
-                ? { baseRevision: base.revision, mutationId }
-                : { id: snapshot.id }),
-            }),
-          },
-        );
-        const latest = this.base.get(saved.id);
-        if (!latest || latest.revision <= saved.revision) {
-          this.base.set(saved.id, saved);
-          this.tabs = this.tabs.map((t) =>
-            t.id === saved.id ? { ...t, documentRevision: saved.revision } : t,
-          );
-        }
-        this.retries.delete(saved.id);
-        this.publish();
-      } catch (error) {
-        const failure = error as { status?: number; code?: string };
-        if (
-          failure.status === 409 &&
-          (!failure.code || failure.code === "REVISION_CONFLICT")
-        ) {
-          const docs = await this.request<EditorDocument[]>(
-            "/api/editor-documents",
-          );
-          const remote = docs.find((d) => d.id === snapshot.id);
-          if (base && remote && remote.revision > base.revision) {
-            this.receive(remote);
-            if (!this.conflicts.has(snapshot.id)) {
-              this.retries.delete(snapshot.id);
-              continue;
-            }
-          }
-          this.conflicts.set(snapshot.id, remote ?? null);
-          this.publish();
-        }
-        throw error;
-      } finally {
-        this.inFlight.delete(snapshot.id);
-      }
+      await this.saveOnce(next);
     }
-    throw new Error(
-      "SQL продолжает меняться. Повторите отправку после сохранения.",
-    );
+  }
+  /** Save exactly the text being sent, following its local draft if a write races. */
+  async flushEditor(id: string): Promise<string> {
+    const target = { id };
+    this.followingDraft.add(target);
+    try {
+      for (;;) {
+        const refresh = this.waitForRefresh?.();
+        if (refresh) {
+          await refresh;
+          continue;
+        }
+        const tab = this.tabs.find((tab) => tab.id === target.id);
+        if (!tab) throw new Error("Вкладка SQL закрыта.");
+        if (!this.dirty(tab) && !this.writes.has(tab.id)) return tab.id;
+        this.assertUnlocked(tab);
+        await this.saveOnce(tab);
+      }
+    } finally {
+      this.followingDraft.delete(target);
+    }
+  }
+  private saveOnce(tab: EditorTab): Promise<void> {
+    const current = this.writes.get(tab.id);
+    if (current) return current;
+    const pending = this.write(tab).finally(() => this.writes.delete(tab.id));
+    this.writes.set(tab.id, pending);
+    return pending;
+  }
+  private async write(current: EditorTab) {
+    const base = this.base.get(current.id);
+    const previous = this.retries.get(current.id);
+    // The previous PATCH may already have committed. Replay its exact
+    // operation before submitting text typed while the reply was lost.
+    const attempt =
+      previous && previous.baseRevision === base?.revision
+        ? previous
+        : {
+            snapshot: current,
+            fingerprint: fingerprint(current),
+            mutationId: crypto.randomUUID(),
+            baseRevision: base?.revision,
+          };
+    const { snapshot, mutationId } = attempt;
+    const fields = tabFields(snapshot);
+    this.retries.set(snapshot.id, attempt);
+    try {
+      const saved = await this.request<EditorDocument>(
+        base ? `/api/editor-documents/${snapshot.id}` : "/api/editor-documents",
+        {
+          method: base ? "PATCH" : "POST",
+          body: JSON.stringify({
+            ...Object.fromEntries(
+              Object.entries(fields).map(([key, value]) => [
+                key,
+                base && value === undefined ? null : value,
+              ]),
+            ),
+            ...(base
+              ? { baseRevision: base.revision, mutationId }
+              : { id: snapshot.id }),
+          }),
+        },
+      );
+      const latest = this.base.get(saved.id);
+      if (
+        this.tabs.some((t) => t.id === saved.id) &&
+        (!latest || latest.revision <= saved.revision)
+      ) {
+        this.base.set(saved.id, saved);
+        this.tabs = this.tabs.map((t) =>
+          t.id === saved.id
+            ? {
+                ...acknowledgeEditor(t, snapshot, { name: saved.name }, []),
+                documentRevision: saved.revision,
+              }
+            : t,
+        );
+      }
+      this.retries.delete(saved.id);
+      this.publish();
+    } catch (error) {
+      const failure = error as { status?: number; code?: string };
+      if (base && failure.status === 404) {
+        this.retries.delete(snapshot.id);
+        if (this.base.get(snapshot.id)?.revision === base.revision)
+          this.deleted(snapshot.id);
+        return;
+      }
+      if (
+        failure.status === 409 &&
+        (!failure.code || failure.code === "REVISION_CONFLICT")
+      ) {
+        const docs = await this.request<EditorDocument[]>(
+          "/api/editor-documents",
+        );
+        const remote = docs.find((doc) => doc.id === snapshot.id);
+        // SSE may already have rebased this document or split the draft while
+        // the PATCH was in flight. Only act on a newer authoritative revision.
+        if (remote && remote.revision > (base?.revision ?? 0)) {
+          if (this.tabs.some((t) => t.id === snapshot.id)) this.receive(remote);
+          this.retries.delete(snapshot.id);
+          return;
+        }
+        if (base && !remote) {
+          if (this.base.get(snapshot.id)?.revision === base.revision)
+            this.deleted(snapshot.id);
+          return;
+        }
+      }
+      if (failure.status && failure.status < 500)
+        this.retries.delete(snapshot.id);
+      throw error;
+    }
   }
   async remove(id: string) {
-    const tab = this.tabs.find((tab) => tab.id === id);
-    if (tab) this.assertUnlocked(tab);
-    if (this.pending) await this.pending;
-    const current = this.tabs.find((tab) => tab.id === id);
-    if (current) this.assertUnlocked(current);
-    const base = this.base.get(id);
-    if (base)
-      await this.request(`/api/editor-documents/${id}`, {
-        method: "DELETE",
-        body: JSON.stringify({
-          baseRevision: base.revision,
-          mutationId: crypto.randomUUID(),
-        }),
-      });
-    this.base.delete(id);
-    this.conflicts.delete(id);
-    this.tabs = this.tabs.filter((t) => t.id !== id);
-    this.publish();
+    const target = { id };
+    this.followingDraft.add(target);
+    try {
+      const initial = this.tabs.find((tab) => tab.id === target.id);
+      if (initial) this.assertUnlocked(initial);
+      while (this.writes.has(target.id)) await this.writes.get(target.id);
+      const tab = this.tabs.find((tab) => tab.id === target.id);
+      if (!tab) return target.id;
+      this.assertUnlocked(tab);
+      const closingId = tab.id;
+      const base = this.base.get(closingId);
+      this.deleting.add(closingId);
+      try {
+        if (base)
+          await this.request(`/api/editor-documents/${closingId}`, {
+            method: "DELETE",
+            body: JSON.stringify({
+              baseRevision: base.revision,
+              mutationId: crypto.randomUUID(),
+            }),
+          });
+        this.base.delete(closingId);
+        this.retries.delete(closingId);
+        this.tabs = this.tabs.filter((t) => t.id !== closingId);
+        this.publish();
+        return closingId;
+      } finally {
+        this.deleting.delete(closingId);
+      }
+    } finally {
+      this.followingDraft.delete(target);
+    }
   }
   private assertUnlocked(tab: EditorTab) {
     if (this.locked(tab))

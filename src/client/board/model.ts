@@ -57,7 +57,6 @@ export function createResultNode(
       kind: "result",
       resultSetId: result.id,
       source: { ...result.source },
-      sourceRevision: 1,
       view: "table",
     },
   };
@@ -67,36 +66,6 @@ export function removeNode(document: BoardDocument, id: string): BoardDocument {
     ...document,
     nodes: document.nodes.filter((n) => n.id !== id),
     edges: document.edges.filter((e) => e.source !== id && e.target !== id),
-  };
-}
-export function rebindResult(node: BoardNode, result: ResultSet): BoardNode {
-  return {
-    ...node,
-    data: {
-      ...node.data,
-      resultSetId: result.id,
-      source: { ...result.source },
-      sourceRevision: (node.data.sourceRevision ?? 0) + 1,
-      chart: undefined,
-      visibleColumns: undefined,
-      table: undefined,
-      view: "table",
-    },
-  };
-}
-export function applyRefresh(
-  document: BoardDocument,
-  nodeId: string,
-  sourceRevision: number,
-  resultSetId: string,
-): BoardDocument {
-  return {
-    ...document,
-    nodes: document.nodes.map((node) =>
-      node.id === nodeId && (node.data.sourceRevision ?? 0) === sourceRevision
-        ? { ...node, data: { ...node.data, resultSetId } }
-        : node,
-    ),
   };
 }
 export function chartNumber(value: Cell, column: Column): number | null {
@@ -134,10 +103,19 @@ export function chartNumber(value: Cell, column: Column): number | null {
 }
 export function defaultChart(columns: Column[]): ChartSpec {
   const numeric = columns.filter(isNumericColumn);
+  const category =
+    !numeric.length &&
+    columns.find(
+      (column) =>
+        /^(?:(?:Nullable|LowCardinality)\(\s*)*(?:String|FixedString|Enum\d*|VARCHAR|CHAR|TEXT)\b/i.test(
+          column.type,
+        ) && !/(?:^|_)id$/i.test(column.name),
+    );
   return {
     kind: "bar",
-    x: columns[0]?.id ?? "",
+    x: (category || columns[0])?.id ?? "",
     y: numeric.slice(0, 1).map((c) => c.id),
+    ...(!numeric.length && columns.length > 0 && { countRows: true }),
     legend: true,
     numberFormat: "auto",
     sort: "none",
@@ -256,7 +234,37 @@ export function chartSeries(
   rows: Cell[][],
   spec: ChartSpec,
   formatCell?: ChartCellFormatter,
-) {
+): ChartSeriesItem[] {
+  if (spec.countRows && spec.kind !== "histogram" && spec.kind !== "scatter") {
+    const dimensions = columns.filter(
+      (c) => c.id === spec.x || c.id === spec.series,
+    );
+    const indexes = dimensions.map((c) => columns.indexOf(c));
+    const grouped = new Map<string, { values: Cell[]; count: number }>();
+    let metricId = "chart:count";
+    while (columns.some((c) => c.id === metricId)) metricId += ":";
+    for (const row of rows) {
+      const values = indexes.map((i) => {
+        const value = row[i] ?? null;
+        return value !== null && typeof value === "object"
+          ? JSON.stringify(value)
+          : value;
+      });
+      const key = JSON.stringify(values);
+      const previous = grouped.get(key);
+      if (previous) previous.count++;
+      else grouped.set(key, { values, count: 1 });
+    }
+    return chartSeries(
+      [
+        ...dimensions,
+        { id: metricId, name: "Количество строк", type: "UInt64" },
+      ],
+      Array.from(grouped.values(), ({ values, count }) => [...values, count]),
+      { ...spec, countRows: false, y: [metricId] },
+      formatCell,
+    );
+  }
   if (spec.kind === "histogram")
     return applyChartMarkRules(
       histogramSeries(columns, rows, spec, formatCell),

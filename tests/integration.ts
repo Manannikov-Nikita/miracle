@@ -1,6 +1,6 @@
 /** End-to-end API checks with actual SQLite, ClickHouse and Trino; no mocks. */
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:net";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -395,7 +395,7 @@ try {
     { ...source, baseRevision: query.revision, name: "Stale source" },
     409,
   );
-  let board = await editor.request<Board>(
+  const board = await editor.request<Board>(
     "POST",
     "/api/boards",
     {
@@ -412,7 +412,6 @@ try {
               kind: "result",
               resultSetId: executed.resultSetId,
               source,
-              sourceRevision: 1,
               view: "table",
             },
           },
@@ -422,79 +421,73 @@ try {
     },
     201,
   );
-  const refresh = await editor.request<QueryRun>(
-    "POST",
-    `/api/boards/${board.id}/nodes/result/refresh`,
-    { sourceRevision: 1 },
-    202,
+  const updated = await editor.request("GET", `/api/queries/${query.id}`);
+  const secondQuery = await editor.request(
+    "PATCH",
+    `/api/queries/${query.id}`,
+    {
+      ...source,
+      sql: "SELECT id FROM demo.sales LIMIT 1",
+      name: updated.name,
+      baseRevision: updated.revision,
+    },
   );
-  let refreshed = refresh;
-  while (["running", "cancelling"].includes(refreshed.status)) {
-    await new Promise((r) => setTimeout(r, 75));
-    refreshed = await editor.request("GET", `/api/query-runs/${refresh.id}`);
-  }
-  assert.equal(refreshed.status, "completed");
-  const stillPinned = await viewer.request<Board>(
+  const laterResult = await run({ ...source, sql: secondQuery.sql });
+  assert.notEqual(laterResult.resultSetId, executed.resultSetId);
+  await editor.request("DELETE", `/api/queries/${query.id}`, {
+    baseRevision: secondQuery.revision,
+    mutationId: randomUUID(),
+  });
+  const retainedBoard = await viewer.request<Board>(
     "GET",
     `/api/boards/${board.id}`,
   );
+  assert.deepEqual(retainedBoard, board);
+  assert.equal(retainedBoard.document.nodes[0]!.data.source!.sql, source.sql);
   assert.equal(
-    stillPinned.document.nodes[0]!.data.resultSetId,
+    retainedBoard.document.nodes[0]!.data.resultSetId,
     executed.resultSetId,
   );
-  board.document.nodes[0]!.data.resultSetId = refreshed.resultSetId;
-  await editor.request("PATCH", `/api/boards/${board.id}`, {
-    baseRevision: board.revision,
-    document: board.document,
-  });
-  await editor.request(
+  // Table presentation remains editable while the original source is fixed.
+  const localEdit = structuredClone(board.document);
+  localEdit.nodes[0]!.data.title = "Edited table";
+  const saved = await editor.request<Board>(
     "PATCH",
     `/api/boards/${board.id}`,
-    { baseRevision: board.revision, document: board.document },
-    409,
+    {
+      baseRevision: board.revision,
+      document: localEdit,
+    },
   );
+  const competing = structuredClone(board.document);
+  competing.nodes[0]!.data.title = "Competing title";
   await viewer.request(
     "PATCH",
     `/api/boards/${board.id}`,
-    { baseRevision: board.revision, document: board.document },
+    {
+      baseRevision: board.revision,
+      document: competing,
+    },
     409,
   );
-  board = await viewer.request<Board>("GET", `/api/boards/${board.id}`);
-  const preservedResult = board.document.nodes[0]!.data.resultSetId;
-  board.document.nodes[0]!.data.source = {
-    connectionId: ch.id,
-    sql: "SELECT definitely_missing_column FROM demo.sales",
-  };
-  board.document.nodes[0]!.data.sourceRevision = 2;
-  board = await editor.request("PATCH", `/api/boards/${board.id}`, {
-    baseRevision: board.revision,
-    document: board.document,
-  });
-  let badRefresh = await editor.request<QueryRun>(
-    "POST",
-    `/api/boards/${board.id}/nodes/result/refresh`,
-    { sourceRevision: 2 },
-    202,
-  );
-  while (["running", "cancelling"].includes(badRefresh.status)) {
-    await new Promise((r) => setTimeout(r, 75));
-    badRefresh = await editor.request(
-      "GET",
-      `/api/query-runs/${badRefresh.id}`,
-    );
-  }
-  assert.equal(badRefresh.status, "failed");
-  const afterFailure = await viewer.request<Board>(
-    "GET",
+  const replacement = structuredClone(saved.document);
+  replacement.nodes[0]!.data.resultSetId = laterResult.resultSetId;
+  await editor.request(
+    "PATCH",
     `/api/boards/${board.id}`,
+    {
+      baseRevision: saved.revision,
+      document: replacement,
+    },
+    400,
   );
-  assert.equal(
-    afterFailure.document.nodes[0]!.data.resultSetId,
-    preservedResult,
+  assert.deepEqual(
+    await viewer.request<Board>("GET", `/api/boards/${board.id}`),
+    saved,
   );
   checks++;
   console.log(
-    "PASS saved queries, atomic manual board refresh, failed refresh preservation and revision conflicts",
+    "PASS independent board data and original SQL after a new query run, query deletion and table edits",
   );
   for (const denied of [
     "INSERT INTO demo.sales VALUES (999999, today(), 'x', 1, 1, NULL)",

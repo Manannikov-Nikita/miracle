@@ -166,7 +166,7 @@ it("persists table definitions and edits through board save and project reopenin
   expect(calculation.statusCode, calculation.body).toBe(200);
   expect(Number(calculation.json().summaries.amount)).toBe(41000);
 });
-it("rejects stale snapshot overrides and retains the snapshot used by a table", async () => {
+it("opens a legacy table on the snapshot its edits belong to and preserves it independently", async () => {
   const connection = (
     await request("POST", "/api/connections", {
       name: "Fixture",
@@ -181,8 +181,10 @@ it("rejects stale snapshot overrides and retains the snapshot used by a table", 
     connectionId: connection.id,
     sql: "SELECT toUInt64(9007199254740993) AS exact, 1 AS n",
   };
-  async function snapshot() {
-    let run = (await request("POST", "/api/query-runs", source)).json();
+  async function snapshot(sql = source.sql) {
+    let run = (
+      await request("POST", "/api/query-runs", { ...source, sql })
+    ).json();
     for (let i = 0; i < 100 && run.status === "running"; i++) {
       await new Promise((resolve) => setTimeout(resolve, 20));
       run = (await request("GET", `/api/query-runs/${run.id}`)).json();
@@ -191,7 +193,7 @@ it("rejects stale snapshot overrides and retains the snapshot used by a table", 
     return (await request("GET", `/api/result-sets/${run.resultSetId}`)).json();
   }
   const original = await snapshot(),
-    refreshed = await snapshot();
+    refreshed = await snapshot(source.sql + " /* later execution */");
   const visual = createResultVisualTable(original);
   visual.edits.push({
     rowId: `${original.id}:0`,
@@ -212,7 +214,6 @@ it("rejects stale snapshot overrides and retains the snapshot used by a table", 
   });
   expect(stale.statusCode).toBe(422);
   const good = await request("POST", "/api/visual-table/evaluate", {
-    resultSetId: original.id,
     table: visual,
   });
   expect(good.statusCode, good.body).toBe(200);
@@ -249,25 +250,81 @@ it("rejects stale snapshot overrides and retains the snapshot used by a table", 
       },
     ],
   };
-  const saved = await request("PATCH", `/api/boards/${created.id}`, {
-    baseRevision: created.revision,
+  // Seed the persisted shape written by an earlier version while its user
+  // was deciding whether to replace the sheet's original snapshot.
+  const dbBeforeUpgrade = app.miracle.db;
+  document.nodes[0].data.source = refreshed.source;
+  dbBeforeUpgrade.query("UPDATE boards SET document=?2 WHERE id=?1", [
+    created.id,
     document,
-  });
-  expect(saved.statusCode, saved.body).toBe(200);
+  ]);
+  for (const id of [original.id, refreshed.id])
+    dbBeforeUpgrade.query(
+      "INSERT INTO board_result_refs(board_id,result_set_id) VALUES(?1,?2)",
+      [created.id, id],
+    );
   const refs = (await request("GET", `/api/boards/${created.id}`)).json();
+  expect(refs.document.nodes[0].data.resultSetId).toBe(original.id);
+  expect(refs.document.nodes[0].data.source).toEqual(original.source);
   expect(refs.document.nodes[0].data.visualTable.sourceResultSetId).toBe(
     original.id,
   );
   expect(refs.document.nodes[0].data.visualTable.rows).toEqual(visual.rows);
   expect(refs.document.nodes[0].data.visualTable.edits).toEqual(visual.edits);
-  const missing = structuredClone(document);
-  missing.nodes[0].data.visualTable.sourceResultSetId = randomUUID();
-  missing.nodes[0].data.visualTable.edits = [];
-  const rejected = await request("PATCH", `/api/boards/${created.id}`, {
-    baseRevision: saved.json().revision,
-    document: missing,
+  const savedQuery = (
+    await request("POST", "/api/queries", { ...source, name: "Источник" })
+  ).json();
+  const editor = (
+    await request("POST", "/api/editor-documents", {
+      ...source,
+      name: "Исходный SQL",
+      queryId: savedQuery.id,
+      queryRevision: savedQuery.revision,
+    })
+  ).json();
+  for (const [path, state] of [
+    ["editor-documents", editor],
+    ["queries", savedQuery],
+  ] as const) {
+    const removed = await request("DELETE", `/api/${path}/${state.id}`, {
+      baseRevision: state.revision,
+      mutationId: randomUUID(),
+    });
+    expect(removed.statusCode, removed.body).toBe(200);
+  }
+  expect(
+    (await request("DELETE", `/api/connections/${connection.id}`)).statusCode,
+  ).toBe(200);
+  expect((await request("GET", `/api/boards/${created.id}`)).json()).toEqual(
+    refs,
+  );
+  // Editing a legacy table persists its canonical source and its local data.
+  refs.document.nodes[0].data.title = "Моя таблица";
+  const saved = await request("PATCH", `/api/boards/${created.id}`, {
+    baseRevision: refs.revision,
+    document: refs.document,
   });
-  expect(rejected.statusCode).toBe(400);
+  expect(saved.statusCode, saved.body).toBe(200);
+  expect(
+    dbBeforeUpgrade.query(
+      "SELECT result_set_id FROM board_result_refs WHERE board_id=?1",
+      [created.id],
+    ).rows,
+  ).toEqual([{ result_set_id: original.id }]);
+  for (const change of [
+    { resultSetId: refreshed.id },
+    { source: refreshed.source },
+    { visualTable: { ...visual, sourceResultSetId: refreshed.id, edits: [] } },
+    { kind: "note", visualTable: undefined },
+  ]) {
+    const modified = structuredClone(refs.document);
+    Object.assign(modified.nodes[0].data, change);
+    const rejected = await request("PATCH", `/api/boards/${created.id}`, {
+      baseRevision: saved.json().revision,
+      document: modified,
+    });
+    expect(rejected.statusCode, rejected.body).toBe(400);
+  }
   await app.close();
   const db = new DatabaseSync(join(dataDir, "miracle.sqlite"));
   db.prepare(

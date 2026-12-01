@@ -80,7 +80,6 @@ import type {
   QuerySource,
   QueryRun,
   ResultSet,
-  BoardDocument,
   SqlFunctionCatalog,
 } from "../shared/types.js";
 import type {
@@ -1312,6 +1311,7 @@ export async function buildApp(
       const input = z
         .object({
           table: visualTableSpecSchema,
+          rangeColumns: z.array(z.string().min(1).max(200)).max(VISUAL_TABLE_LIMITS.columns).optional(),
           resultSetId: z.uuid().optional(),
           offset: z
             .number()
@@ -1330,11 +1330,9 @@ export async function buildApp(
         })
         .strict()
         .parse(req.body);
-      if (input.resultSetId !== input.table.sourceResultSetId)
-        throw err(
-          422,
-          "Снимок изменился. Выберите новый снимок в таблице; старые правки не будут перенесены автоматически.",
-        );
+      const resultId = input.table.sourceResultSetId;
+      if (input.resultSetId !== undefined && input.resultSetId !== resultId)
+        throw err(422, "Данные запроса не соответствуют источнику таблицы.");
       if (pendingVisualTableEvaluations >= 10)
         throw err(
           429,
@@ -1343,8 +1341,8 @@ export async function buildApp(
       pendingVisualTableEvaluations++;
       try {
         let source;
-        if (input.resultSetId) {
-          const result = await getResult(input.resultSetId);
+        if (resultId) {
+          const result = await getResult(resultId);
           checkTableSourceMetadata(
             result.rowCount,
             result.columns.length,
@@ -1360,6 +1358,7 @@ export async function buildApp(
         const { evaluateVisualTable } = await import("./visual-table.js");
         return await evaluateVisualTable({
           table: input.table,
+          rangeColumns: input.rangeColumns,
           source,
           offset: input.offset,
           limit: input.limit,
@@ -1431,33 +1430,6 @@ export async function buildApp(
         return operations.reportCustomChartStatus(uuid(req), nodeId, req.body);
       },
     );
-    app.post("/api/boards/:id/nodes/:nodeId/refresh", async (req, reply) => {
-      need(req);
-      const id = uuid(req);
-      const nodeId = z
-        .string()
-        .max(200)
-        .parse((req.params as any).nodeId);
-      const b = z
-        .object({ sourceRevision: z.number().int().nonnegative() })
-        .parse(req.body);
-      const board = db.query("SELECT document FROM boards WHERE id=?1", [id])
-        .rows[0];
-      if (!board) throw err(404, "Доска не найдена");
-      const node = (board.document as BoardDocument).nodes.find(
-        (n) => n.id === nodeId,
-      );
-      if (!node?.data.source) throw err(400, "У блока нет источника SQL");
-      if ((node.data.sourceRevision ?? 0) !== b.sourceRevision)
-        throw err(
-          409,
-          "Источник изменён. Перезагрузите доску",
-          "REVISION_CONFLICT",
-        );
-      const r = await startRun(node.data.source);
-      reply.code(202);
-      return r;
-    });
     const agentManager = new AgentManager(
       projectStore,
       operations,

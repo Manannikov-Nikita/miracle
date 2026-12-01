@@ -1,5 +1,7 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, ArrowRight, Plus, Trash } from "@phosphor-icons/react";
+import { isVisualTableDecimalInput } from "./sql-table-model";
+import type { VisualTableSpec } from "../../shared/visual-table";
 import type { Column, ResultSet } from "../../shared/types";
 import type {
   TableAggregate,
@@ -10,17 +12,17 @@ import type {
   TableSpec,
 } from "../../shared/tableTypes";
 import { tableColumnWidths } from "../../shared/tableTypes";
-import {
-  createTableSpec,
-  tableReshapeIds,
-  tableSourceSchema,
-} from "./tableModel";
+import { decimal, tableReshapeIds } from "./tableModel";
 import { Select } from "../components/Select";
 import { isNumericColumn } from "./model";
 import { TableMappingColor, TableMappingSource } from "./TableMappingControls";
 import TableReshapeSettings from "./TableReshapeSettings";
 import "./table-settings.css";
 
+export type TableSettingsTarget = {
+  section: "columns" | "data";
+  columnId?: string;
+};
 type Option = { value: string; label: string; disabled?: boolean };
 const formats: Option[] = [
   ["auto", "Авто"],
@@ -106,6 +108,7 @@ function Draft({
   max,
   integer = false,
   allowEmpty = true,
+  validate,
   placeholder,
   maxLength = 200,
 }: {
@@ -118,17 +121,19 @@ function Draft({
   max?: number;
   integer?: boolean;
   allowEmpty?: boolean;
+  validate?: (value: string) => string | undefined;
   placeholder?: string;
   maxLength?: number;
 }) {
   const [draft, setDraft] = useState(value);
   const [invalid, setInvalid] = useState(false);
+  const validationError = validate?.(draft);
   useEffect(() => {
     setDraft(value);
     setInvalid(false);
   }, [value]);
   const commit = () => {
-    if (disabled || draft === value) return;
+    if (disabled || draft === value || validationError) return;
     const next = numeric ? draft.trim() : draft;
     const number = Number(next);
     if (
@@ -151,7 +156,7 @@ function Draft({
     <Field label={label}>
       <input
         aria-label={label}
-        aria-invalid={invalid || undefined}
+        aria-invalid={invalid || !!validationError || undefined}
         disabled={disabled}
         value={draft}
         inputMode={numeric ? "decimal" : undefined}
@@ -173,6 +178,11 @@ function Draft({
           }
         }}
       />
+      {validationError && (
+        <span className="table-setting-error" role="alert">
+          {validationError}
+        </span>
+      )}
       {invalid && (
         <span className="table-setting-error" role="alert">
           {integer ? "Целое число" : "Число"}
@@ -386,19 +396,30 @@ function ColumnSettings({
   spec,
   set,
   disabled,
+  grid,
+  target,
+  editExpression,
 }: {
-  result: ResultSet;
+  target?: TableSettingsTarget;
+  editExpression?: (id: string) => void;
+  result: Pick<ResultSet, "columns">;
   spec: TableSpec;
   set: (patch: Partial<TableSpec>) => void;
   disabled: boolean;
+  grid?: VisualTableSpec;
 }) {
-  const [selected, select] = useState(result.columns[0]?.id ?? "");
+  const [selected, select] = useState(
+    target?.columnId ?? result.columns[0]?.id ?? "",
+  );
+  useEffect(() => {
+    if (target?.columnId) select(target.columnId);
+  }, [target]);
   const id = result.columns.some((c) => c.id === selected)
     ? selected
     : (result.columns[0]?.id ?? "");
   const column = result.columns.find((c) => c.id === id);
   if (!column)
-    return <p className="table-setting-help">В снимке нет столбцов.</p>;
+    return <p className="table-setting-help">В таблице нет столбцов.</p>;
   const options = spec.columns?.[id] ?? {};
   const change = (patch: Partial<TableColumnOptions>) =>
     set({ columns: { ...spec.columns, [id]: { ...options, ...patch } } });
@@ -411,6 +432,11 @@ function ColumnSettings({
       .filter((key) => !spec.order?.includes(key)),
   ];
   const position = order.indexOf(id);
+  const widths = grid ? tableColumnWidths.visual : tableColumnWidths.snapshot;
+  const columnNames = result.columns.map((item) => ({
+    ...item,
+    name: spec.columns?.[item.id]?.label || item.name,
+  }));
   const move = (delta: number) => {
     const next = [...order];
     [next[position], next[position + delta]] = [
@@ -424,7 +450,7 @@ function ColumnSettings({
       <Choice
         label="Столбец"
         value={id}
-        options={columnOptions(result.columns)}
+        options={columnOptions(columnNames)}
         disabled={false}
         change={select}
       />
@@ -466,8 +492,35 @@ function ColumnSettings({
           value={options.label ?? ""}
           placeholder={column.name}
           disabled={disabled}
-          change={(label) => change({ label: label || undefined })}
+          validate={
+            grid
+              ? (value) => {
+                  const name = (
+                    value.trim() || column.name
+                  ).toLocaleLowerCase();
+                  return grid.columns.some(
+                    (item) =>
+                      item.id !== id && item.name.toLocaleLowerCase() === name,
+                  )
+                    ? "Столбец с таким названием уже есть."
+                    : undefined;
+                }
+              : undefined
+          }
+          change={(label) => change({ label: label.trim() || undefined })}
         />
+        {editExpression &&
+          grid?.columns.some(
+            (item) => item.id === id && !item.sourceColumnId,
+          ) && (
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => editExpression(id)}
+            >
+              Тип и SQL-выражение
+            </button>
+          )}
         <div className="table-settings-grid">
           <Draft
             label="Ширина · px"
@@ -475,8 +528,8 @@ function ColumnSettings({
             placeholder="Авто"
             numeric
             integer
-            min={tableColumnWidths.snapshot.min}
-            max={tableColumnWidths.snapshot.max}
+            min={widths.min}
+            max={widths.max}
             disabled={disabled}
             change={(width) =>
               change({ width: width ? Number(width) : undefined })
@@ -571,7 +624,10 @@ function ColumnSettings({
             { value: "none", label: "Нет" },
             ...aggregates.map((a) => ({
               ...a,
-              disabled: !isNumericColumn(column) && a.value !== "count",
+              disabled:
+                !isNumericColumn(column) &&
+                a.value !== "count" &&
+                !(grid && ["min", "max"].includes(a.value)),
             })),
           ]}
           disabled={disabled}
@@ -605,19 +661,43 @@ function DataSettings({
   spec,
   set,
   disabled,
+  grid,
 }: {
-  result: ResultSet;
+  grid?: VisualTableSpec;
+  result: Pick<ResultSet, "columns">;
   spec: TableSpec;
   set: (patch: Partial<TableSpec>) => void;
   disabled: boolean;
 }) {
-  const columns = columnOptions(result.columns);
+  const namedColumns = result.columns.map((c) => ({
+    ...c,
+    name: spec.columns?.[c.id]?.label || c.name,
+  }));
+  const columns = columnOptions(namedColumns);
   const filters = spec.filters ?? [];
+  const validNumber = grid
+    ? isVisualTableDecimalInput
+    : (value: string) => decimal(value) !== null;
+  function operandType(filter: TableFilter) {
+    if (["contains", "isNull", "notNull"].includes(filter.op)) return "text";
+    const column = result.columns.find((c) => c.id === filter.column);
+    if (column && isNumericColumn(column)) return "number";
+    return grid?.columns.find((c) => c.id === filter.column)?.type ?? "text";
+  }
   const changeFilter = (index: number, patch: Partial<TableFilter>) =>
     set({
-      filters: filters.map((filter, i) =>
-        i === index ? { ...filter, ...patch } : filter,
-      ),
+      filters: filters.map((filter, i) => {
+        if (i !== index) return filter;
+        const next = { ...filter, ...patch };
+        if (operandType(next) === "number" && !validNumber(next.value ?? ""))
+          next.value = "0";
+        if (
+          operandType(next) === "boolean" &&
+          !["true", "false"].includes(next.value ?? "")
+        )
+          next.value = "true";
+        return next;
+      }),
     });
   const pivot = spec.pivot;
   const reshape = spec.reshape;
@@ -636,8 +716,8 @@ function DataSettings({
   return (
     <>
       <p className="table-setting-help">
-        Фильтры, сортировка и итоги применяются ко всему снимку, а не к
-        странице. Фильтры объединяются условием «И».
+        Фильтры и сортировка применяются ко всем строкам таблицы. Строка должна
+        подходить под все выбранные фильтры.
       </p>
       {filters.map((filter, index) => (
         <div className="table-setting-rule" key={index}>
@@ -672,14 +752,42 @@ function DataSettings({
               changeFilter(index, { op: op as TableFilter["op"] })
             }
           />
-          {!["isNull", "notNull"].includes(filter.op) && (
-            <Draft
+          {operandType(filter) === "boolean" ? (
+            <Choice
               label={`Значение фильтра ${index + 1}`}
-              maxLength={2000}
-              value={filter.value ?? ""}
+              value={filter.value ?? "true"}
+              options={[
+                { value: "true", label: "Да" },
+                { value: "false", label: "Нет" },
+              ]}
               disabled={disabled}
               change={(value) => changeFilter(index, { value })}
             />
+          ) : (
+            !["isNull", "notNull"].includes(filter.op) && (
+              <Draft
+                label={`Значение фильтра ${index + 1}`}
+                maxLength={2000}
+                value={filter.value ?? ""}
+                disabled={disabled}
+                validate={
+                  operandType(filter) === "number"
+                    ? (value) =>
+                        validNumber(value.trim().replace(",", "."))
+                          ? undefined
+                          : "Введите число."
+                    : undefined
+                }
+                change={(value) =>
+                  changeFilter(index, {
+                    value:
+                      operandType(filter) === "number"
+                        ? value.trim().replace(",", ".")
+                        : value,
+                  })
+                }
+              />
+            )
           )}
         </div>
       ))}
@@ -704,7 +812,7 @@ function DataSettings({
           disabled={disabled}
           placeholder={pivot || reshape ? "По заголовку таблицы" : undefined}
           options={[
-            { value: "", label: pivot || reshape ? "Нет" : "Как в SQL" },
+            { value: "", label: pivot || reshape ? "Нет" : "Исходный порядок" },
             ...sortColumns,
           ]}
           change={(column) =>
@@ -736,7 +844,7 @@ function DataSettings({
         )}
       </>
       <TableReshapeSettings
-        columns={result.columns}
+        columns={namedColumns}
         spec={spec}
         set={set}
         disabled={disabled}
@@ -749,20 +857,36 @@ export default function TableSettings({
   spec,
   onChange,
   disabled = false,
+  grid,
+  target,
+  editExpression,
 }: {
-  result: ResultSet;
+  target?: TableSettingsTarget;
+  editExpression?: (id: string) => void;
+  grid?: VisualTableSpec;
+  result: Pick<ResultSet, "columns">;
   spec: TableSpec;
   onChange: (spec: TableSpec) => void;
   disabled?: boolean;
 }) {
-  const [tab, setTab] = useState("columns");
-  const mismatch = spec.sourceSchema !== tableSourceSchema(result.columns);
-  const locked = disabled || mismatch;
+  const panel = useRef<HTMLDivElement>(null);
+  const [tab, setTab] = useState<string>(target?.section ?? "columns");
+  useEffect(() => {
+    if (target) setTab(target.section);
+  }, [target]);
+  useEffect(() => {
+    if (!target || tab !== target.section) return;
+    panel.current
+      ?.querySelector<HTMLElement>(
+        `[aria-label="${target.section === "columns" ? "Столбец" : "Сортировать по"}"]`,
+      )
+      ?.focus();
+  }, [target, tab]);
   const set = (patch: Partial<TableSpec>) => {
-    if (!locked) onChange({ ...spec, ...patch });
+    if (!disabled) onChange({ ...spec, ...patch });
   };
   return (
-    <div className="table-settings">
+    <div className="table-settings" ref={panel}>
       <div className="table-settings-tabs" aria-label="Раздел настроек таблицы">
         {[
           ["columns", "Столбцы"],
@@ -779,29 +903,25 @@ export default function TableSettings({
           </button>
         ))}
       </div>
-      {mismatch && (
-        <div className="table-setting-warning" role="status">
-          Схема снимка изменилась. Сбросьте настройки, чтобы настроить новые
-          столбцы.
-          <button
-            type="button"
-            disabled={disabled}
-            onClick={() => onChange(createTableSpec(result.columns))}
-          >
-            Сбросить для новой схемы
-          </button>
-        </div>
-      )}
       {tab === "columns" && (
         <ColumnSettings
+          grid={grid}
+          target={target}
+          editExpression={editExpression}
           result={result}
           spec={spec}
           set={set}
-          disabled={locked}
+          disabled={disabled}
         />
       )}
       {tab === "data" && (
-        <DataSettings result={result} spec={spec} set={set} disabled={locked} />
+        <DataSettings
+          grid={grid}
+          result={result}
+          spec={spec}
+          set={set}
+          disabled={disabled}
+        />
       )}
       {tab === "view" && (
         <>
@@ -812,7 +932,7 @@ export default function TableSettings({
               { value: "compact", label: "Компактная" },
               { value: "comfortable", label: "Свободная" },
             ]}
-            disabled={locked}
+            disabled={disabled}
             change={(density) =>
               set({ density: density as TableSpec["density"] })
             }
@@ -821,7 +941,7 @@ export default function TableSettings({
             <input
               type="checkbox"
               checked={spec.wrap ?? false}
-              disabled={locked}
+              disabled={disabled}
               onChange={(e) => set({ wrap: e.target.checked })}
             />
             Переносить текст
@@ -829,7 +949,7 @@ export default function TableSettings({
           <Choice
             label="Закрепить столбцы слева"
             value={String(spec.frozenColumns ?? 0)}
-            disabled={locked}
+            disabled={disabled}
             options={Array.from({ length: 4 }, (_, i) => ({
               value: String(i),
               label: i === 0 ? "Нет" : String(i),

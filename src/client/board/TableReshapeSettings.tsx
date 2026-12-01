@@ -153,7 +153,7 @@ export default function TableReshapeSettings({
           disabled={disabled}
           onValueChange={chooseMode}
           options={[
-            { value: "none", label: "Как в SQL" },
+            { value: "none", label: "Обычная таблица" },
             {
               value: "aggregate",
               label: "Сводная с расчётом",

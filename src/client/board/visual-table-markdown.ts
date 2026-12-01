@@ -5,12 +5,17 @@ import {
   type VisualTableSpec,
 } from "../../shared/visual-table";
 import { evaluateVisualTable } from "../api";
-import { formatSqlTableCell } from "./sql-table-model";
+import type { TableSpec } from "../../shared/tableTypes";
+import { formatVisualTableCell } from "./sql-table-model";
 
 export async function visualTableMarkdown(
   table: VisualTableSpec,
   visiblePage: VisualTableResult,
+  layout?: TableSpec,
 ): Promise<string> {
+  const visibleColumns = table.columns.filter(
+    (column) => !layout?.columns?.[column.id]?.hidden,
+  );
   const rows: string[][] = [];
   while (rows.length < visiblePage.totalRowCount) {
     const page =
@@ -18,7 +23,6 @@ export async function visualTableMarkdown(
         ? visiblePage
         : await evaluateVisualTable({
             table,
-            resultSetId: table.sourceResultSetId,
             offset: rows.length,
             limit: VISUAL_TABLE_LIMITS.maxPageSize,
           });
@@ -26,14 +30,18 @@ export async function visualTableMarkdown(
       throw new Error("Не удалось получить все строки таблицы.");
     for (const row of page.rows) {
       rows.push(
-        table.columns.map((column) =>
-          formatSqlTableCell(row.values[column.id], column.type),
+        visibleColumns.map((column) =>
+          formatVisualTableCell(
+            row.values[column.id] ?? null,
+            column,
+            layout?.columns?.[column.id],
+          ),
         ),
       );
     }
   }
   return tableToMarkdown(
-    table.columns.map((column) => column.name),
+    visibleColumns.map((column) => column.name),
     rows,
   );
 }

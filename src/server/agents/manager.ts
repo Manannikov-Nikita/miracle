@@ -1202,7 +1202,7 @@ export class AgentManager {
             const data = patch.data;
             if (!data) return false;
             if (
-              ["source", "sourceRevision", "resultSetId"].some((field) =>
+              ["source", "resultSetId"].some((field) =>
                 Object.hasOwn(data, field),
               )
             )

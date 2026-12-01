@@ -1,11 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  applyRefresh,
   chartNumber,
   chartSeries,
   isNumericColumn,
   createResultNode,
-  rebindResult,
   removeNode,
 } from "../src/client/board/model";
 import type { BoardDocument, ResultSet } from "../src/shared/types";
@@ -75,54 +73,20 @@ describe("board snapshots", () => {
     const slides = { ...board, kind: "presentation" as const };
     expect(withBoardTableTitles(slides)).toBe(slides);
   });
-  it("refreshes a custom snapshot with omitted source revision and retains its source", () => {
-    const node = createResultNode(result);
-    delete node.data.sourceRevision;
-    node.data.view = "custom";
-    const spec = {
-      version: 1 as const,
-      description: "Example",
-      html: "<svg></svg>",
-      css: "",
-      javascript: "api.root.title = 'chart'",
-    };
-    node.data.customChart = spec;
-    const document = { schemaVersion: 1 as const, nodes: [node], edges: [] };
-    const refreshed = applyRefresh(document, node.id, 0, "fresh-result");
-    expect(refreshed.nodes[0].data.resultSetId).toBe("fresh-result");
-    expect(refreshed.nodes[0].data.customChart).toEqual(spec);
-    expect(refreshed.nodes[0].data.source).toEqual(result.source);
-    expect(document.nodes[0].data.resultSetId).toBe("r1");
-  });
-
-  it("rejects late refresh after rebinding a source whose revision was omitted", () => {
-    const node = createResultNode(result);
-    delete node.data.sourceRevision;
-    const rebound = rebindResult(node, {
-      ...result,
-      id: "rebound-result",
-      source: { ...result.source, sql: "select 2" },
+  it("keeps an independent result and the executed SQL for each insertion", () => {
+    const source = { ...result.source };
+    const first = createResultNode({ ...result, source });
+    source.sql = "select 2";
+    const next = createResultNode({ ...result, id: "r2", source });
+    expect(first.id).not.toBe(next.id);
+    expect(first.data).toMatchObject({
+      resultSetId: "r1",
+      source: { sql: "select 1" },
     });
-    const document = { schemaVersion: 1 as const, nodes: [rebound], edges: [] };
-    expect(rebound.data.sourceRevision).toBe(1);
-    expect(
-      applyRefresh(document, node.id, 0, "obsolete").nodes[0].data.resultSetId,
-    ).toBe("rebound-result");
-  });
-
-  it("keeps frozen source and blocks late refresh after explicit rebind", () => {
-    const first = createResultNode(result);
-    const rebound = rebindResult(first, {
-      ...result,
-      id: "r2",
-      source: { ...result.source, sql: "select 2" },
+    expect(next.data).toMatchObject({
+      resultSetId: "r2",
+      source: { sql: "select 2" },
     });
-    const document = { schemaVersion: 1 as const, nodes: [rebound], edges: [] };
-    expect(
-      applyRefresh(document, first.id, 1, "obsolete").nodes[0].data.resultSetId,
-    ).toBe("r2");
-    expect(rebound.data.sourceRevision).toBe(2);
-    expect(first.data.source?.sql).toBe("select 1");
   });
   it("deletes dangling edges together with a node", () => {
     const node = createResultNode(result);

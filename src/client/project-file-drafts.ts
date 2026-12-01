@@ -1,3 +1,4 @@
+import { recoveryFileKey } from "./agents/editor-recovery";
 import type {
   DeleteProjectFile,
   MoveProjectFile,
@@ -115,7 +116,7 @@ export function fileLanguage(path: string): string {
 export function loadProjectFileDrafts(workspaceId: string): ProjectFileDraft[] {
   try {
     const value: unknown = JSON.parse(
-      localStorage.getItem(`miracle:project-files:${workspaceId}`) || "[]",
+      localStorage.getItem(recoveryFileKey(workspaceId)) || "[]",
     );
     if (!Array.isArray(value)) return [];
     return value.filter(

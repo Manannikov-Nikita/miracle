@@ -13,17 +13,18 @@ export function hasBoardCardHeading(data: BoardNodeData) {
 }
 
 export function isBoardTableCard(data: BoardNodeData) {
-  return (
-    data.kind === "table" ||
-    (data.kind === "result" && (data.view ?? "table") === "table")
-  );
+  return hasBoardCardHeading(data) && (data.view ?? "table") === "table";
+}
+
+export function isBoardChartCard(data: BoardNodeData) {
+  return hasBoardCardHeading(data) && data.view === "chart";
 }
 
 // Untitled cards still need a name in menus, dialogs and accessibility labels.
 export function boardCardLabel(data: BoardNodeData) {
   if (data.title.trim()) return data.title;
   if (isBoardTableCard(data)) return "Таблица";
-  return data.kind === "result" ? "График" : "Блок";
+  return hasBoardCardHeading(data) ? "График" : "Блок";
 }
 
 const defaultTableTitle = /^Таблица [1-9]\d*$/u;

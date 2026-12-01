@@ -1,4 +1,5 @@
 import { PRESENTATION_HEIGHT, PRESENTATION_WIDTH } from "./presentation.js";
+import { hasBoardCardHeading } from "./board-card-heading.js";
 import type { BoardNode } from "./types.js";
 
 export const DEFAULT_RESULT_SIZE = { width: 540, height: 350 } as const;
@@ -26,7 +27,7 @@ export function firstChartFrame(
     node.height === DEFAULT_RESULT_SIZE.height;
   const implicitSize = node.width === undefined && node.height === undefined;
   if (
-    node.data.kind !== "result" ||
+    !hasBoardCardHeading(node.data) ||
     (node.data.view !== undefined && node.data.view !== "table") ||
     node.data.chart ||
     !(defaultTable || implicitSize)

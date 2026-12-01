@@ -70,8 +70,7 @@ async (page) => {
       `/api/boards/${summary.id}/nodes/${first.id}/custom-chart-status`,
     );
   const waitState = async (expected) => {
-    // Optimistic UI refresh can precede board autosave; the next 20s heartbeat
-    // reports again against the committed snapshot. Allow that documented cycle.
+    // Allow a heartbeat after an edited chart has been saved.
     for (let i = 0; i < 350; i++) {
       const value = await state();
       if (value.status === expected) return value;
@@ -160,20 +159,11 @@ async (page) => {
     await chart.locator("svg").waitFor();
     checks.push("ordinary chart still renders");
     await article.locator(".board-node-header").click({ button: "right" });
-    await page.getByRole("menuitem", { name: "Обновить снимок", exact: true }).click();
-    let refreshed;
-    for (let i = 0; i < 100; i++) {
-      const board = await request("GET", `/api/boards/${summary.id}`);
-      refreshed = board.document.nodes.find((node) => node.id === first.id);
-      if (refreshed.data.resultSetId !== first.data.resultSetId) break;
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    if (refreshed.data.resultSetId === first.data.resultSetId || refreshed.data.customChart.javascript !== first.data.customChart.javascript)
-      throw new Error("Snapshot refresh failed or lost source");
-    await waitState("rendered");
-    await patchFirst({resultSetId: first.data.resultSetId});
-    await chart.locator("svg").waitFor();
-    checks.push("SQL snapshot refresh retains custom source and renders");
+    await page.getByRole("menuitem", { name: "Открыть исходный SQL", exact: true }).waitFor();
+    if (await page.getByRole("menuitem", { name: "Обновить снимок", exact: true }).count())
+      throw new Error("Independent chart offers a snapshot refresh");
+    await page.keyboard.press("Escape");
+    checks.push("custom chart keeps its source SQL in the card menu");
     await patchFirst({
       customChart: {
         ...first.data.customChart,

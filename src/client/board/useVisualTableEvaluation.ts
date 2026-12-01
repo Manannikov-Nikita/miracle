@@ -27,8 +27,9 @@ function scheduleEvaluation(evaluate: () => Promise<void>) {
 export function useVisualTableEvaluation(
   table: VisualTableSpec,
   offset: number,
+  rangeColumns?: string[],
 ) {
-  const key = JSON.stringify([table, offset]);
+  const key = JSON.stringify([table, offset, rangeColumns]);
   const scope = table.sourceResultSetId ?? "manual";
   const latest = useRef(table);
   latest.current = table;
@@ -54,7 +55,7 @@ export function useVisualTableEvaluation(
         const data = await evaluateVisualTable(
           {
             table: spec,
-            resultSetId: spec.sourceResultSetId,
+            rangeColumns,
             offset,
             limit: 500,
           },

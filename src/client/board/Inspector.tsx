@@ -1,18 +1,26 @@
-import { Fragment, useLayoutEffect, useRef } from "react";
+import { Fragment, useLayoutEffect, useRef, useState } from "react";
 import type { BoardNode, ResultSet } from "../../shared/types";
-import { ArrowsClockwise, Code, X } from "@phosphor-icons/react";
+import { Code, X } from "@phosphor-icons/react";
 import { ChartSettings } from "./ResultView";
 import { defaultChart } from "./model";
-import { firstChartFrame } from "../../shared/chart-size";
-import { CHART_POINT_LIMIT } from "../../shared/chart-appearance";
+import { gridForBoardView, withBoardResultView } from "./board-result-view";
 import {
   BOARD_CARD_HEADING_SIZES,
   BOARD_CARD_SUBTITLE_LIMIT,
   hasBoardCardHeading,
+  isBoardTableCard,
 } from "../../shared/board-card-heading";
-import TableSettings from "./TableSettings";
-import { savedBoardSqlTable } from "./board-sql-table";
-import { createTableSpec } from "./tableModel";
+import TableSettings, { type TableSettingsTarget } from "./TableSettings";
+import {
+  resolveBoardSqlTable,
+  visualTableResultColumns,
+  visualTableLayout,
+  applyVisualTableLayout,
+  storedVisualTableLayout,
+} from "./board-sql-table";
+import { visualTableErrorMessage } from "../../shared/visual-table";
+import type { TableSpec } from "../../shared/tableTypes";
+import { createTableSpec, snapshotTableSpec } from "./tableModel";
 import CustomChartDetails from "./CustomChartDetails";
 import MarkdownEditor from "./MarkdownEditor";
 import ShapeSettings, { NumberField } from "./ShapeSettings";
@@ -38,35 +46,94 @@ export default function Inspector({
   boardId,
   node,
   result,
+  supportsGrid = false,
   editable,
   change,
   close,
   openSource,
+  tableTarget,
+  editExpression,
   presentation = false,
   autoFocus = true,
-  refresh,
-  refreshing = false,
 }: {
   boardId?: string;
   node: BoardNode;
   result?: ResultSet;
+  supportsGrid?: boolean | "checking";
   editable: boolean;
   change: (node: BoardNode) => void;
   close: () => void;
   openSource: () => void;
+  tableTarget?: TableSettingsTarget;
+  editExpression?: (id: string) => void;
   presentation?: boolean;
   autoFocus?: boolean;
-  refresh?: () => void;
-  refreshing?: boolean;
 }) {
   const firstField = useRef<HTMLInputElement>(null);
   const panel = useRef<HTMLElement>(null);
   const showCardHeadings = !presentation && hasBoardCardHeading(node.data);
-  const tableView =
-    node.data.kind === "result" && (node.data.view ?? "table") === "table";
-  const usesSavedGrid = presentation
-    ? node.data.visualTable && node.data.visualTableEnabled
-    : savedBoardSqlTable(node.data, result ?? undefined);
+  const tableView = isBoardTableCard(node.data);
+  const source = node.data.kind === "result" ? result : undefined;
+  const savedGrid = gridForBoardView(node, source, presentation);
+  const storedLayout = node.data.table;
+  const table =
+    storedLayout &&
+    !node.data.visualTable &&
+    source &&
+    source.id === node.data.resultSetId
+      ? snapshotTableSpec(source.columns, storedLayout)
+      : storedLayout;
+  // A saved pivot can render without running the sheet evaluator until its source rows are opened.
+  const canShowNativeSettings =
+    supportsGrid === true ||
+    (supportsGrid === "checking" && !table?.pivot && !table?.reshape);
+  const grid =
+    savedGrid ??
+    (source &&
+    source.id === node.data.resultSetId &&
+    tableView &&
+    !presentation &&
+    !node.data.visualTable &&
+    canShowNativeSettings
+      ? resolveBoardSqlTable(source, undefined, table, node.data.visibleColumns)
+      : undefined);
+  const checkingGrid =
+    supportsGrid === "checking" && !savedGrid && Boolean(grid);
+  const columns = grid
+    ? visualTableResultColumns(grid, source?.columns)
+    : source?.columns;
+  const layout = grid
+    ? visualTableLayout(grid, table, source?.columns, node.data.visibleColumns)
+    : (table ??
+      (columns && createTableSpec(columns, node.data.visibleColumns)));
+  const [layoutError, setLayoutError] = useState<{
+    id: string;
+    message: string;
+  }>();
+  const changeLayout = (next: TableSpec) => {
+    if (!editable || checkingGrid || !layout) return;
+    setLayoutError(undefined);
+    if (!grid) {
+      change({ ...node, data: { ...node.data, table: next } });
+      return;
+    }
+    let updated;
+    try {
+      updated = applyVisualTableLayout(grid, layout, next, source?.columns);
+    } catch (error) {
+      setLayoutError({ id: node.id, message: visualTableErrorMessage(error) });
+      return;
+    }
+    change({
+      ...node,
+      data: {
+        ...node.data,
+        visualTable: updated,
+        ...(source && { visualTableEnabled: true }),
+        table: storedVisualTableLayout(updated, next),
+      },
+    });
+  };
   useLayoutEffect(() => {
     const trigger = document.activeElement as HTMLElement | null;
     const element = panel.current;
@@ -258,19 +325,8 @@ export default function Inspector({
             />
           </div>
         )}
-        {node.data.kind === "result" && (
+        {hasBoardCardHeading(node.data) && (
           <>
-            {presentation && node.data.source && refresh && (
-              <button
-                className="board-open-source"
-                aria-label="Обновить снимок"
-                disabled={!editable || refreshing}
-                onClick={refresh}
-              >
-                <ArrowsClockwise size={16} aria-hidden="true" />
-                {refreshing ? "Обновление…" : "Обновить снимок"}
-              </button>
-            )}
             <div className="board-view-tabs">
               <button
                 disabled={!editable}
@@ -283,29 +339,13 @@ export default function Inspector({
                 Таблица
               </button>
               <button
-                disabled={!editable || !result}
+                disabled={!editable || !columns}
                 aria-pressed={node.data.view === "chart"}
                 onClick={() => {
-                  if (node.data.view === "chart" || !result) return;
-                  const chart = node.data.chart ?? defaultChart(result.columns);
-                  const observation = chart.y[0];
-                  const useHistogram =
-                    !node.data.chart &&
-                    !node.data.table &&
-                    node.data.visibleColumns === undefined &&
-                    result.rowCount > CHART_POINT_LIMIT &&
-                    observation !== undefined;
-                  change({
-                    ...node,
-                    ...firstChartFrame(node),
-                    data: {
-                      ...node.data,
-                      view: "chart",
-                      chart: useHistogram
-                        ? { ...chart, kind: "histogram", x: observation, y: [] }
-                        : chart,
-                    },
-                  });
+                  if (node.data.view !== "chart" && columns)
+                    change(
+                      withBoardResultView(node, "chart", source, presentation),
+                    );
                 }}
               >
                 График
@@ -329,63 +369,60 @@ export default function Inspector({
             {node.data.view === "custom" && node.data.customChart && (
               <CustomChartDetails boardId={boardId} node={node} />
             )}
-            {node.data.view === "chart" && result && (
+            {node.data.view === "chart" && columns && (
               <ChartSettings
-                result={result}
-                table={node.data.table}
+                result={source}
+                visualTable={grid}
+                table={table}
                 visibleColumns={node.data.visibleColumns}
-                spec={node.data.chart ?? defaultChart(result.columns)}
+                spec={node.data.chart ?? defaultChart(columns)}
                 disabled={!editable}
-                onTableChange={(table) => {
-                  if (editable)
-                    change({ ...node, data: { ...node.data, table } });
-                }}
+                onTableChange={changeLayout}
                 onChange={(chart) => {
                   if (editable)
                     change({ ...node, data: { ...node.data, chart } });
                 }}
               />
             )}
-            {tableView && usesSavedGrid && (
-              <p className="board-inspector-hint">
-                Формулы, типы столбцов и итоги редактируются прямо в таблице.
-                График строится по исходному SQL-снимку.
-              </p>
-            )}
-            {tableView && !usesSavedGrid && result && (
+            {tableView && columns && layout && (
               <TableSettings
                 key={node.id}
-                result={result}
-                spec={
-                  node.data.table ??
-                  createTableSpec(result.columns, node.data.visibleColumns)
-                }
-                disabled={!editable}
-                onChange={(table) => {
-                  if (editable)
-                    change({ ...node, data: { ...node.data, table } });
-                }}
+                result={{ columns }}
+                spec={layout}
+                target={tableTarget}
+                editExpression={presentation ? undefined : editExpression}
+                grid={grid}
+                disabled={!editable || checkingGrid}
+                onChange={changeLayout}
               />
             )}
-            <details key={`source:${node.id}`} className="board-source-details">
-              <summary>Источник</summary>
-              <div className="board-source-content">
-                {node.data.source && (
-                  <button
-                    className="board-open-source"
-                    onClick={openSource}
-                    title="Открыть SQL в редакторе"
-                  >
-                    <Code size={16} aria-hidden="true" /> Открыть SQL
-                  </button>
-                )}
-                <p className="board-source-note">
-                  Закреплённый SQL · версия {node.data.sourceRevision ?? 1}
-                  <br />
-                  Снимок {node.data.resultSetId?.slice(0, 8)}
-                </p>
-              </div>
-            </details>
+            {layoutError?.id === node.id && (
+              <p className="table-setting-error" role="alert">
+                {layoutError.message}
+              </p>
+            )}
+            {node.data.kind === "result" && (
+              <details
+                key={`source:${node.id}`}
+                className="board-source-details"
+              >
+                <summary>Источник</summary>
+                <div className="board-source-content">
+                  {node.data.source && (
+                    <button
+                      className="board-open-source"
+                      onClick={openSource}
+                      title="Открыть SQL в редакторе"
+                    >
+                      <Code size={16} aria-hidden="true" /> Открыть SQL
+                    </button>
+                  )}
+                  <p className="board-source-note">
+                    Снимок {node.data.resultSetId?.slice(0, 8)}
+                  </p>
+                </div>
+              </details>
+            )}
           </>
         )}
       </div>

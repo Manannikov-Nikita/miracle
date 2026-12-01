@@ -96,6 +96,55 @@ export function createTableSpec(
   };
 }
 
+/** Read layouts saved by versions that could replace the SQL result behind a card. */
+export function snapshotTableSpec(
+  columns: Column[],
+  saved: TableSpec,
+): TableSpec {
+  const sourceSchema = tableSourceSchema(columns);
+  if (saved.sourceSchema === sourceSchema) return saved;
+
+  // Connectors reuse positional IDs. Apply field-specific settings only to the
+  // same ID, name and SQL type; a different column may now occupy the old slot.
+  let previous: unknown;
+  try {
+    previous = JSON.parse(saved.sourceSchema);
+  } catch {
+    previous = [];
+  }
+  const fields = new Set(
+    Array.isArray(previous)
+      ? previous.map((field) => JSON.stringify(field))
+      : [],
+  );
+  const retained = new Set(
+    columns
+      .filter((c) => fields.has(JSON.stringify([c.id, c.name, c.type])))
+      .map((c) => c.id),
+  );
+  const present = (id: string) => retained.has(id);
+  const { pivot, reshape, sort } = saved;
+  const pivotFields = pivot && [pivot.row, pivot.column, pivot.value];
+  const reshapeFields =
+    reshape?.kind === "melt"
+      ? reshape.columns
+      : reshape && [...reshape.rows, reshape.column, reshape.value];
+  return {
+    ...saved,
+    sourceSchema,
+    columns:
+      saved.columns &&
+      Object.fromEntries(
+        Object.entries(saved.columns).filter(([id]) => present(id)),
+      ),
+    order: saved.order?.filter(present),
+    filters: saved.filters?.filter((filter) => present(filter.column)),
+    sort: sort && present(sort.column) ? sort : undefined,
+    pivot: pivotFields?.every(present) ? pivot : undefined,
+    reshape: reshapeFields?.every(present) ? reshape : undefined,
+  };
+}
+
 /** A source-schema-derived namespace keeps generated ids stable and collision-free. */
 export function tableReshapeIds(columns: Column[]): {
   key: string;
@@ -942,7 +991,9 @@ export function prepareTableData(
   const data = buildTable(
     columns,
     rows,
-    spec ?? createTableSpec(columns, visibleColumns),
+    spec
+      ? snapshotTableSpec(columns, spec)
+      : createTableSpec(columns, visibleColumns),
   );
   return {
     ...data,

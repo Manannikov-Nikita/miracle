@@ -144,7 +144,7 @@ export async function api<T>(
 export function evaluateVisualTable(
   input: {
     table: import("../shared/visual-table").VisualTableSpec;
-    resultSetId?: string;
+    rangeColumns?: string[];
     offset?: number;
     limit?: number;
   },

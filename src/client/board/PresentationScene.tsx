@@ -16,14 +16,12 @@ function PresentationScene({
   boardId,
   slide,
   scale = 1,
-  refreshing,
   inspectCharts = false,
 }: {
   document: BoardDocument;
   boardId: string;
   slide: PresentationSlide;
   scale?: number;
-  refreshing?: Record<string, boolean>;
   inspectCharts?: boolean;
 }) {
   const flowId = useId();
@@ -38,16 +36,13 @@ function PresentationScene({
       reportChartStatus: false,
       update: noop,
       remove: noop,
-      refresh: noop,
       openSource: noop,
       inspect: noop,
       metadata: noop,
       resizeStart: noop,
       resize: noop,
-      busy: {},
-      refreshing,
     }),
-    [boardId, slide.background, refreshing, inspectCharts],
+    [boardId, slide.background, inspectCharts],
   );
   const scene = useMemo(() => {
     const elements = presentationSlideContent(document, slide.id);

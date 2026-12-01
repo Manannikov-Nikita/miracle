@@ -155,35 +155,34 @@ describe("independent edits during agent work", () => {
     ]);
     expect(store.board?.document.nodes[1].data.text).toBe("my B");
   });
-  it("keeps source undo and redo usable after sourceRevision advances", async () => {
-    const sourceDocument = (sql: string): BoardDocument => {
+  it("keeps title edits undoable and redoable", async () => {
+    const titledDocument = (title: string): BoardDocument => {
       const value = documentWith();
-      value.nodes[0].data.source = { connectionId: "connection", sql };
+      value.nodes[0].data.title = title;
       return value;
     };
-    await act(async () => store.change(sourceDocument("select 1")));
-    await act(async () => store.change(sourceDocument("select 2")));
+    await act(async () => store.change(titledDocument("Title 1")));
+    await act(async () => store.change(titledDocument("Title 2")));
     await act(async () => store.undo());
-    expect(store.board?.document.nodes[0].data.source?.sql).toBe("select 1");
+    expect(store.board?.document.nodes[0].data.title).toBe("Title 1");
     await act(async () => store.redo());
-    expect(store.board?.document.nodes[0].data.source?.sql).toBe("select 2");
+    expect(store.board?.document.nodes[0].data.title).toBe("Title 2");
   });
-  it("rebases adjacent source history after each own undo and redo", async () => {
-    const sourceDocument = (sql: string): BoardDocument => {
+  it("rebases adjacent title edits after each own undo and redo", async () => {
+    const titledDocument = (title: string): BoardDocument => {
       const value = documentWith();
-      value.nodes[0].data.source = { connectionId: "connection", sql };
-      value.nodes[0].data.sourceRevision = 0;
+      value.nodes[0].data.title = title;
       return value;
     };
-    await emit(sourceDocument("select 0"), 2);
-    await act(async () => store.change(sourceDocument("select 1")));
-    await act(async () => store.change(sourceDocument("select 2")));
+    await emit(titledDocument("Title 0"), 2);
+    await act(async () => store.change(titledDocument("Title 1")));
+    await act(async () => store.change(titledDocument("Title 2")));
     await act(async () => store.undo());
     await act(async () => store.undo());
-    expect(store.board?.document.nodes[0].data.source?.sql).toBe("select 0");
+    expect(store.board?.document.nodes[0].data.title).toBe("Title 0");
     await act(async () => store.redo());
     await act(async () => store.redo());
-    expect(store.board?.document.nodes[0].data.source?.sql).toBe("select 2");
+    expect(store.board?.document.nodes[0].data.title).toBe("Title 2");
   });
   it("parks a newly locked local block while another block remains savable", async () => {
     await act(async () => store.change(documentWith("my A", "my B")));

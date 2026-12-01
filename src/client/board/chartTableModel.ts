@@ -27,6 +27,18 @@ export function normalizeChartSpec(
   const defaults = defaultChart(columns);
   if (!saved) return defaults;
   const exists = (id: string) => columns.some((column) => column.id === id);
+  if (
+    defaults.countRows &&
+    saved.kind !== "histogram" &&
+    saved.kind !== "scatter"
+  )
+    return {
+      ...saved,
+      countRows: true,
+      x: exists(saved.x) ? saved.x : defaults.x,
+      y: [],
+      series: saved.series && exists(saved.series) ? saved.series : undefined,
+    };
   if (saved.kind === "histogram") {
     const column =
       columns.find((c) => c.id === saved.x && isNumericColumn(c)) ??

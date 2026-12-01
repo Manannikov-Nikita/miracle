@@ -29,6 +29,7 @@ import {
 export default function ProjectTextEditor({
   workspaceId,
   file,
+  modelPath = editorModelPath(workspaceId, file.id),
   saving,
   readOnly = false,
   onChange,
@@ -39,6 +40,7 @@ export default function ProjectTextEditor({
 }: {
   workspaceId: string;
   file: ProjectFileDraft;
+  modelPath?: string;
   saving: boolean;
   readOnly?: boolean;
   onChange: (value: string) => void;
@@ -103,8 +105,7 @@ export default function ProjectTextEditor({
       !model ||
       !revealRequest ||
       revealedRequest.current === revealRequest.requestId ||
-      model.uri.toString() !==
-        monaco.Uri.parse(editorModelPath(workspaceId, file.id)).toString()
+      model.uri.toString() !== monaco.Uri.parse(modelPath).toString()
     )
       return;
     revealedRequest.current = revealRequest.requestId;
@@ -133,7 +134,7 @@ export default function ProjectTextEditor({
     file.path,
     file.id,
     file.content,
-    workspaceId,
+    modelPath,
     onRevealComplete,
   ]);
   useEffect(() => {
@@ -215,7 +216,7 @@ export default function ProjectTextEditor({
           </div>
         ) : (
           <Editor
-            path={editorModelPath(workspaceId, file.id)}
+            path={modelPath}
             value={file.content}
             language={modelLanguage}
             theme="miracle-dark"

@@ -1,7 +1,8 @@
 import { useRef, useState, type ContextType, type ReactElement } from "react";
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import {
-  ArrowClockwise,
+  ChartBar,
+  Table,
   Code,
   SlidersHorizontal,
   Trash,
@@ -98,6 +99,24 @@ export default function BoardCardMenu({
             <SlidersHorizontal size={16} aria-hidden="true" />
             {table ? "Свойства таблицы" : "Свойства графика"}
           </ContextMenu.Item>
+          {actions.switchView &&
+            actions.editable &&
+            (table || data.view === "chart") && (
+              <ContextMenu.Item
+                disabled={!editable || actions.canSwitchView?.(data) === false}
+                onSelect={() => {
+                  focusAfterClose.current = "properties";
+                  actions.switchView?.(id, table ? "chart" : "table");
+                }}
+              >
+                {table ? (
+                  <ChartBar size={16} aria-hidden="true" />
+                ) : (
+                  <Table size={16} aria-hidden="true" />
+                )}
+                {table ? "Показать как график" : "Показать как таблицу"}
+              </ContextMenu.Item>
+            )}
           {data.source && (
             <ContextMenu.Item
               onSelect={() => {
@@ -107,15 +126,6 @@ export default function BoardCardMenu({
             >
               <Code size={16} aria-hidden="true" />
               Открыть исходный SQL
-            </ContextMenu.Item>
-          )}
-          {actions.editable && data.kind === "result" && (
-            <ContextMenu.Item
-              disabled={!editable || actions.busy[id]}
-              onSelect={() => actions.refresh(id)}
-            >
-              <ArrowClockwise size={16} aria-hidden="true" />
-              {actions.busy[id] ? "Обновление снимка…" : "Обновить снимок"}
             </ContextMenu.Item>
           )}
           {table && <BoardTableMenuCommands registry={tableMenu} />}

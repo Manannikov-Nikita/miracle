@@ -8,12 +8,14 @@ import type {
   BoardDocument,
   BoardKind,
   BoardSummary,
+  QuerySource,
 } from "../../shared/types";
 import {
   normalizeTableColumnWidth,
   tableColumnWidths,
 } from "../../shared/tableTypes";
 import { api } from "../api";
+import { isBoardChartCard } from "../../shared/board-card-heading";
 import { useProjectSync } from "../agents/ProjectSync";
 import { emptyDocument } from "./model";
 import {
@@ -81,12 +83,23 @@ type ParkedDraft = {
   baseRevision: number;
   document: BoardDocument;
 };
-// Older grids could persist fractional CSS pixels in browser drafts before
-// the server validated the board. Repair only the freshly decoded local copy.
-function restoreDraftTableWidths(document: BoardDocument) {
+// Browser drafts bypass server-side compatibility handling. Repair the freshly
+// decoded data while preserving local edits, formulas and layout.
+function restoreDraftTables(
+  document: BoardDocument,
+  sources: ReadonlyMap<string, QuerySource>,
+) {
   if (!Array.isArray(document?.nodes)) return;
   for (const node of document.nodes) {
     if (node?.data?.kind !== "result") continue;
+    if ("sourceRevision" in node.data) delete node.data.sourceRevision;
+    const id =
+      node.data.visualTable?.sourceResultSetId ?? node.data.resultSetId;
+    const source = id && sources.get(id);
+    if (source) {
+      node.data.resultSetId = id;
+      node.data.source = source;
+    }
     for (const column of Object.values(node.data.table?.columns ?? {})) {
       if (typeof column?.width !== "number") continue;
       const width = normalizeTableColumnWidth(
@@ -315,12 +328,17 @@ export function useBoard(
         latestRemote.current = loaded;
         setPersisted(loaded);
         saved.current = contentKey(loaded.document);
+        const sources = new Map<string, QuerySource>();
+        for (const { data } of loaded.document.nodes) {
+          if (data.kind === "result" && data.resultSetId && data.source)
+            sources.set(data.resultSetId, data.source);
+        }
         try {
           parkedRef.current = JSON.parse(
             localStorage.getItem(agentDraftKey(workspaceId, id)) || "[]",
           );
           for (const draft of parkedRef.current)
-            restoreDraftTableWidths(draft?.document);
+            restoreDraftTables(draft?.document, sources);
         } catch {
           parkedRef.current = [];
         }
@@ -344,7 +362,7 @@ export function useBoard(
               Array.isArray(draft.document.nodes) &&
               Array.isArray(draft.document.edges)
             ) {
-              restoreDraftTableWidths(draft.document);
+              restoreDraftTables(draft.document, sources);
               if (
                 draft.document.viewport &&
                 !readBoardViewport(workspaceId, id)
@@ -440,29 +458,6 @@ export function useBoard(
       const old = current.current;
       if (!old) return;
       document = protectBoardChanges(old.id, old.document, document, locks());
-      const previousNodes = new Map(
-        old.document.nodes.map((node) => [node.id, node]),
-      );
-      document = {
-        ...document,
-        nodes: document.nodes.map((node) => {
-          const previous = previousNodes.get(node.id);
-          return previous &&
-            previous.data.source !== node.data.source &&
-            contentKey(previous.data.source) !== contentKey(node.data.source)
-            ? {
-                ...node,
-                data: {
-                  ...node.data,
-                  sourceRevision: Math.max(
-                    (previous.data.sourceRevision ?? 0) + 1,
-                    node.data.sourceRevision ?? 0,
-                  ),
-                },
-              }
-            : node;
-        }),
-      };
       // Navigation is personal view state, never a document edit.
       document = { ...document, viewport: old.document.viewport };
       if (canvasKey(document) === canvasKey(old.document)) return;
@@ -791,7 +786,7 @@ export function useBoard(
             // UI-created charts already have a frame. Preserve the displayed
             // dimensions of legacy charts when saving a draft or pasting as a new board.
             nodes: document.nodes.map((node) =>
-              node.data.kind === "result" && node.data.view === "chart"
+              isBoardChartCard(node.data)
                 ? {
                     ...node,
                     width: node.width ?? 480,
@@ -1137,20 +1132,7 @@ export function useBoard(
     }
     source.current.pop();
     change(merged.document, false);
-    // Source edits advance sourceRevision even during undo. Record the actual
-    // transition so redo compares against the version now visible to the user.
     const after = current.current!.document;
-    const adjacent = source.current.at(-1);
-    if (adjacent) {
-      const boundary = backwards ? "after" : "before";
-      const normalized = mergeBoardDocuments(
-        merged.document,
-        after,
-        adjacent[boundary],
-      );
-      if (!normalized.conflicts.length)
-        adjacent[boundary] = normalized.document;
-    }
     destination.current.push(
       backwards
         ? { before: after, after: value.document }

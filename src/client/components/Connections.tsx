@@ -811,7 +811,7 @@ export default function Connections({
           if (!o) setDeleteId("");
         }}
         title="Удалить подключение?"
-        description="Сохранённые результаты останутся. Обновить связанные блоки будет нельзя до перепривязки к другому источнику."
+        description="Таблицы и графики сохранят свои данные и исходный SQL."
       >
         {deleteError !== undefined && (
           <ErrorBox

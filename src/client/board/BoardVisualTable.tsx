@@ -1,0 +1,140 @@
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useMemo,
+  useState,
+  type ComponentProps,
+} from "react";
+import type { Cell, ResultSet, TableSpec } from "../../shared/types";
+import type { VisualTableSpec } from "../../shared/visual-table";
+import {
+  applyVisualTableLayout,
+  evaluatedVisualTableLayout,
+  storedVisualTableLayout,
+  visualTableLayout,
+  visualTableResultColumns,
+} from "./board-sql-table";
+import { useBoardTableMenu } from "./board-table-menu";
+import TableView from "./TableView";
+
+const SqlTableView = lazy(() => import("./SqlTableView"));
+const emptyRows: Cell[][] = [];
+
+export default function BoardVisualTable({
+  table,
+  visibleColumns,
+  onTableChange,
+  snapshotRows,
+  result,
+  ...props
+}: ComponentProps<typeof SqlTableView> & {
+  table?: TableSpec;
+  result?: ResultSet;
+  visibleColumns?: string[];
+  onTableChange?: (table: TableSpec, grid?: VisualTableSpec) => void;
+  snapshotRows?: Cell[][];
+}) {
+  const { spec } = props;
+  const transformed = !!(table?.pivot || table?.reshape);
+  const [editingRows, setEditingRows] = useState(false);
+  const [formulaColumn, setFormulaColumn] = useState<string>();
+  const canEditRows = Boolean(
+    props.editable && props.onChange && !props.presentationBackground,
+  );
+  useEffect(() => {
+    if (!transformed || !canEditRows) setEditingRows(false);
+  }, [transformed, canEditRows]);
+  useBoardTableMenu(
+    transformed && canEditRows
+      ? [
+          {
+            label: !editingRows
+              ? "Редактировать исходные строки"
+              : table?.pivot || table?.reshape?.kind === "pivot"
+                ? "Вернуться к сводной таблице"
+                : "Вернуться к преобразованной таблице",
+            onSelect: () => {
+              setFormulaColumn(undefined);
+              setEditingRows(!editingRows);
+            },
+          },
+        ]
+      : [],
+  );
+  const columns = useMemo(
+    () => visualTableResultColumns(spec, result?.columns),
+    [spec, result?.columns],
+  );
+  const layout = useMemo(
+    () => visualTableLayout(spec, table, result?.columns, visibleColumns),
+    [spec, table, result?.columns, visibleColumns],
+  );
+  if (transformed && !editingRows) {
+    const editFormula = canEditRows
+      ? (id: string) => {
+          if (
+            !spec.columns.some(
+              (column) => column.id === id && !column.sourceColumnId,
+            )
+          )
+            return;
+          setFormulaColumn(id);
+          setEditingRows(true);
+        }
+      : undefined;
+    if (result && snapshotRows)
+      return (
+        <TableView
+          result={result}
+          initialRows={snapshotRows}
+          spec={table}
+          visibleColumns={visibleColumns}
+          onChange={onTableChange}
+          onEditSourceFormula={editFormula}
+          boardGrid={!props.presentationBackground}
+        />
+      );
+    const projection = evaluatedVisualTableLayout(
+      spec,
+      table,
+      result?.columns,
+      visibleColumns,
+    );
+    return (
+      <TableView
+        result={{
+          id: spec.sourceResultSetId ?? "manual",
+          columns,
+          rowCount: (result?.rowCount ?? 0) + (spec.rows?.length ?? 0),
+        }}
+        initialRows={emptyRows}
+        spec={projection}
+        visualTable={spec}
+        onEditSourceFormula={editFormula}
+        boardGrid={!props.presentationBackground}
+        onChange={
+          onTableChange &&
+          ((next) => {
+            const grid = applyVisualTableLayout(
+              spec,
+              projection,
+              next,
+              result?.columns,
+            );
+            onTableChange(storedVisualTableLayout(grid, next), grid);
+          })
+        }
+      />
+    );
+  }
+  return (
+    <Suspense fallback={<div className="board-loading">Загрузка таблицы…</div>}>
+      <SqlTableView
+        {...props}
+        layout={layout}
+        initialFormulaColumn={editingRows ? formulaColumn : undefined}
+      />
+    </Suspense>
+  );
+}

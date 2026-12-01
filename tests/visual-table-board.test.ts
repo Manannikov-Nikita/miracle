@@ -6,11 +6,20 @@ import { boardDocumentSchema } from "../src/shared/board-schema";
 import { nextBoardTableTitle } from "../src/shared/board-card-heading";
 import { createEmptyVisualTable } from "../src/shared/visual-table";
 import type { ResultSet } from "../src/shared/types";
-import { createTableSpec } from "../src/shared/tableModel";
-import { resolveBoardSqlTable } from "../src/client/board/board-sql-table";
+import { buildTable, createTableSpec } from "../src/shared/tableModel";
+import { tableSpecSchema } from "../src/shared/table-schema";
+import {
+  applyVisualTableLayout,
+  evaluatedVisualTableLayout,
+  resolveBoardSqlTable,
+  savedBoardSqlTable,
+  storedVisualTableLayout,
+  visualTableLayout,
+  visualTableResultColumns,
+} from "../src/client/board/board-sql-table";
 
 describe("editable table board contract", () => {
-  it("keeps SQL column names, widths and order and delegates saved transformations to the snapshot reader", () => {
+  it("opens styled and filtered snapshots on the editable grid without dropping hidden columns", () => {
     const result: ResultSet = {
       id: "00000000-0000-4000-8000-000000000001",
       columns: [
@@ -45,16 +54,83 @@ describe("editable table board contract", () => {
         columns: {
           price: { format: "currency" },
         },
-      }),
-    ).toBeUndefined();
+      })?.columns,
+    ).toHaveLength(2);
     expect(
-      resolveBoardSqlTable(result, undefined, undefined, ["price"]),
-    ).toBeUndefined();
+      resolveBoardSqlTable(result, undefined, undefined, ["price"])?.columns,
+    ).toHaveLength(2);
     expect(
       resolveBoardSqlTable({ ...result, rowCount: 50_001 }),
     ).toBeUndefined();
     const authored = createEmptyVisualTable();
     expect(resolveBoardSqlTable(result, authored, layout)).toBe(authored);
+    const migrated = resolveBoardSqlTable(result, undefined, {
+      ...layout,
+      filters: [{ column: "price", op: "neq", value: "25" }],
+    })!;
+    expect(migrated.filters).toEqual([
+      { columnId: "price", op: "neq", value: "25", includeNull: true },
+    ]);
+    const refreshed = [
+      { id: "price", name: "Обновлённое имя", type: "String" },
+    ];
+    expect(visualTableResultColumns(migrated, refreshed)[0]).toEqual(
+      result.columns[1],
+    );
+    expect(
+      savedBoardSqlTable(
+        {
+          visualTable: authored,
+          visualTableEnabled: false,
+          table: { ...layout, wrap: true },
+        },
+        result,
+      ),
+    ).toBeUndefined();
+  });
+  it("keeps the inspector, sheet and chart on the same fields after a formula rename, resize, sort and filter", () => {
+    const grid = createEmptyVisualTable();
+    grid.columns = [
+      { id: "price", name: "Цена", type: "number", width: 1200 },
+      { id: "double", name: "Двойная", type: "number", formula: '"Цена" * 2' },
+    ];
+    grid.filters = [
+      { columnId: "price", op: "contains", value: "5".repeat(2500) },
+    ];
+    const initial = visualTableLayout(grid);
+    const changed = {
+      ...initial,
+      wrap: true,
+      columns: {
+        ...initial.columns,
+        price: { ...initial.columns?.price, label: "Стоимость", hidden: true },
+      },
+      sort: { column: "double", direction: "desc" as const },
+    };
+    const updated = applyVisualTableLayout(grid, initial, changed);
+    expect(updated.columns[0]).toMatchObject({
+      name: "Стоимость",
+      width: 1200,
+    });
+    expect(updated.columns[1].formula).toContain("Стоимость");
+    expect(updated.sort).toEqual({ columnId: "double", direction: "desc" });
+    const stored = storedVisualTableLayout(updated, changed);
+    expect(tableSpecSchema.safeParse(stored).success).toBe(true);
+    expect(visualTableLayout(updated, stored).columns?.price).toMatchObject({
+      width: 1200,
+      hidden: true,
+    });
+    const schema = visualTableResultColumns(updated);
+    const data = buildTable(
+      schema,
+      [["15", "30"]],
+      evaluatedVisualTableLayout(updated, stored),
+    );
+    expect(data.rows).toEqual([["30"]]);
+    expect(data.columns.map((c) => c.name)).toEqual(["Двойная"]);
+    const cleared = { ...updated, filters: undefined, sort: undefined };
+    expect(visualTableLayout(cleared, changed).sort).toBeUndefined();
+    expect(visualTableLayout(cleared, changed).filters).toBeUndefined();
   });
   it("creates independent editable tables at the dropped position", () => {
     const a = createToolNode(

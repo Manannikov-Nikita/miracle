@@ -71,6 +71,7 @@ it("keeps exact numeric input and text whitespace without JS Number coercion", (
   expect(parseSqlTableCell("  note  ", "text")).toBe("  note  ");
   expect(parseSqlTableCell("false", "boolean")).toBe(false);
   expect(() => parseSqlTableCell("Infinity", "number")).toThrow();
+  expect(() => parseSqlTableCell("1e1000", "number")).toThrow(/38/);
   expect(() => parseSqlTableCell("maybe", "boolean")).toThrow();
   expect(
     formatSqlTableCell("9007199254740993.123456789", "number").replaceAll(
@@ -88,7 +89,6 @@ it("copies every evaluated row in table order and with grid formatting", async (
   );
   expect(evaluate).toHaveBeenCalledExactlyOnceWith({
     table,
-    resultSetId: undefined,
     offset: 1,
     limit: 2000,
   });

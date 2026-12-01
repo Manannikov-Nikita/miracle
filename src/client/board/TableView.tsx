@@ -16,6 +16,7 @@ import {
   MarkdownLogo,
 } from "@phosphor-icons/react";
 import type { Cell, ResultSet } from "../../shared/types";
+import type { VisualTableSpec } from "../../shared/visual-table";
 import type { TableSpec, TableViewColumn } from "../../shared/tableTypes";
 import { getResultRows } from "../api";
 import { ErrorBox } from "../components/UI";
@@ -23,13 +24,17 @@ import { cellText, isNumericColumn } from "./model";
 import {
   buildTable,
   createTableSpec,
+  snapshotTableSpec,
   formatTableCell,
   formatTableSummary,
   summaryNames,
   tablePalette,
   tableBarPercent,
 } from "./tableModel";
-import { acquireTableSnapshot } from "./tableSnapshot";
+import {
+  acquireTableSnapshot,
+  acquireVisualTableSnapshot,
+} from "./tableSnapshot";
 import { tableToMarkdown } from "../../shared/markdown-table";
 import { writeClipboardText } from "../clipboard-text";
 import { useBoardTableMenu } from "./board-table-menu";
@@ -58,18 +63,31 @@ export default function TableView({
   visibleColumns,
   onChange,
   boardGrid = false,
+  visualTable,
+  onEditSourceFormula,
 }: {
-  result: ResultSet;
+  result: Pick<ResultSet, "id" | "columns" | "rowCount">;
   initialRows: Cell[][];
   boardGrid?: boolean;
+  visualTable?: VisualTableSpec;
+  onEditSourceFormula?: (id: string) => void;
   spec?: TableSpec;
   visibleColumns?: string[];
   onChange?: (spec: TableSpec) => void;
 }) {
   const authoredSpec = useMemo(
-    () => savedSpec ?? createTableSpec(result.columns, visibleColumns),
+    () =>
+      savedSpec
+        ? snapshotTableSpec(result.columns, savedSpec)
+        : createTableSpec(result.columns, visibleColumns),
     [savedSpec, result.columns, visibleColumns],
   );
+  const sourceKey = useMemo(
+    () => (visualTable ? JSON.stringify(visualTable) : result.id),
+    [result.id, visualTable],
+  );
+  const currentGrid = useRef(visualTable);
+  currentGrid.current = visualTable;
   const sortScope = contentKey([
     result.id,
     authoredSpec.sort?.column,
@@ -95,6 +113,7 @@ export default function TableView({
   // Identical server echoes must not reset the reader's page or scroll.
   const pageKey = contentKey([result.id, spec]);
   const full = Boolean(
+    visualTable ||
     spec.pivot ||
     spec.reshape ||
     spec.sort ||
@@ -114,9 +133,19 @@ export default function TableView({
   const [visible, setVisible] = useState(false);
   const [loadedFull, setLoadedFull] = useState(false);
   const [loadedOffset, setLoadedOffset] = useState(0);
-  const [loadedId, setLoadedId] = useState(result.id);
+  const [loadedId, setLoadedId] = useState(sourceKey);
   const [host, setHost] = useState<HTMLDivElement | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const card = host?.closest("[data-board-card-menu]");
+    if (!card || !onEditSourceFormula) return;
+    const edit = (event: Event) => {
+      const id = (event as CustomEvent).detail;
+      if (typeof id === "string") onEditSourceFormula(id);
+    };
+    card.addEventListener("miracle:edit-column-formula", edit);
+    return () => card.removeEventListener("miracle:edit-column-formula", edit);
+  }, [host, onEditSourceFormula]);
   useEffect(() => {
     if (!host) return;
     if (typeof IntersectionObserver === "undefined") {
@@ -143,7 +172,11 @@ export default function TableView({
       return;
     }
     setBusy(true);
-    const read = full ? acquireTableSnapshot(result.id) : undefined;
+    const read = currentGrid.current
+      ? acquireVisualTableSnapshot(currentGrid.current)
+      : full
+        ? acquireTableSnapshot(result.id)
+        : undefined;
     const pending =
       read?.promise ??
       (offset === 0
@@ -155,7 +188,7 @@ export default function TableView({
         setRows(data.rows);
         setLoadedFull(full);
         setLoadedOffset(full ? 0 : offset);
-        setLoadedId(result.id);
+        setLoadedId(sourceKey);
       })
       .catch((e) => {
         if (live) setError(e instanceof Error ? e : new Error(String(e)));
@@ -169,6 +202,7 @@ export default function TableView({
     };
   }, [
     result.id,
+    sourceKey,
     full,
     full ? 0 : offset,
     initialRows,
@@ -177,7 +211,7 @@ export default function TableView({
   ]);
   const prepared = useMemo(() => {
     if (
-      result.id !== loadedId ||
+      sourceKey !== loadedId ||
       full !== loadedFull ||
       (!full && offset !== loadedOffset)
     )
@@ -189,7 +223,7 @@ export default function TableView({
     }
   }, [
     result.columns,
-    result.id,
+    sourceKey,
     loadedId,
     rows,
     spec,
@@ -338,7 +372,7 @@ export default function TableView({
               ? "Повторите загрузку сохранённого снимка."
               : spec.reshape && prepared?.error
                 ? prepared.error.replace(/^Таблица: /, "")
-                : "Проверьте настройки таблицы в свойствах блока. Если изменились столбцы, сбросьте настройки таблицы."
+                : "Проверьте настройки таблицы в свойствах блока."
           }
           actions={
             error ? (

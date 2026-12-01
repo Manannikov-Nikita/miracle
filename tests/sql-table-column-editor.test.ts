@@ -307,6 +307,42 @@ it("keeps a referenced column and lists the dependent formulas instead of deleti
   expect(document.querySelector('[role="alert"]')).toBeNull();
 });
 
+it("keeps the numeric column used by a pivot editable inside its expression editor", async () => {
+  const spec = table();
+  spec.columns.push(
+    { id: "city", name: "Город", type: "text" },
+    { id: "day", name: "День", type: "text" },
+  );
+  const remove = vi.fn();
+  await act(async () =>
+    root.render(
+      createElement(SqlTableColumnEditor, {
+        spec,
+        expressionOnly: true,
+        columnId: "quantity",
+        layout: {
+          version: 1,
+          sourceSchema: "test",
+          pivot: {
+            row: "day",
+            column: "city",
+            value: "quantity",
+            aggregate: "sum",
+          },
+        },
+        onSave: vi.fn(),
+        onClose: vi.fn(),
+        onRemove: remove,
+      }),
+    ),
+  );
+  expect(field("Тип столбца").disabled).toBe(true);
+  expect(field("SQL-выражение столбца").readOnly).toBe(false);
+  expect(button("Удалить столбец").disabled).toBe(true);
+  await act(async () => button("Удалить столбец").click());
+  expect(remove).not.toHaveBeenCalled();
+});
+
 it("aborts pending validation before deleting an unreferenced column", async () => {
   const spec = table();
   spec.columns.push({

@@ -14,7 +14,9 @@ export type OpenEditorTab = { id: string; name: string; path?: string };
 type Surface = {
   context: () => AgentTargetContext;
   editorTabs?: () => OpenEditorTab[];
-  flush: (context?: AgentTargetContext) => Promise<void>;
+  flush: (
+    context?: AgentTargetContext,
+  ) => Promise<void | { editorDocumentId: string }>;
 };
 export class ProjectSync {
   private work: AgentWorkSnapshot = { revision: -1, locks: [] };
@@ -132,8 +134,15 @@ export class ProjectSync {
     const context = structuredClone(
       Object.assign({}, ...targets.map((t) => t.context), references),
     ) as AgentTargetContext;
-    await Promise.all(targets.map((t) => t.surface.flush(context)));
-    return context;
+    const saved = await Promise.all(
+      targets.map((t) => t.surface.flush(context)),
+    );
+    // The requested SQL may have become a separate draft during the save.
+    // Follow that draft without sampling the newly focused tab or board.
+    const editor = saved.find((result) => result?.editorDocumentId);
+    return context.editorDocumentId && editor
+      ? { ...context, editorDocumentId: editor.editorDocumentId }
+      : context;
   }
 }
 export const ProjectSyncContext = createContext<ProjectSync | null>(null);

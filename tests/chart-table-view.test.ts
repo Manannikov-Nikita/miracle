@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { act, createElement } from "react";
+import { act, createElement, useState } from "react";
+import { getGridApi } from "ag-grid-community";
 import { createRoot, type Root } from "react-dom/client";
 import ResultView, { ChartSettings } from "../src/client/board/ResultView";
 import {
@@ -15,9 +16,11 @@ import {
 } from "../src/client/board/board-table-menu";
 import {
   createResultVisualTable,
+  type VisualTableSpec,
   VISUAL_TABLE_VALUE_UNSUPPORTED,
 } from "../src/shared/visual-table";
 import * as clipboard from "../src/client/clipboard-text";
+import { defaultChart } from "../src/client/board/model";
 
 vi.mock("../src/client/api", () => ({
   api: vi.fn(),
@@ -79,6 +82,7 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ result, rows: rows.slice(0, 1), offset: 0, total: 3 });
   vi.mocked(api).mockReset().mockResolvedValue({ result, rows });
+  vi.mocked(evaluateVisualTable).mockReset();
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -114,6 +118,269 @@ const markColors = () =>
     node.getAttribute("fill"),
   );
 
+it.each(["chart", "table"] as const)(
+  "keeps the saved formula grid active in the %s view of a legacy pivot",
+  async (view) => {
+    const grid = createResultVisualTable({
+      ...result,
+      id: crypto.randomUUID(),
+    });
+    vi.mocked(evaluateVisualTable).mockResolvedValue({
+      columns: grid.columns,
+      rows: [],
+      summaries: {},
+      sourceRowCount: 0,
+      totalRowCount: 0,
+      offset: 0,
+      limit: 500,
+      sql: "",
+      parameters: [],
+      elapsedMs: 1,
+    });
+    await act(async () =>
+      root.render(
+        createElement(ResultView, {
+          id: result.id,
+          view,
+          visualTable: grid,
+          table: {
+            ...createTableSpec(result.columns),
+            pivot: {
+              row: "city",
+              column: "jan",
+              value: "feb",
+              aggregate: "sum",
+            },
+          },
+        }),
+      ),
+    );
+    const open = [...host.querySelectorAll("button")].find(
+      (button) => button.textContent?.trim() === "Использовать новый снимок",
+    );
+    expect(open).toBeUndefined();
+    expect(evaluateVisualTable).toHaveBeenCalledWith(
+      expect.objectContaining({
+        table: expect.objectContaining({
+          sourceResultSetId: grid.sourceResultSetId,
+        }),
+      }),
+      expect.anything(),
+    );
+  },
+);
+
+it("charts categorical events as row counts without a numeric source column", async () => {
+  const columns = [
+    { id: "event_id", name: "event_id", type: "UUID" },
+    { id: "category", name: "Категория", type: "String" },
+    { id: "active", name: "active", type: "Bool" },
+  ];
+  const source = { ...result, columns };
+  const events = [
+    ["a", "view", true],
+    ["b", "click", true],
+    ["c", "view", false],
+  ];
+  vi.mocked(getResultRows).mockResolvedValue({
+    result: source,
+    rows: events,
+    offset: 0,
+    total: 3,
+  });
+  vi.mocked(api).mockResolvedValue({ result: source, rows: events });
+  const spec = { ...defaultChart(columns), showLabels: true };
+  await act(async () =>
+    root.render([
+      createElement(ResultView, {
+        key: "plot",
+        view: "chart",
+        id: source.id,
+        chart: spec,
+      }),
+      createElement(ChartSettings, {
+        key: "settings",
+        result: source,
+        spec,
+        onChange: vi.fn(),
+      }),
+    ]),
+  );
+  expect(pointValues()).toEqual([2, 1]);
+  expect(host.querySelector(".board-y-fields")?.textContent).toContain(
+    "Количество строк",
+  );
+  expect(
+    host.querySelector<HTMLSelectElement>('[aria-label="Ось X"]')?.value,
+  ).toBe("category");
+  expect(host.querySelector("[role=alert]")).toBeNull();
+});
+
+it("plots all evaluated rows and offers the same edited fields in chart settings", async () => {
+  const grid = createResultVisualTable(result);
+  grid.columns.push({
+    id: "twice",
+    name: "Двойные продажи",
+    type: "number",
+    formula: "[Январь] * 2",
+  });
+  const evaluated = [
+    { id: "a", values: { city: "B", jan: 20, feb: 200, twice: "40" } },
+    { id: "b", values: { city: "C", jan: 30, feb: 300, twice: "60" } },
+  ];
+  vi.mocked(evaluateVisualTable).mockImplementation(async ({ offset = 0 }) => ({
+    columns: grid.columns,
+    rows: evaluated.slice(offset, offset + 1),
+    summaries: {},
+    sourceRowCount: 3,
+    totalRowCount: 2,
+    offset,
+    limit: 1,
+    sql: "",
+    parameters: [],
+    elapsedMs: 1,
+  }));
+  const spec = { ...chart, y: ["twice"] };
+  await act(async () =>
+    root.render([
+      createElement(ResultView, {
+        key: "plot",
+        id: result.id,
+        view: "chart",
+        chart: spec,
+        visualTable: grid,
+      }),
+      createElement(ChartSettings, {
+        key: "settings",
+        result,
+        spec,
+        visualTable: grid,
+        onChange: vi.fn(),
+      }),
+    ]),
+  );
+  expect(pointValues()).toEqual([40, 60]);
+  expect(
+    host.querySelector<HTMLElement>('[aria-label="Ось X"]')?.textContent,
+  ).toContain("Двойные продажи");
+  expect(
+    vi.mocked(evaluateVisualTable).mock.calls.map(([page]) => page.offset),
+  ).toEqual([0, 1]);
+  expect(api).not.toHaveBeenCalled();
+});
+
+it("edits an original SQL cell from a reshaped table and restores the projection over that edit", async ({
+  onTestFinished,
+}) => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  Object.defineProperty(HTMLElement.prototype, "scrollTo", {
+    configurable: true,
+    value: vi.fn(),
+  });
+  onTestFinished(() =>
+    Reflect.deleteProperty(HTMLElement.prototype, "scrollTo"),
+  );
+  const table: TableSpec = {
+    ...createTableSpec(result.columns),
+    reshape: {
+      kind: "melt",
+      columns: ["jan", "feb"],
+      keyName: "Месяц",
+      valueName: "Продажи",
+    },
+  };
+  const registry = createTableMenuRegistry();
+  const command = (label: string) =>
+    registry.getItems().find((item) => item.label === label);
+  const select = async (label: string) => {
+    expect(command(label)).toBeDefined();
+    await act(async () => command(label)?.onSelect?.());
+  };
+  vi.mocked(evaluateVisualTable)
+    .mockReset()
+    .mockImplementation(async ({ table }) => {
+      const evaluated = rows.map(([city, jan, feb], i) => {
+        const id = `${result.id}:${i}`;
+        return {
+          id,
+          values: {
+            city,
+            jan:
+              table.edits.find(
+                (edit) => edit.rowId === id && edit.columnId === "jan",
+              )?.value ?? jan,
+            feb,
+          },
+        };
+      });
+      return {
+        columns: table.columns,
+        rows: evaluated,
+        sourceRowCount: rows.length,
+        totalRowCount: rows.length,
+        summaries: {},
+        offset: 0,
+        limit: 500,
+        elapsedMs: 0,
+        sql: "",
+        parameters: [],
+      };
+    });
+  function Card() {
+    const [grid, setGrid] = useState<VisualTableSpec>();
+    return createElement(
+      BoardTableMenuContext.Provider,
+      { value: registry },
+      createElement(ResultView, {
+        view: "table",
+        id: result.id,
+        table,
+        visualTable: grid,
+        onVisualTableChange: setGrid,
+      }),
+    );
+  }
+  await act(async () => {
+    await Promise.all([
+      import("../src/client/board/SnapshotTableGrid"),
+      import("../src/client/board/SqlTableView"),
+    ]);
+    root.render(createElement(Card));
+  });
+  await vi.waitFor(() => expect(host.textContent).toContain("Месяц"));
+  expect(evaluateVisualTable).not.toHaveBeenCalled();
+  await select("Редактировать исходные строки");
+  await vi.waitFor(() => expect(command("Добавить строку")).toBeDefined());
+  const api = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
+  await vi.waitFor(() => expect(api.getDisplayedRowAtIndex(0)).toBeDefined());
+  const row = api.getDisplayedRowAtIndex(0)!;
+  expect(row.data.values.jan).toBe(20);
+  await act(async () => api.setFocusedCell(0, "jan"));
+  const paste = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, "clipboardData", {
+    value: { getData: () => "42" },
+  });
+  await act(async () =>
+    host.querySelector(".board-sql-table")!.dispatchEvent(paste),
+  );
+  expect(api.getDisplayedRowAtIndex(0)?.data.values.jan).toBe("42");
+  await select("Вернуться к преобразованной таблице");
+  await vi.waitFor(() => expect(host.textContent).toContain("Месяц"));
+  const projected = getGridApi(
+    host.querySelector<HTMLElement>(".ag-root-wrapper")!,
+  )!;
+  await vi.waitFor(() =>
+    expect(projected.getDisplayedRowAtIndex(0)?.data).toContain("42"),
+  );
+});
+
 it("opens an unsaved SQL snapshot directly in the grid with editing and Markdown commands", async ({
   onTestFinished,
 }) => {
@@ -148,7 +415,8 @@ it("opens an unsaved SQL snapshot directly in the grid with editing and Markdown
     elapsedMs: 1,
   }));
   const registry = createTableMenuRegistry();
-  const save = vi.fn();
+  const save = vi.fn(),
+    capability = vi.fn();
   const commands = () => registry.getItems().map((item) => item.label);
   const choose = (label: string) =>
     act(async () => {
@@ -167,6 +435,7 @@ it("opens an unsaved SQL snapshot directly in the grid with editing and Markdown
           view: "table",
           visualTableEnabled: false,
           onVisualTableChange: save,
+          onSourceCapability: capability,
         }),
       ),
     );
@@ -175,6 +444,7 @@ it("opens an unsaved SQL snapshot directly in the grid with editing and Markdown
     expect(host.querySelector(".ag-root-wrapper")).not.toBeNull(),
   );
   expect(save).not.toHaveBeenCalled();
+  expect(capability).toHaveBeenCalledWith(result.id, true);
   expect(commands()).toContain("Добавить столбец");
   expect(commands()).toContain(copy);
   expect(commands()).not.toContain("Формулы");
@@ -215,11 +485,44 @@ it("reads an incompatible source as a snapshot and keeps errors on a saved grid 
   const error = Object.assign(new Error("Неподдерживаемая точность"), {
     code: VISUAL_TABLE_VALUE_UNSUPPORTED,
   });
-  vi.mocked(evaluateVisualTable).mockRejectedValue(error);
+  const capability = vi.fn(),
+    save = vi.fn();
+  let reject: (err: Error) => void;
+  vi.mocked(evaluateVisualTable)
+    .mockRejectedValue(error)
+    .mockImplementationOnce(
+      () =>
+        new Promise((_, no) => {
+          reject = no;
+        }),
+    );
   await act(async () => {
     await import("../src/client/board/SqlTableView");
-    root.render(createElement(ResultView, { id: result.id, view: "table" }));
+    root.render(
+      createElement(ResultView, {
+        id: result.id,
+        view: "table",
+        onSourceCapability: capability,
+        onVisualTableChange: save,
+      }),
+    );
   });
+  await vi.waitFor(() => expect(evaluateVisualTable).toHaveBeenCalled());
+  expect(
+    host.querySelector('[aria-label^="Редактировать столбец"]'),
+  ).toBeNull();
+  const pendingGrid = getGridApi(
+    host.querySelector<HTMLElement>(".ag-root-wrapper")!,
+  )!;
+  await act(async () =>
+    pendingGrid.setColumnWidths(
+      [{ key: "city", newWidth: 150 }],
+      true,
+      "uiColumnResized",
+    ),
+  );
+  expect(save).not.toHaveBeenCalled();
+  await act(async () => reject!(error));
   await act(async () => {
     await import("../src/client/board/SnapshotTableGrid");
   });
@@ -231,6 +534,8 @@ it("reads an incompatible source as a snapshot and keeps errors on a saved grid 
     ).not.toBeNull(),
   );
   expect(host.textContent).not.toContain(error.message);
+  expect(capability).toHaveBeenCalledWith(result.id, false);
+  expect(capability).not.toHaveBeenCalledWith(result.id, true);
   const saved = createResultVisualTable(result);
   saved.columns.push({
     id: "double",

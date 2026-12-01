@@ -840,31 +840,21 @@ describe("table snapshot rendering", () => {
     expect(spec.sort).toBeUndefined();
   });
 
-  it("keeps schema mismatch errors inside the block and recovers with fresh settings", async () => {
+  it("opens a legacy layout on its stored data and keeps matching column settings", async () => {
     const result = resultSet();
-    const rows: Cell[][] = [["Целая доска", "1"]];
-    const valid = createTableSpec(result.columns);
-    await render(result, rows, { ...valid, sourceSchema: "outdated" });
-    expect(container.querySelector('[role="alert"]')?.textContent).toMatch(
-      /схема.*изменилась/i,
-    );
-    const details = container.querySelector<HTMLDetailsElement>("details");
-    expect(details).not.toBeNull();
-    expect(details?.open).toBe(false);
-    expect(details?.querySelector("pre")?.textContent).toMatch(
-      /схема.*изменилась/i,
-    );
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-      "свойствах блока",
-    );
-    expect(container.querySelector('[role="alert"] button')).toBeNull();
-    expect(container.querySelector("h1")?.textContent).toBe("Доска");
-    expect(uncaught).toEqual([]);
-    await render(result, rows, valid);
+    const oldColumns = [
+      result.columns[0],
+      { ...result.columns[1], name: "Старый столбец" },
+    ];
+    const saved = {
+      ...createTableSpec(oldColumns),
+      columns: { name: { label: "Товар" }, value: { hidden: true } },
+    };
+    await render(result, [["Блокнот", "25"]], saved);
     expect(container.querySelector('[role="alert"]')).toBeNull();
-    expect(container.querySelector("tbody")?.textContent).toContain(
-      "Целая доска",
-    );
+    expect(container.querySelector("thead")?.textContent).toContain("Товар");
+    expect(container.querySelector("tbody")?.textContent).toContain("Блокнот");
+    expect(container.querySelector("tbody")?.textContent).toContain("25");
   });
 
   it("shows a raw pivot conflict and recovery advice without opening error details", async () => {

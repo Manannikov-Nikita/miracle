@@ -111,10 +111,12 @@ export default function CartesianPlot(props: ChartPlotProps) {
   );
   const { width, height } = size;
   const categoryTitle = columns.find((c) => c.id === spec.x)?.name;
-  const metricTitle = spec.y
-    .map((id) => columns.find((c) => c.id === id)?.name)
-    .filter(Boolean)
-    .join(", ");
+  const metricTitle = spec.countRows
+    ? "Количество строк"
+    : spec.y
+        .map((id) => columns.find((c) => c.id === id)?.name)
+        .filter(Boolean)
+        .join(", ");
   const nameX = g.horizontal ? metricTitle : categoryTitle;
   const nameY = g.horizontal ? categoryTitle : metricTitle;
   return (

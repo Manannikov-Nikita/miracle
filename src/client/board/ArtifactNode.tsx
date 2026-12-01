@@ -6,7 +6,6 @@ import {
   useContext,
   useLayoutEffect,
   useRef,
-  lazy,
   Suspense,
   type CSSProperties,
 } from "react";
@@ -31,10 +30,11 @@ import {
   boardCardLabel,
   hasBoardCardHeading,
   isBoardTableCard,
+  isBoardChartCard,
 } from "../../shared/board-card-heading";
 import BoardCardMenu from "./BoardCardMenu";
 import { preserveTableTextMenu } from "./board-table-menu";
-import ResultView from "./ResultView";
+import ResultView, { BoardVisualTable, Chart } from "./ResultView";
 import { BoardChartOverviewContext } from "./board-chart-overview";
 import { useCanvasChartViewport } from "./useCanvasChartViewport";
 import { agentWorkColor, type AgentEntityWork } from "../../shared/agent-work";
@@ -77,33 +77,35 @@ export const BoardActions = createContext<{
   nodeWork?: (id: string) => AgentEntityWork | undefined;
   update: (id: string, patch: Partial<BoardNodeData>) => void;
   remove: (id: string) => void;
-  refresh: (id: string) => void;
   openSource: (id: string) => void;
   inspect: (id: string, focusHeading?: boolean) => void;
+  inspectTableSettings?: (
+    id: string,
+    section: "columns" | "data",
+    columnId?: string,
+  ) => void;
+  switchView?: (id: string, view: "chart" | "table") => void;
+  canSwitchView?: (data: BoardNodeData) => boolean;
   metadata: (result: ResultSet) => void;
+  sourceCapability?: (id: string, supported: boolean) => void;
   resizeStart: (id: string, sides: ResizeSides, raw: ResizeParams) => void;
   resize: (id: string, raw: ResizeParams, moved: boolean) => void;
   shapeTransformStart?: (id: string) => boolean;
   shapeTransform?: (id: string, patch: ShapeTransformPatch) => void;
   shapeTransformEnd?: (id: string, cancelled: boolean) => void;
-  busy: Record<string, boolean>;
-  refreshing?: Record<string, boolean>;
 }>({
   boardId: "",
   editable: false,
   update: () => {},
   remove: () => {},
-  refresh: () => {},
   openSource: () => {},
   inspect: () => {},
   metadata: () => {},
   resizeStart: () => {},
   resize: () => {},
-  busy: {},
 });
 const selectZoom = (state: ReactFlowState) => state.transform[2];
 const unitZoom = () => 1;
-const SqlTableView = lazy(() => import("./SqlTableView"));
 
 // Selected handles track zoom even when the chart itself has no new props.
 const ArtifactResult = memo(function ArtifactResult({
@@ -119,7 +121,6 @@ const ArtifactResult = memo(function ArtifactResult({
   const presentation = actions.presentation === true;
   return (
     <ResultView
-      refreshing={actions.refreshing?.[id]}
       boardId={actions.boardId}
       nodeId={id}
       id={data.resultSetId!}
@@ -136,13 +137,26 @@ const ArtifactResult = memo(function ArtifactResult({
               actions.update(id, { visualTable, visualTableEnabled: true })
           : undefined
       }
+      onInspectSettings={
+        inlineEditable && actions.inspectTableSettings
+          ? (section, columnId) =>
+              actions.inspectTableSettings?.(id, section, columnId)
+          : undefined
+      }
       onMetadata={actions.metadata}
+      onSourceCapability={actions.sourceCapability}
       reportChartStatus={actions.reportChartStatus}
       presentationBackground={
         presentation ? (actions.slideBackground ?? "#ffffff") : undefined
       }
       onTableChange={
-        inlineEditable ? (table) => actions.update(id, { table }) : undefined
+        inlineEditable
+          ? (table, visualTable) =>
+              actions.update(id, {
+                table,
+                ...(visualTable && { visualTable, visualTableEnabled: true }),
+              })
+          : undefined
       }
     />
   );
@@ -161,9 +175,7 @@ function ArtifactNode({
   const editable = actions.editable && (actions.canEditNode?.(id) ?? true);
   const presentation = actions.presentation === true;
   const inspectable =
-    actions.inspectPresentationCharts &&
-    data.kind === "result" &&
-    data.view === "chart";
+    actions.inspectPresentationCharts && isBoardChartCard(data);
   const freeform =
     data.kind === "shape" || data.kind === "text" || data.kind === "image";
   const inlineEditable = editable && !presentation;
@@ -182,8 +194,7 @@ function ArtifactNode({
     shapeType === "line" ||
     (!!work?.worker && (freeform || presentation));
   const zoom = useStore(needsZoom ? selectZoom : unitZoom);
-  const canvasChart =
-    data.kind === "result" && data.view === "chart" && !presentation;
+  const canvasChart = isBoardChartCard(data) && !presentation;
   const cardHeading = !presentation && hasBoardCardHeading(data);
   const tableCard = !presentation && isBoardTableCard(data);
   const captionlessTable =
@@ -192,8 +203,7 @@ function ArtifactNode({
   const chartViewport = useCanvasChartViewport(
     content,
     canvasChart,
-    data.kind === "result" &&
-      (!canvasChart || !!selected || !!actions.refreshing?.[id]),
+    hasBoardCardHeading(data) && (!canvasChart || !!selected),
     `${actions.boardId}:${id}`,
   );
   const shapeFrame = data.kind === "shape" ? data.shapeFrame : undefined;
@@ -457,7 +467,7 @@ function ArtifactNode({
             )}
             {data.source && (
               <button
-                title="Открыть закреплённый SQL"
+                title="Открыть исходный SQL"
                 aria-label="Открыть исходный SQL"
                 onClick={() => actions.openSource(id)}
               >
@@ -487,34 +497,68 @@ function ArtifactNode({
           presentation && "presentation-node-content",
           !presentation && !freeform && "nopan",
           !presentation && !freeform && !tableCard && "nodrag",
-          !freeform &&
-            !(data.kind === "result" && data.view === "chart") &&
-            "nowheel",
+          !freeform && !isBoardChartCard(data) && "nowheel",
         ]
           .filter(Boolean)
           .join(" ")}
       >
-        {data.kind === "table" && data.visualTable && (
-          <Suspense
-            fallback={<div className="board-loading">Загрузка таблицы…</div>}
-          >
-            <SqlTableView
-              key={`${actions.boardId}:${id}`}
-              spec={data.visualTable}
-              editable={inlineEditable}
-              presentationBackground={
-                presentation
-                  ? (actions.slideBackground ?? "#ffffff")
-                  : undefined
-              }
-              onChange={
-                inlineEditable
-                  ? (visualTable) => actions.update(id, { visualTable })
-                  : undefined
-              }
-            />
-          </Suspense>
-        )}
+        {data.kind === "table" &&
+          data.visualTable &&
+          chartViewport.mount &&
+          (data.view === "chart" ? (
+            <BoardChartOverviewContext.Provider value={chartViewport.overview}>
+              <Chart
+                result={null}
+                visualTable={data.visualTable}
+                table={data.table}
+                visibleColumns={data.visibleColumns}
+                spec={data.chart}
+                presentationBackground={
+                  presentation
+                    ? (actions.slideBackground ?? "#ffffff")
+                    : undefined
+                }
+                waitingForMetadata={false}
+              />
+            </BoardChartOverviewContext.Provider>
+          ) : (
+            <Suspense
+              fallback={<div className="board-loading">Загрузка таблицы…</div>}
+            >
+              <BoardVisualTable
+                key={`${actions.boardId}:${id}`}
+                spec={data.visualTable}
+                table={data.table}
+                visibleColumns={data.visibleColumns}
+                onInspectSettings={
+                  inlineEditable && actions.inspectTableSettings
+                    ? (section, columnId) =>
+                        actions.inspectTableSettings?.(id, section, columnId)
+                    : undefined
+                }
+                editable={inlineEditable}
+                presentationBackground={
+                  presentation
+                    ? (actions.slideBackground ?? "#ffffff")
+                    : undefined
+                }
+                onChange={
+                  inlineEditable
+                    ? (visualTable) => actions.update(id, { visualTable })
+                    : undefined
+                }
+                onTableChange={
+                  inlineEditable
+                    ? (table, visualTable) =>
+                        actions.update(id, {
+                          table,
+                          ...(visualTable && { visualTable }),
+                        })
+                    : undefined
+                }
+              />
+            </Suspense>
+          ))}
         {data.kind === "result" && data.resultSetId && chartViewport.mount && (
           <BoardChartOverviewContext.Provider value={chartViewport.overview}>
             <ArtifactResult

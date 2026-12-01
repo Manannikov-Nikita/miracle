@@ -8,6 +8,7 @@ import {
   type VisualTableResult,
   type VisualTableSpec,
 } from "../src/shared/visual-table";
+import type { TableSpec } from "../src/shared/tableTypes";
 import SqlTableView from "../src/client/board/SqlTableView";
 import BoardCardMenu from "../src/client/board/BoardCardMenu";
 import { BoardActions } from "../src/client/board/ArtifactNode";
@@ -28,12 +29,16 @@ function Harness({
   editable = true,
   onKeyDown,
   initialSpec,
+  layout,
+  onInspectSettings,
   card = false,
   allowReaderSort = false,
 }: {
   editable?: boolean;
   onKeyDown?: () => void;
   initialSpec?: VisualTableSpec;
+  layout?: TableSpec;
+  onInspectSettings?: (section: "columns" | "data", columnId?: string) => void;
   card?: boolean;
   allowReaderSort?: boolean;
 }) {
@@ -44,6 +49,8 @@ function Harness({
   const actions = useContext(BoardActions);
   const view = createElement(SqlTableView, {
     spec: table,
+    layout,
+    onInspectSettings,
     editable,
     allowReaderSort,
     onChange: setTable,
@@ -132,6 +139,7 @@ function menuItem(label: string) {
     document.querySelectorAll<HTMLElement>('[role^="menuitem"]'),
   ).find((item) => item.textContent === label);
 }
+
 it("puts compact table commands in the card menu and restores the card after expanding", async () => {
   await act(async () => root.render(createElement(Harness, { card: true })));
   const header = host.querySelector<HTMLElement>(
@@ -184,6 +192,34 @@ it("puts compact table commands in the card menu and restores the card after exp
     ),
   );
   expect(host.querySelector(".sql-table-toolbar")).toBeNull();
+});
+it("opens the same inspector from headers and filters and reserves the formula editor for expressions", async () => {
+  const inspect = vi.fn();
+  await act(async () =>
+    root.render(
+      createElement(Harness, { card: true, onInspectSettings: inspect }),
+    ),
+  );
+  const first = current.columns[0];
+  await act(async () => button(`Редактировать столбец ${first.name}`).click());
+  expect(inspect).toHaveBeenCalledWith("columns", first.id);
+  expect(host.querySelector(".sql-column-editor")).toBeNull();
+  await openCardMenu();
+  await act(async () => menuItem("Фильтры таблицы")!.click());
+  expect(inspect).toHaveBeenCalledWith("data");
+  expect(host.querySelector(".sql-table-filters")).toBeNull();
+  await act(async () => {
+    host
+      .querySelector("[data-board-card-menu]")!
+      .dispatchEvent(
+        new CustomEvent("miracle:edit-column-formula", { detail: first.id }),
+      );
+  });
+  expect(
+    host.querySelector('[aria-label="SQL-выражение столбца"]'),
+  ).not.toBeNull();
+  expect(host.querySelector('[aria-label="Название столбца"]')).toBeNull();
+  expect(host.querySelector('[aria-label="Итог столбца"]')).toBeNull();
 });
 it("deletes the manual row under the pointer and protects SQL source rows", async () => {
   const spec = sqlSpec();
@@ -526,13 +562,14 @@ it("prevents submitting an invalid numeric filter without changing the grid", as
   ]);
 });
 
-it("protects SQL snapshot cells from editing and paste but allows manual cells", async () => {
+it("edits and pastes into snapshot and manual cells through reversible local overrides", async () => {
   await act(async () =>
     root.render(createElement(Harness, { initialSpec: sqlSpec() })),
   );
   const api = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
   await act(async () => api.startEditingCell({ rowIndex: 0, colKey: "price" }));
-  expect(api.getEditingCells()).toHaveLength(0);
+  expect(api.getEditingCells()).toHaveLength(1);
+  await act(async () => api.stopEditing(true));
   const source = host.querySelector('.ag-row[row-index="0"] [col-id="price"]')!;
   expect(source.classList.contains("sql-table-source-cell")).toBe(true);
   await act(async () => api.setFocusedCell(0, "price"));
@@ -541,6 +578,14 @@ it("protects SQL snapshot cells from editing and paste but allows manual cells",
     value: { getData: () => "999" },
   });
   await act(async () => source.dispatchEvent(paste));
+  expect(current.edits).toEqual([
+    {
+      rowId: `${sqlSpec().sourceResultSetId}:0`,
+      columnId: "price",
+      value: "999",
+    },
+  ]);
+  await act(async () => button("Отменить изменение таблицы").click());
   expect(current.edits).toHaveLength(0);
   await act(async () => api.startEditingCell({ rowIndex: 1, colKey: "price" }));
   expect(api.getEditingCells()).toHaveLength(1);
@@ -558,6 +603,60 @@ it("protects SQL snapshot cells from editing and paste but allows manual cells",
     columnId: "price",
     value: "40",
   });
+});
+it("keeps layout settings and in-place editing on the same grid across cell and appearance changes", async () => {
+  const layout: TableSpec = {
+    version: 1,
+    sourceSchema: "test",
+    columns: {
+      price: { suffix: " ₽", display: "bar" },
+      total: { hidden: true },
+    },
+    frozenColumns: 1,
+    wrap: true,
+    density: "comfortable",
+  };
+  const render = (settings: TableSpec) =>
+    act(async () =>
+      root.render(
+        createElement(Harness, { initialSpec: sqlSpec(), layout: settings }),
+      ),
+    );
+  await render(layout);
+  const wrapper = host.querySelector<HTMLElement>(".ag-root-wrapper")!;
+  const api = getGridApi(wrapper)!;
+  expect(api.getAllDisplayedColumns().map((c) => c.getColId())).toEqual([
+    "price",
+  ]);
+  expect(api.getColumn("price")?.getPinned()).toBe("left");
+  expect(api.getColumn("price")?.getColDef().wrapText).toBe(true);
+  expect(api.getGridOption("rowHeight")).toBe(38);
+  expect(
+    host.querySelector('.ag-row[row-index="0"] [col-id="price"]')?.textContent,
+  ).toBe("10 ₽");
+  expect(evaluate.mock.lastCall?.[0].rangeColumns).toEqual(["price"]);
+  await act(async () => api.setFocusedCell(0, "price"));
+  const paste = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, "clipboardData", {
+    value: { getData: () => "41" },
+  });
+  await act(async () =>
+    host.querySelector(".board-sql-table")!.dispatchEvent(paste),
+  );
+  await render({
+    ...layout,
+    columns: { price: { prefix: "≈ " } },
+    frozenColumns: 0,
+  });
+  expect(host.querySelector(".ag-root-wrapper")).toBe(wrapper);
+  expect(api.getAllDisplayedColumns().map((c) => c.getColId())).toEqual([
+    "price",
+    "total",
+  ]);
+  expect(api.getColumn("price")?.getPinned()).toBeNull();
+  expect(current.edits[0]).toMatchObject({ value: "41" });
+  await act(async () => api.startEditingCell({ rowIndex: 0, colKey: "price" }));
+  expect(api.getEditingCells()).toHaveLength(1);
 });
 it("adds a local row after a SQL snapshot using edge controls and supports undo", async () => {
   await act(async () =>

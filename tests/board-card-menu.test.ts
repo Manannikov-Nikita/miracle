@@ -22,7 +22,6 @@ let host: HTMLDivElement;
 let root: Root;
 const inspect = vi.fn(),
   openSource = vi.fn(),
-  refresh = vi.fn(),
   remove = vi.fn();
 const id = "price-distribution";
 
@@ -36,7 +35,6 @@ function Card({ data, contents, ...overrides }: CardProps) {
     editable: true,
     inspect,
     openSource,
-    refresh,
     remove,
     ...overrides,
   };
@@ -90,7 +88,6 @@ async function open(overrides: CardProps = {}) {
 it.each([
   ["Свойства графика", inspect],
   ["Открыть исходный SQL", openSource],
-  ["Обновить снимок", refresh],
   ["Удалить блок", remove],
 ] as const)(
   "routes %s to the chart under the pointer",
@@ -104,16 +101,15 @@ it.each([
   },
 );
 
-it("keeps inspection and SQL available while refresh and deletion are blocked", async () => {
+it("keeps inspection and SQL available when the card cannot be deleted", async () => {
   const items = await open({
-    busy: { [id]: true },
     canRemoveNode: () => false,
   });
   expect(
     items
       .filter((item) => item.getAttribute("aria-disabled") === "true")
       .map((item) => item.textContent),
-  ).toEqual(["Обновление снимка…", "Удалить блок"]);
+  ).toEqual(["Удалить блок"]);
 });
 
 it("exposes only inspection and source in a read-only workspace", async () => {
@@ -157,7 +153,6 @@ it("exposes manual and snapshot table actions, including legacy results without 
   expect(snapshot.map((item) => item.textContent)).toEqual([
     "Свойства таблицы",
     "Открыть исходный SQL",
-    "Обновить снимок",
     "Удалить блок",
   ]);
   expect(
@@ -166,6 +161,23 @@ it("exposes manual and snapshot table actions, including legacy results without 
       .every((item) => item.getAttribute("aria-disabled") === "true"),
   ).toBe(true);
 });
+
+it.each(["table", "chart"] as const)(
+  "switches a manual card from %s using the context menu",
+  async (view) => {
+    const switchView = vi.fn();
+    const items = await open({ data: { ...manualTable, view }, switchView });
+    const label =
+      view === "table" ? "Показать как график" : "Показать как таблицу";
+    const action = items.find((item) => item.textContent === label);
+    expect(action).toBeDefined();
+    await act(async () => action!.click());
+    expect(switchView).toHaveBeenCalledExactlyOnceWith(
+      id,
+      view === "table" ? "chart" : "table",
+    );
+  },
+);
 
 it("updates registered table commands as the grid changes, including submenus and toggles", async () => {
   const select = vi.fn();

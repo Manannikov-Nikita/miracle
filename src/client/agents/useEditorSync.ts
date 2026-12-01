@@ -1,17 +1,18 @@
 import {
   useEffect,
+  useCallback,
   useRef,
   useState,
   type Dispatch,
   type SetStateAction,
 } from "react";
 import type { EditorDocument } from "../../shared/agents";
-import { api, json } from "../api";
+import { api, ApiRequestError, json } from "../api";
 import { EditorSync, type EditorTab } from "./editor-sync";
 import { useProjectSync } from "./ProjectSync";
 import { currentAgentWork, editorAgentWork } from "./useAgentWork";
-export const recoveryKey = (workspaceId: string) =>
-  `miracle:sql-recovery:${workspaceId}`;
+import { recoveryKey, reserveEditorRecovery } from "./editor-recovery";
+export { recoveryKey } from "./editor-recovery";
 
 // Leave room for the migration id and JSON envelope. Large individual drafts
 // use the migration route's dedicated 8 MiB limit (1M SQL chars can be 6M
@@ -85,6 +86,7 @@ export async function loadEditorDocuments(
     // The old drafts remain until the authoritative import has acknowledged them.
     localStorage.setItem(`${key}:imported`, "1");
   }
+  await reserveEditorRecovery(workspaceId);
   return documents;
 }
 export function useEditorSync(
@@ -93,19 +95,20 @@ export function useEditorSync(
   tabs: EditorTab[],
   setTabs: Dispatch<SetStateAction<EditorTab[]>>,
   notify: (message: string, tone?: "error" | "success" | "info") => void,
-  filePathForTab?: (id: string) => string | undefined,
+  filePathForTab: (id: string) => string | undefined,
+  onDraftMoved: (from: string, to: string) => void,
 ) {
   const project = useProjectSync();
+  const draftMoved = useRef(onDraftMoved);
+  draftMoved.current = onDraftMoved;
   const filePath = useRef(filePathForTab);
   filePath.current = filePathForTab;
   const lockCheck = useRef<(tab: EditorTab) => boolean>(() => false);
-  const reconciling = useRef(0);
+  const refreshPending = useRef<Promise<void> | undefined>(undefined);
   lockCheck.current = (tab) =>
-    reconciling.current > 0 ||
     Boolean(
       editorAgentWork(currentAgentWork(project), tab, filePathForTab?.(tab.id)),
     );
-  const [tick, update] = useState(0);
   const [error, setError] = useState("");
   const notifyRef = useRef(notify);
   notifyRef.current = notify;
@@ -114,36 +117,32 @@ export function useEditorSync(
     syncRef.current = new EditorSync(
       documents,
       api,
-      (next) => {
-        setTabs(next);
-        update((n) => n + 1);
-      },
+      setTabs,
       (tab) => lockCheck.current(tab),
+      (from, to) => draftMoved.current(from, to),
+      () => refreshPending.current,
     );
     syncRef.current.restore(tabs);
+    if (syncRef.current.tabs !== tabs) setTabs(syncRef.current.tabs);
   }
   const sync = syncRef.current;
-  sync.local(tabs);
-  const saveRef = useRef<() => Promise<void>>(async () => {});
-  saveRef.current = async () => {
+  const flush = useCallback(async () => {
     try {
       await sync.flush();
       setError("");
     } catch (e) {
-      setError((e as Error).message);
+      // Agent claims pause autosave. Its release handler retries the draft.
+      if (!(e instanceof ApiRequestError && e.code === "ENTITY_AGENT_LOCKED"))
+        setError((e as Error).message);
       throw e;
     }
-  };
+  }, [sync]);
   useEffect(() => {
     const persist = () => {
       try {
         localStorage.setItem(
           recoveryKey(workspaceId),
-          json(
-            sync.tabs.filter(
-              (tab) => sync.dirty(tab) || sync.conflicts.has(tab.id),
-            ),
-          ),
+          json(sync.recoveryTabs()),
         );
       } catch {
         notifyRef.current(
@@ -153,9 +152,9 @@ export function useEditorSync(
       }
     };
     persist();
-    const timer = setTimeout(() => void saveRef.current().catch(() => {}), 500);
+    const timer = setTimeout(() => void flush().catch(() => {}), 500);
     return () => clearTimeout(timer);
-  }, [tabs, workspaceId]);
+  }, [tabs, workspaceId, sync, flush]);
   useEffect(() => {
     if (!project) return;
     const changed = project.subscribe((event) => {
@@ -164,27 +163,28 @@ export function useEditorSync(
       if (event.type === "editor.deleted")
         sync.deleted(event.entityId || (event.data as { id: string }).id);
     });
-    const refresh = () => {
-      const revisions = sync.revisions();
-      reconciling.current++;
-      return api<EditorDocument[]>("/api/editor-documents")
-        .then((docs) => {
+    let needsRefresh = false;
+    const refreshAndSave = () => {
+      needsRefresh = true;
+      if (refreshPending.current) return;
+      const refresh = async () => {
+        while (needsRefresh) {
+          needsRefresh = false;
+          const revisions = sync.revisions();
+          const docs = await api<EditorDocument[]>("/api/editor-documents");
           sync.reconcile(docs, revisions);
-          return true;
-        })
-        .catch((e) => {
-          setError(e.message);
-          return false;
-        })
-        .finally(() => {
-          reconciling.current--;
-        });
-    };
-    const reconnect = project.onReconnect(() => {
-      void refresh().then((ok) => {
-        if (ok) void saveRef.current().catch(() => {});
+        }
+      };
+      const pending = refresh().finally(() => {
+        refreshPending.current = undefined;
       });
-    });
+      refreshPending.current = pending;
+      void pending.then(
+        () => void flush().catch(() => {}),
+        (error) => setError(error.message),
+      );
+    };
+    const reconnect = project.onReconnect(refreshAndSave);
     let previous = currentAgentWork(project);
     const workChanged = project.subscribeWork?.((snapshot) => {
       const released = previous.some(
@@ -199,17 +199,14 @@ export function useEditorSync(
           ),
       );
       previous = snapshot.locks;
-      if (released)
-        void refresh().then((ok) => {
-          if (ok) void saveRef.current().catch(() => {});
-        });
+      if (released) refreshAndSave();
     });
     return () => {
       changed();
       reconnect();
       workChanged?.();
     };
-  }, [project, sync]);
+  }, [project, sync, flush]);
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
       if (sync.tabs.some((t) => sync.dirty(t))) {
@@ -220,5 +217,5 @@ export function useEditorSync(
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
   }, [sync]);
-  return { sync, error, flush: () => saveRef.current(), tick };
+  return { sync, error, flush };
 }

@@ -99,6 +99,10 @@
   border: 0;
   border-radius: 0;
 }
+/* Cover the fractional pixel above the sticky header when the board is scaled. */
+[data-board-table-card] .ag-grid-pinned-top-rows {
+  box-shadow: 0 -1px var(--sql-table-bg);
+}
 .board-sql-table .ag-header-cell {
   padding-inline: 8px;
 }
@@ -201,8 +205,7 @@
 .sql-table-pages button {
   padding: 1px 3px;
 }
-.sql-table-error,
-.sql-table-source-warning {
+.sql-table-error {
   flex-shrink: 0;
   display: flex;
   flex-wrap: wrap;
@@ -215,29 +218,12 @@
   overflow: auto;
   border-bottom: 1px solid var(--sql-table-border);
 }
-.sql-table-error {
-  background: color-mix(
-    in srgb,
-    var(--danger, #e78888) 12%,
-    var(--sql-table-bg)
-  );
-}
 .sql-table-error span {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 .sql-table-error small {
   color: var(--sql-table-muted);
-}
-.sql-table-source-warning {
-  background: color-mix(
-    in srgb,
-    var(--warning, #d4b579) 12%,
-    var(--sql-table-bg)
-  );
-}
-.sql-table-source-warning button {
-  border-color: var(--sql-table-border);
 }
 .sql-table-filters {
   flex-shrink: 0;
@@ -299,13 +285,6 @@
 .sql-table-query summary {
   cursor: pointer;
 }
-.sql-table-confirm {
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
-  margin-top: 20px;
-}
-
 .sql-table-grid-area {
   display: flex;
   flex: 1;
@@ -351,13 +330,6 @@
 }
 [data-board-table-card] .ag-cell.sql-table-source-cell {
   background-color: transparent;
-}
-.sql-table-source-legend {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  white-space: nowrap;
-  color: var(--sql-table-accent);
 }
 .sql-table-columns-menu {
   max-height: min(440px, 70dvh);

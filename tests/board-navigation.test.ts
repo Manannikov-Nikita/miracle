@@ -439,299 +439,44 @@ describe("board navigation is local view state", () => {
     expect(flow.props.nodes![0]).toMatchObject({ width: 500, height: 300 });
   });
 
-  function customResultWithoutRevision() {
-    const spec = {
-      version: 1 as const,
-      description: "Custom refresh",
-      html: "<svg></svg>",
-      css: "",
-      javascript: "api.root.title = 'chart'",
-    };
-    boards[0].document.nodes[0].data = {
-      title: "Custom",
-      kind: "result",
-      view: "custom",
-      resultSetId: "old-result",
-      source: { connectionId: "connection", sql: "select 1" },
-      customChart: spec,
-    };
-    return spec;
-  }
-
-  it("refreshes an omitted-revision custom node using the server's zero baseline and preserves its code", async () => {
-    const spec = customResultWithoutRevision();
-    let refreshPayload: unknown;
-    const originalFetch = globalThis.fetch;
-    vi.stubGlobal("fetch", (path: string, options: RequestInit = {}) => {
-      if (path === "/api/boards/first/nodes/note/refresh") {
-        refreshPayload = JSON.parse(options.body as string);
-        return Promise.resolve(
-          response({ id: "refresh-run", status: "running" }),
-        );
-      }
-      if (path === "/api/query-runs/refresh-run")
-        return Promise.resolve(
-          response({
-            id: "refresh-run",
-            status: "completed",
-            resultSetId: "fresh-result",
-          }),
-        );
-      return originalFetch(path, options);
-    });
-    await open();
-    await act(async () => flow.actions!.refresh("note"));
-    expect(refreshPayload).toEqual({ sourceRevision: 0 });
-    expect(flow.props.nodes![0].data).toMatchObject({
-      resultSetId: "fresh-result",
-      view: "custom",
-      customChart: spec,
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(700);
-      await project.prepare();
-    });
-    expect(boards[0].document.nodes[0].data).toMatchObject({
-      resultSetId: "fresh-result",
-      customChart: spec,
-    });
-  });
-
-  it("waits for unlock before retrying a completed block refresh", async () => {
-    customResultWithoutRevision();
-    const originalFetch = globalThis.fetch;
-    let finish!: (value: Response) => void;
-    let polls = 0;
-    let locked = false;
-    const completed = () =>
-      response({
-        id: "refresh-run",
-        status: "completed",
-        resultSetId: "fresh-result",
-      });
-    vi.stubGlobal("fetch", (path: string, options: RequestInit = {}) => {
-      if (path === "/api/boards/first/nodes/note/refresh")
-        return Promise.resolve(
-          response({ id: "refresh-run", status: "running" }),
-        );
-      if (path === "/api/query-runs/refresh-run") {
-        polls++;
-        if (polls === 1)
-          return new Promise<Response>((resolve) => {
-            finish = resolve;
-          });
-        if (locked) return new Promise<Response>(() => {});
-        return Promise.resolve(completed());
-      }
-      return originalFetch(path, options);
-    });
-    await open();
-    await act(async () => flow.actions!.refresh("note"));
-    locked = true;
-    await act(async () =>
-      project.emit({
-        id: 10,
-        type: "agent.work",
-        data: {
-          locks: [
-            {
-              target: { kind: "board-node", boardId: "first", id: "note" },
-              turnId: "turn",
-              chatId: "chat",
-              startedAt: "now",
-            },
-          ],
+  it("keeps the board snapshot when an older session left an SQL run pending", async () => {
+    const node = resizeFixture("table");
+    const saved = structuredClone(node.data);
+    localStorage.setItem(
+      "miracle:board-refreshes:workspace-a",
+      JSON.stringify([
+        {
+          runId: "legacy-run",
+          boardId: "first",
+          nodeId: node.id,
+          title: saved.title,
+          sourceRevision: 0,
+          resultSetId: saved.resultSetId,
         },
-      }),
+      ]),
     );
-    await act(async () => finish(completed()));
-    expect(polls).toBe(1);
-    expect(flow.props.nodes![0].data.resultSetId).toBe("old-result");
-    locked = false;
-    await act(async () =>
-      project.emit({ id: 11, type: "agent.work", data: { locks: [] } }),
+    const fetchBoard = globalThis.fetch;
+    const fetch = vi.fn((path: string, options?: RequestInit) =>
+      path === "/api/query-runs/legacy-run"
+        ? Promise.resolve(
+            response({
+              id: "legacy-run",
+              status: "completed",
+              resultSetId: "later-result",
+            }),
+          )
+        : fetchBoard(path, options),
     );
-    expect(polls).toBe(2);
-    expect(flow.props.nodes![0].data.resultSetId).toBe("fresh-result");
-  });
-
-  it.each(["source change", "node removal"])(
-    "rejects a late omitted-revision refresh after %s",
-    async (change) => {
-      notify.mockClear();
-      const spec = customResultWithoutRevision();
-      let finish!: (value: Response) => void;
-      const originalFetch = globalThis.fetch;
-      vi.stubGlobal("fetch", (path: string, options: RequestInit = {}) => {
-        if (path === "/api/boards/first/nodes/note/refresh")
-          return Promise.resolve(
-            response({ id: "refresh-run", status: "running" }),
-          );
-        if (path === "/api/query-runs/refresh-run")
-          return new Promise<Response>((resolve) => {
-            finish = resolve;
-          });
-        return originalFetch(path, options);
-      });
-      await open();
-      await act(async () => flow.actions!.refresh("note"));
-      await act(async () => {
-        if (change === "source change")
-          flow.actions!.update("note", {
-            source: { connectionId: "connection", sql: "select 2" },
-          });
-        else flow.actions!.remove("note");
-      });
-      await act(async () =>
-        finish(
-          response({
-            id: "refresh-run",
-            status: "completed",
-            resultSetId: "obsolete-result",
-          }),
-        ),
-      );
-      if (change === "source change")
-        expect(flow.props.nodes![0].data).toMatchObject({
-          resultSetId: "old-result",
-          sourceRevision: 1,
-          source: { sql: "select 2" },
-          customChart: spec,
-        });
-      else expect(flow.props.nodes).toEqual([]);
-      expect(notify).toHaveBeenCalledWith(
-        "Источник изменился; поздний результат не применён.",
-        "info",
-      );
-    },
-  );
-
-  function pausedRefreshFixture() {
-    const spec = customResultWithoutRevision();
-    const source = {
-      connectionId: "connection",
-      sql: "select {{date}}",
-      dateRange: {
-        startDate: "2026-01-01",
-        endDate: "2026-01-03",
-        granularity: "day",
-        retries: 2,
-      },
-    };
-    boards[0].document.nodes[0].data.source = source as any;
-    let status = "paused";
-    const calls = { starts: 0, resumes: 0, cancels: 0 };
-    const run = () => ({
-      id: "paused-run",
-      status,
-      source,
-      resultSetId: status === "completed" ? "fresh-result" : "partial-result",
-      batch: {
-        total: 3,
-        completed: 1,
-        succeeded: 1,
-        failed: 1,
-        attempt: 3,
-        currentDate: "2026-01-02",
-        items: [
-          { date: "2026-01-01", status: "completed", attempts: 1 },
-          {
-            date: "2026-01-02",
-            status: "failed",
-            attempts: 3,
-            error: "Temporary failure",
-          },
-          { date: "2026-01-03", status: "pending", attempts: 0 },
-        ],
-      },
-    });
-    const originalFetch = globalThis.fetch;
-    vi.stubGlobal("fetch", (path: string, options: RequestInit = {}) => {
-      if (path === "/api/boards/first/nodes/note/refresh") {
-        calls.starts++;
-        return Promise.resolve(response({ ...run(), status: "running" }));
-      }
-      if (path === "/api/query-runs/paused-run")
-        return Promise.resolve(response(run()));
-      if (path === "/api/query-runs/paused-run/resume") {
-        calls.resumes++;
-        status = "completed";
-        return Promise.resolve(response({ ...run(), status: "running" }));
-      }
-      if (path === "/api/query-runs/paused-run/cancel") {
-        calls.cancels++;
-        status = "cancelled";
-        return Promise.resolve(response(run()));
-      }
-      return originalFetch(path, options);
-    });
-    return { calls, spec };
-  }
-  const pauseAction = (name: string) =>
-    [...host.querySelectorAll("button")].find(
-      (button) => button.textContent?.trim() === name,
-    )!;
-
-  it("restores a paused board refresh after remount and resumes the same run once without replacing its previous snapshot early", async () => {
-    const fixture = pausedRefreshFixture();
+    vi.stubGlobal("fetch", fetch);
     await open();
-    await act(async () => flow.actions!.refresh("note"));
-    expect(host.textContent).toContain("Серия приостановлена");
-    expect(flow.props.nodes![0].data.resultSetId).toBe("old-result");
-    expect(flow.actions!.busy.note).toBe(true);
-    await open();
-    expect(host.textContent).toContain("Temporary failure");
-    expect(fixture.calls.starts).toBe(1);
     await act(async () => {
-      const button = pauseAction("Продолжить");
-      button.click();
-      button.click();
+      await vi.advanceTimersByTimeAsync(1200);
     });
-    expect(fixture.calls.resumes).toBe(1);
-    expect(fixture.calls.starts).toBe(1);
-    expect(flow.props.nodes![0].data).toMatchObject({
-      resultSetId: "fresh-result",
-      customChart: fixture.spec,
-    });
-    expect(host.textContent).not.toContain("Серия приостановлена");
+    expect(flow.props.nodes![0].data).toMatchObject(saved);
     expect(
-      JSON.parse(localStorage.getItem("miracle:board-refreshes:workspace-a")!),
-    ).toEqual([]);
-  });
-
-  it("keeps a newer node source when a paused refresh is resumed", async () => {
-    notify.mockClear();
-    pausedRefreshFixture();
-    await open();
-    await act(async () => flow.actions!.refresh("note"));
-    await act(async () =>
-      flow.actions!.update("note", {
-        source: { connectionId: "connection", sql: "select 42" },
-      }),
-    );
-    await act(async () => pauseAction("Продолжить").click());
-    expect(flow.props.nodes![0].data).toMatchObject({
-      resultSetId: "old-result",
-      sourceRevision: 1,
-      source: { sql: "select 42" },
-    });
-    expect(notify).toHaveBeenCalledWith(
-      "Источник изменился; поздний результат не применён.",
-      "info",
-    );
-  });
-
-  it("stops a paused board refresh without resuming it or changing the previous snapshot", async () => {
-    const fixture = pausedRefreshFixture();
-    await open();
-    await act(async () => flow.actions!.refresh("note"));
-    await act(async () => pauseAction("Остановить").click());
-    expect(fixture.calls).toEqual({ starts: 1, resumes: 0, cancels: 1 });
-    expect(flow.props.nodes![0].data.resultSetId).toBe("old-result");
-    expect(host.textContent).not.toContain("Серия приостановлена");
-    expect(
-      JSON.parse(localStorage.getItem("miracle:board-refreshes:workspace-a")!),
-    ).toEqual([]);
+      fetch.mock.calls.some(([url]) => url === "/api/query-runs/legacy-run"),
+    ).toBe(false);
+    expect(patches).toEqual([]);
   });
 
   it("keeps a board creation error in its dialog with collapsed details and a retry", async () => {

@@ -1,6 +1,10 @@
-import type { TableColor, TableViewColumn } from "../../shared/tableTypes";
-import type { Cell } from "../../shared/types";
-import { formatTableCell } from "../../shared/tableModel";
+import type {
+  TableColor,
+  TableViewColumn,
+  TableColumnOptions,
+} from "../../shared/tableTypes";
+import type { Cell, Column } from "../../shared/types";
+import { formatTableCell, tableBarPercent } from "../../shared/tableModel";
 
 export * from "../../shared/tableModel";
 
@@ -19,6 +23,33 @@ export const summaryNames = {
   count: "Кол-во",
   none: "",
 };
+
+export function tableGridCellStyle(
+  value: Cell,
+  column: Column,
+  options: TableColumnOptions,
+  numeric: boolean,
+  range?: { min: string; max: string },
+) {
+  const { color } = formatTableCell(value, column, options);
+  const tint = color && tablePalette[color];
+  const bar =
+    options.display === "bar" && range && value !== null
+      ? tableBarPercent(value, range)
+      : undefined;
+  return {
+    textAlign: options.align ?? (numeric ? "right" : "left"),
+    color: options.display === "color-text" && tint ? tint : "",
+    backgroundColor:
+      options.display === "color-background" && tint
+        ? `color-mix(in srgb, ${tint} 20%, var(--sql-table-bg))`
+        : "",
+    backgroundImage:
+      bar === undefined
+        ? "none"
+        : `linear-gradient(to right, color-mix(in srgb, ${tint || tablePalette.blue} 20%, transparent) ${bar}%, transparent ${bar}%)`,
+  };
+}
 
 export function formatTableSummary(value: Cell, column: TableViewColumn) {
   const options = column.options;

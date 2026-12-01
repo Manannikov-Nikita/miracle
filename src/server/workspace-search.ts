@@ -3,7 +3,6 @@ import { extname } from "node:path";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { Board, QueryDocument } from "../shared/types.js";
-import { withBoardTableTitles } from "../shared/board-card-heading.js";
 import { boardCardSubtitle } from "../shared/canvas-search-text.js";
 import {
   SEARCH_GROUPS,
@@ -206,7 +205,7 @@ export async function searchWorkspace(
                   id: row.id,
                   name: row.name,
                   revision: row.revision,
-                  document: withBoardTableTitles(row.document),
+                  document: store.readBoardDocument(row.document),
                   updatedAt: row.updated_at,
                 },
                 prepared,

@@ -187,7 +187,6 @@ it("runs dates sequentially, publishes an accumulating result and rejects pinnin
           title: "Batch",
           resultSetId: partial.resultSetId,
           source: fixture.source,
-          sourceRevision: 1,
           view: "table",
         },
       },
@@ -224,16 +223,12 @@ it("runs dates sequentially, publishes an accumulating result and rejects pinnin
     document,
   });
   expect(saved.statusCode, saved.body).toBe(200);
-  const refresh = await fixture.request(
-    "POST",
-    `/api/boards/${board.id}/nodes/batch/refresh`,
-    { sourceRevision: 1 },
-  );
-  expect(refresh.statusCode, refresh.body).toBe(202);
-  expect((await fixture.wait(refresh.json().id)).batch?.succeeded).toBe(3);
+  const savedData = saved.json().document.nodes[0].data;
+  expect(savedData.resultSetId).toBe(done.resultSetId);
+  expect(savedData.source.sql).toBe(fixture.source.sql);
 });
 
-it("retains Sunday weeks in saved queries, editor documents, result snapshots and board reruns", async () => {
+it("retains Sunday weeks in saved queries, editor documents, result snapshots and independent board tables", async () => {
   const fixture = await setup(() => ({}));
   const dateRange = {
     startDate: "2025-12-28",
@@ -310,7 +305,6 @@ it("retains Sunday weeks in saved queries, editor documents, result snapshots an
             title: "Weeks",
             resultSetId: done.resultSetId,
             source,
-            sourceRevision: 1,
             view: "table",
           },
         },
@@ -323,19 +317,8 @@ it("retains Sunday weeks in saved queries, editor documents, result snapshots an
     await fixture.request("GET", `/api/boards/${boardResponse.json().id}`)
   ).json();
   expect(board.document.nodes[0].data.source.dateRange).toEqual(dateRange);
-  const refresh = await fixture.request(
-    "POST",
-    `/api/boards/${board.id}/nodes/weeks/refresh`,
-    { sourceRevision: 1 },
-  );
-  expect(refresh.statusCode, refresh.body).toBe(202);
-  const refreshed = await fixture.wait(refresh.json().id);
-  expect(refreshed.status).toBe("completed");
-  expect(refreshed.source.dateRange).toEqual(dateRange);
+  expect(board.document.nodes[0].data.resultSetId).toBe(done.resultSetId);
   expect(fixture.calls.map((call) => call.date)).toEqual([
-    "2025-12-28",
-    "2026-01-04",
-    "2026-01-11",
     "2025-12-28",
     "2026-01-04",
     "2026-01-11",

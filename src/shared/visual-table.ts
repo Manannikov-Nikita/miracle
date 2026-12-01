@@ -32,6 +32,7 @@ export interface VisualTableSpec {
   edits: VisualTableEdit[];
   filters?: Array<{
     columnId: string;
+    includeNull?: true;
     op:
       | "contains"
       | "eq"
@@ -44,12 +45,13 @@ export interface VisualTableSpec {
       | "notNull";
     value?: string;
   }>;
-  sort?: { columnId: string; direction: "asc" | "desc" };
+  sort?: { columnId: string; direction: "asc" | "desc"; semanticType?: "date" };
 }
 export interface VisualTableResult {
   columns: VisualTableColumn[];
   rows: VisualTableRow[];
   summaries: Record<string, VisualTableScalar>;
+  ranges?: Record<string, { min: string; max: string }>;
   sourceRowCount: number;
   totalRowCount: number;
   offset: number;
@@ -127,7 +129,6 @@ export function canEditVisualTableCell(
 ): boolean {
   return (
     table.columns.some((column) => column.id === columnId) &&
-    !isVisualTableSourceCell(table, rowId, columnId) &&
     (isSnapshotRow(table, rowId) ||
       Boolean(table.rows?.some((row) => row.id === rowId)))
   );
@@ -175,6 +176,7 @@ export const visualTableSpecSchema: z.ZodType<VisualTableSpec> = z
         z
           .object({
             columnId: id,
+            includeNull: z.literal(true).optional(),
             op: z.enum([
               "contains",
               "eq",
@@ -193,7 +195,11 @@ export const visualTableSpecSchema: z.ZodType<VisualTableSpec> = z
       .max(VISUAL_TABLE_LIMITS.filters)
       .optional(),
     sort: z
-      .object({ columnId: id, direction: z.enum(["asc", "desc"]) })
+      .object({
+        columnId: id,
+        direction: z.enum(["asc", "desc"]),
+        semanticType: z.literal("date").optional(),
+      })
       .strict()
       .optional(),
   })
@@ -240,8 +246,6 @@ export const visualTableSpecSchema: z.ZodType<VisualTableSpec> = z
           fail("Неверный столбец или тип значения в строке.");
       }
     const edits = new Set<string>();
-    // Older documents may contain source-cell overlays. Keep them readable;
-    // new edits must go through the protected setVisualTableCell boundary.
     for (const edit of table.edits) {
       const column = columns.get(edit.columnId),
         key = JSON.stringify([edit.rowId, edit.columnId]);
@@ -407,8 +411,6 @@ export function setVisualTableCell(
   columnId: string,
   value: VisualTableScalar,
 ): VisualTableSpec {
-  if (isVisualTableSourceCell(table, rowId, columnId))
-    throw new Error("Исходные ячейки SQL доступны только для чтения.");
   if (!canEditVisualTableCell(table, rowId, columnId))
     throw new Error("Строка или столбец таблицы не найдены.");
   return visualTableSpecSchema.parse({

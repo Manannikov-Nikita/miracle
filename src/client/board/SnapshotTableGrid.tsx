@@ -17,8 +17,7 @@ import {
   formatTableCell,
   formatTableSummary,
   summaryNames,
-  tableBarPercent,
-  tablePalette,
+  tableGridCellStyle,
 } from "./tableModel";
 import "./sql-table.css";
 
@@ -72,31 +71,14 @@ export default function SnapshotTableGrid({
             if (!Object.hasOwn(data.summaries, column.id)) return "";
             return `${summaryNames[options.summary ?? "none"]} ${formatTableSummary(value, column)}`.trim();
           },
-          cellStyle: ({ value, node }) => {
-            const { color } = formatTableCell(value, column, options);
-            const tint = color && tablePalette[color];
-            const bar =
-              !node.rowPinned &&
-              options.display === "bar" &&
-              range &&
-              value !== null
-                ? tableBarPercent(value, range)
-                : undefined;
-            return {
-              textAlign:
-                options.align ?? (isNumericColumn(column) ? "right" : "left"),
-              color:
-                options.display === "color-text" && tint ? tint : "inherit",
-              backgroundColor:
-                options.display === "color-background" && tint
-                  ? `color-mix(in srgb, ${tint} 20%, var(--sql-table-bg))`
-                  : "transparent",
-              backgroundImage:
-                bar === undefined
-                  ? "none"
-                  : `linear-gradient(to right, color-mix(in srgb, ${tint || tablePalette.blue} 20%, transparent) ${bar}%, transparent ${bar}%)`,
-            };
-          },
+          cellStyle: ({ value, node }) =>
+            tableGridCellStyle(
+              value,
+              column,
+              options,
+              isNumericColumn(column),
+              node.rowPinned ? undefined : range,
+            ),
           tooltipValueGetter: ({ value }) => cellText(value),
         };
       }),

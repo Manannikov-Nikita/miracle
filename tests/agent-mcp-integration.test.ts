@@ -543,6 +543,9 @@ it("exposes chart appearance and geometry controls through the actual MCP discov
   });
   expect(response.status).toBe(200);
   const { result } = (await response.json()) as any;
+  expect(result.tools.map((tool: { name: string }) => tool.name)).not.toContain(
+    "refresh_node",
+  );
   const guideTool = result.tools.find(
     (tool: any) => tool.name === "chart_guide",
   );
@@ -1117,66 +1120,11 @@ it("keeps SQL active after the agent finishes without attributing replayed manua
   expect(completed.runs[0].finishedAt).toBeDefined();
 });
 
-it("attributes refreshed nodes and bounds terminal history without dropping unfinished work", async () => {
+it("bounds terminal SQL history without dropping unfinished work", async () => {
   const s = await open();
   const { connection } = await addEngine(s);
   const agent = await s.start();
   const source = { connectionId: connection.id, sql: "SELECT 1" };
-  const initial = await agent.mcp("run_query", {
-    ...source,
-    mutationId: randomUUID(),
-  });
-  const done = await until(
-    () => agent.mcp("query_status", { id: initial.id }),
-    (run) => run.status === "completed",
-  );
-  const board = await agent.mcp("create_board", {
-    name: "SQL activity",
-    mutationId: randomUUID(),
-    document: {
-      schemaVersion: 1,
-      nodes: [
-        {
-          id: "result",
-          type: "artifact",
-          position: { x: 0, y: 0 },
-          data: {
-            kind: "result",
-            title: "Result",
-            view: "table",
-            resultSetId: done.resultSetId,
-            source,
-          },
-        },
-      ],
-      edges: [],
-    },
-  });
-  const args = {
-    id: board.id,
-    nodeId: "result",
-    sourceRevision: board.document.nodes[0].data.sourceRevision || 0,
-    mutationId: randomUUID(),
-  };
-  const refreshed = await agent.mcp("refresh_node", args);
-  expect((await agent.mcp("refresh_node", args)).id).toBe(refreshed.id);
-  await until(
-    () => agent.mcp("query_status", { id: refreshed.id }),
-    (run) => run.status === "completed",
-  );
-  const owned = await s.request(
-    "GET",
-    `/api/chats/${agent.chat.id}/sql-activity`,
-  );
-  expect(new Set(owned.runs.map((run: any) => run.id))).toEqual(
-    new Set([initial.id, refreshed.id]),
-  );
-  expect(
-    owned.runs.every(
-      (run: any) =>
-        run.chatId === agent.chat.id && run.turnId === agent.turn.id,
-    ),
-  ).toBe(true);
   const db = s.app.miracle.db;
   for (let index = 0; index < 30; index++) {
     for (const status of ["paused", "completed"]) {

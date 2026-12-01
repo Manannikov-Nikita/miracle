@@ -160,6 +160,8 @@ export type {
 } from "./chart-mark-style.js";
 export interface ChartSpec {
   kind: ChartKind;
+  /** Count rows for each category and optional breakdown instead of binding a numeric metric. */
+  countRows?: boolean;
   /** Number of equal-width histogram intervals; omit for automatic binning. */
   binCount?: number;
   /** A composed chart uses the same mark for all breakdowns of a metric. */
@@ -204,7 +206,6 @@ export interface BoardNodeData {
   color?: string;
   resultSetId?: string;
   source?: QuerySource;
-  sourceRevision?: number;
   view?: "table" | "chart" | "custom";
   chart?: ChartSpec;
   customChart?: CustomChartSpec;

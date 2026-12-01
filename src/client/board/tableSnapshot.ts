@@ -1,7 +1,11 @@
-import { api } from "../api";
-import type { Cell, ResultSet } from "../../shared/types";
+import { api, evaluateVisualTable } from "../api";
+import type { Cell } from "../../shared/types";
+import {
+  VISUAL_TABLE_LIMITS,
+  type VisualTableSpec,
+} from "../../shared/visual-table";
 
-type Snapshot = { result: ResultSet; rows: Cell[][] };
+type Snapshot = { rows: Cell[][] };
 type Entry = {
   promise: Promise<Snapshot>;
   controller: AbortController;
@@ -28,8 +32,11 @@ function trim() {
     .sort((a, b) => b[1].used - a[1].used);
   for (const [key] of idle.slice(2)) cache.delete(key);
 }
-/** Immutable snapshots are shared by cards. Only two reads run concurrently. */
-export function acquireTableSnapshot(id: string) {
+/** Share immutable input between the plot, its settings and the table view. */
+function acquireRows(
+  id: string,
+  load: (signal: AbortSignal) => Promise<Snapshot>,
+) {
   let entry = cache.get(id);
   if (!entry) {
     const controller = new AbortController();
@@ -45,10 +52,7 @@ export function acquireTableSnapshot(id: string) {
     queue.push(async () => {
       try {
         controller.signal.throwIfAborted();
-        const data = await api<Snapshot>(
-          `/api/result-sets/${encodeURIComponent(id)}/table`,
-          { signal: controller.signal },
-        );
+        const data = await load(controller.signal);
         own.done = true;
         resolve(data);
       } catch (error) {
@@ -77,4 +81,38 @@ export function acquireTableSnapshot(id: string) {
       trim();
     },
   };
+}
+
+export function acquireTableSnapshot(id: string) {
+  return acquireRows(id, (signal) =>
+    api<Snapshot>(`/api/result-sets/${encodeURIComponent(id)}/table`, {
+      signal,
+    }),
+  );
+}
+
+export function acquireVisualTableSnapshot(table: VisualTableSpec) {
+  return acquireRows(JSON.stringify(table), async (signal) => {
+    const rows: Cell[][] = [];
+    let total: number;
+    do {
+      const page = await evaluateVisualTable(
+        {
+          table,
+          offset: rows.length,
+          limit: VISUAL_TABLE_LIMITS.maxPageSize,
+        },
+        signal,
+      );
+      total = page.totalRowCount;
+      if (
+        page.offset !== rows.length ||
+        (!page.rows.length && rows.length < total)
+      )
+        throw new Error("Не удалось получить все строки таблицы.");
+      for (const row of page.rows)
+        rows.push(table.columns.map((column) => row.values[column.id] ?? null));
+    } while (rows.length < total);
+    return { rows };
+  });
 }

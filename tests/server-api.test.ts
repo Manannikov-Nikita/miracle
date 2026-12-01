@@ -181,10 +181,10 @@ it("validates graph and result references, rejects stale revisions, retains refe
   expect(
     (
       await request("POST", "/api/boards/" + b.json().id + "/nodes/n/refresh", {
-        sourceRevision: 0,
+        sourceRevision: 1,
       })
     ).statusCode,
-  ).toBe(409);
+  ).toBe(404);
   await app.miracle.db.query(
     "UPDATE result_sets SET created_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','-2 days') WHERE id=?1",
     [resultId],

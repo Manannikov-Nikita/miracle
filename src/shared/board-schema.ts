@@ -63,6 +63,7 @@ export const chartSpecSchema = z.object({
     "histogram",
   ]),
   binCount: z.number().int().min(1).max(HISTOGRAM_BIN_LIMIT).optional(),
+  countRows: z.boolean().optional(),
   metricStyles: z
     .record(identifier, z.enum(["bar", "line", "area"]))
     .refine(
@@ -166,7 +167,6 @@ export const boardDocumentSchema = z
               color: z.string().max(100).optional(),
               resultSetId: z.uuid().optional(),
               source: sourceSchema.optional(),
-              sourceRevision: z.number().int().nonnegative().optional(),
               view: z.enum(["table", "chart", "custom"]).optional(),
               chart: chartSpecSchema.optional(),
               customChart: customChartSchema.optional(),
