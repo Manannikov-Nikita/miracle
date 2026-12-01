@@ -199,7 +199,7 @@
 }
 
 /* A zoomed-out board can show hundreds of cards. Keep the last silhouette
-   and use a single lightweight status while its snapshot is being refreshed. */
+   and use a single lightweight status while its data loads. */
 .chart-load-frame[data-thumbnail-loading] > .chart-load-content {
   opacity: 0.45;
 }

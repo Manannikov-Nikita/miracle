@@ -135,7 +135,7 @@ describe("lazy schema suggestions", () => {
       kind: "schema",
     });
   });
-  it("filters a large schema by the typed prefix before bounding suggestions", () => {
+  it("orders complete identifier matches ahead of partial word matches before bounding suggestions", () => {
     const metadata = Array.from({ length: 4000 }, (_, index) => ({
       schema: "large",
       name: `table_${String(index).padStart(4, "0")}`,
@@ -145,9 +145,14 @@ describe("lazy schema suggestions", () => {
       prefix: "table_39",
       limit: 200,
     });
-    expect(suggestions).toHaveLength(100);
+    expect(suggestions).toHaveLength(200);
     expect(suggestions[0].label).toBe("table_3900");
     expect(suggestions[99].label).toBe("table_3999");
+    expect(
+      suggestions
+        .slice(100)
+        .every((item) => !item.label.startsWith("table_39")),
+    ).toBe(true);
     expect(
       sqlSuggestions(
         "SELECT * FROM large.",

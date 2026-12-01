@@ -16,6 +16,10 @@
   background: var(--sql-table-bg);
   font-size: 12px;
 }
+/* Compact board cards start with the columns on the same surface as the rows. */
+[data-board-table-card] .board-sql-table {
+  --sql-table-header-bg: var(--sql-table-bg);
+}
 .board-sql-table button,
 .board-sql-table select,
 .board-sql-table input {
@@ -85,10 +89,6 @@
   color: var(--sql-table-accent);
   background: color-mix(in srgb, var(--sql-table-accent) 12%, transparent);
 }
-.sql-table-toolbar .sql-table-exit {
-  margin-left: auto;
-  font-size: 11px;
-}
 .sql-table-grid {
   flex: 1;
   min-height: 0;
@@ -99,8 +99,23 @@
   border: 0;
   border-radius: 0;
 }
+/* Cover the fractional pixel above the sticky header when the board is scaled. */
+[data-board-table-card] .ag-grid-pinned-top-rows {
+  box-shadow: 0 -1px var(--sql-table-bg);
+}
 .board-sql-table .ag-header-cell {
   padding-inline: 8px;
+}
+.board-table-draggable-grid .ag-header,
+.board-table-draggable-grid .ag-header-cell,
+.board-workspace .board-table-draggable-grid .sql-table-column-name {
+  cursor: grab;
+  user-select: none;
+}
+.board-table-draggable-grid .ag-header:active,
+.board-table-draggable-grid .ag-header-cell:active,
+.board-workspace .board-table-draggable-grid .sql-table-column-name:active {
+  cursor: grabbing;
 }
 .board-sql-table .ag-header-cell-comp-wrapper {
   width: 100%;
@@ -190,8 +205,7 @@
 .sql-table-pages button {
   padding: 1px 3px;
 }
-.sql-table-error,
-.sql-table-source-warning {
+.sql-table-error {
   flex-shrink: 0;
   display: flex;
   flex-wrap: wrap;
@@ -204,29 +218,12 @@
   overflow: auto;
   border-bottom: 1px solid var(--sql-table-border);
 }
-.sql-table-error {
-  background: color-mix(
-    in srgb,
-    var(--danger, #e78888) 12%,
-    var(--sql-table-bg)
-  );
-}
 .sql-table-error span {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 .sql-table-error small {
   color: var(--sql-table-muted);
-}
-.sql-table-source-warning {
-  background: color-mix(
-    in srgb,
-    var(--warning, #d4b579) 12%,
-    var(--sql-table-bg)
-  );
-}
-.sql-table-source-warning button {
-  border-color: var(--sql-table-border);
 }
 .sql-table-filters {
   flex-shrink: 0;
@@ -288,13 +285,6 @@
 .sql-table-query summary {
   cursor: pointer;
 }
-.sql-table-confirm {
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
-  margin-top: 20px;
-}
-
 .sql-table-grid-area {
   display: flex;
   flex: 1;
@@ -338,12 +328,8 @@
 .board-sql-table .ag-cell.sql-table-source-cell {
   background-color: color-mix(in srgb, var(--sql-table-accent) 9%, transparent);
 }
-.sql-table-source-legend {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  white-space: nowrap;
-  color: var(--sql-table-accent);
+[data-board-table-card] .ag-cell.sql-table-source-cell {
+  background-color: transparent;
 }
 .sql-table-columns-menu {
   max-height: min(440px, 70dvh);

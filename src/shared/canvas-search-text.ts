@@ -1,10 +1,16 @@
-import type { Board } from "./types.js";
+import type { Board, BoardNode } from "./types.js";
+import { hasBoardCardHeading } from "./board-card-heading.js";
 import type { SearchTarget } from "./workspace-search.js";
 
 export type CanvasSearchTarget = Extract<
   SearchTarget,
   { kind: "board" | "presentation" }
 >;
+
+export function boardCardSubtitle(board: Board, node: BoardNode) {
+  if (board.document.kind !== "presentation" && hasBoardCardHeading(node.data))
+    return node.data.subtitle;
+}
 
 /** Search only user-authored fields; never stringify a board or its result data. */
 export function readCanvasSearchText(
@@ -23,6 +29,8 @@ export function readCanvasSearchText(
   switch (target.field) {
     case "node.title":
       return node.data.title;
+    case "node.subtitle":
+      return boardCardSubtitle(board, node);
     case "node.text":
       return node.data.text;
     case "node.source.sql":

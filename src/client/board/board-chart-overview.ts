@@ -1,4 +1,5 @@
 import { createContext } from "react";
+import { isBoardChartCard } from "../../shared/board-card-heading";
 import type { BoardNode } from "../../shared/types";
 
 // Consumers outside the editable board (including slides and standalone charts)
@@ -8,7 +9,7 @@ export const BoardChartOverviewContext = createContext(false);
 export function isLargeChartBoard(nodes: readonly BoardNode[]) {
   let charts = 0;
   for (const { data } of nodes) {
-    if (data.kind !== "result" || data.view !== "chart" || !data.resultSetId)
+    if (!isBoardChartCard(data) || (!data.resultSetId && !data.visualTable))
       continue;
     charts++;
     if (charts > 20) return true;

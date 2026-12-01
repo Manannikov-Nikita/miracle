@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { tableColumnWidths } from "./tableTypes.js";
 
 const field = z.string().min(1).max(10000);
 const color = z.enum(["green", "yellow", "red", "blue", "purple"]);
@@ -52,7 +53,12 @@ const numeric = z
 const column = z.object({
   label: z.string().max(200).optional(),
   hidden: z.boolean().optional(),
-  width: z.number().int().min(80).max(800).optional(),
+  width: z
+    .number()
+    .int()
+    .min(tableColumnWidths.snapshot.min)
+    .max(tableColumnWidths.snapshot.max)
+    .optional(),
   align: z.enum(["left", "center", "right"]).optional(),
   dataType: z.enum(["auto", "date"]).optional(),
   format: z

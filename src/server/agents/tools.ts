@@ -13,6 +13,8 @@ import type { AgentManager, ActiveAgent } from "./manager.js";
 import { entityWorkInput } from "./entity-work.js";
 import { shapeSpecSchema } from "../../shared/shapes.js";
 import { textStyleSchema } from "../../shared/text-style.js";
+import { cardHeadingFontSizeSchema } from "../../shared/board-schema.js";
+import { BOARD_CARD_SUBTITLE_LIMIT } from "../../shared/board-card-heading.js";
 import { miracleToolFailure, miracleToolSummary } from "./tool-activity.js";
 import {
   readBoardScene,
@@ -117,6 +119,13 @@ const nodePatchSchema = {
       type: "object",
       properties: {
         title: string,
+        subtitle: {
+          type: "string",
+          maxLength: BOARD_CARD_SUBTITLE_LIMIT,
+          description: "Optional second line on board table and chart cards.",
+        },
+        titleFontSize: z.toJSONSchema(cardHeadingFontSizeSchema),
+        subtitleFontSize: z.toJSONSchema(cardHeadingFontSizeSchema),
         kind: {
           type: "string",
           enum: [
@@ -426,7 +435,7 @@ export const miracleTools = [
   ),
   tool(
     "create_board",
-    "Create a named board or presentation. A new presentation starts with one slide unless a full document is supplied. Optional document uses schemaVersion 1 and flat nodes and edges arrays. A presentation document has kind:'presentation' and ordered slides [{id,title,background}], and every node and edge has slideId. For nodes: type artifact, position {x,y}, data {title,kind: result|note|markdown|shape|text|image}; result nodes reference resultSetId. Image nodes preserve an existing image reference {id,name,mimeType,size,alt?,fit?}; upload images through the UI first. Use mutationId UUID. " +
+    "Create a named board or presentation. A new presentation starts with one slide unless a full document is supplied. Optional document uses schemaVersion 1 and flat nodes and edges arrays. A presentation document has kind:'presentation' and ordered slides [{id,title,background}], and every node and edge has slideId. For nodes: type artifact, position {x,y}, data {title,kind: result|note|markdown|shape|text|image}; result nodes retain their original resultSetId and SQL. Create a separate node for another query result. Image nodes preserve an existing image reference {id,name,mimeType,size,alt?,fit?}; upload images through the UI first. Use mutationId UUID. " +
       shapeGuide +
       textGuide,
     { name: string, kind, document: object, mutationId: id },
@@ -515,13 +524,6 @@ export const miracleTools = [
       limit: { type: "integer", minimum: 1, maximum: 20 },
     },
     ["id", "nodeId"],
-  ),
-  tool(
-    "refresh_node",
-    "Run the SQL source pinned to a board node. On completion attach the resulting snapshot with board_patch; existing result remains until then.",
-    { id, nodeId: string, sourceRevision: integer, mutationId: id },
-    ["id", "nodeId", "sourceRevision", "mutationId"],
-    false,
   ),
   tool(
     "permission_prompt",
@@ -832,25 +834,6 @@ async function executeMiracleTool(
       };
       break;
     }
-    case "refresh_node": {
-      const board = ops.board(key()),
-        node = board.document.nodes.find(
-          (n) => n.id === z.string().parse(args.nodeId),
-        );
-      if (!node?.data.source) throw problem(400, "У блока нет источника SQL");
-      if (
-        (node.data.sourceRevision ?? 0) !==
-        z.number().int().nonnegative().parse(args.sourceRevision)
-      )
-        throw problem(409, "Источник блока изменён", "REVISION_CONFLICT");
-      const run = await services.run(
-        node.data.source,
-        z.uuid().parse(args.mutationId),
-      );
-      active.runIds.add(run.id);
-      result = run;
-      break;
-    }
     case "permission_prompt":
       return manager.requestPermission(active, args);
     default:
@@ -875,7 +858,6 @@ async function executeMiracleTool(
         "create_board",
         "board_patch",
         "read_board",
-        "refresh_node",
       ].includes(name)
     )
       return compactResult(result, name);

@@ -1,0 +1,287 @@
+// @vitest-environment jsdom
+import {
+  act,
+  createElement,
+  useContext,
+  type ContextType,
+  type ReactNode,
+} from "react";
+import { createPortal } from "react-dom";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { BoardActions } from "../src/client/board/ArtifactNode";
+import BoardCardMenu from "../src/client/board/BoardCardMenu";
+import {
+  preserveTableTextMenu,
+  useBoardTableMenu,
+  type BoardTableMenuItem,
+} from "../src/client/board/board-table-menu";
+import type { BoardNodeData } from "../src/shared/types";
+
+let host: HTMLDivElement;
+let root: Root;
+const inspect = vi.fn(),
+  openSource = vi.fn(),
+  remove = vi.fn();
+const id = "price-distribution";
+
+type CardProps = Partial<ContextType<typeof BoardActions>> & {
+  data?: BoardNodeData;
+  contents?: ReactNode;
+};
+function Card({ data, contents, ...overrides }: CardProps) {
+  const actions = {
+    ...useContext(BoardActions),
+    editable: true,
+    inspect,
+    openSource,
+    remove,
+    ...overrides,
+  };
+  return createElement(BoardCardMenu, {
+    children: createElement("article", {}, createElement("svg"), contents),
+    id,
+    data: data ?? {
+      kind: "result",
+      view: "chart",
+      title: "Цены",
+      source: { connectionId: "demo", sql: "SELECT price" },
+    },
+    actions,
+  });
+}
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.clearAllMocks();
+  host = document.body.appendChild(document.createElement("div"));
+  host.className = "board-workspace";
+  const node = host.appendChild(document.createElement("div"));
+  node.className = "react-flow__node";
+  node.tabIndex = 0;
+  root = createRoot(node);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  vi.unstubAllGlobals();
+});
+
+async function rightClick(target: Element) {
+  const event = new MouseEvent("contextmenu", {
+    button: 2,
+    bubbles: true,
+    cancelable: true,
+  });
+  await act(async () => target.dispatchEvent(event));
+  return event;
+}
+
+async function open(overrides: CardProps = {}) {
+  await act(async () => root.render(createElement(Card, overrides)));
+  expect((await rightClick(host.querySelector("svg")!)).defaultPrevented).toBe(
+    true,
+  );
+  return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+}
+
+it.each([
+  ["Свойства графика", inspect],
+  ["Открыть исходный SQL", openSource],
+  ["Удалить блок", remove],
+] as const)(
+  "routes %s to the chart under the pointer",
+  async (label, action) => {
+    const items = await open();
+    await act(async () =>
+      items.find((item) => item.textContent === label)!.click(),
+    );
+    expect(action).toHaveBeenCalledExactlyOnceWith(id);
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+  },
+);
+
+it("keeps inspection and SQL available when the card cannot be deleted", async () => {
+  const items = await open({
+    canRemoveNode: () => false,
+  });
+  expect(
+    items
+      .filter((item) => item.getAttribute("aria-disabled") === "true")
+      .map((item) => item.textContent),
+  ).toEqual(["Удалить блок"]);
+});
+
+it("exposes only inspection and source in a read-only workspace", async () => {
+  const items = await open({ editable: false });
+  expect(items.map((item) => item.textContent)).toEqual([
+    "Свойства графика",
+    "Открыть исходный SQL",
+  ]);
+});
+
+it("focuses the title when properties are already open for a different chart", async () => {
+  const fields = host.appendChild(document.createElement("div"));
+  fields.className = "board-card-heading-fields";
+  const title = fields.appendChild(document.createElement("input"));
+  const items = await open();
+  await act(async () => items[0].click());
+  await vi.waitFor(() => expect(document.activeElement).toBe(title));
+});
+
+const manualTable: BoardNodeData = { kind: "table", title: "Каталог" };
+function Commands({ items }: { items: BoardTableMenuItem[] }) {
+  useBoardTableMenu(items);
+  return null;
+}
+it("exposes manual and snapshot table actions, including legacy results without a view", async () => {
+  const items = await open({ data: manualTable });
+  expect(items.map((item) => item.textContent)).toEqual([
+    "Свойства таблицы",
+    "Удалить блок",
+  ]);
+  await act(async () => items[0].click());
+  expect(inspect).toHaveBeenCalledExactlyOnceWith(id);
+  const snapshot = await open({
+    data: {
+      kind: "result",
+      title: "Каталог",
+      source: { connectionId: "demo", sql: "select 1" },
+    },
+    canEditNode: () => false,
+  });
+  expect(snapshot.map((item) => item.textContent)).toEqual([
+    "Свойства таблицы",
+    "Открыть исходный SQL",
+    "Удалить блок",
+  ]);
+  expect(
+    snapshot
+      .slice(2)
+      .every((item) => item.getAttribute("aria-disabled") === "true"),
+  ).toBe(true);
+});
+
+it.each(["table", "chart"] as const)(
+  "switches a manual card from %s using the context menu",
+  async (view) => {
+    const switchView = vi.fn();
+    const items = await open({ data: { ...manualTable, view }, switchView });
+    const label =
+      view === "table" ? "Показать как график" : "Показать как таблицу";
+    const action = items.find((item) => item.textContent === label);
+    expect(action).toBeDefined();
+    await act(async () => action!.click());
+    expect(switchView).toHaveBeenCalledExactlyOnceWith(
+      id,
+      view === "table" ? "chart" : "table",
+    );
+  },
+);
+
+it("updates registered table commands as the grid changes, including submenus and toggles", async () => {
+  const select = vi.fn();
+  function contents(redo: boolean) {
+    return [
+      createElement(Commands, {
+        key: "wrapper",
+        items: [{ label: "Фильтры таблицы", checked: true }],
+      }),
+      createElement(Commands, {
+        key: "grid",
+        items: [
+          { label: "Повторить", disabled: !redo },
+          {
+            label: "Столбцы",
+            children: [{ label: "Цена", onSelect: () => select(redo) }],
+          },
+        ],
+      }),
+    ];
+  }
+  await open({ data: manualTable, contents: contents(false) });
+  expect(
+    document
+      .querySelector('[role="menuitemcheckbox"]')
+      ?.getAttribute("aria-checked"),
+  ).toBe("true");
+  const command = (label: string) =>
+    [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      (item) => item.textContent === label,
+    )!;
+  expect(command("Повторить").getAttribute("aria-disabled")).toBe("true");
+  await act(async () =>
+    root.render(
+      createElement(Card, { data: manualTable, contents: contents(true) }),
+    ),
+  );
+  expect(command("Повторить").hasAttribute("aria-disabled")).toBe(false);
+  await act(async () => command("Столбцы").click());
+  await act(async () => command("Цена").click());
+  expect(select).toHaveBeenCalledExactlyOnceWith(true);
+});
+
+it("leaves native text editing and expanded table portals alone while opening on a grid cell", async () => {
+  const overlay = host.appendChild(document.createElement("div"));
+  const contents = createElement(
+    "section",
+    { onContextMenu: preserveTableTextMenu },
+    createElement("input"),
+    createElement("span", null, "Строка"),
+    createPortal(createElement("button", {}, "Настройки"), overlay),
+  );
+  await act(async () =>
+    root.render(createElement(Card, { data: manualTable, contents })),
+  );
+  expect(
+    (await rightClick(host.querySelector("input")!)).defaultPrevented,
+  ).toBe(false);
+  expect(
+    (await rightClick(overlay.querySelector("button")!)).defaultPrevented,
+  ).toBe(false);
+  const cell = host.querySelector("section span")!;
+  const selection = document.getSelection()!;
+  selection.selectAllChildren(cell);
+  expect((await rightClick(cell)).defaultPrevented).toBe(false);
+  selection.removeAllRanges();
+  expect(document.querySelector('[role="menu"]')).toBeNull();
+  expect((await rightClick(cell)).defaultPrevented).toBe(true);
+  expect(
+    document.querySelector('[aria-label="Действия с таблицей"]'),
+  ).not.toBeNull();
+});
+
+it("keeps keyboard focus in the form opened by a table command", async () => {
+  const filter = host.appendChild(document.createElement("select"));
+  host.querySelector<HTMLElement>(".react-flow__node")!.focus();
+  const items = await open({
+    data: manualTable,
+    contents: createElement(Commands, {
+      items: [{ label: "Фильтры", onSelect: () => filter.focus() }],
+    }),
+  });
+  await act(async () =>
+    items.find((item) => item.textContent === "Фильтры")!.click(),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(document.activeElement).toBe(filter);
+});
+
+it("returns keyboard focus to the chart when the menu is dismissed with Escape", async () => {
+  await open();
+  const menu = document.querySelector<HTMLElement>('[role="menu"]')!;
+  await act(async () =>
+    menu.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      }),
+    ),
+  );
+  await vi.waitFor(() =>
+    expect(document.activeElement).toBe(
+      host.querySelector(".react-flow__node"),
+    ),
+  );
+});

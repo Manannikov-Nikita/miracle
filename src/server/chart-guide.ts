@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { chartSpecSchema } from "../shared/board-schema.js";
 import { DEFAULT_CHART_SIZE } from "../shared/chart-size.js";
+import { BOARD_CARD_HEADING_SIZES } from "../shared/board-card-heading.js";
 import {
   CHART_PALETTES,
   CHART_POINT_LIMIT,
@@ -100,6 +101,11 @@ export const chartGuide = {
   contract:
     "Standard chart nodes use type:'artifact', data.kind:'result', data.view:'chart', a completed data.resultSetId and data.source SQL, plus data.chart. The same controls as the properties panel are available through board_patch update_node. Styling and resizing reuse the saved snapshot; do not run SQL or replace resultSetId/source to change presentation. For programmable view:'custom', edit customChart source using custom_chart_guide; data.chart styling does not control custom JavaScript.",
   schema: chartInputSchema,
+  cardHeading: {
+    fields:
+      "Board cards for tables, standard charts and custom charts show data.title and an optional data.subtitle. Set data.titleFontSize and data.subtitleFontSize independently in board pixels. Set subtitle to an empty string to remove it. Send heading fields directly in update_node.patch.data.",
+    fontSizes: BOARD_CARD_HEADING_SIZES,
+  },
   workflow:
     "Read the target with read_board, checking its ID and current revision; follow JSON paging when needed. Read result columns and bounded rows with read_result to verify column IDs and raw group values. board_patch update_node.patch merges node fields and data only one level deep: data.chart is REPLACED, not recursively merged. Spread all current chart fields, then apply requested changes; send a complete chart with kind,x,y,legend. Preserve unrelated settings/source/snapshot. Use current baseRevision and a fresh UUID mutationId for each intended mutation. Reuse mutationId only for an identical retry; reread after REVISION_CONFLICT. Read the board back after saving. Successful persistence is not browser visual verification.",
   controls: {

@@ -55,37 +55,58 @@ export interface SearchResponse {
 export const normalizeSearchText = (text: string) =>
   text.normalize("NFC").toLowerCase();
 
-export function findSearchMatch(
+export function* findSearchRanges(
   text: string,
   query: string,
-): SearchTextMatch | undefined {
+): Generator<{ start: number; end: number }> {
   const needle = normalizeSearchText(query);
   if (!needle) return;
   const normalized = text.normalize("NFC");
   const folded = normalized.toLowerCase();
-  const index = folded.indexOf(needle);
-  if (index < 0) return;
-  let start = index;
-  let end = index + needle.length;
-  if (normalized !== text || folded.length !== text.length) {
-    // Canonical composition and case folding may change offsets. Map only the
-    // found range, without retaining a second per-character copy of a file.
-    const segments = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-    let offset = 0;
-    let mappedStart = false;
-    for (const part of segments.segment(text)) {
-      const next = offset + normalizeSearchText(part.segment).length;
-      if (!mappedStart && index < next) {
-        start = part.index;
-        mappedStart = true;
-      }
-      if (index + needle.length <= next) {
-        end = part.index + part.segment.length;
-        break;
-      }
-      offset = next;
+  const segments =
+    normalized !== text || folded.length !== text.length
+      ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+          .segment(text)
+          [Symbol.iterator]()
+      : undefined;
+  let part: Intl.SegmentData | undefined;
+  let foldedEnd = 0;
+  function segmentAt(offset: number) {
+    // Map folded offsets back to original UTF-16 ranges in a single forward pass.
+    while (foldedEnd <= offset) {
+      part = segments!.next().value;
+      if (!part) break;
+      foldedEnd += normalizeSearchText(part.segment).length;
+    }
+    return part!;
+  }
+  let previousEnd = 0;
+  for (
+    let index = folded.indexOf(needle);
+    index >= 0;
+    index = folded.indexOf(needle, index + needle.length)
+  ) {
+    let start = index;
+    let end = index + needle.length;
+    if (segments) {
+      start = segmentAt(start).index;
+      const last = segmentAt(end - 1);
+      end = last.index + last.segment.length;
+    }
+    if (start >= previousEnd) {
+      yield { start, end };
+      previousEnd = end;
     }
   }
+}
+
+export function findSearchMatch(
+  text: string,
+  query: string,
+): SearchTextMatch | undefined {
+  const range = findSearchRanges(text, query).next().value;
+  if (!range) return;
+  const { start, end } = range;
   return {
     start,
     end,

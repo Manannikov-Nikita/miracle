@@ -26,6 +26,14 @@
   text-overflow: ellipsis;
   flex: 1;
 }
+.table-view .board-table-column-drag,
+.table-view .board-table-column-drag .table-header-sort {
+  cursor: grab;
+}
+.table-view .board-table-column-drag:active,
+.table-view .board-table-column-drag:active .table-header-sort {
+  cursor: grabbing;
+}
 .board-workspace .table-header-sort:disabled {
   color: inherit;
   opacity: 1;

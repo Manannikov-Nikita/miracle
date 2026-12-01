@@ -2,8 +2,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import ColorSettings from "../src/client/colors/ColorSettings";
+import SettingsDialog from "../src/client/components/SettingsDialog";
 import { SAVED_COLORS_STORAGE_KEY } from "../src/client/colors/saved-colors";
+import {
+  SQL_RELATION_COLORS_STORAGE_KEY,
+  useSqlRelationColors,
+} from "../src/client/sql-editor-preferences";
 
 describe("saved color settings", () => {
   let host: HTMLDivElement;
@@ -62,6 +66,13 @@ describe("saved color settings", () => {
       .colors as { id: string; name: string; color: string }[];
   }
   async function render() {
+    function EditorPreference() {
+      return createElement(
+        "output",
+        { id: "editor-colors" },
+        String(useSqlRelationColors()),
+      );
+    }
     function Harness() {
       const [open, setOpen] = useState(false);
       return createElement(
@@ -72,7 +83,8 @@ describe("saved color settings", () => {
           { onClick: () => setOpen(true) },
           "Открыть настройки",
         ),
-        createElement(ColorSettings, { open, onOpenChange: setOpen }),
+        createElement(SettingsDialog, { open, onOpenChange: setOpen }),
+        createElement(EditorPreference),
       );
     }
     await act(async () => root.render(createElement(Harness)));
@@ -91,6 +103,63 @@ describe("saved color settings", () => {
       }),
     );
   }
+  it("saves SQL relation colors for the editor and follows changes from another tab", async () => {
+    await render();
+    const editorValue = () =>
+      document.querySelector("#editor-colors")!.textContent;
+    expect(editorValue()).toBe("false");
+    await click("SQL-редактор");
+    const toggle = document.querySelector<HTMLInputElement>(
+      '[role="tabpanel"]:not([hidden]) input[type="checkbox"]',
+    )!;
+    expect(toggle.checked).toBe(false);
+    await act(async () => toggle.click());
+    expect(toggle.checked).toBe(true);
+    expect(editorValue()).toBe("true");
+    expect(localStorage.getItem(SQL_RELATION_COLORS_STORAGE_KEY)).toBe("true");
+    await click("Закрыть");
+    await render();
+    await click("SQL-редактор");
+    const restored = document.querySelector<HTMLInputElement>(
+      '[role="tabpanel"]:not([hidden]) input[type="checkbox"]',
+    )!;
+    expect(restored.checked).toBe(true);
+    await act(async () => {
+      localStorage.removeItem(SQL_RELATION_COLORS_STORAGE_KEY);
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: SQL_RELATION_COLORS_STORAGE_KEY,
+          storageArea: localStorage,
+        }),
+      );
+    });
+    expect(restored.checked).toBe(false);
+    expect(editorValue()).toBe("false");
+  });
+  it("switches settings panels from the keyboard and reports failed SQL settings writes", async () => {
+    await render();
+    const palette = button("Палитра");
+    await act(async () => {
+      palette.focus();
+      palette.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+      );
+    });
+    const sql = button("SQL-редактор");
+    expect(document.activeElement).toBe(sql);
+    expect(sql.getAttribute("aria-selected")).toBe("true");
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Blocked", "SecurityError");
+    });
+    const toggle = document.querySelector<HTMLInputElement>(
+      '[role="tabpanel"]:not([hidden]) input[type="checkbox"]',
+    )!;
+    await act(async () => toggle.click());
+    expect(toggle.checked).toBe(false);
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+      "сохранить",
+    );
+  });
   it("explains an empty palette and immediately persists a named color", async () => {
     await render();
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(

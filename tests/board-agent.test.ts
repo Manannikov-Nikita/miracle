@@ -9,7 +9,10 @@ import { ProjectStore } from "../src/server/project-store";
 import { SecretBox } from "../src/server/secrets";
 import { WorkspaceOperations } from "../src/server/workspace-operations";
 import type { BoardNode } from "../src/shared/types";
-import { createEmptyVisualTable } from "../src/shared/visual-table";
+import {
+  createEmptyVisualTable,
+  visualTableSourceSchema,
+} from "../src/shared/visual-table";
 
 let root: string, db: Database, store: ProjectStore, ops: WorkspaceOperations;
 beforeEach(() => {
@@ -337,12 +340,31 @@ it("accepts full histogram sources and retains the point limit on unaggregated c
         nodes: [{ ...node, data: { ...node.data, chart: { ...chart, kind } } }],
       },
     });
+  const columns = [{ id: "elapsed", name: "Duration", type: "Float64" }];
   db.query("UPDATE result_sets SET columns=?2, row_count=50000 WHERE id=?1", [
     resultId,
-    [{ id: "elapsed", name: "Duration", type: "Float64" }],
+    columns,
   ]);
   expect(save("histogram").document.nodes[0].data.chart).toEqual(chart);
   expect(() => save("line")).toThrow(/5000 точек/);
+  node.data.visualTable = {
+    version: 1,
+    sourceResultSetId: resultId,
+    sourceSchema: visualTableSourceSchema(columns),
+    columns: [
+      {
+        id: "elapsed",
+        sourceColumnId: "elapsed",
+        name: "Duration",
+        type: "number",
+      },
+    ],
+    edits: [],
+    filters: [{ columnId: "elapsed", op: "lt", value: "10" }],
+  };
+  expect(save("line").document.nodes[0].data.visualTable?.filters).toHaveLength(
+    1,
+  );
   db.query("UPDATE result_sets SET row_count=50001 WHERE id=?1", [resultId]);
   expect(() => save("histogram")).toThrow(/50 000 строк/);
 });

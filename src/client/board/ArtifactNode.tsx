@@ -6,7 +6,6 @@ import {
   useContext,
   useLayoutEffect,
   useRef,
-  lazy,
   Suspense,
   type CSSProperties,
 } from "react";
@@ -24,17 +23,18 @@ import {
   type NodeProps,
   type Node,
 } from "@xyflow/react";
-import {
-  ArrowClockwise,
-  ChartLine,
-  Code,
-  FileMd,
-  SlidersHorizontal,
-  Table,
-  Trash,
-} from "@phosphor-icons/react";
+import { Code, FileMd, SlidersHorizontal, Trash } from "@phosphor-icons/react";
 import type { BoardNodeData, ResultSet } from "../../shared/types";
-import ResultView from "./ResultView";
+import {
+  BOARD_CARD_HEADING_SIZES,
+  boardCardLabel,
+  hasBoardCardHeading,
+  isBoardTableCard,
+  isBoardChartCard,
+} from "../../shared/board-card-heading";
+import BoardCardMenu from "./BoardCardMenu";
+import { preserveTableTextMenu } from "./board-table-menu";
+import ResultView, { BoardVisualTable, Chart } from "./ResultView";
 import { BoardChartOverviewContext } from "./board-chart-overview";
 import { useCanvasChartViewport } from "./useCanvasChartViewport";
 import { agentWorkColor, type AgentEntityWork } from "../../shared/agent-work";
@@ -77,33 +77,35 @@ export const BoardActions = createContext<{
   nodeWork?: (id: string) => AgentEntityWork | undefined;
   update: (id: string, patch: Partial<BoardNodeData>) => void;
   remove: (id: string) => void;
-  refresh: (id: string) => void;
   openSource: (id: string) => void;
-  inspect: (id: string) => void;
+  inspect: (id: string, focusHeading?: boolean) => void;
+  inspectTableSettings?: (
+    id: string,
+    section: "columns" | "data",
+    columnId?: string,
+  ) => void;
+  switchView?: (id: string, view: "chart" | "table") => void;
+  canSwitchView?: (data: BoardNodeData) => boolean;
   metadata: (result: ResultSet) => void;
+  sourceCapability?: (id: string, supported: boolean) => void;
   resizeStart: (id: string, sides: ResizeSides, raw: ResizeParams) => void;
   resize: (id: string, raw: ResizeParams, moved: boolean) => void;
   shapeTransformStart?: (id: string) => boolean;
   shapeTransform?: (id: string, patch: ShapeTransformPatch) => void;
   shapeTransformEnd?: (id: string, cancelled: boolean) => void;
-  busy: Record<string, boolean>;
-  refreshing?: Record<string, boolean>;
 }>({
   boardId: "",
   editable: false,
   update: () => {},
   remove: () => {},
-  refresh: () => {},
   openSource: () => {},
   inspect: () => {},
   metadata: () => {},
   resizeStart: () => {},
   resize: () => {},
-  busy: {},
 });
 const selectZoom = (state: ReactFlowState) => state.transform[2];
 const unitZoom = () => 1;
-const SqlTableView = lazy(() => import("./SqlTableView"));
 
 // Selected handles track zoom even when the chart itself has no new props.
 const ArtifactResult = memo(function ArtifactResult({
@@ -119,7 +121,6 @@ const ArtifactResult = memo(function ArtifactResult({
   const presentation = actions.presentation === true;
   return (
     <ResultView
-      refreshing={actions.refreshing?.[id]}
       boardId={actions.boardId}
       nodeId={id}
       id={data.resultSetId!}
@@ -132,25 +133,30 @@ const ArtifactResult = memo(function ArtifactResult({
       visualTableEnabled={data.visualTableEnabled}
       onVisualTableChange={
         inlineEditable
-          ? (visualTable) => actions.update(id, { visualTable })
+          ? (visualTable) =>
+              actions.update(id, { visualTable, visualTableEnabled: true })
           : undefined
       }
-      onVisualTableToggle={
-        inlineEditable
-          ? (enabled, visualTable) =>
-              actions.update(id, {
-                visualTableEnabled: enabled,
-                ...(visualTable ? { visualTable } : {}),
-              })
+      onInspectSettings={
+        inlineEditable && actions.inspectTableSettings
+          ? (section, columnId) =>
+              actions.inspectTableSettings?.(id, section, columnId)
           : undefined
       }
       onMetadata={actions.metadata}
+      onSourceCapability={actions.sourceCapability}
       reportChartStatus={actions.reportChartStatus}
       presentationBackground={
         presentation ? (actions.slideBackground ?? "#ffffff") : undefined
       }
       onTableChange={
-        inlineEditable ? (table) => actions.update(id, { table }) : undefined
+        inlineEditable
+          ? (table, visualTable) =>
+              actions.update(id, {
+                table,
+                ...(visualTable && { visualTable, visualTableEnabled: true }),
+              })
+          : undefined
       }
     />
   );
@@ -169,9 +175,7 @@ function ArtifactNode({
   const editable = actions.editable && (actions.canEditNode?.(id) ?? true);
   const presentation = actions.presentation === true;
   const inspectable =
-    actions.inspectPresentationCharts &&
-    data.kind === "result" &&
-    data.view === "chart";
+    actions.inspectPresentationCharts && isBoardChartCard(data);
   const freeform =
     data.kind === "shape" || data.kind === "text" || data.kind === "image";
   const inlineEditable = editable && !presentation;
@@ -190,13 +194,16 @@ function ArtifactNode({
     shapeType === "line" ||
     (!!work?.worker && (freeform || presentation));
   const zoom = useStore(needsZoom ? selectZoom : unitZoom);
-  const canvasChart =
-    data.kind === "result" && data.view === "chart" && !presentation;
+  const canvasChart = isBoardChartCard(data) && !presentation;
+  const cardHeading = !presentation && hasBoardCardHeading(data);
+  const tableCard = !presentation && isBoardTableCard(data);
+  const captionlessTable =
+    tableCard && !data.title.trim() && !data.subtitle?.trim();
+  const nodeLabel = boardCardLabel(data);
   const chartViewport = useCanvasChartViewport(
     content,
     canvasChart,
-    data.kind === "result" &&
-      (!canvasChart || !!selected || !!actions.refreshing?.[id]),
+    hasBoardCardHeading(data) && (!canvasChart || !!selected),
     `${actions.boardId}:${id}`,
   );
   const shapeFrame = data.kind === "shape" ? data.shapeFrame : undefined;
@@ -270,10 +277,12 @@ function ArtifactNode({
     (_, raw) => actions.resize(id, raw, false),
     [id, actions.resize],
   );
-  return (
+  const article = (
     <article
       className={`board-artifact board-artifact-${data.kind}${presentation ? " presentation-artifact" : ""}${selected ? " board-artifact-selected" : ""}${work ? " agent-work-active" : ""}`}
-      aria-label={data.title}
+      aria-label={cardHeading ? nodeLabel : data.title || undefined}
+      data-board-table-card={tableCard || undefined}
+      data-captionless-table={captionlessTable || undefined}
       data-chart-overview={chartViewport.overview || undefined}
       inert={actions.inspectPresentationCharts && !inspectable}
       data-agent-worker={work?.worker?.id}
@@ -405,28 +414,43 @@ function ArtifactNode({
           aria-label={
             shapeType === "line"
               ? undefined
-              : `Соединить ${label.toLowerCase()}: ${data.title}`
+              : `Соединить ${label.toLowerCase()}: ${nodeLabel}`
           }
         />
       ))}
-      {work?.worker && (presentation || freeform) && (
+      {((work?.worker && (presentation || freeform)) ||
+        (work && captionlessTable)) && (
         <div className="board-node-agent-indicator">
-          <AgentWorkIndicator work={work} />
+          <AgentWorkIndicator work={work} compact={!work?.worker} />
         </div>
       )}
-      {!presentation && !freeform && (
+      {cardHeading && !captionlessTable && (
+        <header
+          className="board-node-header board-card-heading"
+          onDoubleClick={() => actions.inspect(id, true)}
+          style={
+            {
+              "--card-title-size": `${data.titleFontSize ?? BOARD_CARD_HEADING_SIZES.title}px`,
+              "--card-subtitle-size": `${data.subtitleFontSize ?? BOARD_CARD_HEADING_SIZES.subtitle}px`,
+            } as CSSProperties
+          }
+        >
+          <div className="board-card-captions">
+            {data.title.trim() && <h3 title={data.title}>{data.title}</h3>}
+            {data.subtitle?.trim() && (
+              <p title={data.subtitle}>{data.subtitle}</p>
+            )}
+          </div>
+          <AgentWorkIndicator work={work} compact={!work?.worker} />
+        </header>
+      )}
+      {!presentation && !freeform && !cardHeading && (
         <header className="board-node-header">
           <AgentWorkIndicator work={work} compact={!work?.worker} />
           {data.kind !== "note" && (
             <>
               <span className="board-node-kind" aria-hidden="true">
-                {data.kind === "markdown" ? (
-                  <FileMd size={16} />
-                ) : data.view === "chart" || data.view === "custom" ? (
-                  <ChartLine size={16} />
-                ) : (
-                  <Table size={16} />
-                )}
+                <FileMd size={16} />
               </span>
               <strong title={data.title}>{data.title}</strong>
             </>
@@ -443,28 +467,11 @@ function ArtifactNode({
             )}
             {data.source && (
               <button
-                title="Открыть закреплённый SQL"
+                title="Открыть исходный SQL"
                 aria-label="Открыть исходный SQL"
                 onClick={() => actions.openSource(id)}
               >
                 <Code size={16} aria-hidden="true" />
-              </button>
-            )}
-            {editable && data.kind === "result" && (
-              <button
-                title="Обновить по закреплённому SQL"
-                disabled={actions.busy[id]}
-                aria-label={
-                  actions.busy[id] ? "Обновление снимка" : "Обновить снимок"
-                }
-                aria-busy={actions.busy[id] || undefined}
-                onClick={() => actions.refresh(id)}
-              >
-                <ArrowClockwise
-                  size={15}
-                  className={actions.busy[id] ? "board-refreshing" : undefined}
-                  aria-hidden="true"
-                />
               </button>
             )}
             {editable && (
@@ -482,31 +489,76 @@ function ArtifactNode({
       )}
       <div
         ref={content}
+        onContextMenu={tableCard ? preserveTableTextMenu : undefined}
         data-inspectable-chart={inspectable || undefined}
         data-canvas-chart={canvasChart || undefined}
-        className={`board-node-body${presentation ? " presentation-node-content" : freeform ? "" : " nodrag nopan"}${freeform || (data.kind === "result" && data.view === "chart") ? "" : " nowheel"}`}
+        className={[
+          "board-node-body",
+          presentation && "presentation-node-content",
+          !presentation && !freeform && "nopan",
+          !presentation && !freeform && !tableCard && "nodrag",
+          !freeform && !isBoardChartCard(data) && "nowheel",
+        ]
+          .filter(Boolean)
+          .join(" ")}
       >
-        {data.kind === "table" && data.visualTable && (
-          <Suspense
-            fallback={<div className="board-loading">Загрузка таблицы…</div>}
-          >
-            <SqlTableView
-              key={`${actions.boardId}:${id}`}
-              spec={data.visualTable}
-              editable={inlineEditable}
-              presentationBackground={
-                presentation
-                  ? (actions.slideBackground ?? "#ffffff")
-                  : undefined
-              }
-              onChange={
-                inlineEditable
-                  ? (visualTable) => actions.update(id, { visualTable })
-                  : undefined
-              }
-            />
-          </Suspense>
-        )}
+        {data.kind === "table" &&
+          data.visualTable &&
+          chartViewport.mount &&
+          (data.view === "chart" ? (
+            <BoardChartOverviewContext.Provider value={chartViewport.overview}>
+              <Chart
+                result={null}
+                visualTable={data.visualTable}
+                table={data.table}
+                visibleColumns={data.visibleColumns}
+                spec={data.chart}
+                presentationBackground={
+                  presentation
+                    ? (actions.slideBackground ?? "#ffffff")
+                    : undefined
+                }
+                waitingForMetadata={false}
+              />
+            </BoardChartOverviewContext.Provider>
+          ) : (
+            <Suspense
+              fallback={<div className="board-loading">Загрузка таблицы…</div>}
+            >
+              <BoardVisualTable
+                key={`${actions.boardId}:${id}`}
+                spec={data.visualTable}
+                table={data.table}
+                visibleColumns={data.visibleColumns}
+                onInspectSettings={
+                  inlineEditable && actions.inspectTableSettings
+                    ? (section, columnId) =>
+                        actions.inspectTableSettings?.(id, section, columnId)
+                    : undefined
+                }
+                editable={inlineEditable}
+                presentationBackground={
+                  presentation
+                    ? (actions.slideBackground ?? "#ffffff")
+                    : undefined
+                }
+                onChange={
+                  inlineEditable
+                    ? (visualTable) => actions.update(id, { visualTable })
+                    : undefined
+                }
+                onTableChange={
+                  inlineEditable
+                    ? (table, visualTable) =>
+                        actions.update(id, {
+                          table,
+                          ...(visualTable && { visualTable }),
+                        })
+                    : undefined
+                }
+              />
+            </Suspense>
+          ))}
         {data.kind === "result" && data.resultSetId && chartViewport.mount && (
           <BoardChartOverviewContext.Provider value={chartViewport.overview}>
             <ArtifactResult
@@ -559,6 +611,13 @@ function ArtifactNode({
         )}
       </div>
     </article>
+  );
+  return cardHeading ? (
+    <BoardCardMenu id={id} data={data} actions={actions}>
+      {article}
+    </BoardCardMenu>
+  ) : (
+    article
   );
 }
 

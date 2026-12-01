@@ -1,4 +1,6 @@
 import CanvasDragOverlay from "./CanvasDragOverlay";
+import type { TableSettingsTarget } from "./TableSettings";
+import { withBoardResultView } from "./board-result-view";
 import CanvasToolPreview from "./CanvasToolPreview";
 import {
   createToolNode,
@@ -47,7 +49,6 @@ import {
   FileMd,
   ImageSquare,
   FloppyDisk,
-  LinkSimple,
   Note,
   PencilSimple,
   Plus,
@@ -65,11 +66,17 @@ import type {
   BoardEdge,
   BoardNode,
   BoardNodeData,
-  QueryRun,
   QuerySource,
   ResultSet,
 } from "../../shared/types";
-import { api, waitForRun } from "../api";
+import { api } from "../api";
+import {
+  boardCardLabel,
+  isBoardChartCard,
+  hasBoardCardHeading,
+  nextBoardTableTitle,
+  withBoardTableTitles,
+} from "../../shared/board-card-heading";
 import { DEFAULT_RESULT_SIZE } from "../../shared/chart-size";
 import {
   readCanvasSearchText,
@@ -97,7 +104,6 @@ import {
 } from "./agent-work";
 import { Select } from "../components/Select";
 import { ErrorBox } from "../components/UI";
-import DateBatchProgress from "../components/DateBatchProgress";
 import { normalizeRotation } from "./shape-rotation";
 import type { ShapeTransformPatch } from "./ShapeTransformControls";
 import ArtifactNode, {
@@ -118,17 +124,11 @@ import {
   toBoardFlow,
   type BoardCanvasNode,
 } from "./edge-flow";
-import {
-  applyRefresh,
-  createResultNode,
-  emptyDocument,
-  rebindResult,
-  removeNode,
-} from "./model";
+import { createResultNode, emptyDocument, removeNode } from "./model";
 import { useBoard } from "./useBoard";
 import { isLargeChartBoard } from "./board-chart-overview";
 import { readBoardViewport, saveBoardViewport } from "./viewport";
-import { applyBoardNodeChanges } from "./flow-nodes";
+import { applyBoardNodeChanges, tableHeaderDragSelector } from "./flow-nodes";
 import { getNodeVisualBounds } from "./shape-geometry";
 import { boardHandleSide } from "./connection-sides";
 import {
@@ -188,41 +188,6 @@ function canvasFocusTarget(target: EventTarget | null): target is Element {
       "a[href],button,input,select,textarea,[contenteditable=true],[role=textbox],.cm-editor,.monaco-editor,.board-sql-table",
     )
   );
-}
-type PendingBoardRefresh = {
-  runId: string;
-  boardId: string;
-  nodeId: string;
-  title: string;
-  sourceRevision: number;
-  resultSetId?: string;
-};
-const refreshStorageKey = (workspaceId: string, kind: BoardKind) =>
-  `miracle:${kind}-refreshes:${workspaceId}`;
-function readPendingRefreshes(
-  workspaceId: string,
-  kind: BoardKind,
-): PendingBoardRefresh[] {
-  try {
-    const value = JSON.parse(
-      localStorage.getItem(refreshStorageKey(workspaceId, kind)) || "[]",
-    );
-    return Array.isArray(value)
-      ? value.filter(
-          (entry) =>
-            entry &&
-            [entry.runId, entry.boardId, entry.nodeId, entry.title].every(
-              (part) => typeof part === "string",
-            ) &&
-            Number.isInteger(entry.sourceRevision) &&
-            entry.sourceRevision >= 0 &&
-            (entry.resultSetId === undefined ||
-              typeof entry.resultSetId === "string"),
-        )
-      : [];
-  } catch {
-    return [];
-  }
 }
 function Workspace({
   workspaceId,
@@ -423,7 +388,10 @@ function Workspace({
                     node.slideId === slideRef.current &&
                     selectionRef.current.has(node.id),
                 )
-                .map((node) => ({ id: node.id, title: node.data.title })) || [],
+                .map((node) => ({
+                  id: node.id,
+                  title: boardCardLabel(node.data),
+                })) || [],
             ...(edge
               ? {
                   boardEdges: [
@@ -480,6 +448,9 @@ function Workspace({
   const snapCancelled = useRef(false);
   const suppressDragClick = useRef(false);
   const [inspecting, setInspecting] = useState(false);
+  const [tableTarget, setTableTarget] = useState<
+    TableSettingsTarget & { nodeId: string }
+  >();
   const searchNavigation = useRef<{
     controller: AbortController;
     dispose(): void;
@@ -499,21 +470,19 @@ function Workspace({
     if (editingEdge !== selectedEdge) setEditingEdge(null);
   }, [editingEdge, selectedEdge]);
   const [metadata, setMetadata] = useState<Record<string, ResultSet>>({});
-  const [busy, setBusy] = useState<Record<string, boolean>>({});
-  const [pendingRefreshes, setPendingRefreshes] = useState(() =>
-    readPendingRefreshes(workspaceId, kind),
-  );
-  const pendingRefreshesRef = useRef(pendingRefreshes);
-  const [refreshRuns, setRefreshRuns] = useState<Record<string, QueryRun>>({});
-  const [refreshErrors, setRefreshErrors] = useState<Record<string, string>>(
-    {},
-  );
-  const [refreshActions, setRefreshActions] = useState<
-    Record<string, "resume" | "cancel">
+  const [gridCapabilities, setGridCapabilities] = useState<
+    Record<string, boolean>
   >({});
-  const refreshLocks = useRef(new Set<string>());
-  const refreshStarts = useRef(new Set<string>());
-  const refreshPollers = useRef(new Map<string, AbortController>());
+  const recordSourceCapability = useCallback(
+    (id: string, supported: boolean) => {
+      setGridCapabilities((previous) =>
+        previous[id] === supported
+          ? previous
+          : { ...previous, [id]: supported },
+      );
+    },
+    [],
+  );
   const conflictRef = useRef(store.conflict);
   conflictRef.current = store.conflict;
   const [dialog, setDialog] = useState<
@@ -524,8 +493,6 @@ function Workspace({
   const [dialogError, setDialogError] = useState<Error | null>(null);
   const boardMenuTrigger = useRef<HTMLButtonElement>(null);
   const dialogTrigger = useRef<HTMLElement | null>(null);
-  const [rebind, setRebind] = useState<ResultSet | null>(null);
-  const [latestResult, setLatestResult] = useState<ResultSet | null>(null);
   const gesture = useRef<BoardDocument | null>(null);
   const pointer = useRef({ x: 0, y: 0 });
   const restoreDragViewport = useCallback(
@@ -574,8 +541,8 @@ function Workspace({
           corner &&
           (node?.data.kind === "shape" ||
             node?.data.kind === "image" ||
-            (node?.data.kind === "result" &&
-              (node.data.view === "chart" || node.data.view === "custom"))),
+            (!!node &&
+              (isBoardChartCard(node.data) || node.data.view === "custom"))),
         minimum:
           node?.data.kind === "shape" || node?.data.kind === "image"
             ? { width: 40, height: 40 }
@@ -822,7 +789,6 @@ function Workspace({
     setGuides([]);
   }, [agentLocks, board?.id]);
   const processing = useRef(false);
-  const controllers = useRef(new Set<AbortController>());
   const mounted = useRef(true);
   // XYFlow emits position changes before its drag callbacks. Capture modifiers
   // before those changes, including mouseup, to keep the final snap consistent.
@@ -879,7 +845,6 @@ function Workspace({
       mounted.current = false;
       searchNavigation.current?.controller.abort();
       searchNavigation.current?.dispose();
-      for (const controller of controllers.current) controller.abort();
     };
   }, []);
   const fitSlide = useCallback(() => {
@@ -1251,7 +1216,7 @@ function Workspace({
         const node = createResultNode(
           result,
           position ?? centerPoint,
-          target.document.nodes,
+          target.document,
         );
         node.slideId = id;
         const document = {
@@ -1263,7 +1228,6 @@ function Workspace({
       },
       actionId,
     );
-    setLatestResult(result);
     setMetadata((values) => ({ ...values, [result.id]: result }));
     selectInserted(updated.ids, destination, updated.boardId);
   };
@@ -1455,10 +1419,14 @@ function Workspace({
           ))
       );
     },
-    toolAppearance: () => ({
+    toolAppearance: (tool) => ({
       zoom: flow.getZoom(),
       presentation,
       background: slide?.background,
+      tableTitle:
+        tool.kind === "table" && !presentation
+          ? nextBoardTableTitle(store.current.current?.document.nodes ?? [])
+          : undefined,
     }),
     createTool: (tool, destination, point) =>
       insertTool(tool, destination, point),
@@ -1492,7 +1460,7 @@ function Workspace({
           registryHandle.current!.openSearchResult!(...args),
         acceptsToolPoint: (point) =>
           registryHandle.current!.acceptsToolPoint!(point),
-        toolAppearance: () => registryHandle.current!.toolAppearance!(),
+        toolAppearance: (tool) => registryHandle.current!.toolAppearance!(tool),
         createTool: (...args) => registryHandle.current!.createTool!(...args),
         destination: () => registryHandle.current!.destination(),
         ready: () => registryHandle.current!.ready!(),
@@ -1518,7 +1486,6 @@ function Workspace({
         );
         return;
       }
-      setLatestResult(result);
       const existing = store.current.current;
       if (!existing) {
         const document = emptyDocument();
@@ -1532,7 +1499,7 @@ function Workspace({
           x: window.innerWidth * 0.68,
           y: window.innerHeight * 0.35,
         });
-      const node = createResultNode(result, point, existing.document.nodes);
+      const node = createResultNode(result, point, existing.document);
       change({
         ...existing.document,
         nodes: [...existing.document.nodes, node],
@@ -1582,229 +1549,6 @@ function Workspace({
       );
     },
     [change, selected],
-  );
-  function updatePendingRefreshes(
-    update: (current: PendingBoardRefresh[]) => PendingBoardRefresh[],
-  ) {
-    // Merge with current storage so another browser tab's pending runs are retained.
-    let current = readPendingRefreshes(workspaceId, kind);
-    for (const entry of pendingRefreshesRef.current)
-      if (!current.some((other) => other.runId === entry.runId))
-        current.push(entry);
-    const next = update(current);
-    pendingRefreshesRef.current = next;
-    try {
-      localStorage.setItem(
-        refreshStorageKey(workspaceId, kind),
-        JSON.stringify(next),
-      );
-    } catch {
-      notify(
-        "Не удалось сохранить состояние обновления в браузере. Продолжите серию до закрытия страницы.",
-        "error",
-      );
-    }
-    if (mounted.current) setPendingRefreshes(next);
-  }
-  function forgetRefresh(runId: string) {
-    updatePendingRefreshes((items) =>
-      items.filter((item) => item.runId !== runId),
-    );
-  }
-  async function trackRefresh(pending: PendingBoardRefresh) {
-    if (!mounted.current || refreshPollers.current.has(pending.runId)) return;
-    const controller = new AbortController();
-    refreshPollers.current.set(pending.runId, controller);
-    controllers.current.add(controller);
-    setBusy((value) => ({ ...value, [pending.nodeId]: true }));
-    setRefreshErrors((value) => ({ ...value, [pending.runId]: "" }));
-    try {
-      const done = await waitForRun(
-        pending.runId,
-        (run) => {
-          if (mounted.current && !controller.signal.aborted)
-            setRefreshRuns((value) => ({ ...value, [pending.runId]: run }));
-        },
-        controller.signal,
-      );
-      if (
-        !mounted.current ||
-        controller.signal.aborted ||
-        done.status === "paused"
-      )
-        return;
-      if (done.status === "completed" && done.resultSetId) {
-        const latest = store.current.current;
-        // Keep the link until this board is opened again, or its conflict is resolved.
-        if (
-          latest?.id !== pending.boardId ||
-          !editableRef.current ||
-          !store.canEditNode(pending.nodeId) ||
-          conflictRef.current
-        )
-          return;
-        const node = latest.document.nodes.find(
-          (item) => item.id === pending.nodeId,
-        );
-        if (
-          node &&
-          (node.data.sourceRevision ?? 0) === pending.sourceRevision &&
-          node.data.resultSetId === pending.resultSetId
-        ) {
-          change(
-            applyRefresh(
-              latest.document,
-              pending.nodeId,
-              pending.sourceRevision,
-              done.resultSetId,
-            ),
-          );
-          notify("Снимок обновлён.", "success");
-        } else if (node?.data.resultSetId !== done.resultSetId) {
-          notify("Источник изменился; поздний результат не применён.", "info");
-        }
-      } else if (done.status !== "cancelled") {
-        notify(
-          done.error || "Обновление не завершено. Предыдущий снимок сохранён.",
-          "error",
-        );
-      }
-      forgetRefresh(pending.runId);
-    } catch (error) {
-      if (!controller.signal.aborted && mounted.current)
-        setRefreshErrors((value) => ({
-          ...value,
-          [pending.runId]: (error as Error).message,
-        }));
-    } finally {
-      controllers.current.delete(controller);
-      if (refreshPollers.current.get(pending.runId) === controller)
-        refreshPollers.current.delete(pending.runId);
-      if (mounted.current)
-        setBusy((value) => ({ ...value, [pending.nodeId]: false }));
-    }
-  }
-  useEffect(() => {
-    if (!board || !editable || store.conflict || store.loading) return;
-    for (const pending of pendingRefreshes) {
-      const run = refreshRuns[pending.runId];
-      if (
-        pending.boardId === board.id &&
-        store.canEditNode(pending.nodeId) &&
-        !refreshErrors[pending.runId] &&
-        (!run || ["running", "cancelling", "completed"].includes(run.status))
-      )
-        void trackRefresh(pending);
-    }
-  }, [
-    board?.id,
-    editable,
-    store.conflict,
-    store.loading,
-    pendingRefreshes,
-    refreshRuns,
-    refreshErrors,
-    agentLocks,
-  ]);
-  async function resolveRefresh(
-    pending: PendingBoardRefresh,
-    action: "resume" | "cancel",
-  ) {
-    if (refreshLocks.current.has(pending.runId)) return;
-    refreshLocks.current.add(pending.runId);
-    setRefreshActions((value) => ({ ...value, [pending.runId]: action }));
-    setRefreshErrors((value) => ({ ...value, [pending.runId]: "" }));
-    try {
-      const run = await api<QueryRun>(
-        `/api/query-runs/${pending.runId}/${action}`,
-        { method: "POST" },
-      );
-      if (!mounted.current) return;
-      setRefreshRuns((value) => ({ ...value, [pending.runId]: run }));
-      await trackRefresh(pending);
-    } catch (error) {
-      if (mounted.current)
-        setRefreshErrors((value) => ({
-          ...value,
-          [pending.runId]: (error as Error).message,
-        }));
-      // An accepted request may have lost its response or another tab may have resumed it.
-      try {
-        const current = await api<QueryRun>(`/api/query-runs/${pending.runId}`);
-        if (mounted.current && current.status !== "paused") {
-          setRefreshRuns((value) => ({ ...value, [pending.runId]: current }));
-          await trackRefresh(pending);
-        }
-      } catch {}
-    } finally {
-      refreshLocks.current.delete(pending.runId);
-      if (mounted.current)
-        setRefreshActions((value) => {
-          const next = { ...value };
-          delete next[pending.runId];
-          return next;
-        });
-    }
-  }
-  const refresh = useCallback(
-    async (id: string) => {
-      const current = store.current.current;
-      const node = current?.document.nodes.find((n) => n.id === id);
-      if (
-        !current ||
-        !node ||
-        !editable ||
-        !store.canEditNode(id) ||
-        busy[id] ||
-        store.conflict ||
-        refreshStarts.current.has(`${current.id}:${id}`) ||
-        pendingRefreshesRef.current.some(
-          (pending) => pending.boardId === current.id && pending.nodeId === id,
-        )
-      )
-        return;
-      const sourceRevision = node.data.sourceRevision ?? 0;
-      const boardId = current.id;
-      const lock = `${boardId}:${id}`;
-      refreshStarts.current.add(lock);
-      setBusy((value) => ({ ...value, [id]: true }));
-      try {
-        await store.save();
-        const live = store.current.current;
-        const liveNode = live?.document.nodes.find((n) => n.id === id);
-        if (
-          !live ||
-          live.id !== boardId ||
-          !liveNode ||
-          !store.canEditNode(id) ||
-          (liveNode.data.sourceRevision ?? 0) !== sourceRevision
-        )
-          throw new Error("Источник изменился. Повторите обновление.");
-        const run = await api<QueryRun>(
-          `/api/boards/${boardId}/nodes/${id}/refresh`,
-          {
-            method: "POST",
-            body: JSON.stringify({ sourceRevision }),
-          },
-        );
-        const pending = {
-          runId: run.id,
-          boardId,
-          nodeId: id,
-          title: node.data.title,
-          sourceRevision,
-          resultSetId: node.data.resultSetId,
-        };
-        updatePendingRefreshes((items) => [...items, pending]);
-        await trackRefresh(pending);
-      } catch (e) {
-        if (mounted.current) notify((e as Error).message, "error");
-      } finally {
-        refreshStarts.current.delete(lock);
-        if (mounted.current) setBusy((value) => ({ ...value, [id]: false }));
-      }
-    },
-    [editable, busy, change, store.save, notify],
   );
   const toolTextColor = () => {
     const color = workspaceRef.current
@@ -1957,6 +1701,10 @@ function Workspace({
       id: crypto.randomUUID(),
       slideId,
       textColor: toolTextColor(),
+      tableTitle:
+        kind === "table" && !slideId
+          ? nextBoardTableTitle(current.document.nodes)
+          : undefined,
     })!;
     const document = {
       ...current.document,
@@ -2040,11 +1788,10 @@ function Workspace({
     },
   });
   const toolPreviewAppearance = toolDrag.preview
-    ? (registry?.toolTarget(toolDrag.preview.point)?.toolAppearance?.() ?? {
-        zoom: flow.getZoom(),
-        presentation,
-        background: slide?.background,
-      })
+    ? (registry
+        ?.toolTarget(toolDrag.preview.point)
+        ?.toolAppearance?.(toolDrag.preview.tool) ??
+      registryHandle.current.toolAppearance!(toolDrag.preview.tool))
     : null;
   const onNodesChange = (incoming: NodeChange<BoardCanvasNode>[]) => {
     const current = store.current.current;
@@ -2212,11 +1959,14 @@ function Workspace({
         edgeIds: new Set(edges.map((edge) => edge.id)),
         cancelled: false,
       };
-      workingDocument = {
-        ...current.document,
-        nodes: [...current.document.nodes, ...copies],
-        edges: [...current.document.edges, ...edges],
-      };
+      workingDocument = withBoardTableTitles(
+        {
+          ...current.document,
+          nodes: [...current.document.nodes, ...copies],
+          edges: [...current.document.edges, ...edges],
+        },
+        current.document.nodes,
+      );
       try {
         if (presentation) validateCanvasInsertion(workingDocument);
       } catch (error) {
@@ -2522,27 +2272,66 @@ function Workspace({
       setDialogBusy(false);
     }
   };
-  const refreshNode = useCallback((id: string) => void refresh(id), [refresh]);
   const openNodeSource = useCallback(
     (id: string) => {
       const node = store.current.current?.document.nodes.find(
         (n) => n.id === id,
       );
-      if (node?.data.source) onOpenSource(node.data.source, node.data.title);
+      if (node?.data.source)
+        onOpenSource(node.data.source, boardCardLabel(node.data));
     },
     [store.current, onOpenSource],
   );
   const inspectNode = useCallback(
-    (id: string) => {
+    (id: string, focusHeading = false) => {
       const node = store.current.current?.document.nodes.find(
         (n) => n.id === id,
       );
       if (!node || (!presentation && node.data.kind === "note")) return;
+      setTableTarget(undefined);
       setSelected(id);
       selectNodes(new Set([id]));
+      setSelectedEdge(null);
       setInspecting(true);
+      if (focusHeading)
+        requestAnimationFrame(() => {
+          workspaceRef.current
+            ?.querySelector<HTMLInputElement>(
+              ".board-card-heading-fields input",
+            )
+            ?.focus({ preventScroll: true });
+        });
     },
     [store.current, presentation],
+  );
+  const inspectTableSettings = useCallback(
+    (id: string, section: "columns" | "data", columnId?: string) => {
+      inspectNode(id);
+      setTableTarget({ nodeId: id, section, columnId });
+    },
+    [inspectNode],
+  );
+  const switchView = useCallback(
+    (id: string, view: "chart" | "table") => {
+      const current = store.current.current;
+      if (!current || !editableRef.current || !store.canEditNode(id)) return;
+      const node = current.document.nodes.find((item) => item.id === id);
+      if (!node) return;
+      const next = withBoardResultView(
+        node,
+        view,
+        metadata[node.data.resultSetId ?? ""],
+      );
+      if (next === node) return;
+      change({
+        ...current.document,
+        nodes: current.document.nodes.map((item) =>
+          item.id === id ? next : item,
+        ),
+      });
+      inspectNode(id);
+    },
+    [store.current, change, inspectNode, metadata],
   );
   const recordMetadata = useCallback(
     (result: ResultSet) =>
@@ -2550,17 +2339,6 @@ function Workspace({
         values[result.id] ? values : { ...values, [result.id]: result },
       ),
     [],
-  );
-  const nodeBusy = useMemo(
-    () => ({
-      ...busy,
-      ...Object.fromEntries(
-        pendingRefreshes
-          .filter((pending) => pending.boardId === board?.id)
-          .map((pending) => [pending.nodeId, true]),
-      ),
-    }),
-    [busy, pendingRefreshes, board?.id],
   );
   const actionContext = useMemo(
     () => ({
@@ -2579,12 +2357,15 @@ function Workspace({
       shapeTransformEnd,
       update,
       remove,
-      refresh: refreshNode,
       openSource: openNodeSource,
       inspect: inspectNode,
+      inspectTableSettings,
+      switchView,
+      canSwitchView: (data: BoardNodeData) =>
+        data.view === "chart" ||
+        Boolean(data.visualTable || metadata[data.resultSetId ?? ""]),
       metadata: recordMetadata,
-      busy: nodeBusy,
-      refreshing: busy,
+      sourceCapability: recordSourceCapability,
     }),
     [
       board?.id,
@@ -2599,12 +2380,13 @@ function Workspace({
       shapeTransformEnd,
       update,
       remove,
-      refreshNode,
       openNodeSource,
       inspectNode,
+      inspectTableSettings,
       recordMetadata,
-      nodeBusy,
-      busy,
+      recordSourceCapability,
+      switchView,
+      metadata,
     ],
   );
   const saveState = editable ? store.state : "Только просмотр";
@@ -2623,7 +2405,7 @@ function Workspace({
           !canvasFocusTarget(event.target) ||
           !canvasRef.current?.contains(event.target) ||
           !event.target.closest(
-            ".board-node-header,.board-shape-content,.board-text-content,.presentation-artifact,.react-flow__pane,.react-flow__nodesselection-rect",
+            `.board-node-header,.board-shape-content,.board-text-content,.presentation-artifact,.react-flow__pane,.react-flow__nodesselection-rect,${tableHeaderDragSelector}`,
           )
         )
           return;
@@ -2738,16 +2520,45 @@ function Workspace({
         }
       }}
       onKeyDown={(e) => {
+        const target = e.target as HTMLElement;
         if (
           e.defaultPrevented ||
           e.nativeEvent.isComposing ||
           !active ||
           !workspaceRef.current?.contains(e.target as Node) ||
-          (e.target as HTMLElement).closest(
-            "input,textarea,select,[contenteditable=true],.board-sql-table",
-          )
+          target.closest("input,textarea,select,[contenteditable=true]")
         )
           return;
+        if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+          const node = target.closest(".react-flow__node");
+          const card =
+            node?.querySelector<HTMLElement>("[data-board-card-menu]") ??
+            (target === workspaceRef.current && selectionRef.current.size === 1
+              ? canvasRef.current?.querySelector<HTMLElement>(
+                  ".board-artifact-selected[data-board-card-menu]",
+                )
+              : null);
+          if (card) {
+            e.preventDefault();
+            e.stopPropagation();
+            const anchor =
+              target.closest(".board-sql-table") && card.contains(target)
+                ? target
+                : card;
+            const bounds = anchor.getBoundingClientRect();
+            anchor.dispatchEvent(
+              new MouseEvent("contextmenu", {
+                bubbles: true,
+                cancelable: true,
+                button: 2,
+                clientX: bounds.left + 12,
+                clientY: bounds.top + 12,
+              }),
+            );
+          }
+          return;
+        }
+        if (target.closest(".board-sql-table")) return;
         if (
           presentation &&
           editable &&
@@ -2844,49 +2655,6 @@ function Workspace({
             viewport={transferDrag.current.viewport}
           />
         )}
-      {pendingRefreshes.some(
-        (pending) =>
-          pending.boardId === board?.id &&
-          (refreshRuns[pending.runId]?.status === "paused" ||
-            refreshErrors[pending.runId]),
-      ) && (
-        <div
-          className="board-refresh-notices"
-          aria-label="Приостановленные обновления доски"
-        >
-          {pendingRefreshes
-            .filter(
-              (pending) =>
-                pending.boardId === board?.id &&
-                (refreshRuns[pending.runId]?.status === "paused" ||
-                  refreshErrors[pending.runId]),
-            )
-            .map((pending) => (
-              <section
-                key={pending.runId}
-                aria-label={`Обновление: ${pending.title}`}
-              >
-                <strong>{pending.title}</strong>
-                {refreshRuns[pending.runId]?.status === "paused" ? (
-                  <DateBatchProgress
-                    run={refreshRuns[pending.runId]}
-                    onResume={() => void resolveRefresh(pending, "resume")}
-                    onCancel={() => void resolveRefresh(pending, "cancel")}
-                    action={refreshActions[pending.runId]}
-                    actionError={refreshErrors[pending.runId]}
-                  />
-                ) : (
-                  <>
-                    <p role="alert">{refreshErrors[pending.runId]}</p>
-                    <button onClick={() => void trackRefresh(pending)}>
-                      Проверить состояние
-                    </button>
-                  </>
-                )}
-              </section>
-            ))}
-        </div>
-      )}
       <div className="board-body">
         {board && slide && (
           <PresentationSlides
@@ -3086,6 +2854,16 @@ function Workspace({
                   store.canEditNode(connection.source) &&
                   store.canEditNode(connection.target)
                 }
+                onNodeContextMenu={(event, node) => {
+                  if (
+                    !(event.target instanceof Element) ||
+                    !event.target.closest("[data-board-card-menu]")
+                  )
+                    return;
+                  setSelected(node.id);
+                  selectNodes(new Set([node.id]));
+                  setSelectedEdge(null);
+                }}
                 onNodeClick={(event, node) => {
                   if (node.type !== "artifact") return;
                   if (selectionRef.current.has(node.id)) setSelected(node.id);
@@ -3612,22 +3390,6 @@ function Workspace({
                 >
                   <SlidersHorizontal size={16} aria-hidden="true" />
                 </button>
-                {editable &&
-                  selectedNode?.data.kind === "result" &&
-                  store.canEditNode(selectedNode.id) && (
-                    <button
-                      disabled={
-                        !latestResult ||
-                        latestResult.id === selectedNode.data.resultSetId
-                      }
-                      title="Заменить источник выбранного блока последним добавленным SQL-результатом"
-                      className="board-tools-icon"
-                      aria-label="Перепривязать"
-                      onClick={() => setRebind(latestResult)}
-                    >
-                      <LinkSimple size={16} aria-hidden="true" />
-                    </button>
-                  )}
                 {editable && store.state.includes("Не сохранено") && (
                   <button
                     onClick={() => void store.save()}
@@ -3651,17 +3413,46 @@ function Workspace({
             <Inspector
               boardId={board.id}
               node={selectedNode}
+              supportsGrid={
+                gridCapabilities[selectedNode.data.resultSetId ?? ""] ??
+                "checking"
+              }
               presentation={presentation}
-              autoFocus={!presentation}
-              refresh={() => actionContext.refresh(selectedNode.id)}
-              refreshing={Boolean(nodeBusy[selectedNode.id])}
+              autoFocus={
+                !presentation && tableTarget?.nodeId !== selectedNode.id
+              }
+              tableTarget={
+                tableTarget?.nodeId === selectedNode.id
+                  ? tableTarget
+                  : undefined
+              }
+              editExpression={(columnId) => {
+                canvasRef.current
+                  ?.querySelector<HTMLElement>(
+                    `[data-board-card-menu="${CSS.escape(selectedNode.id)}"]`,
+                  )
+                  ?.dispatchEvent(
+                    new CustomEvent("miracle:edit-column-formula", {
+                      detail: columnId,
+                    }),
+                  );
+              }}
               result={
                 selectedNode.data.resultSetId
                   ? metadata[selectedNode.data.resultSetId]
                   : undefined
               }
               editable={editable && store.canEditNode(selectedNode.id)}
-              close={() => setInspecting(false)}
+              close={() => {
+                setInspecting(false);
+                if (!presentation && hasBoardCardHeading(selectedNode.data))
+                  canvasRef.current
+                    ?.querySelector<HTMLElement>(
+                      ".board-artifact-selected[data-board-card-menu]",
+                    )
+                    ?.closest<HTMLElement>(".react-flow__node")
+                    ?.focus({ preventScroll: true });
+              }}
               change={(node) => {
                 const current = store.current.current;
                 if (
@@ -3685,7 +3476,6 @@ function Workspace({
       {show && store.persisted?.id === show.boardId && (
         <PresentationShow
           board={store.persisted}
-          refreshing={busy}
           initialSlideId={show.slideId}
           onClose={closeShow}
           trigger={show.trigger}
@@ -3797,49 +3587,6 @@ function Workspace({
                 </button>
               </div>
             </form>
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
-      <Dialog.Root
-        open={!!rebind}
-        onOpenChange={(open) => {
-          if (!open) setRebind(null);
-        }}
-      >
-        <Dialog.Portal>
-          <Dialog.Overlay className="board-dialog-overlay" />
-          <Dialog.Content className="board-dialog">
-            <Dialog.Title>Заменить источник блока?</Dialog.Title>
-            <Dialog.Description>
-              Блок «{selectedNode?.data.title}» получит последний добавленный
-              результат и его SQL. Настройки графика будут сброшены. Другие
-              блоки сохранят свои источники.
-            </Dialog.Description>
-            <div className="board-dialog-actions">
-              <button onClick={() => setRebind(null)}>Отмена</button>
-              <button
-                className="board-primary"
-                onClick={() => {
-                  if (
-                    selectedNode &&
-                    board &&
-                    rebind &&
-                    store.canEditNode(selectedNode.id)
-                  )
-                    change({
-                      ...board.document,
-                      nodes: board.document.nodes.map((node) =>
-                        node.id === selectedNode.id
-                          ? rebindResult(node, rebind)
-                          : node,
-                      ),
-                    });
-                  setRebind(null);
-                }}
-              >
-                Заменить источник
-              </button>
-            </div>
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>

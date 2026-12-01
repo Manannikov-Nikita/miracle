@@ -9,9 +9,11 @@ import {
 } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { ReactFlowProps } from "@xyflow/react";
-import type { Board } from "../src/shared/types";
+import type { Board, ResultSet } from "../src/shared/types";
 import BoardWorkspace from "../src/client/board/BoardWorkspace";
 import { BoardActions } from "../src/client/board/ArtifactNode";
+import ResultCanvasActions from "../src/client/components/ResultCanvasActions";
+import { createResultVisualTable } from "../src/shared/visual-table";
 
 const flow = vi.hoisted(() => ({
   props: {} as ReactFlowProps,
@@ -55,6 +57,7 @@ describe("board clipboard", () => {
   let boards: Board[];
   let writes: number;
   const notify = vi.fn();
+  const openSql = vi.fn();
   beforeEach(() => {
     vi.useFakeTimers();
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -65,6 +68,7 @@ describe("board clipboard", () => {
       removeItem: (key: string) => storage.delete(key),
     });
     notify.mockClear();
+    openSql.mockClear();
     flow.props = {};
     flow.actions = undefined;
     writes = 0;
@@ -169,7 +173,7 @@ describe("board clipboard", () => {
         createElement(BoardWorkspace, {
           workspaceId,
           onIncomingConsumed() {},
-          onOpenSource() {},
+          onOpenSource: openSql,
           onNotify: notify,
         }),
       ),
@@ -235,6 +239,84 @@ describe("board clipboard", () => {
       host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click(),
     );
   }
+
+  it("keeps each dropped SQL result and its local formulas independent after reopening the board", async () => {
+    await open("second");
+    const first: ResultSet = {
+      id: "00000000-0000-4000-8000-000000000011",
+      columns: [{ id: "c0", name: "price", type: "Int32" }],
+      rowCount: 1,
+      byteCount: 4,
+      createdAt: "2026-11-20T12:00:00Z",
+      source: { connectionId: "demo", sql: "SELECT 100 AS price" },
+    };
+    const second: ResultSet = {
+      ...first,
+      id: "00000000-0000-4000-8000-000000000012",
+      columns: [{ id: "c0", name: "amount", type: "Int32" }],
+      source: { connectionId: "demo", sql: "SELECT 250 AS amount" },
+    };
+    async function dropResult(result: ResultSet) {
+      const toolbar = document.createElement("div");
+      const toolbarRoot = createRoot(toolbar);
+      await act(async () =>
+        toolbarRoot.render(
+          createElement(ResultCanvasActions, {
+            result,
+            disabled: false,
+            onBoardFallback() {},
+            onNotify: notify,
+          }),
+        ),
+      );
+      const transfer = clipboard();
+      for (const [type, element] of [
+        ["dragstart", toolbar.querySelector("[draggable=true]")!],
+        ["drop", host.querySelector(".board-canvas")!],
+      ] as const) {
+        const event = new MouseEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          clientX: 300,
+          clientY: 240,
+        });
+        Object.defineProperty(event, "dataTransfer", { value: transfer });
+        await act(async () => element.dispatchEvent(event));
+      }
+      await act(async () => toolbarRoot.unmount());
+    }
+
+    await dropResult(first);
+    const firstId = nodes()[0].id;
+    const grid = createResultVisualTable(first);
+    grid.columns.push({
+      id: "total",
+      name: "Total",
+      type: "number",
+      formula: "[price] * 3",
+    });
+    await act(async () => flow.actions!.update(firstId, { visualTable: grid }));
+    await dropResult(second);
+    await act(async () => flow.actions!.inspect(firstId));
+    expect(host.querySelector('[aria-label="Перепривязать"]')).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(800));
+    await open("second");
+
+    const [original, next] = nodes();
+    expect(original.data).toMatchObject({
+      resultSetId: first.id,
+      source: first.source,
+      visualTable: grid,
+    });
+    expect(next.id).not.toBe(firstId);
+    expect(next.data).toMatchObject({
+      resultSetId: second.id,
+      source: second.source,
+    });
+    expect(next.data.visualTable).toBeUndefined();
+    await act(async () => flow.actions!.openSource(firstId));
+    expect(openSql).toHaveBeenCalledWith(first.source, "Таблица 1");
+  });
 
   it("pastes an immutable selected snapshot with new identities/internal links, selects it and creates one undo step", async () => {
     await open();
@@ -323,6 +405,19 @@ describe("board clipboard", () => {
       x: 96,
       y: 96,
     });
+  });
+
+  it("allocates a free default number to each copied table", async () => {
+    boards[0].document.nodes[0].data.title = "Таблица 1";
+    await open();
+    const data = await copied(["a"]);
+    await event("paste", data);
+    await event("paste", data);
+    expect(
+      nodes()
+        .filter((node) => node.data.kind === "result")
+        .map((node) => node.data.title),
+    ).toEqual(["Таблица 1", "Таблица 2", "Таблица 3"]);
   });
 
   it("leaves native text editing and selected table text alone", async () => {

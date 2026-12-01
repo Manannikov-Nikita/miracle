@@ -149,6 +149,134 @@ async function move(x: number, dragging = true) {
   );
 }
 
+it("moves a named table by its title or column header and keeps its actions in the context menu", async () => {
+  const position = { x: 140, y: 180 };
+  const snapshot = "00000000-0000-4000-8000-000000000001";
+  board.document.nodes.push({
+    id: "table",
+    type: "artifact",
+    position,
+    data: {
+      kind: "result",
+      title: "Таблица 1",
+      view: "table",
+      resultSetId: snapshot,
+    },
+  });
+  const boardFetch = globalThis.fetch;
+  vi.stubGlobal("fetch", async (path: string, options?: RequestInit) => {
+    if (path.startsWith(`/api/result-sets/${snapshot}/rows`))
+      return Response.json({
+        result: {
+          id: snapshot,
+          columns: [{ id: "n", name: "Число", type: "Int64" }],
+          rowCount: 1,
+          byteCount: 8,
+          createdAt: "2026-11-19T12:00:00Z",
+          source: { sql: "SELECT 1", connectionId: "source" },
+        },
+        rows: [[1]],
+        total: 1,
+        offset: 0,
+      });
+    if (path === "/api/visual-table/evaluate") {
+      const { table } = JSON.parse(String(options?.body));
+      return Response.json({
+        columns: table.columns,
+        rows: [{ id: `${snapshot}:0`, values: { n: 1 } }],
+        summaries: {},
+        sourceRowCount: 1,
+        totalRowCount: 1,
+        offset: 0,
+        limit: 500,
+        sql: "SELECT 1",
+        parameters: [],
+        elapsedMs: 1,
+      });
+    }
+    return boardFetch(path, options);
+  });
+  Object.defineProperty(HTMLElement.prototype, "scrollTo", {
+    configurable: true,
+    value: vi.fn(),
+  });
+  // Give the virtual scroller a viewport so that a real data cell mounts.
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(300);
+  try {
+    await import("../src/client/board/SqlTableView");
+    await open();
+    await act(async () => vi.advanceTimersByTimeAsync(350));
+    const node = host.querySelector<HTMLElement>(
+      '.react-flow__node[data-id="table"]',
+    )!;
+    const column = node.querySelector<HTMLElement>(".sql-table-column-name")!;
+    const sort = node.querySelector<HTMLButtonElement>(
+      ".sql-table-column-sort",
+    )!;
+    const heading = node.querySelector<HTMLElement>(".board-card-heading h3")!;
+    const cell = node.querySelector<HTMLElement>('[role="gridcell"]')!;
+    const tablePosition = () =>
+      probe.flow.nodes!.find((n) => n.id === "table")!.position;
+    const drag = async (target: HTMLElement) => {
+      const view = target.ownerDocument.defaultView!;
+      const events = [
+        [target, "mousedown", 200],
+        [view, "mousemove", 210],
+        [view, "mousemove", 245],
+        [view, "mouseup", 245],
+        [target, "click", 245],
+      ] as const;
+      for (const [element, type, x] of events)
+        await act(async () => {
+          const event = new MouseEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            clientX: x,
+            clientY: 220,
+          });
+          // jsdom rejects Vitest's window proxy in MouseEventInit. D3 uses
+          // the view to capture mouse moves outside its original drag handle.
+          Object.defineProperty(event, "view", { value: view });
+          element.dispatchEvent(event);
+        });
+      // D3 suppresses the click immediately following a drag for one tick.
+      await act(() => vi.advanceTimersByTimeAsync(0));
+    };
+    expect(cell.textContent).toBe("1");
+    expect(heading.textContent).toBe("Таблица 1");
+    expect(heading.closest("header")!.querySelector("button")).toBeNull();
+    await drag(cell);
+    expect(tablePosition()).toEqual(position);
+    expect(node.querySelector(".board-table-drag-handle")).toBeNull();
+    await drag(column);
+    expect(tablePosition().x).toBeGreaterThan(position.x);
+    expect(tablePosition().y).toBe(position.y);
+    const afterColumnDrag = tablePosition().x;
+    await drag(heading);
+    expect(tablePosition().x).toBeGreaterThan(afterColumnDrag);
+    expect(sort.textContent).toBe("↕");
+    await act(async () => sort.click());
+    expect(
+      probe.flow.nodes!.find((n) => n.id === "table")?.data.visualTable,
+    ).toMatchObject({ sort: { columnId: "n", direction: "asc" } });
+    await act(async () =>
+      heading.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          button: 2,
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
+    const menu = document.querySelector(
+      '[role="menu"][aria-label="Действия с таблицей"]',
+    );
+    expect(menu?.textContent).toContain("Свойства таблицы");
+  } finally {
+    Reflect.deleteProperty(HTMLElement.prototype, "scrollTo");
+  }
+});
+
 it("keeps unchanged card contents out of position-only drag updates", async () => {
   await open();
   await move(123);

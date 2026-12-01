@@ -6,9 +6,14 @@ import {
   ProjectSync,
   ProjectSyncContext,
 } from "../src/client/agents/ProjectSync";
-import { useBoard } from "../src/client/board/useBoard";
+import {
+  agentDraftKey,
+  draftKey,
+  useBoard,
+} from "../src/client/board/useBoard";
 import type { Board, BoardDocument } from "../src/shared/types";
 import { boardDocumentSchema } from "../src/server/validation";
+import { createResultVisualTable } from "../src/shared/visual-table";
 
 const documentWith = (text: string): BoardDocument => ({
   schemaVersion: 1,
@@ -156,6 +161,162 @@ describe("personal board drafts and revisions", () => {
       localStorage.getItem("miracle:board-draft:workspace-a:second"),
     ).toBeNull();
   });
+
+  it("restores the original data and SQL of a locally edited or parked legacy sheet", async () => {
+    const server = boards[0].document;
+    const sourceResultSetId = crypto.randomUUID();
+    const source = { connectionId: crypto.randomUUID(), sql: "SELECT price" };
+    server.nodes[0].data = {
+      kind: "result",
+      title: "Orders",
+      resultSetId: sourceResultSetId,
+      source,
+      visualTable: createResultVisualTable({
+        id: sourceResultSetId,
+        source,
+        columns: [{ id: "price", name: "Price", type: "Int32" }],
+        rowCount: 1,
+        byteCount: 4,
+        createdAt: "2026-11-20",
+      }),
+    };
+    const local = structuredClone(server);
+    const card = local.nodes[0].data;
+    Object.assign(card, { sourceRevision: 2 });
+    card.resultSetId = crypto.randomUUID();
+    card.source = { ...source, sql: "SELECT cost" };
+    card.title = "Local edits";
+    card.visualTable!.columns.push({
+      id: "double",
+      name: "Double",
+      type: "number",
+      formula: "[Price] * 2",
+    });
+    const draft = { baseRevision: 3, document: local };
+    localStorage.setItem(
+      draftKey("workspace-a", "first"),
+      JSON.stringify(draft),
+    );
+    localStorage.setItem(
+      agentDraftKey("workspace-a", "first"),
+      JSON.stringify([{ ...draft, createdAt: "2026-11-20" }]),
+    );
+    await open();
+    for (const document of [
+      store.board!.document,
+      store.parkedDrafts[0].document,
+    ]) {
+      expect(document.nodes[0].data).not.toHaveProperty("sourceRevision");
+      expect(document.nodes[0].data).toMatchObject({
+        resultSetId: sourceResultSetId,
+        source,
+        title: card.title,
+        visualTable: card.visualTable,
+      });
+    }
+  });
+
+  it("restores executed SQL by snapshot for existing and copied layout-only drafts", async () => {
+    const server = boards[0].document;
+    const source = { connectionId: crypto.randomUUID(), sql: "SELECT price" };
+    const snapshot = crypto.randomUUID();
+    server.nodes[0].data = {
+      kind: "result",
+      title: "Orders",
+      resultSetId: snapshot,
+      source,
+    };
+    const local = structuredClone(server);
+    Object.assign(local.nodes[0].data, {
+      sourceRevision: 2,
+      source: { ...source, sql: "SELECT cost" },
+      title: "Changed title",
+      visibleColumns: ["price"],
+    });
+    const copy = { ...structuredClone(local.nodes[0]), id: "unsaved-copy" };
+    const separate = {
+      ...structuredClone(copy),
+      id: "another-result",
+      data: {
+        ...copy.data,
+        resultSetId: crypto.randomUUID(),
+        source: { ...source, sql: "SELECT other" },
+      },
+    };
+    local.nodes.push(copy, separate);
+    localStorage.setItem(
+      draftKey("workspace-a", "first"),
+      JSON.stringify({ baseRevision: 3, document: local }),
+    );
+    await open();
+    const [restored, duplicate, other] = store.board!.document.nodes;
+    for (const node of [restored, duplicate]) {
+      expect(node.data).toMatchObject({
+        resultSetId: snapshot,
+        source,
+        title: "Changed title",
+        visibleColumns: ["price"],
+      });
+      expect(node.data).not.toHaveProperty("sourceRevision");
+    }
+    expect(other.data).toMatchObject({
+      resultSetId: separate.data.resultSetId,
+      source: separate.data.source,
+    });
+  });
+
+  it.each([3, 2])(
+    "repairs only snapshot widths in local drafts at revision %i",
+    async (baseRevision) => {
+      const document = documentWith("unsaved note");
+      document.nodes.push({
+        id: "result",
+        type: "artifact",
+        position: { x: 37, y: 91 },
+        data: {
+          kind: "result",
+          title: "Orders",
+          resultSetId: crypto.randomUUID(),
+          source: { connectionId: crypto.randomUUID(), sql: "SELECT 1" },
+          table: {
+            version: 1,
+            sourceSchema: "saved-schema",
+            columns: {
+              amount: { width: 184.75, format: "currency" },
+              status: { width: 810, label: "Статус" },
+              day: { width: 79, hidden: true },
+            },
+          },
+        },
+      });
+      const expected = structuredClone(document);
+      const columns = expected.nodes[1].data.table!.columns!;
+      columns.amount.width = 185;
+      columns.status.width = 800;
+      columns.day.width = 80;
+      const draft = { baseRevision, document };
+      const parked = { ...draft, createdAt: "2026-10-30T00:00:00Z" };
+      localStorage.setItem(
+        draftKey("workspace-a", "first"),
+        JSON.stringify(draft),
+      );
+      localStorage.setItem(
+        agentDraftKey("workspace-a", "first"),
+        JSON.stringify([parked]),
+      );
+      await open();
+      expect(store.board?.document).toEqual(expected);
+      expect(store.parkedDrafts).toEqual([{ ...parked, document: expected }]);
+      const stale = baseRevision !== boards[0].revision;
+      expect(store.conflict).toBe(stale);
+      await act(async () => store.save());
+      if (stale) expect(changes).toEqual([]);
+      else {
+        expect(boards[0].document).toEqual(expected);
+        expect(changes).toHaveLength(1);
+      }
+    },
+  );
 
   it("keeps drafts and selection separate between workspaces, and saves personal changes with revision protection", async () => {
     localStorage.setItem("miracle:selected-board:workspace-b", "second");

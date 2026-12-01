@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { getGridApi } from "ag-grid-community";
 import type { Cell, ResultSet } from "../src/shared/types";
 import type { TableSpec } from "../src/shared/tableTypes";
 import TableView from "../src/client/board/TableView";
@@ -107,6 +108,85 @@ describe("table snapshot rendering", () => {
     return bodyRows().map((row) => row.querySelector("td")?.textContent);
   }
 
+  it("renders a saved pivot and its formatting in the board grid and allows read-only sorting", async () => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+        unobserve() {}
+      },
+    );
+    const result = resultSet(3);
+    result.columns.push({ id: "period", name: "Период", type: "String" });
+    const rows: Cell[][] = [
+      ["B", "1250.50", "Q1"],
+      ["A", "15", "Q1"],
+      ["A", "20", "Q2"],
+    ];
+    const spec: TableSpec = {
+      ...createTableSpec(result.columns),
+      pivot: {
+        row: "name",
+        column: "period",
+        value: "value",
+        aggregate: "sum",
+      },
+      columns: {
+        name: { label: "Клиент", width: 140 },
+        value: { format: "currency", currency: "RUB" },
+      },
+      frozenColumns: 1,
+    };
+    vi.mocked(api).mockResolvedValue({ result, rows });
+    await act(async () => {
+      await import("../src/client/board/SnapshotTableGrid");
+      root.render(
+        createElement(TableView, {
+          boardGrid: true,
+          result,
+          initialRows: rows,
+          spec,
+        }),
+      );
+    });
+    const headings = () =>
+      [...container.querySelectorAll(".sql-table-column-name")].map(
+        (el) => el.textContent,
+      );
+    await vi.waitFor(() => expect(headings()).toContain("Клиент"));
+    expect(headings()).toEqual(expect.arrayContaining(["Q1", "Q2"]));
+    const grid = getGridApi(
+      container.querySelector<HTMLElement>(".ag-root-wrapper")!,
+    )!;
+    expect(grid.getColumn("name")?.getColDef().pinned).toBe("left");
+    const q1 = grid
+      .getColumns()!
+      .find((col) => col.getColDef().headerName === "Q1")!;
+    expect(
+      grid.getCellValue({
+        rowNode: grid.getDisplayedRowAtIndex(0)!,
+        colKey: q1,
+        useFormatter: true,
+      }),
+    ).toBe("₽1,250.50");
+    expect(container.querySelector("thead")).toBeNull();
+    expect(container.textContent).toContain("Строк: 2");
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="Сортировка: Клиент"]')!
+        .click(),
+    );
+    expect(spec.sort).toBeUndefined();
+    await vi.waitFor(() =>
+      expect(
+        container.querySelector('[aria-label="Сортировка: Клиент"]')
+          ?.textContent,
+      ).toBe("↑"),
+    );
+    expect(uncaught).toEqual([]);
+  });
+
   it("copies the full formatted and filtered table as Markdown, not just its page", async () => {
     const result = resultSet(205);
     const rows: Cell[][] = Array.from({ length: 205 }, (_, index) => [
@@ -133,6 +213,57 @@ describe("table snapshot rendering", () => {
     expect(copied.endsWith("| A204 |")).toBe(true);
     expect(copied.split("\n")).toHaveLength(207);
     expect(copied).not.toContain("Значение");
+  });
+
+  it("saves whole-pixel widths together after resizing snapshot columns", async () => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+        unobserve() {}
+      },
+    );
+    const result = resultSet();
+    const onChange = vi.fn();
+    const spec = createTableSpec(result.columns);
+    spec.columns = { name: { label: "Имя" } };
+    await act(async () => {
+      await import("../src/client/board/SnapshotTableGrid");
+      root.render(
+        createElement(TableView, {
+          boardGrid: true,
+          result,
+          initialRows: [
+            ["A", 1],
+            ["B", 2],
+          ],
+          spec,
+          onChange,
+        }),
+      );
+    });
+    await vi.waitFor(() =>
+      expect(container.querySelector(".ag-root-wrapper")).not.toBeNull(),
+    );
+    const grid = getGridApi(
+      container.querySelector<HTMLElement>(".ag-root-wrapper")!,
+    )!;
+    await act(async () =>
+      grid.setColumnWidths(
+        [
+          { key: "name", newWidth: 160.25 },
+          { key: "value", newWidth: 200.75 },
+        ],
+        true,
+        "uiColumnResized",
+      ),
+    );
+    await vi.waitFor(() => expect(onChange).toHaveBeenCalledOnce());
+    expect(onChange.mock.calls[0][0].columns).toEqual({
+      name: { label: "Имя", width: 160 },
+      value: { width: 201 },
+    });
   });
 
   it("reports clipboard failure instead of claiming a successful Markdown copy", async () => {
@@ -709,31 +840,21 @@ describe("table snapshot rendering", () => {
     expect(spec.sort).toBeUndefined();
   });
 
-  it("keeps schema mismatch errors inside the block and recovers with fresh settings", async () => {
+  it("opens a legacy layout on its stored data and keeps matching column settings", async () => {
     const result = resultSet();
-    const rows: Cell[][] = [["Целая доска", "1"]];
-    const valid = createTableSpec(result.columns);
-    await render(result, rows, { ...valid, sourceSchema: "outdated" });
-    expect(container.querySelector('[role="alert"]')?.textContent).toMatch(
-      /схема.*изменилась/i,
-    );
-    const details = container.querySelector<HTMLDetailsElement>("details");
-    expect(details).not.toBeNull();
-    expect(details?.open).toBe(false);
-    expect(details?.querySelector("pre")?.textContent).toMatch(
-      /схема.*изменилась/i,
-    );
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-      "свойствах блока",
-    );
-    expect(container.querySelector('[role="alert"] button')).toBeNull();
-    expect(container.querySelector("h1")?.textContent).toBe("Доска");
-    expect(uncaught).toEqual([]);
-    await render(result, rows, valid);
+    const oldColumns = [
+      result.columns[0],
+      { ...result.columns[1], name: "Старый столбец" },
+    ];
+    const saved = {
+      ...createTableSpec(oldColumns),
+      columns: { name: { label: "Товар" }, value: { hidden: true } },
+    };
+    await render(result, [["Блокнот", "25"]], saved);
     expect(container.querySelector('[role="alert"]')).toBeNull();
-    expect(container.querySelector("tbody")?.textContent).toContain(
-      "Целая доска",
-    );
+    expect(container.querySelector("thead")?.textContent).toContain("Товар");
+    expect(container.querySelector("tbody")?.textContent).toContain("Блокнот");
+    expect(container.querySelector("tbody")?.textContent).toContain("25");
   });
 
   it("shows a raw pivot conflict and recovery advice without opening error details", async () => {

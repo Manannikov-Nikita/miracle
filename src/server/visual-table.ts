@@ -1,13 +1,19 @@
 import {
   DuckDBInstance,
+  DuckDBScalarFunction,
+  HUGEINT,
+  VARCHAR,
   type DuckDBConnection,
   type DuckDBResultReader,
 } from "@duckdb/node-api";
 import { Decimal } from "decimal.js";
 import { setImmediate as yieldImmediate } from "node:timers/promises";
 import type { Cell, ResultSet } from "../shared/types.js";
+import { isDateColumn } from "../shared/column-types.js";
+import { dateValue } from "../shared/date-values.js";
 import {
   VISUAL_TABLE_LIMITS as limits,
+  VISUAL_TABLE_VALUE_UNSUPPORTED,
   isVisualTableNumeric,
   createResultVisualTable,
   visualTableSourceSchema,
@@ -28,10 +34,13 @@ export interface EvaluateVisualTableInput {
   source?: { result: ResultSet; rows: Cell[][] };
   offset?: number;
   limit?: number;
+  rangeColumns?: string[];
 }
 const quote = (value: string) => `"${value.replaceAll('"', '""')}"`;
 const issue = (message: string, statusCode = 422) =>
   Object.assign(new Error(message), { statusCode });
+const unsupportedValue = (message: string) =>
+  Object.assign(issue(message), { code: VISUAL_TABLE_VALUE_UNSUPPORTED });
 const executionMs = 15000;
 const maxExpressionBytes = 256 * 1024;
 const maxCompiledSqlBytes = 1024 * 1024;
@@ -103,7 +112,7 @@ function release() {
 
 function decimal(value: VisualTableScalar): Decimal {
   if (value === null || !isVisualTableNumeric(value))
-    throw issue(
+    throw unsupportedValue(
       "Число не поддерживается без потери точности. Используйте десятичную строку.",
     );
   const parsed = new Decimal(String(value).trim());
@@ -112,7 +121,7 @@ function decimal(value: VisualTableScalar): Decimal {
     Math.max(0, parsed.e + 1) + parsed.decimalPlaces() > 38 ||
     parsed.decimalPlaces() > 38
   )
-    throw issue(
+    throw unsupportedValue(
       "Число превышает поддерживаемую точность DuckDB: 38 десятичных разрядов.",
     );
   return parsed;
@@ -127,7 +136,7 @@ function numericType(values: Iterable<VisualTableScalar>): string {
     scale = Math.max(scale, parsed.decimalPlaces());
   }
   if (integers + scale > 38)
-    throw issue(
+    throw unsupportedValue(
       "Столбец содержит числа, которые нельзя совместить без потери точности.",
     );
   return `DECIMAL(${Math.max(1, integers + scale)},${scale})`;
@@ -143,7 +152,9 @@ function inputValue(
   }
   if (column.type === "boolean") {
     if (typeof value !== "boolean")
-      throw issue(`«${column.name}»: ожидается логическое значение.`);
+      throw unsupportedValue(
+        `«${column.name}»: ожидается логическое значение.`,
+      );
     return value;
   }
   const text =
@@ -153,7 +164,9 @@ function inputValue(
         ? JSON.stringify(value)
         : String(value);
   if (text.length > limits.cellLength)
-    throw issue(`«${column.name}»: значение превышает 10 000 символов.`);
+    throw unsupportedValue(
+      `«${column.name}»: значение превышает 10 000 символов.`,
+    );
   return text;
 }
 function validateInput(input: EvaluateVisualTableInput) {
@@ -172,9 +185,7 @@ function validateInput(input: EvaluateVisualTableInput) {
   if (table.sourceResultSetId) {
     const source = input.source;
     if (!source || source.result.id !== table.sourceResultSetId)
-      throw issue(
-        "Таблица относится к другому снимку SQL. Выберите актуальный снимок.",
-      );
+      throw issue("Для таблицы переданы данные другого снимка.");
     const { result, rows } = source;
     if (
       !Number.isSafeInteger(result.rowCount) ||
@@ -189,7 +200,7 @@ function validateInput(input: EvaluateVisualTableInput) {
         "Для таблицы допустимы 50 000 строк, 20 MiB и 1 000 000 ячеек. Сократите результат в SQL.",
       );
     if (table.sourceSchema !== visualTableSourceSchema(result.columns))
-      throw issue("Схема снимка изменилась. Создайте таблицу для новой схемы.");
+      throw issue("Столбцы таблицы не соответствуют схеме исходных данных.");
     if (
       rows.length !== result.rowCount ||
       rows.some((row) => row.length !== result.columns.length)
@@ -228,6 +239,8 @@ function compile(
   types: Map<string, string>,
   offset: number,
   limit: number,
+  dateSort: boolean,
+  rangeColumnIds: string[] = [],
 ) {
   const parameters: VisualTableScalar[] = [];
   const bind = (value: VisualTableScalar) => {
@@ -250,7 +263,7 @@ function compile(
   const ctes: string[] = [];
   const addCte = (sql: string) => ctes.push(retainSql(sql));
   addCte(
-    `source AS (\n  SELECT "__row_id", ${table.columns.map((c) => `CAST(${alias.get(c.id)} AS ${types.get(c.id)}) AS ${alias.get(c.id)}`).join(", ")}\n  FROM visual_source\n)`,
+    `source AS (\n  SELECT "__row_id", "__order", ${table.columns.map((c) => `CAST(${alias.get(c.id)} AS ${types.get(c.id)}) AS ${alias.get(c.id)}`).join(", ")}\n  FROM visual_source\n)`,
   );
   let current = "source",
     stage = 0;
@@ -522,6 +535,8 @@ function compile(
     } else sqlValue = bind(value);
     if (column.type === "number")
       checkCommonType([name, sqlValue], `COALESCE(${name}, ${sqlValue})`);
+    if (filter.op === "neq" && filter.includeNull)
+      return `${name} IS DISTINCT FROM ${sqlValue}`;
     return `${name} ${{ eq: "=", neq: "<>", gt: ">", gte: ">=", lt: "<", lte: "<=" }[filter.op]} ${sqlValue}`;
   });
   if (conditions.length) {
@@ -534,18 +549,37 @@ function compile(
     ["WITH\n", ...ctes.flatMap((cte, i) => (i ? [",\n", cte] : [cte])), "\n"],
     maxCompiledSqlBytes,
   );
-  const order = table.sort
-    ? `${alias.get(table.sort.columnId)} ${table.sort.direction.toUpperCase()} NULLS LAST, "__row_id"`
-    : '"__order"';
-  // Numeric original order is separate from row IDs, so UUIDs or :10 cannot change the source order.
-  const rowOrder = table.sort
-    ? order
-    : `(SELECT "__order" FROM visual_source WHERE visual_source."__row_id" = ${current}."__row_id")`;
+  // Use the original numeric row order to keep ties stable across pages.
+  const orderKeys = [];
+  if (table.sort) {
+    const field = `${current}.${alias.get(table.sort.columnId)}`;
+    if (dateSort) orderKeys.push(`${field} IS NULL`);
+    const key = dateSort
+      ? `miracle_date_order(CAST(${field} AS VARCHAR))`
+      : field;
+    orderKeys.push(`${key} ${table.sort.direction.toUpperCase()} NULLS LAST`);
+  }
+  orderKeys.push(`${current}."__order"`);
+  const rowOrder = orderKeys.join(", ");
   const sql = `${prefix}SELECT "__row_id", ${table.columns.map((c) => `${alias.get(c.id)} AS ${quote(c.name)}`).join(", ")}\nFROM ${current}\nORDER BY ${rowOrder}\nLIMIT ${limit} OFFSET ${offset};`;
   const summaries = table.columns.filter(
     (c) => c.summary && c.summary !== "none",
   );
-  const summarySql = `${prefix}SELECT COUNT(*) AS "__count"${summaries.map((c) => `, ${c.summary!.toUpperCase()}(${alias.get(c.id)}) AS ${quote(c.name)}`).join("")} FROM ${current};`;
+  const rangeColumns = table.columns.filter(
+    (c) => c.type === "number" && rangeColumnIds.includes(c.id),
+  );
+  const summaryFields = [
+    'COUNT(*) AS "__count"',
+    ...summaries.map(
+      (c) =>
+        `${c.summary!.toUpperCase()}(${alias.get(c.id)}) AS ${quote(c.name)}`,
+    ),
+    ...rangeColumns.flatMap((c) => [
+      `MIN(${alias.get(c.id)})`,
+      `MAX(${alias.get(c.id)})`,
+    ]),
+  ];
+  const summarySql = `${prefix}SELECT ${summaryFields.join(", ")} FROM ${current};`;
   for (const column of summaries)
     if (column.summary === "avg") checkFloatingOperands(alias.get(column.id)!);
   // DuckDB division/AVG/SQRT/POWER use floating point. Reject operands with
@@ -576,7 +610,7 @@ function compile(
       )
     : undefined;
   joinSql([sql, summarySql, precisionSql ?? ""], maxCompiledSqlBytes);
-  return { sql, summarySql, summaries, parameters, precisionSql };
+  return { sql, summarySql, summaries, rangeColumns, parameters, precisionSql };
 }
 
 function outputScalar(value: unknown, name: string): VisualTableScalar {
@@ -675,7 +709,23 @@ export async function evaluateVisualTable(
       if (timedOut)
         throw issue("Пересчёт таблицы занял слишком много времени.", 408);
     }
-    const plan = compile(table, types, offset, limit);
+    const sortedSourceId = table.columns.find(
+      (c) => c.id === table.sort?.columnId,
+    )?.sourceColumnId;
+    const sortedSource = input.source?.result.columns.find(
+      (c) => c.id === sortedSourceId,
+    );
+    const dateSort =
+      table.sort?.semanticType === "date" ||
+      Boolean(sortedSource && isDateColumn(sortedSource));
+    const plan = compile(
+      table,
+      types,
+      offset,
+      limit,
+      dateSort,
+      input.rangeColumns,
+    );
     instance = await DuckDBInstance.create(":memory:", {
       memory_limit: "128MB",
       threads: "2",
@@ -686,6 +736,30 @@ export async function evaluateVisualTable(
       max_expression_depth: "200",
     });
     connection = await instance.connect();
+    if (dateSort) {
+      const dateOrder = DuckDBScalarFunction.create({
+        name: "miracle_date_order",
+        parameterTypes: [VARCHAR],
+        returnType: HUGEINT,
+        specialHandling: true,
+        mainFunction: (_info, input, output) => {
+          const values = input.getColumnVector(0);
+          for (let i = 0; i < input.rowCount; i++) {
+            const value = values.getItem(i);
+            output.setItem(
+              i,
+              typeof value === "string" ? (dateValue(value) ?? null) : null,
+            );
+          }
+          output.flush();
+        },
+      });
+      try {
+        connection.registerScalarFunction(dateOrder);
+      } finally {
+        dateOrder.destroySync();
+      }
+    }
     if (timedOut)
       throw issue("Пересчёт таблицы занял слишком много времени.", 408);
     await connection.run(
@@ -751,12 +825,22 @@ export async function evaluateVisualTable(
           outputScalar(summary[index + 1], column.name),
         ]),
       );
+      const ranges: NonNullable<VisualTableResult["ranges"]> =
+        Object.create(null);
+      plan.rangeColumns.forEach((column, index) => {
+        const start = 1 + plan.summaries.length + 2 * index;
+        const min = summary[start],
+          max = summary[start + 1];
+        if (min !== null && max !== null)
+          ranges[column.id] = { min: String(min), max: String(max) };
+      });
       if (timedOut)
         throw issue("Пересчёт таблицы занял слишком много времени.", 408);
       return {
         columns: table.columns,
         rows,
         summaries,
+        ...(plan.rangeColumns.length && { ranges }),
         sourceRowCount: rowCount,
         totalRowCount: Number(summary[0]),
         offset,

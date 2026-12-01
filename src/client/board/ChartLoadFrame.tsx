@@ -7,14 +7,12 @@ export default function ChartLoadFrame({
   busy,
   children,
   inlineSkeleton = false,
-  refreshing = false,
   spec,
   count,
 }: {
   busy: boolean;
   children?: ReactNode;
   inlineSkeleton?: boolean;
-  refreshing?: boolean;
 } & Pick<ChartSkeletonProps, "spec" | "count">) {
   const overview = useContext(BoardChartOverviewContext);
   return (
@@ -36,9 +34,7 @@ export default function ChartLoadFrame({
             <ChartSkeleton spec={spec} count={count} />
           )}
           <span className="chart-load-announcement" role="status">
-            {refreshing || children
-              ? "Обновление графика…"
-              : "Загрузка графика…"}
+            Загрузка графика…
           </span>
         </>
       )}

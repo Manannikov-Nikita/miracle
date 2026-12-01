@@ -129,6 +129,18 @@ export default function ChartTypePicker({
   const { kind: value, orientation } = spec;
   function changeKind(kind: ChartSpec["kind"]) {
     if (kind === value) return;
+    if (spec.countRows && (kind === "histogram" || kind === "scatter")) {
+      const numeric = columns.find(isNumericColumn);
+      if (numeric)
+        onChange({
+          ...spec,
+          countRows: undefined,
+          kind,
+          x: numeric.id,
+          y: kind === "scatter" ? [numeric.id] : [],
+        });
+      return;
+    }
     if (kind !== "histogram" && value !== "histogram") {
       onChange({ ...spec, kind });
       return;
@@ -202,7 +214,11 @@ export default function ChartTypePicker({
                   className="board-chart-type-option"
                   key={kind}
                   value={kind}
-                  disabled={disabled}
+                  disabled={
+                    disabled ||
+                    ((kind === "histogram" || kind === "scatter") &&
+                      !columns.some(isNumericColumn))
+                  }
                   textValue={label}
                   aria-label={label}
                   title={label}

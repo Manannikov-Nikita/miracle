@@ -1,5 +1,18 @@
 import type { Cell, Column } from "./types.js";
 
+export const tableColumnWidths = {
+  snapshot: { min: 80, max: 800 },
+  visual: { min: 60, max: 2000 },
+} as const;
+
+export function normalizeTableColumnWidth(
+  width: number,
+  limits: { min: number; max: number },
+): number | undefined {
+  if (!Number.isFinite(width)) return undefined;
+  return Math.min(limits.max, Math.max(limits.min, Math.round(width)));
+}
+
 export type TableColor = "green" | "yellow" | "red" | "blue" | "purple";
 export type TableAggregate = "sum" | "avg" | "min" | "max" | "count";
 export type TableFormat =

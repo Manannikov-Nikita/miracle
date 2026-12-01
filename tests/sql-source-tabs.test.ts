@@ -150,7 +150,12 @@ describe("chart source SQL tabs", () => {
       workspaceId: "source-tab-test",
       connections,
       activeConnectionId: "trino",
-      metadata: createMetadataStore(async <T>() => ({ items: [] }) as T),
+      metadata: createMetadataStore(
+        async <T>(path: string) =>
+          (path.endsWith("/functions")
+            ? { functions: [], aggregateCombinators: [] }
+            : { items: [] }) as T,
+      ),
       onConnectionChange: vi.fn(),
       onSourceConsumed: vi.fn(),
       onSavedConsumed: vi.fn(),
@@ -355,7 +360,7 @@ describe("chart source SQL tabs", () => {
     await renderPane(sync);
     await readyEditor();
     await act(async () => {
-      await sync.prepare();
+      await sync.prepare({ editorDocumentId: sync.editorTabs()[0].id });
     });
     await editSql("select dirty");
     const backend = vi.mocked(fetch).getMockImplementation()!;
@@ -461,6 +466,7 @@ describe("chart source SQL tabs", () => {
     );
     await readyEditor();
     await clickTab("draft.sql");
+    const editingModel = editor().dataset.modelPath;
     const documents = await (await fetch("/api/editor-documents")).json();
     const current = documents.find(
       (doc: { id: string }) => doc.id === "existing",
@@ -482,7 +488,116 @@ describe("chart source SQL tabs", () => {
       });
     });
     expect(editorValue()).toBe("select queued_input");
-    expect(container.textContent).toContain("Ваш черновик сохранён");
+    expect(editor().dataset.modelPath).toBe(editingModel);
+    const draftId = sync.context().editorDocumentId;
+    expect(draftId).toBeTruthy();
+    expect(draftId).not.toBe("existing");
+    await act(async () => {
+      await sync.prepare({ editorDocumentId: draftId });
+    });
+    expect(container.textContent).not.toContain("Разрешите конфликт SQL");
+    expect(container.textContent).not.toContain("Загрузить серверную версию");
+    await clickTab("draft.sql");
+    expect(editorValue()).toBe("select agent_update");
+    expect(editor().dataset.modelPath).not.toBe(editingModel);
+  });
+  it("follows the active draft when preparing an editor during reconnect", async () => {
+    seed("draft.sql");
+    const sync = new ProjectSync();
+    await renderPane(sync);
+    await readyEditor();
+    await clickTab("draft.sql");
+    await editSql("select during_reconnect");
+    const backend = vi.mocked(fetch).getMockImplementation()!;
+    const docs = await (await fetch("/api/editor-documents")).json();
+    const remote = docs.find((doc: { id: string }) => doc.id === "existing");
+    let finishRefresh!: () => void;
+    const refreshing = new Promise<void>((resolve) => {
+      finishRefresh = resolve;
+    });
+    vi.mocked(fetch).mockImplementation(async (url, options) => {
+      if (url === "/api/editor-documents" && !options?.method) {
+        await refreshing;
+        return Response.json([
+          { ...remote, revision: remote.revision + 1, sql: "select elsewhere" },
+        ]);
+      }
+      return backend(url, options);
+    });
+    await act(async () => {
+      sync.rehydrate();
+      const prepared = sync.prepare({ editorDocumentId: "existing" });
+      finishRefresh();
+      const target = await prepared;
+      expect(target.editorDocumentId).toBeTruthy();
+      expect(target.editorDocumentId).not.toBe("existing");
+    });
+    expect(editorValue()).toBe("select during_reconnect");
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("keeps an ongoing native file save bound to the local SQL after an external edit", async () => {
+    const sync = new ProjectSync();
+    const path = "docs/example.sql";
+    await openProjectFile(path, "select original", sync);
+    const originalId = sync.editorTabs().find((t) => t.path === path)!.id;
+    await act(async () => {
+      await sync.prepare({ editorDocumentId: originalId });
+    });
+    await editSql("select mine");
+    const backend = vi.mocked(fetch).getMockImplementation()!;
+    const docs = await (await fetch("/api/editor-documents")).json();
+    const remote = docs.find((doc: { id: string }) => doc.id === originalId);
+    let finishFileSave!: () => void;
+    const saving = new Promise<void>((resolve) => {
+      finishFileSave = resolve;
+    });
+    vi.mocked(fetch).mockImplementation(async (url, options) => {
+      if (
+        String(url).startsWith("/api/project/file?") &&
+        options?.method === "PUT"
+      ) {
+        const { content } = JSON.parse(String(options.body));
+        expect(content).toBe("select mine");
+        await saving;
+        return Response.json({
+          ...projectFile(path, content),
+          revision: "disk-v2",
+        });
+      }
+      return backend(url, options);
+    });
+    let save!: Promise<unknown>;
+    await act(async () => {
+      save = sync.prepare({ filePaths: [path] });
+      sync.emit({
+        id: 4,
+        type: "editor.updated",
+        data: {
+          ...remote,
+          revision: remote.revision + 1,
+          sql: "select elsewhere",
+        },
+      });
+    });
+    const native = sync.editorTabs().find((t) => t.path === path);
+    expect(native?.id).not.toBe(originalId);
+    expect(editorValue()).toBe("select mine");
+    await act(async () => {
+      finishFileSave();
+      await save;
+    });
+    expect(projectDrafts()).toContainEqual(
+      expect.objectContaining({
+        id: native!.id,
+        content: "select mine",
+        savedContent: "select mine",
+        revision: "disk-v2",
+      }),
+    );
+    expect(
+      sync.editorTabs().find((t) => t.id === originalId)?.path,
+    ).toBeUndefined();
   });
   it("pauses a pending SQL autosave and an open save dialog until the claim is released", async () => {
     seed("draft.sql", { queryId: "saved-query", revision: 1 });
@@ -2476,6 +2591,41 @@ describe("chart source SQL tabs", () => {
     ).toContain("select preserved_local_edit");
   });
 
+  it("reopens the same saved copy when another window restores the same SQL draft", async () => {
+    const recovery = `miracle:sql-recovery:${props.workspaceId}`;
+    const draft = {
+      id: crypto.randomUUID(),
+      name: "query_1.sql",
+      sql: "select recovered_text",
+      connectionId: "trino",
+      documentRevision: 2,
+    };
+    async function openRecoveredWindow() {
+      localStorage.setItem(recovery, JSON.stringify([draft]));
+      localStorage.setItem(`${recovery}:active`, draft.id);
+      const sync = new ProjectSync();
+      await renderPane(sync);
+      await readyEditor();
+      expect(editorValue()).toBe(draft.sql);
+      await act(async () => {
+        await sync.prepare();
+      });
+      return sync.context().editorDocumentId;
+    }
+
+    const first = await openRecoveredWindow();
+    expect(first).toBeTruthy();
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    const reopened = await openRecoveredWindow();
+    expect(tabs()).toHaveLength(1);
+    expect(reopened).toBe(first);
+    const saved = await (await fetch("/api/editor-documents")).json();
+    expect(saved).toEqual([
+      expect.objectContaining({ id: first, sql: draft.sql }),
+    ]);
+  });
+
   it("opens the literal chart title and its pinned SQL and query context", async () => {
     await render({ source, name: "Выручка / месяц" });
     expect(activeTab()).toBe("Выручка / месяц");
@@ -2564,6 +2714,47 @@ describe("chart source SQL tabs", () => {
     expect(editorValue()).toBe("select unsaved_draft");
     expect(props.onSavedConsumed).toHaveBeenCalledOnce();
   });
+  it("restores an unsaved native file when its synchronized SQL changed while the window was closed", async () => {
+    const path = "docs/native.sql";
+    const id = "native-editor";
+    const file = projectFile(path, "select my_file_text");
+    localStorage.setItem(
+      `miracle:project-files:${props.workspaceId}`,
+      JSON.stringify([{ ...file, id, savedContent: "select disk" }]),
+    );
+    localStorage.setItem(`${storage}:imported`, "1");
+    vi.mocked(fetch).mockResolvedValueOnce(
+      Response.json([
+        {
+          id,
+          name: "native.sql",
+          sql: "select remote",
+          connectionId: "trino",
+          revision: 4,
+          updatedAt: "now",
+        },
+      ]),
+    );
+    const sync = new ProjectSync();
+    await renderPane(sync);
+    await readyEditor();
+    expect(editorValue()).toBe("select my_file_text");
+    const native = sync.editorTabs().find((tab) => tab.path === path)!;
+    expect(native.id).not.toBe(id);
+    expect(sync.editorTabs().find((t) => t.id === id)?.path).toBeUndefined();
+    expect(projectDrafts()).toContainEqual(
+      expect.objectContaining({
+        id: native.id,
+        content: "select my_file_text",
+        savedContent: "select disk",
+      }),
+    );
+    expect(
+      vi
+        .mocked(fetch)
+        .mock.calls.some(([, options]) => options?.method === "PUT"),
+    ).toBe(false);
+  });
   it("preserves recovered connection and context edits when a newer server document has identical SQL", async () => {
     const document = {
       id: "context-recovery",
@@ -2593,10 +2784,12 @@ describe("chart source SQL tabs", () => {
       ]),
     );
     await render();
-    expect(activeTab()).toBe("my-name.sql");
+    expect(activeTab()).toContain("my-name.sql");
     await openContextDialog();
     expect(context("База запроса")).toBe("my-draft-database");
     await closeContextDialog();
-    expect(container.textContent).toContain("Ваш черновик сохранён");
+    expect(container.textContent).not.toContain("Загрузить серверную версию");
+    await clickTab("server.sql");
+    expect(editorValue()).toBe(document.sql);
   });
 });

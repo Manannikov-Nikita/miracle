@@ -81,6 +81,7 @@ export interface SchemaTable {
 export interface SqlFunction {
   name: string;
   isAggregate: boolean;
+  isWindow?: boolean;
   description?: string;
   syntax?: string;
 }
@@ -159,6 +160,8 @@ export type {
 } from "./chart-mark-style.js";
 export interface ChartSpec {
   kind: ChartKind;
+  /** Count rows for each category and optional breakdown instead of binding a numeric metric. */
+  countRows?: boolean;
   /** Number of equal-width histogram intervals; omit for automatic binning. */
   binCount?: number;
   /** A composed chart uses the same mark for all breakdowns of a metric. */
@@ -190,6 +193,9 @@ export interface ChartSpec {
 }
 export interface BoardNodeData {
   title: string;
+  subtitle?: string;
+  titleFontSize?: number;
+  subtitleFontSize?: number;
   kind: "result" | "note" | "markdown" | "shape" | "text" | "image" | "table";
   visualTable?: VisualTableSpec;
   visualTableEnabled?: boolean;
@@ -200,7 +206,6 @@ export interface BoardNodeData {
   color?: string;
   resultSetId?: string;
   source?: QuerySource;
-  sourceRevision?: number;
   view?: "table" | "chart" | "custom";
   chart?: ChartSpec;
   customChart?: CustomChartSpec;

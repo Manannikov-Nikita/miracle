@@ -14,6 +14,11 @@ import {
   boardValuesEqual,
   mergeBoardDocuments,
 } from "../shared/board-merge.js";
+import {
+  hasBoardCardHeading,
+  isBoardChartCard,
+  withBoardTableTitles,
+} from "../shared/board-card-heading.js";
 import { CHART_POINT_LIMIT } from "../shared/chart-appearance.js";
 import { DEFAULT_CHART_SIZE, firstChartFrame } from "../shared/chart-size.js";
 import { getNodeVisualBounds } from "../shared/board-geometry.js";
@@ -45,13 +50,6 @@ import type {
 
 const name = z.string().trim().min(1).max(200);
 const slideId = presentationSlideSchema.shape.id;
-const boardDto = (r: any): Board => ({
-  id: r.id,
-  name: r.name,
-  revision: r.revision,
-  document: r.document,
-  updatedAt: new Date(r.updated_at).toISOString(),
-});
 const queryDto = (r: any): QueryDocument => ({
   id: r.id,
   name: r.name,
@@ -62,7 +60,7 @@ const queryDto = (r: any): QueryDocument => ({
 // Only creation commands supply dimensions. Full document saves preserve exact
 // geometry for undo, copies and legacy nodes whose dimensions were omitted.
 function withNewChartSize(node: BoardNode): BoardNode {
-  if (node?.data?.kind !== "result" || node.data.view !== "chart") return node;
+  if (!node?.data || !isBoardChartCard(node.data)) return node;
   const {
     width = DEFAULT_CHART_SIZE.width,
     height = DEFAULT_CHART_SIZE.height,
@@ -236,10 +234,67 @@ export class WorkspaceOperations {
         updatedAt: new Date(r.updated_at).toISOString(),
       }));
   }
-  board(id: string): Board {
+  private boardDto(row: any): Board {
+    return {
+      id: row.id,
+      name: row.name,
+      revision: row.revision,
+      document: this.store.readBoardDocument(row.document),
+      updatedAt: new Date(row.updated_at).toISOString(),
+    };
+  }
+  private writeBoardDocument(
+    document: BoardDocument,
+    existing: BoardNode[],
+  ): BoardDocument {
+    const pinned = new Map(
+      existing
+        .filter((node) => node.data.kind === "result" && node.data.resultSetId)
+        .map((node) => [node.id, node.data]),
+    );
+    const newResults = new Set<string>();
+    for (const { id, data } of document.nodes) {
+      const resultId = data.visualTable?.sourceResultSetId ?? data.resultSetId;
+      if (data.kind === "result" && resultId && !pinned.has(id))
+        newResults.add(resultId);
+    }
+    const sources = this.store.resultSources(newResults);
+    const nodes = document.nodes.map((node) => {
+      const data = node.data,
+        old = pinned.get(node.id);
+      const sheetId = data.visualTable?.sourceResultSetId;
+      if (
+        old &&
+        (data.kind !== "result" ||
+          data.resultSetId !== old.resultSetId ||
+          (sheetId && sheetId !== old.resultSetId) ||
+          !boardValuesEqual(data.source, old.source))
+      )
+        throw problem(
+          400,
+          "У таблицы сохраняются исходные данные и SQL. Добавьте новый результат отдельной карточкой.",
+        );
+      if (data.kind !== "result") return node;
+      const { sourceRevision, ...settings } = data;
+      // A pasted legacy sheet owns its original result, just like a reopened one.
+      const resultSetId = sheetId ?? data.resultSetId;
+      if (!resultSetId || old)
+        return sourceRevision === undefined
+          ? node
+          : { ...node, data: settings };
+      const source = sources.get(resultSetId);
+      if (!source) throw problem(400, "Результат блока не найден");
+      return { ...node, data: { ...settings, resultSetId, source } };
+    });
+    return withBoardTableTitles({ ...document, nodes }, existing);
+  }
+  private boardRow(id: string) {
     const row = this.db.query("SELECT * FROM boards WHERE id=?1", [id]).rows[0];
     if (!row) throw problem(404, "Доска не найдена");
-    return boardDto(row);
+    return row;
+  }
+  board(id: string): Board {
+    return this.boardDto(this.boardRow(id));
   }
   boardAtRevision(id: string, revision: number): Board {
     const current = this.board(id);
@@ -254,7 +309,8 @@ export class WorkspaceOperations {
         "Версия доски недоступна. Прочитайте доску заново",
         "REVISION_CONFLICT",
       );
-    return JSON.parse(row.payload) as Board;
+    const board = JSON.parse(row.payload) as Board;
+    return { ...board, document: this.store.readBoardDocument(board.document) };
   }
   private customChartIdentity(boardId: string, nodeId: string) {
     const node = this.board(boardId).document.nodes.find(
@@ -302,15 +358,11 @@ export class WorkspaceOperations {
         throw problem(400, "Изображение блока не найдено");
     }
     this.db.query("DELETE FROM board_result_refs WHERE board_id=?1", [id]);
-    const ids = [
-      ...new Set(
-        document.nodes.flatMap((n) =>
-          [n.data.resultSetId, n.data.visualTable?.sourceResultSetId].filter(
-            (id): id is string => !!id,
-          ),
-        ),
-      ),
-    ];
+    const ids = new Set(
+      document.nodes
+        .map((node) => node.data.resultSetId)
+        .filter((id): id is string => !!id),
+    );
     for (const resultId of ids) {
       const r = this.db.query(
         "SELECT id,row_count,columns,byte_count FROM result_sets WHERE id=?1",
@@ -327,13 +379,14 @@ export class WorkspaceOperations {
           409,
           "Дождитесь завершения или остановите пакет перед добавлением результата на доску",
         );
-      for (const node of document.nodes.filter(
-        (node) =>
-          node.data.resultSetId === resultId && node.data.view === "chart",
-      )) {
-        // Histograms bin the source locally; the raw rows are read through /table.
+      for (const node of document.nodes) {
+        if (node.data.view !== "chart" || node.data.resultSetId !== resultId)
+          continue;
+        // A transformed sheet or histogram can reduce a larger source to a few marks.
         if (
           node.data.chart?.kind === "histogram" ||
+          node.data.chart?.countRows ||
+          node.data.visualTable ||
           node.data.table ||
           node.data.visibleColumns
         )
@@ -387,10 +440,10 @@ export class WorkspaceOperations {
       request,
       () => {
         const initial = request.document ?? emptyPresentationDocument();
-        const document = {
-          ...initial,
-          nodes: initial.nodes.map(withNewChartSize),
-        };
+        const document = this.writeBoardDocument(
+          { ...initial, nodes: initial.nodes.map(withNewChartSize) },
+          [],
+        );
         if (b.kind !== undefined && b.kind !== boardKind(document))
           throw problem(
             400,
@@ -417,7 +470,7 @@ export class WorkspaceOperations {
           [id, b.name, document],
         ).rows[0];
         this.refs(id, document);
-        const board = boardDto(row);
+        const board = this.boardDto(row);
         this.store.publish("board.updated", id, board);
         return board;
       },
@@ -501,24 +554,10 @@ export class WorkspaceOperations {
             "Затронутый объект доски изменён. Прочитайте его заново",
             "REVISION_CONFLICT",
           );
-        const document = boardDocumentSchema.parse({
-          ...merged.document,
-          nodes: merged.document.nodes.map((node) => {
-            const old = current.document.nodes.find((n) => n.id === node.id);
-            return old && !boardValuesEqual(old.data.source, node.data.source)
-              ? {
-                  ...node,
-                  data: {
-                    ...node.data,
-                    sourceRevision: Math.max(
-                      (old.data.sourceRevision ?? 0) + 1,
-                      node.data.sourceRevision ?? 0,
-                    ),
-                  },
-                }
-              : node;
-          }),
-        });
+        const document = this.writeBoardDocument(
+          boardDocumentSchema.parse(merged.document),
+          current.document.nodes,
+        );
         checkBoardSize(document);
         const nextName =
           b.name !== undefined && b.name !== base.name ? b.name : current.name;
@@ -528,7 +567,7 @@ export class WorkspaceOperations {
         ).rows[0];
         if (!row) throw problem(409, "Доска изменена", "REVISION_CONFLICT");
         this.refs(id, document);
-        const board = boardDto(row);
+        const board = this.boardDto(row);
         this.store.publish("board.updated", id, board);
         return board;
       },
@@ -590,7 +629,9 @@ export class WorkspaceOperations {
   ) {
     const { id, baseRevision, mutationId } = request;
     return this.store.once(`board-spatial:${id}`, mutationId, request, () => {
-      const current = this.board(id);
+      const stored = this.boardRow(id);
+      const storedDocument: BoardDocument = stored.document;
+      const current = this.boardDto(stored);
       if (current.revision !== baseRevision)
         throw problem(
           409,
@@ -602,7 +643,9 @@ export class WorkspaceOperations {
         transform(current).map((node) => [node.id, node]),
       );
       const changed = new Map<string, BoardNode>();
-      const nodes = current.document.nodes.map((node) => {
+      // Apply geometry to the persisted nodes. A legacy document can still hold
+      // both snapshot references until an ordinary content save reconciles them.
+      const nodes = storedDocument.nodes.map((node) => {
         const next = geometry.get(node.id);
         if (
           !next ||
@@ -639,7 +682,7 @@ export class WorkspaceOperations {
           id: idOfNode,
         })),
       );
-      const document = { ...current.document, nodes };
+      const document = { ...storedDocument, nodes };
       checkBoardSize(document);
       // Geometry never changes result/image references, links or metadata.
       const row = this.db.query(
@@ -647,7 +690,7 @@ export class WorkspaceOperations {
         [id, document, current.revision],
       ).rows[0];
       if (!row) throw problem(409, "Доска изменена", "REVISION_CONFLICT");
-      const board = boardDto(row);
+      const board = this.boardDto(row);
       this.store.publish("board.updated", id, board);
       return {
         id,
@@ -751,7 +794,7 @@ export class WorkspaceOperations {
               .parse(op.patch);
             const data = { ...node.data, ...patch.data };
             const frame =
-              data.kind === "result" &&
+              hasBoardCardHeading(data) &&
               patch.data?.view === "chart" &&
               patch.width === undefined &&
               patch.height === undefined &&

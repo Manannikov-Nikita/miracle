@@ -28,6 +28,7 @@ import type {
   AgentTurn,
 } from "../../shared/agents.js";
 import type { QueryRun, QuerySource, ResultSet } from "../../shared/types.js";
+import { boardCardLabel } from "../../shared/board-card-heading.js";
 import {
   boardAgentInstructions,
   compactBoardContext,
@@ -678,7 +679,7 @@ export class AgentManager {
             "Выбранный блок больше не существует на этой доске. Выберите его заново",
             "INVALID_BOARD_REFERENCE",
           );
-        return { id, title: node.data.title };
+        return { id, title: boardCardLabel(node.data) };
       });
     }
     if (b.context.boardEdges?.length) {
@@ -1201,7 +1202,7 @@ export class AgentManager {
             const data = patch.data;
             if (!data) return false;
             if (
-              ["source", "sourceRevision", "resultSetId"].some((field) =>
+              ["source", "resultSetId"].some((field) =>
                 Object.hasOwn(data, field),
               )
             )

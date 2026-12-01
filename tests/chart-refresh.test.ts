@@ -41,12 +41,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
-function render(
-  id: string,
-  refreshing = false,
-  spec = chart,
-  overview = false,
-) {
+function render(id: string, spec = chart, overview = false) {
   return act(async () =>
     root.render(
       createElement(
@@ -54,7 +49,6 @@ function render(
         { value: overview },
         createElement(ResultView, {
           id,
-          refreshing,
           chart: spec,
           view: "chart",
         }),
@@ -96,20 +90,16 @@ it("keeps the snapshot and legend selection across board detail changes", async 
   snapshot.rows = snapshot.rows.map(([x, y]) => [x, y, 5]);
   vi.mocked(getResultRows).mockResolvedValueOnce(snapshot);
   vi.mocked(api).mockResolvedValueOnce(snapshot);
-  await render("first", false, spec);
+  await render("first", spec);
   const button = () =>
     host.querySelector<HTMLButtonElement>('.bk-legend button[title="План"]');
   await act(async () => button()!.click());
   const reads = vi.mocked(api).mock.calls.length;
-  await render("first", false, spec, true);
+  await render("first", spec, true);
   expect(host.querySelector('.bk-chart-thumbnail[role="img"]')).not.toBeNull();
   expect(host.querySelector(".bk-legend")).toBeNull();
   expect(plot()).toBeNull();
-  await render("first", true, spec, true);
-  expect(loading()).not.toBeNull();
-  expect(host.querySelector(".bk-chart-thumbnail")).not.toBeNull();
-  expect(host.querySelector(".chart-skeleton")).toBeNull();
-  await render("first", false, spec);
+  await render("first", spec);
   expect(plot()).not.toBeNull();
   expect(button()!.getAttribute("aria-pressed")).toBe("false");
   expect(getResultRows).toHaveBeenCalledOnce();
@@ -121,7 +111,7 @@ it("uses a lightweight status before the first thumbnail and clears it for an em
   const empty = page("empty", 0);
   vi.mocked(getResultRows).mockReturnValueOnce(metadata.promise);
   vi.mocked(api).mockResolvedValueOnce(empty);
-  await render("empty", false, chart, true);
+  await render("empty", chart, true);
   expect(status()).toContain("Загрузка графика");
   expect(host.querySelector(".chart-skeleton")).toBeNull();
   await act(async () => metadata.resolve(empty));
@@ -130,7 +120,7 @@ it("uses a lightweight status before the first thumbnail and clears it for an em
   expect(host.querySelector(".bk-chart-thumbnail")).toBeNull();
 });
 
-it("shows loading feedback through running SQL, new metadata and full rows, and discards superseded reads", async () => {
+it("shows loading feedback through metadata and full rows, and discards superseded reads", async () => {
   const firstRead = Promise.withResolvers<ResultPage>();
   vi.mocked(getResultRows).mockReturnValueOnce(firstRead.promise);
   const first = page("first", 1);
@@ -143,9 +133,6 @@ it("shows loading feedback through running SQL, new metadata and full rows, and 
   expect(original?.getAttribute("aria-label")).toContain("1 строк");
   expectReady();
 
-  await render("first", true);
-  expectSkeleton();
-  expect(status()).toContain("Обновление графика");
   const secondRead = Promise.withResolvers<ResultPage>();
   const secondRows = Promise.withResolvers<ResultPage>();
   vi.mocked(getResultRows).mockReturnValueOnce(secondRead.promise);
@@ -192,26 +179,7 @@ it("ends loading on failed rows and retries the current snapshot", async () => {
   expect(plot()?.getAttribute("aria-label")).toContain("2 строк");
 });
 
-it("keeps the previous chart when a SQL run stops without a new snapshot, and ignores superseded metadata errors", async () => {
-  const first = page("first", 1);
-  first.result.columns.push({ id: "plan", name: "План", type: "Float64" });
-  first.rows = first.rows.map((row) => [...row, 100]);
-  const twoSeries = { ...chart, y: ["y", "plan"] };
-  vi.mocked(getResultRows).mockResolvedValueOnce(first);
-  vi.mocked(api).mockResolvedValueOnce(first);
-  await render("first", false, twoSeries);
-  const original = plot();
-  const plan = () =>
-    host.querySelector<HTMLButtonElement>('.bk-legend button[title="План"]');
-  await act(async () => plan()!.click());
-  expect(plan()!.getAttribute("aria-pressed")).toBe("false");
-  await render("first", true, twoSeries);
-  expectSkeleton();
-  await render("first", false, twoSeries);
-  expectReady();
-  expect(plot()).toBe(original);
-  expect(plan()!.getAttribute("aria-pressed")).toBe("false");
-
+it("ignores superseded metadata errors when opening another result", async () => {
   const obsolete = Promise.withResolvers<ResultPage>();
   vi.mocked(getResultRows).mockReturnValueOnce(obsolete.promise);
   await render("obsolete");
@@ -226,7 +194,7 @@ it("keeps the previous chart when a SQL run stops without a new snapshot, and ig
 });
 
 it.each(["metadata", "rows"] as const)(
-  "shows refresh feedback after a previous %s error and restores the retry action on cancellation",
+  "offers a retry after a %s read error",
   async (stage) => {
     const first = page("first", 1);
     const failure = new Error("saved snapshot unavailable");
@@ -242,13 +210,6 @@ it.each(["metadata", "rows"] as const)(
     );
     expect(host.querySelector(".chart-skeleton")).toBeNull();
 
-    await render("first", true);
-    expectSkeleton();
-    const staleRetry = host.querySelector('[role="alert"] button');
-    if (staleRetry) expect(staleRetry.closest("[inert]")).not.toBeNull();
-    await render("first");
-    expect(loading()).toBeNull();
-    expect(host.querySelector(".chart-skeleton")).toBeNull();
     const retry = host.querySelector<HTMLButtonElement>(
       '[role="alert"] button',
     );
@@ -289,7 +250,7 @@ it.each([
   ["heatmap", ["cell"]],
   ["scatter", ["point"]],
 ] as const)(
-  "keeps the %s silhouette through metadata, data and SQL refresh",
+  "keeps the %s silhouette while loading metadata and rows",
   async (kind, marks) => {
     vi.stubGlobal(
       "ResizeObserver",
@@ -322,7 +283,7 @@ it.each([
       for (const svg of host.querySelectorAll(".chart-skeleton"))
         expect(svg.getAttribute("data-kind")).toBe(kind);
     };
-    await render("first", false, spec);
+    await render("first", spec);
     assertMarks();
     await act(async () => metadata.resolve(snapshot));
     assertMarks();
@@ -330,18 +291,6 @@ it.each([
     expect(
       host.querySelector(`.bk-chart[data-kind="${kind}"] svg[role="img"]`),
     ).not.toBeNull();
-    expect(host.querySelector(".chart-skeleton")).toBeNull();
-    await render("first", true, spec);
-    assertMarks();
-    if (kind === "heatmap")
-      expect(
-        host.querySelectorAll('[data-skeleton-mark="cell"] rect'),
-      ).toHaveLength(18);
-    if (kind === "sparkline")
-      expect(
-        host.querySelectorAll('[data-skeleton-mark="sparkline"]'),
-      ).toHaveLength(2);
-    await render("first", false, spec);
     expect(host.querySelector(".chart-skeleton")).toBeNull();
   },
 );
@@ -355,7 +304,7 @@ it("follows a changed chart configuration while replacement metadata is pending"
   vi.mocked(getResultRows).mockReturnValueOnce(new Promise(() => {}));
   await render("next");
   expect(host.querySelector('[data-skeleton-mark="line"]')).toBeTruthy();
-  await render("next", false, { ...chart, kind: "heatmap" });
+  await render("next", { ...chart, kind: "heatmap" });
   expect(host.querySelector('[data-skeleton-mark="cell"] rect')).toBeTruthy();
   expect(host.querySelector('[data-skeleton-mark="line"]')).toBeNull();
 });
@@ -366,7 +315,7 @@ it("bounds a cold heatmap even when metadata describes a large source table", as
   metadata.total = 40000;
   vi.mocked(getResultRows).mockResolvedValueOnce(metadata);
   vi.mocked(api).mockReturnValueOnce(new Promise(() => {}));
-  await render("large", false, { ...chart, kind: "heatmap", y: ["y", "plan"] });
+  await render("large", { ...chart, kind: "heatmap", y: ["y", "plan"] });
   const cells = host.querySelectorAll(
     '[data-skeleton-mark="cell"] rect',
   ).length;
@@ -374,40 +323,8 @@ it("bounds a cold heatmap even when metadata describes a large source table", as
   expect(cells).toBeLessThanOrEqual(64);
 });
 
-it("follows visible composed metric styles and configured colors during a refresh", async () => {
-  const data = page("first", 5);
-  data.result.columns.push({ id: "plan", name: "План", type: "Float64" });
-  data.rows = data.rows.map((row) => [...row, 100]);
-  vi.mocked(getResultRows).mockResolvedValueOnce(data);
-  vi.mocked(api).mockResolvedValueOnce(data);
-  const spec: ChartSpec = {
-    ...chart,
-    kind: "composed",
-    y: ["y", "plan"],
-    metricStyles: { y: "line", plan: "area" },
-    seriesColors: { '["y",null,null]': "#eeaa11" },
-  };
-  await render("first", false, spec);
-  await act(async () =>
-    host
-      .querySelector<HTMLButtonElement>('.bk-legend button[title="План"]')!
-      .click(),
-  );
-  await render("first", true, spec);
-  expect(
-    host.querySelector(
-      '[data-skeleton-mark="area"], [data-skeleton-mark="bar"]',
-    ),
-  ).toBeNull();
-  expect(
-    host
-      .querySelector('[data-skeleton-mark="line"] path')
-      ?.getAttribute("stroke"),
-  ).toBe("#eeaa11");
-});
-
 it.each(["vertical", "horizontal"] as const)(
-  "restores the same %s stacked SVG after refresh with its legend, sums and colors",
+  "renders a %s stacked SVG with its legend, sums and colors",
   async (orientation) => {
     vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(650);
     vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(380);
@@ -429,7 +346,7 @@ it.each(["vertical", "horizontal"] as const)(
       orientation,
       seriesColors: { '["y","region","Юг"]': "#f7aa11" },
     };
-    await render("saved-stack", false, spec);
+    await render("saved-stack", spec);
     expectReady();
     const original = plot();
     expect(original?.getAttribute("viewBox")).toBe("0 0 650 380");
@@ -442,13 +359,6 @@ it.each(["vertical", "horizontal"] as const)(
     )!;
     await act(async () => south.click());
     expect(totals()).toEqual(expect.arrayContaining(["13", "8"]));
-    await render("saved-stack", true, spec);
-    expectSkeleton();
-    expect(
-      host.querySelectorAll('[data-skeleton-mark="bar"] rect'),
-    ).toHaveLength(2);
-    expect(host.querySelector(".bk-stack-total, .bk-bar")).toBeNull();
-    await render("saved-stack", false, spec);
     expectReady();
     expect(plot()).toBe(original);
     expect(south.getAttribute("aria-pressed")).toBe("false");
@@ -457,7 +367,7 @@ it.each(["vertical", "horizontal"] as const)(
   },
 );
 
-it("bins the full numeric snapshot and restores every histogram group after refresh", async () => {
+it("bins the full numeric snapshot and includes every histogram group", async () => {
   vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(640);
   vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(320);
   const spec: ChartSpec = {
@@ -479,7 +389,7 @@ it("bins the full numeric snapshot and restores every histogram group after refr
   });
   const full = Promise.withResolvers<ResultPage>();
   vi.mocked(api).mockReturnValueOnce(full.promise);
-  await render(saved.result.id, false, spec);
+  await render(saved.result.id, spec);
   expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual([
     "/api/result-sets/distribution/table",
   ]);
@@ -500,14 +410,6 @@ it("bins the full numeric snapshot and restores every histogram group after refr
   expect(countsByGroup()).toEqual([3062, 3125]);
   expect(host.querySelectorAll(".bk-histogram-bin")).toHaveLength(4);
   expect(host.querySelector(".bk-legend")).toBeNull();
-  await render(saved.result.id, true, spec);
-  expect(
-    host.querySelector('.chart-skeleton[data-kind="histogram"]'),
-  ).not.toBeNull();
-  expect(host.querySelector(".bk-histogram-bar")).toBeNull();
-  await render(saved.result.id, false, spec);
-  expect(host.querySelector(".bk-legend")).toBeNull();
-  expect(countsByGroup()).toEqual([3062, 3125]);
   await act(async () =>
     plot()!.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Home", bubbles: true }),
@@ -529,7 +431,7 @@ it("explains an all-null histogram even when its saved spec enables the legend",
   ];
   vi.mocked(getResultRows).mockResolvedValueOnce(saved);
   vi.mocked(api).mockResolvedValueOnce(saved);
-  await render(saved.result.id, false, {
+  await render(saved.result.id, {
     kind: "histogram",
     x: "y",
     y: [],

@@ -11,7 +11,12 @@ export type CanvasPoint = { x: number; y: number };
 export function createToolNode(
   tool: CanvasTool,
   center: CanvasPoint,
-  options: { id: string; slideId?: string; textColor?: string },
+  options: {
+    id: string;
+    slideId?: string;
+    textColor?: string;
+    tableTitle?: string;
+  },
 ): BoardNode | null {
   if (tool.kind === "image") return null;
   if (tool.kind === "table")
@@ -24,7 +29,9 @@ export function createToolNode(
       height: 420,
       data: {
         kind: "table",
-        title: "Таблица",
+        title: options.slideId
+          ? "Таблица"
+          : (options.tableTitle ?? "Таблица 1"),
         visualTable: createEmptyVisualTable(),
       },
     };

@@ -8,6 +8,7 @@ import {
 } from "./custom-chart-data.js";
 import { tableSpecSchema } from "../shared/table-schema.js";
 import {
+  visualTableErrorMessage,
   visualTableSpecSchema,
   VISUAL_TABLE_LIMITS,
 } from "../shared/visual-table.js";
@@ -79,7 +80,6 @@ import type {
   QuerySource,
   QueryRun,
   ResultSet,
-  BoardDocument,
   SqlFunctionCatalog,
 } from "../shared/types.js";
 import type {
@@ -350,9 +350,13 @@ export async function buildApp(
           .code(e.statusCode)
           .send({ error: e.message, code: e.code, details: e.details });
       if (e instanceof z.ZodError)
-        return reply
-          .code(400)
-          .send({ error: e.issues[0]?.message || "Некорректные данные" });
+        return reply.code(400).send({
+          error:
+            req.url.split("?")[0] === "/api/visual-table/evaluate" ||
+            e.issues[0]?.path.includes("visualTable")
+              ? visualTableErrorMessage(e)
+              : e.issues[0]?.message || "Некорректные данные",
+        });
       if (e.errcode === 2067 || e.errcode === 1555)
         return reply
           .code(409)
@@ -396,15 +400,6 @@ export async function buildApp(
       if (path === "/api/session" && req.method === "GET") return;
       if (!req.sessionId)
         throw err(401, "Локальная сессия завершена", "LOCAL_SESSION_EXPIRED");
-      if (
-        req.headers["x-miracle-instance"] !== undefined &&
-        req.headers["x-miracle-instance"] !== instanceId
-      )
-        throw err(
-          409,
-          "Экземпляр проекта изменился. Перезагрузите страницу",
-          "WORKSPACE_CHANGED",
-        );
       const requestedWorkspace = req.headers["x-miracle-workspace"];
       if (
         requestedWorkspace !== undefined &&
@@ -414,6 +409,15 @@ export async function buildApp(
           409,
           "Рабочая область изменилась. Перезагрузите страницу",
           "WORKSPACE_CHANGED",
+        );
+      if (
+        req.headers["x-miracle-instance"] !== undefined &&
+        req.headers["x-miracle-instance"] !== instanceId
+      )
+        throw err(
+          409,
+          "По этому адресу работает новый экземпляр Miracle. Перезагрузите страницу",
+          "INSTANCE_CHANGED",
         );
       if (!["GET", "HEAD", "OPTIONS"].includes(req.method)) {
         const token = req.headers["x-csrf-token"];
@@ -768,9 +772,36 @@ export async function buildApp(
       async (req): Promise<SqlFunctionCatalog> => {
         need(req);
         const c = await connection(uuid(req));
-        if (c.engine !== "clickhouse")
-          return { functions: [], aggregateCombinators: [] };
         try {
+          if (c.engine === "trino") {
+            const result = await engineMetadata(c, "SHOW FUNCTIONS");
+            const functions = new Map<
+              string,
+              SqlFunctionCatalog["functions"][number]
+            >();
+            // SHOW FUNCTIONS lists one row per overload, in name/signature order.
+            for (const [
+              name,
+              returnType,
+              args,
+              kind,
+              ,
+              description,
+            ] of result.rows) {
+              if (typeof name !== "string" || functions.has(name)) continue;
+              functions.set(name, {
+                name,
+                isAggregate: kind === "aggregate",
+                ...(kind === "window" ? { isWindow: true } : {}),
+                syntax: `${name}(${args ?? ""}) → ${returnType}`,
+                ...(description ? { description: String(description) } : {}),
+              });
+            }
+            return {
+              functions: [...functions.values()],
+              aggregateCombinators: [],
+            };
+          }
           // These columns are available in older ClickHouse versions as well.
           // Generated combinations are not individual rows in system.functions.
           const [functions, combinators] = await Promise.all([
@@ -1280,12 +1311,15 @@ export async function buildApp(
       const input = z
         .object({
           table: visualTableSpecSchema,
+          rangeColumns: z.array(z.string().min(1).max(200)).max(VISUAL_TABLE_LIMITS.columns).optional(),
           resultSetId: z.uuid().optional(),
           offset: z
             .number()
             .int()
             .min(0)
-            .max(VISUAL_TABLE_LIMITS.sourceRows + VISUAL_TABLE_LIMITS.manualRows)
+            .max(
+              VISUAL_TABLE_LIMITS.sourceRows + VISUAL_TABLE_LIMITS.manualRows,
+            )
             .optional(),
           limit: z
             .number()
@@ -1296,11 +1330,9 @@ export async function buildApp(
         })
         .strict()
         .parse(req.body);
-      if (input.resultSetId !== input.table.sourceResultSetId)
-        throw err(
-          422,
-          "Снимок изменился. Выберите новый снимок в таблице; старые правки не будут перенесены автоматически.",
-        );
+      const resultId = input.table.sourceResultSetId;
+      if (input.resultSetId !== undefined && input.resultSetId !== resultId)
+        throw err(422, "Данные запроса не соответствуют источнику таблицы.");
       if (pendingVisualTableEvaluations >= 10)
         throw err(
           429,
@@ -1309,8 +1341,8 @@ export async function buildApp(
       pendingVisualTableEvaluations++;
       try {
         let source;
-        if (input.resultSetId) {
-          const result = await getResult(input.resultSetId);
+        if (resultId) {
+          const result = await getResult(resultId);
           checkTableSourceMetadata(
             result.rowCount,
             result.columns.length,
@@ -1326,15 +1358,18 @@ export async function buildApp(
         const { evaluateVisualTable } = await import("./visual-table.js");
         return await evaluateVisualTable({
           table: input.table,
+          rangeColumns: input.rangeColumns,
           source,
           offset: input.offset,
           limit: input.limit,
         });
       } catch (error) {
-        const status = (error as { statusCode?: number }).statusCode;
+        const failure = error as Error & { statusCode?: number; code?: string };
+        const status = failure.statusCode;
         throw err(
           status && [404, 408, 422, 429].includes(status) ? status : 422,
-          (error as Error).message,
+          visualTableErrorMessage(error),
+          failure.code,
         );
       } finally {
         pendingVisualTableEvaluations--;
@@ -1395,33 +1430,6 @@ export async function buildApp(
         return operations.reportCustomChartStatus(uuid(req), nodeId, req.body);
       },
     );
-    app.post("/api/boards/:id/nodes/:nodeId/refresh", async (req, reply) => {
-      need(req);
-      const id = uuid(req);
-      const nodeId = z
-        .string()
-        .max(200)
-        .parse((req.params as any).nodeId);
-      const b = z
-        .object({ sourceRevision: z.number().int().nonnegative() })
-        .parse(req.body);
-      const board = db.query("SELECT document FROM boards WHERE id=?1", [id])
-        .rows[0];
-      if (!board) throw err(404, "Доска не найдена");
-      const node = (board.document as BoardDocument).nodes.find(
-        (n) => n.id === nodeId,
-      );
-      if (!node?.data.source) throw err(400, "У блока нет источника SQL");
-      if ((node.data.sourceRevision ?? 0) !== b.sourceRevision)
-        throw err(
-          409,
-          "Источник изменён. Перезагрузите доску",
-          "REVISION_CONFLICT",
-        );
-      const r = await startRun(node.data.source);
-      reply.code(202);
-      return r;
-    });
     const agentManager = new AgentManager(
       projectStore,
       operations,

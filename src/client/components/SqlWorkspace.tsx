@@ -31,6 +31,7 @@ import {
   FolderOpen,
   DownloadSimple,
   CalendarBlank,
+  MagnifyingGlass,
 } from "@phosphor-icons/react";
 import type {
   Connection,
@@ -68,11 +69,11 @@ import ProjectTextEditor from "./ProjectTextEditor";
 import type { MarkdownEditorSnapshot } from "../board/MarkdownEditor";
 import type { ProjectGitEditorState } from "../git/ProjectGitButton";
 import { describeError } from "../error-message";
+import { recoveryFileKey } from "../agents/editor-recovery";
 import type { EditorDocument } from "../../shared/agents";
 import {
   documentToTab,
   acknowledgeEditor,
-  tabFields,
   type EditorTab,
 } from "../agents/editor-sync";
 import {
@@ -89,6 +90,7 @@ import {
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
 import { hasDatePlaceholder } from "../../shared/date-batch";
 import DateBatchDialog from "./DateBatchDialog";
+import SqlDocumentFind from "./SqlDocumentFind";
 import DateBatchProgress from "./DateBatchProgress";
 import { QueryDuration } from "./QueryTiming";
 import { EmptyState, ErrorBox, IconButton, Modal, Spinner } from "./UI";
@@ -97,8 +99,13 @@ import ResultCanvasActions from "./ResultCanvasActions";
 import { Select } from "./Select";
 import { formatSql, sqlFileName } from "../sql-files";
 import { sqlStatementAt } from "../sql-statements";
+import SqlRelationColors from "./SqlRelationColors";
 import { attachSqlDiagnostics } from "../sql-diagnostics-controller";
-import { createSqlMetadataLoader, sqlSuggestions } from "../sql-completion";
+import {
+  createSqlMetadataLoader,
+  sqlCompletionInput,
+  sqlSuggestions,
+} from "../sql-completion";
 import type { MetadataStore } from "../metadata-store";
 import {
   clickhouseSqlConfiguration,
@@ -262,6 +269,12 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
   );
   const filesRef = useRef(files);
   filesRef.current = files;
+  const modelIds = useRef(new Map<string, string>());
+  const modelPath = useCallback(
+    (id: string) =>
+      editorModelPath(p.workspaceId, modelIds.current.get(id) ?? id),
+    [p.workspaceId],
+  );
   const markdownSnapshots = useRef(new Map<string, MarkdownEditorSnapshot>());
   const previousFileIds = useRef<string[]>([]);
   useEffect(() => {
@@ -269,25 +282,21 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
     for (const id of previousFileIds.current) {
       if (!ids.has(id)) {
         markdownSnapshots.current.delete(id);
-        monaco.editor
-          .getModel?.(monaco.Uri.parse(editorModelPath(p.workspaceId, id)))
-          ?.dispose();
+        monaco.editor.getModel?.(monaco.Uri.parse(modelPath(id)))?.dispose();
       }
     }
     previousFileIds.current = [...ids];
-  }, [files, p.workspaceId]);
+  }, [files, modelPath]);
   useEffect(
     () => () => {
       for (const { id } of filesRef.current)
-        monaco.editor
-          .getModel?.(monaco.Uri.parse(editorModelPath(p.workspaceId, id)))
-          ?.dispose();
+        monaco.editor.getModel?.(monaco.Uri.parse(modelPath(id)))?.dispose();
     },
-    [p.workspaceId],
+    [modelPath],
   );
   const recoveryFailed = useRef(false);
   const [fileSaving, setFileSaving] = useState(new Set<string>());
-  const fileSavingRef = useRef(new Set<string>());
+  const fileSavingRef = useRef(new Map<string, { id: string }>());
   const [sqlRenameFiles, setSqlRenameFiles] = useState(new Set<string>());
   const sqlRenameFilesRef = useRef(new Set<string>());
   const fileMutationPaths = useRef(new Set<string>());
@@ -304,18 +313,13 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
   const [fileErrors, setFileErrors] = useState<Record<string, string>>({});
   const [closeFileId, setCloseFileId] = useState<string | null>(null);
   const [tabs, setTabs] = useState<Tab[]>(() => {
-    let initial = p.documents.map(documentToTab);
+    const initial = p.documents.map(documentToTab);
     const recovery = loadTabs(recoveryKey(p.workspaceId));
-    // A stale recovery is retained as a conflicting draft, never silently rebased.
+    // Keep pending local edits for reconciliation with the current documents.
     for (const tab of recovery) {
-      const remote = initial.find((d) => d.id === tab.id);
-      if (
-        !remote ||
-        (tab.documentRevision ?? 0) >= (remote.documentRevision ?? 0) ||
-        JSON.stringify(tabFields(tab)) !== JSON.stringify(tabFields(remote))
-      ) {
-        initial = [...initial.filter((d) => d.id !== tab.id), tab];
-      }
+      const index = initial.findIndex((candidate) => candidate.id === tab.id);
+      if (index < 0) initial.push(tab);
+      else initial[index] = tab;
     }
     for (const file of files) {
       if (!isSqlProjectFile(file.path)) continue;
@@ -327,16 +331,38 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
           sql: file.content,
           connectionId: p.activeConnectionId,
         });
-      } else if (file.deleted) {
+      } else if (
+        (file.deleted || file.content !== file.savedContent) &&
+        file.content !== initial[index].sql &&
+        !recovery.some((tab) => tab.id === file.id)
+      ) {
+        // File drafts predate editor revision tracking. Preserve the disk draft
+        // as a local copy if the shared SQL changed while this window was closed.
         initial[index] = {
           ...initial[index],
           name: file.name,
           sql: file.content,
+          documentRevision: undefined,
         };
       }
     }
     return initial;
   });
+  const activeStorage = recoveryKey(p.workspaceId) + ":active";
+  const [activeId, setActiveId] = useState(
+    () =>
+      localStorage.getItem(activeStorage) ??
+      localStorage.getItem(`${storage}:active`) ??
+      "",
+  );
+  const [batchRequest, setBatchRequest] = useState<{
+    tabId: string;
+    source: QuerySource;
+    initial?: DateRangeOptions;
+  } | null>(null);
+  const [launchingTabs, setLaunchingTabs] = useState(new Set<string>());
+  // A pending launch follows the local text if the user and another window edit it.
+  const launchingRef = useRef(new Map<string, { id: string }>());
   const documentSync = useEditorSync(
     p.workspaceId,
     p.documents,
@@ -345,12 +371,50 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
     p.onNotify,
     (id) =>
       filesRef.current.find((file) => file.id === id && !file.deleted)?.path,
+    (from, to) => {
+      // Keep Monaco's model, undo stack and selection with the text being edited.
+      modelIds.current.set(to, modelIds.current.get(from) ?? from);
+      modelIds.current.set(from, to);
+      setActiveId((current) =>
+        current === from || (!current && tabs[0]?.id === from) ? to : current,
+      );
+      setBatchRequest((batch) =>
+        batch?.tabId === from ? { ...batch, tabId: to } : batch,
+      );
+      const launch = launchingRef.current.get(from);
+      if (launch) {
+        launchingRef.current.delete(from);
+        launch.id = to;
+        launchingRef.current.set(to, launch);
+        setLaunchingTabs(new Set(launchingRef.current.keys()));
+      }
+      if (filesRef.current.some((file) => file.id === from)) {
+        const next = filesRef.current.map((file) =>
+          file.id === from ? { ...file, id: to } : file,
+        );
+        filesRef.current = next;
+        setFiles(next);
+        const write = fileSavingRef.current.get(from);
+        if (write) {
+          fileSavingRef.current.delete(from);
+          write.id = to;
+          fileSavingRef.current.set(to, write);
+          setFileSaving(new Set(fileSavingRef.current.keys()));
+        }
+        if (pendingFileRefresh.current.delete(from))
+          pendingFileRefresh.current.add(to);
+        setCloseFileId((current) => (current === from ? to : current));
+        setFileErrors((errors) => {
+          if (!(from in errors)) return errors;
+          const next = { ...errors, [to]: errors[from] };
+          delete next[from];
+          return next;
+        });
+      }
+    },
   );
   const projectSync = useProjectSync();
   useAgentWorkLocks();
-  const [activeId, setActiveId] = useState(
-    () => localStorage.getItem(`${storage}:active`) || "",
-  );
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
   const closingEditorTabs = useRef(new Map<string, Promise<void>>());
@@ -437,21 +501,24 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
   const [saving, setSaving] = useState(false);
   const [saveOpen, setSaveOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
+  const [findDocumentId, setFindDocumentId] = useState<string | null>(null);
+  useEffect(() => {
+    setFindDocumentId((id) =>
+      id === visibleId && p.visible !== false ? id : null,
+    );
+  }, [visibleId, p.visible]);
+  const findField = useRef<HTMLInputElement | null>(null);
+  const findFromMenu = useRef(false);
   const [saveName, setSaveName] = useState("");
   const [saveError, setSaveError] = useState("");
-  const [batchRequest, setBatchRequest] = useState<{
-    tabId: string;
-    source: QuerySource;
-    initial?: DateRangeOptions;
-  } | null>(null);
-  const [launchingTabs, setLaunchingTabs] = useState(new Set<string>());
-  const launchingRef = useRef(new Set<string>());
   const [executionSql, setExecutionSql] = useState(active.sql);
   const executableSqlReader = useRef<() => string | null | undefined>(
     () => undefined,
   );
 
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
+  const [mountedSqlEditor, setMountedSqlEditor] =
+    useState<monaco.editor.IStandaloneCodeEditor | null>(null);
   const sqlDiagnostics = useRef<ReturnType<typeof attachSqlDiagnostics> | null>(
     null,
   );
@@ -465,7 +532,7 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
     if (
       !editor ||
       !model ||
-      model.uri.toString() !== editorModelPath(p.workspaceId, active.id) ||
+      model.uri.toString() !== modelPath(active.id) ||
       model.getValue() === active.sql
     )
       return;
@@ -525,6 +592,13 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
   const saveAction = useRef<() => void>(() => {});
   const importInput = useRef<HTMLInputElement>(null);
   const group = useGroupRef();
+  function openDocumentFind() {
+    if (group.current?.getLayout().editor === 0)
+      group.current.setLayout({ editor: 55, results: 45 });
+    setFindDocumentId(active.id);
+    findField.current?.focus();
+    findField.current?.select();
+  }
   useEffect(() => {
     const reset = () => group.current?.setLayout({ editor: 55, results: 45 });
     window.addEventListener("miracle:reset-layout", reset);
@@ -563,6 +637,7 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
   const activeLanguage = sqlLanguageForEngine(connection?.engine);
   const activeLanguageRef = useRef(activeLanguage);
   activeLanguageRef.current = activeLanguage;
+  const validationCatalog = useRef<SqlFunctionCatalog | undefined>(undefined);
   const validationEngine = useRef(connection?.engine);
   validationEngine.current = connection?.engine;
   useEffect(() => {
@@ -624,6 +699,7 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
       ],
       context: () => {
         if (
+          p.visible === false ||
           !activeRef.current.id ||
           activeTextFileRef.current ||
           filesRef.current.some((file) => file.id === activeRef.current.id)
@@ -639,7 +715,9 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
         };
       },
       flush: async (context) => {
-        await documentSync.flush();
+        const editorDocumentId = context?.editorDocumentId
+          ? await documentSync.sync.flushEditor(context.editorDocumentId)
+          : undefined;
         // Native files are saved explicitly, so an @ reference must flush its
         // open draft before the agent reads the path. Other file drafts stay local.
         const paths = new Set(context?.filePaths || []);
@@ -655,9 +733,10 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
               `Не удалось сохранить файл ${file.path} перед отправкой агенту. Проверьте черновик и повторите отправку.`,
             );
         }
+        if (editorDocumentId) return { editorDocumentId };
       },
     });
-  }, [projectSync, documentSync.flush, pathMutating]);
+  }, [projectSync, documentSync.sync, pathMutating, p.visible]);
   useEffect(() => {
     projectSync?.contextChanged();
   }, [visibleId, projectSync]);
@@ -675,7 +754,7 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
     }
     try {
       localStorage.setItem(
-        `miracle:project-files:${p.workspaceId}`,
+        recoveryFileKey(p.workspaceId),
         JSON.stringify(recovery),
       );
       recoveryFailed.current = false;
@@ -706,8 +785,8 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
     return () => window.removeEventListener("beforeunload", warn);
   }, [files]);
   useEffect(() => {
-    localStorage.setItem(`${storage}:active`, visibleId);
-  }, [visibleId, storage]);
+    localStorage.setItem(activeStorage, visibleId);
+  }, [visibleId, activeStorage]);
   useEffect(() => {
     if (active.id && !active.connectionId && p.activeConnectionId)
       patch(active.id, { connectionId: p.activeConnectionId });
@@ -1074,8 +1153,7 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
       visibleId !== request.documentId ||
       !editor ||
       !model ||
-      model.uri.toString() !==
-        editorModelPath(p.workspaceId, request.documentId)
+      model.uri.toString() !== modelPath(request.documentId)
     )
       return;
     searchRequestRevealed.current = request.requestId;
@@ -1231,26 +1309,29 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
           "В редакторе уже открыт файл с целевым путём. Сначала закройте его вкладку.",
         );
       for (const path of paths) fileMutationPaths.current.add(path);
-      for (const { id } of affected) {
+      const writes = affected.map(({ id }) => ({ id }));
+      for (const write of writes) {
+        const { id } = write;
         fileRefreshVersions.current.set(
           id,
           (fileRefreshVersions.current.get(id) ?? 0) + 1,
         );
-        fileSavingRef.current.add(id);
+        fileSavingRef.current.set(id, write);
       }
-      if (affected.length) setFileSaving(new Set(fileSavingRef.current));
+      if (affected.length) setFileSaving(new Set(fileSavingRef.current.keys()));
       try {
         const result = await mutate();
         p.onProjectFileSaved?.();
         return result;
       } finally {
         for (const path of paths) fileMutationPaths.current.delete(path);
-        for (const { id } of affected) {
+        for (const { id } of writes) {
           fileSavingRef.current.delete(id);
           if (pendingFileRefresh.current.delete(id))
             void refreshFile.current(id);
         }
-        if (affected.length) setFileSaving(new Set(fileSavingRef.current));
+        if (affected.length)
+          setFileSaving(new Set(fileSavingRef.current.keys()));
       }
     },
     [
@@ -1410,8 +1491,9 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
     )
       return false;
     const content = projectDraftContent(file, tabsRef.current);
-    fileSavingRef.current.add(id);
-    setFileSaving(new Set(fileSavingRef.current));
+    const write = { id };
+    fileSavingRef.current.set(id, write);
+    setFileSaving(new Set(fileSavingRef.current.keys()));
     setFileErrors((errors) => {
       const next = { ...errors };
       delete next[id];
@@ -1427,7 +1509,7 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
       );
       // Edits made during the request stay dirty against the acknowledged disk content.
       filesRef.current = filesRef.current.map((latest) =>
-        latest.id === id
+        latest.id === write.id
           ? {
               ...latest,
               revision: saved.revision,
@@ -1440,22 +1522,23 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
       setFiles(filesRef.current);
       p.onProjectFileSaved?.();
       p.onNotify(`Файл ${file.name} сохранён`, "success");
-      const latest = filesRef.current.find((item) => item.id === id);
+      const latest = filesRef.current.find((item) => item.id === write.id);
       return Boolean(
         latest &&
-        projectDraftContent(latest, tabsRef.current) === saved.content,
+        projectDraftContent(latest, documentSync.sync.tabs) === saved.content,
       );
     } catch (error) {
       const message =
         error instanceof ApiRequestError && error.status === 409
           ? "Файл изменён на диске. Ваш черновик сохранён в браузере. Загрузите версию с диска или скачайте свой черновик."
           : describeError(error).details;
-      setFileErrors((errors) => ({ ...errors, [id]: message }));
+      setFileErrors((errors) => ({ ...errors, [write.id]: message }));
       return false;
     } finally {
-      fileSavingRef.current.delete(id);
-      setFileSaving(new Set(fileSavingRef.current));
-      if (pendingFileRefresh.current.delete(id)) void refreshFile.current(id);
+      fileSavingRef.current.delete(write.id);
+      setFileSaving(new Set(fileSavingRef.current.keys()));
+      if (pendingFileRefresh.current.delete(write.id))
+        void refreshFile.current(write.id);
     }
   }
   async function reloadProjectFile(id: string) {
@@ -1570,13 +1653,13 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
   }
   function removeProjectFile(id: string) {
     if (fileSavingRef.current.has(id)) return;
-    removeEditorTab(id, () => {
-      filesRef.current = filesRef.current.filter((file) => file.id !== id);
+    removeEditorTab(id, (removed) => {
+      filesRef.current = filesRef.current.filter((file) => file.id !== removed);
       setFiles(filesRef.current);
-      fileRefreshVersions.current.delete(id);
-      pendingFileRefresh.current.delete(id);
-      setActiveId((current) => (current === id ? "" : current));
-      setCloseFileId((current) => (current === id ? null : current));
+      fileRefreshVersions.current.delete(removed);
+      pendingFileRefresh.current.delete(removed);
+      setActiveId((current) => (current === removed ? "" : current));
+      setCloseFileId((current) => (current === removed ? null : current));
     });
   }
   function closeProjectFile(file: ProjectFileDraft) {
@@ -1593,8 +1676,6 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
         catalog: active.catalog ?? connection.catalog,
         schema: active.schema ?? connection.schema,
       });
-    if (connection?.engine === "clickhouse")
-      void completionMetadata.functionCatalog(connection.id).catch(() => {});
   }, [
     connection,
     active.database,
@@ -1604,10 +1685,27 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
     completionMetadata,
   ]);
   useEffect(() => {
+    validationCatalog.current = undefined;
+    if (!connection?.id) return;
+    let active = true;
+    void completionMetadata
+      .functionCatalog(connection.id)
+      .then((catalog) => {
+        if (active) {
+          validationCatalog.current = catalog;
+          sqlDiagnostics.current?.refresh();
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [connection?.id, completionMetadata]);
+  useEffect(() => {
     const provider = monaco.languages.registerCompletionItemProvider(
       ["sql", clickhouseSqlLanguageId],
       {
-        triggerCharacters: ["."],
+        triggerCharacters: [".", '"', "`"],
         async provideCompletionItems(model, position, _context, token) {
           if (model !== editorRef.current?.getModel())
             return { suggestions: [] };
@@ -1624,13 +1722,13 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
           };
           const sql = model.getValue();
           const modelVersion = model.getVersionId();
-          const beforeCursor = sql.slice(0, model.getOffsetAt(position));
-          const word = model.getWordUntilPosition(position);
+          const offset = model.getOffsetAt(position);
+          const input = sqlCompletionInput(sql, offset, context.engine);
           const range = {
             startLineNumber: position.lineNumber,
             endLineNumber: position.lineNumber,
-            startColumn: word.startColumn,
-            endColumn: word.endColumn,
+            startColumn: position.column - (offset - input.start),
+            endColumn: position.column + (input.end - offset),
           };
           let tables: SchemaTable[] = connectionId
             ? p.metadata.getTables(connectionId)
@@ -1639,19 +1737,13 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
           if (connectionId) {
             const requests = [
               completionMetadata
-                .tables(connectionId, sql, context, beforeCursor)
+                .tables(connectionId, input.sql, context, input.before)
                 .then((value) => {
                   tables = value;
                 }),
-              ...(context.engine === "clickhouse"
-                ? [
-                    completionMetadata
-                      .functionCatalog(connectionId)
-                      .then((value) => {
-                        functions = value;
-                      }),
-                  ]
-                : []),
+              completionMetadata.functionCatalog(connectionId).then((value) => {
+                functions = value;
+              }),
             ];
             // Do not hold basic dialect completions behind a slow/offline source.
             // Requests keep warming the per-connection cache for the next prefix.
@@ -1683,14 +1775,15 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
             ? p.metadata.getSnapshot(connectionId)
             : undefined;
           const suggestions = sqlSuggestions(
-            sql,
-            beforeCursor,
+            input.sql,
+            input.before,
             tables,
             context,
             functions,
             {
               schemas: snapshot?.schemas,
-              prefix: word.word,
+              prefix: input.prefix,
+              quotedIdentifier: input.quoted,
               limit: 200,
             },
           );
@@ -1707,6 +1800,9 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
             incomplete: true,
             suggestions: suggestions.map((suggestion) => ({
               ...suggestion,
+              ...(input.quoted
+                ? { filterText: sql.slice(input.start, offset) }
+                : {}),
               kind: kinds[suggestion.kind],
               range,
             })),
@@ -1730,11 +1826,7 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
     const editor = editorRef.current;
     const model = editor?.getModel();
     const position = editor?.getPosition();
-    if (
-      !model ||
-      !position ||
-      model.uri.toString() !== editorModelPath(p.workspaceId, tab.id)
-    )
+    if (!model || !position || model.uri.toString() !== modelPath(tab.id))
       return undefined;
     const selection = editor?.getSelection();
     const selected = selection ? model.getValueInRange(selection).trim() : "";
@@ -1774,15 +1866,20 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
       fileQueryActive(tabId)
     )
       return;
-    launchingRef.current.add(tabId);
-    setLaunchingTabs(new Set(launchingRef.current));
+    const launch = { id: tabId };
+    launchingRef.current.set(tabId, launch);
+    setLaunchingTabs(new Set(launchingRef.current.keys()));
     pollers.current.get(tabId)?.abort();
     try {
       const started = await api<QueryRun>("/api/query-runs", {
         method: "POST",
         body: json(source),
       });
-      if (!mounted.current || !tabsRef.current.some((tab) => tab.id === tabId))
+      tabId = launch.id;
+      if (
+        !mounted.current ||
+        !documentSync.sync.tabs.some((tab) => tab.id === tabId)
+      )
         return;
       const accepted = acknowledge(
         tabId,
@@ -1803,8 +1900,9 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
       }
       void track(tabId, started.id);
     } finally {
-      launchingRef.current.delete(tabId);
-      if (mounted.current) setLaunchingTabs(new Set(launchingRef.current));
+      launchingRef.current.delete(launch.id);
+      if (mounted.current)
+        setLaunchingTabs(new Set(launchingRef.current.keys()));
     }
   }
   async function run() {
@@ -1943,6 +2041,11 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
 
   const mount: OnMount = (editor) => {
     editorRef.current = editor;
+    setMountedSqlEditor(editor);
+    editor.onDidDispose(() => {
+      if (editorRef.current === editor) editorRef.current = null;
+      setMountedSqlEditor((current) => (current === editor ? null : current));
+    });
     const updateModelLanguage = () => {
       const model = editor.getModel();
       if (model)
@@ -1953,6 +2056,7 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
     sqlDiagnostics.current?.dispose();
     sqlDiagnostics.current = attachSqlDiagnostics(editor, monaco, () => ({
       engine: validationEngine.current,
+      functions: validationCatalog.current,
     }));
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () =>
       runAction.current(),
@@ -2044,12 +2148,12 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
     try {
       // Publish the local draft first: a saved-query update must not echo an
       // older server editor over keystrokes made during this explicit save.
-      await documentSync.flush();
+      const savedId = await documentSync.sync.flushEditor(targetId);
       // Acknowledgements or agent edits may arrive while flushing. Keep the
       // original target even if focus changed, but save its latest revision.
-      const t = documentSync.sync.tabs.find((tab) => tab.id === targetId);
+      const t = documentSync.sync.tabs.find((tab) => tab.id === savedId);
       if (!t) throw new Error("SQL-файл был закрыт до сохранения");
-      if (workForId(targetId))
+      if (workForId(savedId))
         throw new ApiRequestError(
           "Агент работает с этим запросом. Ваш черновик сохранён.",
           423,
@@ -2106,7 +2210,7 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
     appendTabs([t]);
     setActiveId(t.id);
   }
-  function removeEditorTab(id: string, onRemoved?: () => void) {
+  function removeEditorTab(id: string, onRemoved?: (id: string) => void) {
     if (
       closingEditorTabs.current.has(id) ||
       workForId(id) ||
@@ -2114,10 +2218,11 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
     )
       return;
     const close = async () => {
-      if (documentSync.sync.tabs.some((tab) => tab.id === id))
-        await documentSync.sync.remove(id);
+      const removed = documentSync.sync.tabs.some((tab) => tab.id === id)
+        ? await documentSync.sync.remove(id)
+        : id;
       tabsRef.current = documentSync.sync.tabs;
-      onRemoved?.();
+      onRemoved?.(removed);
     };
     const pending = close()
       .catch((error) => p.onNotify(describeError(error).details, "error"))
@@ -2139,6 +2244,21 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
     <section
       className="sql-workspace"
       aria-label="Редактор проекта"
+      onKeyDownCapture={(event) => {
+        if (
+          !activeTextFile &&
+          mountedSqlEditor &&
+          (event.metaKey || event.ctrlKey) &&
+          !event.altKey &&
+          !event.shiftKey &&
+          (event.code === "KeyF" || event.key.toLowerCase() === "f") &&
+          event.currentTarget.contains(event.target as Node)
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          openDocumentFind();
+        }
+      }}
       // Monaco's EditContext uses a div, which document-level canvas shortcuts
       // do not recognize as an input. Let the editor handle keys, then isolate
       // them from the adjacent board (including Space and Backspace/Delete).
@@ -2156,31 +2276,6 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
           </button>
         </div>
       )}
-      {[...documentSync.sync.conflicts.keys()].map((id) => (
-        <div className="query-error" key={id} role="alert">
-          <span>
-            SQL изменён в другом окне или агентом. Ваш черновик сохранён.
-          </span>
-          <button
-            className="text-button"
-            disabled={Boolean(workForId(id))}
-            onClick={() => {
-              if (!workForId(id)) documentSync.sync.keepAsCopy(id);
-            }}
-          >
-            Сохранить мой черновик копией
-          </button>
-          <button
-            className="text-button"
-            disabled={Boolean(workForId(id))}
-            onClick={() => {
-              if (!workForId(id)) documentSync.sync.useServer(id);
-            }}
-          >
-            Загрузить серверную версию
-          </button>
-        </div>
-      ))}
       <div className="sql-tabs-bar">
         <div className="query-tabs" role="tablist" aria-label="Файлы и запросы">
           {sqlTabs.map((t) => {
@@ -2316,6 +2411,7 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
       {activeTextFile ? (
         <ProjectTextEditor
           workspaceId={p.workspaceId}
+          modelPath={modelPath(activeTextFile.id)}
           file={activeTextFile}
           markdownSnapshots={markdownSnapshots.current}
           saving={fileSaving.has(activeTextFile.id)}
@@ -2408,6 +2504,12 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
                     sideOffset={6}
                     collisionPadding={8}
                     onCloseAutoFocus={(event) => {
+                      if (findFromMenu.current) {
+                        findFromMenu.current = false;
+                        event.preventDefault();
+                        findField.current?.focus();
+                        return;
+                      }
                       if (contextOpen) {
                         event.preventDefault();
                         return;
@@ -2420,6 +2522,16 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
                       }
                     }}
                   >
+                    <DropdownMenu.Item
+                      disabled={!mountedSqlEditor}
+                      onSelect={() => {
+                        findFromMenu.current = true;
+                        openDocumentFind();
+                      }}
+                    >
+                      <MagnifyingGlass size={16} /> Найти в SQL
+                      <span>⌘ / Ctrl + F</span>
+                    </DropdownMenu.Item>
                     <DropdownMenu.Item
                       onSelect={() => importInput.current?.click()}
                     >
@@ -2503,6 +2615,16 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
               )}
             </div>
           </div>
+          {findDocumentId === active.id && mountedSqlEditor && (
+            <SqlDocumentFind
+              editor={mountedSqlEditor}
+              field={findField}
+              onClose={() => {
+                setFindDocumentId(null);
+                mountedSqlEditor.focus();
+              }}
+            />
+          )}
           <Group
             orientation="vertical"
             groupRef={group}
@@ -2526,7 +2648,7 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
               >
                 {editorOverlays && (
                   <Editor
-                    path={editorModelPath(p.workspaceId, active.id)}
+                    path={modelPath(active.id)}
                     defaultValue={active.sql}
                     onChange={(value) => patch(active.id, { sql: value || "" })}
                     language={activeLanguage}
@@ -2571,6 +2693,10 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
                     }}
                   />
                 )}
+                <SqlRelationColors
+                  editor={mountedSqlEditor}
+                  engine={connection?.engine}
+                />
                 <div className="editor-status">
                   <span>
                     {!connection

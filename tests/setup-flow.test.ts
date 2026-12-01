@@ -368,6 +368,40 @@ describe("personal local workspace", () => {
     },
   );
 
+  it("stops reconnecting and lets a user reload the stale tab after an instance change", async () => {
+    await open();
+    const reload = vi.fn();
+    vi.stubGlobal("location", { reload });
+    localStorage.setItem(
+      "miracle:sql-tabs:personal-workspace",
+      "unsaved draft",
+    );
+    fetcher.mockResolvedValue(response({ code: "INSTANCE_CHANGED" }, 409));
+    await act(async () => {
+      await expect(api("/api/queries")).rejects.toMatchObject({
+        code: "INSTANCE_CHANGED",
+      });
+    });
+    expect(container.textContent).toContain(
+      "По этому адресу работает новый экземпляр Miracle.",
+    );
+    expect(container.textContent).not.toContain("другую рабочую область");
+    expect(container.textContent).not.toContain("Переподключаемся к проекту");
+    const button = [...container.querySelectorAll("button")].find(
+      (b) => b.textContent === "Перезагрузить страницу",
+    )!;
+    expect(reload).not.toHaveBeenCalled();
+    const callsBefore = fetcher.mock.calls.length;
+    await expect(
+      api("/api/queries", { method: "POST", body: "{}" }),
+    ).rejects.toMatchObject({ code: "INSTANCE_CHANGED" });
+    expect(fetcher).toHaveBeenCalledTimes(callsBefore);
+    await act(async () => button.click());
+    expect(reload).toHaveBeenCalledOnce();
+    expect(localStorage.getItem("miracle:sql-tabs:personal-workspace")).toBe(
+      "unsaved draft",
+    );
+  });
   it("shows connection failure and permits reconnecting without an account form", async () => {
     fetcher.mockRejectedValueOnce(new TypeError("Service unavailable"));
     await open();

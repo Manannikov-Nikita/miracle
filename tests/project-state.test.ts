@@ -138,6 +138,7 @@ it("isolates cookies by port and rejects an old instance header after a restart"
     headers: { ...a.headers, "x-miracle-instance": "old-instance" },
   });
   expect(bad.statusCode).toBe(409);
+  expect(bad.json().code).toBe("INSTANCE_CHANGED");
   expect((await a.request("GET", "/api/project")).json()).toMatchObject({
     projectRoot: a.root,
     dataDir: join(a.root, ".miracle"),
@@ -637,6 +638,20 @@ it("requires local profile confirmation after an auto-approved chat project is c
     recursive: true,
   });
   const copied = await open(copiedRoot);
+  expect(copied.session.json().workspaceId).toBe(s.session.json().workspaceId);
+  const oldTab = await copied.app.inject({
+    method: "POST",
+    url: "/api/boards",
+    headers: {
+      ...copied.headers,
+      "x-miracle-workspace": s.session.json().workspaceId,
+      "x-miracle-instance": s.session.json().instanceId,
+    },
+    payload: { name: "Stale tab" },
+  });
+  expect(oldTab.statusCode).toBe(409);
+  expect(oldTab.json().code).toBe("INSTANCE_CHANGED");
+  expect((await copied.request("GET", "/api/boards")).json()).toEqual([]);
   expect(
     (await copied.request("GET", "/api/agent-profiles")).json()[0].trusted,
   ).toBe(false);

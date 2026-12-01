@@ -7,6 +7,7 @@ import {
   renameVisualTableColumn,
   setVisualTableCell,
   visualTableSpecSchema,
+  VISUAL_TABLE_VALUE_UNSUPPORTED,
 } from "../src/shared/visual-table";
 import type { ResultSet } from "../src/shared/types";
 
@@ -57,9 +58,16 @@ describe("visual table document", () => {
         10,
       ),
     ).toThrow();
-    expect(() =>
-      setVisualTableCell(table, `${result.id}:0`, table.columns[0].id, 10),
-    ).toThrow(/SQL/);
+    const edited = setVisualTableCell(
+      table,
+      `${result.id}:0`,
+      table.columns[0].id,
+      10,
+    );
+    expect(edited.edits).toEqual([
+      { rowId: `${result.id}:0`, columnId: table.columns[0].id, value: 10 },
+    ]);
+    expect(table.edits).toEqual([]);
     const legacy = {
       ...table,
       edits: [
@@ -145,7 +153,7 @@ describe("visual table document", () => {
       ).toBe(false);
     }
   });
-  it("protects only snapshot cells in source columns", () => {
+  it("allows local overrides for valid cells and retains snapshot provenance", () => {
     const table = createResultVisualTable(result);
     table.rows = [{ id: "manual", values: {} }];
     table.columns.push({
@@ -155,7 +163,7 @@ describe("visual table document", () => {
       formula: "Количество * Цена",
     });
     for (const [rowId, columnId, source, editable] of [
-      [`${result.id}:0`, "quantity", true, false],
+      [`${result.id}:0`, "quantity", true, true],
       [`${result.id}:0`, "calculated", false, true],
       ["manual", "quantity", false, true],
       ["manual", "calculated", false, true],
@@ -208,6 +216,61 @@ describe("DuckDB visual transformations", () => {
     expect(String(output.rows[0].values.discount)).toBe("10.0");
     expect(String(output.summaries.amount)).toBe("4900");
   });
+  it.each(["DateTime64(9)", "String"])(
+    "sorts %s dates by the edited instant across page boundaries",
+    async (type) => {
+      const source = {
+        result: {
+          ...result,
+          columns: [{ id: "when", name: "Когда", type }],
+          rowCount: 5,
+        },
+        rows: [
+          ["not a date"],
+          [null],
+          ["2025-12-31T23:59:59Z"],
+          ["2026-01-01T00:00:00.000000002Z"],
+          ["02.01.2026"],
+        ],
+      };
+      const table = setVisualTableCell(
+        createResultVisualTable(source.result),
+        `${result.id}:2`,
+        "when",
+        "2026-01-01T03:00:00.000000001+03:00",
+      );
+      table.sort = {
+        columnId: "when",
+        direction: "asc",
+        ...(type === "String" && { semanticType: "date" as const }),
+      };
+      const page = await evaluateVisualTable({
+        table,
+        source,
+        offset: 1,
+        limit: 4,
+      });
+      expect(page.rows.map((row) => row.id)).toEqual(
+        [3, 4, 0, 1].map((i) => `${result.id}:${i}`),
+      );
+    },
+  );
+  it("computes displayed bar ranges over all filtered rows after edits", async () => {
+    const table = setVisualTableCell(manual(), "one", "qty", "20");
+    table.rows!.push({ id: "excluded", values: { qty: "100", price: "1" } });
+    table.filters = [{ columnId: "qty", op: "lt", value: "50" }];
+    const page = await evaluateVisualTable({
+      table,
+      offset: 1,
+      limit: 1,
+      rangeColumns: ["qty", "amount"],
+    });
+    expect(page.rows).toHaveLength(1);
+    expect(page.ranges).toEqual({
+      qty: { min: "8", max: "20" },
+      amount: { min: "4800", max: "5000" },
+    });
+  });
   it("keeps decimal and large integer source values exact in calculations and totals", async () => {
     const table = createResultVisualTable(result);
     table.columns.push({
@@ -239,6 +302,23 @@ describe("DuckDB visual transformations", () => {
     expect(output.totalRowCount).toBe(2);
     expect(output.rows.map((r) => r.id)).toEqual(["one"]);
     expect(String(output.summaries.amount)).toBe("7800");
+  });
+  it("keeps equal sorted values in snapshot order across page boundaries", async () => {
+    const snapshot = { ...result, rowCount: 14 };
+    const table = createResultVisualTable(snapshot);
+    table.sort = { columnId: table.columns[0].id, direction: "asc" };
+    const output = await evaluateVisualTable({
+      table,
+      source: {
+        result: snapshot,
+        rows: Array.from({ length: 14 }, (_, i) => [1, i]),
+      },
+      offset: 9,
+      limit: 3,
+    });
+    expect(output.rows.map((row) => row.id)).toEqual(
+      [9, 10, 11].map((i) => `${snapshot.id}:${i}`),
+    );
   });
   it("evaluates window aggregates and parameterizes quoted scalar strings", async () => {
     const table = manual();
@@ -303,7 +383,10 @@ describe("DuckDB visual transformations", () => {
           ],
         },
       }),
-    ).rejects.toThrow(/точност/);
+    ).rejects.toMatchObject({
+      code: VISUAL_TABLE_VALUE_UNSUPPORTED,
+      message: expect.stringMatching(/точност/),
+    });
   });
   it.each([
     "read_csv('/etc/passwd')",
@@ -436,6 +519,24 @@ describe("visual table precision and isolation boundaries", () => {
     expect(filtered.rows.map((row) => row.id)).toEqual([`${result.id}:0`]);
     expect(filtered.totalRowCount).toBe(2);
     expect(Number(filtered.summaries.amount)).toBe(100);
+  });
+  it("preserves NULL in migrated snapshot inequality filters", async () => {
+    const table = createResultVisualTable(result);
+    const source = {
+      result,
+      rows: [
+        [null, "1"],
+        [3, "2"],
+      ],
+    };
+    table.filters = [
+      { columnId: "quantity", op: "neq", value: "3", includeNull: true },
+    ];
+    expect(
+      (await evaluateVisualTable({ table, source })).rows.map((row) => row.id),
+    ).toEqual([`${result.id}:0`]);
+    delete table.filters[0].includeNull;
+    expect((await evaluateVisualTable({ table, source })).rows).toHaveLength(0);
   });
   it("pages through manual rows beyond a full 50000-row snapshot", async () => {
     const source = {

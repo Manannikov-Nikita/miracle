@@ -10,6 +10,10 @@ import {
 } from "../src/client/board/tableModel";
 import type { BoardNode, ResultSet, TableSpec } from "../src/shared/types";
 import type { TableColumnOptions } from "../src/shared/tableTypes";
+import {
+  createEmptyVisualTable,
+  createResultVisualTable,
+} from "../src/shared/visual-table";
 
 // Chart settings read the full saved table to discover columns produced by pivot.
 vi.mock("../src/client/api", () => ({
@@ -92,11 +96,10 @@ describe("board inspector settings integration", () => {
     node: BoardNode,
     options: {
       editable?: boolean;
+      supportsGrid?: boolean | "checking";
       missingMetadata?: boolean;
       result?: ResultSet;
       presentation?: boolean;
-      refresh?: () => void;
-      refreshing?: boolean;
     } = {},
   ) {
     function Board() {
@@ -108,9 +111,8 @@ describe("board inspector settings integration", () => {
           ? undefined
           : (options.result ?? result),
         editable: options.editable ?? true,
+        supportsGrid: options.supportsGrid,
         presentation: options.presentation,
-        refresh: options.refresh,
-        refreshing: options.refreshing,
         change(next) {
           changes.push(next);
           setValue(next);
@@ -121,51 +123,20 @@ describe("board inspector settings integration", () => {
     }
     await act(async () => root.render(createElement(Board)));
   }
-  it.each([
-    {
-      presentation: true,
-      editable: true,
-      refreshing: false,
-      visible: true,
-      disabled: false,
+  it.each([true, false])(
+    "keeps original SQL available for an independent result (presentation %s)",
+    async (presentation) => {
+      const node = fixture();
+      node.data.source = result.source;
+      await render(node, { presentation });
+      expect(
+        container.querySelector('[title="Открыть SQL в редакторе"]'),
+      ).not.toBeNull();
+      expect(
+        container.querySelector('[aria-label="Обновить снимок"]'),
+      ).toBeNull();
     },
-    {
-      presentation: true,
-      editable: false,
-      refreshing: false,
-      visible: true,
-      disabled: true,
-    },
-    {
-      presentation: true,
-      editable: true,
-      refreshing: true,
-      visible: true,
-      disabled: true,
-    },
-    {
-      presentation: false,
-      editable: true,
-      refreshing: false,
-      visible: false,
-      disabled: false,
-    },
-  ])("keeps snapshot refresh in presentation settings: %j", async (options) => {
-    const node = fixture();
-    node.data.source = result.source;
-    const refresh = vi.fn();
-    await render(node, { ...options, refresh });
-    const action = container.querySelector<HTMLButtonElement>(
-      '[aria-label="Обновить снимок"]',
-    );
-    if (!options.visible) {
-      expect(action).toBeNull();
-      return;
-    }
-    expect(action?.disabled).toBe(options.disabled);
-    await act(async () => action!.click());
-    expect(refresh).toHaveBeenCalledTimes(options.disabled ? 0 : 1);
-  });
+  );
   function button(text: string): HTMLButtonElement {
     const found = [...container.querySelectorAll("button")].find(
       (item) => item.textContent === text,
@@ -253,6 +224,20 @@ describe("board inspector settings integration", () => {
       expect(uncaught).toEqual([]);
     },
   );
+  it("chooses a usable first chart after formatting a large table", async () => {
+    const snapshot = { ...result, rowCount: 6000, id: crypto.randomUUID() };
+    const node = createResultNode(snapshot);
+    node.data.visualTable = createResultVisualTable(snapshot);
+    node.data.table = { ...createTableSpec(snapshot.columns), wrap: true };
+    await render(node, { result: snapshot });
+    await click(button("График"));
+    expect(current.data.chart).toMatchObject({
+      kind: "histogram",
+      x: "revenue",
+    });
+    expect(current.data.table?.wrap).toBe(true);
+  });
+
   it("keeps a saved chart type and its bindings when reopening a large snapshot", async () => {
     const raw = { ...result, rowCount: 7000 };
     const node = createResultNode(raw);
@@ -361,6 +346,83 @@ describe("board inspector settings integration", () => {
     });
   }
   const currentColumn = () => current.data.table!.columns!.month;
+  it.each([
+    "chart",
+    "custom",
+    "table",
+    "legacy table",
+    "manual table",
+  ] as const)(
+    "edits both headings and sizes on %s cards without changing their data",
+    async (view) => {
+      const node = fixture();
+      if (view === "manual table") {
+        node.data = {
+          kind: "table",
+          title: "Прибыль",
+          visualTable: createEmptyVisualTable(),
+        };
+      } else if (view === "legacy table") {
+        delete node.data.view;
+      } else {
+        node.data.view = view;
+      }
+      if (view === "custom") {
+        node.data.customChart = {
+          version: 1,
+          description: "Демо",
+          html: "",
+          css: "",
+          javascript: "",
+        };
+      }
+      await render(node, { missingMetadata: true });
+      expect(input("Заголовок").value).toBe(node.data.title);
+      expect(input("Подзаголовок").value).toBe("");
+      expect(input("Размер заголовка, пикс.").value).toBe("18");
+      expect(input("Размер подзаголовка, пикс.").value).toBe("13");
+      await edit(input("Заголовок"), "Годовая выручка");
+      await edit(input("Подзаголовок"), "По месяцам");
+      await edit(input("Размер заголовка, пикс."), "32");
+      await edit(input("Размер подзаголовка, пикс."), "16");
+      expect(current.data).toEqual({
+        ...node.data,
+        title: "Годовая выручка",
+        subtitle: "По месяцам",
+        titleFontSize: 32,
+        subtitleFontSize: 16,
+      });
+      await edit(input("Размер заголовка, пикс."), "999");
+      expect(input("Размер заголовка, пикс.").value).toBe("32");
+      await edit(input("Подзаголовок"), "");
+      expect(current.data.subtitle).toBe("");
+      expect(current.data.subtitleFontSize).toBe(16);
+    },
+  );
+  it.each(["table", "chart"] as const)(
+    "disables heading edits for a locked %s",
+    async (view) => {
+      await render(fixture(view), { editable: false });
+      expect(input("Заголовок").readOnly).toBe(true);
+      expect(input("Подзаголовок").readOnly).toBe(true);
+      expect(input("Размер заголовка, пикс.").disabled).toBe(true);
+      expect(input("Размер подзаголовка, пикс.").disabled).toBe(true);
+      expect(changes).toEqual([]);
+    },
+  );
+  it.each([
+    { view: "table" as const, presentation: true },
+    { view: "chart" as const, presentation: true },
+  ])(
+    "keeps board typography controls out of %j",
+    async ({ view, presentation }) => {
+      await render(fixture(view), { presentation });
+      expect(
+        container.querySelector('input[aria-label="Подзаголовок"]'),
+      ).toBeNull();
+      expect(container.querySelector('input[maxlength="500"]')).not.toBeNull();
+    },
+  );
   const formatted = (value: string | null) =>
     formatTableCell(value, result.columns[0], currentColumn());
 
@@ -499,6 +561,93 @@ describe("board inspector settings integration", () => {
     },
   );
 
+  it("waits for the native source check before accepting layout edits in a fresh SQL table", async () => {
+    const snapshot = { ...result, id: crypto.randomUUID() };
+    await render(createResultNode(snapshot), {
+      result: snapshot,
+      supportsGrid: "checking",
+    });
+    await click(button("Вид"));
+    expect(checkbox("Переносить текст").disabled).toBe(true);
+    await click(checkbox("Переносить текст"));
+    expect(changes).toHaveLength(0);
+  });
+
+  it.each([true, false])(
+    "uses the evaluated snapshot's real editing capability for its first layout edit (%s)",
+    async (supportsGrid) => {
+      const snapshot = { ...result, id: crypto.randomUUID() };
+      const node = createResultNode(snapshot);
+      await render(node, { result: snapshot, supportsGrid });
+      expect(changes).toHaveLength(0);
+      await click(button("Вид"));
+      await click(checkbox("Переносить текст"));
+      expect(current.data.table?.wrap).toBe(true);
+      expect(current.data.visualTable?.sourceResultSetId).toBe(
+        supportsGrid ? snapshot.id : undefined,
+      );
+      expect(uncaught).toEqual([]);
+    },
+  );
+
+  it.each([true, false])(
+    "keeps the same table settings after a grid edit, including boards with legacy enabled flag %s",
+    async (enabled) => {
+      const snapshot = { ...result, id: crypto.randomUUID() };
+      const node = createResultNode(snapshot);
+      node.data.visualTable = createResultVisualTable(snapshot);
+      node.data.visualTableEnabled = enabled;
+      await render(node, { result: snapshot });
+      expect(
+        container.querySelector('[aria-label="Раздел настроек таблицы"]'),
+      ).not.toBeNull();
+      await click(button("Вид"));
+      await click(checkbox("Переносить текст"));
+      expect(current.data.table?.wrap).toBe(true);
+      expect(current.data.visualTable?.columns).toEqual(
+        node.data.visualTable.columns,
+      );
+      expect(button("Таблица").getAttribute("aria-pressed")).toBe("true");
+      expect(button("График").disabled).toBe(false);
+    },
+  );
+
+  it("keeps a manual sheet editable across table settings and a chart round trip", async () => {
+    const sheet = createEmptyVisualTable();
+    const node: BoardNode = {
+      ...fixture("table"),
+      data: { title: "Таблица 1", kind: "table", visualTable: sheet },
+    };
+    await render(node, { missingMetadata: true });
+    await choose("Итог столбца", "Минимум");
+    expect(current.data.visualTable?.columns[0].summary).toBe("min");
+    await click(button("Вид"));
+    await click(checkbox("Переносить текст"));
+    await click(button("График"));
+    expect(current.data.view).toBe("chart");
+    expect(current.data.visualTable?.rows).toEqual(sheet.rows);
+    await click(button("Таблица"));
+    await click(button("Вид"));
+    expect(checkbox("Переносить текст").checked).toBe(true);
+    expect(current.data.visualTable?.columns).toEqual([
+      { ...sheet.columns[0], summary: "min" },
+      ...sheet.columns.slice(1),
+    ]);
+    expect(uncaught).toEqual([]);
+  });
+
+  it("keeps active snapshot settings when an old board also contains a disabled formula sheet", async () => {
+    const node = fixture("table");
+    const snapshot = { ...result, id: crypto.randomUUID() };
+    node.data.visualTable = createResultVisualTable(snapshot);
+    node.data.visualTableEnabled = false;
+    await render(node, { result: snapshot });
+    expect(
+      container.querySelector('[aria-label="Раздел настроек таблицы"]'),
+    ).not.toBeNull();
+    expect(container.querySelector(".board-inspector-hint")).toBeNull();
+  });
+
   it("edits the graph while preserving the independent table configuration", async () => {
     const node = fixture();
     await render(node);
@@ -565,7 +714,7 @@ describe("board inspector settings integration", () => {
     expect(
       container.querySelector('[aria-label="Расчёт сводной"]'),
     ).not.toBeNull();
-    await choose("Форма таблицы", "Как в SQL");
+    await choose("Форма таблицы", "Обычная таблица");
     expect(current.data.table?.reshape).toBeUndefined();
     expect(current.data.table?.pivot).toBeUndefined();
     expect(current.data.table?.columns).toEqual({
@@ -642,7 +791,7 @@ describe("board inspector settings integration", () => {
       "month",
       "reshape:melt:key",
     ]);
-    await choose("Форма таблицы", "Как в SQL");
+    await choose("Форма таблицы", "Обычная таблица");
     expect(current.data.table?.columns).toEqual({});
     expect(current.data.table?.order).toEqual(["month"]);
     expect(uncaught).toEqual([]);

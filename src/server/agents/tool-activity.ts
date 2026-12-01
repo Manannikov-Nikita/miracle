@@ -106,7 +106,6 @@ export function miracleToolSummary(
     case "cancel_board_task":
       return { summary: "Исполнитель остановлен" };
     case "run_query":
-    case "refresh_node":
       return { summary: "Запрос запущен", ...resources([value], "SQL-запрос") };
     case "query_status":
     case "cancel_query": {

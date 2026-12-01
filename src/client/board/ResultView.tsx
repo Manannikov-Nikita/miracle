@@ -1,17 +1,13 @@
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
-  lazy,
-  Suspense,
   type ComponentProps,
 } from "react";
-import {
-  createResultVisualTable,
-  type VisualTableSpec,
-} from "../../shared/visual-table";
+import type { VisualTableSpec } from "../../shared/visual-table";
 import type {
   Cell,
   ChartMetricStyle,
@@ -31,6 +27,12 @@ import { isNumericColumn } from "./model";
 import BoardChartPlot from "./BoardChartPlot";
 import ChartLoadFrame from "./ChartLoadFrame";
 import TableView from "./TableView";
+import {
+  resolveBoardSqlTable,
+  savedBoardSqlTable,
+  visualTableLayout,
+  visualTableResultColumns,
+} from "./board-sql-table";
 import ChartTypePicker from "./ChartTypePicker";
 import HistogramBinCount from "./HistogramBinCount";
 import type { CustomChartSpec } from "../../shared/custom-charts";
@@ -39,34 +41,41 @@ import ChartColors from "./ChartColors";
 import LegendPositionPicker from "./LegendPositionPicker";
 import { normalizeChartSpec, tableChartSeries } from "./chartTableModel";
 import { useChartTableData } from "./useChartTableData";
-import { createTableSpec } from "./tableModel";
-const SqlTableView = lazy(() => import("./SqlTableView"));
+import { createTableSpec, snapshotTableSpec } from "./tableModel";
+import BoardVisualTable from "./BoardVisualTable";
+export { BoardVisualTable };
 
-function Chart({
+export function Chart({
   result,
   spec: savedSpec,
   table,
   visibleColumns,
   presentationBackground,
-  refreshing,
   waitingForMetadata,
+  visualTable,
 }: {
   result: ResultSet | null;
   spec?: ChartSpec;
   table?: TableSpec;
   visibleColumns?: string[];
   presentationBackground?: string;
-  refreshing: boolean;
   waitingForMetadata: boolean;
+  visualTable?: VisualTableSpec;
 }) {
   const { data, error, preparationError, retry } = useChartTableData(
     result,
     table,
     visibleColumns,
-    savedSpec?.kind === "histogram" ? "histogram" : "chart",
+    savedSpec?.kind === "histogram" ||
+      savedSpec?.countRows ||
+      (result && !result.columns.some(isNumericColumn))
+      ? "table"
+      : "chart",
+    visualTable,
   );
   const prepared = useMemo(() => {
-    if (waitingForMetadata || !data?.rows.length) return null;
+    if (waitingForMetadata || !data?.rows.length || !data.columns.length)
+      return null;
     try {
       const spec = normalizeChartSpec(data.columns, savedSpec);
       return {
@@ -101,7 +110,7 @@ function Chart({
         : undefined;
   }, [waitingForRows, prepared, failure, savedSpec]);
 
-  if (failure && !refreshing)
+  if (failure)
     return (
       <ErrorBox
         className="board-error nowheel"
@@ -139,15 +148,14 @@ function Chart({
       ? retained.plot
       : undefined
     : prepared?.plot;
-  const busy = refreshing || waitingForRows;
   return (
     <ChartLoadFrame
-      busy={busy}
+      busy={waitingForRows}
       inlineSkeleton={!!plot}
-      refreshing={refreshing}
       spec={savedSpec}
       count={
         result &&
+        !visualTable &&
         !waitingForMetadata &&
         (!savedSpec?.series || savedSpec.kind === "histogram") &&
         !table?.reshape &&
@@ -159,19 +167,22 @@ function Chart({
       }
     >
       {plot ? (
-        <BoardChartPlot {...plot} loading={busy} />
-      ) : !busy ? (
+        <BoardChartPlot {...plot} loading={waitingForRows} />
+      ) : !waitingForRows ? (
         <div className="board-loading">
-          {table?.filters?.length
-            ? "Нет строк, подходящих под фильтры."
-            : "В результате нет строк."}
+          {!data?.columns.length
+            ? "Для графика нужен хотя бы один видимый столбец."
+            : table?.filters?.length || visualTable?.filters?.length
+              ? "Нет строк, подходящих под фильтры."
+              : "В результате нет строк."}
         </div>
       ) : null}
     </ChartLoadFrame>
   );
 }
 type ChartSettingsProps = {
-  result: ResultSet;
+  result?: ResultSet;
+  visualTable?: VisualTableSpec;
   spec: ChartSpec;
   table?: TableSpec;
   visibleColumns?: string[];
@@ -181,20 +192,35 @@ type ChartSettingsProps = {
 };
 export function ChartSettings(props: ChartSettingsProps) {
   const { data, error, preparationError, retry } = useChartTableData(
-    props.result,
+    props.result ?? null,
     props.table,
     props.visibleColumns,
-    props.spec.kind === "histogram" ? "histogram" : "metadata",
+    props.spec.kind === "histogram" ||
+      props.spec.countRows ||
+      (props.result && !props.result.columns.some(isNumericColumn))
+      ? "table"
+      : "metadata",
+    props.visualTable,
   );
   const transformed =
-    props.table !== undefined || props.visibleColumns !== undefined;
+    !!props.visualTable ||
+    props.table !== undefined ||
+    props.visibleColumns !== undefined;
+  const sourceColumns = useMemo(
+    () =>
+      props.visualTable
+        ? visualTableResultColumns(props.visualTable, props.result?.columns)
+        : (props.result?.columns ?? []),
+    [props.visualTable, props.result?.columns],
+  );
   const spec = useMemo(
-    () => normalizeChartSpec(data?.columns ?? props.result.columns, props.spec),
-    [data?.columns, props.result.columns, props.spec],
+    () => normalizeChartSpec(data?.columns ?? sourceColumns, props.spec),
+    [data?.columns, sourceColumns, props.spec],
   );
   const series = useMemo(() => {
     if (!data) return spec.kind === "histogram" ? [] : undefined;
-    if (!transformed && spec.kind !== "histogram") return undefined;
+    if (!transformed && spec.kind !== "histogram" && !spec.countRows)
+      return undefined;
     try {
       return tableChartSeries(data, spec);
     } catch {
@@ -207,7 +233,7 @@ export function ChartSettings(props: ChartSettingsProps) {
         {props.spec.kind === "histogram" && (
           <ChartTypePicker
             spec={props.spec}
-            columns={props.result.columns}
+            columns={sourceColumns}
             disabled={Boolean(props.disabled)}
             onChange={props.onChange}
           />
@@ -234,16 +260,22 @@ export function ChartSettings(props: ChartSettingsProps) {
     <ChartSettingsFields
       {...props}
       result={{
-        ...props.result,
-        columns: data?.columns ?? props.result.columns,
-        rowCount: data?.rows.length ?? props.result.rowCount,
+        id: props.result?.id,
+        columns: data?.columns ?? sourceColumns,
       }}
       spec={spec}
       preparingSeries={!data}
       preparedSeries={series}
       table={
-        props.table ??
-        createTableSpec(props.result.columns, props.visibleColumns)
+        props.visualTable
+          ? visualTableLayout(
+              props.visualTable,
+              props.table,
+              props.result?.columns,
+              props.visibleColumns,
+            )
+          : (props.table ??
+            createTableSpec(sourceColumns, props.visibleColumns))
       }
     />
   );
@@ -257,7 +289,8 @@ function ChartSettingsFields({
   disabled = false,
   preparedSeries,
   preparingSeries,
-}: ChartSettingsProps & {
+}: Omit<ChartSettingsProps, "result"> & {
+  result: { id?: string; columns: ResultSet["columns"] };
   preparingSeries: boolean;
   preparedSeries?: ReturnType<typeof tableChartSeries>;
 }) {
@@ -287,7 +320,7 @@ function ChartSettingsFields({
   const typeLabel = horizontal ? "Тип данных Y" : "Тип данных X";
   return (
     <fieldset className="board-chart-settings" disabled={disabled}>
-      <legend>Настройки графика · весь снимок</legend>
+      <legend>Настройки графика</legend>
       <ChartTypePicker
         spec={spec}
         columns={result.columns}
@@ -368,6 +401,7 @@ function ChartSettingsFields({
       {!histogram && (
         <div className="board-y-fields">
           {metricAxis}
+          {spec.countRows && <strong>Количество строк</strong>}
           {numericColumns.map((c) => (
             <div className="board-chart-metric" key={c.id}>
               <label>
@@ -380,6 +414,7 @@ function ChartSettingsFields({
                   }
                   onChange={(event) =>
                     set({
+                      ...(spec.countRows && { countRows: undefined }),
                       y: event.target.checked
                         ? [...spec.y, c.id]
                         : spec.y.filter((id) => id !== c.id),
@@ -600,16 +635,16 @@ export default function ResultView({
   chart,
   customChart,
   visibleColumns,
-  table,
+  table: storedLayout,
   onMetadata,
+  onSourceCapability,
   reportChartStatus,
-  refreshing = false,
   presentationBackground,
   onTableChange,
   visualTable,
   visualTableEnabled,
   onVisualTableChange,
-  onVisualTableToggle,
+  onInspectSettings,
 }: {
   boardId?: string;
   nodeId?: string;
@@ -620,14 +655,14 @@ export default function ResultView({
   visibleColumns?: string[];
   table?: TableSpec;
   reportChartStatus?: boolean;
-  refreshing?: boolean;
   presentationBackground?: string;
   onMetadata?: (result: ResultSet) => void;
-  onTableChange?: (table: TableSpec) => void;
+  onSourceCapability?: (id: string, supported: boolean) => void;
+  onTableChange?: (table: TableSpec, grid?: VisualTableSpec) => void;
+  onInspectSettings?: (section: "columns" | "data", columnId?: string) => void;
   visualTable?: VisualTableSpec;
   visualTableEnabled?: boolean;
   onVisualTableChange?: (table: VisualTableSpec) => void;
-  onVisualTableToggle?: (enabled: boolean, table?: VisualTableSpec) => void;
 }) {
   const [result, setResult] = useState<ResultSet | null>(null);
   const [rows, setRows] = useState<Cell[][]>([]);
@@ -635,7 +670,44 @@ export default function ResultView({
   const error = failure?.id === id ? failure.error : undefined;
   const [retry, setRetry] = useState(0);
   const [showCustomTable, setShowCustomTable] = useState(false);
-  const [visualError, setVisualError] = useState("");
+  const [unsupportedSource, setUnsupportedSource] = useState<string>();
+  const reportSourceCapability = useCallback(
+    (sourceId: string, supported: boolean) => {
+      if (!supported) setUnsupportedSource(sourceId);
+      onSourceCapability?.(sourceId, supported);
+    },
+    [onSourceCapability],
+  );
+  const table = useMemo(
+    () =>
+      storedLayout && !visualTable && result?.id === id
+        ? snapshotTableSpec(result.columns, storedLayout)
+        : storedLayout,
+    [storedLayout, visualTable, result, id],
+  );
+  const savedGrid = presentationBackground
+    ? visualTableEnabled
+      ? visualTable
+      : undefined
+    : savedBoardSqlTable(
+        { visualTable, visualTableEnabled, table, visibleColumns },
+        result ?? undefined,
+      );
+  const gridSpec = useMemo(() => {
+    if (view !== "table" || result?.id !== id) return;
+    if (presentationBackground) return savedGrid;
+    if (!savedGrid && unsupportedSource === id) return;
+    return resolveBoardSqlTable(result, savedGrid, table, visibleColumns);
+  }, [
+    view,
+    result,
+    id,
+    presentationBackground,
+    savedGrid,
+    table,
+    visibleColumns,
+    unsupportedSource,
+  ]);
   useEffect(() => setShowCustomTable(false), [id, view, boardId, nodeId]);
   useEffect(() => {
     let live = true;
@@ -679,15 +751,13 @@ export default function ResultView({
         nodeId={nodeId}
         resultSetId={id}
         spec={customChart}
-        table={table}
+        table={storedLayout}
         visibleColumns={visibleColumns}
         reportStatus={reportChartStatus}
         onShowTable={() => setShowCustomTable(true)}
       />
     );
   }
-  if (error && view === "chart" && refreshing)
-    return <ChartLoadFrame busy refreshing spec={chart} />;
   const content = error ? (
     <ErrorBox
       className="board-error nowheel"
@@ -702,10 +772,10 @@ export default function ResultView({
     />
   ) : view === "chart" ? (
     <Chart
-      refreshing={refreshing}
       waitingForMetadata={result?.id !== id}
       result={result}
       spec={chart}
+      visualTable={savedGrid}
       table={table}
       visibleColumns={visibleColumns}
       presentationBackground={presentationBackground}
@@ -714,53 +784,36 @@ export default function ResultView({
     <div className="board-loading" role="status">
       Загрузка снимка…
     </div>
-  ) : view === "table" && visualTableEnabled && visualTable ? (
-    <Suspense fallback={<div className="board-loading">Загрузка таблицы…</div>}>
-      <SqlTableView
-        key={`${boardId}:${nodeId}`}
-        spec={visualTable}
-        result={result}
-        editable={!!onVisualTableChange}
-        onChange={onVisualTableChange}
-        presentationBackground={presentationBackground}
-        onExit={
-          onVisualTableToggle ? () => onVisualTableToggle(false) : undefined
-        }
-      />
-    </Suspense>
+  ) : gridSpec ? (
+    <BoardVisualTable
+      key={`${boardId}:${nodeId}`}
+      spec={gridSpec}
+      table={table}
+      visibleColumns={visibleColumns}
+      onTableChange={onTableChange}
+      result={result}
+      snapshotRows={!savedGrid ? rows : undefined}
+      editable={!!onVisualTableChange}
+      onInspectSettings={onInspectSettings}
+      onChange={onVisualTableChange}
+      presentationBackground={presentationBackground}
+      allowReaderSort={!presentationBackground}
+      onSourceCapability={
+        !presentationBackground && !savedGrid
+          ? reportSourceCapability
+          : undefined
+      }
+    />
   ) : (
-    <div className="board-table-with-formulas">
-      {view === "table" && onVisualTableToggle && (
-        <div className="board-table-formulas-toggle">
-          {visualError && <span role="alert">{visualError}</span>}
-          <button
-            type="button"
-            onClick={() => {
-              try {
-                onVisualTableToggle(
-                  true,
-                  visualTable ?? createResultVisualTable(result),
-                );
-                setVisualError("");
-              } catch (error) {
-                setVisualError((error as Error).message);
-              }
-            }}
-            title="Редактировать значения и формулы над исходным снимком SQL"
-          >
-            ƒ Формулы
-          </button>
-        </div>
-      )}
-      <TableView
-        key={id}
-        result={result}
-        initialRows={rows}
-        spec={table}
-        visibleColumns={visibleColumns}
-        onChange={onTableChange}
-      />
-    </div>
+    <TableView
+      key={id}
+      boardGrid={!presentationBackground}
+      result={result}
+      initialRows={rows}
+      spec={table}
+      visibleColumns={visibleColumns}
+      onChange={onTableChange}
+    />
   );
   return view === "custom" ? (
     <div className="board-custom-table-preview">

@@ -2,6 +2,51 @@
   width: min(600px, calc(100vw - 32px));
 }
 
+.settings-tabs {
+  display: flex;
+  gap: 16px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 20px;
+}
+
+.settings-tabs button {
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  font-size: 13px;
+  padding: 5px 0 9px;
+}
+
+.settings-tabs button[aria-selected="true"] {
+  color: var(--accent);
+  border-bottom-color: currentColor;
+}
+
+.color-settings-section[hidden] {
+  display: none;
+}
+
+.sql-relation-color-setting {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 20px;
+}
+
+.sql-relation-color-setting label {
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.sql-relation-color-setting input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
 .color-settings-section {
   display: grid;
   gap: 16px;

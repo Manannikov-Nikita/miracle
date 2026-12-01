@@ -342,3 +342,49 @@ it("cancels the remote metadata query when the browser disconnects", async () =>
     stalled = undefined;
   }
 });
+
+it("reads Trino function metadata once per name and preserves window and aggregate kinds", async () => {
+  answers.push({
+    names: [
+      "Function",
+      "Return Type",
+      "Argument Types",
+      "Function Type",
+      "Deterministic",
+      "Description",
+    ],
+    rows: [
+      ["lower", "varchar", "varchar", "scalar", true, "Lowercase"],
+      ["sum", "bigint", "bigint", "aggregate", true, "Sum"],
+      ["sum", "double", "double", "aggregate", true, "Sum"],
+      ["rank", "bigint", "", "window", true, "Rank"],
+    ],
+  });
+  const response = await request(`/api/connections/${trino}/functions`);
+  expect(response.statusCode, response.body).toBe(200);
+  expect(statements).toEqual(["SHOW FUNCTIONS"]);
+  expect(response.json()).toEqual({
+    functions: [
+      {
+        name: "lower",
+        isAggregate: false,
+        syntax: "lower(varchar) → varchar",
+        description: "Lowercase",
+      },
+      {
+        name: "sum",
+        isAggregate: true,
+        syntax: "sum(bigint) → bigint",
+        description: "Sum",
+      },
+      {
+        name: "rank",
+        isAggregate: false,
+        isWindow: true,
+        syntax: "rank() → bigint",
+        description: "Rank",
+      },
+    ],
+    aggregateCombinators: [],
+  });
+});

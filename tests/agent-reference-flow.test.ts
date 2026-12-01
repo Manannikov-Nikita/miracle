@@ -323,42 +323,50 @@ it("captures the shown connector before flush and renders its chip in message hi
   expect(host.querySelector("form")?.textContent).toContain("Другая стрелка");
 });
 
-it("pins the mentioned editor instead of the active tab and omits another tab's selection", async () => {
-  let activeEditor = "editor-other";
-  await act(async () => {
-    project.register("editor", {
-      context: () => ({
-        editorDocumentId: activeEditor,
-        selection: "unrelated selected SQL",
-      }),
-      editorTabs: () => [
-        { id: "editor-target", name: "Выручка.sql" },
-        { id: "editor-other", name: "Другой.sql" },
-      ],
-      flush: async () => {},
+it.each([false, true])(
+  "sends the mentioned editor after its local SQL is saved (separate draft: %s)",
+  async (split) => {
+    let activeEditor = "editor-other";
+    await act(async () => {
+      project.register("editor", {
+        context: () => ({
+          editorDocumentId: activeEditor,
+          selection: "unrelated selected SQL",
+        }),
+        editorTabs: () => [
+          { id: "editor-target", name: "Выручка.sql" },
+          { id: "editor-other", name: "Другой.sql" },
+        ],
+        flush: async (context) => {
+          expect(context?.editorDocumentId).toBe("editor-target");
+          if (split) return { editorDocumentId: "editor-local-draft" };
+        },
+      });
     });
-  });
-  await type("Поправь @Выручка");
-  const target = host.querySelector<HTMLButtonElement>('[role="option"]')!;
-  expect(target.textContent).toContain("Выручка.sql");
-  await act(async () => target.click());
-  hold = true;
-  await act(async () =>
-    host
-      .querySelector<HTMLButtonElement>('[aria-label="Отправить сообщение"]')!
-      .click(),
-  );
-  await act(async () => {
-    activeEditor = "editor-third";
-    project.contextChanged();
-    finish!();
-  });
-  expect(sent[0].context.editorDocumentId).toBe("editor-target");
-  expect(sent[0].context.selection).toBeUndefined();
-  expect(
-    host.querySelector('[aria-label="Убрать запрос Выручка.sql"]'),
-  ).toBeNull();
-});
+    await type("Поправь @Выручка");
+    const target = host.querySelector<HTMLButtonElement>('[role="option"]')!;
+    expect(target.textContent).toContain("Выручка.sql");
+    await act(async () => target.click());
+    hold = true;
+    await act(async () =>
+      host
+        .querySelector<HTMLButtonElement>('[aria-label="Отправить сообщение"]')!
+        .click(),
+    );
+    await act(async () => {
+      activeEditor = "editor-third";
+      project.contextChanged();
+      finish!();
+    });
+    expect(sent[0].context.editorDocumentId).toBe(
+      split ? "editor-local-draft" : "editor-target",
+    );
+    expect(sent[0].context.selection).toBeUndefined();
+    expect(
+      host.querySelector('[aria-label="Убрать запрос Выручка.sql"]'),
+    ).toBeNull();
+  },
+);
 
 it("pins a mentioned native SQL tab by path without leaking another editor target", async () => {
   await act(async () => {

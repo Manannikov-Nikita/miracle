@@ -26,10 +26,11 @@ export type CanvasDestination = {
 type Point = { x: number; y: number };
 export interface CanvasHandle {
   acceptsToolPoint?(point: Point): boolean;
-  toolAppearance?(): {
+  toolAppearance?(tool: CanvasTool): {
     zoom: number;
     presentation: boolean;
     background?: string;
+    tableTitle?: string;
   };
   createTool?(
     tool: CanvasTool,

@@ -1,8 +1,23 @@
 import Decimal from "decimal.js";
+import { isVisualTableNumeric } from "../../shared/visual-table";
+import type { TableColumnOptions } from "../../shared/tableTypes";
+import { formatTableCell } from "../../shared/tableModel";
 import type {
   VisualTableColumn,
   VisualTableScalar,
 } from "../../shared/visual-table";
+
+/** The visual table stores decimals in at most 38 digits, including at least one integer digit. */
+export function isVisualTableDecimalInput(value: string): boolean {
+  if (!isVisualTableNumeric(value)) return false;
+  const text = value.trim();
+  const number = new Decimal(text);
+  if (number.isZero() && /[1-9]/.test(text.split(/e/i, 1)[0])) return false;
+  return (
+    number.isFinite() &&
+    Math.max(1, number.e + 1) + number.decimalPlaces() <= 38
+  );
+}
 
 /** Preserve exact numeric text until DuckDB assigns the storage type. */
 export function parseSqlTableCell(
@@ -24,6 +39,10 @@ export function parseSqlTableCell(
   const normalized = value.replace(",", ".");
   if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(normalized))
     throw new Error("Введите число или оставьте ячейку пустой.");
+  if (!isVisualTableDecimalInput(normalized))
+    throw new Error(
+      "Введите число, которое помещается в 38 десятичных разрядов.",
+    );
   return normalized;
 }
 
@@ -47,4 +66,27 @@ export function formatSqlTableCell(
   } catch {
     return String(value);
   }
+}
+
+export function formatVisualTableCell(
+  value: VisualTableScalar,
+  column: VisualTableColumn,
+  options?: TableColumnOptions,
+) {
+  if (options) {
+    const explicit = options.format && options.format !== "auto";
+    const mapped = options.mappings?.some(({ value: key }) =>
+      value === null ? key === null : key === String(value),
+    );
+    if (
+      explicit ||
+      mapped ||
+      (value === null && options.nullText !== undefined)
+    )
+      return formatTableCell(value, column, options).text;
+  }
+  const text = formatSqlTableCell(value, column.type);
+  return value === null
+    ? text
+    : `${options?.prefix ?? ""}${text}${options?.suffix ?? ""}`;
 }

@@ -3,9 +3,9 @@ import { extname } from "node:path";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { Board, QueryDocument } from "../shared/types.js";
+import { boardCardSubtitle } from "../shared/canvas-search-text.js";
 import {
   SEARCH_GROUPS,
-  normalizeSearchText,
   searchSnippet,
   type SearchGroupKey,
   type SearchResponse,
@@ -16,9 +16,11 @@ import { scanProjectTextFiles } from "./project-files.js";
 import type { ProjectStore } from "./project-store.js";
 import {
   findRelevantMatch,
+  nameRelevance,
   prepareSearchQuery,
+  relevanceScore,
   type PreparedSearchQuery,
-} from "./search-relevance.js";
+} from "../shared/search-relevance.js";
 
 type CanvasTarget = Extract<SearchTarget, { kind: "board" | "presentation" }>;
 type Candidate = SearchResult & {
@@ -50,23 +52,11 @@ function nameResult(
   path: string,
   query: PreparedSearchQuery,
 ) {
-  const title = findRelevantMatch(name, query);
-  const location = path ? findRelevantMatch(path, query) : undefined;
-  const needle = normalizeSearchText(query.query);
-  const folded = normalizeSearchText(name);
+  const title = nameRelevance(name, query);
+  const location = path ? nameRelevance(path, query, true) : undefined;
   return bestResult(
-    title && {
-      ...base,
-      coverage: title.coverage,
-      phrase: title.phrase,
-      rank: folded === needle ? 0 : folded.startsWith(needle) ? 1 : 2,
-    },
-    location && {
-      ...base,
-      coverage: location.coverage,
-      phrase: location.phrase,
-      rank: normalizeSearchText(path).startsWith(needle) ? 3 : 4,
-    },
+    title && { ...base, ...title },
+    location && { ...base, ...location },
   );
 }
 function textResult(
@@ -119,6 +109,7 @@ function canvasResult(
     const address = { nodeId: node.id, slideId: node.slideId };
     const fields: [string, string | undefined][] = [
       ["node.title", node.data.title],
+      ["node.subtitle", boardCardSubtitle(board, node)],
       ["node.text", node.data.text],
       ["node.source.sql", node.data.source?.sql],
       ["node.chart.xLabel", node.data.chart?.xLabel],
@@ -187,7 +178,7 @@ export async function searchWorkspace(
         .get(type)!
         .items.map(({ rank, coverage, phrase, ...result }) => ({
           ...result,
-          relevance: coverage * 100 + Number(phrase) * 10 + (5 - rank),
+          relevance: relevanceScore({ rank, coverage, phrase }),
         })),
     })),
     incomplete,
@@ -214,7 +205,7 @@ export async function searchWorkspace(
                   id: row.id,
                   name: row.name,
                   revision: row.revision,
-                  document: row.document,
+                  document: store.readBoardDocument(row.document),
                   updatedAt: row.updated_at,
                 },
                 prepared,

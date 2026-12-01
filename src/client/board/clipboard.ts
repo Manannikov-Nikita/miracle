@@ -1,11 +1,12 @@
 import { z } from "zod";
+import { withBoardTableTitles } from "../../shared/board-card-heading";
 import { boardDocumentSchema } from "../../shared/board-schema";
 import {
   PRESENTATION_WIDTH,
   PRESENTATION_HEIGHT,
 } from "../../shared/presentation";
 import { validateCanvasInsertion } from "./presentation-model";
-import type { Board, BoardDocument } from "../../shared/types";
+import type { Board } from "../../shared/types";
 
 export const BOARD_CLIPBOARD_MIME = "application/x-miracle-board+json";
 const TEXT_PREFIX = "MIRACLE_BOARD_V1\n";
@@ -219,11 +220,14 @@ export function pasteBoardFragment(
     source: ids.get(edge.source!)!,
     target: ids.get(edge.target!)!,
   }));
-  const document: BoardDocument = {
-    ...board.document,
-    nodes: [...board.document.nodes, ...nodes],
-    edges: [...board.document.edges, ...edges],
-  };
+  const document = withBoardTableTitles(
+    {
+      ...board.document,
+      nodes: [...board.document.nodes, ...nodes],
+      edges: [...board.document.edges, ...edges],
+    },
+    board.document.nodes,
+  );
   validateCanvasInsertion(document);
   return { document, ids: new Set(ids.values()), nextIndex: index + 1 };
 }

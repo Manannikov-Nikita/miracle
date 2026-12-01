@@ -5,6 +5,8 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import type { Database } from "./db.js";
+import type { BoardDocument, QuerySource } from "../shared/types.js";
+import { withBoardTableTitles } from "../shared/board-card-heading.js";
 import type { SecretBox } from "./secrets.js";
 import { dateRangeSchema } from "./validation.js";
 import { EntityWork } from "./agents/entity-work.js";
@@ -109,18 +111,63 @@ export class ProjectStore {
     });
     return event;
   }
+  resultSources(ids: Set<string>): Map<string, QuerySource> {
+    if (!ids.size) return new Map();
+    const { rows } = this.db.query(
+      "SELECT id,source FROM result_sets WHERE id IN (SELECT value FROM json_each(?1))",
+      [[...ids]],
+    );
+    return new Map(rows.map(({ id, source }) => [id, source]));
+  }
+  readBoardDocument(document: BoardDocument): BoardDocument {
+    // Versioned cards could change the SQL independently of the snapshot, or
+    // have a pending result whose rows the edited sheet never adopted.
+    const ids = new Set<string>();
+    for (const { data } of document.nodes) {
+      if (data.kind !== "result") continue;
+      const id = data.visualTable?.sourceResultSetId ?? data.resultSetId;
+      if (
+        id &&
+        (id !== data.resultSetId ||
+          !data.source ||
+          data.sourceRevision !== undefined)
+      )
+        ids.add(id);
+    }
+    if (!ids.size) return withBoardTableTitles(document);
+    const sources = this.resultSources(ids);
+    const nodes = document.nodes.map((node) => {
+      const data = node.data;
+      const resultSetId =
+        data.visualTable?.sourceResultSetId ?? data.resultSetId;
+      if (data.kind !== "result" || !resultSetId || !ids.has(resultSetId))
+        return node;
+      const { sourceRevision, ...settings } = data;
+      // An event can outlive a deleted board and its unreferenced result.
+      const source =
+        sources.get(resultSetId) ??
+        (resultSetId === data.resultSetId ? data.source : undefined);
+      return { ...node, data: { ...settings, resultSetId, source } };
+    });
+    return withBoardTableTitles({ ...document, nodes });
+  }
   since(after: number, limit = 500): ProjectEvent[] {
     return this.db
       .query("SELECT * FROM project_events WHERE id>?1 ORDER BY id LIMIT ?2", [
         after,
         limit,
       ])
-      .rows.map((r) => ({
-        id: Number(r.id),
-        type: r.type,
-        entityId: r.entity_id || undefined,
-        data: JSON.parse(r.payload),
-      }));
+      .rows.map((r) => {
+        const data = JSON.parse(r.payload);
+        if (r.type === "board.updated" && data?.document)
+          data.document = this.readBoardDocument(data.document);
+        return {
+          id: Number(r.id),
+          type: r.type,
+          entityId: r.entity_id || undefined,
+          data,
+        };
+      });
   }
   once<T>(scope: string, id: string, input: unknown, run: () => T): T {
     return this.atomic(() => {

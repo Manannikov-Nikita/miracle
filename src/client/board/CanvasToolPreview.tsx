@@ -1,6 +1,7 @@
 import { useMemo, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { ImageSquare } from "@phosphor-icons/react";
+import { BOARD_CARD_HEADING_SIZES } from "../../shared/board-card-heading";
 import {
   createToolNode,
   type CanvasPoint,
@@ -21,12 +22,14 @@ export default function CanvasToolPreview({
   zoom,
   presentation = false,
   background = "#ffffff",
+  tableTitle,
 }: {
   tool: CanvasTool;
   point: CanvasPoint;
   zoom: number;
   presentation?: boolean;
   background?: string;
+  tableTitle?: string;
 }) {
   const colors = presentation ? presentationColors(background) : undefined;
   const node = useMemo(
@@ -34,9 +37,9 @@ export default function CanvasToolPreview({
       createToolNode(
         tool,
         { x: 0, y: 0 },
-        { id: "canvas-tool-preview", textColor: colors?.text },
+        { id: "canvas-tool-preview", textColor: colors?.text, tableTitle },
       ),
-    [tool, colors?.text],
+    [tool, colors?.text, tableTitle],
   );
   const scale = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
   const style = {
@@ -67,10 +70,22 @@ export default function CanvasToolPreview({
         <article
           className={`board-artifact board-artifact-${node.data.kind}${presentation ? " presentation-artifact" : ""}`}
         >
+          {!presentation && tool.kind === "table" && (
+            <header
+              className="board-node-header board-card-heading"
+              style={
+                {
+                  "--card-title-size": `${BOARD_CARD_HEADING_SIZES.title}px`,
+                } as CSSProperties
+              }
+            >
+              <div className="board-card-captions">
+                <h3>{node.data.title}</h3>
+              </div>
+            </header>
+          )}
           {!presentation &&
-            (tool.kind === "note" ||
-              tool.kind === "markdown" ||
-              tool.kind === "table") && (
+            (tool.kind === "note" || tool.kind === "markdown") && (
               <header className="board-node-header">
                 {tool.kind !== "note" && <strong>{node.data.title}</strong>}
               </header>

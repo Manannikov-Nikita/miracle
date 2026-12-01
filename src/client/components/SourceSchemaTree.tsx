@@ -1,4 +1,4 @@
-import { useReducer } from "react";
+import { useMemo, useReducer } from "react";
 import {
   CaretDown,
   CaretRight,
@@ -17,6 +17,12 @@ import {
 } from "../metadata-store";
 import { ErrorBox, Spinner } from "./UI";
 import SearchHighlight from "./SearchHighlight";
+import {
+  nameRelevance,
+  prepareSearchQuery,
+  rankSearchItems,
+  relevanceScore,
+} from "../../shared/search-relevance";
 
 export interface ExplorerSourceView {
   expandedSchemas: Set<string>;
@@ -27,6 +33,8 @@ export interface ExplorerSourceView {
 const pageSize = 100;
 const schemaLabel = (scope: { catalog?: string; schema: string }) =>
   [scope.catalog, scope.schema].filter(Boolean).join(".");
+const tableLabel = (table: SchemaTable) =>
+  `${schemaLabel(table)}.${table.name}`;
 
 export default function SourceSchemaTree({
   source,
@@ -51,28 +59,57 @@ export default function SourceSchemaTree({
       limits: {},
     });
   const view = views.get(source.id)!;
-  const search = filter.trim().toLocaleLowerCase();
-  const tableLabel = (table: SchemaTable) =>
-    `${schemaLabel(table)}.${table.name}`;
-  const columnMatches = (column: { name: string; type: string }) =>
-    `${column.name} ${column.type}`.toLocaleLowerCase().includes(search);
-  const groups = snapshot.schemas
-    .map((scope) => ({
-      scope,
-      tables: search
-        ? scope.tables.filter(
-            (table) =>
-              tableLabel(table).toLocaleLowerCase().includes(search) ||
-              table.columns?.some(columnMatches),
-          )
-        : scope.tables,
-    }))
-    .filter(
-      ({ scope, tables }) =>
-        !search ||
-        tables.length ||
-        schemaLabel(scope).toLocaleLowerCase().includes(search),
-    );
+  const search = filter.trim();
+  const { groups, columnHits } = useMemo(() => {
+    const columnHits = new Map<
+      SchemaTable,
+      NonNullable<SchemaTable["columns"]>
+    >();
+    if (!search)
+      return {
+        groups: snapshot.schemas.map((scope) => ({
+          scope,
+          tables: scope.tables,
+        })),
+        columnHits,
+      };
+    const query = prepareSearchQuery(search);
+    const score = (name: string, path = false) =>
+      relevanceScore(nameRelevance(name, query, path));
+    const groups = snapshot.schemas
+      .map((scope) => {
+        const hits = rankSearchItems(scope.tables, (table) => {
+          const columns = rankSearchItems(table.columns || [], (column) =>
+            Math.max(
+              score(column.name),
+              score(`${column.name} ${column.type}`, true),
+            ),
+          );
+          if (columns.length)
+            columnHits.set(
+              table,
+              columns.map((hit) => hit.item),
+            );
+          return Math.max(
+            score(table.name),
+            score(tableLabel(table), true),
+            columns[0]?.score || 0,
+          );
+        });
+        return {
+          scope,
+          tables: hits.map((hit) => hit.item),
+          score: Math.max(
+            score(scope.schema),
+            score(schemaLabel(scope), true),
+            hits[0]?.score || 0,
+          ),
+        };
+      })
+      .filter((group) => group.score > 0)
+      .sort((a, b) => b.score - a.score);
+    return { groups, columnHits };
+  }, [snapshot.schemas, search]);
   const schemaLimit = view.limits.schemas || pageSize;
   const searchLimit = view.limits[`search:${search}`] || pageSize;
   const searchCount = groups.reduce(
@@ -280,9 +317,7 @@ export default function SourceSchemaTree({
                 )}
                 {visible.map((table) => {
                   const tableKey = metadataTableKey(table);
-                  const matchingColumns = search
-                    ? table.columns?.filter(columnMatches) || []
-                    : [];
+                  const matchingColumns = columnHits.get(table) || [];
                   const tableExpanded = view.expandedTables.has(tableKey);
                   const columns = tableExpanded
                     ? table.columns

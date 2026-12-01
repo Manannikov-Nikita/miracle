@@ -242,10 +242,6 @@
   font-size: 13px;
   line-height: 1.6;
 }
-.table-setting-warning > button {
-  display: block;
-  margin-top: 8px;
-}
 .table-settings .table-setting-error {
   font-size: 12px;
   color: var(--board-danger);

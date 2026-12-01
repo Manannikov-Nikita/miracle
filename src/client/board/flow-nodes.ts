@@ -3,6 +3,9 @@ import type { BoardNode } from "../../shared/types";
 import type { ArtifactFlowNode } from "./ArtifactNode";
 import { getNodeVisualBounds } from "./shape-geometry";
 
+export const tableHeaderDragSelector =
+  ".board-table-column-drag, .board-table-draggable-grid .ag-header";
+
 // Board nodes are immutable. Retain at most the two selection variants per
 // live node without keeping discarded documents or history entries alive.
 const flowNodes = new WeakMap<
@@ -57,7 +60,7 @@ export function toArtifactFlowNode(
           ? ".board-image-content"
           : node.data.kind === "text"
             ? ".board-text-content"
-            : ".board-node-header",
+            : `.board-node-header, ${tableHeaderDragSelector}`,
     // These nodes have explicit sizes. React Flow resets internal measurements
     // when controlled nodes change, so the resizer needs them on every render.
     measured: { width: renderedWidth, height: renderedHeight },

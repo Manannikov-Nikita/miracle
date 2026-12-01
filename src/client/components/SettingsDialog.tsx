@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -6,14 +6,23 @@ import {
   Plus,
   Trash,
 } from "@phosphor-icons/react";
-import { IconButton, Modal } from "../components/UI";
-import ColorPicker from "./ColorPicker";
+import { IconButton, Modal } from "./UI";
+import ColorPicker from "../colors/ColorPicker";
 import {
   MAX_SAVED_COLORS,
   useSavedColors,
   type SavedColor,
-} from "./saved-colors";
-import "./color-settings.css";
+} from "../colors/saved-colors";
+import {
+  saveSqlRelationColors,
+  useSqlRelationColors,
+} from "../sql-editor-preferences";
+import "../colors/color-settings.css";
+
+const sections = [
+  { id: "colors", label: "Палитра" },
+  { id: "sql", label: "SQL-редактор" },
+] as const;
 
 type PaletteActions = ReturnType<typeof useSavedColors>;
 
@@ -99,7 +108,7 @@ function SavedColorRow({
   );
 }
 
-export default function ColorSettings({
+export default function SettingsDialog({
   open,
   onOpenChange,
 }: {
@@ -109,6 +118,11 @@ export default function ColorSettings({
   const palette = useSavedColors();
   const [newColor, setNewColor] = useState("#83F3C0");
   const [newName, setNewName] = useState("");
+  const id = useId();
+  const [section, setSection] =
+    useState<(typeof sections)[number]["id"]>("colors");
+  const relationColors = useSqlRelationColors();
+  const [saveFailed, setSaveFailed] = useState(false);
   const opener = useRef<HTMLElement | null>(null);
   const wasOpen = useRef(false);
   useLayoutEffect(() => {
@@ -134,9 +148,51 @@ export default function ColorSettings({
         }
       }}
     >
+      <div
+        className="settings-tabs"
+        role="tablist"
+        aria-label="Разделы настроек"
+      >
+        {sections.map((tab, index) => (
+          <button
+            key={tab.id}
+            type="button"
+            id={`${id}-tab-${tab.id}`}
+            role="tab"
+            aria-controls={`${id}-panel-${tab.id}`}
+            aria-selected={section === tab.id}
+            tabIndex={section === tab.id ? 0 : -1}
+            onClick={() => setSection(tab.id)}
+            onKeyDown={(event) => {
+              const next = {
+                ArrowRight: (index + 1) % sections.length,
+                ArrowLeft: (index + sections.length - 1) % sections.length,
+                Home: 0,
+                End: sections.length - 1,
+              }[event.key];
+              if (
+                next === undefined ||
+                event.altKey ||
+                event.metaKey ||
+                event.ctrlKey
+              )
+                return;
+              event.preventDefault();
+              const nextId = sections[next].id;
+              setSection(nextId);
+              document.getElementById(`${id}-tab-${nextId}`)?.focus();
+            }}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
       <section
         className="color-settings-section"
-        aria-label="Сохранённые цвета"
+        role="tabpanel"
+        id={`${id}-panel-colors`}
+        aria-labelledby={`${id}-tab-colors`}
+        hidden={section !== "colors"}
         onKeyDown={(event) => event.stopPropagation()}
       >
         <div className="color-settings-heading">
@@ -219,6 +275,41 @@ export default function ColorSettings({
           Изменения сохраняются сразу. Редактирование образца не меняет цвета
           уже оформленных объектов.
         </p>
+      </section>
+      <section
+        className="color-settings-section"
+        role="tabpanel"
+        id={`${id}-panel-sql`}
+        aria-labelledby={`${id}-tab-sql`}
+        hidden={section !== "sql"}
+      >
+        <div className="sql-relation-color-setting">
+          <label htmlFor={`${id}-relation-colors`}>
+            Цвета таблиц и алиасов
+          </label>
+          <input
+            id={`${id}-relation-colors`}
+            aria-describedby={`${id}-relation-colors-description`}
+            type="checkbox"
+            checked={relationColors}
+            onChange={(event) =>
+              setSaveFailed(!saveSqlRelationColors(event.target.checked))
+            }
+          />
+          <p
+            className="color-settings-note"
+            id={`${id}-relation-colors-description`}
+          >
+            В запросах Trino и ClickHouse каждая таблица и её алиас получают
+            общий цвет из палитры.
+          </p>
+        </div>
+        {saveFailed && (
+          <p className="color-settings-error" role="alert">
+            Не удалось сохранить настройку. Разрешите хранение данных в браузере
+            и повторите попытку.
+          </p>
+        )}
       </section>
     </Modal>
   );

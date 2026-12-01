@@ -31,7 +31,7 @@ vi.mock("../src/client/board/ResultView", async (load) => {
 vi.mock("../src/client/api", () => {
   const snapshot = async () => ({
     result: {
-      id: "snapshot",
+      id: "17574ac4-d77b-4901-bf1a-b9d284011b46",
       columns: [
         { id: "x", name: "X", type: "String" },
         { id: "y", name: "Y", type: "UInt64" },
@@ -56,6 +56,18 @@ vi.mock("../src/client/api", () => {
   return {
     getResultRows: vi.fn(() => load("snapshot")),
     api: () => load("data"),
+    evaluateVisualTable: async () => ({
+      columns: [],
+      rows: [],
+      summaries: {},
+      sourceRowCount: 2,
+      totalRowCount: 2,
+      offset: 0,
+      limit: 500,
+      sql: "SELECT 1",
+      parameters: [],
+      elapsedMs: 1,
+    }),
   };
 });
 vi.mock(
@@ -82,7 +94,7 @@ const nodeTypes = { artifact: ArtifactNode };
 const chart: BoardNodeData = {
   kind: "result",
   title: "Chart",
-  resultSetId: "snapshot",
+  resultSetId: "17574ac4-d77b-4901-bf1a-b9d284011b46",
   view: "chart",
   chart: { kind: "bar", x: "x", y: ["y"], legend: true },
 };
@@ -137,6 +149,7 @@ describe("board trackpad scrolling", () => {
     selected = false,
     { largeChartBoard = false, zoom = 1 } = {},
   ) {
+    if (data.view === "table") await import("../src/client/board/SqlTableView");
     await act(async () =>
       root.render(
         createElement(BoardFlow, {
@@ -195,6 +208,54 @@ describe("board trackpad scrolling", () => {
     };
     return { watched, makeObserver, disconnect, notify };
   }
+  it("renders editable captions in the drag handle of chart and table cards, including legacy SQL tables", async () => {
+    for (const variant of [
+      { kind: "result", view: "chart" },
+      { kind: "result", view: "custom" },
+      { kind: "result", view: "table" },
+      { kind: "result" },
+      { kind: "table" },
+    ] as const) {
+      await render({
+        title: "Catalog",
+        ...variant,
+        subtitle: "Five categories",
+        titleFontSize: 26,
+        subtitleFontSize: 14,
+      });
+      const header = host.querySelector<HTMLElement>(
+        "article .board-node-header",
+      )!;
+      expect(header.querySelector("h3")?.textContent).toBe("Catalog");
+      expect(header.querySelector("p")?.textContent).toBe("Five categories");
+      expect(header.style.getPropertyValue("--card-title-size")).toBe("26px");
+      expect(header.style.getPropertyValue("--card-subtitle-size")).toBe(
+        "14px",
+      );
+      expect(header.querySelector("button")).toBeNull();
+    }
+    await render(chart);
+    expect(host.querySelector(".board-card-captions p")).toBeNull();
+    for (const kind of ["table", "result"] as const) {
+      await render({ kind, title: " ", subtitle: "  " });
+      expect(host.querySelector("article")?.getAttribute("aria-label")).toBe(
+        "Таблица",
+      );
+      expect(host.querySelector("article header")).toBeNull();
+      expect(
+        host.querySelector("article[data-captionless-table]"),
+      ).not.toBeNull();
+
+      await render({ kind, title: "", subtitle: "Только подзаголовок" });
+      expect(host.querySelector("article header h3")).toBeNull();
+      expect(host.querySelector("article header p")?.textContent).toBe(
+        "Только подзаголовок",
+      );
+    }
+    await render({ kind: "markdown", title: "Article" });
+    expect(host.querySelector(".board-card-captions")).toBeNull();
+    expect(host.querySelector(".board-node-toolbar button")).not.toBeNull();
+  });
   it("loads only nearby canvas charts, keeps their legend state on return and shares an observer", async () => {
     const observer = installVisibilityObserver();
     await render(chart, "board", [
@@ -251,14 +312,14 @@ describe("board trackpad scrolling", () => {
     expect(host.querySelector(".bk-legend")).not.toBeNull();
     expect(getResultRows).toHaveBeenCalledOnce();
     await render({ ...chart, view: "table" });
-    expect(host.querySelector(".board-table-scroll")).not.toBeNull();
+    expect(host.querySelector(".ag-root-wrapper")).not.toBeNull();
     expect(getResultRows).toHaveBeenCalledOnce();
   });
 
   it("retains an already fetched table when it is switched to a chart outside the viewport", async () => {
     installVisibilityObserver();
     await render({ ...chart, view: "table" });
-    expect(host.querySelector(".board-table-scroll")).not.toBeNull();
+    expect(host.querySelector(".ag-root-wrapper")).not.toBeNull();
     await render(chart);
     expect(host.querySelector(".bk-legend")).not.toBeNull();
     expect(getResultRows).toHaveBeenCalledOnce();
@@ -385,10 +446,10 @@ describe("board trackpad scrolling", () => {
   it("keeps a board gesture moving when it crosses a table", async () => {
     await render({ ...chart, view: "table" });
     await wheel(".react-flow__pane", 0, 40);
-    const event = await wheel(".board-table-scroll", 40, 60);
+    const event = await wheel(".ag-root-wrapper", 40, 60);
     expect(event.defaultPrevented).toBe(true);
     expect(flow.getViewport()).toEqual({ x: -20, y: -50, zoom: 1 });
-    expect(host.querySelector(".board-table-scroll")!.scrollTop).toBe(0);
+    expect(host.querySelector(".ag-root-wrapper")!.scrollTop).toBe(0);
   });
 
   it("returns scrolling to the table after the board gesture ends", async () => {
@@ -399,11 +460,11 @@ describe("board trackpad scrolling", () => {
       // A long gesture remains the board's while wheel events keep arriving.
       for (let i = 0; i < 4; i++) {
         await act(async () => vi.advanceTimersByTime(100));
-        await wheel(".board-table-scroll", 0, 20);
+        await wheel(".ag-root-wrapper", 0, 20);
       }
       expect(flow.getViewport()).toEqual({ x: 0, y: -60, zoom: 1 });
       await act(async () => vi.advanceTimersByTime(200));
-      const event = await wheel(".board-table-scroll", 0, 60);
+      const event = await wheel(".ag-root-wrapper", 0, 60);
       expect(event.defaultPrevented).toBe(false);
       expect(flow.getViewport()).toEqual({ x: 0, y: -60, zoom: 1 });
     } finally {
@@ -419,11 +480,11 @@ describe("board trackpad scrolling", () => {
       await wheel(".react-flow__pane", 0, 40);
       if (reason === "blur") window.dispatchEvent(new Event("blur"));
       else await render(table, "another-board");
-      const event = await wheel(".board-table-scroll", 0, 60);
+      const event = await wheel(".ag-root-wrapper", 0, 60);
       expect(event.defaultPrevented).toBe(false);
       expect(flow.getViewport()).toEqual({ x: 0, y: -20, zoom: 1 });
       await wheel(".react-flow__pane", 0, 20);
-      await wheel(".board-table-scroll", 0, 20);
+      await wheel(".ag-root-wrapper", 0, 20);
       expect(flow.getViewport()).toEqual({ x: 0, y: -40, zoom: 1 });
     },
   );
@@ -432,7 +493,7 @@ describe("board trackpad scrolling", () => {
     await render({ ...chart, view: "table" });
     await wheel(".react-flow__pane", 0, -20, true);
     const zoom = flow.getViewport().zoom;
-    await wheel(".board-table-scroll", 0, -20, true);
+    await wheel(".ag-root-wrapper", 0, -20, true);
     expect(flow.getViewport().zoom).toBeGreaterThan(zoom);
   });
 
@@ -458,7 +519,7 @@ describe("board trackpad scrolling", () => {
   );
 
   it.each([
-    ["table", { ...chart, view: "table" }, ".board-table-scroll"],
+    ["table", { ...chart, view: "table" }, ".ag-root-wrapper"],
     ["note", { kind: "note", title: "Note", text: "Text" }, "textarea"],
   ] as const)(
     "leaves %s scrolling inside the block",

@@ -12,6 +12,10 @@ import { boardKind, PRESENTATION_MAX_SLIDES } from "./presentation.js";
 import { shapeSpecSchema } from "./shapes.js";
 import { textStyleSchema } from "./text-style.js";
 import {
+  BOARD_CARD_HEADING_SIZES,
+  BOARD_CARD_SUBTITLE_LIMIT,
+} from "./board-card-heading.js";
+import {
   CHART_METRIC_LIMIT,
   HISTOGRAM_BIN_LIMIT,
   CHART_SERIES_COLOR_KEY_LIMIT,
@@ -42,6 +46,10 @@ export const sourceSchema = z.object({
   schema: z.string().max(200).optional(),
 });
 const identifier = z.string().min(1).max(200);
+export const cardHeadingFontSizeSchema = z
+  .number()
+  .min(BOARD_CARD_HEADING_SIZES.min)
+  .max(BOARD_CARD_HEADING_SIZES.max);
 const finite = z.number().finite().min(-1000000).max(1000000);
 export const chartSpecSchema = z.object({
   kind: z.enum([
@@ -55,6 +63,7 @@ export const chartSpecSchema = z.object({
     "histogram",
   ]),
   binCount: z.number().int().min(1).max(HISTOGRAM_BIN_LIMIT).optional(),
+  countRows: z.boolean().optional(),
   metricStyles: z
     .record(identifier, z.enum(["bar", "line", "area"]))
     .refine(
@@ -139,6 +148,9 @@ export const boardDocumentSchema = z
           data: z
             .object({
               title: z.string().max(500),
+              subtitle: z.string().max(BOARD_CARD_SUBTITLE_LIMIT).optional(),
+              titleFontSize: cardHeadingFontSizeSchema.optional(),
+              subtitleFontSize: cardHeadingFontSizeSchema.optional(),
               kind: z.enum([
                 "result",
                 "note",
@@ -155,7 +167,6 @@ export const boardDocumentSchema = z
               color: z.string().max(100).optional(),
               resultSetId: z.uuid().optional(),
               source: sourceSchema.optional(),
-              sourceRevision: z.number().int().nonnegative().optional(),
               view: z.enum(["table", "chart", "custom"]).optional(),
               chart: chartSpecSchema.optional(),
               customChart: customChartSchema.optional(),

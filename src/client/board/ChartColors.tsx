@@ -152,7 +152,7 @@ export default function ChartColors({
   preparing = false,
 }: {
   preparing?: boolean;
-  result: ResultSet;
+  result: { id?: string; columns: ResultSet["columns"] };
   spec: ChartSpec;
   disabled: boolean;
   onChange: (patch: Partial<ChartSpec>) => void;
@@ -168,7 +168,8 @@ export default function ChartColors({
   const needsRows =
     preparedSeries === undefined && (open || rulesOpen) && Boolean(spec.series);
   useEffect(() => {
-    if (!needsRows || snapshot?.id === result.id) return;
+    if (!needsRows || !result.id || snapshot?.id === result.id) return;
+    const resultId = result.id;
     const controller = new AbortController();
     setError(undefined);
     api<{ rows: Cell[][] }>(
@@ -176,12 +177,12 @@ export default function ChartColors({
       { signal: controller.signal },
     )
       .then(({ rows }) => {
-        if (!controller.signal.aborted) setSnapshot({ id: result.id, rows });
+        if (!controller.signal.aborted) setSnapshot({ id: resultId, rows });
       })
       .catch((cause: unknown) => {
         if (!controller.signal.aborted)
           setError({
-            id: result.id,
+            id: resultId,
             message: cause instanceof Error ? cause.message : String(cause),
           });
       });
@@ -205,7 +206,7 @@ export default function ChartColors({
           },
         ),
       };
-    if (snapshot?.id !== result.id) return { series: [] };
+    if (!snapshot || snapshot.id !== result.id) return { series: [] };
     try {
       return { series: chartSeries(result.columns, snapshot.rows, spec) };
     } catch (cause) {
@@ -247,7 +248,10 @@ export default function ChartColors({
     });
   };
   const message =
-    (preparedSeries === undefined && spec.series && error?.id === result.id
+    (preparedSeries === undefined &&
+    spec.series &&
+    error &&
+    error.id === result.id
       ? error.message
       : undefined) ?? prepared.error;
   const loading =
@@ -393,7 +397,8 @@ export default function ChartColors({
                   <p>
                     {series.length
                       ? "Серии не найдены."
-                      : (spec.kind === "histogram" ? spec.x : spec.y.length)
+                      : spec.countRows ||
+                          (spec.kind === "histogram" ? spec.x : spec.y.length)
                         ? "В снимке нет серий."
                         : "Выберите числовой столбец."}
                   </p>
@@ -433,7 +438,14 @@ export default function ChartColors({
             {seriesStatus}
             <ChartMarkRules
               spec={spec}
-              columns={result.columns}
+              columns={
+                spec.countRows
+                  ? result.columns.filter(
+                      (column) =>
+                        column.id === spec.x || column.id === spec.series,
+                    )
+                  : result.columns
+              }
               series={series.filter(
                 (s) => s.colorKey.length <= CHART_SERIES_COLOR_KEY_LIMIT,
               )}

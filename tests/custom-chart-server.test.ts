@@ -92,6 +92,111 @@ afterEach(async () => {
   rmSync(directory, { recursive: true, force: true });
 });
 
+it("keeps a copied legacy sheet on the result that its formulas and edits reference", () => {
+  const pinned = snapshot();
+  const copied = node(snapshot());
+  const visualTable = {
+    version: 1,
+    sourceResultSetId: pinned,
+    sourceSchema: JSON.stringify([["c0", "value0", "String"]]),
+    columns: [
+      { id: "double", name: "Дважды", type: "number", formula: "1 + 1" },
+    ],
+    rows: [],
+    edits: [],
+  };
+  const board = operations.createBoard({
+    name: "Копия",
+    document: document([
+      { ...copied, data: { ...copied.data, sourceRevision: 1, visualTable } },
+    ]),
+  });
+  expect(board.document.nodes[0].data).toMatchObject({
+    resultSetId: pinned,
+    source,
+    visualTable,
+  });
+  expect(board.document.nodes[0].data).not.toHaveProperty("sourceRevision");
+  expect(
+    db.query("SELECT result_set_id FROM board_result_refs WHERE board_id=?1", [
+      board.id,
+    ]).rows,
+  ).toEqual([{ result_set_id: pinned }]);
+});
+
+it("restores the executed SQL of versioned legacy nodes in one metadata read", () => {
+  const ids = [snapshot(), snapshot()];
+  const saved = operations.createBoard({
+    name: "SQL",
+    document: document(ids.map((id, index) => node(id, String(index)))),
+  });
+  for (const item of saved.document.nodes) {
+    item.data.source = { ...source, sql: "SELECT another_query" };
+    item.data.sourceRevision = 2;
+  }
+  db.query("UPDATE boards SET document=?2 WHERE id=?1", [
+    saved.id,
+    saved.document,
+  ]);
+  const read = operations.board(saved.id);
+  for (const item of read.document.nodes) {
+    expect(item.data.source).toEqual(source);
+    expect(item.data).not.toHaveProperty("sourceRevision");
+  }
+  const edited = operations.updateBoard(saved.id, {
+    baseRevision: saved.revision,
+    document: read.document,
+  });
+  expect(edited.document).toEqual(read.document);
+});
+
+it("replays legacy board events with the original SQL and result used by the edited sheet", () => {
+  const pinned = snapshot();
+  const later = snapshot();
+  const board = operations.createBoard({
+    name: "History",
+    document: document([node(pinned)]),
+  });
+  const card = board.document.nodes[0].data;
+  card.resultSetId = later;
+  card.source = { ...source, sql: "SELECT a_later_query" };
+  card.visualTable = {
+    version: 1,
+    sourceResultSetId: pinned,
+    columns: [],
+    rows: [],
+    edits: [],
+  };
+  db.query("UPDATE boards SET document=?2 WHERE id=?1", [
+    board.id,
+    board.document,
+  ]);
+  db.query(
+    "INSERT INTO board_result_refs(board_id,result_set_id) VALUES(?1,?2)",
+    [board.id, later],
+  );
+  const last = store.publish("board.updated", board.id, board);
+  const [replayed] = store.since(last.id - 1);
+  expect(replayed.data).toMatchObject({
+    document: { nodes: [{ data: { resultSetId: pinned, source } }] },
+  });
+  operations.updateBoardGeometry(
+    {
+      id: board.id,
+      baseRevision: board.revision,
+      mutationId: randomUUID(),
+      operations: [],
+    },
+    () => [{ id: "chart", position: { x: 15, y: 30 } }],
+  );
+  const stored = db.query("SELECT document FROM boards WHERE id=?1", [board.id])
+    .rows[0].document;
+  expect(stored.nodes[0].data).toEqual(card);
+  expect(operations.board(board.id).document.nodes[0].data.resultSetId).toBe(
+    pinned,
+  );
+});
+
 it("preserves custom source through saves, mode switching, copy, conflict and deduplicated retry", () => {
   const created = operations.createBoard({
     name: "Custom",

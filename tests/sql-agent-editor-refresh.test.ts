@@ -142,6 +142,9 @@ vi.mock("@monaco-editor/react", async () => {
           revealRangeInCenter() {
             harness.reveals++;
           },
+          revealRangeInCenterIfOutsideViewport() {
+            harness.reveals++;
+          },
           focus() {
             harness.focuses++;
           },
@@ -313,7 +316,12 @@ beforeEach(async () => {
       },
     ],
     activeConnectionId: "c",
-    metadata: createMetadataStore(async <T>() => ({ items: [] }) as T),
+    metadata: createMetadataStore(
+      async <T>(path: string) =>
+        (path.endsWith("/functions")
+          ? { functions: [], aggregateCombinators: [] }
+          : { items: [] }) as T,
+    ),
     onConnectionChange: vi.fn(),
     onSourceConsumed: vi.fn(),
     onSavedConsumed: vi.fn(),
@@ -384,6 +392,96 @@ async function release() {
 }
 const visibleSql = () =>
   container.querySelector<HTMLTextAreaElement>("textarea")!.value;
+
+it.each(["clickhouse", "trino"] as const)(
+  "finds and cycles through occurrences in the active %s editor",
+  async (engine) => {
+    await act(async () => {
+      root.render(
+        createElement(
+          ProjectSyncContext.Provider,
+          { value: project },
+          createElement(SqlWorkspace, {
+            ...props,
+            connections: [{ ...props.connections[0], engine }],
+          }),
+        ),
+      );
+    });
+    const key = async (
+      target: Element,
+      name: string,
+      modifiers: KeyboardEventInit = {},
+    ) => {
+      await act(async () =>
+        target.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: name,
+            bubbles: true,
+            cancelable: true,
+            ...modifiers,
+          }),
+        ),
+      );
+    };
+    if (engine === "clickhouse") {
+      await key(container.querySelector("textarea")!, "f", { metaKey: true });
+    } else {
+      await key(
+        container.querySelector('[aria-label="Действия SQL"]')!,
+        "Enter",
+      );
+      const item = [
+        ...window.document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ].find((el) => el.textContent?.includes("Найти в SQL"))!;
+      await act(async () => item.click());
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+    }
+    const input = container.querySelector<HTMLInputElement>(
+      '[aria-label="Найти в SQL"]',
+    )!;
+    expect(window.document.activeElement).toBe(input);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )!.set!.call(input, "lec");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const count = () =>
+      container.querySelector('[role="search"] [role="status"]')?.textContent;
+    expect(count()).toBe("1 из 2");
+    expect(harness.selection).toMatchObject({
+      startLineNumber: 1,
+      startColumn: 3,
+      endColumn: 6,
+    });
+    await key(input, "Enter", { shiftKey: true });
+    expect(count()).toBe("2 из 2");
+    expect(harness.selection.startLineNumber).toBe(2);
+    await key(input, "Enter");
+    expect(count()).toBe("1 из 2");
+    await act(async () => harness.type("SELECT unique"));
+    expect(count()).toBe("1 из 1");
+    await act(async () => {
+      container.querySelector("textarea")!.focus();
+      harness.selection = {
+        startLineNumber: 1,
+        endLineNumber: 1,
+        startColumn: 14,
+        endColumn: 14,
+      };
+      harness.type("SELECT unique_value");
+    });
+    expect(harness.selection.startColumn).toBe(14);
+    await act(async () => input.focus());
+    await key(input, "Escape");
+    expect(container.querySelector('[role="search"]')).toBeNull();
+    expect(harness.focuses).toBeGreaterThan(0);
+  },
+);
 
 it("prevalidates typed SQL without running it and clears diagnostics after correction", async () => {
   const invalid = "SELECT city, sum(amount) FROM sales;";

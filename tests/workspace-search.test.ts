@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Database, migrate } from "../src/server/db";
 import { ProjectStore } from "../src/server/project-store";
 import { SecretBox } from "../src/server/secrets";
+import { WorkspaceOperations } from "../src/server/workspace-operations";
 import { scanProjectTextFiles } from "../src/server/project-files";
 import {
   registerWorkspaceSearchRoutes,
@@ -23,13 +24,16 @@ import {
 import {
   findRelevantMatch,
   prepareSearchQuery,
-} from "../src/server/search-relevance";
+} from "../src/shared/search-relevance";
 import {
   findSearchMatch,
   resolveSearchMatch,
   searchSnippet,
 } from "../src/shared/workspace-search";
 import { MAX_PROJECT_FILE_BYTES } from "../src/shared/project-files";
+import { readCanvasSearchText } from "../src/shared/canvas-search-text";
+import type { BoardDocument, BoardNodeData } from "../src/shared/types";
+import { createEmptyVisualTable } from "../src/shared/visual-table";
 
 vi.mock("node:fs/promises", async (original) => {
   const actual = await original<typeof fs>();
@@ -75,6 +79,73 @@ const board = (name: string, document: unknown) => {
 };
 const items = async (query: string) =>
   (await searchWorkspace(store, query)).groups.flatMap((group) => group.items);
+
+it("exposes legacy table numbers in search and keeps them stable through renames and concurrent additions", async () => {
+  const operations = new WorkspaceOperations(store, async () => {});
+  const manual = (id: string, title: string) => ({
+    id,
+    type: "artifact" as const,
+    position: { x: 0, y: 0 },
+    data: {
+      kind: "table" as const,
+      title,
+      visualTable: createEmptyVisualTable(),
+    },
+  });
+  const id = board("Лист", {
+    schemaVersion: 1,
+    edges: [],
+    nodes: [
+      manual("first", ""),
+      manual("second", ""),
+      manual("custom", "Воронка"),
+    ],
+  });
+  const initial = operations.board(id);
+  expect(initial.document.nodes.map((node) => node.data.title)).toEqual([
+    "Таблица 1",
+    "Таблица 2",
+    "Воронка",
+  ]);
+  expect((await items("Таблица 2"))[0]?.target).toMatchObject({
+    id,
+    nodeId: "second",
+  });
+  const renamed = operations.updateBoard(id, {
+    baseRevision: initial.revision,
+    document: {
+      ...initial.document,
+      nodes: initial.document.nodes.map((node) =>
+        node.id === "first"
+          ? { ...node, data: { ...node.data, title: "Продажи" } }
+          : node,
+      ),
+    },
+  });
+  const stored = db.query("SELECT document FROM boards WHERE id=?1", [id])
+    .rows[0].document as BoardDocument;
+  expect(stored.nodes.map((node) => node.data.title)).toEqual([
+    "Продажи",
+    "Таблица 2",
+    "Воронка",
+  ]);
+  for (const nodeId of ["left", "right"]) {
+    operations.updateBoard(id, {
+      baseRevision: renamed.revision,
+      document: {
+        ...renamed.document,
+        nodes: [...renamed.document.nodes, manual(nodeId, "Таблица 1")],
+      },
+    });
+  }
+  const nodes = operations.board(id).document.nodes;
+  expect(nodes.find((node) => node.id === "left")?.data.title).toBe(
+    "Таблица 1",
+  );
+  expect(nodes.find((node) => node.id === "right")?.data.title).toBe(
+    "Таблица 3",
+  );
+});
 
 it("searches saved documents in all groups and returns addressable content fragments", async () => {
   const boardId = board("Магазин", {
@@ -307,6 +378,64 @@ it("extracts meaningful canvas labels and SQL without searching settings or cust
   expect(await items("hidden_secret")).toEqual([]);
   expect(await items("987654321")).toEqual([]);
 });
+
+it.each([
+  { kind: "result", view: "chart" },
+  { kind: "result", view: "custom" },
+  { kind: "result", view: "table" },
+  { kind: "result" },
+  { kind: "table", visualTable: createEmptyVisualTable() },
+] satisfies Pick<BoardNodeData, "kind" | "view" | "visualTable">[])(
+  "finds the visible subtitle for $kind/$view and resolves its navigation target",
+  async (data) => {
+    const subtitle = "Срез заказов за ноябрь";
+    const document: BoardDocument = {
+      schemaVersion: 1,
+      nodes: [
+        {
+          id: "card",
+          type: "artifact",
+          position: { x: 0, y: 0 },
+          data: { ...data, title: "Продажи", subtitle },
+        },
+      ],
+      edges: [],
+    };
+    const id = board("Доска", document);
+    board("Заметка", {
+      ...document,
+      nodes: document.nodes.map((n) => ({
+        ...n,
+        data: { kind: "note", title: n.data.title, subtitle },
+      })),
+    });
+    board("Презентация", { ...document, kind: "presentation" });
+    const results = await items("за ноябрь");
+    expect(results).toHaveLength(1);
+    const { target } = results[0];
+    expect(target).toMatchObject({
+      kind: "board",
+      id,
+      nodeId: "card",
+      field: "node.subtitle",
+    });
+    if (target.kind !== "board") throw new Error("Expected a board result");
+    const saved = {
+      id,
+      name: "Доска",
+      updatedAt: "",
+      revision: target.revision,
+      document,
+    };
+    expect(readCanvasSearchText(saved, target)).toBe(subtitle);
+    expect(resolveSearchMatch(subtitle, target.match!)).toEqual({
+      start: 13,
+      end: 22,
+    });
+    document.nodes[0].data.kind = "note";
+    expect(readCanvasSearchText(saved, target)).toBeUndefined();
+  },
+);
 
 it("does not expose internal, linked, binary, invalid UTF8 or oversized files", async () => {
   for (const directory of [

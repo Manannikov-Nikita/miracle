@@ -1,34 +1,18 @@
 import type { ReactNode } from "react";
+import {
+  findRelevantMatch,
+  prepareSearchQuery,
+} from "../../shared/search-relevance";
+import { findSearchRanges } from "../../shared/workspace-search";
 
 type Match = { start: number; end: number };
-const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-
 function matchRanges(text: string, query: string): Match[] {
-  const needle = query.trim().toLocaleLowerCase();
+  const needle = query.trim();
   if (!needle) return [];
-  const folded = text.toLocaleLowerCase();
-  let index = folded.indexOf(needle);
-  if (index < 0) return [];
-
-  // Lowercasing can change UTF-16 length (İ → i + combining dot).
-  // Keep the original ranges so matching never changes or splits the label.
-  const originals: Match[] = [];
-  for (const { segment, index: start } of graphemes.segment(text)) {
-    const range = { start, end: start + segment.length };
-    for (let unit = 0; unit < segment.toLocaleLowerCase().length; unit++)
-      originals.push(range);
-  }
-  const matches: Match[] = [];
-  while (index >= 0) {
-    const range = {
-      start: originals[index].start,
-      end: originals[index + needle.length - 1].end,
-    };
-    const previous = matches.at(-1);
-    if (previous && range.start < previous.end)
-      previous.end = Math.max(previous.end, range.end);
-    else matches.push(range);
-    index = folded.indexOf(needle, index + needle.length);
+  const matches = [...findSearchRanges(text, needle)];
+  if (!matches.length) {
+    const found = findRelevantMatch(text, prepareSearchQuery(needle));
+    if (found) matches.push(found.match);
   }
   return matches;
 }

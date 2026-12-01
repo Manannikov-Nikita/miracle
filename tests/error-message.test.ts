@@ -128,8 +128,15 @@ describe("user-facing error descriptions", () => {
       hint: /перезагрузите страницу/i,
     },
     {
-      name: "different workspace",
+      name: "different server instance",
       message: "Экземпляр проекта изменился. Перезагрузите страницу",
+      code: "INSTANCE_CHANGED",
+      title: "По этому адресу работает новый экземпляр Miracle.",
+      hint: /черновики.*перезагрузите/i,
+    },
+    {
+      name: "different workspace",
+      message: "Рабочая область изменилась. Перезагрузите страницу",
       code: "WORKSPACE_CHANGED",
       title: "Сервер открыл другую рабочую область.",
       hint: /черновики.*перезагрузите/i,
