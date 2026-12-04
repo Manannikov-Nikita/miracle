@@ -628,10 +628,14 @@ try {
     assert.equal((await session()).workspaceId, workspaceId);
     async function verifyStored(trusted = true) {
       const connections = await api("/api/connections");
-      assert.equal(connections.length, 1);
-      assert.equal(connections[0].id, connection.id);
-      assert.equal(connections[0].hasPassword, true);
-      if (index === 1) assert.equal(connections[0].trino.tls.hasCaCert, true);
+      assert.equal(connections.length, 2);
+      const saved = connections.find((item) => item.id === connection.id);
+      const local = connections.find((item) => item.engine === "duckdb");
+      assert.ok(saved, "The saved connection survived the update");
+      assert.equal(local?.id, "c3108a6e-3797-40ac-9845-b02e9777a85d");
+      assert.equal(local.schema, "main");
+      assert.equal(saved.hasPassword, true);
+      if (index === 1) assert.equal(saved.trino.tls.hasCaCert, true);
       assert(!JSON.stringify(connections).includes(password));
       assert(!JSON.stringify(connections).includes("BEGIN CERTIFICATE"));
       assert.deepEqual(await api("/api/queries"), [query]);
