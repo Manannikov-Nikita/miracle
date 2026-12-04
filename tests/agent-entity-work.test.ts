@@ -196,6 +196,7 @@ it("rebases agent patches on their historical base and reads stable board pages"
   });
   save(base, edit(base.document, "b", "user"));
   const updated = (await call("board_patch", {
+    response: "document",
     id: base.id,
     baseRevision: base.revision,
     mutationId: randomUUID(),
@@ -209,6 +210,7 @@ it("rebases agent patches on their historical base and reads stable board pages"
     "original",
   ]);
   const original = (await call("read_board", {
+    format: "document",
     id: base.id,
     revision: base.revision,
   })) as Board;
@@ -476,6 +478,7 @@ const presentation = () =>
     },
   });
 const patch = (base: Board, operations: unknown[]) => ({
+  response: "document",
   id: base.id,
   baseRevision: base.revision,
   mutationId: randomUUID(),
@@ -549,6 +552,7 @@ it("creates, filters, and patches slides through MCP using revisioned operations
   const plain = board();
   await start();
   const created = (await call("create_board", {
+    response: "document",
     name: "Deck",
     kind: "presentation",
     mutationId: randomUUID(),
@@ -730,4 +734,72 @@ it("loads each board once per ownership operation and sees new incident edges on
   } finally {
     queried.mockRestore();
   }
+});
+
+it("acknowledges committed high-fanout claims and releases without sending unrelated lock identities", async () => {
+  const makeBoard = () =>
+    operations.createBoard({
+      name: "Connected",
+      document: {
+        schemaVersion: 1,
+        nodes: ["a", "b", "c", "private-worker-node"].map(node),
+        edges: Array.from({ length: 360 }, (_, i) => ({
+          id: "結".repeat(190) + i,
+          source: "a",
+          target: "b",
+        })),
+      },
+    });
+  const first = makeBoard(),
+    second = makeBoard();
+  const active = await start();
+  const target = (boardId: string, id: string) => ({
+    kind: "board-node" as const,
+    boardId,
+    id,
+  });
+  store.work.runAs(
+    {
+      ...manager.workActor(active),
+      worker: {
+        id: randomUUID(),
+        name: "private worker",
+        color: 0,
+        boardId: first.id,
+        nodeIds: ["private-worker-node"],
+        edgeIds: [],
+      },
+    },
+    () => store.work.begin([target(first.id, "private-worker-node")]),
+  );
+  const targets = [
+    target(first.id, "a"),
+    target(second.id, "a"),
+    target(first.id, "c"),
+  ];
+  const claim = await call("begin_entity_work", { entities: targets });
+  expect(
+    Buffer.byteLength(JSON.stringify(store.work.snapshot())),
+  ).toBeGreaterThan(512000);
+  expect(claim).toMatchObject({
+    compact: true,
+    requestedCount: 3,
+    heldByCaller: { "board-node": 3, "board-edge": 720 },
+  });
+  expect(JSON.stringify(claim)).not.toContain("private");
+  expect(JSON.stringify(claim).length).toBeLessThan(512);
+  const release = await call("end_entity_work", { entities: [targets[2]] });
+  expect(release).toMatchObject({
+    compact: true,
+    requestedCount: 1,
+    heldByCaller: { "board-node": 2, "board-edge": 720 },
+  });
+  expect(store.work.snapshot().locks).toHaveLength(723);
+  const small = await call("end_entity_work", {
+    entities: targets.slice(0, 2),
+  });
+  expect(small).toMatchObject({
+    revision: expect.any(Number),
+    locks: [{ target: target(first.id, "private-worker-node") }],
+  });
 });

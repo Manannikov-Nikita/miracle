@@ -64,10 +64,11 @@ export function miracleToolSummary(
   value: unknown,
 ): MiracleToolSummary {
   const result = record(value);
-  if (listLabels[name] && Array.isArray(value))
+  const entries = Array.isArray(value) ? value : result?.items;
+  if (listLabels[name] && Array.isArray(entries))
     return {
-      summary: `${listLabels[name]}: ${value.length}`,
-      ...resources(value),
+      summary: `${listLabels[name]}: ${result?.total ?? entries.length}`,
+      ...resources(entries),
     };
   if (documentTools.has(name)) {
     const title = text(result?.name);
@@ -107,6 +108,10 @@ export function miracleToolSummary(
       return { summary: "Исполнитель остановлен" };
     case "run_query":
       return { summary: "Запрос запущен", ...resources([value], "SQL-запрос") };
+    case "materialize_result":
+      return { summary: "Снимок доступен для запросов в DuckDB" };
+    case "read_diagnostic":
+      return { summary: "Получены подробности ошибки" };
     case "export_query_file":
       return { summary: text(result?.path) || "Результат сохранён в Parquet" };
     case "query_status":

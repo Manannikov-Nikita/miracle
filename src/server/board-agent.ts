@@ -78,7 +78,7 @@ const itemsInput = z.strictObject({
     .int()
     .min(4)
     .max(48 * 1024)
-    .default(24 * 1024)
+    .default(4 * 1024)
     .describe(
       "Maximum UTF-8 bytes of the JSON fragment; wire encoding can require a smaller fragment.",
     ),
@@ -212,7 +212,11 @@ function byId<T extends { id: string }>(items: readonly T[]) {
 
 // Tool replies are JSON text within a JSON envelope. Leave room for that
 // envelope, including the JSON-RPC id and content fields.
-const replyBytes = 47 * 1024;
+function pageBudget(input: unknown) {
+  return input && typeof input === "object" && "limit" in input
+    ? 47 * 1024
+    : 8192;
+}
 const wireBytes = (value: unknown) =>
   Buffer.byteLength(JSON.stringify(JSON.stringify(value)));
 function truncated(text: string, length: number) {
@@ -222,6 +226,7 @@ function truncated(text: string, length: number) {
 
 export function readBoardItems(ops: WorkspaceOperations, input: unknown) {
   const args = itemsInput.parse(input);
+  const budget = pageBudget(input);
   if (!args.nodeIds?.length && !args.edgeIds?.length)
     throw problem(
       400,
@@ -261,7 +266,7 @@ export function readBoardItems(ops: WorkspaceOperations, input: unknown) {
     const reply = makeReply(end);
     if (
       Buffer.byteLength(reply.jsonChunk) <= args.limit &&
-      wireBytes(reply) <= replyBytes
+      wireBytes(reply) <= budget
     )
       lo = end;
     else hi = end - 1;
@@ -332,6 +337,7 @@ function compactEdge(edge: BoardEdge) {
 
 export function readBoardScene(ops: WorkspaceOperations, input: unknown) {
   const args = sceneInput.parse(input);
+  const budget = pageBudget(input);
   const board = pagedBoard(ops, args);
   const document = board.document;
   const kind = boardKind(document);
@@ -488,7 +494,13 @@ export function readBoardScene(ops: WorkspaceOperations, input: unknown) {
   ) {
     items.push(candidateItems[cursor]());
     nextOffset = cursor + 1 === totalItems ? null : cursor + 1;
-    if (wireBytes({ ...result, nextOffset }) > replyBytes) {
+    if (wireBytes({ ...result, nextOffset }) > budget) {
+      if (items.length === 1)
+        throw problem(
+          413,
+          "Сузьте выбор объектов или явно задайте limit для подробной страницы.",
+          "BOARD_SCENE_ITEM_TOO_LARGE",
+        );
       items.pop();
       nextOffset = cursor;
       break;

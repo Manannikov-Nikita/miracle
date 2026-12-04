@@ -121,7 +121,7 @@ it("persists latest root telemetry and includes flushed visible text while exclu
   expect(Number.isNaN(Date.parse(usage!.measuredAt))).toBe(false);
   expect(usage!.estimates.project).toBeGreaterThan(0);
   expect(usage!.estimates.project).toBeLessThan(200);
-  expect(usage!.estimates.instructions).toBeGreaterThan(100);
+  expect(usage!.estimates.instructions).toBeLessThan(150);
   expect(usage!.estimates.tools).toBeGreaterThan(100);
   expect(options.prompt).toContain('"filePaths":["query.sql"]');
   expect(options.prompt).not.toContain("PRIVATE_FILE_CONTENT");
@@ -163,6 +163,8 @@ it("preserves the previous measurement while resuming the same native session", 
   });
   const { options } = await begin(first.id);
   expect(options.resumeSessionId).toBe("existing");
+  expect(options.prompt).not.toContain("end_entity_work");
+  expect(options.prompt).toContain("materialize_result");
   expect(
     store.conversation(first.id).messages[0].details?.contextUsage,
   ).toEqual(oldSnapshot);
@@ -176,7 +178,11 @@ it("reconciles accepted steer estimates when telemetry and completion precede th
     }),
     cancel: async () => finish(),
     respond: () => {},
-    steer: async () => {
+    steer: async ({ prompt }) => {
+      expect(prompt).not.toContain("end_entity_work");
+      expect(prompt).not.toContain("materialize_result");
+      expect(prompt).toContain("efgh");
+      expect(prompt).not.toContain("x".repeat(513));
       options.onEvent({
         type: "context-usage",
         usage: { provider: "codex", usedTokens: 800 },
@@ -198,9 +204,9 @@ it("reconciles accepted steer estimates when telemetry and completion precede th
     usedTokens: 800,
     estimates: { conversation: 3 },
   });
-  expect(messages[0].details!.contextUsage!.estimates.project).toBeGreaterThan(
-    2000,
-  );
+  const projectEstimate = messages[0].details!.contextUsage!.estimates.project;
+  expect(projectEstimate).toBeGreaterThan(100);
+  expect(projectEstimate).toBeLessThan(300);
   expect(store.turn(turn.id).status).toBe("completed");
 });
 
@@ -211,6 +217,17 @@ it("invalidates saved context before starting a new native session", async () =>
   });
   const { options } = await begin(first.id);
   expect(options.resumeSessionId).toBeUndefined();
+  for (const instruction of [
+    "begin_entity_work",
+    "end_entity_work",
+    "read_result",
+    "materialize_result({id: resultSetId})",
+    "export_query_file",
+    "query_status with waitMs",
+    "private temporary file",
+    "read_board_scene",
+  ])
+    expect(options.prompt).toContain(instruction);
   expect(
     store.conversation(first.id).messages[0].details?.contextUsage,
   ).toBeNull();
@@ -232,9 +249,15 @@ it.each(["AGENT_SESSION_UNAVAILABLE", "AGENT_SESSION_TOO_LARGE"])(
     }));
     await begin(first.id);
     await Promise.resolve();
-    expect(
-      vi.mocked(startAgentTurn).mock.calls.at(-1)![0].resumeSessionId,
-    ).toBeUndefined();
+    const fallback = vi.mocked(startAgentTurn).mock.calls.at(-1)![0];
+    expect(fallback.resumeSessionId).toBeUndefined();
+    for (const instruction of [
+      "Earlier",
+      "begin_entity_work",
+      "end_entity_work",
+      "materialize_result",
+    ])
+      expect(fallback.prompt).toContain(instruction);
     expect(
       store.conversation(first.id).messages[0].details?.contextUsage,
     ).toBeNull();
@@ -356,4 +379,83 @@ it("keeps zero usage truthful and ignores invalid usage without inventing a capa
       (value) => Number.isSafeInteger(value) && value >= 0,
     ),
   ).toBe(true);
+});
+
+it("keeps the editor source and long selections available on demand, including a steer without an editor", async () => {
+  const first = chat();
+  const editor = store.createEditor({
+    id: randomUUID(),
+    name: "large.sql",
+    sql: "select 'SENSITIVE_SOURCE' --" + "z".repeat(64000),
+    connectionId: randomUUID(),
+    resultSetId: randomUUID(),
+  });
+  const steered: string[] = [];
+  vi.mocked(startAgentTurn).mockImplementationOnce(() => ({
+    completion: new Promise((resolve) => {
+      finish = () => resolve({});
+    }),
+    cancel: async () => finish(),
+    respond: () => {},
+    steer: async ({ prompt }) => {
+      steered.push(prompt);
+    },
+  }));
+  const selection = "y".repeat(525) + "exact tail";
+  const { turn, options } = await begin(first.id, "Use this SQL", {
+    editorDocumentId: editor.id,
+    selection,
+  });
+  const data = (prompt: string) =>
+    JSON.parse(prompt.split("Project context (data):\n")[1].split("\n")[0]);
+  expect(options.prompt).not.toContain("SENSITIVE_SOURCE");
+  expect(options.prompt).not.toContain("exact tail");
+  const initial = data(options.prompt);
+  expect(initial.editor).toMatchObject({
+    id: editor.id,
+    sqlLength: editor.sql.length,
+    resultSetId: editor.resultSetId,
+  });
+  expect(initial.targets.selection).toMatchObject({
+    length: selection.length,
+    readWith: { tool: "project_context" },
+  });
+  const id = initial.targets.selection.readWith.arguments.messageId;
+  expect(
+    manager.readMessageSelection(manager.active!, id, 512, 100),
+  ).toMatchObject({ selection: selection.slice(512), nextOffset: null });
+  const other = chat();
+  const notOurs = store.message(other.id, undefined, "user", "private", {
+    context: { selection },
+  });
+  expect(() =>
+    manager.readMessageSelection(manager.active!, notOurs.id, 0, 100),
+  ).toThrow();
+  const failed = store.message(first.id, turn.id, "user", "undelivered", {
+    context: { selection },
+    steer: { status: "failed" },
+  });
+  expect(() =>
+    manager.readMessageSelection(manager.active!, failed.id, 0, 100),
+  ).toThrow();
+  await manager.steer(turn.id, {
+    content: "Use this selection",
+    clientRequestId: randomUUID(),
+    context: { selection: "s".repeat(650) },
+  });
+  const newRef = data(steered[0]).targets.selection.readWith.arguments
+    .messageId;
+  const original = manager.projectContext(manager.active!);
+  expect(original.targets).toMatchObject({
+    editorDocumentId: editor.id,
+    selection: {
+      length: selection.length,
+      readWith: { arguments: { messageId: id } },
+    },
+  });
+  expect(JSON.stringify(original)).not.toContain("exact tail");
+  expect(newRef).not.toBe(id);
+  expect(
+    manager.readMessageSelection(manager.active!, newRef, 512, 100),
+  ).toMatchObject({ selection: "s".repeat(100), nextOffset: 612 });
 });

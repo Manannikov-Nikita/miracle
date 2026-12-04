@@ -77,7 +77,7 @@ it("keeps automatic board context independent of unselected content and board si
         position: { x: i * 100, y: 0 },
         data: {
           kind: "note",
-          title: i === 0 ? "Selected" : "UNSELECTED_TITLE".repeat(30),
+          title: i < 15 ? "Selected" : "UNSELECTED_TITLE".repeat(30),
           text: "PRIVATE_BODY".repeat(3000),
         },
       })),
@@ -89,7 +89,10 @@ it("keeps automatic board context independent of unselected content and board si
     clientRequestId: randomUUID(),
     context: {
       boardId: board.id,
-      boardNodes: [{ id: "node-0", title: "Selected" }],
+      boardNodes: Array.from({ length: 15 }, (_, i) => ({
+        id: `node-${i}`,
+        title: "Selected",
+      })),
     },
   });
   await Promise.resolve();
@@ -103,9 +106,10 @@ it("keeps automatic board context independent of unselected content and board si
     nodeCount: 200,
     edgeCount: 0,
   });
-  expect(context.board.selectedNodes.map((node: any) => node.id)).toEqual([
-    "node-0",
-  ]);
+  expect(context.board.selectedNodes.map((node: any) => node.id)).toEqual(
+    Array.from({ length: 15 }, (_, i) => `node-${i}`),
+  );
+  expect(context.board.selectedNodes[12]).toEqual({ id: "node-12" });
   expect(context.board.nodes).toBeUndefined();
   expect(prompt).not.toContain("PRIVATE_BODY");
   expect(prompt).not.toContain("UNSELECTED_TITLE");
@@ -147,9 +151,7 @@ it("keeps selected connector identity but does not copy unrelated connections in
   const context = JSON.parse(
     prompt.split("Project context (data):\n")[1].split("\n")[0],
   );
-  expect(context.targets.boardEdges).toEqual([
-    { id: "chosen", label: "Actual label" },
-  ]);
+  expect(prompt.split('"Actual label"')).toHaveLength(2);
   expect(context.board.selectedEdges).toMatchObject([
     { id: "chosen", label: "Actual label" },
   ]);

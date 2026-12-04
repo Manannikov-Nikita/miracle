@@ -154,6 +154,8 @@ it("starts Claude with saved history after changing settings, preserving the cha
   expect(options.resumeSessionId).toBeUndefined();
   expect(options.modelSettings).toEqual({});
   expect(options.prompt).toContain("Keep this context");
+  expect(options.prompt).toContain("begin_entity_work");
+  expect(options.prompt).toContain("end_entity_work");
   expect(
     store
       .conversation(first.id)

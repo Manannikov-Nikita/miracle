@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { AgentManager } from "./manager.js";
 import { callMiracleTool } from "./tools.js";
+import { toolDiagnostic } from "./tool-diagnostics.js";
 import { readAgentImage } from "./images.js";
 
 export function registerAgentRoutes(
@@ -119,12 +120,11 @@ export function registerAgentRoutes(
             isError: false,
           });
         } catch (error) {
-          const e = error as Error & { code?: string };
           return response({
             content: [
               {
                 type: "text",
-                text: JSON.stringify({ error: e.message, code: e.code }),
+                text: JSON.stringify(toolDiagnostic(active, error)),
               },
             ],
             isError: true,
