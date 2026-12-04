@@ -560,7 +560,10 @@ it("exposes chart appearance and geometry controls through the actual MCP discov
       .properties;
   expect(patch.width.type).toBe("number");
   expect(patch.height.type).toBe("number");
-  const chart = patch.data.properties.chart;
+  expect(patch.data.properties.chart.description).toContain("chart_guide");
+  const { schema: chart } = await agent.mcp("chart_guide", {
+    section: "schema",
+  });
   for (const setting of ["showXAxis", "showYAxis", "showGrid", "showLabels"]) {
     expect(chart.properties[setting].type).toBe("boolean");
     expect(chart.required).not.toContain(setting);
@@ -584,7 +587,14 @@ it("exposes chart appearance and geometry controls through the actual MCP discov
   expect(chart.properties.orientation.enum).toEqual(["vertical", "horizontal"]);
   expect(chart.properties.legend.type).toBe("boolean");
   expect(chart.properties.numberFormat.enum).toContain("compact");
-  const guide = JSON.stringify(await agent.mcp("chart_guide"));
+  const index = await agent.mcp("chart_guide");
+  expect(index.sections).toContain("controls");
+  const parts = await Promise.all(
+    ["controls", "markAppearance", "resize", "workflow"].map((section) =>
+      agent.mcp("chart_guide", { section }),
+    ),
+  );
+  const guide = JSON.stringify(parts);
   for (const setting of [
     "showXAxis",
     "showYAxis",
@@ -655,7 +665,10 @@ it("round-trips chart controls, resets and proportional sizes through MCP withou
       edges: [],
     },
   });
-  const original = await agent.mcp("read_board", { id: board.id });
+  const original = await agent.mcp("read_board", {
+    id: board.id,
+    format: "document",
+  });
   const originalNode = original.document.nodes[0];
   const colors = {
     [JSON.stringify([chart.y[0], chart.series, "North"])]: "#aabbcc",
@@ -707,7 +720,10 @@ it("round-trips chart controls, resets and proportional sizes through MCP withou
       operations: [{ type: "update_node", id: "chart", patch: data }],
     });
   board = await patch({ data: { chart: styled } });
-  let reread = await agent.mcp("read_board", { id: board.id });
+  let reread = await agent.mcp("read_board", {
+    id: board.id,
+    format: "document",
+  });
   expect(reread.document.nodes[0]).toEqual({
     ...originalNode,
     data: { ...originalNode.data, chart: styled },
@@ -716,7 +732,7 @@ it("round-trips chart controls, resets and proportional sizes through MCP withou
     width: originalNode.width * 1.5,
     height: originalNode.height * 1.5,
   });
-  reread = await agent.mcp("read_board", { id: board.id });
+  reread = await agent.mcp("read_board", { id: board.id, format: "document" });
   expect(reread.document.nodes[0]).toEqual({
     ...originalNode,
     width: 720,
@@ -740,7 +756,9 @@ it("round-trips chart controls, resets and proportional sizes through MCP withou
   });
   expect(invalid.status).toBe(200);
   expect(((await invalid.json()) as any).result.isError).toBe(true);
-  expect(await agent.mcp("read_board", { id: board.id })).toEqual(reread);
+  expect(
+    await agent.mcp("read_board", { id: board.id, format: "document" }),
+  ).toEqual(reread);
   const stale = await agent.mcpResponse("board_patch", {
     id: board.id,
     baseRevision: original.revision,
@@ -752,7 +770,9 @@ it("round-trips chart controls, resets and proportional sizes through MCP withou
   const conflict = ((await stale.json()) as any).result;
   expect(conflict.isError).toBe(true);
   expect(JSON.parse(conflict.content[0].text).code).toBe("REVISION_CONFLICT");
-  expect(await agent.mcp("read_board", { id: board.id })).toEqual(reread);
+  expect(
+    await agent.mcp("read_board", { id: board.id, format: "document" }),
+  ).toEqual(reread);
   const reset = {
     ...styled,
     showXAxis: true,
@@ -766,7 +786,7 @@ it("round-trips chart controls, resets and proportional sizes through MCP withou
     markRules: [],
   };
   board = await patch({ data: { chart: reset } });
-  reread = await agent.mcp("read_board", { id: board.id });
+  reread = await agent.mcp("read_board", { id: board.id, format: "document" });
   expect(reread.document.nodes[0].data.chart).toEqual(reset);
   expect(reread.document.nodes[0]).toMatchObject({
     width: 720,
@@ -840,6 +860,56 @@ it("executes a subprocess MCP workflow against persisted SQL, query results and 
     conversation.messages.filter((m: any) => m.role === "action").length,
   ).toBeGreaterThan(10);
   expect((await agent.mcpResponse("project_context")).status).toBe(401);
+});
+
+it("analyzes the original saved rows in DuckDB after the source changes", async () => {
+  const s = await open();
+  let amounts = [1, 2, 3, 4, 5, 6, 7];
+  const { connection, executedSql } = await addEngine(s, (sql, response) => {
+    if (!sql.includes("snapshot-ledger")) return false;
+    const data =
+      [["amount"], ["UInt32"], ...amounts.map((n) => [n])]
+        .map((row) => JSON.stringify(row))
+        .join("\n") + "\n";
+    setTimeout(() => response.end(data), 200);
+    return true;
+  });
+  const agent = await s.start();
+  async function run(connectionId: string, sql: string) {
+    const started = await agent.mcp("run_query", {
+      connectionId,
+      sql,
+      mutationId: randomUUID(),
+    });
+    const status = await agent.mcp("query_status", {
+      id: started.id,
+      waitMs: 10000,
+    });
+    expect(status, JSON.stringify(status)).toMatchObject({
+      status: "completed",
+    });
+    return status.resultSetId;
+  }
+  const id = await run(
+    connection.id,
+    "SELECT amount FROM ledger /* snapshot-ledger */",
+  );
+  const preview = await agent.mcp("read_result", { id });
+  expect(preview.rows).toHaveLength(5);
+  amounts = [1000];
+  const table = await agent.mcp("materialize_result", { id });
+  expect(table).toMatchObject({ resultSetId: id, rowCount: 7, partial: false });
+  const aggregate = await run(
+    table.connectionId,
+    `SELECT SUM(amount)::INTEGER AS total FROM ${table.table}`,
+  );
+  expect((await agent.mcp("read_result", { id: aggregate })).rows).toEqual([
+    [28],
+  ]);
+  expect(executedSql.filter((q) => q.includes("snapshot-ledger"))).toHaveLength(
+    1,
+  );
+  s.release();
 });
 
 it("exports SQL to a claimed project Parquet file through MCP", async () => {
@@ -1380,8 +1450,20 @@ it("acknowledges large committed mutations and rereads exact documents through b
 it("builds and revises an editable slide through the documented presentation tools", async () => {
   const s = await open();
   const agent = await s.start();
-  const guide = await agent.mcp("presentation_guide");
-  expect(guide.layouts.available).toEqual(["cover", "comparison", "metric", "chart"]);
+  const guide = Object.assign(
+    {},
+    ...(await Promise.all(
+      ["canvas", "layouts", "typography"].map((section) =>
+        agent.mcp("presentation_guide", { section }),
+      ),
+    )),
+  );
+  expect(guide.layouts.available).toEqual([
+    "cover",
+    "comparison",
+    "metric",
+    "chart",
+  ]);
   const board = await agent.mcp("create_board", {
     name: "Layout rehearsal",
     kind: "presentation",
@@ -1395,6 +1477,7 @@ it("builds and revises an editable slide through the documented presentation too
     visible: true,
   };
   const mutation = {
+    response: "document",
     id: board.id,
     baseRevision: board.revision,
     mutationId: randomUUID(),
@@ -1431,6 +1514,7 @@ it("builds and revises an editable slide through the documented presentation too
     gap: 12,
   };
   const updated = await agent.mcp("board_patch", {
+    response: "document",
     id: board.id,
     baseRevision: created.revision,
     mutationId: randomUUID(),
@@ -1478,6 +1562,7 @@ it("builds and revises an editable slide through the documented presentation too
     receipt.changed.find((item: any) => item.id === first).position,
   ).toEqual({ x: moved.x + 18, y: moved.y + 18 });
   const ungrouped = await agent.mcp("board_patch", {
+    response: "document",
     id: board.id,
     baseRevision: receipt.revision,
     mutationId: randomUUID(),

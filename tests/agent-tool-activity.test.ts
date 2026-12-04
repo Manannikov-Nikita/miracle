@@ -39,6 +39,7 @@ beforeEach(async () => {
     schema: vi.fn(async () => ({ items: [] })),
     run: vi.fn(),
     exportFile: vi.fn(),
+    materializeResult: vi.fn(),
     status: vi.fn(),
     cancel: vi.fn(),
     result: vi.fn(),
@@ -187,12 +188,10 @@ it("reports only the returned result page row count, without row contents or SQL
   vi.mocked(services.result).mockResolvedValue({
     id: randomUUID(),
     rowCount: 1000,
+    columns: [{ id: "secret", name: "secret", type: "VARCHAR" }],
     source: { sql: "SELECT sensitive FROM table" },
   } as never);
-  vi.mocked(services.rows).mockResolvedValue([
-    { secret: "ROW_SECRET" },
-    { secret: "ROW_SECRET" },
-  ]);
+  vi.mocked(services.rows).mockResolvedValue([["ROW_SECRET"], ["ROW_SECRET"]]);
   await call("read_result", { id: randomUUID() });
   expect(actions()[1].details).toMatchObject({ summary: "Получено строк: 2" });
   expect(JSON.stringify(actions())).not.toMatch(/ROW_SECRET|SELECT sensitive/);

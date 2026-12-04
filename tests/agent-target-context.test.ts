@@ -344,13 +344,16 @@ it("summarizes the selected custom chart without embedding source and exposes it
     }),
   );
   const active = manager.active!;
-  const guide = callMiracleTool(manager, active, "custom_chart_guide", {});
+  const guide = callMiracleTool(manager, active, "custom_chart_guide", {
+    section: "example",
+  });
   const status = callMiracleTool(manager, active, "read_custom_chart_status", {
     id: selected.id,
     nodeId: "custom",
   });
   const read = callMiracleTool(manager, active, "read_board", {
     id: selected.id,
+    format: "document",
   });
   const customChart = selected.document.nodes[0].data.customChart!;
   for (let i = 0; i < 150; i++)
@@ -393,9 +396,9 @@ it("summarizes the selected custom chart without embedding source and exposes it
     }),
     expect(manyStatus).resolves.toMatchObject({
       status: "error",
-      reports: { length: 10 },
+      reports: { length: 2 },
       total: 150,
-      nextOffset: 10,
+      nextOffset: 2,
     }),
     expect(lastPage).resolves.toMatchObject({
       status: "error",

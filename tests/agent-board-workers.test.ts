@@ -147,6 +147,17 @@ it("isolates subprocess capabilities, queues expanded overlapping claims, and de
     edgeIds: ["ab"],
   });
   expect(firstAgent.worker?.color).not.toBe(secondAgent.worker?.color);
+  for (const name of ["chart_guide", "custom_chart_guide"]) {
+    expect(
+      manager.availableTools(firstAgent).some((tool) => tool.name === name),
+    ).toBe(true);
+    await expect(
+      callMiracleTool(manager, firstAgent, name, {}),
+    ).resolves.toHaveProperty("sections");
+  }
+  await expect(
+    callMiracleTool(manager, firstAgent, "project_context", {}),
+  ).rejects.toMatchObject({ code: "AGENT_WORK_SCOPE" });
   expect(
     store.work
       .snapshot()

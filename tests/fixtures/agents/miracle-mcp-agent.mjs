@@ -68,6 +68,7 @@ async function workflow() {
     connectionId,
   });
   const edit = {
+    response: "document",
     id: editor.id,
     baseRevision: editor.revision,
     mutationId: randomUUID(),

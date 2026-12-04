@@ -1,10 +1,14 @@
 import { z } from "zod";
+import { readResultPage, resultReadInput } from "./result-preview.js";
+import { queryReceipt, readDiagnostic } from "./tool-diagnostics.js";
 import { randomUUID } from "node:crypto";
+import { listPage, listProperties } from "./list-page.js";
+import { readGuide, guideProperties } from "./guide-pages.js";
 import { presentationGuide } from "../presentation-guide.js";
 import { PRESENTATION_LAYOUTS } from "../../shared/presentation-layouts.js";
 import { boardFrameSchema } from "../../shared/board-frames.js";
 import { customChartGuide } from "../custom-chart-guide.js";
-import { chartGuide, chartInputSchema } from "../chart-guide.js";
+import { chartGuide } from "../chart-guide.js";
 import {
   boardKindSchema,
   sourceSchema,
@@ -35,6 +39,13 @@ const shapeGuide =
   "Shapes use data {title,kind:'shape',text,shape:{type,...}}. Shape type is rectangle|rounded-rectangle|ellipse|triangle|diamond|hexagon|arrow|line. A line is a standalone visual shape node, not an edge; it has no connection handles. Line fields: lineDirection (horizontal|vertical|diagonal-down|diagonal-up), lineStart/lineEnd (none|arrow). Defaults are horizontal with no arrowheads; set lineEnd:arrow for an arrow. Use width/height to control length and diagonal slope; fill and text are not rendered for lines. Optional shape fields: rotation (0–360 degrees clockwise around the shape center; default 0), fill (#RRGGBB or transparent), stroke/textColor (#RRGGBB), strokeWidth (0-12), strokeStyle (solid|dashed|dotted), opacity (0-1), cornerRadius (0-50 percent), fontSize (8-144), fontFamily (sans|serif|mono|humanist|display), bold/italic/underline (boolean), textAlign (left|center|right), verticalAlign (top|middle|bottom). Shape text is plain text, up to 200000 characters; do not supply SVG or HTML markup as geometry. Use node width/height to resize; interactive shapes have a 40×40 minimum.";
 const textGuide =
   " Standalone text blocks can be grouped in a frame and use data {title,kind:'text',text,textStyle:{...}}. Text is plain multiline text, up to 200000 characters. Optional textStyle fields: textColor (#RRGGBB), fontSize (8-144), fontFamily (sans|serif|mono|humanist|display), bold/italic/underline (boolean), textAlign (left|center|right), verticalAlign (top|middle|bottom). Settings apply to the whole block. Choose textColor with sufficient contrast against the board or slide background.";
+
+const boardAuthoringGuide = {
+  ...presentationGuide,
+  shapes: { usage: shapeGuide, schema: z.toJSONSchema(shapeSpecSchema) },
+  text: { usage: textGuide.trim(), schema: z.toJSONSchema(textStyleSchema) },
+  frame: z.toJSONSchema(boardFrameSchema),
+};
 
 const string = { type: "string" };
 const integer = { type: "integer", minimum: 0 };
@@ -152,19 +163,14 @@ const nodePatchSchema = {
           ],
         },
         text: { type: "string", maxLength: 200000 },
-        frame: z.toJSONSchema(boardFrameSchema),
-        textStyle: {
-          ...z.toJSONSchema(textStyleSchema),
-          description:
-            "Complete standalone text typography. Replaces the previous textStyle object; preserve unchanged settings from read_board.",
-        },
-        shape: {
-          ...z.toJSONSchema(shapeSpecSchema),
-          description:
-            "Complete shape settings, including type. Replaces the previous shape object; preserve unchanged settings from read_board.",
-        },
+        frame: object,
+        textStyle: object,
+        shape: object,
         view: { type: "string", enum: ["table", "chart", "custom"] },
-        chart: chartInputSchema,
+        chart: {
+          type: "object",
+          description: "Complete chart; see chart_guide section schema.",
+        },
         table: object,
         customChart: object,
         resultSetId: id,
@@ -181,6 +187,19 @@ const textPaging = {
   limit: { type: "integer", minimum: 1, maximum: 64000 },
 };
 const responseLimit = 512000;
+const mutationResponse = {
+  type: "string",
+  enum: ["compact", "document"],
+  description:
+    "Defaults to an ID/revision receipt. Use document for the full response when needed.",
+};
+const documentMutations = new Set([
+  "create_editor",
+  "edit_editor",
+  "save_query",
+  "create_board",
+  "board_patch",
+]);
 function textPage(text: string, args: Record<string, unknown>) {
   const offset = z
     .number()
@@ -194,7 +213,7 @@ function textPage(text: string, args: Record<string, unknown>) {
     .int()
     .min(1)
     .max(64000)
-    .default(64000)
+    .default(1024)
     .parse(args.limit);
   const value = text.slice(offset, offset + limit);
   return {
@@ -248,7 +267,12 @@ function compactResult(result: unknown, name: string) {
   else if (["create_board", "board_patch", "read_board"].includes(name))
     receipt.readWith = {
       tool: "read_board",
-      arguments: { id: value.id, format: "json", offset: 0 },
+      arguments: {
+        id: value.id,
+        revision: value.revision,
+        format: "json",
+        offset: 0,
+      },
     };
   return receipt;
 }
@@ -295,11 +319,13 @@ export const miracleTools = [
   ),
   tool(
     "project_context",
-    "Read project and task target IDs. Focus changes in the browser do not retarget this task.",
+    "Read stable project/target IDs, or read a message's exact selection by messageId and character offset.",
+    { messageId: id, ...textPaging },
   ),
   tool(
     "list_connections",
-    "List connection names, IDs and public SQL context. Credentials are never returned.",
+    "List connection names, IDs and public SQL context. Credentials are never returned. Large lists return items and nextOffset.",
+    listProperties,
   ),
   tool(
     "read_schema",
@@ -317,53 +343,63 @@ export const miracleTools = [
   ),
   tool(
     "list_editors",
-    "List current server-persisted SQL documents and revisions.",
+    "List current server-persisted SQL documents and revisions. Large lists return items and nextOffset.",
+    listProperties,
   ),
   tool(
     "read_editor",
-    "Read SQL, source context and revision. SQL is chunked by UTF-16 character offset/limit (default/max 64000); follow nextOffset until null. Check revision remains unchanged across pages.",
+    "Read SQL, source context and revision. SQL is chunked by UTF-16 character offset/limit (default 1024, max 64000); follow nextOffset until null. Check revision remains unchanged across pages.",
     { id, ...textPaging },
     ["id"],
   ),
   tool(
     "create_editor",
-    "Open a SQL document, also available when browser reconnects. Required id UUID identifies this creation and deduplicates retries. Large mutations return a compact id/revision receipt; use read_editor for SQL.",
-    { id, ...documentFields },
+    "Open a SQL document, also available when browser reconnects. Required id UUID identifies this creation and deduplicates retries. Returns an id/revision receipt; use read_editor for SQL.",
+    { id, ...documentFields, response: mutationResponse },
     ["id", "name", "sql", "connectionId"],
     false,
   ),
   tool(
     "edit_editor",
     "Update SQL/document fields at expected revision. Stale versions fail; read again before retrying. mutationId must be a fresh UUID per operation.",
-    { id, ...mutation, ...documentFields },
+    { id, ...mutation, ...documentFields, response: mutationResponse },
     ["id", "baseRevision", "mutationId"],
     false,
   ),
   tool(
     "list_queries",
-    "List saved query metadata and SQL lengths without full SQL; use read_query for content.",
+    "List saved query metadata and SQL lengths without full SQL; use read_query for content. Large lists return items and nextOffset.",
+    listProperties,
   ),
   tool(
     "read_query",
-    "Read a saved query and revision. SQL is chunked by UTF-16 character offset/limit (default/max 64000); follow nextOffset until null. Check revision remains unchanged across pages.",
+    "Read a saved query and revision. SQL is chunked by UTF-16 character offset/limit (default 1024, max 64000); follow nextOffset until null. Check revision remains unchanged across pages.",
     { id, ...textPaging },
     ["id"],
   ),
   tool(
     "save_query",
     "Create/update a saved query. For update provide id and baseRevision. mutationId deduplicates retries.",
-    { id, ...mutation, ...documentFields },
+    { id, ...mutation, ...documentFields, response: mutationResponse },
     ["name", "sql", "connectionId", "mutationId"],
     false,
   ),
   tool(
     "run_query",
-    "Start one read-only SQL query or date batch under normal limits. Poll query_status, then read_result. Retrying the same mutationId never executes again.",
+    "Start one read-only SQL query or date batch under normal limits. Wait via query_status, then read_result. Retrying the same mutationId never executes again.",
     { ...documentFields, mutationId: id },
     ["sql", "connectionId", "mutationId"],
     false,
   ),
-  tool("query_status", "Read query status and resultSetId.", { id }, ["id"]),
+  tool(
+    "query_status",
+    "Read compact status. waitMs waits for completion or timeout (up to 10 seconds).",
+    {
+      id,
+      waitMs: { type: "integer", minimum: 0, maximum: 10000 },
+    },
+    ["id"],
+  ),
   tool(
     "export_query_file",
     "Run one read-only SQL query and save a new Parquet file under exports. Supply a path relative to exports, such as sales/orders.parquet. Existing files are never overwritten. Use list_connections to select a source, including the built-in project DuckDB for querying existing exports. Returns the project-relative path and rowCount.",
@@ -385,28 +421,42 @@ export const miracleTools = [
     ["id"],
     false,
   ),
+  {
+    ...tool(
+      "read_result",
+      "Result preview defaults to 5 rows, 256 characters per cell and 8 KiB. Read all nextColumnOffset pages at the same row offset, then advance nextOffset. For a growing batch pass the first total as snapshotRowCount. mode detail raises the page budget to 64 KiB. truncatedCells lists absolute [row,column] coordinates, truncatedColumns absolute indices. For exact values use cell:{row,column,offset?,limit?} or column:{index,offset?,limit?}; concatenate json fragments by UTF-16 nextOffset and JSON.parse. Use materialize_result for aggregation over all rows.",
+    ),
+    inputSchema: z.toJSONSchema(resultReadInput, { io: "input" }),
+  },
   tool(
-    "read_result",
-    "Read bounded result rows (default 100, maximum 500) and columns; continue with offset. Source metadata includes sqlLength rather than full SQL.",
-    {
-      id,
-      offset: integer,
-      limit: { type: "integer", minimum: 1, maximum: 500 },
-    },
+    "materialize_result",
+    "Create or reuse an expiring local DuckDB table for a saved resultSetId (id). Run SQL on the returned connectionId and table to aggregate stored rows without rerunning the source query.",
+    { id },
     ["id"],
+    false,
+  ),
+  tool(
+    "read_diagnostic",
+    "Read sanitized diagnostic text from this task by diagnosticId. Follow nextOffset for explicit details.",
+    {
+      diagnosticId: id,
+      offset: integer,
+      limit: { type: "integer", minimum: 2, maximum: 2048 },
+    },
+    ["diagnosticId"],
   ),
   tool(
     "list_boards",
-    "List board and presentation IDs, names, kinds and revisions. Supply kind to filter.",
-    { kind },
+    "List board and presentation IDs, names, kinds and revisions. Supply kind to filter; follow nextOffset on large lists.",
+    { kind, ...listProperties },
   ),
   tool(
     "read_board",
-    "Read a board and revision. Large boards return a compact receipt. For any board, format json returns exact document JSON in UTF-16 character offset/limit chunks (default/max 64000); concatenate json fields until nextOffset is null and parse. Check revision remains unchanged across pages.",
+    "Read board metadata by default; use read_board_scene for geometry or read_board_items for selected content. Explicit format document returns the full board when it fits. Format json returns exact document JSON in UTF-16 character offset/limit chunks (default 1024, max 64000); concatenate json fields until nextOffset is null and parse. Check revision remains unchanged across pages.",
     {
       id,
       revision: integer,
-      format: { type: "string", enum: ["document", "json"] },
+      format: { type: "string", enum: ["compact", "document", "json"] },
       ...textPaging,
     },
     ["id"],
@@ -463,28 +513,25 @@ export const miracleTools = [
   ),
   tool(
     "create_board",
-    "Create a named board or presentation. A new presentation starts with one slide unless a full document is supplied. Optional document uses schemaVersion 1 and flat nodes and edges arrays. A presentation document has kind:'presentation' and ordered slides [{id,title,background}], and every node and edge has slideId. For nodes: type artifact, position {x,y}, data {title,kind: result|note|markdown|shape|text|image|table|frame}; result nodes retain their original resultSetId and SQL. Create a separate node for another query result. Image nodes preserve an existing image reference {id,name,mimeType,size,alt?,fit?}; upload images through the UI first. Read presentation_guide for design, typography, frame and layout controls. Use mutationId UUID. " +
-      shapeGuide +
-      textGuide,
-    { name: string, kind, document: object, mutationId: id },
+    "Create an empty board/presentation or pass a v1 document (nodes, edges, slides). Keep original resultSetId/source on result nodes. See presentation_guide for layouts, shapes, text and frames.",
+    {
+      name: string,
+      kind,
+      document: object,
+      mutationId: id,
+      response: mutationResponse,
+    },
     ["name", "mutationId"],
     false,
   ),
   tool(
     "board_patch",
-    "Apply atomic board or presentation operations at expected revision. Types: add_node {node}, update_node {id,patch:{position,width,height,data}}, remove_node {id}, add_edge {edge}, update_edge {id,patch}, remove_edge {id}. Presentations also support add_slide {slide:{id,title,background,backgroundGradient?,grid?,speakerNotes?,skipped?},layout?}, update_slide {id,patch:{title?,background?,backgroundGradient?,grid?,speakerNotes?,skipped?}}, remove_slide {id} (includes children), reorder_slides {slideIds} (a complete permutation). Use slideId on every new presentation node and edge, including free-ended links; an edge cannot span slides. Presentation coordinates are 1600×900. Standard chart controls include showXAxis/showYAxis/showGrid, showLabels/labelPosition, palette/seriesColors, seriesStyles and conditional markRules (color, opacity, border and pattern), orientation, stacking, legend and number formatting. Read presentation_guide before composing slides. Read chart_guide for exact controls, color keys and proportional width/height resizing. Read custom_chart_guide before creating custom source. Data is merged one level only: chart/table/customChart/shape/textStyle/frame/image are replaced as complete objects; read_board and preserve their unchanged fields. " +
-      shapeGuide +
-      textGuide,
+    "Atomically edit nodes, edges or slides. add_* needs node/edge/slide; update_* needs id and patch; remove_* needs id; reorder_slides needs all slideIds. New presentation nodes/edges require slideId. Read current objects with read_board_items: nested data settings are replaced whole. Guides: chart_guide (schema), custom_chart_guide, presentation_guide (layouts, shapes, text, frame).",
     {
       id,
       ...mutation,
       name: string,
-      response: {
-        type: "string",
-        enum: ["compact", "document"],
-        description:
-          "Use compact for a small id/revision receipt; avoids copying unrelated board content.",
-      },
+      response: mutationResponse,
       operations: {
         type: "array",
         items: {
@@ -541,19 +588,22 @@ export const miracleTools = [
   ),
   tool(
     "presentation_guide",
-    "Design and review editable presentations: slide layouts, grids, margins, typography, backgrounds, frame membership and automatic rows or columns, with board_patch operations.",
+    "Slide layouts, canvas, grid, typography and board shapes/frames. List sections or read one.",
+    guideProperties,
   ),
   tool(
     "chart_guide",
-    "Read standard chart controls: axes, auxiliary grid lines, value labels, palettes, per-series paint and conditional mark rules (color, opacity, border, pattern); binding, defaults, full chart replacement, and proportional block resizing via width/height. Use before editing standard chart settings or chart dimensions.",
+    "Standard charts: binding, appearance, exact chart schema, examples and resizing. List sections or read one.",
+    guideProperties,
   ),
   tool(
     "custom_chart_guide",
-    "Read the exact custom chart v1 runtime, data binding, SVG example, resize/events/cleanup, limits and diagnostic workflow. Use before creating or editing programmable chart source.",
+    "Custom chart contract, runtime, examples and diagnostics. List sections or read one.",
+    guideProperties,
   ),
   tool(
     "read_custom_chart_status",
-    "Read current browser diagnostics. Aggregate status covers all fresh observations; reports are paged (default10/max20). Follow nextOffset until null and inspect total. not_observed means no browser confirmation; rendered means initialization completed, not visual correctness.",
+    "Read current browser diagnostics. Aggregate status covers all fresh observations; reports are paged (default 2/max 20). Pass an explicit limit for full messages. Follow nextOffset until null and inspect total. not_observed means no browser confirmation; rendered means initialization completed, not visual correctness.",
     {
       id,
       nodeId: string,
@@ -659,48 +709,77 @@ async function executeMiracleTool(
     ops = manager.operations,
     services = manager.services;
   let result: unknown;
+  const response = documentMutations.has(name)
+    ? z.enum(["compact", "document"]).default("compact").parse(args.response)
+    : undefined;
   switch (name) {
-    case "begin_entity_work": {
-      const { entities } = entityWorkInput.parse(args);
-      const snapshot = store.work.begin(entities);
-      result = active.worker
-        ? {
-            ...snapshot,
-            locks: snapshot.locks.filter(
-              (lock) => lock.worker?.id === active.worker!.id,
-            ),
-          }
-        : snapshot;
-      break;
-    }
+    case "begin_entity_work":
     case "end_entity_work": {
-      const snapshot = store.work.end(entityWorkInput.parse(args).entities);
-      result = active.worker
-        ? {
-            ...snapshot,
-            locks: snapshot.locks.filter(
-              (lock) => lock.worker?.id === active.worker!.id,
-            ),
-          }
-        : snapshot;
+      const { entities } = entityWorkInput.parse(args);
+      const snapshot =
+        name === "begin_entity_work"
+          ? store.work.begin(entities)
+          : store.work.end(entities);
+      const workerId = active.worker?.id;
+      const locks = workerId
+        ? snapshot.locks.filter((lock) => lock.worker?.id === workerId)
+        : snapshot.locks;
+      const visible = { revision: snapshot.revision, locks };
+      // Each real lock includes chat, turn and time. Skip serializing large lock sets just to measure them.
+      if (
+        locks.length <= 100 &&
+        Buffer.byteLength(JSON.stringify(JSON.stringify(visible))) + 128 <= 8192
+      ) {
+        result = visible;
+        break;
+      }
+      // Reservations can include hundreds of incident edges, even for one requested node.
+      // Report current holdings of this caller, including a worker's retained reservations after end.
+      const heldByCaller: Record<string, number> = {};
+      for (const lock of locks) {
+        if (lock.turnId !== active.turn.id || lock.worker?.id !== workerId)
+          continue;
+        const kind = lock.target.kind;
+        heldByCaller[kind] = (heldByCaller[kind] ?? 0) + 1;
+      }
+      result = {
+        compact: true,
+        revision: snapshot.revision,
+        requestedCount: entities.length,
+        heldByCaller,
+      };
       break;
     }
     case "project_context":
-      result = { ...store.context, targets: active.turn.context };
+      result =
+        args.messageId !== undefined
+          ? manager.readMessageSelection(
+              active,
+              args.messageId,
+              args.offset,
+              args.limit,
+            )
+          : manager.projectContext(active);
       break;
     case "list_connections":
-      result = services.connections();
+      result = listPage(services.connections(), args);
       break;
     case "read_schema":
-      result = await services.schema(z.uuid().parse(args.connectionId), args);
+      result = await services.schema(z.uuid().parse(args.connectionId), {
+        ...args,
+        limit: args.limit ?? 20,
+      });
       break;
     case "list_editors":
-      result = store.editors().map((d) => ({
-        id: d.id,
-        name: d.name,
-        revision: d.revision,
-        connectionId: d.connectionId,
-      }));
+      result = listPage(
+        store.editors().map((d) => ({
+          id: d.id,
+          name: d.name,
+          revision: d.revision,
+          connectionId: d.connectionId,
+        })),
+        args,
+      );
       break;
     case "read_editor":
       result = sqlPage(store.editor(key()), args);
@@ -713,10 +792,13 @@ async function executeMiracleTool(
       result = store.updateEditor(key(), args);
       break;
     case "list_queries":
-      result = ops.queries().map(({ sql, ...metadata }) => ({
-        ...metadata,
-        sqlLength: sql.length,
-      }));
+      result = listPage(
+        ops.queries().map(({ sql, ...metadata }) => ({
+          ...metadata,
+          sqlLength: sql.length,
+        })),
+        args,
+      );
       break;
     case "read_query":
       result = sqlPage(ops.query(key()), args);
@@ -734,59 +816,51 @@ async function executeMiracleTool(
         z.uuid().parse(args.mutationId),
       );
       active.runIds.add(run.id);
-      result = run;
+      result = queryReceipt(active, run);
       break;
     }
     case "query_status":
-      result = services.status(key());
+      result = queryReceipt(
+        active,
+        await services.status(
+          key(),
+          z.number().int().min(0).max(10000).default(0).parse(args.waitMs),
+        ),
+      );
       break;
+    case "materialize_result":
     case "export_query_file": {
-      const source = sourceSchema.parse(args);
-      const path = z.string().min(1).max(4096).parse(args.path);
       const controller = new AbortController();
       const exports = (active.exportControllers ??= new Set());
       exports.add(controller);
       try {
-        result = await services.exportFile(source, path, controller.signal);
+        result =
+          name === "materialize_result"
+            ? await services.materializeResult(key(), controller.signal)
+            : await services.exportFile(
+                sourceSchema.parse(args),
+                z.string().min(1).max(4096).parse(args.path),
+                controller.signal,
+              );
       } finally {
         exports.delete(controller);
       }
       break;
     }
     case "cancel_query":
-      result = services.cancel(key());
+      result = queryReceipt(active, services.cancel(key()));
       break;
-    case "read_result": {
-      const id = key(),
-        offset = z
-          .number()
-          .int()
-          .min(0)
-          .max(100000000)
-          .default(0)
-          .parse(args.offset),
-        limit = z.number().int().min(1).max(500).default(100).parse(args.limit);
-      const meta = await services.result(id);
-      const rows = await services.rows(id, offset, limit);
-      result = {
-        result: {
-          ...meta,
-          source: {
-            ...meta.source,
-            sql: undefined,
-            sqlLength: meta.source.sql.length,
-          },
-        },
-        rows,
-        offset,
-        total: meta.rowCount,
-        nextOffset:
-          offset + rows.length < meta.rowCount ? offset + rows.length : null,
-      };
+    case "read_result":
+      result = await readResultPage(services, args);
       break;
-    }
+    case "read_diagnostic":
+      result = readDiagnostic(active, args);
+      break;
     case "list_boards":
-      result = ops.boards(boardKindSchema.optional().parse(args.kind));
+      result = listPage(
+        ops.boards(boardKindSchema.optional().parse(args.kind)),
+        args,
+      );
       break;
     case "read_board": {
       const board =
@@ -797,14 +871,24 @@ async function executeMiracleTool(
               z.number().int().nonnegative().parse(args.revision),
             );
       const format = z
-        .enum(["document", "json"])
-        .default("document")
+        .enum(["compact", "document", "json"])
+        .default("compact")
         .parse(args.format);
       if (format === "json") {
         const { document, ...metadata } = board;
         const { value, ...page } = textPage(JSON.stringify(document), args);
         result = { ...metadata, format, json: value, ...page };
-      } else result = board;
+      } else
+        result =
+          format === "document"
+            ? board
+            : {
+                ...compactResult(board, name),
+                kind: board.document.kind ?? "board",
+                nodeCount: board.document.nodes.length,
+                edgeCount: board.document.edges.length,
+                slideCount: board.document.slides?.length ?? 0,
+              };
       break;
     }
     case "read_board_scene":
@@ -830,30 +914,25 @@ async function executeMiracleTool(
       result = ops.createBoard(args);
       break;
     case "board_patch": {
-      const mode = z
-        .enum(["compact", "document"])
-        .default("document")
-        .parse(args.response);
       const board = ops.patchBoard(key(), args);
-      result =
-        active.worker || mode === "compact"
-          ? {
-              id: board.id,
-              name: board.name,
-              revision: board.revision,
-              updatedAt: board.updatedAt,
-            }
-          : board;
+      result = active.worker
+        ? {
+            id: board.id,
+            name: board.name,
+            revision: board.revision,
+            updatedAt: board.updatedAt,
+          }
+        : board;
       break;
     }
     case "presentation_guide":
-      result = presentationGuide;
+      result = readGuide(boardAuthoringGuide, args);
       break;
     case "custom_chart_guide":
-      result = customChartGuide;
+      result = readGuide(customChartGuide, args);
       break;
     case "chart_guide":
-      result = chartGuide;
+      result = readGuide(chartGuide, args);
       break;
     case "read_custom_chart_status": {
       const status = ops.customChartStatus(
@@ -872,9 +951,21 @@ async function executeMiracleTool(
         .int()
         .min(1)
         .max(20)
-        .default(10)
+        .default(2)
         .parse(args.limit);
-      const reports = status.reports.slice(offset, offset + limit);
+      const reports = status.reports
+        .slice(offset, offset + limit)
+        .map((report) =>
+          args.limit === undefined &&
+          report.message &&
+          report.message.length > 256
+            ? {
+                ...report,
+                message: report.message.slice(0, 256),
+                messageTruncated: true,
+              }
+            : report,
+        );
       result = {
         status: status.status,
         reports,
@@ -895,6 +986,8 @@ async function executeMiracleTool(
   store.work.assertActor();
   if (!manager.isActive(active))
     throw problem(401, "Agent task ended during tool call");
+  if (response === "compact" && !(active.worker && name === "board_patch"))
+    return compactResult(result, name);
   const json = JSON.stringify(result);
   if (Buffer.byteLength(json) > responseLimit) {
     if (

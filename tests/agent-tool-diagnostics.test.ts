@@ -1,0 +1,129 @@
+import { describe, expect, it } from "vitest";
+import { z } from "zod";
+import type { ActiveAgent } from "../src/server/agents/manager.js";
+import {
+  queryReceipt,
+  readDiagnostic,
+  toolDiagnostic,
+} from "../src/server/agents/tool-diagnostics.js";
+import { ConnectionDiagnosticError } from "../src/server/connectionErrors.js";
+import type { QueryRun } from "../src/shared/types.js";
+
+const owner = () => ({ token: "SYNTHETIC_ACTIVE_TOKEN" }) as ActiveAgent;
+function allText(actor: ActiveAgent, diagnosticId: string) {
+  let text = "",
+    offset: number | null = 0;
+  while (offset !== null) {
+    const page = readDiagnostic(actor, { diagnosticId, offset, limit: 777 });
+    expect(page.text.length).toBeLessThanOrEqual(777);
+    expect(page.text.isWellFormed()).toBe(true);
+    text += page.text;
+    offset = page.nextOffset;
+  }
+  return text;
+}
+
+describe("MCP diagnostics", () => {
+  it("returns a short actionable error with parser location and engine identifiers", () => {
+    const error = new ConnectionDiagnosticError(
+      "Unexpected token",
+      "ENGINE_QUERY_ERROR",
+      "Code: 62. Failed at position 17 (line 2, column 4).",
+    );
+    expect(toolDiagnostic(owner(), error)).toEqual({
+      error:
+        "Unexpected token\nCode: 62. Failed at position 17 (line 2, column 4).",
+      code: "ENGINE_QUERY_ERROR",
+      engineCode: "62",
+      position: { line: 2, column: 4, offset: 17 },
+    });
+    const parsed = z
+      .object({ limit: z.number().max(5), offset: z.number() })
+      .safeParse({ limit: 10, offset: "USER_INPUT_SHOULD_STAY_PRIVATE" });
+    if (parsed.success) throw new Error("Expected validation failure");
+    const diagnostic = toolDiagnostic(owner(), parsed.error);
+    expect(diagnostic.code).toBe("VALIDATION_ERROR");
+    expect(diagnostic.error).toContain("maximum 5");
+    expect(diagnostic.error).toContain("offset: expected number");
+    expect(diagnostic.error).not.toContain("USER_INPUT_SHOULD_STAY_PRIVATE");
+  });
+
+  it("retains a bounded, sanitized head and tail, using handles local to each task", () => {
+    const actor = owner();
+    const raw = [
+      "Initial parse error - password=PASSWORD_SENTINEL",
+      "https://alice:URL_SECRET@fixture.invalid/db",
+      "Authorization: Bearer AUTH_SECRET",
+      "Cookie: session=COOKIE_1; user=COOKIE_2",
+      'api_key: "API_KEY_SENTINEL"',
+      actor.token,
+      "-----BEGIN PRIVATE KEY-----\nPRIVATE_SENTINEL\n-----END PRIVATE KEY-----",
+      "🚀".repeat(18000),
+      "PRIVATE_MIDDLE_SHOULD_BE_OMITTED",
+      "🚀".repeat(18000),
+      "Unexpected final input at line 12:34, position 505. token=TAIL_SENTINEL",
+    ].join("\n");
+    const result = toolDiagnostic(actor, new Error(raw));
+    expect(result.error.length).toBeLessThanOrEqual(400);
+    expect(result.diagnosticTruncated).toBe(true);
+    expect(result.position).toEqual({ line: 12, column: 34, offset: 505 });
+    const text = allText(actor, result.diagnosticId!);
+    expect(text.length).toBe(result.diagnosticLength);
+    expect(text.length).toBeLessThanOrEqual(65536);
+    expect(text).toContain("Initial parse error");
+    expect(text).toContain("[... diagnostic middle omitted ...]");
+    expect(text).toContain("Unexpected final input");
+    expect(text).not.toMatch(
+      /SENTINEL|COOKIE_[12]|AUTH_SECRET|URL_SECRET|PRIVATE_MIDDLE|ACTIVE_TOKEN/,
+    );
+    expect(toolDiagnostic(actor, new Error(raw)).diagnosticId).toBe(
+      result.diagnosticId,
+    );
+    expect(() =>
+      readDiagnostic(owner(), { diagnosticId: result.diagnosticId }),
+    ).toThrow("Diagnostic unavailable");
+  });
+
+  it("returns compact batch progress and retrieves the complete sanitized failure on demand", () => {
+    const actor = owner();
+    const diagnostic = "Code: 417. line 7:11. " + "details ".repeat(1000);
+    const run: QueryRun = {
+      id: "run",
+      status: "failed",
+      startedAt: "now",
+      source: { connectionId: "test", sql: "PRIVATE SQL BODY ".repeat(3500) },
+      batch: {
+        total: 501,
+        completed: 501,
+        succeeded: 500,
+        failed: 1,
+        attempt: 2,
+        items: [
+          ...Array.from({ length: 500 }, () => ({
+            date: "2025-01-01",
+            status: "completed" as const,
+            attempts: 1,
+          })),
+          {
+            date: "2025-01-02",
+            status: "failed",
+            attempts: 2,
+            error: diagnostic,
+          },
+        ],
+      },
+    };
+    const receipt = queryReceipt(actor, run);
+    expect(Buffer.byteLength(JSON.stringify(receipt))).toBeLessThan(1100);
+    expect(receipt).toMatchObject({
+      status: "failed",
+      engineCode: "417",
+      position: { line: 7, column: 11 },
+      batch: { failed: 1, failedDate: "2025-01-02" },
+      diagnosticTruncated: false,
+    });
+    expect(receipt).not.toHaveProperty("source");
+    expect(receipt.batch).not.toHaveProperty("items");
+    expect(allText(actor, receipt.diagnosticId!)).toBe(diagnostic);
+  });
+});

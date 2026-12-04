@@ -36,7 +36,7 @@ function uniqueName(preferred: string, used: Set<string>) {
 type FileContext = { projectRoot: string; dataDir: string };
 type ProjectTable = {
   path: string;
-  schema: string;
+  schema: string | null;
   name: string;
   dev: number;
   ino: number;
@@ -103,14 +103,15 @@ async function projectCatalog(context: FileContext, signal: AbortSignal) {
 export async function localTableForPath(context: FileContext, path: string) {
   const { files } = await projectCatalog(context, AbortSignal.timeout(15000));
   const file = files.find((file) => file.path === path);
-  if (!file) return undefined;
+  if (!file?.schema) return undefined;
   return { schema: file.schema, name: file.name };
 }
 
 async function pinTable(context: FileContext, file: ProjectTable) {
   // DuckDB only receives a descriptor of the file we checked. This also makes
   // literal filenames containing DuckDB glob characters unambiguous.
-  const path = explorerPath(context, file.path);
+  const path =
+    file.schema === null ? file.path : explorerPath(context, file.path);
   const handle = await open(
     path,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
@@ -122,7 +123,7 @@ async function pinTable(context: FileContext, file: ProjectTable) {
       stat.nlink === 1 &&
       stat.dev === file.dev &&
       stat.ino === file.ino &&
-      explorerPath(context, file.path) === path
+      (file.schema === null || explorerPath(context, file.path) === path)
     )
       return handle;
   } catch (error) {
@@ -150,6 +151,8 @@ export async function streamLocalDuckDB(
     dataDir: engine.dataDir ?? join(engine.projectRoot, ".miracle"),
   };
   const { files, schemas } = await projectCatalog(context, deadline);
+  for (const file of engine.snapshotFiles?.() ?? [])
+    files.push({ ...file, schema: null });
   const db = await DuckDBInstance.create(":memory:", {
     memory_limit: "256MB",
     threads: "2",
@@ -199,9 +202,9 @@ export async function streamLocalDuckDB(
         deadline.throwIfAborted();
         try {
           await con.run(
-            "CREATE VIEW " +
-              quoteIdentifier(file.schema) +
-              "." +
+            (file.schema === null
+              ? "CREATE TEMP VIEW "
+              : "CREATE VIEW " + quoteIdentifier(file.schema) + ".") +
               quoteIdentifier(file.name) +
               " AS SELECT * FROM read_parquet(" +
               literal(path) +

@@ -45,6 +45,8 @@ const labels: Record<string, string> = {
   read_query: "Чтение запроса",
   save_query: "Сохранение запроса",
   run_query: "Запуск запроса",
+  materialize_result: "Подготовка снимка для DuckDB",
+  read_diagnostic: "Чтение подробностей ошибки",
   export_query_file: "Экспорт результата в Parquet",
   query_status: "Проверка запроса",
   cancel_query: "Остановка запроса",

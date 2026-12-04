@@ -35,7 +35,8 @@ export function compactBoardContext(board: Board, targets: AgentTargetContext) {
           }
         : { id: slideId, missing: true },
     }),
-    selectedNodes: selectedNodes.slice(0, 12).map((selected) => {
+    selectedNodes: selectedNodes.map((selected, index) => {
+      if (index >= 12) return { id: selected.id };
       const node = nodes.find((item) => item.id === selected.id);
       return node
         ? {
@@ -52,7 +53,8 @@ export function compactBoardContext(board: Board, targets: AgentTargetContext) {
           }
         : { id: selected.id, missing: true };
     }),
-    selectedEdges: selectedEdges.slice(0, 12).map((selected) => {
+    selectedEdges: selectedEdges.map((selected, index) => {
+      if (index >= 12) return { id: selected.id };
       const edge = edges.find((item) => item.id === selected.id);
       return edge
         ? {
@@ -63,16 +65,12 @@ export function compactBoardContext(board: Board, targets: AgentTargetContext) {
           }
         : { id: selected.id, missing: true };
     }),
-    ...(selectedNodes.length > 12 && {
-      selectedNodeCount: selectedNodes.length,
-      selectedNodesTruncated: true,
-    }),
-    ...(selectedEdges.length > 12 && {
-      selectedEdgeCount: selectedEdges.length,
-      selectedEdgesTruncated: true,
-    }),
   };
 }
 
+// A board may also be named in the request without a focused board or slide.
+export const boardDiscovery =
+  "For board work read geometry via read_board_scene and selected content via read_board_items. Use board_spatial for placement and board_patch for content. For slides, standard charts or custom charts, read relevant sections of presentation_guide, chart_guide or custom_chart_guide. Verify custom charts via read_custom_chart_status. Use only managed workers for delegated board writes and verify the resulting scene once they settle.";
+
 export const boardAgentInstructions =
-  "For presentation composition, typography and layout, read presentation_guide before editing. For board tasks start with read_board_scene: it supplies actual painted bounds, neighbors and relations without copying the board's content. Use board_spatial for moves, alignment, equal gaps and resizing; saved rectangles differ from visible shape/arrow bounds. Read only the specific content needed through read_board_items, keeping revision fixed across pages. Prefer board_patch response:'compact' for content/style changes. Full read_board is a fallback, not the default. targets.boardEdges identify selected connectors; do not substitute another edge when an ID is missing. Prefer delegate_board_task for independent groups of simple edits using exact existing node/edge IDs and a short objective, at most two concurrent workers on the same profile/model. Use these managed workers for board writes, not native provider subagents sharing your MCP identity. Batch related small edits per worker instead of spawning one process per trivial action. Release overlapping claims before delegating; never edit the same scope yourself while a worker owns it. Workers already reserve their scope. Inspect board_task_status for short outcomes and read the new scene before follow-up; failed/cancelled tasks may have committed some edits. Queue overlaps instead of repeatedly retrying a locked object. Do not copy full board JSON or parent conversation into task prompts. Do not declare success before every delegated task has settled and the resulting scene has been checked.";
+  "Use the selected IDs on this board/slide. Pin the revision across pages. Preserve complete nested chart/style objects when patching. Claim board-node/board-edge/board-slide with boardId, or board for its name and slide order. Slide deletion affects its nodes and edges. For custom charts check read_custom_chart_status after saving. Rendered only confirms initialization. Report not_observed or remaining errors after at most three fixes with fresh revisions. Batch simple edits. For independent groups, delegate_board_task with exact IDs and a short objective. Managed workers reserve their scopes. Release overlapping claims, await all workers with board_task_status and check the new scene, including after failure or cancellation.";

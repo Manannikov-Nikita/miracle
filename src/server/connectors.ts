@@ -1,3 +1,4 @@
+import type { SnapshotFile } from "./snapshot-tables.js";
 import { clickhouseRequest } from "./clickhouseTransport.js";
 import { createTrinoTransport, type TrinoResponse } from "./trinoTransport.js";
 import type { TrinoAuthContext } from "./trinoAuth.js";
@@ -24,6 +25,7 @@ export interface EngineConnection extends Omit<ConnectionInput, "engine"> {
   engine: Engine;
   projectRoot?: string;
   dataDir?: string;
+  snapshotFiles?: () => SnapshotFile[];
   password: string;
   /** Runtime-only credentials; never part of a connection DTO or persisted input. */
   trinoAuth?: TrinoAuthContext;

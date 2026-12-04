@@ -56,6 +56,7 @@ import {
   validateTrinoConnection,
 } from "./trinoOptions.js";
 import { assertProjectGitIdle } from "./project-git.js";
+import { SnapshotTables, snapshotPartial } from "./snapshot-tables.js";
 import { exportQueryFile } from "./query-export.js";
 import { getQueryExportSettings } from "./query-export-settings.js";
 import { assertReadOnly } from "./sql.js";
@@ -327,6 +328,7 @@ export async function buildApp(
       projectRoot,
       dataDir,
     });
+    const snapshotTables = new SnapshotTables(db, limits.quotaBytes);
     interruptQueryRuns(db);
     retention(db);
     await app.register(cookie);
@@ -534,7 +536,13 @@ export async function buildApp(
     }
     async function connection(id: string): Promise<EngineConnection> {
       if (id === localDuckDBConnection.id)
-        return { ...localDuckDBConnection, projectRoot, dataDir, password: "" };
+        return {
+          ...localDuckDBConnection,
+          projectRoot,
+          dataDir,
+          password: "",
+          snapshotFiles: () => snapshotTables.files(),
+        };
       const r = db.query("SELECT * FROM connections WHERE id=?1", [id]).rows[0];
       if (!r) throw err(404, "Подключение не найдено");
       const c: EngineConnection = {
@@ -1186,6 +1194,25 @@ export async function buildApp(
       if (!row) throw err(404, "Выполнение не найдено");
       return runDto(row);
     }
+    async function agentQueryStatus(id: string, waitMs = 0) {
+      const current = queryStatus(id);
+      const completion = live.get(id)?.promise;
+      if (
+        !waitMs ||
+        !completion ||
+        !["running", "cancelling"].includes(current.status)
+      )
+        return current;
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, waitMs);
+        const settled = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        completion.then(settled, settled);
+      });
+      return queryStatus(id);
+    }
     function cancelRun(id: string) {
       const run = queryStatus(id);
       if (run.status === "paused" && run.batch) {
@@ -1320,10 +1347,42 @@ export async function buildApp(
       reply.code(202);
       return resumed;
     });
-    async function getResult(id: string) {
+    function getResult(id: string) {
       const r = db.query("SELECT * FROM result_sets WHERE id=?1", [id]).rows[0];
       if (!r) throw err(404, "Результат не найден или срок хранения истёк");
       return resultDto(r);
+    }
+    async function agentResult(id: string) {
+      const result = getResult(id);
+      return { ...result, partial: snapshotPartial(db, result) };
+    }
+    async function materializeResult(id: string, cancellation: AbortSignal) {
+      const result = await agentResult(id);
+      cancellation.throwIfAborted();
+      if (live.size >= limits.maxGlobalRuns)
+        throw err(429, "Достигнут лимит одновременных запросов");
+      const job = randomUUID();
+      const controller = new AbortController();
+      const signal = AbortSignal.any([
+        controller.signal,
+        cancellation,
+        AbortSignal.timeout(limits.timeoutMs),
+      ]);
+      const promise = snapshotTables.materialize(result, signal);
+      activeExports++;
+      live.set(job, {
+        controller,
+        promise: promise.then(
+          () => {},
+          () => {},
+        ),
+      });
+      try {
+        return await promise;
+      } finally {
+        live.delete(job);
+        activeExports--;
+      }
     }
     async function rows(id: string, offset: number, limit: number) {
       const chunks = db.query(
@@ -1608,9 +1667,10 @@ export async function buildApp(
         },
         run: startRun,
         exportFile: runQueryExport,
-        status: queryStatus,
+        status: agentQueryStatus,
         cancel: cancelRun,
-        result: getResult,
+        result: agentResult,
+        materializeResult,
         rows,
       },
       currentOrigin,
@@ -1627,6 +1687,7 @@ export async function buildApp(
     const cleaner = setInterval(() => {
       try {
         retention(db);
+        snapshotTables.prune();
       } catch (e) {
         app.log.error(e);
       }
@@ -1636,6 +1697,7 @@ export async function buildApp(
       trinoAuth.close();
       clearInterval(cleaner);
       await closeRuns();
+      snapshotTables.prune(Infinity);
       projectStore.close();
       db.close();
     });

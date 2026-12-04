@@ -208,6 +208,7 @@ export class BoardWorkers {
     });
     const active: ActiveAgent = {
       turn: this.root.turn,
+      rootMessageId: this.root.rootMessageId,
       worker: scope,
       token: randomBytes(32).toString("base64url"),
       completion,
