@@ -1,35 +1,38 @@
-# Проверка Miracle 0.17.2
+# Проверка Miracle 0.17.3
 
-Выпуск опубликован 4 декабря 2026 года в 14:29 МСК. Тег `v0.17.2` указывает на `b93e0b8005c36a948864ceb06417ce8f276fb234`. Предыдущая стабильная версия — 0.17.1. [Выпуск 0.17.2](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.17.2) · [Коммит выпуска](https://github.com/Manannikov-Nikita/miracle/commit/b93e0b8005c36a948864ceb06417ce8f276fb234) · [Изменения](../.github/release-notes/0.17.2.md) · [Проверки 0.17.1](release-validation-0.17.1-public.md).
+Выпуск опубликован 4 декабря 2026 года в 17:13 МСК. Тег `v0.17.3` указывает на `a696de7b89833169469bf8f4020a8fa454f45b0d`. Предыдущая стабильная версия — 0.17.2. [Выпуск 0.17.3](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.17.3) · [Изменения](../.github/release-notes/0.17.3.md) · [Проверки 0.17.2](release-validation-0.17.2-public.md).
 
-## Правки доски через MCP
+## Счётчик контекста
 
-Проверка воспроизвела ошибку в пакете правок. Агент получает путь к полю, например `operations[1].patch.width`. Ошибочная операция сохраняет предыдущую ревизию доски. Тест через HTTP MCP проверяет, что после исправления поля правка применяется. [Проверка операций](../tests/board-shape-schema.test.ts) · [Проверка через MCP](../tests/agent-mcp-integration.test.ts).
+На macOS ARM64 сервер и Node.js из публичного архива запустили Codex CLI 0.167.0 и Claude Code 2.1.336 в одноразовом проекте. Оба CLI получили по одному ответу от локального имитатора API. Оба хода завершились, а Miracle сохранил счётчики в SQLite.
 
-На тестовой доске с 12 заметками и 11 связями подтверждение изменения заголовка занимало 258 байт в 0.17.1 и 88 байт в 0.17.2. Чтение `textStyle` раньше требовало четырёх ответов общим размером 15 695 байт. С параметром `dataFields: ["textStyle"]` хватило одного ответа в 208 байт. Размер измерен в UTF-8 по JSON обработчика MCP. Каталог инструментов вырос с 34 788 до 37 436 байт. [Измерения на одинаковых данных](release-validation-0.17.2-candidate.md).
+| CLI | Что сохранил Miracle |
+| --- | --- |
+| Codex | 18 064 из 31 129 токенов по отчёту CLI. Локальная оценка базовых инструкций текущей сессии составила 4 367 токенов. |
+| Claude Code | Штатная оценка заполненности окна составила 20 444 из 200 000 токенов. Отдельно CLI сообщил 15 100 входных токенов последнего запроса, 3 выходных и резерв автосжатия в 33 000 токенов. |
+
+На чистой установке сценарий с тестовыми CLI дополнительно проверил сохранение обоих снимков после перезапуска сервера. Для Codex в снимок вошли 652 токена последнего обращения при накопительном счётчике в 9 млн. Для Claude сохранились категории занятого и свободного места, резерва и отложенных инструментов.
+
+Цвета и положение панели проверили в полном приложении на кандидате. При размере окна 1440 × 900 карточки Claude и Codex целиком поместились над полем ввода. При 390 × 700 содержимое прокручивалось до последнего счётчика, кнопка закрытия оставалась видимой. [Проверка интерфейса и протоколов CLI](release-validation-0.17.3-candidate.md).
 
 ## Сборка и обновление
 
-Локально прошли 3 434 теста в 259 файлах и интеграционные проверки с ClickHouse, Trino и SQLite. На теге CI собрал архивы с Node.js 24.22.2 для macOS ARM64, Linux ARM64 и Linux x64. На каждой платформе прошли тесты, чистая установка, проверка резервного копирования и восстановления и обновление с публичной версии 0.17.1. [Релизный PR](https://github.com/Manannikov-Nikita/miracle/pull/31) · [Проверки PR](https://github.com/Manannikov-Nikita/miracle/actions/runs/47322450293) · [Проверки коммита выпуска](https://github.com/Manannikov-Nikita/miracle/actions/runs/47323827314) · [Проверки тега и публикация](https://github.com/Manannikov-Nikita/miracle/actions/runs/47323887808).
+CI собрал архивы с Node.js 24.22.2 для macOS ARM64, Linux ARM64 и Linux x64. На каждой платформе проверили чистую установку, резервное копирование, восстановление и обновление с публичной версии 0.17.2. На macOS прошли все 3 482 теста. Проверка запуска из нового терминала zsh пропускается на Linux при отсутствии `/bin/zsh`. Отдельно прошли интеграции ClickHouse, Trino, SQLite и TLS для ClickHouse. [Релизный PR](https://github.com/Manannikov-Nikita/miracle/pull/33) · [Проверки PR](https://github.com/Manannikov-Nikita/miracle/actions/runs/47348238616) · [Интеграции](https://github.com/Manannikov-Nikita/miracle/actions/runs/47348661296/job/145094980539) · [Сборка и публикация тега](https://github.com/Manannikov-Nikita/miracle/actions/runs/47349995968).
 
-## Проверка публичной установки
+На macOS ARM64 проверили чистую установку из публичного `latest` и обновление работающей 0.17.2 командой `miracle update`. После обновления проект открылся на прежнем порту. Сохранились доска, SQL-запрос, настройки агента и чата, запись о запуске и снимок из 513 строк. Контрольные суммы ключа и зашифрованных данных подключения совпали с исходными. В обоих проектах сохранилась схема SQLite 8, а расчёт во встроенном DuckDB вернул 41 000.
 
-На macOS ARM64 проверены чистая установка по публичной ссылке `latest` и обновление работающей 0.17.1 командой `miracle update`. После обновления сервер открыл проект на прежнем порту. Сохранились доска с заметкой, SQL-запрос, профиль агента, настройки чата, запись о запуске и снимок из 513 строк. Контрольные суммы ключа и зашифрованных данных подключения совпали с исходными. Обе установки использовали Node.js 24.22.2 и схему SQLite 8. Расчёт во встроенном DuckDB вернул 41 000 в каждом проекте.
-
-Команда `miracle update --check` на работающей 0.17.1 сохранила PID сервера. После установки 0.17.2 повторные `miracle update --check` и `miracle update` в обоих проектах также сохранили PID. [Установка и обновление](local-installation.md).
-
-Через HTTP MCP свежей установки проверили изменение заголовка блока. Для ошибочного `patch.title` ответ с кодом `VALIDATION_ERROR` и лента действий указали на `operations[0].patch` и предложили `patch.data.title`. Доска сохранила предыдущую ревизию. После исправления заголовок появился в сохранённой доске, размер ответа составил 107 байт.
+Пока обновление было доступно, `miracle update --check` сохранил PID сервера. На уже установленной 0.17.3 проверка и повторный `miracle update` также сохранили PID. [Установка и обновление](local-installation.md).
 
 ## Публичные файлы
 
-Все семь файлов скачаны без авторизации по ссылкам тега и `latest`. Каждый файл в обеих загрузках побайтно совпал. Размеры и SHA-256 совпали с метаданными GitHub. Для трёх архивов дополнительно проверены опубликованные файлы `.sha256`.
+Все семь файлов скачаны без авторизации по ссылкам тега и `latest`. Каждая пара файлов совпала побайтно. Размеры и SHA-256 совпали с метаданными GitHub. Все три архива также прошли проверку по опубликованным файлам `.sha256`. Содержимое `install.sh` совпало с шаблоном тега после подстановки версии и репозитория.
 
 | Файл | Байт | SHA-256 |
 | --- | ---: | --- |
-| [`install.sh`](https://github.com/Manannikov-Nikita/miracle/releases/download/v0.17.2/install.sh) | 3145 | `6672ba1a2f64ae5afca8adbacaa692817def17a3a1c731dbe3f825708547a501` |
-| [`miracle-0.17.2-darwin-arm64.tar.gz`](https://github.com/Manannikov-Nikita/miracle/releases/download/v0.17.2/miracle-0.17.2-darwin-arm64.tar.gz) | 70881737 | `4aceb0e08952dc8e2f2fd92f0180d91a7a8ed74a05c20d75b6c81da0b1aacdd6` |
-| [`miracle-0.17.2-darwin-arm64.tar.gz.sha256`](https://github.com/Manannikov-Nikita/miracle/releases/download/v0.17.2/miracle-0.17.2-darwin-arm64.tar.gz.sha256) | 101 | `2970dd041e560d0966d3272fd3f30d4ada907949ab55d073984142f6f169dc53` |
-| [`miracle-0.17.2-linux-arm64.tar.gz`](https://github.com/Manannikov-Nikita/miracle/releases/download/v0.17.2/miracle-0.17.2-linux-arm64.tar.gz) | 82855092 | `dc9e5c86e899ad36d0db9f421ccaa8a8916f6f4ab19108808f02bd1189838bea` |
-| [`miracle-0.17.2-linux-arm64.tar.gz.sha256`](https://github.com/Manannikov-Nikita/miracle/releases/download/v0.17.2/miracle-0.17.2-linux-arm64.tar.gz.sha256) | 100 | `126be913ed16ab10dd6267bf57cd5537f353e8d65d26d4e478e33f3e85318d90` |
-| [`miracle-0.17.2-linux-x64.tar.gz`](https://github.com/Manannikov-Nikita/miracle/releases/download/v0.17.2/miracle-0.17.2-linux-x64.tar.gz) | 84740075 | `cc459762ba9facb7175aa15a7677a9e3e3bec455faf9fc54debe35b344ff08a4` |
-| [`miracle-0.17.2-linux-x64.tar.gz.sha256`](https://github.com/Manannikov-Nikita/miracle/releases/download/v0.17.2/miracle-0.17.2-linux-x64.tar.gz.sha256) | 98 | `aeaf98660875df59f3c652131bf0c94339c91a7642ca5dd230ea588884027578` |
+| [`install.sh`](https://github.com/Manannikov-Nikita/miracle/releases/download/v0.17.3/install.sh) | 3145 | `860537d60b0ec5e17e712b7770318741136e1669681ba2a78d4b21815f5eb7f7` |
+| [`miracle-0.17.3-darwin-arm64.tar.gz`](https://github.com/Manannikov-Nikita/miracle/releases/download/v0.17.3/miracle-0.17.3-darwin-arm64.tar.gz) | 80352070 | `f781d0f772e0d0edf3ca467532787832c5bea17de6ba75cfaebc00bf7ee98d80` |
+| [`miracle-0.17.3-darwin-arm64.tar.gz.sha256`](https://github.com/Manannikov-Nikita/miracle/releases/download/v0.17.3/miracle-0.17.3-darwin-arm64.tar.gz.sha256) | 101 | `e006e6a9e4c527cd554464becf409e1c66ba61cd11b64c4e00436f33a37b0b64` |
+| [`miracle-0.17.3-linux-arm64.tar.gz`](https://github.com/Manannikov-Nikita/miracle/releases/download/v0.17.3/miracle-0.17.3-linux-arm64.tar.gz) | 92333428 | `ef88b11e31e18be4df5badd4fffad4dca803285dcc60c2fa2c5df66a59f2f7d6` |
+| [`miracle-0.17.3-linux-arm64.tar.gz.sha256`](https://github.com/Manannikov-Nikita/miracle/releases/download/v0.17.3/miracle-0.17.3-linux-arm64.tar.gz.sha256) | 100 | `30f1ceff3a0bdd0077b54936b84cb792e7e539d6a122f9797fd2060a2bd1e643` |
+| [`miracle-0.17.3-linux-x64.tar.gz`](https://github.com/Manannikov-Nikita/miracle/releases/download/v0.17.3/miracle-0.17.3-linux-x64.tar.gz) | 94218059 | `2b2b13bc847aed74bd0d348ad0a678029fe0c9ecf03aa61fb5c28e22c7a0c371` |
+| [`miracle-0.17.3-linux-x64.tar.gz.sha256`](https://github.com/Manannikov-Nikita/miracle/releases/download/v0.17.3/miracle-0.17.3-linux-x64.tar.gz.sha256) | 98 | `d6691c28a4e5eec100c3a70f78d883a2f50dcffc480ca1a1f64d0c85d914e1b0` |
