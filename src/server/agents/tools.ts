@@ -5,26 +5,16 @@ import { randomUUID } from "node:crypto";
 import { listPage, listProperties } from "./list-page.js";
 import { readGuide, guideProperties } from "./guide-pages.js";
 import { presentationGuide } from "../presentation-guide.js";
-import { PRESENTATION_LAYOUTS } from "../../shared/presentation-layouts.js";
+import { boardPatchInputSchema } from "../board-patch-schema.js";
 import { boardFrameSchema } from "../../shared/board-frames.js";
 import { customChartGuide } from "../custom-chart-guide.js";
 import { chartGuide } from "../chart-guide.js";
-import {
-  boardKindSchema,
-  sourceSchema,
-  boardEdgeAppearanceSchema,
-  boardEdgePointSchema,
-} from "../validation.js";
+import { boardKindSchema, sourceSchema } from "../validation.js";
 import { problem } from "../project-store.js";
 import type { AgentManager, ActiveAgent } from "./manager.js";
 import { entityWorkInput } from "./entity-work.js";
 import { shapeSpecSchema } from "../../shared/shapes.js";
 import { textStyleSchema } from "../../shared/text-style.js";
-import {
-  presentationSlideSchema,
-  cardHeadingFontSizeSchema,
-} from "../../shared/board-schema.js";
-import { BOARD_CARD_SUBTITLE_LIMIT } from "../../shared/board-card-heading.js";
 import { miracleToolFailure, miracleToolSummary } from "./tool-activity.js";
 import {
   readBoardScene,
@@ -52,136 +42,14 @@ const integer = { type: "integer", minimum: 0 };
 const object = { type: "object" };
 const id = { type: "string", format: "uuid" };
 const kind = { type: "string", enum: ["board", "presentation"] };
-const slideProperties = {
-  title: { type: "string", minLength: 1, maxLength: 200 },
-  background: { type: "string", pattern: "^#[0-9a-fA-F]{6}$" },
-  backgroundGradient: z.toJSONSchema(
-    presentationSlideSchema.shape.backgroundGradient.unwrap(),
-  ),
-  speakerNotes: z.toJSONSchema(presentationSlideSchema.shape.speakerNotes.unwrap()),
-  skipped: { type: "boolean" },
-  grid: z.toJSONSchema(presentationSlideSchema.shape.grid.unwrap()),
-};
 const mutation = { baseRevision: integer, mutationId: id };
-const nullable = (schema: Record<string, unknown>) => ({
-  anyOf: [schema, { type: "null" }],
-});
-const edgePoint = nullable(z.toJSONSchema(boardEdgePointSchema));
-const edgeEndpoint = nullable({ type: "string", minLength: 1, maxLength: 200 });
-const edgeHandle = nullable({
-  type: "string",
-  enum: ["top", "right", "bottom", "left"],
-});
-const edgePatchFields = {
-  label: { type: "string", maxLength: 500 },
-  labelPosition: nullable({ type: "number", minimum: 0, maximum: 1 }),
-  appearance: z.toJSONSchema(boardEdgeAppearanceSchema),
-  source: edgeEndpoint,
-  target: edgeEndpoint,
-  sourcePoint: edgePoint,
-  targetPoint: edgePoint,
-  sourceHandle: edgeHandle,
-  targetHandle: edgeHandle,
-  bend: {
-    ...edgePoint,
-    description:
-      "Offset from endpoint midpoint, not an absolute point. Null restores automatic routing.",
+const entityWorkProperties = z.toJSONSchema(entityWorkInput, {
+  io: "input",
+  override: ({ jsonSchema }) => {
+    // The catalog already declares UUIDs through the standard JSON Schema format.
+    if (jsonSchema.format === "uuid") delete jsonSchema.pattern;
   },
-};
-const entityTargets = {
-  type: "array",
-  minItems: 1,
-  maxItems: 100,
-  items: {
-    type: "object",
-    properties: {
-      kind: {
-        type: "string",
-        enum: [
-          "editor",
-          "query",
-          "file",
-          "board",
-          "board-node",
-          "board-edge",
-          "board-slide",
-        ],
-      },
-      id: string,
-      boardId: id,
-    },
-    required: ["kind", "id"],
-    additionalProperties: false,
-  },
-};
-const nodePatchSchema = {
-  type: "object",
-  properties: {
-    position: {
-      type: "object",
-      properties: {
-        x: { type: "number", minimum: -1000000, maximum: 1000000 },
-        y: { type: "number", minimum: -1000000, maximum: 1000000 },
-      },
-      required: ["x", "y"],
-    },
-    width: {
-      type: "number",
-      exclusiveMinimum: 0,
-      maximum: 10000,
-      description:
-        "Node width in board coordinates. For proportional resizing set width and height together; read chart_guide.",
-    },
-    height: {
-      type: "number",
-      exclusiveMinimum: 0,
-      maximum: 10000,
-      description: "Node height in board coordinates.",
-    },
-    data: {
-      type: "object",
-      properties: {
-        title: string,
-        subtitle: {
-          type: "string",
-          maxLength: BOARD_CARD_SUBTITLE_LIMIT,
-          description: "Optional second line on board table and chart cards.",
-        },
-        titleFontSize: z.toJSONSchema(cardHeadingFontSizeSchema),
-        subtitleFontSize: z.toJSONSchema(cardHeadingFontSizeSchema),
-        kind: {
-          type: "string",
-          enum: [
-            "result",
-            "note",
-            "markdown",
-            "shape",
-            "text",
-            "image",
-            "table",
-            "frame",
-          ],
-        },
-        text: { type: "string", maxLength: 200000 },
-        frame: object,
-        textStyle: object,
-        shape: object,
-        view: { type: "string", enum: ["table", "chart", "custom"] },
-        chart: {
-          type: "object",
-          description: "Complete chart; see chart_guide section schema.",
-        },
-        table: object,
-        customChart: object,
-        resultSetId: id,
-        source: object,
-      },
-      additionalProperties: true,
-    },
-  },
-  // The same envelope is used by update_edge and update_slide.
-  additionalProperties: true,
-};
+}).properties!;
 const textPaging = {
   offset: integer,
   limit: { type: "integer", minimum: 1, maximum: 64000 },
@@ -237,8 +105,16 @@ function sqlPage<T extends { sql: string }>(
     nextOffset: page.nextOffset,
   };
 }
-function compactResult(result: unknown, name: string) {
+function compactResult(result: unknown, name: string, oversized = false) {
   const value = result as Record<string, unknown>;
+  const isBoard = ["create_board", "board_patch", "read_board"].includes(name);
+  if (isBoard && !oversized)
+    return {
+      compact: true,
+      id: value.id,
+      name: value.name,
+      revision: value.revision,
+    };
   // A completed mutation must remain successful even when its full document is too large for a tool response.
   const fields = [
     "id",
@@ -264,7 +140,7 @@ function compactResult(result: unknown, name: string) {
       tool: "read_query",
       arguments: { id: value.id, offset: 0 },
     };
-  else if (["create_board", "board_patch", "read_board"].includes(name))
+  else if (isBoard)
     receipt.readWith = {
       tool: "read_board",
       arguments: {
@@ -306,14 +182,14 @@ export const miracleTools = [
   tool(
     "begin_entity_work",
     "Before reading an entity for editing, claim the exact entities you will work on. Use board-node/board-edge with boardId for blocks and links; board-slide with boardId and the slide id for slide metadata; board for the name and slide list/order. Slide deletion also touches its blocks and links. File id is a project-relative path; claim before native file writes. Read fresh content after claiming. Locks remain until end_entity_work or task end.",
-    { entities: entityTargets },
+    entityWorkProperties,
     ["entities"],
     false,
   ),
   tool(
     "end_entity_work",
     "Release the exact entities whose work is complete, including their linked aliases. Other work remains locked.",
-    { entities: entityTargets },
+    entityWorkProperties,
     ["entities"],
     false,
   ),
@@ -471,7 +347,7 @@ export const miracleTools = [
   {
     ...tool(
       "read_board_items",
-      "Read exact content only for selected nodeIds/edgeIds. Concatenate jsonChunk pages at the same returned revision until nextOffset is null, then parse JSON. Prefer read_board_scene for placement; use this only for content/settings changes.",
+      "Read selected nodeIds/edgeIds. For a setting, pass dataFields such as ['chart'] to read its whole value without unrelated content. Omit for complete items. Concatenate jsonChunk pages at the same revision until nextOffset is null, then parse JSON.",
     ),
     inputSchema: itemsInputSchema,
   },
@@ -524,68 +400,16 @@ export const miracleTools = [
     ["name", "mutationId"],
     false,
   ),
-  tool(
-    "board_patch",
-    "Atomically edit nodes, edges or slides. add_* needs node/edge/slide; update_* needs id and patch; remove_* needs id; reorder_slides needs all slideIds. New presentation nodes/edges require slideId. Read current objects with read_board_items: nested data settings are replaced whole. Guides: chart_guide (schema), custom_chart_guide, presentation_guide (layouts, shapes, text, frame).",
-    {
-      id,
-      ...mutation,
-      name: string,
-      response: mutationResponse,
-      operations: {
-        type: "array",
-        items: {
-          type: "object",
-          properties: {
-            type: {
-              type: "string",
-              enum: [
-                "add_node",
-                "update_node",
-                "remove_node",
-                "add_edge",
-                "update_edge",
-                "remove_edge",
-                "add_slide",
-                "update_slide",
-                "remove_slide",
-                "reorder_slides",
-              ],
-            },
-            id: string,
-            patch: {
-              ...nodePatchSchema,
-              description:
-                "update_node uses position/width/height/data; update_edge uses label/appearance/source/target/points/handles/bend; update_slide uses title/background/backgroundGradient/grid/speakerNotes/skipped. For attached edge ends use source/target node IDs; for free ends use sourcePoint/targetPoint. Detach by clearing node and handle to null and supplying point; reattach by clearing point to null. Null resets optional edge fields.",
-              properties: {
-                ...nodePatchSchema.properties,
-                ...edgePatchFields,
-                ...slideProperties,
-              },
-            },
-            node: object,
-            edge: object,
-            slide: {
-              type: "object",
-              properties: { id: string, ...slideProperties },
-              required: ["id", "title", "background"],
-              additionalProperties: false,
-            },
-            layout: {
-              type: "string",
-              enum: PRESENTATION_LAYOUTS,
-              description: "Optional editable composition for add_slide.",
-            },
-            slideIds: { type: "array", maxItems: 100, items: string },
-          },
-          required: ["type"],
-        },
-        maxItems: 200,
-      },
-    },
-    ["id", "baseRevision", "mutationId", "operations"],
-    false,
-  ),
+  {
+    ...tool(
+      "board_patch",
+      "Apply operations atomically at the current board revision. New presentation nodes and edges require slideId. To edit a nested setting, read its complete value with read_board_items (dataFields), then supply the updated setting in patch.data. Clear obsolete edge points or handles with null. Guides: chart_guide, custom_chart_guide, presentation_guide.",
+      {},
+      [],
+      false,
+    ),
+    inputSchema: boardPatchInputSchema,
+  },
   tool(
     "presentation_guide",
     "Slide layouts, canvas, grid, typography and board shapes/frames. List sections or read one.",
@@ -686,7 +510,7 @@ export async function callMiracleTool(
             durationMs: Math.max(0, Math.round(performance.now() - started)),
             summary: active.cancelled
               ? "Действие отменено"
-              : miracleToolFailure(error),
+              : miracleToolFailure(error, name),
           });
         throw error;
       }
@@ -704,18 +528,27 @@ async function executeMiracleTool(
   if (!manager.isActive(active))
     throw problem(401, "Agent task is no longer active");
   const args = z.record(z.string(), z.unknown()).parse(input || {});
-  const key = () => z.uuid().parse(args.id);
+  const key = () => z.object({ id: z.uuid() }).parse(args).id;
   const store = manager.store,
     ops = manager.operations,
     services = manager.services;
   let result: unknown;
   const response = documentMutations.has(name)
-    ? z.enum(["compact", "document"]).default("compact").parse(args.response)
+    ? z
+        .object({
+          response: z.enum(["compact", "document"]).default("compact"),
+        })
+        .parse(args).response
     : undefined;
   switch (name) {
     case "begin_entity_work":
     case "end_entity_work": {
-      const { entities } = entityWorkInput.parse(args);
+      const { entities, response } = entityWorkInput.parse(args);
+      const boardClaim = entities.some(
+        (target) => target.kind === "board" || "boardId" in target,
+      );
+      const wantLocks =
+        response === "locks" || (response === undefined && !boardClaim);
       const snapshot =
         name === "begin_entity_work"
           ? store.work.begin(entities)
@@ -727,6 +560,7 @@ async function executeMiracleTool(
       const visible = { revision: snapshot.revision, locks };
       // Each real lock includes chat, turn and time. Skip serializing large lock sets just to measure them.
       if (
+        wantLocks &&
         locks.length <= 100 &&
         Buffer.byteLength(JSON.stringify(JSON.stringify(visible))) + 128 <= 8192
       ) {
@@ -744,7 +578,9 @@ async function executeMiracleTool(
       }
       result = {
         compact: true,
-        revision: snapshot.revision,
+        ...(boardClaim
+          ? { lockRevision: snapshot.revision }
+          : { revision: snapshot.revision }),
         requestedCount: entities.length,
         heldByCaller,
       };
@@ -863,17 +699,17 @@ async function executeMiracleTool(
       );
       break;
     case "read_board": {
+      const { id, revision, format } = z
+        .object({
+          id: z.uuid(),
+          revision: z.number().int().nonnegative().optional(),
+          format: z.enum(["compact", "document", "json"]).default("compact"),
+        })
+        .parse(args);
       const board =
-        args.revision === undefined
-          ? ops.board(key())
-          : ops.boardAtRevision(
-              key(),
-              z.number().int().nonnegative().parse(args.revision),
-            );
-      const format = z
-        .enum(["compact", "document", "json"])
-        .default("compact")
-        .parse(args.format);
+        revision === undefined
+          ? ops.board(id)
+          : ops.boardAtRevision(id, revision);
       if (format === "json") {
         const { document, ...metadata } = board;
         const { value, ...page } = textPage(JSON.stringify(document), args);
@@ -910,7 +746,7 @@ async function executeMiracleTool(
       result = await manager.cancelBoardTask(active, args);
       break;
     case "create_board":
-      z.uuid().parse(args.mutationId);
+      z.object({ mutationId: z.uuid() }).parse(args);
       result = ops.createBoard(args);
       break;
     case "board_patch": {
@@ -986,8 +822,7 @@ async function executeMiracleTool(
   store.work.assertActor();
   if (!manager.isActive(active))
     throw problem(401, "Agent task ended during tool call");
-  if (response === "compact" && !(active.worker && name === "board_patch"))
-    return compactResult(result, name);
+  if (response === "compact") return compactResult(result, name);
   const json = JSON.stringify(result);
   if (Buffer.byteLength(json) > responseLimit) {
     if (
@@ -1006,7 +841,7 @@ async function executeMiracleTool(
         "read_board",
       ].includes(name)
     )
-      return compactResult(result, name);
+      return compactResult(result, name, true);
     throw problem(
       413,
       "Результат инструмента слишком велик. Запросите меньший объём данных.",

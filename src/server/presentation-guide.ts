@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { presentationGridSchema } from "../shared/board-schema.js";
 import {
   DEFAULT_PRESENTATION_GRID,
   PRESENTATION_HEIGHT,
@@ -33,6 +35,7 @@ export const presentationGuide = {
       "The optional layout creates ordinary editable frames and text nodes. Read their generated IDs with read_board_scene. Set text using update_node.patch.data.text; keep the existing frame and font settings when revising copy. Omit layout for a blank slide.",
   },
   grid: {
+    schema: z.toJSONSchema(presentationGridSchema),
     settings:
       "Set update_slide.patch.grid as a complete object. marginX and marginY are symmetric outer margins in slide pixels. gutter separates columns; rowStep spaces horizontal guides starting at marginY. visible controls the editor overlay. snap enables snapping while dragging and resizing. Neither changes existing geometry. The minimum column width is 8.",
     positioning:

@@ -384,6 +384,7 @@ describe("shape persistence and copy", () => {
         baseRevision: created.revision,
         mutationId: randomUUID(),
         operations: [
+          { type: "update_node", id: "shape", patch: { width: 140 } },
           {
             type: "update_node",
             id: "shape",
@@ -396,7 +397,234 @@ describe("shape persistence and copy", () => {
           },
         ],
       }),
-    ).toThrow();
+    ).toThrow(
+      expect.objectContaining({
+        issues: expect.arrayContaining([
+          expect.objectContaining({
+            path: ["operations", 1, "patch", "data", "shape", "opacity"],
+            maximum: 1,
+          }),
+        ]),
+      }),
+    );
+    expect(operations.board(created.id)).toEqual(created);
+  });
+
+  it.each(["node", "edge"])(
+    "locates a duplicate %s ID and rolls back earlier operations",
+    (kind) => {
+      const edge = {
+        id: "connector",
+        source: "shape",
+        targetPoint: { x: 25, y: 30 },
+      };
+      const document = { ...shapeDocument(styledShape), edges: [edge] };
+      const created = operations.createBoard({ name: "Board", document });
+      const duplicate =
+        kind === "node"
+          ? { type: "add_node", node: document.nodes[0] }
+          : { type: "add_edge", edge };
+      expect(() =>
+        operations.patchBoard(created.id, {
+          baseRevision: created.revision,
+          mutationId: randomUUID(),
+          operations: [
+            { type: "update_node", id: "shape", patch: { width: 140 } },
+            duplicate,
+            duplicate,
+          ],
+        }),
+      ).toThrow(
+        expect.objectContaining({
+          issues: [
+            expect.objectContaining({ path: ["operations", 1, kind, "id"] }),
+            expect.objectContaining({ path: ["operations", 2, kind, "id"] }),
+          ],
+        }),
+      );
+      expect(operations.board(created.id)).toEqual(created);
+    },
+  );
+
+  it("allows a temporary duplicate edge when a later operation removes its old endpoint", () => {
+    const shape = shapeDocument(styledShape).nodes[0];
+    const old = {
+      id: "connector",
+      source: shape.id,
+      targetPoint: { x: 25, y: 30 },
+    };
+    const replacement = { ...old, source: "kept" };
+    const created = operations.createBoard({
+      name: "Board",
+      document: {
+        schemaVersion: 1,
+        nodes: [shape, { ...shape, id: "kept" }],
+        edges: [old],
+      },
+    });
+    const saved = operations.patchBoard(created.id, {
+      baseRevision: created.revision,
+      mutationId: randomUUID(),
+      operations: [
+        { type: "add_edge", edge: replacement },
+        { type: "remove_node", id: shape.id },
+      ],
+    });
+    expect(saved.document.edges).toEqual([replacement]);
+  });
+
+  it("reports the repeated slide ID at its index in a presentation document", () => {
+    const slide = { id: "cover", title: "Cover", background: "#ffffff" };
+    const result = boardDocumentSchema.safeParse({
+      schemaVersion: 1,
+      kind: "presentation",
+      nodes: [],
+      edges: [],
+      slides: [slide, { ...slide, id: "detail" }, slide],
+    });
+    expect(result.error?.issues).toEqual([
+      expect.objectContaining({ path: ["slides", 2, "id"] }),
+    ]);
+  });
+
+  it("points at the submitted slide ID when adding an existing slide a second time", () => {
+    const deck = operations.createBoard({ name: "Deck", kind: "presentation" });
+    const slide = deck.document.slides![0];
+    expect(() =>
+      operations.patchBoard(deck.id, {
+        baseRevision: deck.revision,
+        mutationId: randomUUID(),
+        operations: [
+          { type: "update_slide", id: slide.id, patch: { title: "Discarded" } },
+          { type: "add_slide", slide },
+        ],
+      }),
+    ).toThrow(
+      expect.objectContaining({
+        issues: [
+          expect.objectContaining({ path: ["operations", 1, "slide", "id"] }),
+        ],
+      }),
+    );
+    expect(operations.board(deck.id)).toEqual(deck);
+  });
+
+  it.each([
+    [{ type: "remove_edge" }, ["operations", 0, "id"]],
+    [{ type: "add_node" }, ["operations", 0, "node"]],
+    [{ type: "add_edge", edge: {} }, ["operations", 0, "edge", "id"]],
+    [
+      { type: "update_node", id: "shape", patch: { width: "abc" } },
+      ["operations", 0, "patch", "width"],
+    ],
+  ])(
+    "rejects malformed operations before applying a later edit",
+    (operation, path) => {
+      const created = operations.createBoard({
+        name: "Board",
+        document: shapeDocument(styledShape),
+      });
+      expect(() =>
+        operations.patchBoard(created.id, {
+          baseRevision: created.revision,
+          mutationId: randomUUID(),
+          operations: [operation, { type: "remove_node", id: "shape" }],
+        }),
+      ).toThrow(
+        expect.objectContaining({
+          issues: expect.arrayContaining([expect.objectContaining({ path })]),
+        }),
+      );
+      expect(operations.board(created.id)).toEqual(created);
+    },
+  );
+
+  it.each(["node", "edge", "slide"])(
+    "locates a missing %s in the patch without logging the submitted ID",
+    (kind) => {
+      const created = operations.createBoard({
+        name: "Deck",
+        kind: "presentation",
+      });
+      const mutation = {
+        baseRevision: created.revision,
+        mutationId: randomUUID(),
+        operations: [
+          { type: "update_" + kind, id: "PRIVATE_CONTENT", patch: {} },
+        ],
+      };
+      expect(() => operations.patchBoard(created.id, mutation)).toThrow(
+        expect.objectContaining({
+          code: "BOARD_PATCH_TARGET_NOT_FOUND",
+          statusCode: 404,
+          message: expect.stringMatching(
+            /^operations\[0\]\.id.*read_board_scene/,
+          ),
+        }),
+      );
+      expect(() => operations.patchBoard(created.id, mutation)).not.toThrow(
+        /PRIVATE_CONTENT/,
+      );
+      expect(operations.board(created.id)).toEqual(created);
+    },
+  );
+
+  it("guides a misplaced node title to patch.data.title without exposing arbitrary keys", () => {
+    const created = operations.createBoard({
+      name: "Board",
+      document: shapeDocument(styledShape),
+    });
+    expect(() =>
+      operations.patchBoard(created.id, {
+        baseRevision: created.revision,
+        mutationId: randomUUID(),
+        operations: [
+          {
+            type: "update_node",
+            id: "shape",
+            patch: { title: "title", PRIVATE_KEY: true },
+          },
+        ],
+      }),
+    ).toThrow(
+      expect.objectContaining({
+        issues: [
+          expect.objectContaining({
+            path: ["operations", 0, "patch"],
+            message: expect.stringContaining("patch.data.title"),
+          }),
+        ],
+      }),
+    );
+  });
+
+  it("locates a broken endpoint in the operation that introduced it", () => {
+    const created = operations.createBoard({
+      name: "Board",
+      document: shapeDocument(styledShape),
+    });
+    expect(() =>
+      operations.patchBoard(created.id, {
+        baseRevision: created.revision,
+        mutationId: randomUUID(),
+        operations: [
+          { type: "update_node", id: "shape", patch: { width: 140 } },
+          {
+            type: "add_edge",
+            edge: { id: "edge", source: "shape", target: "wrong" },
+          },
+        ],
+      }),
+    ).toThrow(
+      expect.objectContaining({
+        issues: [
+          expect.objectContaining({
+            path: ["operations", 1, "edge", "target"],
+            message: "Связь ссылается на отсутствующий блок",
+          }),
+        ],
+      }),
+    );
     expect(operations.board(created.id)).toEqual(created);
   });
 

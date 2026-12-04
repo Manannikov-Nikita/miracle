@@ -6,6 +6,10 @@ import {
 } from "node:crypto";
 import { z } from "zod";
 import { ProjectStore, now, problem } from "../project-store.js";
+import {
+  nodePatchSchema,
+  parseBoardPatchField,
+} from "../board-patch-schema.js";
 import { WorkspaceOperations } from "../workspace-operations.js";
 import { validateProjectFiles } from "../project-files.js";
 import { assertProjectGitIdle } from "../project-git.js";
@@ -1286,25 +1290,28 @@ export class AgentManager {
         throw forbidden();
     }
     if (name === "board_patch") {
-      const ops = z
-        .array(z.record(z.string(), z.unknown()))
-        .max(200)
-        .parse(args.operations);
+      const { operations: ops } = z
+        .object({
+          operations: z.array(z.record(z.string(), z.unknown())).max(200),
+        })
+        .parse(args);
       let currentNodes:
         | ReturnType<WorkspaceOperations["board"]>["document"]["nodes"]
         | undefined;
       if (
         args.name !== undefined ||
-        ops.some((op) => {
+        ops.some((op, index) => {
           if (
             op.type === "update_node" &&
             typeof op.id === "string" &&
             worker.nodeIds.includes(op.id)
           ) {
-            const patch = z
-              .object({ data: z.record(z.string(), z.unknown()).optional() })
-              .parse(op.patch);
-            const data = patch.data;
+            const path = ["operations", index, "patch"];
+            const { data } = parseBoardPatchField(
+              nodePatchSchema,
+              op.patch,
+              path,
+            );
             if (!data) return false;
             if (
               ["source", "resultSetId"].some((field) =>
@@ -1317,13 +1324,16 @@ export class AgentManager {
               .nodes;
             const current = currentNodes.find((node) => node.id === op.id)?.data
               .visualTable;
-            const next = z
-              .object({
-                sourceResultSetId: z.uuid().optional(),
-                sourceSchema: z.string().optional(),
-              })
-              .optional()
-              .parse(data.visualTable);
+            const next = parseBoardPatchField(
+              z
+                .object({
+                  sourceResultSetId: z.uuid().optional(),
+                  sourceSchema: z.string().optional(),
+                })
+                .optional(),
+              data.visualTable,
+              [...path, "data", "visualTable"],
+            );
             return (
               current?.sourceResultSetId !== next?.sourceResultSetId ||
               current?.sourceSchema !== next?.sourceSchema

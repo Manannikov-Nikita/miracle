@@ -124,7 +124,9 @@ export function registerAgentRoutes(
             content: [
               {
                 type: "text",
-                text: JSON.stringify(toolDiagnostic(active, error)),
+                text: JSON.stringify(
+                  toolDiagnostic(active, error, body.params?.name),
+                ),
               },
             ],
             isError: true,

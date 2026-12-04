@@ -149,6 +149,61 @@ it("records invalid tool arguments without persisting the submitted payload", as
   expect(JSON.stringify(actions())).not.toMatch(/secret-token|private SQL/);
 });
 
+it("identifies the invalid board field in the journal without logging its value", async () => {
+  const board = manager.operations.createBoard({ name: "test" });
+  await expect(
+    call("board_patch", {
+      id: board.id,
+      baseRevision: board.revision,
+      mutationId: randomUUID(),
+      operations: [
+        {
+          type: "add_node",
+          node: {
+            id: "n",
+            type: "artifact",
+            position: { x: "PRIVATE_COORDINATE", y: 0 },
+            data: { title: "PRIVATE_TITLE", kind: "note" },
+          },
+        },
+      ],
+    }),
+  ).rejects.toThrow();
+  const summary = actions().at(-1)?.details?.summary;
+  expect(summary).toEqual(expect.stringContaining("position.x"));
+  expect(summary).toMatch(/число|number/i);
+  expect(JSON.stringify(actions())).not.toMatch(
+    /PRIVATE_COORDINATE|PRIVATE_TITLE/,
+  );
+});
+
+it("shows the missing dimensions when a resize has no new size", async () => {
+  const board = manager.operations.createBoard({
+    name: "test",
+    document: {
+      schemaVersion: 1,
+      nodes: [
+        {
+          id: "n",
+          type: "artifact",
+          position: { x: 0, y: 0 },
+          data: { kind: "note", title: "Test" },
+        },
+      ],
+      edges: [],
+    },
+  });
+  await expect(
+    call("board_spatial", {
+      id: board.id,
+      baseRevision: board.revision,
+      mutationId: randomUUID(),
+      operations: [{ type: "resize", id: "n" }],
+    }),
+  ).rejects.toMatchObject({ code: "BOARD_RESIZE_DIMENSIONS" });
+  expect(actions().at(-1)?.details?.summary).toMatch(/width.*height/);
+});
+
 it("keeps execution errors generic even when the service error contains credentials and SQL", async () => {
   vi.mocked(services.schema).mockRejectedValue(
     new Error("password=hidden SELECT private FROM data"),

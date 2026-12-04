@@ -14,7 +14,7 @@ import {
 } from "../../shared/agent-work.js";
 import type { BoardDocument } from "../../shared/types.js";
 
-const targetSchema = z.union([
+const targetSchema = z.discriminatedUnion("kind", [
   z
     .object({ kind: z.enum(["editor", "query", "board"]), id: z.uuid() })
     .strict(),
@@ -30,7 +30,15 @@ const targetSchema = z.union([
     .strict(),
 ]);
 export const entityWorkInput = z
-  .object({ entities: z.array(targetSchema).min(1).max(100) })
+  .object({
+    entities: z.array(targetSchema).min(1).max(100),
+    response: z
+      .enum(["compact", "locks"])
+      .optional()
+      .describe(
+        "Board claims default to counts. Use locks for individual lock details when they fit. Read the board for its editable revision.",
+      ),
+  })
   .strict();
 export interface AgentWorkActor {
   turnId: string;
