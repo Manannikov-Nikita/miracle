@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, dirname } from "node:path";
 import { createInterface } from "node:readline";
 
 const provider = process.env.FIXTURE_PROVIDER;
@@ -17,6 +18,17 @@ if (process.argv.includes("--help")) {
   process.exit(0);
 }
 const fixture = JSON.parse(readFileSync(process.env.FIXTURE_MESSAGES, "utf8"));
+const sessionId = fixture.sessionId || "root-session";
+const rolloutPath = fixture.localHeader
+  ? join(
+      process.env.CODEX_HOME,
+      "sessions",
+      "2026",
+      "12",
+      "04",
+      `rollout-2026-12-04T12-00-05-${sessionId}.jsonl`,
+    )
+  : undefined;
 const emit = (value) =>
   process.stdout.write(
     (typeof value === "string" ? value : JSON.stringify(value)) + "\n",
@@ -24,8 +36,38 @@ const emit = (value) =>
 createInterface({ input: process.stdin }).on("line", (line) => {
   const request = JSON.parse(line);
   if (provider === "claude") {
+    if (request.type === "control_request") {
+      if (
+        request.request.subtype !== "get_context_usage" ||
+        request.request.detail !== "summary"
+      )
+        process.exit(10);
+      if (fixture.context === "silent") return;
+      if (fixture.context === "exit") process.exit(10);
+      const response = {
+        subtype: fixture.context ? "success" : "error",
+        request_id: request.request_id,
+        response: fixture.context,
+      };
+      emit({
+        type: "control_response",
+        response: {
+          ...response,
+          request_id: "unrelated",
+          response: { totalTokens: 9999, maxTokens: 20000 },
+        },
+      });
+      emit({ type: "control_response", response });
+      return;
+    }
     if (request.type !== "user") process.exit(10);
-    emit({ type: "system", subtype: "init", session_id: "root-session" });
+    emit({
+      type: "system",
+      subtype: "init",
+      session_id: "root-session",
+      claude_code_version:
+        fixture.claudeVersion === undefined ? "2.1.336" : fixture.claudeVersion,
+    });
     for (const message of fixture.messages || []) emit(message);
     emit({
       type: "result",
@@ -42,8 +84,35 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   if (request.method === "config/read")
     emit({ id: request.id, result: { config: {} } });
   if (["thread/start", "thread/resume"].includes(request.method))
-    emit({ id: request.id, result: { thread: { id: "root-session" } } });
+    emit({
+      id: request.id,
+      result: {
+        model: fixture.model,
+        thread: { id: sessionId, path: rolloutPath, cwd: process.cwd() },
+      },
+    });
   if (request.method === "turn/start") {
+    if (rolloutPath) {
+      mkdirSync(dirname(rolloutPath), { recursive: true });
+      const header = {
+        type: "session_meta",
+        payload: {
+          id: sessionId,
+          cwd: process.cwd(),
+          base_instructions: { text: "hello" },
+        },
+      };
+      writeFileSync(
+        rolloutPath,
+        JSON.stringify(header) +
+          "\n" +
+          JSON.stringify({
+            type: "response_item",
+            text: "LOCAL_PRIVATE_TRANSCRIPT".repeat(10000),
+          }) +
+          "\n",
+      );
+    }
     for (const message of fixture.beforeStart || []) emit(message);
     emit({
       id: request.id,
@@ -53,7 +122,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     emit({
       method: "turn/completed",
       params: {
-        threadId: "root-session",
+        threadId: sessionId,
         turn: { id: "root-turn", status: "completed" },
       },
     });

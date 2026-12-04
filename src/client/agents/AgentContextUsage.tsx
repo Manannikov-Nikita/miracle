@@ -22,29 +22,226 @@
  */
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { CaretUp, X } from "@phosphor-icons/react";
-import type { AgentContextSnapshot } from "../../shared/agent-context";
+import type {
+  AgentContextSnapshot,
+  AgentContextCategory,
+} from "../../shared/agent-context";
 import {
   contextBreakdown,
+  tokenCount,
   type ContextBreakdownRow,
 } from "./agent-context-breakdown";
 import "./agent-context-usage.css";
 
-const number = new Intl.NumberFormat("ru-RU");
+const number = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 });
 const format = (value: number) => number.format(value);
+const plurals = new Intl.PluralRules("ru-RU");
+function formatTokens(value: number) {
+  const plural = plurals.select(value);
+  return `${format(value)} ${plural === "one" ? "токен" : plural === "few" ? "токена" : "токенов"}`;
+}
+function percent(value: number) {
+  return value > 0 && value < 0.1 ? "<0,1%" : `${format(value)}%`;
+}
 
-function ContextBar({ rows }: { rows: ContextBreakdownRow[] }) {
+function ContextBar({
+  rows,
+  percentage,
+}: {
+  rows: ContextBreakdownRow[];
+  percentage: number | null;
+}) {
+  if (percentage === null) return null;
+  const segments = rows.filter((row) => row.width > 0);
   return (
     <span className="agent-context-bar" aria-hidden="true">
-      {rows
-        .filter((row) => row.width > 0)
-        .map((row) => (
+      {segments.length ? (
+        segments.map((row) => (
           <span
             key={row.id}
             className={`agent-context-segment agent-context-tone-${row.id}`}
             style={{ width: `${row.width}%` }}
           />
-        ))}
+        ))
+      ) : (
+        <span
+          className="agent-context-segment agent-context-tone-used"
+          style={{ width: `${Math.min(percentage, 100)}%` }}
+        />
+      )}
     </span>
+  );
+}
+
+const nativeLabels: Readonly<Record<string, string>> = {
+  system_prompt: "Системные инструкции",
+  system_tools: "Системные инструменты",
+  mcp_tools: "Инструменты MCP",
+  mcp_instructions: "Инструкции MCP",
+  mcp_tools_deferred: "Инструменты MCP",
+  system_tools_deferred: "Системные инструменты",
+  custom_agents: "Пользовательские агенты",
+  memory_files: "Файлы памяти",
+  skills: "Навыки",
+  messages: "Сообщения",
+  autocompact_buffer: "Буфер автосжатия",
+  compact_buffer: "Буфер сжатия",
+  free_space: "Свободное место",
+};
+
+const kindLabels = { free: "Свободно", buffer: "Резерв", deferred: "Отложено" };
+
+type CategoryRow = {
+  label: string;
+  tokens: number | null;
+  kind?: AgentContextCategory["kind"];
+  id?: ContextBreakdownRow["id"];
+};
+
+function CategoryTable({
+  name,
+  rows,
+  usedTokens,
+  showEstimatedShares = true,
+}: {
+  name: string;
+  rows: CategoryRow[];
+  usedTokens: number | null;
+  showEstimatedShares?: boolean;
+}) {
+  return (
+    <table className="agent-context-table" aria-label={name}>
+      <thead>
+        <tr>
+          <th scope="col">Категория</th>
+          <th scope="col">Токены</th>
+          <th scope="col">Доля занятого</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((row, index) => {
+          const occupied = !row.kind || row.kind === "used";
+          const exact = row.id === "reasoning";
+          const prefix = exact ? "" : "≈";
+          return (
+            <tr
+              key={row.id ?? index}
+              data-context-category={row.id}
+              data-context-kind={row.kind}
+            >
+              <th scope="row">
+                {row.id && (
+                  <span
+                    className={`agent-context-dot agent-context-tone-${row.id}`}
+                    aria-hidden="true"
+                  />
+                )}
+                {row.label}
+                {row.kind && row.kind !== "used" && (
+                  <small>{kindLabels[row.kind]}</small>
+                )}
+              </th>
+              <td>
+                {row.tokens === null
+                  ? "Неизвестно"
+                  : `${prefix}${format(row.tokens)}`}
+              </td>
+              <td>
+                {occupied &&
+                (exact || showEstimatedShares) &&
+                usedTokens &&
+                row.tokens !== null
+                  ? `${prefix}${percent((row.tokens / usedTokens) * 100)}`
+                  : "—"}
+              </td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
+function MiracleEstimates({
+  usage,
+  data,
+}: {
+  usage: AgentContextSnapshot;
+  data: ReturnType<typeof contextBreakdown>;
+}) {
+  const { usedTokens, estimatedTokens, residual, rows } = data;
+  return (
+    <>
+      <p className="agent-context-note">
+        Видимое содержимое Miracle
+        {usedTokens !== null && estimatedTokens !== null && (
+          <>
+            {" "}
+            · <strong>≈{formatTokens(estimatedTokens)}</strong>
+          </>
+        )}
+        .{" "}
+        {usage.estimateMethod === "o200k_base"
+          ? "Токенизация o200k_base."
+          : "Оценка по длине текста, 4 символа на токен."}
+      </p>
+      <CategoryTable
+        name="Оценка Miracle"
+        rows={
+          usedTokens === null ? rows.filter((row) => row.id !== "other") : rows
+        }
+        usedTokens={usedTokens}
+        showEstimatedShares={residual !== null}
+      />
+      <p className="agent-context-note">
+        {usedTokens === null
+          ? "Для расчёта долей нужен замер провайдера."
+          : residual === null && estimatedTokens !== null
+            ? "Сумма категорий превышает замер провайдера. Остаток и доли оценочных категорий неизвестны."
+            : "«Без разбивки» — остаток после вычета категорий из замера. На него могут влиять скрытые инструкции CLI, вложения и сжатие истории."}{" "}
+        Miracle учитывает весь предложенный каталог инструментов. CLI может
+        отложить загрузку части каталога.
+      </p>
+    </>
+  );
+}
+
+const counterLabels = [
+  ["inputTokens", "Ввод", false],
+  ["cachedInputTokens", "Прочитано из кеша", true],
+  ["cacheCreationInputTokens", "Записано в кеш", true],
+  ["outputTokens", "Вывод", false],
+  ["reasoningOutputTokens", "Из них на рассуждения", true],
+] as const;
+
+function RequestCounters({ usage }: { usage: AgentContextSnapshot }) {
+  const counts = counterLabels.flatMap(([key, label, subset]) => {
+    const value = tokenCount(usage.tokenDetails?.[key]);
+    return value === null ? [] : [{ key, label, subset, value }];
+  });
+  if (!counts.length) return null;
+  return (
+    <details className="agent-context-details">
+      <summary>Счётчики последнего запроса</summary>
+      <dl
+        className="agent-context-counters"
+        aria-label="Счётчики последнего запроса"
+      >
+        {counts.map(({ key, label, subset, value }) => (
+          <div className={subset ? "is-subset" : undefined} key={key}>
+            <dt>{label}</dt>
+            <dd>{format(value)}</dd>
+          </div>
+        ))}
+      </dl>
+      {counts.some(
+        (row) =>
+          row.key === "cachedInputTokens" ||
+          row.key === "cacheCreationInputTokens",
+      ) && (
+        <p className="agent-context-note">Токены кеша уже учтены во вводе.</p>
+      )}
+    </details>
   );
 }
 
@@ -65,13 +262,25 @@ export default function AgentContextUsage({
   const data = contextBreakdown(usage);
   const { usedTokens, contextWindow, percentage, availableTokens, rows } = data;
   const known = usedTokens !== null;
+  const localOnly = !known && data.estimatedTokens !== null;
+  const nativeReport = Array.isArray(usage?.categories);
+  const nativeRows = (usage?.categories ?? []).map(
+    ({ id, name, tokens, kind }) => ({
+      label: id && Object.hasOwn(nativeLabels, id) ? nativeLabels[id] : name,
+      tokens,
+      kind,
+    }),
+  );
+  const barRows = nativeReport ? [] : rows;
   const measured = usage?.measuredAt ? new Date(usage.measuredAt) : null;
   const validTime = measured && Number.isFinite(measured.getTime());
   const summary = known
     ? contextWindow !== null
-      ? `${format(usedTokens)} / ${format(contextWindow)}`
-      : `${format(usedTokens)} токенов`
-    : "Нет данных";
+      ? `${nativeReport ? "≈" : ""}${format(usedTokens)} / ${format(contextWindow)}`
+      : `${nativeReport ? "≈" : ""}${formatTokens(usedTokens)}`
+    : localOnly
+      ? `Только оценка Miracle · ≈${format(data.estimatedTokens!)}`
+      : "Нет данных";
 
   useEffect(() => {
     setOpen(false);
@@ -139,14 +348,14 @@ export default function AgentContextUsage({
         ref={trigger}
         aria-expanded={open}
         aria-controls={id}
-        aria-label={`Контекст: ${summary}${percentage !== null ? ` токенов, ${Math.round(percentage)}% использовано` : ""}`}
+        aria-label={`Контекст: ${summary}${percentage !== null ? ` токенов, ${percent(percentage)} использовано` : ""}`}
         onClick={() => setOpen((value) => !value)}
       >
         <span className="agent-context-summary">
           <span>Контекст{updating && known ? " · последний замер" : ""}</span>
           <span className="agent-context-trigger-total">
             {summary}
-            {percentage !== null && <span> · {Math.round(percentage)}%</span>}
+            {percentage !== null && <span> · {percent(percentage)}</span>}
           </span>
           <CaretUp
             size={12}
@@ -154,7 +363,7 @@ export default function AgentContextUsage({
             className={open ? "is-open" : undefined}
           />
         </span>
-        <ContextBar rows={rows} />
+        <ContextBar rows={barRows} percentage={percentage} />
       </button>
       {open && (
         <section
@@ -178,91 +387,93 @@ export default function AgentContextUsage({
             </button>
           </div>
           <p className="agent-context-total">
-            {known ? summary : "Использование недоступно"}
+            {known
+              ? summary
+              : localOnly
+                ? `≈${formatTokens(data.estimatedTokens!)}`
+                : "Использование недоступно"}
           </p>
-          <p className="agent-context-meta">
-            {usage && (
-              <span>
-                {usage.provider === "codex" ? "Codex" : "Claude"}
-                {usage.model ? ` · ${usage.model}` : ""}
-              </span>
-            )}
-            {percentage !== null && (
-              <span>{Math.round(percentage)}% использовано · токены</span>
-            )}
-            {contextWindow === null && <span>Размер окна неизвестен</span>}
-          </p>
-          <ContextBar rows={rows} />
-          <ul className="agent-context-rows">
-            {rows.map((row) => (
-              <li key={row.id} data-context-category={row.id}>
-                <span
-                  className={`agent-context-dot agent-context-tone-${row.id}`}
-                  aria-hidden="true"
-                />
-                <span className="agent-context-row-label">{row.label}</span>
+          {usage ? (
+            <>
+              <p className="agent-context-meta">
                 <span>
-                  {row.tokens === null ? "—" : `≈${format(row.tokens)}`}
+                  {localOnly && "Оценка Miracle · "}
+                  {usage.provider === "codex" ? "Codex" : "Claude"}
+                  {usage.model && ` · ${usage.model}`}
                 </span>
-                <span className="agent-context-row-percentage">
-                  {row.tokens !== null && contextWindow !== null
-                    ? `≈${Math.round((row.tokens / contextWindow) * 100)}%`
-                    : "—"}
-                </span>
-              </li>
-            ))}
-            <li
-              className="agent-context-available"
-              data-context-category="available"
-            >
-              <span className="agent-context-dot" aria-hidden="true" />
-              <span className="agent-context-row-label">Доступно</span>
-              <span>
-                {availableTokens === null
-                  ? "Неизвестно"
-                  : format(availableTokens)}
-              </span>
-              <span className="agent-context-row-percentage">
-                {availableTokens !== null && contextWindow !== null
-                  ? `${Math.round((availableTokens / contextWindow) * 100)}%`
-                  : "—"}
-              </span>
-            </li>
-          </ul>
-          {percentage !== null && percentage >= 100 && (
-            <p className="agent-context-note">
-              {percentage > 100
-                ? "Использование превышает размер окна, сообщённый провайдером."
-                : "Окно контекста заполнено."}
-            </p>
-          )}
-          <p className="agent-context-note">
-            ≈ Оценка по видимому содержимому Miracle. Скрытый контекст CLI и его
-            сжатие могут отличаться; остаток включён в «Остальной контекст».
-          </p>
-          {!known && (
-            <p className="agent-context-note">
-              Провайдер ещё не передал замер использования контекста.
-            </p>
-          )}
-          {(validTime || updating) && (
-            <p className="agent-context-measured">
-              {known ? "Последний замер" : "Ожидаем замер"}
-              {validTime && (
-                <>
-                  :{" "}
+                {validTime && (
                   <time
-                    dateTime={usage!.measuredAt}
+                    dateTime={usage.measuredAt}
                     title={measured.toLocaleString("ru-RU")}
                   >
+                    {known ? "Последний замер в " : "Оценка в "}
                     {measured.toLocaleTimeString("ru-RU", {
                       hour: "2-digit",
                       minute: "2-digit",
                     })}
                   </time>
+                )}
+              </p>
+              <ContextBar rows={barRows} percentage={percentage} />
+              <p className="agent-context-capacity">
+                {percentage !== null ? (
+                  <>
+                    <span>{percent(percentage)} окна занято</span>
+                    <span data-context-category="available">
+                      До лимита {formatTokens(availableTokens!)}
+                    </span>
+                  </>
+                ) : contextWindow !== null ? (
+                  `Размер окна · ${formatTokens(contextWindow)}`
+                ) : (
+                  "Размер окна неизвестен"
+                )}
+              </p>
+              {percentage !== null && percentage >= 100 && (
+                <p className="agent-context-note">
+                  {percentage > 100
+                    ? "Использование превышает размер окна, сообщённый провайдером."
+                    : "Окно контекста заполнено."}
+                </p>
+              )}
+              <p className="agent-context-note">
+                {!known
+                  ? `${usage.provider === "codex" ? "Codex" : "Claude"} не передал число занятых токенов.`
+                  : nativeReport
+                    ? "Claude Code оценил текущее заполнение окна."
+                    : usage.provider === "claude"
+                      ? "Claude сообщил объём ввода последнего запроса с учётом кеша."
+                      : "Codex сообщил общее число токенов последнего запроса."}
+                {updating && " Агент работает, ожидаем новый замер."}
+              </p>
+              {nativeRows.length > 0 ? (
+                <>
+                  <h4 className="agent-context-section-title">
+                    Состав по оценке Claude
+                  </h4>
+                  <CategoryTable
+                    name="Категории Claude"
+                    rows={nativeRows}
+                    usedTokens={usedTokens}
+                  />
+                  <details className="agent-context-details">
+                    <summary>Оценка видимого содержимого Miracle</summary>
+                    <MiracleEstimates usage={usage} data={data} />
+                  </details>
+                </>
+              ) : (
+                <>
+                  <h4 className="agent-context-section-title">
+                    {known ? "Состав занятого контекста" : "Оценка Miracle"}
+                  </h4>
+                  <MiracleEstimates usage={usage} data={data} />
                 </>
               )}
-              {updating && known && ". Агент работает; ожидаем новый замер."}
+              <RequestCounters usage={usage} />
+            </>
+          ) : (
+            <p className="agent-context-note">
+              Провайдер ещё не передал замер использования контекста.
             </p>
           )}
         </section>

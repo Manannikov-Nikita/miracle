@@ -1,7 +1,8 @@
 import type { AgentAdapterOptions, AgentProcess } from "./adapter.js";
 import { buildAgentCommand, childAgentEnvironment } from "./command.js";
 import { codexQuestions } from "./interactions.js";
-import { codexContextUsage } from "./provider-context.js";
+import { codexSessionInstructionTokens } from "./codex-session-header.js";
+import { codexContextUsage, contextModel } from "./provider-context.js";
 import {
   codexActivitySubagent,
   type AgentSubagent,
@@ -69,6 +70,10 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
     turnId: string | undefined,
     nextId = 1,
     stderr = "";
+  let model: string | undefined;
+  let sessionPath: string | undefined;
+  let baseInstructionTokens: number | undefined;
+  let usesCompactionItems = false;
   let startingTurn = false;
   let rootEnded = false;
   let steering = 0;
@@ -282,6 +287,19 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
       return;
     }
     if ((params.turnId ?? params.turn?.id) !== turnId) return;
+    if (
+      (method === "item/started" || method === "item/completed") &&
+      params.item?.type === "contextCompaction"
+    ) {
+      usesCompactionItems = true;
+      if (method === "item/completed") emit({ type: "context-compacted" });
+      return;
+    }
+    if (method === "thread/compacted") {
+      // Newer versions can broadcast both the item and its deprecated notification.
+      if (!usesCompactionItems) emit({ type: "context-compacted" });
+      return;
+    }
     if (method === "turn/plan/updated") {
       if (!Array.isArray(params.plan)) return;
       const plan = params.plan
@@ -312,9 +330,33 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
       });
       return;
     }
+    if (method === "model/rerouted") {
+      // The session header describes the original model's instructions.
+      sessionPath = undefined;
+      baseInstructionTokens = undefined;
+      model = contextModel(params.toModel);
+      return;
+    }
     if (method === "thread/tokenUsage/updated") {
-      const usage = codexContextUsage(params.tokenUsage);
-      if (usage) emit({ type: "context-usage", usage });
+      const usage = codexContextUsage(params.tokenUsage, model);
+      if (usage) {
+        if (sessionPath) {
+          baseInstructionTokens = codexSessionInstructionTokens(
+            sessionPath,
+            sessionId,
+            options.cwd,
+            env,
+          );
+          sessionPath = undefined;
+        }
+        emit({
+          type: "context-usage",
+          usage,
+          ...(baseInstructionTokens === undefined
+            ? {}
+            : { codexBaseInstructionTokens: baseInstructionTokens }),
+        });
+      }
       return;
     }
     if (
@@ -478,7 +520,12 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
       } finally {
         resumingThread = false;
       }
+      model = contextModel(thread?.model);
       sessionId = thread?.thread?.id;
+      sessionPath =
+        typeof thread?.thread?.path === "string"
+          ? thread.thread.path
+          : undefined;
       if (!sessionId) throw agentError("Codex did not return a thread ID");
       emit({ type: "session", sessionId });
       startingTurn = true;

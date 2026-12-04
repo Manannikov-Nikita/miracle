@@ -15,7 +15,14 @@ import type {
 } from "../../shared/agent-interactions.js";
 
 export type AdapterEvent =
-  | { type: "context-usage"; usage: AgentContextUsage }
+  | {
+      type: "context-usage";
+      usage: AgentContextUsage;
+      refresh?: true;
+      codexBaseInstructionTokens?: number;
+    }
+  | { type: "context-compacted" }
+  | { type: "context-invalidated" }
   | { type: "question"; id: string; questions: AgentQuestion[] }
   | { type: "subagent"; subagent: AgentSubagent }
   | { type: "message"; text: string; messageStart?: true }

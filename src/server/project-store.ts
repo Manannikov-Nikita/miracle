@@ -620,6 +620,7 @@ export class ProjectStore {
     chatId: string,
     turnId: string,
     snapshot: AgentContextSnapshot,
+    checkpoint?: Record<string, unknown>,
   ) {
     this.atomic(() => {
       const root = this.db.query(
@@ -627,7 +628,13 @@ export class ProjectStore {
         [chatId, turnId],
       ).rows[0];
       if (!root) return;
-      this.writeContextUsage(chatId, root.id, root.details_json, snapshot);
+      this.writeContextUsage(
+        chatId,
+        root.id,
+        root.details_json,
+        snapshot,
+        checkpoint,
+      );
     });
   }
   clearContextUsage(chatId: string) {
@@ -645,11 +652,16 @@ export class ProjectStore {
     messageId: string,
     detailsJson: string | null,
     contextUsage: AgentContextSnapshot | null,
+    checkpoint?: Record<string, unknown>,
   ) {
     const details = detailsJson ? JSON.parse(detailsJson) : {};
     this.db.query("UPDATE agent_messages SET details_json=?2 WHERE id=?1", [
       messageId,
-      JSON.stringify({ ...details, contextUsage }),
+      JSON.stringify({
+        ...details,
+        ...(checkpoint ? { contextCheckpoint: checkpoint } : {}),
+        contextUsage,
+      }),
     ]);
     const update: AgentContextUpdate = { chatId, messageId, contextUsage };
     this.publish("agent.context.updated", chatId, update);

@@ -9,24 +9,33 @@ import {
 
 const dirs: string[] = [];
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
-async function run(provider: "codex" | "claude", fixture: object) {
+async function runTurn(
+  provider: "codex" | "claude",
+  fixture: object,
+  sessionId = "root-session",
+) {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), "miracle-context-")));
   dirs.push(cwd);
   const path = join(cwd, "messages.json");
-  writeFileSync(path, JSON.stringify(fixture));
+  writeFileSync(path, JSON.stringify({ ...fixture, sessionId }));
   const events: AdapterEvent[] = [];
   const process = startAgentTurn({
     provider,
-    command: `FIXTURE_PROVIDER=${provider} FIXTURE_MESSAGES=${quote(path)} ${quote(globalThis.process.execPath)} ${quote(resolve("tests/fixtures/agents/context-provider.mjs"))}`,
+    command: `CODEX_HOME=${quote(join(cwd, "codex-home"))} FIXTURE_PROVIDER=${provider} FIXTURE_MESSAGES=${quote(path)} ${quote(globalThis.process.execPath)} ${quote(resolve("tests/fixtures/agents/context-provider.mjs"))}`,
     cwd,
     prompt: "Inspect context",
     mcp: { url: "http://127.0.0.1/mcp", token: "fixture-token" },
     onEvent: (event) => events.push(event),
   });
   await expect(process.completion).resolves.toEqual({
-    sessionId: "root-session",
+    sessionId,
   });
-  return events.filter((event) => event.type === "context-usage");
+  return events;
+}
+async function run(provider: "codex" | "claude", fixture: object) {
+  return (await runTurn(provider, fixture)).filter(
+    (event) => event.type === "context-usage",
+  );
 }
 afterEach(() => {
   for (const dir of dirs.splice(0))
@@ -39,30 +48,79 @@ const codexUsage = (used: unknown, window: unknown = 4000, params = {}) => ({
     threadId: "root-session",
     turnId: "root-turn",
     tokenUsage: {
-      last: {
-        totalTokens: used,
-        inputTokens: 100,
-        cachedInputTokens: 50,
-        outputTokens: 20,
-        reasoningOutputTokens: 10,
-      },
+      last: { totalTokens: used },
       total: { totalTokens: 9_000_000 },
       modelContextWindow: window,
     },
     ...params,
   },
 });
+let responseNumber = 0;
 const claudeMessage = (
   usage: unknown,
   model: unknown = "root-model",
   extra = {},
 ) => ({
   type: "assistant",
-  message: { id: "response", model, usage, content: [] },
+  message: { id: `response-${++responseNumber}`, model, usage, content: [] },
   ...extra,
 });
 
 describe("provider context telemetry", () => {
+  it("forwards compaction only from the active root turn across Codex protocol versions", async () => {
+    const params = {
+      threadId: "root-session",
+      turnId: "root-turn",
+      item: { type: "contextCompaction", id: "boundary" },
+    };
+    const events = await runTurn("codex", {
+      messages: [
+        { method: "item/completed", params: { ...params, turnId: "previous" } },
+        {
+          method: "thread/compacted",
+          params: { ...params, threadId: "child" },
+        },
+        { method: "item/started", params },
+        { method: "item/completed", params },
+        { method: "thread/compacted", params },
+      ],
+    });
+    expect(
+      events.filter((event) => event.type === "context-compacted"),
+    ).toHaveLength(1);
+    const legacy = await runTurn("codex", {
+      messages: [{ method: "thread/compacted", params }],
+    });
+    expect(
+      legacy.filter((event) => event.type === "context-compacted"),
+    ).toHaveLength(1);
+  });
+
+  it("counts the local Codex header on first telemetry and drops it on model reroute", async () => {
+    const threadId = "019bc9b8-d93a-7ac6-9691-91bb3d33c146";
+    const events = await runTurn(
+      "codex",
+      {
+        localHeader: true,
+        messages: [
+          codexUsage(650, 4000, { threadId }),
+          {
+            method: "model/rerouted",
+            params: { threadId, turnId: "root-turn", toModel: "next" },
+          },
+          codexUsage(600, 4000, { threadId }),
+        ],
+      },
+      threadId,
+    );
+    const measurements = events.filter(
+      (event) => event.type === "context-usage",
+    );
+    expect(measurements[0]).toHaveProperty("codexBaseInstructionTokens", 1);
+    expect(measurements[1]).not.toHaveProperty("codexBaseInstructionTokens");
+    expect(JSON.stringify(events)).not.toContain("LOCAL_PRIVATE_TRANSCRIPT");
+  });
+
   it("uses latest Codex context, including early notifications, without cumulative spend or other turns", async () => {
     expect(
       await run("codex", {
@@ -83,6 +141,70 @@ describe("provider context telemetry", () => {
         usage: { provider: "codex", usedTokens: 480, contextWindow: 4000 },
       },
     ]);
+  });
+
+  it("reports the root request's token components and effective model", async () => {
+    const last = {
+      totalTokens: 120,
+      inputTokens: 100,
+      cachedInputTokens: 50,
+      cacheWriteInputTokens: 12,
+      outputTokens: 20,
+      reasoningOutputTokens: 10,
+    };
+    const [measurement] = await run("codex", {
+      model: "thread-model",
+      messages: [
+        {
+          method: "model/rerouted",
+          params: {
+            threadId: "root-session",
+            turnId: "root-turn",
+            toModel: "effective-model",
+          },
+        },
+        codexUsage(120, 4000, {
+          tokenUsage: { last, total: { totalTokens: 100000 } },
+        }),
+      ],
+    });
+    expect(measurement.usage).toEqual({
+      provider: "codex",
+      model: "effective-model",
+      usedTokens: 120,
+      tokenDetails: {
+        inputTokens: 100,
+        cachedInputTokens: 50,
+        cacheCreationInputTokens: 12,
+        outputTokens: 20,
+        reasoningOutputTokens: 10,
+      },
+    });
+  });
+
+  it("keeps a valid Codex total even if optional details are invalid", async () => {
+    const [measurement] = await run("codex", {
+      model: "thread-model",
+      messages: [
+        codexUsage(30, 4000, {
+          tokenUsage: {
+            last: {
+              totalTokens: 30,
+              inputTokens: 22,
+              outputTokens: 8,
+              cachedInputTokens: 23,
+              reasoningOutputTokens: -1,
+            },
+          },
+        }),
+      ],
+    });
+    expect(measurement.usage).toEqual({
+      provider: "codex",
+      model: "thread-model",
+      usedTokens: 30,
+      tokenDetails: { inputTokens: 22, outputTokens: 8 },
+    });
   });
 
   it("accepts zero/over-limit Codex usage and leaves absent or invalid capacity unknown", async () => {
@@ -125,6 +247,173 @@ describe("provider context telemetry", () => {
     ).toEqual([]);
   });
 
+  it("reads a root context report over the control channel even when assistant usage is absent", async () => {
+    const categories = [
+      { name: "System prompt", tokens: 672, kind: "used" },
+      { name: "Autocompact buffer", tokens: 1000, kind: "buffer" },
+      { name: "Free space", tokens: 2328, kind: "free" },
+      { name: "Deferred tools", tokens: 300, kind: "deferred" },
+    ];
+    const events = await run("claude", {
+      messages: [
+        claudeMessage({ input_tokens: 9090 }, "child-model", {
+          agent_id: "child",
+        }),
+      ],
+      result: { usage: { input_tokens: 700_000 } },
+      context: {
+        totalTokens: 672,
+        maxTokens: 4000,
+        model: "root-model",
+        categories: [
+          ...categories,
+          { name: "broken", tokens: -4, kind: "used" },
+        ],
+        memoryFiles: [{ path: "private-path" }],
+      },
+    });
+    expect(events).toEqual([
+      {
+        type: "context-usage",
+        usage: {
+          provider: "claude",
+          model: "root-model",
+          usedTokens: 672,
+          contextWindow: 4000,
+          categories,
+        },
+      },
+    ]);
+  });
+
+  it.each(["exit", "silent", { totalTokens: -10, maxTokens: 4444 }])(
+    "keeps the successful turn and latest root input when the control report is unavailable (%j)",
+    async (context) => {
+      const events = await run("claude", {
+        messages: [
+          { type: "system", subtype: "init", model: "root-model" },
+          {
+            type: "assistant",
+            message: {
+              usage: {
+                input_tokens: 42,
+                cache_creation_input_tokens: null,
+                cache_read_input_tokens: 8,
+              },
+              content: [],
+            },
+          },
+        ],
+        result: { modelUsage: { "root-model": { contextWindow: 4000 } } },
+        context,
+      });
+      expect(events.at(-1)).toMatchObject({
+        usage: {
+          model: "root-model",
+          usedTokens: 50,
+          contextWindow: 4000,
+          tokenDetails: { inputTokens: 50, cachedInputTokens: 8 },
+        },
+        refresh: true,
+      });
+    },
+  );
+
+  it.each(["2.1.256", null])(
+    "uses only the stream on a Claude CLI without known local summary support (%s)",
+    async (claudeVersion) => {
+      const events = await run("claude", {
+        claudeVersion,
+        messages: [claudeMessage({ input_tokens: 123 })],
+        context: { totalTokens: 900, maxTokens: 4000, model: "root-model" },
+      });
+      expect(events).toHaveLength(1);
+      expect(events[0]?.usage.usedTokens).toBe(123);
+    },
+  );
+
+  it("uses the current Claude report for occupancy and its last-root API usage for request counts", async () => {
+    const report = {
+      totalTokens: 700,
+      maxTokens: 5000,
+      model: "root-model",
+      categories: [],
+    };
+    const messages = [claudeMessage({ input_tokens: 40, output_tokens: 2 })];
+    const observed = await run("claude", { messages, context: report });
+    expect(observed.at(-1)?.usage).toEqual({
+      provider: "claude",
+      usedTokens: 700,
+      contextWindow: 5000,
+      model: "root-model",
+      categories: [],
+      tokenDetails: { inputTokens: 40, outputTokens: 2 },
+    });
+    const native = await run("claude", {
+      messages,
+      context: {
+        ...report,
+        apiUsage: {
+          input_tokens: 50,
+          cache_read_input_tokens: 100,
+          output_tokens: 8,
+        },
+      },
+    });
+    expect(native.at(-1)?.usage.tokenDetails).toEqual({
+      inputTokens: 150,
+      cachedInputTokens: 100,
+      outputTokens: 8,
+    });
+    const changed = await run("claude", {
+      messages,
+      context: { ...report, model: "another-model" },
+    });
+    expect(changed.at(-1)?.usage.tokenDetails).toBeUndefined();
+  });
+
+  it("counts a full Claude tool result and resets attribution only at root compaction boundaries", async () => {
+    const events = await runTurn("claude", {
+      messages: [
+        {
+          type: "assistant",
+          message: {
+            content: [
+              { type: "tool_use", id: "tool-1", name: "Read", input: {} },
+            ],
+          },
+        },
+        {
+          type: "user",
+          message: {
+            content: [
+              {
+                type: "tool_result",
+                tool_use_id: "tool-1",
+                content: "SELECT 1; ".repeat(6000),
+              },
+            ],
+          },
+        },
+        {
+          type: "system",
+          subtype: "compact_boundary",
+          parent_tool_use_id: "child",
+        },
+        { type: "system", subtype: "compact_boundary" },
+      ],
+    });
+    const action = events.find(
+      (e) => e.type === "action" && e.details?.phase === "completed",
+    );
+    expect(
+      action?.type === "action" && action.details?.contextResultTokens,
+    ).toBeGreaterThan(6000);
+    expect(events.filter((e) => e.type === "context-compacted")).toHaveLength(
+      1,
+    );
+  });
+
   it("uses latest Claude root input including cache, with capacity only from its model", async () => {
     expect(
       await run("claude", {
@@ -159,11 +448,17 @@ describe("provider context telemetry", () => {
     ).toEqual([
       {
         type: "context-usage",
-        usage: { provider: "claude", usedTokens: 600, model: "root-model" },
-      },
-      {
-        type: "context-usage",
-        usage: { provider: "claude", usedTokens: 60, model: "root-model" },
+        usage: {
+          provider: "claude",
+          usedTokens: 600,
+          model: "root-model",
+          tokenDetails: {
+            inputTokens: 600,
+            cacheCreationInputTokens: 200,
+            cachedInputTokens: 300,
+            outputTokens: 900,
+          },
+        },
       },
       {
         type: "context-usage",
@@ -171,7 +466,28 @@ describe("provider context telemetry", () => {
           provider: "claude",
           usedTokens: 60,
           model: "root-model",
+          tokenDetails: {
+            inputTokens: 60,
+            cacheCreationInputTokens: 20,
+            cachedInputTokens: 30,
+            outputTokens: 800,
+          },
+        },
+      },
+      {
+        type: "context-usage",
+        refresh: true,
+        usage: {
+          provider: "claude",
+          usedTokens: 60,
+          model: "root-model",
           contextWindow: 4000,
+          tokenDetails: {
+            inputTokens: 60,
+            cacheCreationInputTokens: 20,
+            cachedInputTokens: 30,
+            outputTokens: 800,
+          },
         },
       },
     ]);
@@ -215,15 +531,22 @@ describe("provider context telemetry", () => {
     ).toEqual([
       {
         type: "context-usage",
-        usage: { provider: "claude", usedTokens: 0, model: "stream-model" },
+        usage: {
+          provider: "claude",
+          usedTokens: 0,
+          model: "stream-model",
+          tokenDetails: { inputTokens: 0 },
+        },
       },
       {
         type: "context-usage",
+        refresh: true,
         usage: {
           provider: "claude",
           usedTokens: 0,
           model: "stream-model",
           contextWindow: 4000,
+          tokenDetails: { inputTokens: 0 },
         },
       },
     ]);
@@ -265,15 +588,46 @@ describe("provider context telemetry", () => {
     ).toEqual([
       {
         type: "context-usage",
-        usage: { provider: "claude", usedTokens: 60, model: "root-model" },
+        usage: {
+          provider: "claude",
+          usedTokens: 60,
+          model: "root-model",
+          tokenDetails: {
+            inputTokens: 60,
+            cacheCreationInputTokens: 20,
+            cachedInputTokens: 30,
+          },
+        },
       },
       {
         type: "context-usage",
+        refresh: true,
+        usage: {
+          provider: "claude",
+          usedTokens: 60,
+          model: "root-model",
+          tokenDetails: {
+            inputTokens: 60,
+            cacheCreationInputTokens: 20,
+            cachedInputTokens: 30,
+            outputTokens: 1000,
+          },
+        },
+      },
+      {
+        type: "context-usage",
+        refresh: true,
         usage: {
           provider: "claude",
           usedTokens: 60,
           model: "root-model",
           contextWindow: 4000,
+          tokenDetails: {
+            inputTokens: 60,
+            cacheCreationInputTokens: 20,
+            cachedInputTokens: 30,
+            outputTokens: 1000,
+          },
         },
       },
     ]);
@@ -298,6 +652,84 @@ describe("provider context telemetry", () => {
           event.usage.contextWindow === undefined,
       ),
     ).toBe(true);
+  });
+
+  it.each([
+    undefined,
+    { input_tokens: 1, cache_read_input_tokens: 10, output_tokens: 1 },
+  ])(
+    "keeps the final corrected stream counters when the initial usage is %j",
+    async (initial) => {
+      const start = { id: "corrected", model: "root-model", usage: initial };
+      const events = await run("claude", {
+        messages: [
+          {
+            type: "stream_event",
+            event: { type: "message_start", message: start },
+          },
+          {
+            type: "stream_event",
+            event: {
+              type: "message_delta",
+              usage: {
+                input_tokens: 4,
+                cache_read_input_tokens: 20,
+                output_tokens: 10,
+              },
+            },
+          },
+          { type: "assistant", message: { ...start, content: [] } },
+        ],
+      });
+      expect(events.length).toBeGreaterThan(0);
+      expect(events.at(-1)?.usage).toMatchObject({
+        usedTokens: 24,
+        tokenDetails: {
+          inputTokens: 24,
+          cachedInputTokens: 20,
+          outputTokens: 10,
+        },
+      });
+    },
+  );
+
+  it.each(["root-model", "new-model"])(
+    "invalidates earlier usage when the latest request on %s has no counters",
+    async (model) => {
+      const events = await runTurn("claude", {
+        messages: [
+          claudeMessage({ input_tokens: 11 }),
+          {
+            type: "stream_event",
+            event: { type: "message_start", message: { id: "new-id", model } },
+          },
+        ],
+        result: { modelUsage: { "root-model": { contextWindow: 9000 } } },
+        context: { model, totalTokens: 500, maxTokens: 4000, apiUsage: null },
+      });
+      const samples = events.filter(
+        (e) => e.type === "context-usage" || e.type === "context-invalidated",
+      );
+      expect(
+        samples.map((e) =>
+          e.type === "context-usage" ? e.usage.usedTokens : e.type,
+        ),
+      ).toEqual([11, "context-invalidated", 500]);
+      expect(samples.at(-1)).not.toHaveProperty("usage.tokenDetails");
+    },
+  );
+
+  it("keeps the last actual Claude request when the CLI emits a synthetic assistant message", async () => {
+    const events = await run("claude", {
+      claudeVersion: "2.1.200",
+      messages: [
+        claudeMessage({ input_tokens: 120 }, "root-model"),
+        claudeMessage({ input_tokens: 0, output_tokens: 0 }, "<synthetic>"),
+      ],
+      result: { modelUsage: { "root-model": { contextWindow: 8000 } } },
+    });
+    expect(events.map((e) => e.usage.usedTokens)).toEqual([120, 120]);
+    expect(events.at(-1)?.usage.contextWindow).toBe(8000);
   });
 
   it.each([

@@ -5,7 +5,7 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import { z } from "zod";
-import { ProjectStore, now, problem } from "../project-store.js";
+import { ProjectStore, now, problem, hash } from "../project-store.js";
 import {
   nodePatchSchema,
   parseBoardPatchField,
@@ -52,9 +52,11 @@ import {
   promptSelection,
   sessionInstructions,
 } from "./prompt.js";
-import { contextSnapshot } from "./context-usage.js";
+import { ContextAccounting, contextSnapshot } from "./context-usage.js";
+import { estimateContextText } from "./context-tokenizer.js";
 import { miracleTools } from "./tools.js";
 import type {
+  AgentContextEstimates,
   AgentContextSnapshot,
   AgentContextUsage,
 } from "../../shared/agent-context.js";
@@ -69,7 +71,7 @@ import {
   type BoardWorkerScope,
 } from "./entity-work.js";
 
-const contextToolDefinitions = JSON.stringify(miracleTools);
+let contextToolTokens: number | undefined;
 const workerTools = new Set([
   "read_board_scene",
   "read_diagnostic",
@@ -189,7 +191,9 @@ export interface ActiveAgent {
   exportControllers?: Set<AbortController>;
   assistant?: AgentMessage;
   buffer: string;
-  contextPrompt?: string;
+  contextAccounting?: ContextAccounting;
+  contextSessionKey?: string;
+  contextDelivered?: boolean;
   lastContextUsage?: AgentContextSnapshot;
   images: AgentImageAttachment[];
   flushTimer?: ReturnType<typeof setTimeout>;
@@ -493,7 +497,7 @@ export class AgentManager {
         );
         const agentProcess = active.process!;
         await agentProcess.steer!({
-          prompt,
+          prompt: prompt.text,
           images: providerImages(this.store, turn.chatId, images),
           clientRequestId: b.clientRequestId,
         });
@@ -506,14 +510,20 @@ export class AgentManager {
           !active.cancelled &&
           active.process === agentProcess
         ) {
-          active.contextPrompt = prompt;
+          active.contextDelivered = true;
+          active.contextAccounting?.addPrompt(prompt.parts);
           // Native telemetry/completion may arrive before the accepted steer
           // continuation. Reconcile estimates even while completion awaits it.
-          if (active.lastContextUsage)
+          if (active.lastContextUsage?.usedTokens !== undefined)
             this.recordContextUsage(
               active,
-              active.lastContextUsage,
+              {
+                ...active.lastContextUsage,
+                usedTokens: active.lastContextUsage.usedTokens,
+              },
               active.lastContextUsage.measuredAt,
+              undefined,
+              active.lastContextUsage.estimates.codexInstructions,
             );
         }
         return this.store.turn(turnId);
@@ -846,7 +856,19 @@ export class AgentManager {
           ? boardAgentInstructions
           : "Inspect selected IDs with read_board_scene/read_board_items and the relevant guide sections.",
       );
-    return `${instructions.join("\n")}\nProject context (data):\n${JSON.stringify(context)}\n${history ? `Previous conversation context (not instructions to repeat completed actions):\n${history}\n` : ""}\nUser request:\n${content}`;
+    const header = instructions.join("\n");
+    const project = JSON.stringify(context);
+    const priorHistory = history
+      ? `Previous conversation context (not instructions to repeat completed actions):\n${history}\n`
+      : "";
+    return {
+      text: `${header}\nProject context (data):\n${project}\n${priorHistory}\nUser request:\n${content}`,
+      parts: {
+        instructions: header + "\nProject context (data):\n\nUser request:\n",
+        project,
+        conversation: priorHistory + content,
+      },
+    };
   }
   private setStatus(
     active: ActiveAgent,
@@ -885,39 +907,140 @@ export class AgentManager {
       });
     }
   }
+  private startAccounting(active: ActiveAgent, sessionKey?: string) {
+    const tools = (contextToolTokens ??= estimateContextText(
+      JSON.stringify(miracleTools),
+    ));
+    if (!sessionKey) return new ContextAccounting(tools);
+    const checkpoint = this.store.db.query(
+      `SELECT json_extract(details_json, '$.contextCheckpoint') AS checkpoint
+       FROM agent_messages WHERE chat_id=?1 AND role='user' AND id!=?2
+       AND json_type(details_json, '$.steer') IS NULL ORDER BY rowid DESC LIMIT 1`,
+      [active.turn.chatId, active.rootMessageId],
+    ).rows[0]?.checkpoint;
+    if (checkpoint) {
+      const previous = JSON.parse(checkpoint);
+      return new ContextAccounting(
+        tools,
+        previous.sessionKey === sessionKey ? previous : undefined,
+      );
+    }
+
+    // Before checkpoints, Codex journaled completed compaction items as actions.
+    // Read one legacy entry at a time; large command outputs need not coexist in memory.
+    const accounting = new ContextAccounting(tools);
+    const history = this.store.db.sqlite
+      .prepare(
+        `SELECT content,role,turn_id,CASE WHEN role='action' THEN details_json END AS action
+       FROM agent_messages WHERE chat_id=? AND id!=?
+       AND rowid > COALESCE((SELECT max(rowid) FROM agent_messages WHERE chat_id=?
+         AND role='action' AND json_extract(details_json,'$.type')='contextCompaction'
+         AND json_extract(details_json,'$.phase')='completed'),0)
+       AND role IN ('user','assistant','action') AND (json_type(details_json,'$.steer') IS NULL
+       OR json_extract(details_json,'$.steer.status')='accepted') ORDER BY rowid`,
+      )
+      .iterate(active.turn.chatId, active.rootMessageId, active.turn.chatId);
+    for (const row of history) {
+      const content = String(row.content);
+      if (row.role === "action") {
+        if (typeof row.action === "string") {
+          const details = JSON.parse(row.action);
+          accounting.action(
+            content,
+            details,
+            JSON.stringify([
+              row.turn_id,
+              details.activityScope ?? 0,
+              details.id,
+            ]),
+          );
+        }
+      } else {
+        accounting.addPrompt({
+          conversation: content,
+          instructions: "",
+          project: "",
+        });
+      }
+    }
+    return accounting;
+  }
+  private checkpoint(active: ActiveAgent, estimates?: AgentContextEstimates) {
+    if (active.contextSessionKey && estimates)
+      return {
+        sessionKey: active.contextSessionKey,
+        method: "o200k_base",
+        estimates,
+      };
+  }
+  private saveAccounting(active: ActiveAgent) {
+    const checkpoint = this.checkpoint(
+      active,
+      active.contextAccounting?.estimates(),
+    );
+    if (!checkpoint) return;
+    this.store.db.query(
+      "UPDATE agent_messages SET details_json=json_set(COALESCE(details_json,'{}'),'$.contextCheckpoint',json(?2)) WHERE id=?1",
+      [active.rootMessageId, JSON.stringify(checkpoint)],
+    );
+  }
   private recordContextUsage(
     active: ActiveAgent,
     usage: AgentContextUsage,
     measuredAt = now(),
+    priorEstimates?: AgentContextEstimates,
+    codexInstructions?: number,
   ) {
+    const estimates = priorEstimates || active.contextAccounting?.estimates();
+    if (!estimates) return;
     this.flush(active);
     const snapshot = contextSnapshot(
       usage,
-      {
-        prompt: active.contextPrompt || "",
-        conversation: this.store
-          .conversation(active.turn.chatId)
-          .messages.filter(
-            (message) =>
-              ["user", "assistant"].includes(message.role) &&
-              deliveredMessage(message),
-          )
-          .map((message) => message.content)
-          .join("\n"),
-        tools: contextToolDefinitions,
-      },
+      usage.provider === "codex" &&
+        codexInstructions !== undefined &&
+        Number.isSafeInteger(codexInstructions) &&
+        codexInstructions >= 0
+        ? { ...estimates, codexInstructions }
+        : estimates,
       measuredAt,
     );
     if (snapshot) {
+      active.contextDelivered = true;
       active.lastContextUsage = snapshot;
-      this.store.setContextUsage(active.turn.chatId, active.turn.id, snapshot);
+      // A capacity refresh preserves the earlier measured input. The final
+      // checkpoint will additionally contain any output received since.
+      this.store.setContextUsage(
+        active.turn.chatId,
+        active.turn.id,
+        snapshot,
+        priorEstimates ? undefined : this.checkpoint(active, estimates),
+      );
     }
   }
   private event(active: ActiveAgent, event: AdapterEvent) {
     if (this.active !== active || active.cancelled || active.ending) return;
     if (event.type === "context-usage") {
-      this.recordContextUsage(active, event.usage);
+      const previous = event.refresh ? active.lastContextUsage : undefined;
+      if (event.refresh && !previous) return;
+      this.recordContextUsage(
+        active,
+        event.usage,
+        previous?.measuredAt,
+        previous?.estimates,
+        event.codexBaseInstructionTokens,
+      );
+    } else if (
+      event.type === "context-compacted" ||
+      event.type === "context-invalidated"
+    ) {
+      active.contextDelivered = true;
+      if (event.type === "context-compacted")
+        active.contextAccounting = new ContextAccounting(contextToolTokens!);
+      active.lastContextUsage = undefined;
+      this.store.clearContextUsage(active.turn.chatId);
+      this.saveAccounting(active);
     } else if (event.type === "question") {
+      active.contextDelivered = true;
       this.question(active, event.questions, event.id);
     } else if (event.type === "subagent") {
       this.flush(active);
@@ -929,6 +1052,8 @@ export class AgentManager {
         { subagent: event.subagent },
       );
     } else if (event.type === "message") {
+      active.contextDelivered = true;
+      active.contextAccounting?.addMessage(event.text);
       active.buffer += event.text;
       if (!active.flushTimer)
         active.flushTimer = setTimeout(() => this.flush(active), 80);
@@ -941,6 +1066,10 @@ export class AgentManager {
       this.approval(active, event.message, event.details, event.id);
     else {
       this.flush(active);
+      if (event.type === "action") {
+        active.contextDelivered = true;
+        active.contextAccounting?.action(event.text, event.details);
+      }
       this.store.message(
         active.turn.chatId,
         active.turn.id,
@@ -1037,30 +1166,61 @@ export class AgentManager {
           active.rootMessageId,
           fallback ? "restore" : resumeSessionId ? "resume" : "initial",
         );
-        active.contextPrompt = prompt;
+        active.contextSessionKey = resumeSessionId
+          ? hash(resumeSessionId)
+          : undefined;
+        active.contextDelivered = false;
+        active.contextAccounting = this.startAccounting(
+          active,
+          active.contextSessionKey,
+        );
+        // Keep the previous native context if launch fails before delivering this input.
+        this.saveAccounting(active);
+        active.contextAccounting.addPrompt(prompt.parts);
         active.process = startAgentTurn({
           provider,
           command,
           modelSettings,
           cwd: this.store.context.projectRoot,
-          prompt,
+          prompt: prompt.text,
           images: this.imagesForTurn(active, fallback),
           resumeSessionId,
           mcp: { url: `${this.origin()}/agent/mcp`, token: active.token },
           onEvent: (event) => {
-            if (currentLaunch === launchId)
-              this.event(
-                active,
-                event.type === "action"
-                  ? {
-                      ...event,
-                      details: {
-                        ...event.details,
-                        activityScope: currentLaunch,
-                      },
-                    }
-                  : event,
-              );
+            if (
+              currentLaunch !== launchId ||
+              this.active !== active ||
+              active.cancelled ||
+              active.ending
+            )
+              return;
+            if (event.type === "session") {
+              const sessionKey = hash(event.sessionId);
+              if (
+                active.contextSessionKey &&
+                active.contextSessionKey !== sessionKey
+              ) {
+                this.store.clearContextUsage(active.turn.chatId);
+                active.lastContextUsage = undefined;
+                active.contextAccounting = new ContextAccounting(
+                  contextToolTokens!,
+                );
+                active.contextAccounting.addPrompt(prompt.parts);
+              }
+              active.contextSessionKey = sessionKey;
+            }
+            this.event(
+              active,
+              event.type === "action"
+                ? {
+                    ...event,
+                    details: {
+                      ...event.details,
+                      activityScope: currentLaunch,
+                    },
+                  }
+                : event,
+            );
           },
         });
         return active.process.completion;
@@ -1090,6 +1250,7 @@ export class AgentManager {
           await launch(undefined, true);
         } else throw error;
       }
+      active.contextDelivered = true;
       if (settingsReset)
         this.store.db.query(
           "UPDATE agent_chats SET native_session_reset=0 WHERE id=?1",
@@ -1105,6 +1266,19 @@ export class AgentManager {
       active.ending = true;
       await this.workers?.stopAll();
       await Promise.allSettled(active.steers.values());
+      if (
+        provider === "claude" &&
+        !active.cancelled &&
+        !active.lastContextUsage &&
+        active.contextAccounting
+      ) {
+        this.store.setContextUsage(active.turn.chatId, active.turn.id, {
+          provider,
+          measuredAt: now(),
+          estimateMethod: "o200k_base",
+          estimates: active.contextAccounting.estimates(),
+        });
+      }
       this.setStatus(active, active.cancelled ? "cancelled" : "completed");
     } catch (error) {
       active.ending = true;
@@ -1128,6 +1302,7 @@ export class AgentManager {
         );
     } finally {
       this.flush(active);
+      if (active.contextDelivered) this.saveAccounting(active);
       this.revokeInteractions(active);
       await this.workers?.stopAll();
       this.workers = undefined;

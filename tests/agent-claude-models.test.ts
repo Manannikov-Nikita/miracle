@@ -33,7 +33,7 @@ function fixture(scenario = "normal", flags = "") {
     createInterface({input:process.stdin}).on('line', line => {
       const request = JSON.parse(line); log({request});
       if (${JSON.stringify(scenario)} === 'turn' && request.type === 'user') {
-        console.log(JSON.stringify({type:'system',subtype:'init',session_id:'resumed-session'}));
+        console.log(JSON.stringify({type:'system',subtype:'init',session_id:'resumed-session',claude_code_version:'2.1.257'}));
         console.log(JSON.stringify({type:'result',subtype:'success',session_id:'resumed-session',result:'fixture done'}));
         return;
       }
@@ -201,6 +201,13 @@ describe("Claude per-turn flags", () => {
       expect.objectContaining({
         request: expect.objectContaining({ type: "user" }),
       }),
+      {
+        request: {
+          type: "control_request",
+          request_id: expect.any(String),
+          request: { subtype: "get_context_usage", detail: "summary" },
+        },
+      },
     ]);
     const args = entries.filter((entry) => entry.args).at(-1).args;
     expect(args).toContain("--model=profile-model");
