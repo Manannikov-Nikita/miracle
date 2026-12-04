@@ -38,6 +38,7 @@ beforeEach(async () => {
     connections: vi.fn(() => []),
     schema: vi.fn(async () => ({ items: [] })),
     run: vi.fn(),
+    exportFile: vi.fn(),
     status: vi.fn(),
     cancel: vi.fn(),
     result: vi.fn(),

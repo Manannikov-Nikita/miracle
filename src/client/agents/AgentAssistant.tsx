@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type Ref,
+} from "react";
 import { ChatCircle, X } from "@phosphor-icons/react";
 import * as Dialog from "@radix-ui/react-dialog";
 import AgentChatView from "./AgentChatView";
@@ -20,7 +26,11 @@ import AgentActivityRail from "./AgentActivityRail";
 import { ThinkingOrb } from "thinking-orbs";
 export default function AgentAssistant({
   onOpenRun,
-}: { onOpenRun?: (id: string) => Promise<void> } = {}) {
+  composerRef,
+}: {
+  composerRef?: Ref<{ open: () => void }>;
+  onOpenRun?: (id: string) => Promise<void>;
+} = {}) {
   const state = useAgentChat();
   const portalContainer = useAgentPortalContainer(state.open);
   const project = useProjectSync();
@@ -95,6 +105,13 @@ export default function AgentAssistant({
     else if (wasOpen.current) toggle.current?.focus();
     wasOpen.current = state.open;
   }, [state.open, state.loading]);
+  useImperativeHandle(composerRef, () => ({
+    open() {
+      setDismissed({ key: "", ids: [] });
+      if (!state.open) state.toggle();
+      else document.getElementById("agent-message")?.focus();
+    },
+  }));
   const dismiss = () => {
     if (settingsBusy) return;
     state.close();

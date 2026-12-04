@@ -1,0 +1,121 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, expect, it, vi } from "vitest";
+import SettingsDialog from "../src/client/components/SettingsDialog";
+import SqlQueryExport from "../src/client/components/SqlQueryExport";
+import { api } from "../src/client/api";
+
+vi.mock("../src/client/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/client/api")>()),
+  api: vi.fn(),
+}));
+
+afterEach(() => {
+  vi.resetAllMocks();
+  vi.unstubAllGlobals();
+});
+
+it("exports the captured SQL into a project subfolder and reports the resulting file", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const source = {
+    connectionId: "warehouse",
+    sql: "select 1",
+    database: "sales",
+  };
+  const onComplete = vi.fn();
+  const receipt = { path: "exports/daily/sales.parquet", rowCount: 52_000 };
+  vi.mocked(api).mockResolvedValue(receipt);
+  try {
+    await act(async () => {
+      root.render(
+        createElement(SqlQueryExport, {
+          source,
+          name: "sales.sql",
+          onClose: vi.fn(),
+          onComplete,
+        }),
+      );
+    });
+    const folder = host.querySelector<HTMLInputElement>(
+      'input[name="folder"]',
+    )!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )!.set!.call(folder, "daily");
+      folder.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => host.querySelector("form")!.requestSubmit());
+    const [url, options] = vi.mocked(api).mock.calls[0];
+    expect(url).toBe("/api/query-exports");
+    expect(options?.method).toBe("POST");
+    expect(JSON.parse(String(options?.body))).toEqual({
+      source,
+      path: "daily/sales.parquet",
+    });
+    expect(onComplete).toHaveBeenCalledWith(receipt);
+    expect(host.querySelector('[role="status"]')?.textContent).toContain(
+      receipt.path,
+    );
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+it("loads export limits on the general settings tab and saves rows and MiB", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const MiB = 1024 * 1024;
+  vi.mocked(api)
+    .mockResolvedValueOnce({ maxRows: 100_000, maxBytes: 128 * MiB })
+    .mockResolvedValueOnce({ maxRows: 75_000, maxBytes: 256.5 * MiB });
+  try {
+    await act(async () => {
+      root.render(
+        createElement(SettingsDialog, { open: true, onOpenChange: vi.fn() }),
+      );
+    });
+    const general = [
+      ...document.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+    ].find((button) => button.textContent === "Общие")!;
+    expect(general).toBeTruthy();
+    await act(async () => general.click());
+    const rows = document.querySelector<HTMLInputElement>(
+      'input[name="maxRows"]',
+    )!;
+    const size = document.querySelector<HTMLInputElement>(
+      'input[name="maxSize"]',
+    )!;
+    expect(rows.value).toBe("100000");
+    expect(size.value).toBe("128");
+    const setValue = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )!.set!;
+    await act(async () => {
+      setValue.call(rows, "75000");
+      rows.dispatchEvent(new Event("input", { bubbles: true }));
+      setValue.call(size, "256.5");
+      size.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => rows.form!.requestSubmit());
+    const [url, options] = vi.mocked(api).mock.calls[1];
+    expect(url).toBe("/api/settings/query-exports");
+    expect(options?.method).toBe("PUT");
+    expect(JSON.parse(String(options?.body))).toEqual({
+      maxRows: 75_000,
+      maxBytes: 256.5 * MiB,
+    });
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});

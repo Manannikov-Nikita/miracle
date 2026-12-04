@@ -21,11 +21,22 @@ import {
 } from "../shared/board-card-heading.js";
 import { CHART_POINT_LIMIT } from "../shared/chart-appearance.js";
 import { DEFAULT_CHART_SIZE, firstChartFrame } from "../shared/chart-size.js";
+import {
+  changedFrameMembers,
+  getBoardFrame,
+  layoutBoardFrames,
+  reconcileFrameNodes,
+} from "../shared/board-frames.js";
+import {
+  createPresentationLayout,
+  PRESENTATION_LAYOUTS,
+} from "../shared/presentation-layouts.js";
 import { getNodeVisualBounds } from "../shared/board-geometry.js";
 import type { AgentWorkTarget } from "../shared/agent-work.js";
 import {
   boardKind,
   emptyPresentationDocument,
+  DEFAULT_PRESENTATION_GRID,
   PRESENTATION_MAX_SLIDES,
 } from "../shared/presentation.js";
 import {
@@ -441,7 +452,10 @@ export class WorkspaceOperations {
       () => {
         const initial = request.document ?? emptyPresentationDocument();
         const document = this.writeBoardDocument(
-          { ...initial, nodes: initial.nodes.map(withNewChartSize) },
+          boardDocumentSchema.parse({
+            ...initial,
+            nodes: layoutBoardFrames(initial.nodes.map(withNewChartSize)),
+          }),
           [],
         );
         if (b.kind !== undefined && b.kind !== boardKind(document))
@@ -498,10 +512,14 @@ export class WorkspaceOperations {
             "INVALID_BOARD_KIND",
           );
         const base = this.boardAtRevision(id, b.baseRevision);
-        const changed = boardChangedEntities(base.document, b.document);
+        const proposed = {
+          ...b.document,
+          nodes: reconcileFrameNodes(base.document.nodes, b.document.nodes),
+        };
+        const changed = boardChangedEntities(base.document, proposed);
         const merged = mergeBoardDocuments(
           base.document,
-          b.document,
+          proposed,
           current.document,
         );
         const targets: AgentWorkTarget[] = [
@@ -541,6 +559,28 @@ export class WorkspaceOperations {
                   id: nodeId,
                 });
           }
+        // Membership changes affect both the container and the child, even if a
+        // free layout preserves the child’s coordinates.
+        for (const nodeId of changed.nodeIds) {
+          const previous = getBoardFrame(
+            base.document.nodes.find((node) => node.id === nodeId)?.data,
+          );
+          const next = getBoardFrame(
+            proposed.nodes.find((node) => node.id === nodeId)?.data,
+          );
+          for (const memberId of changedFrameMembers(previous, next))
+            targets.push({ kind: "board-node", boardId: id, id: memberId });
+        }
+        // A concurrent edit can change the size or order of a layout member.
+        // Include its final reflow in the same revision and ownership checks.
+        const mergedNodes = layoutBoardFrames(merged.document.nodes);
+        for (let index = 0; index < mergedNodes.length; index++)
+          if (mergedNodes[index] !== merged.document.nodes[index])
+            targets.push({
+              kind: "board-node",
+              boardId: id,
+              id: mergedNodes[index].id,
+            });
         this.store.work.write(targets, dependencies);
         if (
           merged.conflicts.length ||
@@ -555,7 +595,7 @@ export class WorkspaceOperations {
             "REVISION_CONFLICT",
           );
         const document = this.writeBoardDocument(
-          boardDocumentSchema.parse(merged.document),
+          boardDocumentSchema.parse({ ...merged.document, nodes: mergedNodes }),
           current.document.nodes,
         );
         checkBoardSize(document);
@@ -734,7 +774,14 @@ export class WorkspaceOperations {
             const slide = presentationSlideSchema.parse(op.slide);
             if (list.some((item) => item.id === slide.id))
               throw problem(400, "Слайд с таким id уже существует");
+            const layout = z
+              .enum(PRESENTATION_LAYOUTS)
+              .optional()
+              .parse(op.layout);
+            slide.grid ??= { ...DEFAULT_PRESENTATION_GRID };
             list.push(slide);
+            if (layout)
+              document.nodes.push(...createPresentationLayout(layout, slide));
             break;
           }
           case "update_slide": {
@@ -865,6 +912,11 @@ export class WorkspaceOperations {
             throw problem(400, "Неизвестная операция доски");
         }
       }
+      // Clean references to explicitly removed members before full-document
+      // validation. Invalid new IDs still fail the relationship checks.
+      // Validate individual node payloads before resolving their geometry.
+      document.nodes = boardDocumentSchema.shape.nodes.parse(document.nodes);
+      document.nodes = reconcileFrameNodes(base.document.nodes, document.nodes);
       return this.updateBoard(id, {
         baseRevision: b.baseRevision,
         mutationId: b.mutationId,

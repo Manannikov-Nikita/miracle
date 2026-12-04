@@ -1,6 +1,6 @@
 // Published supported installation -> candidate via the actual miracle update CLI.
-// Usage: node tests/upgrade-smoke.mjs CANDIDATE.tar.gz PUBLISHED-0.15.0.tar.gz
-// Published 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.13.0, 0.13.1, and 0.14.0 archives are also supported.
+// Usage: node tests/upgrade-smoke.mjs CANDIDATE.tar.gz PUBLISHED-0.16.0.tar.gz
+// Published 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.13.0, 0.13.1, 0.14.0, and 0.15.0 archives are also supported.
 // Every archive needs its adjacent .sha256 and rendered install.sh. No live user
 // installation or workspace is read, stopped, or modified by this test.
 import assert from "node:assert/strict";
@@ -25,17 +25,17 @@ const [candidateArgument, previousArgument, ...extraArguments] =
   process.argv.slice(2);
 if (!candidateArgument || !previousArgument || extraArguments.length)
   throw new Error(
-    "Usage: node tests/upgrade-smoke.mjs candidate.tar.gz previous-0.15.0.tar.gz (also supports 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.13.0, 0.13.1, and 0.14.0)",
+    "Usage: node tests/upgrade-smoke.mjs candidate.tar.gz previous-0.16.0.tar.gz (also supports 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.13.0, 0.13.1, 0.14.0, and 0.15.0)",
   );
 const candidate = resolve(candidateArgument);
 const previousArchive = resolve(previousArgument);
 const target = `${process.platform}-${process.arch}`;
 const oldVersion = new RegExp(
-  `^miracle-(0\\.10\\.0|0\\.11\\.[01]|0\\.12\\.0|0\\.13\\.[01]|0\\.1[45]\\.0)-${target}\\.tar\\.gz$`,
+  `^miracle-(0\\.10\\.0|0\\.11\\.[01]|0\\.12\\.0|0\\.13\\.[01]|0\\.1[456]\\.0)-${target}\\.tar\\.gz$`,
 ).exec(basename(previousArchive))?.[1];
 assert(
   oldVersion,
-  "Previous release must be 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.13.0, 0.13.1, 0.14.0, or 0.15.0 for this architecture",
+  "Previous release must be 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.13.0, 0.13.1, 0.14.0, 0.15.0, or 0.16.0 for this architecture",
 );
 const oldSchema = oldVersion === "0.10.0" ? 7 : 8;
 const candidateVersion = new RegExp(
@@ -628,10 +628,14 @@ try {
     assert.equal((await session()).workspaceId, workspaceId);
     async function verifyStored(trusted = true) {
       const connections = await api("/api/connections");
-      assert.equal(connections.length, 1);
-      assert.equal(connections[0].id, connection.id);
-      assert.equal(connections[0].hasPassword, true);
-      if (index === 1) assert.equal(connections[0].trino.tls.hasCaCert, true);
+      assert.equal(connections.length, 2);
+      const saved = connections.find((item) => item.id === connection.id);
+      const local = connections.find((item) => item.engine === "duckdb");
+      assert.ok(saved, "The saved connection survived the update");
+      assert.equal(local?.id, "c3108a6e-3797-40ac-9845-b02e9777a85d");
+      assert.equal(local.schema, "main");
+      assert.equal(saved.hasPassword, true);
+      if (index === 1) assert.equal(saved.trino.tls.hasCaCert, true);
       assert(!JSON.stringify(connections).includes(password));
       assert(!JSON.stringify(connections).includes("BEGIN CERTIFICATE"));
       assert.deepEqual(await api("/api/queries"), [query]);

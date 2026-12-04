@@ -40,3 +40,95 @@
   border-radius: 2px;
   pointer-events: none;
 }
+
+.board-dialog .presentation-gradient-toggle {
+  flex-direction: row;
+  align-items: center;
+}
+
+.presentation-gradient-toggle input {
+  margin: 0;
+  accent-color: var(--board-accent);
+}
+
+.presentation-gradient-preview {
+  display: grid;
+  grid-template-columns: 90px minmax(0, 1fr);
+  gap: 12px;
+}
+
+.presentation-gradient-swatch {
+  border-radius: 4px;
+  border: 1px solid var(--board-border);
+}
+
+.presentation-notes-dock {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--board-border);
+  background: var(--board-surface);
+}
+.presentation-notes-dock label {
+  flex: 1;
+  min-width: 0;
+  color: var(--board-muted);
+  font-size: 12px;
+}
+.presentation-notes-dock textarea {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  resize: vertical;
+  max-height: 24vh;
+  box-sizing: border-box;
+  line-height: 1.45;
+  background: var(--board-control);
+  color: var(--board-text);
+  border: 1px solid var(--board-border);
+  border-radius: 4px;
+}
+.presentation-slide-thumbnail > span:last-child {
+  overflow-wrap: anywhere;
+}
+.presentation-slide-thumbnail > span > svg {
+  vertical-align: middle;
+}
+
+.board-workspace
+  .presentation-slide-tools
+  button.board-header-icon:not(.select-trigger),
+.board-workspace .board-header button.board-header-icon:not(.select-trigger),
+.board-workspace
+  .board-tools-dock
+  button.board-tools-icon:not(.select-trigger) {
+  padding: 0;
+}
+.presentation-slide-tools svg,
+.board-tools-icon > svg,
+.board-header-icon > svg {
+  flex-shrink: 0;
+}
+.presentation-slide-thumbnail > span:last-child {
+  white-space: normal;
+  line-height: 1.35;
+}
+.presentation-workspace .board-header {
+  max-width: min(430px, calc(100% - 32px));
+}
+.presentation-workspace .board-header .select-trigger {
+  width: 218px;
+  max-width: min(218px, 100%);
+}
+@container chart-content (min-width: 440px) and (min-height: 220px) {
+  .presentation-node-content .bk-chart:not([data-detail="thumbnail"]) {
+    zoom: 1.55;
+  }
+}
+@container chart-content (min-width: 810px) and (min-height: 300px) {
+  .presentation-node-content .bk-chart:not([data-detail="thumbnail"]) {
+    zoom: 1.8;
+  }
+}

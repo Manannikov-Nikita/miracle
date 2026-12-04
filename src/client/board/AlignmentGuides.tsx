@@ -52,7 +52,10 @@ export function AlignmentGuides({ guides }: { guides: AlignmentGuide[] }) {
           />
         ) : (
           <line
-            key={`${guide.axis}-${guide.coordinate}-${index}`}
+            key={`${guide.kind ?? "alignment"}-${guide.axis}-${guide.coordinate}-${index}`}
+            className={
+              guide.kind === "grid" ? "presentation-grid-snap" : undefined
+            }
             x1={x + (guide.axis === "x" ? guide.coordinate : guide.from) * zoom}
             y1={y + (guide.axis === "y" ? guide.coordinate : guide.from) * zoom}
             x2={x + (guide.axis === "x" ? guide.coordinate : guide.to) * zoom}

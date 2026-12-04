@@ -1,3 +1,4 @@
+import { frameMembershipError } from "./board-frames.js";
 import type { BoardDocument } from "./types.js";
 import { boardKind, PRESENTATION_MAX_SLIDES } from "./presentation.js";
 
@@ -321,6 +322,10 @@ export function mergeBoardDocuments(
     return [fallback];
   });
   nodes = ordered(nodeMap, nodes, remote.nodes);
+  if (frameMembershipError(nodes)) {
+    conflict("document", "frames.membership");
+    return { document: remote, conflicts };
+  }
   if (slides) {
     const slideIds = new Set(slides.map((slide) => slide.id));
     const invalidMembership = [...nodes, ...edges].some(

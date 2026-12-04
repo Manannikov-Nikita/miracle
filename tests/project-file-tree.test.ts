@@ -3,6 +3,7 @@ import { act, createElement, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ProjectFileTree from "../src/client/components/ProjectFileTree";
+import { LOCAL_DUCKDB_ID, localTableSql } from "../src/shared/local-duckdb";
 import { api } from "../src/client/api";
 import type { ProjectTextFile, ProjectTree } from "../src/shared/project-files";
 
@@ -305,6 +306,21 @@ describe("project file tree", () => {
     ).toHaveLength(1);
   });
 
+  it("opens a Parquet export in the local query editor with its catalog name", async () => {
+    const path = 'exports/sales/Order File.parquet';
+    const table = { schema: "sales", name: "Order File" };
+    vi.mocked(api).mockResolvedValueOnce({
+      path: "", entries: [{ path, name: "Order File.parquet", kind: "file" }], truncated: false,
+    }).mockResolvedValueOnce(table);
+    const onOpenSource = vi.fn();
+    await render({ onOpenSource });
+    await click(path);
+    expect(vi.mocked(api).mock.calls.at(-1)?.[0]).toBe(
+      `/api/connections/${LOCAL_DUCKDB_ID}/local-table?path=${encodeURIComponent(path)}`,
+    );
+    expect(onOpenSource).toHaveBeenCalledWith({ connectionId: LOCAL_DUCKDB_ID, sql: localTableSql(table) });
+    expect(onOpenFile).not.toHaveBeenCalled();
+  });
   it("navigates visible folders and files with arrows, Home, and End", async () => {
     await render();
     item("docs").focus();

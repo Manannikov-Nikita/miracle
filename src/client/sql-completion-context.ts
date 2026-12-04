@@ -1,3 +1,5 @@
+import type { Engine } from "../shared/types";
+
 export type SqlCompletionClause =
   | "select"
   | "from"
@@ -26,7 +28,6 @@ export interface SqlCompletionContext {
   orderBy: string[];
 }
 
-type Engine = "clickhouse" | "trino";
 type Token = {
   kind: "word" | "quoted" | "string" | "number" | "symbol";
   text: string;

@@ -1,5 +1,11 @@
 import { createRoot } from "react-dom/client";
 import App from "./App";
+import "@fontsource-variable/roboto-condensed/wght.css";
+import "@fontsource-variable/roboto-condensed/wght-italic.css";
+import "@fontsource/pt-sans/400.css";
+import "@fontsource/pt-sans/400-italic.css";
+import "@fontsource/pt-sans/700.css";
+import "@fontsource/pt-sans/700-italic.css";
 import "@fontsource/jetbrains-mono/400.css";
 import "./styles.css";
 createRoot(document.getElementById("root")!).render(<App />);

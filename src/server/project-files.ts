@@ -238,7 +238,7 @@ function fileError(error: unknown): never {
 }
 
 /** Reject symbolic links in the selected path, including parent directories. */
-function explorerPath(
+export function explorerPath(
   context: FileContext,
   path: string,
   kind: boolean | "entry" = false,
@@ -1019,4 +1019,38 @@ export function saveProjectFile(
       } catch {}
     }
   }
+}
+
+/** Prepare an export destination using the same scope and symlink checks as the explorer. */
+export function queryExportDestination(
+  context: FileContext,
+  relativePath: string,
+  beforeWrite?: (path: string) => void,
+) {
+  if (
+    !validRelativePath(relativePath) ||
+    !relativePath.toLowerCase().endsWith(".parquet") ||
+    relativePath.split("/").some((part) => part.startsWith("."))
+  )
+    throw problem(
+      400,
+      "Введите относительный путь к файлу .parquet",
+      "INVALID_FILE_PATH",
+    );
+  const parts = ["exports", ...relativePath.split("/")];
+  const name = parts.pop()!;
+  let directory = "";
+  for (const part of parts) {
+    const entry = createEntryPath(context, { directory, name: part }, true);
+    if (!lstatSync(entry.absolute, { throwIfNoEntry: false })) {
+      beforeWrite?.(entry.path);
+      mkdirSync(entry.absolute);
+    }
+    directory = entry.path;
+  }
+  const target = createEntryPath(context, { directory, name });
+  if (lstatSync(target.absolute, { throwIfNoEntry: false }))
+    throw alreadyExists();
+  beforeWrite?.(target.path);
+  return target;
 }

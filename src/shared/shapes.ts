@@ -1,3 +1,4 @@
+import { textStyleSchema } from "./text-style.js";
 import { z } from "zod";
 
 export const SHAPE_OPTIONS = [
@@ -31,7 +32,7 @@ export const shapeSpecSchema = z
     cornerRadius: z.number().finite().min(0).max(50).optional(),
     textColor: color.optional(),
     fontSize: z.number().finite().min(8).max(144).optional(),
-    fontFamily: z.enum(["sans", "serif", "mono"]).optional(),
+    fontFamily: textStyleSchema.shape.fontFamily,
     bold: z.boolean().optional(),
     italic: z.boolean().optional(),
     underline: z.boolean().optional(),

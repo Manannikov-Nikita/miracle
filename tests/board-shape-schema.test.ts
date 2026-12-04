@@ -1,3 +1,4 @@
+import { readBoardScene } from "../src/server/board-agent";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -260,6 +261,54 @@ describe("shape persistence and copy", () => {
     store.close();
     db.close();
     rmSync(directory, { recursive: true, force: true });
+  });
+
+  it("opens legacy artifact metadata and keeps it through scene reads, full saves and patches", () => {
+    const oldDocument = shapeDocument(styledShape);
+    const metadata = {
+      width: 200,
+      childIds: "old text",
+      legacyFrame: ["unchanged"],
+    };
+    const input = {
+      ...oldDocument,
+      nodes: oldDocument.nodes.map((node) => ({
+        ...node,
+        data: { ...node.data, frame: metadata },
+      })),
+    };
+    const created = operations.createBoard({
+      name: "Legacy import",
+      document: input,
+    });
+    expect(operations.board(created.id).document).toEqual(input);
+    const scene = readBoardScene(operations, { id: created.id });
+    expect(scene.items[0]).toMatchObject({
+      kind: "shape",
+      memberCount: undefined,
+      layout: undefined,
+    });
+    const document = structuredClone(created.document);
+    document.nodes[0].position.x += 20;
+    const saved = operations.updateBoard(created.id, {
+      baseRevision: created.revision,
+      document,
+    });
+    const patched = operations.patchBoard(created.id, {
+      baseRevision: saved.revision,
+      mutationId: randomUUID(),
+      operations: [
+        {
+          type: "update_node",
+          id: "shape",
+          patch: { data: { title: "Renamed" } },
+        },
+      ],
+    });
+    expect(operations.board(patched.id).document.nodes[0].data).toMatchObject({
+      title: "Renamed",
+      frame: metadata,
+    });
   });
 
   it.each(["board", "presentation"])(

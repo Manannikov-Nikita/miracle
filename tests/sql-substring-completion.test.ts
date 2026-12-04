@@ -49,10 +49,11 @@ describe("SQL substring completion", () => {
         undefined,
         { prefix: input.prefix },
       );
-      expect(items.map((item) => item.insertText)).toEqual(["café_total"]);
+      const column = engine === "trino" ? '"café_total"' : "café_total";
+      expect(items.map((item) => item.insertText)).toEqual([column]);
       expect(
         sql.slice(0, input.start) + items[0].insertText + sql.slice(input.end),
-      ).toContain("s.café_total FROM");
+      ).toContain(`s.${column} FROM`);
       expect(
         sqlCompletionInput("SELECT a.column$unit", 18, engine).prefix,
       ).toBe("column$un");

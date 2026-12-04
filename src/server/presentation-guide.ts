@@ -1,0 +1,71 @@
+import {
+  DEFAULT_PRESENTATION_GRID,
+  PRESENTATION_HEIGHT,
+  PRESENTATION_WIDTH,
+} from "../shared/presentation.js";
+import { PRESENTATION_LAYOUTS } from "../shared/presentation-layouts.js";
+
+export const presentationGuide = {
+  canvas: {
+    width: PRESENTATION_WIDTH,
+    height: PRESENTATION_HEIGHT,
+    grid: DEFAULT_PRESENTATION_GRID,
+  },
+  workflow: [
+    "Establish who will read the deck and what decision or idea they should take away. For a live talk, make each slide legible in a glance. A reading deck can carry supporting detail beside the evidence.",
+    "Outline one conclusion per slide. Choose the composition from its content: a statement for an opening, two aligned groups for a comparison, a large number with a unit and a short explanation for a result. Put the strongest evidence closest to the conclusion.",
+    "Work from the supplied data and the requested audience. Ask for a missing figure or mark it as pending. Put supporting narration in slide.speakerNotes, and mark appendix slides skipped:true when they should stay editable but out of the show.",
+    "Use the same outer margins, base text sizes and accent color across related slides. Keep a distinct title/body hierarchy. Align the edges of related objects. Leave space between unrelated groups.",
+    "Read the current scene and claim the slide or nodes to change. Batch related changes in one board_patch. Reread the saved revision before further geometry edits.",
+  ],
+  layouts: {
+    available: PRESENTATION_LAYOUTS,
+    operation: {
+      type: "add_slide",
+      layout: "comparison",
+      slide: {
+        id: "comparison-page",
+        title: "Сопоставление вариантов",
+        background: "#ffffff",
+      },
+    },
+    customize:
+      "The optional layout creates ordinary editable frames and text nodes. Read their generated IDs with read_board_scene. Set text using update_node.patch.data.text; keep the existing frame and font settings when revising copy. Omit layout for a blank slide.",
+  },
+  grid: {
+    settings:
+      "Set update_slide.patch.grid as a complete object. marginX and marginY are symmetric outer margins in slide pixels. gutter separates columns; rowStep spaces horizontal guides starting at marginY. visible controls the editor overlay. snap enables snapping while dragging and resizing. Neither changes existing geometry. The minimum column width is 8.",
+    positioning:
+      "Use board_spatial with {type:'snap_to_grid',nodeIds:[...]} for an explicit group snap. The selected blocks retain their relative positions. Use place for exact coordinates or for an intentional full-bleed element.",
+  },
+  typography: {
+    settings:
+      "For editable copy use a text node with data.text and data.textStyle. Use display (Roboto Condensed) for a compact large title, humanist (PT Sans) for longer Cyrillic copy, or sans, serif and mono. Pick one family for running text. Font size is in slide pixels; bold and textColor apply to the whole block.",
+    example: {
+      fontFamily: "display",
+      fontSize: 64,
+      bold: true,
+      textColor: "#182535",
+      textAlign: "left",
+    },
+  },
+  surfaces: {
+    background:
+      "Use slide.background for an opaque base color. Set backgroundGradient to {endColor:'#27354a',angle:135} for a two-stop gradient; set it to null to restore a solid fill. Check text contrast at both ends.",
+    frame:
+      "An artifact node with data.kind='frame' and data.frame groups objects on the same slide. Child IDs are ordered and each child has one parent. Use layout:'free' for manually placed objects, 'row' for a horizontal sequence and 'column' for a vertical one. A nested frame can group a second level. Set cornerRadius (0–200 slide pixels) to round a frame. Use an empty frame or a shape as an editable backplate.",
+    example: {
+      layout: "column",
+      background: "#edf1f4",
+      padding: 32,
+      gap: 20,
+      childIds: ["heading-id", "detail-id"],
+    },
+    edit: "Change membership/order via update_node.patch.data.frame, sending the complete settings. Coordinates stay in slide space. Moving a frame carries its children. Removing the frame keeps the children; removing a child releases its place in the row or column.",
+  },
+  review: [
+    "Read every slide with read_board_scene at the saved revision. Check the outermost painted bounds against the canvas and the safe area. Inspect frame padding and child order; distinguish intentional backgrounds and overlaps from accidental collisions.",
+    "Check the deck in presentation mode at the intended viewing size. Look for clipped text, low contrast, awkward wraps, missing units and repeated slide titles that say nothing about the evidence. A geometry read cannot verify line wrapping or actual rendered contrast.",
+    "If the slide overflows, shorten copy, enlarge the text region or split the idea across slides. Preserve the body type size across the deck. Verify that charts and tables remain editable and their labels are readable.",
+  ],
+};

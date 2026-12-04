@@ -1,6 +1,6 @@
 {
   "name": "miracle",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -35,7 +35,9 @@
     "@codemirror/language": "^6.13.1",
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.43.15",
+    "@fontsource-variable/roboto-condensed": "^5.3.0",
     "@fontsource/jetbrains-mono": "^5.3.0",
+    "@fontsource/pt-sans": "^5.3.0",
     "@lezer/markdown": "^1.8.1",
     "@monaco-editor/react": "^4.7.0",
     "@phosphor-icons/react": "^2.1.10",
@@ -63,6 +65,7 @@
     "jsdom": "^29.1.1",
     "katex": "^0.19.1",
     "monaco-editor": "^0.57.0",
+    "pptxgenjs": "^4.0.1",
     "prettier": "^3.9.10",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",

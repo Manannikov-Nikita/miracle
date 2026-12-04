@@ -210,3 +210,22 @@
     gap: 0;
   }
 }
+
+.modal .query-export-settings {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.query-export-settings label {
+  display: grid;
+  flex: 1 1 125px;
+  min-width: 0;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.query-export-settings input {
+  width: 100%;
+}

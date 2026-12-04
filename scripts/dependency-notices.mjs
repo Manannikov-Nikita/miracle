@@ -39,8 +39,13 @@ function visit(name, from = "") {
   if (included.has(path)) return;
   included.add(path);
   const info = lock.packages[path];
-  for (const dependency of Object.keys(info.dependencies || {}))
+  for (const dependency of Object.keys(info.dependencies || {})) {
+    // Miracle uses PptxGenJS only in the browser. Its package browser map
+    // excludes both Node-only image readers from the distributed bundle.
+    if (name === "pptxgenjs" && ["https", "image-size"].includes(dependency))
+      continue;
     visit(dependency, path);
+  }
   // Release archives install the host-specific native package. Include every
   // locked DuckDB target, without pulling unrelated optional build tools in.
   if (name === "@duckdb/node-bindings")

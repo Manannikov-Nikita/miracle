@@ -84,7 +84,7 @@ async function render(document = initialDocument, onUpdate = vi.fn()) {
       createElement(PresentationSlides, {
         boardId: "deck",
         document,
-        selected: slides[0],
+        selected: document.slides![0],
         structureEditable: true,
         metadataEditable: true,
         deletionEditable: true,
@@ -167,9 +167,7 @@ it("renders slide content only while its thumbnail is visible, including live ed
   expect(previewTexts()).toEqual([]);
 });
 
-it("validates the typed background color before saving slide settings", async () => {
-  const onUpdate = vi.fn();
-  await render(initialDocument, onUpdate);
+async function openSlideSettings() {
   const trigger = host.querySelector<HTMLButtonElement>(
     'button[aria-label="Действия со слайдом"]',
   )!;
@@ -187,7 +185,13 @@ it("validates the typed background color before saving slide settings", async ()
   ].find((item) => item.textContent?.trim() === "Название и фон")!;
   await act(async () => edit.click());
 
-  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  return document.querySelector<HTMLElement>('[role="dialog"]')!;
+}
+
+it("validates the typed background color before saving slide settings", async () => {
+  const onUpdate = vi.fn();
+  await render(initialDocument, onUpdate);
+  const dialog = await openSlideSettings();
   const input = [...dialog.querySelectorAll("label")].find(
     (label) => label.textContent?.trim() === "Код цвета фона",
   )?.control as HTMLInputElement | undefined;
@@ -244,6 +248,63 @@ it("validates the typed background color before saving slide settings", async ()
   expect(onUpdate).toHaveBeenCalledWith("first", {
     title: "Итоги",
     background: "#90B4AE",
+  });
+  const gradientDialog = await openSlideSettings();
+  const gradientToggle = gradientDialog.querySelector<HTMLInputElement>(
+    'input[type="checkbox"][aria-label="Двухцветный градиент"]',
+  )!;
+  await act(async () => gradientToggle.click());
+  const endColor = gradientDialog.querySelector<HTMLInputElement>(
+    'input[aria-label="Код второго цвета"]',
+  )!;
+  const angle = gradientDialog.querySelector<HTMLInputElement>(
+    'input[aria-label="Угол градиента"]',
+  )!;
+  const gradientSave = gradientDialog.querySelector<HTMLButtonElement>(
+    'button[type="submit"]',
+  )!;
+  await write(endColor, "#123");
+  expect(gradientSave.disabled).toBe(true);
+  await write(endColor, "#aabbcc");
+  await write(angle, "360");
+  expect(gradientSave.disabled).toBe(true);
+  await write(angle, "90");
+  expect(gradientSave.disabled).toBe(false);
+  await act(async () => gradientSave.click());
+  expect(onUpdate).toHaveBeenLastCalledWith("first", {
+    title: "Итоги",
+    background: "#ffffff",
+    backgroundGradient: { endColor: "#aabbcc", angle: 90 },
+  });
+});
+
+it("renders an empty slide gradient and removes it explicitly in slide settings", async () => {
+  const gradient = { endColor: "#aabbcc" };
+  const display = {
+    ...initialDocument,
+    slides: [{ ...slides[0], backgroundGradient: gradient }],
+    nodes: [],
+  };
+  const onUpdate = vi.fn();
+  await render(display, onUpdate);
+  expect(
+    host.querySelector<HTMLElement>(".presentation-thumbnail-frame")?.style
+      .backgroundImage,
+  ).toBe("linear-gradient(135deg, rgb(255, 255, 255), rgb(170, 187, 204))");
+
+  const dialog = await openSlideSettings();
+  const toggle = dialog.querySelector<HTMLInputElement>(
+    'input[type="checkbox"][aria-label="Двухцветный градиент"]',
+  )!;
+  expect(toggle.checked).toBe(true);
+  await act(async () => toggle.click());
+  await act(async () =>
+    dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.click(),
+  );
+  expect(onUpdate).toHaveBeenLastCalledWith("first", {
+    title: "Итоги",
+    background: "#ffffff",
+    backgroundGradient: null,
   });
 });
 

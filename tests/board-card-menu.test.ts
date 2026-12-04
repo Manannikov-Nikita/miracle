@@ -10,6 +10,7 @@ import { createPortal } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { BoardActions } from "../src/client/board/ArtifactNode";
+import { slideTextEditEvent } from "../src/client/board/slide-text-edit";
 import BoardCardMenu from "../src/client/board/BoardCardMenu";
 import {
   preserveTableTextMenu,
@@ -28,8 +29,9 @@ const id = "price-distribution";
 type CardProps = Partial<ContextType<typeof BoardActions>> & {
   data?: BoardNodeData;
   contents?: ReactNode;
+  slideText?: boolean;
 };
-function Card({ data, contents, ...overrides }: CardProps) {
+function Card({ data, contents, slideText, ...overrides }: CardProps) {
   const actions = {
     ...useContext(BoardActions),
     editable: true,
@@ -39,6 +41,7 @@ function Card({ data, contents, ...overrides }: CardProps) {
     ...overrides,
   };
   return createElement(BoardCardMenu, {
+    slideText,
     children: createElement("article", {}, createElement("svg"), contents),
     id,
     data: data ?? {
@@ -284,4 +287,66 @@ it("returns keyboard focus to the chart when the menu is dismissed with Escape",
       host.querySelector(".react-flow__node"),
     ),
   );
+});
+
+it.each(["text", "shape", "frame", "image", "note", "markdown"] as const)(
+  "duplicates a presentation %s through its own menu",
+  async (kind) => {
+    const duplicate = vi.fn();
+    const items = await open({
+      presentation: true,
+      duplicate,
+      data: { kind, title: "" } as BoardNodeData,
+    });
+    expect(items.map((item) => item.textContent)).toEqual([
+      "Свойства блока",
+      "Дублировать",
+      "Удалить блок",
+    ]);
+    await act(async () => items[1].click());
+    expect(duplicate).toHaveBeenCalledExactlyOnceWith(id);
+  },
+);
+
+it("requests slide text editing after dismissing the menu", async () => {
+  const items = await open({
+    presentation: true,
+    slideText: true,
+    data: { kind: "text", title: "" },
+    contents: createElement("div", { "data-slide-text": true, tabIndex: -1 }),
+  });
+  const startEditing = vi.fn();
+  host.querySelector("[data-slide-text]")!.addEventListener(slideTextEditEvent, startEditing);
+  await act(async () =>
+    items.find((item) => item.textContent === "Редактировать текст")!.click(),
+  );
+  await vi.waitFor(() => expect(startEditing).toHaveBeenCalledOnce());
+});
+
+it("disables presentation mutations on a locked shape", async () => {
+  const items = await open({
+    presentation: true,
+    canEditNode: () => false,
+    duplicate: vi.fn(),
+    data: { kind: "shape", title: "" },
+  });
+  expect(
+    items
+      .filter((item) => item.getAttribute("aria-disabled") === "true")
+      .map((item) => item.textContent),
+  ).toEqual(["Дублировать", "Удалить блок"]);
+});
+
+it("addresses the selected slide element to the existing agent composer", async () => {
+  const discuss = vi.fn();
+  const items = await open({
+    presentation: true,
+    discuss,
+    data: { kind: "text", title: "" },
+  });
+  await act(async () =>
+    items.find((item) => item.textContent === "Обсудить с агентом")!.click(),
+  );
+  await vi.waitFor(() => expect(discuss).toHaveBeenCalledExactlyOnceWith(id));
+  expect(document.querySelector('[role="menu"]')).toBeNull();
 });

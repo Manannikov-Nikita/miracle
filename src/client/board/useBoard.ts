@@ -1,3 +1,4 @@
+import { reconcileFrameNodes } from "../../shared/board-frames";
 import {
   boardKind,
   emptyPresentationDocument,
@@ -457,7 +458,28 @@ export function useBoard(
     ) => {
       const old = current.current;
       if (!old) return;
-      document = protectBoardChanges(old.id, old.document, document, locks());
+      const nodes = reconcileFrameNodes(old.document.nodes, document.nodes);
+      if (
+        nodes.some(
+          (node) =>
+            (node.width ?? 0) > 10000 ||
+            (node.height ?? 0) > 10000 ||
+            Math.abs(node.position.x) > 1000000 ||
+            Math.abs(node.position.y) > 1000000,
+        )
+      ) {
+        notify(
+          "Раскладка выходит за предельный размер холста или блока.",
+          "error",
+        );
+        return;
+      }
+      document = protectBoardChanges(
+        old.id,
+        old.document,
+        { ...document, nodes },
+        locks(),
+      );
       // Navigation is personal view state, never a document edit.
       document = { ...document, viewport: old.document.viewport };
       if (canvasKey(document) === canvasKey(old.document)) return;

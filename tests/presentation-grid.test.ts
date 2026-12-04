@@ -1,0 +1,363 @@
+import { describe, expect, it } from "vitest";
+import { getNodeVisualBounds } from "../src/shared/board-geometry";
+import { boardDocumentSchema } from "../src/shared/board-schema";
+import {
+  DEFAULT_PRESENTATION_GRID,
+  emptyPresentationDocument,
+  presentationGridLines,
+} from "../src/shared/presentation";
+import type { Board, BoardNode, PresentationGrid } from "../src/shared/types";
+import {
+  snapResizedNode,
+  type ResizeSides,
+} from "../src/client/board/resize-snapping";
+import { snapBoardNodes } from "../src/client/board/alignment";
+import {
+  createBoardFragment,
+  pasteBoardFragment,
+} from "../src/client/board/clipboard";
+import { placePresentationNodes } from "../src/client/board/presentation-grid";
+import {
+  addPresentationSlide,
+  duplicatePresentationSlide,
+} from "../src/client/board/presentation-model";
+
+const grid: PresentationGrid = {
+  columns: 4,
+  marginX: 100,
+  marginY: 60,
+  gutter: 20,
+  rowStep: 40,
+  visible: false,
+  snap: true,
+};
+const block = (id: string, x: number, y: number): BoardNode => ({
+  id,
+  type: "artifact",
+  position: { x, y },
+  width: 111,
+  height: 91,
+  data: { kind: "note", title: id },
+});
+
+describe("presentation layout grid", () => {
+  it("round-trips optional slide settings and rejects columns that cannot fit", () => {
+    const document = emptyPresentationDocument();
+    const slide = document.slides![0];
+    expect(slide.grid).toEqual({ ...DEFAULT_PRESENTATION_GRID, snap: true });
+    delete slide.grid;
+    expect(boardDocumentSchema.parse(document)).toEqual(document);
+    slide.grid = grid;
+    expect(boardDocumentSchema.parse(document)).toEqual(document);
+    slide.grid = { ...grid, columns: 24, marginX: 760, gutter: 200 };
+    expect(boardDocumentSchema.safeParse(document).success).toBe(false);
+  });
+
+  it("initializes new slides and duplicates independent settings without moving existing blocks", () => {
+    const deck = emptyPresentationDocument();
+    const slide = deck.slides![0];
+    slide.grid = grid;
+    slide.backgroundGradient = { endColor: "#112233", angle: 90 };
+    deck.nodes.push({ ...block("block", -300, -20), slideId: slide.id });
+    expect(addPresentationSlide(deck).slide.grid).toEqual(
+      DEFAULT_PRESENTATION_GRID,
+    );
+    const duplicate = duplicatePresentationSlide(deck, slide.id);
+    expect(duplicate.slide.grid).toEqual(grid);
+    expect(duplicate.slide.grid).not.toBe(grid);
+    expect(duplicate.slide.backgroundGradient).toEqual(
+      slide.backgroundGradient,
+    );
+    expect(duplicate.document.nodes[1].position).toEqual({ x: -300, y: -20 });
+  });
+
+  it("computes the outside margins, column edges and baseline positions", () => {
+    const lines = presentationGridLines(grid);
+    expect(lines.x).toEqual([100, 435, 455, 790, 810, 1145, 1165, 1500]);
+    expect(lines.y.slice(0, 3)).toEqual([60, 100, 140]);
+    expect(lines.y.at(-1)).toBe(840);
+    expect(presentationGridLines({ ...grid, gutter: 0 }).x).toEqual([
+      100, 450, 800, 1150, 1500,
+    ]);
+  });
+
+  it("snaps only the dragged edges of all eight resize handles at each zoom", () => {
+    const handles: ResizeSides[] = [
+      { left: true },
+      { right: true },
+      { top: true },
+      { bottom: true },
+      { left: true, top: true },
+      { right: true, top: true },
+      { left: true, bottom: true },
+      { right: true, bottom: true },
+    ];
+    for (const zoom of [0.25, 1, 2]) {
+      for (const sides of handles) {
+        const offset = 2 / zoom;
+        const x = 100 + offset,
+          y = 60 + offset;
+        const right = 435 - offset,
+          bottom = 300 - offset;
+        const node = {
+          ...block("a", x, y),
+          width: right - x,
+          height: bottom - y,
+        };
+        const layout = { ...grid, visible: true };
+        const result = snapResizedNode(
+          [node],
+          "a",
+          sides,
+          zoom,
+          undefined,
+          layout,
+        );
+        const box = getNodeVisualBounds(result.nodes[0]);
+        expect([box.x, box.y, box.right, box.bottom]).toEqual([
+          sides.left ? 100 : x,
+          sides.top ? 60 : y,
+          sides.right ? 435 : right,
+          sides.bottom ? 300 : bottom,
+        ]);
+        expect(result.guides).toHaveLength(Object.keys(sides).length);
+        expect(result.guides.every((guide) => guide.kind === "grid")).toBe(
+          true,
+        );
+        expect(
+          snapResizedNode([node], "a", sides, zoom, undefined, {
+            ...layout,
+            snap: false,
+          }).nodes[0],
+        ).toBe(node);
+      }
+    }
+  });
+
+  it("translates the group's visual bounds live at the same scaled distance", () => {
+    for (const zoom of [0.25, 1, 2]) {
+      const x = 100 + 2 / zoom;
+      const y = 100 + 2 / zoom;
+      const nodes = [block("a", x, y), block("b", x + 153, y + 71)];
+      const ids = new Set(["a", "b"]);
+      const preview = snapBoardNodes(nodes, ids, zoom, undefined, grid);
+      expect(preview.nodes.map(({ position }) => position)).toEqual([
+        { x: 100, y: 100 },
+        { x: 253, y: 171 },
+      ]);
+      expect(preview.guides).toEqual([
+        { kind: "grid", axis: "x", coordinate: 100, from: 60, to: 840 },
+        { kind: "grid", axis: "y", coordinate: 100, from: 100, to: 1500 },
+      ]);
+      const disabled = snapBoardNodes(nodes, ids, zoom, undefined, {
+        ...grid,
+        visible: true,
+        snap: false,
+      });
+      expect(disabled).toEqual({ nodes, guides: [] });
+    }
+  });
+
+  it("aligns a rotated shape by its visual edge, without changing its angle or group offsets", () => {
+    const shape: BoardNode = {
+      ...block("shape", 0, 0),
+      data: {
+        kind: "shape",
+        title: "Shape",
+        shape: { type: "rectangle", rotation: 30 },
+      },
+    };
+    const box = getNodeVisualBounds(shape);
+    shape.position = { x: 101 - box.x, y: 101 - box.y };
+    const second = block(
+      "second",
+      shape.position.x + 123,
+      shape.position.y + 321,
+    );
+    const snapped = snapBoardNodes(
+      [shape, second],
+      new Set([shape.id, second.id]),
+      2,
+      undefined,
+      grid,
+    );
+    expect(getNodeVisualBounds(snapped.nodes[0]).x).toBeCloseTo(100);
+    expect(getNodeVisualBounds(snapped.nodes[0]).y).toBeCloseTo(100);
+    expect(snapped.nodes[0].data.shape?.rotation).toBe(30);
+    expect(
+      snapped.nodes[1].position.x - snapped.nodes[0].position.x,
+    ).toBeCloseTo(123);
+    expect(
+      snapped.nodes[1].position.y - snapped.nodes[0].position.y,
+    ).toBeCloseTo(321);
+  });
+
+  it("pulls progressively near the boundary and locks exactly near a guide", () => {
+    const sample = (x: number) =>
+      snapBoardNodes([block("a", x, 155)], new Set(["a"]), 1, undefined, grid);
+    expect(sample(106.01).nodes[0].position.x).toBe(106.01);
+    expect(sample(105.99).nodes[0].position.x).toBeCloseTo(105.99, 3);
+    const entering = sample(105);
+    expect(entering.nodes[0].position.x).toBeGreaterThan(100);
+    expect(entering.nodes[0].position.x).toBeLessThan(105);
+    expect(entering.guides.map((guide) => guide.axis)).not.toContain("x");
+    const locked = sample(103);
+    expect(locked.nodes[0].position.x).toBe(100);
+    expect(locked.guides).toContainEqual({
+      kind: "grid",
+      axis: "x",
+      coordinate: 100,
+      from: 60,
+      to: 840,
+    });
+    expect(sample(94.01).nodes[0].position.x).toBeCloseTo(94.01, 3);
+    expect(sample(93.99).nodes[0].position.x).toBe(93.99);
+  });
+
+  it("does not jump between overlapping magnets for the group's two edges", () => {
+    const sample = (x: number) =>
+      snapBoardNodes(
+        [{ ...block("a", x, 155), width: 360 }],
+        new Set(["a"]),
+        1,
+        undefined,
+        grid,
+      );
+    expect(sample(431).nodes[0].position.x).toBe(430);
+    expect(sample(434).nodes[0].position.x).toBe(435);
+    expect(sample(432.49).nodes[0].position.x).toBeCloseTo(432.49);
+    expect(sample(432.51).nodes[0].position.x).toBeCloseTo(432.51);
+  });
+
+  it("leaves room for free travel when the slide is zoomed far out", () => {
+    const nodes = [block("a", 118, 155)];
+    expect(
+      snapBoardNodes(nodes, new Set(["a"]), 0.03, undefined, grid).nodes,
+    ).toBe(nodes);
+  });
+
+  it("uses the destination grid to place a pasted group within the slide margins", () => {
+    const document = emptyPresentationDocument();
+    const slide = document.slides![0];
+    slide.grid = grid;
+    const board: Board = {
+      id: "deck",
+      name: "Deck",
+      revision: 1,
+      updatedAt: "",
+      document,
+    };
+    const source: Board = {
+      ...board,
+      id: "source",
+      document: {
+        schemaVersion: 1,
+        nodes: [block("a", 0, 0), block("b", 170, 140)],
+        edges: [
+          { id: "link", source: "a", target: "b", bend: { x: 25, y: -15 } },
+        ],
+      },
+    };
+    const fragment = createBoardFragment(
+      source,
+      "workspace",
+      new Set(["a", "b"]),
+    )!;
+    const result = pasteBoardFragment(fragment, board, { x: 0, y: 0 }, 0, {
+      slideId: slide.id,
+      placement: "pointer",
+    });
+    expect(result.document.nodes.map(({ position }) => position)).toEqual([
+      { x: 100, y: 60 },
+      { x: 270, y: 200 },
+    ]);
+    expect(result.document.edges).toMatchObject([
+      {
+        source: result.document.nodes[0].id,
+        target: result.document.nodes[1].id,
+        slideId: slide.id,
+        bend: { x: 25, y: -15 },
+      },
+    ]);
+    const repeated = pasteBoardFragment(
+      fragment,
+      { ...board, document: result.document },
+      {
+        x: 0,
+        y: 0,
+      },
+      1,
+      { slideId: slide.id },
+    );
+    expect(repeated.document.nodes[2].position).not.toEqual(
+      result.document.nodes[0].position,
+    );
+  });
+
+  it("moves repeated copies back into the slide at the bottom right margin", () => {
+    const document = emptyPresentationDocument();
+    const slideId = document.slides![0].id;
+    const source = {
+      ...block("a", 1420, 740),
+      width: 100,
+      height: 100,
+      slideId,
+    };
+    document.nodes.push(source);
+    const board: Board = {
+      id: "deck",
+      name: "Deck",
+      revision: 1,
+      updatedAt: "",
+      document,
+    };
+    const fragment = createBoardFragment(
+      board,
+      "space",
+      new Set([source.id]),
+      slideId,
+    )!;
+    let index = 0;
+    for (let i = 0; i < 3; i++) {
+      const result = pasteBoardFragment(
+        fragment,
+        board,
+        { x: 1420, y: 740 },
+        index,
+        { slideId },
+      );
+      const placed = result.document.nodes.at(-1)!;
+      expect(
+        board.document.nodes.some(
+          (n) =>
+            n.position.x === placed.position.x &&
+            n.position.y === placed.position.y,
+        ),
+      ).toBe(false);
+      expect(placed.position.x).toBeLessThanOrEqual(1420);
+      expect(placed.position.y).toBeLessThanOrEqual(740);
+      board.document = result.document;
+      index = result.nextIndex;
+    }
+  });
+
+  it("places new blocks near the nearest contained guide and only clamps with snap off", () => {
+    const nodes = [block("a", 107, 104), block("b", 200, 200)];
+    expect(
+      placePresentationNodes(nodes, grid).map(({ position }) => position),
+    ).toEqual([
+      { x: 100, y: 100 },
+      { x: 193, y: 196 },
+    ]);
+    expect(placePresentationNodes(nodes, { ...grid, snap: false })).toEqual(
+      nodes,
+    );
+    expect(
+      placePresentationNodes([block("a", -100, -100)], {
+        ...grid,
+        snap: false,
+      })[0].position,
+    ).toEqual({ x: 100, y: 60 });
+    expect(placePresentationNodes(nodes, undefined)).toBe(nodes);
+  });
+});

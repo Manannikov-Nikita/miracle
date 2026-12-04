@@ -35,6 +35,8 @@ import ProjectFileActionDialog, {
   type ProjectFileOperation,
 } from "./ProjectFileActionDialog";
 import { api } from "../api";
+import { LOCAL_DUCKDB_ID, localTableSql } from "../../shared/local-duckdb";
+import type { QuerySource } from "../../shared/types";
 import { IconButton } from "./UI";
 import { useAgentWorkLocks } from "../agents/useAgentWork";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
@@ -53,6 +55,7 @@ export default function ProjectFileTree({
   filter,
   revision,
   onOpenFile,
+  onOpenSource,
   onMoveFile,
   onDeleteFile,
   onNotify,
@@ -63,6 +66,7 @@ export default function ProjectFileTree({
   filter: string;
   revision: number;
   onOpenFile: (file: ProjectTextFile) => void;
+  onOpenSource?: (source: QuerySource) => void;
   onMoveFile?: ProjectFileMover;
   onDeleteFile?: ProjectFileDeleter;
   onNotify: (message: string, tone?: "error" | "success" | "info") => void;
@@ -620,6 +624,15 @@ export default function ProjectFileTree({
     setSelectedDirectory(path.slice(0, Math.max(0, path.lastIndexOf("/"))));
     setOpening(path);
     try {
+      if (onOpenSource && path.startsWith("exports/") && /\.parquet$/i.test(path)) {
+        const table = await api<{ schema: string; name: string }>(
+          `/api/connections/${LOCAL_DUCKDB_ID}/local-table?path=${encodeURIComponent(path)}`,
+          { signal: controller.signal },
+        );
+        if (!controller.signal.aborted)
+          onOpenSource({ connectionId: LOCAL_DUCKDB_ID, sql: localTableSql(table) });
+        return;
+      }
       const file = await api<ProjectTextFile>(
         `/api/project/file?path=${encodeURIComponent(path)}`,
         { signal: controller.signal },

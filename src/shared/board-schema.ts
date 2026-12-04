@@ -1,3 +1,4 @@
+import { boardFrameSchema, frameMembershipError } from "./board-frames.js";
 import { boardImageSchema } from "./board-images.js";
 import {
   chartMarkRulesSchema,
@@ -8,7 +9,12 @@ import { tableSpecSchema } from "./table-schema.js";
 import { visualTableSpecSchema } from "./visual-table.js";
 import { dateRangeDates } from "./date-batch.js";
 import { customChartSchema } from "./custom-chart-schema.js";
-import { boardKind, PRESENTATION_MAX_SLIDES } from "./presentation.js";
+import {
+  boardKind,
+  PRESENTATION_GRID_LIMITS,
+  PRESENTATION_MAX_SLIDES,
+  presentationColumnWidth,
+} from "./presentation.js";
 import { shapeSpecSchema } from "./shapes.js";
 import { textStyleSchema } from "./text-style.js";
 import {
@@ -120,13 +126,98 @@ export const boardEdgeAppearanceSchema = z
   .strict();
 export const boardEdgePointSchema = z.object({ x: finite, y: finite }).strict();
 export const boardKindSchema = z.enum(["board", "presentation"]);
+const gridLimits = PRESENTATION_GRID_LIMITS;
+export const presentationGridSchema = z
+  .object({
+    columns: z
+      .number()
+      .int()
+      .min(gridLimits.columns.min)
+      .max(gridLimits.columns.max),
+    marginX: z
+      .number()
+      .int()
+      .min(gridLimits.marginX.min)
+      .max(gridLimits.marginX.max),
+    marginY: z
+      .number()
+      .int()
+      .min(gridLimits.marginY.min)
+      .max(gridLimits.marginY.max),
+    gutter: z
+      .number()
+      .int()
+      .min(gridLimits.gutter.min)
+      .max(gridLimits.gutter.max),
+    rowStep: z
+      .number()
+      .int()
+      .min(gridLimits.rowStep.min)
+      .max(gridLimits.rowStep.max),
+    visible: z.boolean(),
+    snap: z.boolean(),
+  })
+  .strict()
+  .refine((grid) => presentationColumnWidth(grid) >= gridLimits.columnWidth, {
+    message: "Уменьшите число колонок, поля или межколонник.",
+  });
 export const presentationSlideSchema = z
   .object({
     id: identifier,
     title: z.string().trim().min(1).max(200),
     background: z.string().regex(/^#[0-9a-f]{6}$/i),
+    backgroundGradient: z
+      .object({
+        endColor: z.string().regex(/^#[0-9a-f]{6}$/i),
+        angle: z.number().int().min(0).max(359).optional(),
+      })
+      .strict()
+      .nullish(),
+    grid: presentationGridSchema.optional(),
+    speakerNotes: z.string().max(12000).optional(),
+    skipped: z.boolean().optional(),
   })
   .strict();
+const artifactDataFields = z
+  .object({
+    title: z.string().max(500),
+    subtitle: z.string().max(BOARD_CARD_SUBTITLE_LIMIT).optional(),
+    titleFontSize: cardHeadingFontSizeSchema.optional(),
+    subtitleFontSize: cardHeadingFontSizeSchema.optional(),
+    image: boardImageSchema.optional(),
+    text: z.string().max(200000).optional(),
+    textStyle: textStyleSchema.optional(),
+    shape: shapeSpecSchema.optional(),
+    color: z.string().max(100).optional(),
+    resultSetId: z.uuid().optional(),
+    source: sourceSchema.optional(),
+    view: z.enum(["table", "chart", "custom"]).optional(),
+    chart: chartSpecSchema.optional(),
+    customChart: customChartSchema.optional(),
+    visibleColumns: z.array(z.string().max(200)).max(2000).optional(),
+    table: tableSpecSchema.optional(),
+    visualTable: visualTableSpecSchema.optional(),
+    visualTableEnabled: z.boolean().optional(),
+  })
+  .passthrough();
+// Versions before 0.17 allowed arbitrary passthrough metadata named "frame".
+const artifactDataSchema = z.discriminatedUnion("kind", [
+  artifactDataFields.extend({
+    kind: z.enum([
+      "result",
+      "note",
+      "markdown",
+      "shape",
+      "text",
+      "image",
+      "table",
+    ]),
+  }),
+  artifactDataFields.extend({
+    kind: z.literal("frame"),
+    frame: boardFrameSchema,
+  }),
+]);
 export const boardDocumentSchema = z
   .object({
     schemaVersion: z.literal(1),
@@ -145,76 +236,45 @@ export const boardDocumentSchema = z
           position: z.object({ x: finite, y: finite }),
           width: z.number().positive().max(10000).optional(),
           height: z.number().positive().max(10000).optional(),
-          data: z
-            .object({
-              title: z.string().max(500),
-              subtitle: z.string().max(BOARD_CARD_SUBTITLE_LIMIT).optional(),
-              titleFontSize: cardHeadingFontSizeSchema.optional(),
-              subtitleFontSize: cardHeadingFontSizeSchema.optional(),
-              kind: z.enum([
-                "result",
-                "note",
-                "markdown",
-                "shape",
-                "text",
-                "image",
-                "table",
-              ]),
-              image: boardImageSchema.optional(),
-              text: z.string().max(200000).optional(),
-              textStyle: textStyleSchema.optional(),
-              shape: shapeSpecSchema.optional(),
-              color: z.string().max(100).optional(),
-              resultSetId: z.uuid().optional(),
-              source: sourceSchema.optional(),
-              view: z.enum(["table", "chart", "custom"]).optional(),
-              chart: chartSpecSchema.optional(),
-              customChart: customChartSchema.optional(),
-              visibleColumns: z.array(z.string().max(200)).max(2000).optional(),
-              table: tableSpecSchema.optional(),
-              visualTable: visualTableSpecSchema.optional(),
-              visualTableEnabled: z.boolean().optional(),
-            })
-            .passthrough()
-            .superRefine((data, context) => {
-              if (
-                data.kind === "table" &&
-                (!data.visualTable || data.visualTable.sourceResultSetId)
-              )
-                context.addIssue({
-                  code: "custom",
-                  path: ["visualTable"],
-                  message: "Для таблицы нужны собственные строки и настройки",
-                });
-              if (data.visualTable && !["table", "result"].includes(data.kind))
-                context.addIssue({
-                  code: "custom",
-                  path: ["visualTable"],
-                  message: "Вычисления доступны только таблицам",
-                });
-              if (
-                data.kind === "result" &&
-                data.visualTable &&
-                !data.visualTable.sourceResultSetId
-              )
-                context.addIssue({
-                  code: "custom",
-                  path: ["visualTable"],
-                  message: "Для таблицы результата нужен снимок SQL",
-                });
-              if (data.kind === "image" && !data.image)
-                context.addIssue({
-                  code: "custom",
-                  path: ["image"],
-                  message: "Для блока нужно изображение",
-                });
-              if (data.kind === "shape" && !data.shape)
-                context.addIssue({
-                  code: "custom",
-                  path: ["shape"],
-                  message: "Для фигуры нужен тип и настройки оформления",
-                });
-            }),
+          data: artifactDataSchema.superRefine((data, context) => {
+            if (
+              data.kind === "table" &&
+              (!data.visualTable || data.visualTable.sourceResultSetId)
+            )
+              context.addIssue({
+                code: "custom",
+                path: ["visualTable"],
+                message: "Для таблицы нужны собственные строки и настройки",
+              });
+            if (data.visualTable && !["table", "result"].includes(data.kind))
+              context.addIssue({
+                code: "custom",
+                path: ["visualTable"],
+                message: "Вычисления доступны только таблицам",
+              });
+            if (
+              data.kind === "result" &&
+              data.visualTable &&
+              !data.visualTable.sourceResultSetId
+            )
+              context.addIssue({
+                code: "custom",
+                path: ["visualTable"],
+                message: "Для таблицы результата нужен снимок SQL",
+              });
+            if (data.kind === "image" && !data.image)
+              context.addIssue({
+                code: "custom",
+                path: ["image"],
+                message: "Для блока нужно изображение",
+              });
+            if (data.kind === "shape" && !data.shape)
+              context.addIssue({
+                code: "custom",
+                path: ["shape"],
+                message: "Для фигуры нужен тип и настройки оформления",
+              });
+          }),
         }),
       )
       .max(200),
@@ -254,6 +314,9 @@ export const boardDocumentSchema = z
       .optional(),
   })
   .superRefine((d, ctx) => {
+    const frameError = frameMembershipError(d.nodes);
+    if (frameError)
+      ctx.addIssue({ code: "custom", path: ["nodes"], message: frameError });
     const nodes = new Map(d.nodes.map((n) => [n.id, n]));
     if (nodes.size !== d.nodes.length)
       ctx.addIssue({ code: "custom", message: "Повторяющийся id блока" });

@@ -17,9 +17,13 @@ import type {
   Cell,
   Column,
   ConnectionInput,
+  Engine,
   QuerySource,
 } from "../shared/types.js";
-export interface EngineConnection extends ConnectionInput {
+export interface EngineConnection extends Omit<ConnectionInput, "engine"> {
+  engine: Engine;
+  projectRoot?: string;
+  dataDir?: string;
   password: string;
   /** Runtime-only credentials; never part of a connection DTO or persisted input. */
   trinoAuth?: TrinoAuthContext;
@@ -29,6 +33,7 @@ export interface QueryLimits {
   maxRows: number;
   maxBytes: number;
 }
+export type QueryRowSink = (columns: Column[], row: Cell[]) => void;
 export interface EngineResult {
   columns: Column[];
   rows: Cell[][];
@@ -127,26 +132,49 @@ export async function executeEngine(
   limits: QueryLimits,
   signal: AbortSignal,
   onCancel: (cancel: () => Promise<void>) => void,
+  sink?: QueryRowSink,
 ): Promise<EngineResult> {
+  if (c.engine === "duckdb") {
+    const { streamLocalDuckDB } = await import("./local-duckdb.js");
+    const localCancel = new AbortController();
+    onCancel(async () => localCancel.abort());
+    const result: EngineResult = { columns: [], rows: [], byteCount: 0 };
+    result.byteCount = await streamLocalDuckDB(
+      c,
+      source,
+      limits,
+      AbortSignal.any([signal, localCancel.signal]),
+      (columns) => {
+        result.columns = columns;
+      },
+      (row) => {
+        if (sink) sink(result.columns, row);
+        else result.rows.push(row);
+      },
+    );
+    return result;
+  }
   return c.engine === "clickhouse"
-    ? clickhouse(c, source, id, limits, signal, onCancel)
-    : trino(c, source, limits, signal, onCancel);
+    ? clickhouse(c, source, id, limits, signal, onCancel, sink)
+    : trino(c, source, limits, signal, onCancel, sink);
 }
-function collector(limits: QueryLimits) {
+function collector(limits: QueryLimits, sink?: QueryRowSink) {
   const rows: Cell[][] = [];
   let byteCount = 0;
+  let rowCount = 0;
   return {
     rows,
     get byteCount() {
       return byteCount;
     },
-    add(row: Cell[]) {
+    add(columns: Column[], row: Cell[]) {
       byteCount += Buffer.byteLength(JSON.stringify(row));
-      if (rows.length >= limits.maxRows || byteCount > limits.maxBytes)
+      if (++rowCount > limits.maxRows || byteCount > limits.maxBytes)
         throw new Error(
           `Превышен лимит результата: ${limits.maxRows} строк / ${limits.maxBytes} байт`,
         );
-      rows.push(row);
+      if (sink) sink(columns, row);
+      else rows.push(row);
     },
   };
 }
@@ -162,6 +190,7 @@ async function clickhouse(
   l: QueryLimits,
   signal: AbortSignal,
   onCancel: (c: () => Promise<void>) => void,
+  sink?: QueryRowSink,
 ): Promise<EngineResult> {
   const url = new URL(c.url);
   for (const [name, value] of Object.entries(c.clickhouse?.settings || {}))
@@ -218,7 +247,7 @@ async function clickhouse(
   let pending = "";
   let names: string[] | undefined;
   let columns: Column[] = [];
-  const result = collector(l);
+  const result = collector(l, sink);
   function line(text: string) {
     if (!text.trim()) return;
     const row = parseEngineJson(text);
@@ -235,7 +264,7 @@ async function clickhouse(
       }));
       return;
     }
-    result.add(row);
+    result.add(columns, row);
   }
   try {
     response = await clickhouseRequest(c, url, s.sql, requestSignal);
@@ -245,7 +274,10 @@ async function clickhouse(
       if (decodedBytes > l.maxBytes + 1024 * 1024)
         throw new Error("Слишком большой ответ ClickHouse");
       pending += decoder.decode(value, { stream: true });
-      if (Buffer.byteLength(pending) > l.maxBytes + 65536)
+      if (
+        Buffer.byteLength(pending) >
+        Math.min(l.maxBytes + 65536, sink ? 64 * 1024 ** 2 : Infinity)
+      )
         throw new Error("Слишком большая строка результата");
       let pos;
       while ((pos = pending.indexOf("\n")) >= 0) {
@@ -300,6 +332,7 @@ async function trino(
   l: QueryLimits,
   signal: AbortSignal,
   onCancel: (c: () => Promise<void>) => void,
+  sink?: QueryRowSink,
 ): Promise<EngineResult> {
   // Retain only the token used by this operation for diagnostics and cancellation.
   // A concurrent settings edit or rejected request may clear the shared cache.
@@ -358,10 +391,13 @@ async function trino(
       c,
     );
     let columns: Column[] = [];
-    const result = collector(l);
+    const result = collector(l, sink);
     while (true) {
       const page = parseEngineJson(
-        await readLimited(response, l.maxBytes + 1024 * 1024),
+        await readLimited(
+          response,
+          Math.min(l.maxBytes + 1024 * 1024, sink ? 64 * 1024 ** 2 : Infinity),
+        ),
       );
       if (page.nextUri) uri = validateNextUri(page.nextUri, c.url);
       if (page.error) throw trinoQueryError(c, page.error);
@@ -371,7 +407,7 @@ async function trino(
           name: x.name,
           type: x.type,
         }));
-      if (page.data) for (const row of page.data) result.add(row);
+      if (page.data) for (const row of page.data) result.add(columns, row);
       if (!page.nextUri) break;
       response = await checked(
         await transport.request(uri!, { headers, signal }),
@@ -427,7 +463,10 @@ export async function engineMetadata(
   }
 }
 /** ClickHouse interprets backslash escapes; Trino follows SQL-standard quoting. */
-export function quoteLiteral(value: string, engine: "clickhouse" | "trino") {
+export function quoteLiteral(
+  value: string,
+  engine: Engine,
+) {
   const escaped =
     engine === "clickhouse"
       ? value.replaceAll("\\", "\\\\").replaceAll("'", "\\'")

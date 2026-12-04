@@ -797,7 +797,7 @@ export default function SqlTableView(props: Props) {
     }
   }
   const menuItems: BoardTableMenuItem[] = [];
-  if (!presentationBackground && !expanded) {
+  if ((!presentationBackground || editable) && !expanded) {
     menuItems.push(
       { label: "Развернуть таблицу", onSelect: expand },
       {
@@ -878,7 +878,7 @@ export default function SqlTableView(props: Props) {
       onCopy={(event) => clipboard(event)}
       onPaste={(event) => clipboard(event, true)}
     >
-      {!presentationBackground && inlineControls && (
+      {(!presentationBackground || expanded) && inlineControls && (
         <div
           className="sql-table-toolbar"
           role="toolbar"
@@ -1123,7 +1123,7 @@ export default function SqlTableView(props: Props) {
           </button>
         </div>
       )}
-      {!presentationBackground && (
+      {(!presentationBackground || expanded) && (
         <div className="sql-table-footer">
           <span role="status">
             {evaluation.busy

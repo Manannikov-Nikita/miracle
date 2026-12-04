@@ -29,6 +29,48 @@ const tables: SchemaTable[] = [
 ];
 
 describe("SQL suggestions", () => {
+  it("inserts plain DuckDB table names without quotes", () => {
+    const sql = "SELECT * FROM analytics.";
+    expect(
+      sqlSuggestions(
+        sql,
+        sql,
+        [{ schema: "analytics", name: "events", columns: [] }],
+        {
+          engine: "duckdb",
+        },
+      ),
+    ).toContainEqual(
+      expect.objectContaining({ label: "events", insertText: "events" }),
+    );
+  });
+  it("quotes local DuckDB tables in nested export folders and resolves their columns via aliases", () => {
+    const exported = [
+      {
+        schema: "sales/2026.Q1",
+        name: "pivot",
+        columns: [{ name: "net amount", type: "INTEGER" }],
+      },
+    ];
+    const context = { engine: "duckdb" as const, schema: "main" };
+    const from = 'SELECT * FROM "sales/2026.Q1".';
+    expect(sqlSuggestions(from, from, exported, context)).toContainEqual(
+      expect.objectContaining({ label: "pivot", insertText: '"pivot"' }),
+    );
+    expect(
+      sqlSuggestions(
+        'SELECT s. FROM "sales/2026.Q1"."pivot" AS s',
+        "SELECT s.",
+        exported,
+        context,
+      ),
+    ).toContainEqual(
+      expect.objectContaining({
+        label: "net amount",
+        insertText: '"net amount"',
+      }),
+    );
+  });
   it("offers SQL keywords without a connection or metadata", () => {
     expect(sqlSuggestions("SEL", "SEL", [])).toContainEqual({
       label: "SELECT",
@@ -78,6 +120,51 @@ describe("SQL suggestions", () => {
     expect(
       sqlSuggestions("SELECT * FROM tpch.", "SELECT * FROM tpch.", metadata),
     ).toContainEqual({ label: "tiny", insertText: "tiny", kind: "schema" });
+  });
+  it("uses schema.table for the active Trino catalog and keeps other catalogs explicit", () => {
+    const sources = ["hive", "archive"].map((catalog) => ({
+      catalog,
+      schema: "analytics",
+      name: "events",
+      columns: [{ name: catalog + "_id", type: "bigint" }],
+    }));
+    const context = {
+      engine: "trino" as const,
+      catalog: "HIVE",
+      schema: "public",
+    };
+    const inserts = (sql: string, catalog?: string) =>
+      sqlSuggestions(sql, sql, sources, { ...context, catalog }).map(
+        (s) => s.insertText,
+      );
+    expect(inserts("SELECT * FROM ", "HIVE")).toEqual(
+      expect.arrayContaining([
+        "analytics.events",
+        "archive.analytics.events",
+        "analytics",
+        "archive.analytics",
+      ]),
+    );
+    expect(inserts("SELECT * FROM ")).toContain("hive.analytics.events");
+    const options = sqlSuggestions(
+      "SELECT * FROM analytics.",
+      "SELECT * FROM analytics.",
+      sources,
+      context,
+    );
+    expect(
+      options.filter((s) => s.kind === "table").map((s) => s.detail),
+    ).toEqual(["hive.analytics"]);
+    expect(
+      referencedSqlTables("SELECT * FROM analytics.events", sources, context),
+    ).toEqual([sources[0]]);
+    expect(
+      referencedSqlTables(
+        "SELECT * FROM archive.analytics.events",
+        sources,
+        context,
+      ),
+    ).toEqual([sources[1]]);
   });
   it("finds adjacent FROM/JOIN references without treating clause keywords as aliases", () => {
     expect(

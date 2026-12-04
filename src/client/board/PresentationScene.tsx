@@ -1,3 +1,4 @@
+import { frameChildSurfaces } from "../../shared/board-frames";
 import { memo, useId, useMemo } from "react";
 import { ReactFlow, ReactFlowProvider } from "@xyflow/react";
 import type { BoardDocument, PresentationSlide } from "../../shared/types";
@@ -26,6 +27,10 @@ function PresentationScene({
 }) {
   const flowId = useId();
   const viewport = useMemo(() => ({ x: 0, y: 0, zoom: scale }), [scale]);
+  const frameSurfaces = useMemo(
+    () => frameChildSurfaces(document.nodes),
+    [document.nodes],
+  );
   const actions = useMemo(
     () => ({
       boardId,
@@ -33,6 +38,7 @@ function PresentationScene({
       presentation: true,
       inspectPresentationCharts: inspectCharts,
       slideBackground: slide.background,
+      frameSurfaces,
       reportChartStatus: false,
       update: noop,
       remove: noop,
@@ -42,7 +48,7 @@ function PresentationScene({
       resizeStart: noop,
       resize: noop,
     }),
-    [boardId, slide.background, inspectCharts],
+    [boardId, slide.background, inspectCharts, frameSurfaces],
   );
   const scene = useMemo(() => {
     const elements = presentationSlideContent(document, slide.id);

@@ -12,17 +12,13 @@ import {
   type ShapeKind,
   type ShapeSpec,
 } from "../../shared/shapes";
+import { fontFamilies } from "./text-fonts";
 import "./shapes.css";
 import LineShapeContent from "./LineShapeContent";
 import { SHAPE_POLYGON_POINTS } from "./shape-geometry";
 
 const polygonPoints = (type: ShapeKind) =>
   SHAPE_POLYGON_POINTS[type]?.map(({ x, y }) => `${x},${y}`).join(" ");
-const fontFamilies = {
-  sans: 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
-  serif: 'Georgia, "Times New Roman", serif',
-  mono: '"JetBrains Mono", "SFMono-Regular", Consolas, monospace',
-};
 
 function Geometry({
   type,
@@ -83,6 +79,7 @@ type ShapeContentProps = {
   text: string;
   shape?: ShapeSpec;
   editable: boolean;
+  active?: boolean;
   onChange: (text: string) => void;
 };
 
@@ -98,13 +95,14 @@ function TextShapeContent({
   text,
   shape,
   editable,
+  active = false,
   onChange,
 }: ShapeContentProps) {
   const spec = resolveShape(shape);
   const workGradientId = useId();
   const [editing, setEditing] = useState(false);
   const editor = useRef<HTMLTextAreaElement>(null);
-  const isEditing = editable && editing;
+  const isEditing = editable && (editing || active);
 
   useLayoutEffect(() => {
     if (!editable) setEditing(false);

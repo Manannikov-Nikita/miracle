@@ -12,6 +12,7 @@ import {
   ShieldCheck,
 } from "@phosphor-icons/react";
 import type { Connection, ConnectionInput } from "../../shared/types";
+import { LOCAL_DUCKDB_ID } from "../../shared/local-duckdb";
 import { parseTrinoJdbcUrl } from "../../shared/trino-url";
 import { api, json } from "../api";
 import { describeError } from "../error-message";
@@ -92,6 +93,7 @@ export default function Connections({
     }
   }, [open]);
   function edit(c?: Connection) {
+    if (c?.engine === "duckdb") return;
     setEditing(c ?? null);
     setForm(
       c
@@ -723,6 +725,18 @@ export default function Connections({
           <>
             <div className="connection-list">
               {connections.map((c) => {
+                if (c.id === LOCAL_DUCKDB_ID)
+                  return (
+                    <div className="connection-item" key={c.id}>
+                      <span className="engine-logo duckdb">
+                        <Database size={16} aria-hidden="true" />
+                      </span>
+                      <div className="connection-detail">
+                        <strong title={c.name}>{c.name}</strong>
+                        <span>Встроенное подключение · Parquet в exports/</span>
+                      </div>
+                    </div>
+                  );
                 const testStatus = status[c.id];
                 return (
                   <div className="connection-item" key={c.id}>

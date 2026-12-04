@@ -39,6 +39,7 @@ import SearchHighlight from "./SearchHighlight";
 import ProjectFileTree from "./ProjectFileTree";
 import { useAgentWorkLocks } from "../agents/useAgentWork";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
+import { LOCAL_DUCKDB_ID } from "../../shared/local-duckdb";
 import type { ProjectTextFile } from "../../shared/project-files";
 import type {
   ProjectFileDeleter,
@@ -291,7 +292,11 @@ export default function Explorer({
                 key={c.id}
                 className={`connection-tree-item ${c.id === activeConnectionId ? "active" : ""}`}
                 aria-pressed={c.id === activeConnectionId}
-                title={`${c.name} · ${c.engine === "clickhouse" ? "ClickHouse" : "Trino"}`}
+                title={
+                  c.id === LOCAL_DUCKDB_ID
+                    ? c.name
+                    : `${c.name} · ${c.engine === "clickhouse" ? "ClickHouse" : "Trino"}`
+                }
                 onClick={() => onConnectionChange(c.id)}
               >
                 <Database size={16} aria-hidden="true" />
@@ -333,6 +338,7 @@ export default function Explorer({
                 filter={filter}
                 revision={treeRevision + fileRevision}
                 onOpenFile={onOpenFile}
+                onOpenSource={onOpenSource}
                 onMoveFile={onMoveFile}
                 onDeleteFile={onDeleteFile}
                 onNotify={onNotify}

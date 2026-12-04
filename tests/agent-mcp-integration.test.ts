@@ -12,6 +12,7 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildApp } from "../src/server/app.js";
+import { LOCAL_DUCKDB_ID } from "../src/shared/local-duckdb.js";
 import { createServer, type ServerResponse } from "node:http";
 
 const cleanup: (() => Promise<unknown> | void)[] = [];
@@ -788,6 +789,7 @@ it("executes a subprocess MCP workflow against persisted SQL, query results and 
   expect(result.context.projectRoot).toBe(s.project);
   expect(result.connections).toMatchObject([
     { id: connection.id, name: "Test ClickHouse" },
+    { id: LOCAL_DUCKDB_ID, engine: "duckdb", schema: "main" },
   ]);
   expect(JSON.stringify(result)).not.toContain(
     "source-secret-never-in-context",
@@ -838,6 +840,34 @@ it("executes a subprocess MCP workflow against persisted SQL, query results and 
     conversation.messages.filter((m: any) => m.role === "action").length,
   ).toBeGreaterThan(10);
   expect((await agent.mcpResponse("project_context")).status).toBe(401);
+});
+
+it("exports SQL to a claimed project Parquet file through MCP", async () => {
+  const s = await open();
+  const agent = await s.start();
+  const output = "nested/agent.parquet";
+  const file = "exports/" + output;
+  const args = {
+    connectionId: LOCAL_DUCKDB_ID,
+    sql: "SELECT 42 AS amount",
+    path: output,
+  };
+  expect(await agent.mcp("export_query_file", args)).toEqual({
+    path: file,
+    rowCount: 1,
+  });
+  const original = readFileSync(join(s.project, file));
+  expect(original.subarray(0, 4).toString()).toBe("PAR1");
+  expect((await s.request("GET", "/api/agent-work")).locks).toContainEqual(
+    expect.objectContaining({ target: { kind: "file", id: file } }),
+  );
+  const duplicate = await agent.mcpResponse("export_query_file", {
+    ...args,
+    sql: "SELECT 99 AS amount",
+  });
+  expect(((await duplicate.json()) as any).result.isError).toBe(true);
+  expect(readFileSync(join(s.project, file))).toEqual(original);
+  s.release();
 });
 
 it("rejects foreign capabilities and origins, enforces read-only SQL and cancels only owned query work", async () => {
@@ -1345,4 +1375,116 @@ it("acknowledges large committed mutations and rereads exact documents through b
   );
   expect(reread.nodes[1].position).toEqual({ x: 40, y: 70 });
   s.release();
+});
+
+it("builds and revises an editable slide through the documented presentation tools", async () => {
+  const s = await open();
+  const agent = await s.start();
+  const guide = await agent.mcp("presentation_guide");
+  expect(guide.layouts.available).toEqual(["cover", "comparison", "metric", "chart"]);
+  const board = await agent.mcp("create_board", {
+    name: "Layout rehearsal",
+    kind: "presentation",
+    mutationId: randomUUID(),
+  });
+  const page = guide.layouts.operation.slide.id;
+  const grid = {
+    ...guide.canvas.grid,
+    columns: 4,
+    marginX: 100,
+    visible: true,
+  };
+  const mutation = {
+    id: board.id,
+    baseRevision: board.revision,
+    mutationId: randomUUID(),
+    operations: [
+      guide.layouts.operation,
+      {
+        type: "update_slide",
+        id: page,
+        patch: { grid, backgroundGradient: { endColor: "#eaf1ff", angle: 90 } },
+      },
+    ],
+  };
+  const created = await agent.mcp("board_patch", mutation);
+  expect(await agent.mcp("board_patch", mutation)).toEqual(created);
+  const scene = await agent.mcp("read_board_scene", {
+    id: board.id,
+    slideId: page,
+  });
+  expect(scene.design).toMatchObject({
+    grid,
+    backgroundGradient: { endColor: "#eaf1ff", angle: 90 },
+  });
+  const frame = created.document.nodes.find(
+    (node: any) => node.data.frame?.childIds.length === 2,
+  );
+  const [first, second] = frame.data.frame.childIds;
+  expect(scene.items).toContainEqual(
+    expect.objectContaining({ id: first, parentId: frame.id }),
+  );
+  const asColumn = {
+    ...frame.data.frame,
+    layout: "column",
+    padding: 18,
+    gap: 12,
+  };
+  const updated = await agent.mcp("board_patch", {
+    id: board.id,
+    baseRevision: created.revision,
+    mutationId: randomUUID(),
+    operations: [
+      {
+        type: "update_node",
+        id: frame.id,
+        patch: { data: { frame: asColumn } },
+      },
+      {
+        type: "update_node",
+        id: first,
+        patch: {
+          data: {
+            text: "Проверяем расположение",
+            textStyle: guide.typography.example,
+          },
+        },
+      },
+    ],
+  });
+  const child = updated.document.nodes.find((item: any) => item.id === first);
+  const next = updated.document.nodes.find((item: any) => item.id === second);
+  expect(child.position).toEqual({
+    x: frame.position.x + 18,
+    y: frame.position.y + 18,
+  });
+  expect(next.position.y).toBe(child.position.y + child.height + 12);
+  const receipt = await agent.mcp("board_spatial", {
+    id: board.id,
+    baseRevision: updated.revision,
+    mutationId: randomUUID(),
+    operations: [
+      { type: "move", nodeIds: [frame.id], dx: 27, dy: 39 },
+      { type: "snap_to_grid", nodeIds: [frame.id] },
+    ],
+  });
+  expect(receipt.changed.map((node: any) => node.id)).toEqual(
+    expect.arrayContaining([frame.id, first, second]),
+  );
+  const moved = receipt.changed.find(
+    (item: any) => item.id === frame.id,
+  ).position;
+  expect(
+    receipt.changed.find((item: any) => item.id === first).position,
+  ).toEqual({ x: moved.x + 18, y: moved.y + 18 });
+  const ungrouped = await agent.mcp("board_patch", {
+    id: board.id,
+    baseRevision: receipt.revision,
+    mutationId: randomUUID(),
+    operations: [{ type: "remove_node", id: frame.id }],
+  });
+  expect(
+    ungrouped.document.nodes.find((item: any) => item.id === first).data
+      .textStyle,
+  ).toEqual(guide.typography.example);
 });

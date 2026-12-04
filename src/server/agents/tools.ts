@@ -1,5 +1,8 @@
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
+import { presentationGuide } from "../presentation-guide.js";
+import { PRESENTATION_LAYOUTS } from "../../shared/presentation-layouts.js";
+import { boardFrameSchema } from "../../shared/board-frames.js";
 import { customChartGuide } from "../custom-chart-guide.js";
 import { chartGuide, chartInputSchema } from "../chart-guide.js";
 import {
@@ -13,7 +16,10 @@ import type { AgentManager, ActiveAgent } from "./manager.js";
 import { entityWorkInput } from "./entity-work.js";
 import { shapeSpecSchema } from "../../shared/shapes.js";
 import { textStyleSchema } from "../../shared/text-style.js";
-import { cardHeadingFontSizeSchema } from "../../shared/board-schema.js";
+import {
+  presentationSlideSchema,
+  cardHeadingFontSizeSchema,
+} from "../../shared/board-schema.js";
 import { BOARD_CARD_SUBTITLE_LIMIT } from "../../shared/board-card-heading.js";
 import { miracleToolFailure, miracleToolSummary } from "./tool-activity.js";
 import {
@@ -26,9 +32,9 @@ import {
 } from "../board-agent.js";
 
 const shapeGuide =
-  "Shapes use data {title,kind:'shape',text,shape:{type,...}}. Shape type is rectangle|rounded-rectangle|ellipse|triangle|diamond|hexagon|arrow|line. A line is a standalone visual shape node, not an edge; it has no connection handles. Line fields: lineDirection (horizontal|vertical|diagonal-down|diagonal-up), lineStart/lineEnd (none|arrow). Defaults are horizontal with no arrowheads; set lineEnd:arrow for an arrow. Use width/height to control length and diagonal slope; fill and text are not rendered for lines. Optional shape fields: rotation (0–360 degrees clockwise around the shape center; default 0), fill (#RRGGBB or transparent), stroke/textColor (#RRGGBB), strokeWidth (0-12), strokeStyle (solid|dashed|dotted), opacity (0-1), cornerRadius (0-50 percent), fontSize (8-144), fontFamily (sans|serif|mono), bold/italic/underline (boolean), textAlign (left|center|right), verticalAlign (top|middle|bottom). Shape text is plain text, up to 200000 characters; do not supply SVG or HTML markup as geometry. Use node width/height to resize; interactive shapes have a 40×40 minimum.";
+  "Shapes use data {title,kind:'shape',text,shape:{type,...}}. Shape type is rectangle|rounded-rectangle|ellipse|triangle|diamond|hexagon|arrow|line. A line is a standalone visual shape node, not an edge; it has no connection handles. Line fields: lineDirection (horizontal|vertical|diagonal-down|diagonal-up), lineStart/lineEnd (none|arrow). Defaults are horizontal with no arrowheads; set lineEnd:arrow for an arrow. Use width/height to control length and diagonal slope; fill and text are not rendered for lines. Optional shape fields: rotation (0–360 degrees clockwise around the shape center; default 0), fill (#RRGGBB or transparent), stroke/textColor (#RRGGBB), strokeWidth (0-12), strokeStyle (solid|dashed|dotted), opacity (0-1), cornerRadius (0-50 percent), fontSize (8-144), fontFamily (sans|serif|mono|humanist|display), bold/italic/underline (boolean), textAlign (left|center|right), verticalAlign (top|middle|bottom). Shape text is plain text, up to 200000 characters; do not supply SVG or HTML markup as geometry. Use node width/height to resize; interactive shapes have a 40×40 minimum.";
 const textGuide =
-  " Standalone text blocks have no container and use data {title,kind:'text',text,textStyle:{...}}. Text is plain multiline text, up to 200000 characters. Optional textStyle fields: textColor (#RRGGBB), fontSize (8-144), fontFamily (sans|serif|mono), bold/italic/underline (boolean), textAlign (left|center|right), verticalAlign (top|middle|bottom). Settings apply to the whole block. Choose textColor with sufficient contrast against the board or slide background.";
+  " Standalone text blocks can be grouped in a frame and use data {title,kind:'text',text,textStyle:{...}}. Text is plain multiline text, up to 200000 characters. Optional textStyle fields: textColor (#RRGGBB), fontSize (8-144), fontFamily (sans|serif|mono|humanist|display), bold/italic/underline (boolean), textAlign (left|center|right), verticalAlign (top|middle|bottom). Settings apply to the whole block. Choose textColor with sufficient contrast against the board or slide background.";
 
 const string = { type: "string" };
 const integer = { type: "integer", minimum: 0 };
@@ -38,6 +44,12 @@ const kind = { type: "string", enum: ["board", "presentation"] };
 const slideProperties = {
   title: { type: "string", minLength: 1, maxLength: 200 },
   background: { type: "string", pattern: "^#[0-9a-fA-F]{6}$" },
+  backgroundGradient: z.toJSONSchema(
+    presentationSlideSchema.shape.backgroundGradient.unwrap(),
+  ),
+  speakerNotes: z.toJSONSchema(presentationSlideSchema.shape.speakerNotes.unwrap()),
+  skipped: { type: "boolean" },
+  grid: z.toJSONSchema(presentationSlideSchema.shape.grid.unwrap()),
 };
 const mutation = { baseRevision: integer, mutationId: id };
 const nullable = (schema: Record<string, unknown>) => ({
@@ -136,9 +148,11 @@ const nodePatchSchema = {
             "text",
             "image",
             "table",
+            "frame",
           ],
         },
         text: { type: "string", maxLength: 200000 },
+        frame: z.toJSONSchema(boardFrameSchema),
         textStyle: {
           ...z.toJSONSchema(textStyleSchema),
           description:
@@ -351,6 +365,20 @@ export const miracleTools = [
   ),
   tool("query_status", "Read query status and resultSetId.", { id }, ["id"]),
   tool(
+    "export_query_file",
+    "Run one read-only SQL query and save a new Parquet file under exports. Supply a path relative to exports, such as sales/orders.parquet. Existing files are never overwritten. Use list_connections to select a source, including the built-in project DuckDB for querying existing exports. Returns the project-relative path and rowCount.",
+    {
+      sql: string,
+      connectionId: id,
+      path: string,
+      database: string,
+      catalog: string,
+      schema: string,
+    },
+    ["sql", "connectionId", "path"],
+    false,
+  ),
+  tool(
     "cancel_query",
     "Cancel a query in this project.",
     { id },
@@ -435,7 +463,7 @@ export const miracleTools = [
   ),
   tool(
     "create_board",
-    "Create a named board or presentation. A new presentation starts with one slide unless a full document is supplied. Optional document uses schemaVersion 1 and flat nodes and edges arrays. A presentation document has kind:'presentation' and ordered slides [{id,title,background}], and every node and edge has slideId. For nodes: type artifact, position {x,y}, data {title,kind: result|note|markdown|shape|text|image}; result nodes retain their original resultSetId and SQL. Create a separate node for another query result. Image nodes preserve an existing image reference {id,name,mimeType,size,alt?,fit?}; upload images through the UI first. Use mutationId UUID. " +
+    "Create a named board or presentation. A new presentation starts with one slide unless a full document is supplied. Optional document uses schemaVersion 1 and flat nodes and edges arrays. A presentation document has kind:'presentation' and ordered slides [{id,title,background}], and every node and edge has slideId. For nodes: type artifact, position {x,y}, data {title,kind: result|note|markdown|shape|text|image|table|frame}; result nodes retain their original resultSetId and SQL. Create a separate node for another query result. Image nodes preserve an existing image reference {id,name,mimeType,size,alt?,fit?}; upload images through the UI first. Read presentation_guide for design, typography, frame and layout controls. Use mutationId UUID. " +
       shapeGuide +
       textGuide,
     { name: string, kind, document: object, mutationId: id },
@@ -444,7 +472,7 @@ export const miracleTools = [
   ),
   tool(
     "board_patch",
-    "Apply atomic board or presentation operations at expected revision. Types: add_node {node}, update_node {id,patch:{position,width,height,data}}, remove_node {id}, add_edge {edge}, update_edge {id,patch}, remove_edge {id}. Presentations also support add_slide {slide:{id,title,background}}, update_slide {id,patch:{title?,background?}}, remove_slide {id} (includes children), reorder_slides {slideIds} (a complete permutation). Use slideId on every new presentation node and edge, including free-ended links; an edge cannot span slides. Presentation coordinates are 1600×900. Standard chart controls include showXAxis/showYAxis/showGrid, showLabels/labelPosition, palette/seriesColors, seriesStyles and conditional markRules (color, opacity, border and pattern), orientation, stacking, legend and number formatting. Read chart_guide for exact controls, color keys and proportional width/height resizing. Read custom_chart_guide before creating custom source. Data is merged one level only: chart/table/customChart/shape/textStyle/image are replaced as complete objects; read_board and preserve their unchanged fields. " +
+    "Apply atomic board or presentation operations at expected revision. Types: add_node {node}, update_node {id,patch:{position,width,height,data}}, remove_node {id}, add_edge {edge}, update_edge {id,patch}, remove_edge {id}. Presentations also support add_slide {slide:{id,title,background,backgroundGradient?,grid?,speakerNotes?,skipped?},layout?}, update_slide {id,patch:{title?,background?,backgroundGradient?,grid?,speakerNotes?,skipped?}}, remove_slide {id} (includes children), reorder_slides {slideIds} (a complete permutation). Use slideId on every new presentation node and edge, including free-ended links; an edge cannot span slides. Presentation coordinates are 1600×900. Standard chart controls include showXAxis/showYAxis/showGrid, showLabels/labelPosition, palette/seriesColors, seriesStyles and conditional markRules (color, opacity, border and pattern), orientation, stacking, legend and number formatting. Read presentation_guide before composing slides. Read chart_guide for exact controls, color keys and proportional width/height resizing. Read custom_chart_guide before creating custom source. Data is merged one level only: chart/table/customChart/shape/textStyle/frame/image are replaced as complete objects; read_board and preserve their unchanged fields. " +
       shapeGuide +
       textGuide,
     {
@@ -481,7 +509,7 @@ export const miracleTools = [
             patch: {
               ...nodePatchSchema,
               description:
-                "update_node uses position/width/height/data; update_edge uses label/appearance/source/target/points/handles/bend; update_slide uses title/background. For attached edge ends use source/target node IDs; for free ends use sourcePoint/targetPoint. Detach by clearing node and handle to null and supplying point; reattach by clearing point to null. Null resets optional edge fields.",
+                "update_node uses position/width/height/data; update_edge uses label/appearance/source/target/points/handles/bend; update_slide uses title/background/backgroundGradient/grid/speakerNotes/skipped. For attached edge ends use source/target node IDs; for free ends use sourcePoint/targetPoint. Detach by clearing node and handle to null and supplying point; reattach by clearing point to null. Null resets optional edge fields.",
               properties: {
                 ...nodePatchSchema.properties,
                 ...edgePatchFields,
@@ -496,6 +524,11 @@ export const miracleTools = [
               required: ["id", "title", "background"],
               additionalProperties: false,
             },
+            layout: {
+              type: "string",
+              enum: PRESENTATION_LAYOUTS,
+              description: "Optional editable composition for add_slide.",
+            },
             slideIds: { type: "array", maxItems: 100, items: string },
           },
           required: ["type"],
@@ -505,6 +538,10 @@ export const miracleTools = [
     },
     ["id", "baseRevision", "mutationId", "operations"],
     false,
+  ),
+  tool(
+    "presentation_guide",
+    "Design and review editable presentations: slide layouts, grids, margins, typography, backgrounds, frame membership and automatic rows or columns, with board_patch operations.",
   ),
   tool(
     "chart_guide",
@@ -703,6 +740,19 @@ async function executeMiracleTool(
     case "query_status":
       result = services.status(key());
       break;
+    case "export_query_file": {
+      const source = sourceSchema.parse(args);
+      const path = z.string().min(1).max(4096).parse(args.path);
+      const controller = new AbortController();
+      const exports = (active.exportControllers ??= new Set());
+      exports.add(controller);
+      try {
+        result = await services.exportFile(source, path, controller.signal);
+      } finally {
+        exports.delete(controller);
+      }
+      break;
+    }
     case "cancel_query":
       result = services.cancel(key());
       break;
@@ -796,6 +846,9 @@ async function executeMiracleTool(
           : board;
       break;
     }
+    case "presentation_guide":
+      result = presentationGuide;
+      break;
     case "custom_chart_guide":
       result = customChartGuide;
       break;

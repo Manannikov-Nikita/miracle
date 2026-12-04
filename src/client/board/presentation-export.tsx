@@ -1,0 +1,444 @@
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
+import {
+  PRESENTATION_HEIGHT,
+  PRESENTATION_WIDTH,
+  presentationBackground,
+} from "../../shared/presentation";
+import type { Board, PresentationSlide } from "../../shared/types";
+import PresentationScene from "./PresentationScene";
+
+export type RenderedPresentationFormat = "html" | "pdf" | "png";
+
+interface RenderedFrame {
+  title: string;
+  html: string;
+}
+
+const width = PRESENTATION_WIDTH;
+const height = PRESENTATION_HEIGHT;
+const paint = () =>
+  new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+const staticSceneStyles = `
+.presentation-export-scene {
+  display:block;position:relative;width:${width}px;height:${height}px;
+  min-height:0;overflow:hidden;
+}
+.presentation-export-scene * { animation:none !important; transition:none !important; }
+`;
+
+function escapeHtml(text: string) {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+export function renderedPresentationHtml({
+  title,
+  theme,
+  styles,
+  frames,
+  initial = 0,
+}: {
+  title: string;
+  theme: string;
+  styles: string;
+  frames: RenderedFrame[];
+  initial?: number;
+}) {
+  const sections = frames
+    .map(
+      ({ html, title }, index) =>
+        `<section class="frame" aria-label="${escapeHtml(title)}"${index === initial ? "" : " hidden"}>${html}</section>`,
+    )
+    .join("");
+  return `<!doctype html>
+<html lang="ru" data-theme="${escapeHtml(theme)}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; img-src data:; base-uri 'none'; form-action 'none'">
+<title>${escapeHtml(title)}</title>
+<style>${styles.replace(/<\/style/gi, "<\\/style")}${staticSceneStyles}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#000}
+main{position:fixed;inset:0;display:grid;place-items:center}
+.frame{position:absolute;width:${width}px;height:${height}px;transform:scale(var(--deck-scale));transform-origin:center}
+.frame[hidden]{display:none}
+nav{position:fixed;z-index:1;bottom:0;left:0;display:flex;gap:4px;padding:12px;opacity:0}
+nav:hover,nav:focus-within{opacity:1}
+nav button{min-height:36px;border:1px solid #ffffff3d;border-radius:6px;padding:0 12px;color:#fff;background:#151617}
+@page{size:${width}px ${height}px;margin:0}
+@media print{
+  :root{print-color-adjust:exact;-webkit-print-color-adjust:exact}
+  html,body{width:auto;height:auto;overflow:visible;background:#fff}
+  main{position:static;display:block}
+  .frame,.frame[hidden]{display:block;position:relative;transform:none;break-inside:avoid;break-after:page}
+  .frame:last-child{break-after:auto}
+  nav{display:none}
+}
+</style>
+</head>
+<body>
+<main>${sections}</main>
+<nav aria-label="Управление показом">
+<button type="button" id="previous" aria-label="Предыдущий слайд">←</button>
+<button type="button" id="next" aria-label="Следующий слайд">→</button>
+<button type="button" id="print">Печать / PDF</button>
+</nav>
+<script>
+(() => {
+  const stage = document.querySelector("main");
+  const frames = Array.from(stage.children);
+  let index = ${initial};
+  const go = (target) => {
+    frames[index].hidden = true;
+    index = Math.max(0, Math.min(frames.length - 1, target));
+    frames[index].hidden = false;
+    stage.style.background = frames[index].firstElementChild?.style.background || "";
+  };
+  go(index);
+  const fit = () => document.documentElement.style.setProperty("--deck-scale",
+    Math.min(window.innerWidth / ${width}, window.innerHeight / ${height}));
+  fit();
+  window.addEventListener("resize", fit);
+  window.addEventListener("keydown", (event) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    if (["ArrowRight", "ArrowDown", "PageDown"].includes(event.key)) go(index + 1);
+    else if (["ArrowLeft", "ArrowUp", "PageUp"].includes(event.key)) go(index - 1);
+    else if (event.key === " " && !(event.target instanceof Element && event.target.closest("button"))) go(index + (event.shiftKey ? -1 : 1));
+    else if (event.key === "Home") go(0);
+    else if (event.key === "End") go(frames.length - 1);
+    else return;
+    event.preventDefault();
+  });
+  document.getElementById("previous").addEventListener("click", () => go(index - 1));
+  document.getElementById("next").addEventListener("click", () => go(index + 1));
+  document.getElementById("print").addEventListener("click", () => window.print());
+  stage.addEventListener("click", () => go(index + 1));
+})();
+</script>
+</body></html>`;
+}
+
+function blobDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.addEventListener("load", () => resolve(String(reader.result)), {
+      once: true,
+    });
+    reader.addEventListener("error", () => reject(reader.error), {
+      once: true,
+    });
+    reader.readAsDataURL(blob);
+  });
+}
+
+function exportAssetLoader() {
+  const assets = new Map<string, Promise<string>>();
+  return (source: string, base: string) => {
+    if (source.startsWith("data:") || source.startsWith("#"))
+      return Promise.resolve(source);
+    const url = new URL(source, base);
+    if (url.origin !== location.origin) {
+      return Promise.reject(
+        new Error("Внешний ресурс нельзя включить в автономный файл."),
+      );
+    }
+    const previous = assets.get(url.href);
+    if (previous) return previous;
+    const pending = fetch(url)
+      .then((response) => {
+        if (!response.ok)
+          throw new Error("Не удалось загрузить ресурс презентации.");
+        return response.blob();
+      })
+      .then(blobDataUrl);
+    assets.set(url.href, pending);
+    return pending;
+  };
+}
+
+type AssetLoader = ReturnType<typeof exportAssetLoader>;
+
+export async function embedPresentationCssUrls(
+  css: string,
+  base: string,
+  asset: AssetLoader,
+) {
+  const pattern = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^\s)]*))\s*\)/gi;
+  const urls = Array.from(css.matchAll(pattern));
+  const embedded = await Promise.all(
+    urls.map(async ([raw, doubleQuoted, singleQuoted, bare]) => {
+      const path = doubleQuoted ?? singleQuoted ?? bare;
+      if (!path) return raw;
+      return 'url("' + (await asset(path, base)) + '")';
+    }),
+  );
+  let index = 0;
+  return css.replace(pattern, () => embedded[index++]);
+}
+
+async function collectSceneStyles(
+  asset: AssetLoader,
+  collected: Map<CSSStyleSheet, string>,
+) {
+  async function stylesheet(sheet: CSSStyleSheet): Promise<string> {
+    const rules = await Promise.all(
+      Array.from(sheet.cssRules, (rule) => {
+        if (rule instanceof CSSImportRule) {
+          if (!rule.styleSheet)
+            throw new Error("Не удалось загрузить стили презентации.");
+          return stylesheet(rule.styleSheet);
+        }
+        return embedPresentationCssUrls(
+          rule.cssText,
+          sheet.href ?? document.baseURI,
+          asset,
+        );
+      }),
+    );
+    return rules.join("\n");
+  }
+  const sheets = [
+    ...Array.from(document.styleSheets),
+    ...(document.adoptedStyleSheets ?? []),
+  ].filter((sheet) => !collected.has(sheet) || !sheet.href);
+  // Data grids attach their theme while mounted and remove it on unmount.
+  const styles = await Promise.all(sheets.map(stylesheet));
+  sheets.forEach((sheet, index) => collected.set(sheet, styles[index]));
+}
+
+async function waitForScene(scene: HTMLElement, slide: PresentationSlide) {
+  await paint();
+  // ReactFlow measures nodes before drawing connections and data blocks may
+  // have to load a saved result. Capture only after those blocks settle.
+  const loading =
+    '[aria-busy="true"], .board-loading[role="status"], .ag-overlay-loading-center';
+  const deadline = Date.now() + 15_000;
+  while (scene.querySelector(loading)) {
+    if (Date.now() >= deadline)
+      throw new Error(`Слайд «${slide.title}» ещё загружается.`);
+    await new Promise((resolve) => window.setTimeout(resolve, 50));
+  }
+  await Promise.all([
+    document.fonts.ready,
+    ...Array.from(scene.querySelectorAll("img"), (image) => image.decode()),
+  ]);
+  await paint();
+  if (scene.querySelector(".board-error, .board-image-error, .sql-table-error"))
+    throw new Error(`На слайде «${slide.title}» есть блок с ошибкой загрузки.`);
+}
+
+async function captureFrames(
+  board: Board,
+  slides: PresentationSlide[],
+  asset: AssetLoader,
+) {
+  const scene = document.createElement("div");
+  scene.className = "board-workspace presentation-export-scene";
+  scene.inert = true;
+  scene.style.cssText = `position:fixed;left:-10000px;top:0;width:${width}px;height:${height}px;min-height:0;`;
+  document.body.append(scene);
+  const root = createRoot(scene);
+  const collected = new Map<CSSStyleSheet, string>();
+  try {
+    const frames: RenderedFrame[] = [];
+    for (const slide of slides) {
+      const blocks = board.document.nodes.filter(
+        (node) => node.slideId === slide.id,
+      );
+      if (blocks.some((node) => node.data.view === "custom"))
+        throw new Error(
+          `Автономный экспорт слайда «${slide.title}» с кастомным графиком пока не поддерживается.`,
+        );
+      scene.style.background = presentationBackground(slide);
+      flushSync(() =>
+        root.render(
+          <PresentationScene
+            key={slide.id}
+            boardId={board.id}
+            document={board.document}
+            slide={slide}
+          />,
+        ),
+      );
+      await waitForScene(scene, slide);
+      await collectSceneStyles(asset, collected);
+      const copy = scene.cloneNode(true) as HTMLDivElement;
+      copy.inert = false;
+      if (copy.querySelector("iframe, object, embed"))
+        throw new Error(
+          `На слайде «${slide.title}» есть встроенный блок, который нельзя перенести в автономный файл.`,
+        );
+      const originals = Array.from(scene.querySelectorAll("canvas"));
+      copy.querySelectorAll("canvas").forEach((canvas, index) => {
+        const image = document.createElement("img");
+        image.src = originals[index].toDataURL("image/png");
+        image.style.cssText = canvas.style.cssText;
+        image.className = canvas.className;
+        image.width = canvas.width;
+        image.height = canvas.height;
+        canvas.replaceWith(image);
+      });
+      copy.style.cssText = `background:${presentationBackground(slide)};`;
+      copy
+        .querySelectorAll("script, style, link")
+        .forEach((element) => element.remove());
+      for (const element of copy.querySelectorAll("*")) {
+        for (const attribute of Array.from(element.attributes)) {
+          if (
+            attribute.name.startsWith("on") ||
+            attribute.name === "srcset" ||
+            attribute.name === "autofocus"
+          )
+            element.removeAttribute(attribute.name);
+        }
+      }
+      copy
+        .querySelectorAll("a[href]")
+        .forEach((anchor) => anchor.removeAttribute("href"));
+      await Promise.all(
+        Array.from(
+          copy.querySelectorAll("img[src], image[href], image[xlink\\:href]"),
+          async (image) => {
+            const attr = image.hasAttribute("src")
+              ? "src"
+              : image.hasAttribute("href")
+                ? "href"
+                : "xlink:href";
+            const source = image.getAttribute(attr);
+            if (source)
+              image.setAttribute(attr, await asset(source, document.baseURI));
+          },
+        ),
+      );
+      frames.push({ title: slide.title, html: copy.outerHTML });
+    }
+    return {
+      frames,
+      styles: Array.from(new Set(collected.values())).join("\n"),
+    };
+  } finally {
+    root.unmount();
+    scene.remove();
+  }
+}
+
+function download(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = name;
+  anchor.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}
+
+export async function captureSlide(
+  board: Board,
+  slide: PresentationSlide,
+): Promise<HTMLCanvasElement> {
+  const asset = exportAssetLoader();
+  const {
+    frames: [frame],
+    styles,
+  } = await captureFrames(board, [slide], asset);
+  const wrapper = document.createElement("div");
+  wrapper.dataset.theme = document.documentElement.dataset.theme ?? "dark";
+  wrapper.style.cssText = `width:${width}px;height:${height}px;`;
+  const rootStyle = getComputedStyle(document.documentElement);
+  wrapper.style.fontFamily = rootStyle.fontFamily;
+  wrapper.style.fontSize = rootStyle.fontSize;
+  const style = document.createElement("style");
+  style.textContent = styles + staticSceneStyles;
+  wrapper.append(style);
+  wrapper.insertAdjacentHTML("beforeend", frame.html);
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><foreignObject width="100%" height="100%">${new XMLSerializer().serializeToString(wrapper)}</foreignObject></svg>`;
+  const image = new Image();
+  image.src = await blobDataUrl(
+    new Blob([svg], { type: "image/svg+xml;charset=utf-8" }),
+  );
+  await image.decode();
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("Браузер не смог подготовить PNG.");
+  context.drawImage(image, 0, 0);
+  // A browser may decode the SVG but omit the foreignObject when rasterizing.
+  if (!context.getImageData(0, 0, 1, 1).data[3])
+    throw new Error("Браузер не отобразил содержимое слайда в PNG.");
+  return canvas;
+}
+
+export async function exportRenderedPresentation(
+  board: Board,
+  currentSlideId: string,
+  format: RenderedPresentationFormat,
+  printWindow?: Window,
+) {
+  const allSlides = board.document.slides ?? [];
+  const file = (name: string) =>
+    name.replace(/[\\/:*?"<>|]+/g, "_").trim() || "presentation";
+  if (format === "png") {
+    const slide = allSlides.find((item) => item.id === currentSlideId);
+    if (!slide) throw new Error("Слайд для экспорта не найден.");
+    const canvas = await captureSlide(board, slide);
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob((result) =>
+        result
+          ? resolve(result)
+          : reject(new Error("Не удалось сформировать PNG.")),
+      );
+    });
+    download(blob, file(slide.title) + ".png");
+    return;
+  }
+  const slides = allSlides.filter((slide) => !slide.skipped);
+  if (!slides.length) throw new Error("Нет слайдов для показа.");
+  const asset = exportAssetLoader();
+  const { frames, styles } = await captureFrames(board, slides, asset);
+  const html = renderedPresentationHtml({
+    title: board.name,
+    theme: document.documentElement.dataset.theme ?? "dark",
+    frames,
+    styles,
+    initial: Math.max(
+      0,
+      slides.findIndex((slide) => slide.id === currentSlideId),
+    ),
+  });
+  const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+  if (format === "html") {
+    download(blob, file(board.name) + ".html");
+    return;
+  }
+  if (!printWindow || printWindow.closed)
+    throw new Error("Окно печати закрыто.");
+  const url = URL.createObjectURL(blob);
+  const closed = () => URL.revokeObjectURL(url);
+  printWindow.location.replace(url);
+  // Wait for the newly navigated document and its embedded assets.
+  await new Promise<void>((resolve, reject) => {
+    const deadline = Date.now() + 15_000;
+    const interval = window.setInterval(() => {
+      if (printWindow.closed || Date.now() >= deadline) {
+        window.clearInterval(interval);
+        reject(new Error("Не удалось открыть слайды для печати."));
+      } else if (
+        printWindow.location.href === url &&
+        printWindow.document.readyState === "complete"
+      ) {
+        window.clearInterval(interval);
+        resolve();
+      }
+    }, 50);
+  }).catch((error) => {
+    closed();
+    throw error;
+  });
+  printWindow.addEventListener("pagehide", closed, { once: true });
+  await printWindow.document.fonts.ready;
+  printWindow.print();
+}

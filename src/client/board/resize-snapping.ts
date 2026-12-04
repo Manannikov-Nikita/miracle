@@ -1,5 +1,14 @@
-import type { BoardNode } from "../../shared/types";
-import type { AlignmentGuide, SnapFrame } from "./alignment";
+import {
+  nearestPresentationGuide,
+  presentationGridLines,
+  PRESENTATION_SNAP_RADIUS,
+} from "../../shared/presentation";
+import type { BoardNode, PresentationGrid } from "../../shared/types";
+import {
+  presentationSnapOffset,
+  type AlignmentGuide,
+  type SnapFrame,
+} from "./alignment";
 import { getNodeVisualBounds } from "./shape-geometry";
 
 export type ResizeSides = {
@@ -16,6 +25,8 @@ type Snap = {
   target: SnapFrame;
   id: string;
   frame?: boolean;
+  grid?: boolean;
+  locked?: boolean;
 };
 
 function size(node: BoardNode, axis: Axis): number {
@@ -31,6 +42,7 @@ function nearestSnap(
   minimum: number,
   threshold: number,
   frame?: SnapFrame,
+  grid?: ReturnType<typeof presentationGridLines>,
 ): Snap | undefined {
   let best: Snap | undefined;
   for (const target of stationary) {
@@ -75,6 +87,33 @@ function nearestSnap(
         best = { coordinate, delta, target: frame, id: "", frame: true };
     }
   }
+  if (grid) {
+    const lines = grid[axis].filter(
+      (coordinate) =>
+        (isStart ? opposite - coordinate : coordinate - opposite) >= minimum,
+    );
+    // Only the moving edge participates. The opposite edge stays fixed.
+    const point = { x: edge, y: edge, right: edge, bottom: edge };
+    const guide = nearestPresentationGuide(
+      point,
+      axis,
+      lines,
+      Math.min(threshold, PRESENTATION_SNAP_RADIUS),
+    );
+    if (guide && (!best || Math.abs(guide.delta) <= Math.abs(best.delta))) {
+      const offset = presentationSnapOffset(guide);
+      if (offset !== undefined)
+        return {
+          coordinate: offset === guide.delta ? guide.coordinate : edge + offset,
+          delta: offset,
+          target: grid.frame,
+          id: "",
+          frame: true,
+          grid: true,
+          locked: offset === guide.delta,
+        };
+    }
+  }
   return best;
 }
 
@@ -85,10 +124,13 @@ export function snapResizedNode(
   sides: ResizeSides,
   zoom: number,
   frame?: SnapFrame,
+  grid?: PresentationGrid,
 ): { nodes: BoardNode[]; guides: AlignmentGuide[] } {
   const moving = nodes.find((node) => node.id === nodeId);
   const stationary = nodes.filter((node) => node.id !== nodeId);
-  if (!moving || (!stationary.length && !frame)) return { nodes, guides: [] };
+  const layout = grid?.snap ? presentationGridLines(grid) : undefined;
+  if (!moving || (!stationary.length && !frame && !layout))
+    return { nodes, guides: [] };
 
   const scale = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
   const width = size(moving, "x");
@@ -96,7 +138,11 @@ export function snapResizedNode(
   const right = moving.position.x + width;
   const bottom = moving.position.y + height;
   const markdown = moving.data.kind === "markdown";
-  const freeform = moving.data.kind === "shape" || moving.data.kind === "text";
+  const freeform =
+    moving.data.kind === "shape" ||
+    moving.data.kind === "text" ||
+    moving.data.kind === "image" ||
+    moving.data.kind === "frame";
   // A resize handle controls one edge on each axis at most.
   const snapX =
     Boolean(sides.left) !== Boolean(sides.right)
@@ -109,6 +155,7 @@ export function snapResizedNode(
           freeform ? 40 : markdown ? 240 : 280,
           6 / scale,
           frame,
+          layout,
         )
       : undefined;
   const snapY =
@@ -122,6 +169,7 @@ export function snapResizedNode(
           freeform ? 40 : markdown ? 140 : 180,
           6 / scale,
           frame,
+          layout,
         )
       : undefined;
 
@@ -158,8 +206,9 @@ export function snapResizedNode(
 
   const padding = 8 / scale;
   const guides: AlignmentGuide[] = [];
-  if (snapX) {
+  if (snapX && snapX.locked !== false) {
     guides.push({
+      ...(snapX.grid ? { kind: "grid" as const } : {}),
       axis: "x",
       coordinate: snapX.coordinate,
       from: snapX.frame
@@ -170,8 +219,9 @@ export function snapResizedNode(
         : Math.max(y + nextHeight, snapX.target.bottom) + padding,
     });
   }
-  if (snapY) {
+  if (snapY && snapY.locked !== false) {
     guides.push({
+      ...(snapY.grid ? { kind: "grid" as const } : {}),
       axis: "y",
       coordinate: snapY.coordinate,
       from: snapY.frame

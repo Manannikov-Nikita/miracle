@@ -13,6 +13,7 @@ import {
   ProjectSync,
   ProjectSyncContext,
 } from "../src/client/agents/ProjectSync";
+import { slideTextEditEvent } from "../src/client/board/slide-text-edit";
 import BoardWorkspace from "../src/client/board/BoardWorkspace";
 import { findSearchMatch } from "../src/shared/workspace-search";
 
@@ -775,10 +776,14 @@ describe("presentation workspace routing", () => {
           position: { x: 620, y: 390 },
         });
       else expect(text.dragHandle).toBe(".board-text-content");
+      if (kind === "presentation") {
+        expect(panel.querySelector('[aria-label="Свойства блока"]')).toBeNull();
+        await toggleDeckProperties();
+      }
       const inspector = panel.querySelector('[aria-label="Свойства блока"]')!;
       expect(
         inspector.querySelector('[aria-label="Текст блока"]'),
-      ).not.toBeNull();
+      ).toBeNull();
       await act(async () => {
         inspector
           .querySelector<HTMLButtonElement>('[aria-label="Жирный"]')!
@@ -858,9 +863,7 @@ describe("presentation workspace routing", () => {
           slideId: "first",
           position: { x: 710, y: 360 },
         });
-      expect(
-        panel.querySelector('[aria-label="Свойства блока"]'),
-      ).not.toBeNull();
+      expect(!!panel.querySelector('[aria-label="Свойства блока"]')).toBe(kind === "board");
       await act(async () => {
         panel
           .querySelector<HTMLButtonElement>(
@@ -1105,6 +1108,45 @@ describe("presentation workspace routing", () => {
     },
   );
 
+  it("moves a frame within the board pane without snapping to its own children", async () => {
+    const frame: BoardNode = {
+      ...note("source"),
+      data: {
+        kind: "frame",
+        title: "Frame",
+        frame: {
+          layout: "free",
+          background: "#ffffff",
+          childIds: ["child"],
+          padding: 10,
+          gap: 0,
+        },
+      },
+    };
+    const child = {
+      ...note("child"),
+      position: { x: 10, y: 10 },
+      width: 50,
+      height: 50,
+    };
+    board = {
+      ...board,
+      revision: board.revision + 1,
+      document: { ...board.document, nodes: [frame, child] },
+    };
+    await act(async () =>
+      project.emit({ id: 12, type: "board.updated", data: board }),
+    );
+    await act(async () => moveSource(7, 7, true));
+    const expected = [{ x: 7, y: 7 }, { x: 17, y: 17 }];
+    expect(flow.board.nodes!.map((node) => node.position)).toEqual(expected);
+    expect(host.querySelector(".board-alignment-guides")).toBeNull();
+    await act(async () => moveSource(7, 7, false));
+    await act(async () => vi.advanceTimersByTimeAsync(1200));
+    expect(board.document.nodes.map((node) => node.position)).toEqual(expected);
+    expect(writes).toEqual(["/api/boards/source-board"]);
+  });
+
   it("moves a static copy of rendered card content outside the clipped panes and clears it on Escape", async () => {
     const source = document.createElement("div");
     source.className = "react-flow__node react-flow__node-artifact";
@@ -1322,6 +1364,10 @@ describe("presentation workspace routing", () => {
     expect(project.context().boardEdges).toBeUndefined();
   });
 
+  async function toggleDeckProperties() {
+    await act(async () => host.querySelector<HTMLButtonElement>('.presentation-workspace button[aria-label="Свойства"]')!.click());
+  }
+
   async function clickDeckNode(modifiers: MouseEventInit = {}) {
     await act(async () => {
       flow.deck.onNodesChange!([
@@ -1336,18 +1382,96 @@ describe("presentation workspace routing", () => {
     });
   }
 
-  it("opens presentation block editing on click without stealing canvas focus", async () => {
+  it("saves visibility and snap independently and keeps the final drag preview", async () => {
+    await render("presentation");
+    const trigger = host.querySelector<HTMLButtonElement>('[aria-label="Сетка слайда"]')!;
+    const saveOptions = async (enableSnap: boolean) => {
+      await act(async () => trigger.click());
+      const dialog = document.querySelector<HTMLElement>('.presentation-grid-dialog')!;
+      expect(dialog).not.toBeNull();
+      const [show, snap] = dialog.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+      await act(async () => show.click());
+      if (enableSnap) await act(async () => snap.click());
+      await act(async () => {
+        dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+        await vi.advanceTimersByTimeAsync(1200);
+      });
+    };
+    const drag = (position: { x: number; y: number }, dragging: boolean) =>
+      flow.deck.onNodesChange!([{ type: "position", id: "first-note", position, dragging }]);
+
+    await saveOptions(false);
+    expect(host.querySelector('.presentation-grid-overlay')).not.toBeNull();
+    expect(deck.document.slides![0].grid).toMatchObject({ visible: true, snap: false });
+    expect(deck.document.nodes[0].position).toEqual({ x: 0, y: 0 });
+    await act(async () => drag({ x: 83, y: 63 }, true));
+    expect(flow.deck.nodes![0].position).toEqual({ x: 83, y: 63 });
+    await act(async () => drag({ x: 83, y: 63 }, false));
+
+    await saveOptions(true);
+    expect(host.querySelector('.presentation-grid-overlay')).toBeNull();
+    expect(deck.document.slides![0].grid).toMatchObject({ visible: false, snap: true });
+    await act(async () => drag({ x: 82, y: 62 }, true));
+    expect(flow.deck.nodes![0].position).toEqual({ x: 80, y: 60 });
+    expect(host.querySelector('.presentation-grid-snap')).not.toBeNull();
+    await act(async () => {
+      drag({ x: 82, y: 62 }, false);
+      await vi.advanceTimersByTimeAsync(1200);
+    });
+    expect(host.querySelector('.presentation-grid-snap')).toBeNull();
+    expect(deck.document.nodes[0].position).toEqual({ x: 80, y: 60 });
+    expect(deck.document.slides![1].grid).toBeUndefined();
+    expect(board.document.nodes[0].position).toEqual({ x: 0, y: 0 });
+  });
+
+  it("adds a layout from the slide menu and keeps the plus button for a blank slide", async () => {
+    await render("presentation");
+    const trigger = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Действия со слайдом"]',
+    )!;
+    await act(async () => trigger.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
+    ));
+    const cover = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      (item) => item.textContent?.trim() === "Обложка",
+    );
+    expect(cover).toBeDefined();
+    await act(async () => {
+      cover!.click();
+      await vi.advanceTimersByTimeAsync(1200);
+    });
+    const newSlide = deck.document.slides!.at(-1)!;
+    expect(newSlide.title).toBe("Обложка");
+    expect(host.querySelector('button[title="Обложка"]')?.getAttribute("aria-current")).toBe("true");
+    const blocks = deck.document.nodes.filter((node) => node.slideId === newSlide.id);
+    expect(blocks.map((node) => node.data.kind)).toEqual(["frame", "text", "text"]);
+    expect(blocks[0].data.frame?.childIds).toEqual(blocks.slice(1).map((node) => node.id));
+
+    const plus = host.querySelector<HTMLButtonElement>('button[aria-label="Добавить слайд"]')!;
+    await act(async () => {
+      plus.click();
+      await vi.advanceTimersByTimeAsync(1200);
+    });
+    expect(deck.document.slides!.length).toBe(4);
+    expect(deck.document.nodes.some((node) => node.slideId === deck.document.slides!.at(-1)?.id)).toBe(false);
+  });
+
+  it("selects slide blocks without opening properties and keeps a manually opened panel visible", async () => {
     await render("presentation");
     const workspace = host.querySelector<HTMLElement>(
       '[aria-label="Презентация"]',
     )!;
     await act(async () => workspace.focus());
     await clickDeckNode();
-    expect(host.querySelector('[aria-label="Свойства блока"]')).not.toBeNull();
-    expect(
-      host.querySelector<HTMLTextAreaElement>('[aria-label="Текст заметки"]')
-        ?.value,
-    ).toBe("Independent context");
+    expect(host.querySelector('[aria-label="Свойства блока"]')).toBeNull();
+    expect(document.activeElement).toBe(workspace);
+    await toggleDeckProperties();
+    await clickDeckNode();
+    const inspector = host.querySelector('[aria-label="Свойства блока"]')!;
+    expect(inspector.querySelector('[aria-label="Текст заметки"]')).toBeNull();
+    const title = inspector.querySelector<HTMLInputElement>("input");
+    expect(title?.labels?.[0]?.textContent?.trim()).toBe("Название");
+    expect(title?.value).toBe("first-note");
     expect(document.activeElement).toBe(workspace);
   });
 
@@ -1373,11 +1497,34 @@ describe("presentation workspace routing", () => {
           .dispatchEvent(new Event("pointerdown", { bubbles: true }));
       });
       await clickDeckNode();
-      expect(
-        host.querySelector('[aria-label="Свойства блока"]'),
-      ).not.toBeNull();
+      expect(host.querySelector('[aria-label="Свойства блока"]')).toBeNull();
+      expect(host.querySelector<HTMLButtonElement>('.presentation-workspace button[aria-label="Свойства"]')!.disabled).toBe(false);
     },
   );
+
+  it("navigates and inserts slides with keyboard shortcuts scoped to the presentation editor", async () => {
+    await render("presentation");
+    const workspace = host.querySelector<HTMLElement>('[aria-label="Презентация"]')!;
+    const press = async (target: HTMLElement, key: string, ctrlKey = false) => {
+      const event = new KeyboardEvent("keydown", { key, ctrlKey, bubbles: true, cancelable: true });
+      await act(async () => { target.dispatchEvent(event); });
+      return event.defaultPrevented;
+    };
+    expect(await press(workspace, "PageDown")).toBe(true);
+    expect(flow.deck.nodes?.map((node) => node.id)).toEqual(["second-note"]);
+    expect(await press(workspace, "PageUp")).toBe(true);
+    expect(flow.deck.nodes?.map((node) => node.id)).toEqual(["first-note"]);
+    const field = document.createElement("textarea");
+    workspace.append(field);
+    expect(await press(field, "m", true)).toBe(false);
+    expect(await press(workspace, "m", true)).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1200); });
+    expect(deck.document.slides).toHaveLength(3);
+    await render("board");
+    const canvas = host.querySelector<HTMLElement>('[aria-label="Аналитическая доска"]')!;
+    expect(await press(canvas, "m", true)).toBe(false);
+    expect(await press(canvas, "PageDown")).toBe(false);
+  });
 
   it.each(["Backspace", "Delete"])(
     "%s removes the clicked slide block, preserving other slides and the board",
@@ -1407,12 +1554,13 @@ describe("presentation workspace routing", () => {
     await clickDeckNode({ shiftKey: true });
     expect(host.querySelector('[aria-label="Свойства блока"]')).toBeNull();
     await clickDeckNode();
-    const text = host.querySelector<HTMLTextAreaElement>(
-      '[aria-label="Текст заметки"]',
+    await toggleDeckProperties();
+    const title = host.querySelector<HTMLInputElement>(
+      '[aria-label="Свойства блока"] input',
     )!;
     await act(async () => {
-      text.focus();
-      text.dispatchEvent(
+      title.focus();
+      title.dispatchEvent(
         new KeyboardEvent("keydown", { key: "Backspace", bubbles: true }),
       );
     });
@@ -1430,21 +1578,67 @@ describe("presentation workspace routing", () => {
     expect(deck.document.nodes).toHaveLength(2);
   });
 
-  it("saves presentation text from the inspector and protects an agent-locked block", async () => {
+  it("adds a manual table to the current slide from its toolbar", async () => {
+    await render("presentation");
+    const button = host.querySelector<HTMLButtonElement>('.presentation-workspace [aria-label="Добавить таблицу"]')!;
+    await act(async () => { button.click(); await vi.advanceTimersByTimeAsync(1200); });
+    expect(deck.document.nodes.at(-1)).toMatchObject({
+      slideId: "first", data: { kind: "table", visualTable: { rows: expect.any(Array) } },
+    });
+  });
+  it("moves focus into the selected slide text on Enter and leaves typing to the editor", async () => {
     await render("presentation");
     await clickDeckNode();
-    const text = host.querySelector<HTMLTextAreaElement>(
-      '[aria-label="Текст заметки"]',
+    const workspace = host.querySelector<HTMLElement>(".presentation-workspace")!;
+    // This suite mocks React Flow. Supply the selected artifact's focus entry.
+    const card = document.createElement("article");
+    card.className = "board-artifact-selected";
+    const entry = card.appendChild(document.createElement("div"));
+    entry.dataset.slideText = "true";
+    const startEditing = vi.fn();
+    entry.addEventListener(slideTextEditEvent, startEditing);
+    workspace.querySelector(".board-canvas")!.append(card);
+    workspace.focus();
+    const key = () => new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    const start = key();
+    await act(async () => { workspace.dispatchEvent(start); });
+    expect(start.defaultPrevented).toBe(true);
+    expect(startEditing).toHaveBeenCalledOnce();
+    const input = entry.appendChild(document.createElement("textarea"));
+    input.focus();
+    const newline = key();
+    await act(async () => { input.dispatchEvent(newline); });
+    expect(newline.defaultPrevented).toBe(false);
+    const backspace = new KeyboardEvent("keydown", {
+      key: "Backspace",
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => input.dispatchEvent(backspace));
+    expect(backspace.defaultPrevented).toBe(false);
+    expect(flow.deck.nodes?.map((node) => node.id)).toEqual(["first-note"]);
+    expect(document.activeElement).toBe(input);
+  });
+
+  it("saves a presentation block name and protects an agent-locked block", async () => {
+    await render("presentation");
+    await clickDeckNode();
+    await toggleDeckProperties();
+    const title = host.querySelector<HTMLInputElement>(
+      '[aria-label="Свойства блока"] input',
     )!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(
-        HTMLTextAreaElement.prototype,
+        HTMLInputElement.prototype,
         "value",
-      )!.set!.call(text, "Updated slide content");
-      text.dispatchEvent(new Event("input", { bubbles: true }));
+      )!.set!.call(title, "Updated block name");
+      title.dispatchEvent(new Event("input", { bubbles: true }));
       await vi.advanceTimersByTimeAsync(1200);
     });
-    expect(deck.document.nodes[0].data.text).toBe("Updated slide content");
+    expect(deck.document.nodes[0].data).toMatchObject({
+      title: "Updated block name",
+      text: "Independent context",
+    });
     await act(async () => {
       project.emit({
         id: 20,
@@ -1461,7 +1655,7 @@ describe("presentation workspace routing", () => {
         },
       });
     });
-    expect(text.readOnly).toBe(true);
+    expect(title.readOnly).toBe(true);
     await act(async () => {
       const workspace = host.querySelector<HTMLElement>(
         '[aria-label="Презентация"]',

@@ -1,3 +1,4 @@
+import { getBoardFrame } from "../../shared/board-frames";
 import { Position, type Node } from "@xyflow/react";
 import type {
   BoardDocument,
@@ -23,9 +24,26 @@ export function toBoardFlow(
   document: BoardDocument,
   selected: ReadonlySet<string>,
 ) {
-  const nodes: BoardCanvasNode[] = document.nodes.map((node) =>
-    toArtifactFlowNode(node, selected),
+  const parents = new Map(
+    document.nodes.flatMap((node) =>
+      (getBoardFrame(node.data)?.childIds ?? []).map(
+        (id) => [id, node.id] as const,
+      ),
+    ),
   );
+  const nodes: BoardCanvasNode[] = document.nodes.map((node) => {
+    const flow = toArtifactFlowNode(node, selected);
+    if (node.data.kind !== "frame") return flow;
+    // React Flow raises selected nodes by 1000. Keep nested backgrounds
+    // above their ancestors even while an ancestor is selected.
+    let depth = 0;
+    let parent = parents.get(node.id);
+    while (parent && depth < document.nodes.length) {
+      depth++;
+      parent = parents.get(parent);
+    }
+    return { ...flow, zIndex: -1024 * (document.nodes.length - depth) };
+  });
   const used = new Set(nodes.map((node) => node.id));
   const endpoint = (edge: BoardEdge, end: "source" | "target") => {
     const point = edge[end === "source" ? "sourcePoint" : "targetPoint"];

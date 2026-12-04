@@ -1,3 +1,4 @@
+import type { BoardFrame } from "./board-frames.js";
 import type { BoardImage } from "./board-images.js";
 import type { ChartMarkStyle, ChartMarkRule } from "./chart-mark-style.js";
 import type { DateRangeOptions, DateBatchProgress } from "./date-batch.js";
@@ -15,7 +16,7 @@ import type { VisualTableSpec } from "./visual-table.js";
 export type { ShapeKind, ShapeSpec } from "./shapes.js";
 export type { TextStyleSpec } from "./text-style.js";
 export type { TableSpec, TableColumnOptions } from "./tableTypes.js";
-export type Engine = "clickhouse" | "trino";
+export type Engine = "clickhouse" | "trino" | "duckdb";
 export interface ClickHouseOptions {
   requestTimeoutMs?: number;
   compression?: boolean;
@@ -62,7 +63,7 @@ export interface Connection {
 }
 export interface ConnectionInput {
   name: string;
-  engine: Engine;
+  engine: Exclude<Engine, "duckdb">;
   url: string;
   username: string;
   password?: string;
@@ -191,12 +192,15 @@ export interface ChartSpec {
   numberFormat?: "auto" | "integer" | "decimal" | "percent" | "compact";
   sort?: "none" | "asc" | "desc";
 }
-export interface BoardNodeData {
+type ArtifactKind =
+  "result" | "note" | "markdown" | "shape" | "text" | "image" | "table";
+export type BoardNodeData = BoardArtifactFields &
+  ({ kind: "frame"; frame: BoardFrame } | { kind: ArtifactKind });
+interface BoardArtifactFields {
   title: string;
   subtitle?: string;
   titleFontSize?: number;
   subtitleFontSize?: number;
-  kind: "result" | "note" | "markdown" | "shape" | "text" | "image" | "table";
   visualTable?: VisualTableSpec;
   visualTableEnabled?: boolean;
   image?: BoardImage;
@@ -213,6 +217,10 @@ export interface BoardNodeData {
   table?: TableSpec;
   [key: string]: unknown;
 }
+export type BoardArtifactEdit = Partial<BoardArtifactFields> & {
+  kind?: never;
+  frame?: never;
+};
 export interface BoardNode {
   id: string;
   slideId?: string;
@@ -251,10 +259,23 @@ export interface BoardEdge {
   appearance?: BoardEdgeAppearance;
 }
 export type BoardKind = "board" | "presentation";
+export interface PresentationGrid {
+  columns: number;
+  marginX: number;
+  marginY: number;
+  gutter: number;
+  rowStep: number;
+  visible: boolean;
+  snap: boolean;
+}
 export interface PresentationSlide {
   id: string;
   title: string;
   background: string;
+  backgroundGradient?: { endColor: string; angle?: number } | null;
+  grid?: PresentationGrid;
+  speakerNotes?: string;
+  skipped?: boolean;
 }
 export interface BoardDocument {
   schemaVersion: 1;

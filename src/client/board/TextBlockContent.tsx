@@ -6,30 +6,28 @@ import {
   type SyntheticEvent,
 } from "react";
 import { resolveTextStyle, type TextStyleSpec } from "../../shared/text-style";
+import { fontFamilies } from "./text-fonts";
 import "./text-block.css";
 
-const fontFamilies = {
-  sans: 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
-  serif: 'Georgia, "Times New Roman", serif',
-  mono: '"JetBrains Mono", "SFMono-Regular", Consolas, monospace',
-};
 const stopPropagation = (event: SyntheticEvent) => event.stopPropagation();
 
 export default function TextBlockContent({
   text,
   textStyle,
   editable,
+  active = false,
   onChange,
 }: {
   text: string;
   textStyle?: TextStyleSpec;
   editable: boolean;
+  active?: boolean;
   onChange: (text: string) => void;
 }) {
   const spec = resolveTextStyle(textStyle);
   const [editing, setEditing] = useState(false);
   const editor = useRef<HTMLTextAreaElement>(null);
-  const isEditing = editable && editing;
+  const isEditing = editable && (editing || active);
 
   useLayoutEffect(() => {
     if (!editable) setEditing(false);
@@ -47,7 +45,11 @@ export default function TextBlockContent({
     fit();
     const observer = new ResizeObserver(fit);
     if (input.parentElement) observer.observe(input.parentElement);
-    return () => observer.disconnect();
+    document.fonts?.addEventListener("loadingdone", fit);
+    return () => {
+      observer.disconnect();
+      document.fonts?.removeEventListener("loadingdone", fit);
+    };
   }, [isEditing, text, spec.fontSize, spec.fontFamily, spec.bold, spec.italic]);
 
   const appearance: CSSProperties = {

@@ -248,6 +248,38 @@ describe("independent edits during agent work", () => {
     await act(async () => store.undo());
     expect(store.board?.document).toEqual(documentWith("agent", "B"));
   });
+  it("restores and edits a 0.16 draft containing unrelated frame metadata", async () => {
+    await act(async () => root.unmount());
+    const draft = documentWith("restored", "B");
+    draft.nodes[0].data = {
+      ...draft.nodes[0].data,
+      kind: "note",
+      frame: { width: 200 },
+    };
+    localStorage.setItem(
+      "miracle:board-draft:workspace:board",
+      JSON.stringify({ baseRevision: remote.revision, document: draft }),
+    );
+    root = createRoot(host);
+    await act(async () =>
+      root.render(
+        createElement(
+          ProjectSyncContext.Provider,
+          { value: project },
+          createElement(Workspace),
+        ),
+      ),
+    );
+    expect(store.board?.document.nodes[0].data).toEqual(draft.nodes[0].data);
+    const edited = structuredClone(store.board!.document);
+    edited.nodes[0].data.text = "restored and edited";
+    await act(async () => store.change(edited));
+    expect(store.board?.document.nodes[0].data).toMatchObject({
+      text: "restored and edited",
+      frame: { width: 200 },
+    });
+  });
+
   it("never rebases a stale restored draft against an unknown original base", async () => {
     await act(async () => root.unmount());
     remote = {
