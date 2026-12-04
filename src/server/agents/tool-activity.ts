@@ -1,3 +1,8 @@
+import {
+  boardValidationSummary,
+  isBoardValidationTool,
+} from "./tool-diagnostics.js";
+
 export interface MiracleToolSummary {
   summary?: string;
   resources?: { id: string; label: string }[];
@@ -157,12 +162,26 @@ export function miracleToolSummary(
   }
 }
 
-export function miracleToolFailure(error: unknown): string {
+const boardFailureHints = new Map([
+  ["BOARD_RESIZE_DIMENSIONS", "Для resize укажите width или height."],
+  ["BOARD_ITEM_NOT_FOUND", "Проверьте ID объекта через read_board_scene."],
+  ["BOARD_ITEMS_REQUIRED", "Укажите nodeIds или edgeIds для чтения объектов."],
+  ["BOARD_REVISION_REQUIRED", "Передайте revision из первой страницы."],
+  ["BOARD_SLIDE_MISMATCH", "Выберите блоки одного слайда."],
+]);
+
+export function miracleToolFailure(error: unknown, name: string): string {
+  const code = record(error)?.code;
+  if (isBoardValidationTool(name)) {
+    const summary =
+      boardValidationSummary(error) ??
+      (typeof code === "string" ? boardFailureHints.get(code) : undefined);
+    if (summary) return summary;
+  }
   // Never persist the service/validation message: it can contain SQL, tokens,
   // connection URLs or the values rejected by a schema.
   if (error instanceof Error && error.name === "ZodError")
     return "Некорректные параметры действия";
-  const code = record(error)?.code;
   if (code === "REVISION_CONFLICT")
     return "Объект изменился; нужно прочитать его заново";
   if (code === "ENTITY_AGENT_LOCKED") return "Объект занят другой задачей";

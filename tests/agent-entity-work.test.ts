@@ -9,6 +9,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify from "fastify";
+import Ajv2020 from "ajv/dist/2020";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Database, migrate } from "../src/server/db";
 import { SecretBox } from "../src/server/secrets";
@@ -186,6 +187,56 @@ it("locks only claimed blocks and incident edges, then releases them on completi
       .filter((e) => e.type === "agent.work")
       .at(-1)?.data,
   ).toEqual({ locks: [] });
+});
+
+it("reports the missing boardId on a child claim and requires it in tool discovery", async () => {
+  const active = await start();
+  const tool = manager
+    .availableTools(active)
+    .find((item) => item.name === "begin_entity_work")!;
+  const validate = new Ajv2020({
+    strict: false,
+    validateFormats: false,
+  }).compile(tool.inputSchema);
+  const boardId = randomUUID();
+  for (const kind of ["board-node", "board-edge", "board-slide"]) {
+    const entities = [{ kind, id: "target" }];
+    await expect(call("begin_entity_work", { entities })).rejects.toMatchObject(
+      {
+        issues: [expect.objectContaining({ path: ["entities", 0, "boardId"] })],
+      },
+    );
+    expect(validate({ entities })).toBe(false);
+    expect(validate({ entities: [{ kind, id: "target", boardId }] })).toBe(
+      true,
+    );
+  }
+  expect(validate({ entities: [{ kind: "board", id: boardId }] })).toBe(true);
+  expect(store.work.snapshot().locks).toEqual([]);
+});
+
+it("keeps board claim receipts small and distinguishes lock revisions from editable board revisions", async () => {
+  const base = board();
+  await start({ boardId: base.id });
+  const entities = [{ kind: "board-node", boardId: base.id, id: "a" }];
+  const claim = await call("begin_entity_work", { entities });
+  expect(claim).toEqual({
+    compact: true,
+    lockRevision: expect.any(Number),
+    requestedCount: 1,
+    heldByCaller: { "board-node": 1, "board-edge": 1 },
+  });
+  const details = await call("begin_entity_work", {
+    entities,
+    response: "locks",
+  });
+  expect(details).toEqual({
+    revision: expect.any(Number),
+    locks: store.work.snapshot().locks,
+  });
+  expect(await call("end_entity_work", { entities })).toMatchObject({
+    heldByCaller: {},
+  });
 });
 
 it("rebases agent patches on their historical base and reads stable board pages", async () => {
@@ -797,6 +848,7 @@ it("acknowledges committed high-fanout claims and releases without sending unrel
   expect(store.work.snapshot().locks).toHaveLength(723);
   const small = await call("end_entity_work", {
     entities: targets.slice(0, 2),
+    response: "locks",
   });
   expect(small).toMatchObject({
     revision: expect.any(Number),

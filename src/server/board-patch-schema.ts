@@ -1,0 +1,211 @@
+import { z } from "zod";
+import {
+  boardDocumentSchema,
+  presentationSlideSchema,
+} from "../shared/board-schema.js";
+import { PRESENTATION_MAX_SLIDES } from "../shared/presentation.js";
+import { PRESENTATION_LAYOUTS } from "../shared/presentation-layouts.js";
+
+const node = boardDocumentSchema.shape.nodes.element.shape;
+const edge = boardDocumentSchema.shape.edges.element.shape;
+const slide = presentationSlideSchema.shape;
+
+export const nodePatchSchema = z.strictObject({
+  position: z.object({ x: z.number(), y: z.number() }).optional(),
+  width: z.number().optional(),
+  height: z.number().optional(),
+  data: z.record(z.string(), z.unknown()).optional(),
+});
+
+export const edgePatchSchema = z.strictObject({
+  label: edge.label,
+  labelPosition: edge.labelPosition.nullable(),
+  appearance: edge.appearance,
+  source: edge.source.nullable(),
+  target: edge.target.nullable(),
+  sourcePoint: edge.sourcePoint.nullable(),
+  targetPoint: edge.targetPoint.nullable(),
+  sourceHandle: edge.sourceHandle.nullable(),
+  targetHandle: edge.targetHandle.nullable(),
+  bend: edge.bend
+    .nullable()
+    .describe(
+      "Offset from the endpoint midpoint. Null restores automatic routing.",
+    ),
+});
+
+export const slidePatchSchema = presentationSlideSchema
+  .omit({ id: true })
+  .partial();
+
+// Keep the required node envelope and scalar constraints in the tool catalog.
+// Detailed chart, frame and presentation settings are discovered through their guides.
+const artifact = node.data.options[0];
+const settings = z.object({});
+const uuid = z.string();
+const grid = z.object({});
+const slideInput = presentationSlideSchema.extend({ grid: grid.optional() });
+const nodeData = artifact.extend({
+  kind: z.enum([...artifact.shape.kind.options, "frame"]),
+  frame: z.unknown().optional(),
+  chart: settings.optional(),
+  customChart: settings.optional(),
+  image: settings.optional(),
+  shape: settings.optional(),
+  textStyle: settings.optional(),
+  table: settings.optional(),
+  visualTable: settings.optional(),
+  source: settings.optional(),
+  resultSetId: uuid.optional(),
+});
+const editableData = nodeData.partial();
+const newNodeData = z.object({});
+const nodeInput = z.object({ ...node, data: newNodeData });
+const nodeUpdate = nodePatchSchema.extend({
+  position: node.position.optional(),
+  width: node.width,
+  height: node.height,
+  data: editableData.optional(),
+});
+const edgeInput = z
+  .object(edge)
+  .describe("Use source or sourcePoint, and target or targetPoint.");
+const operation = <T extends string, S extends z.ZodRawShape>(
+  type: T,
+  fields: S,
+) => z.strictObject({ type: z.literal(type), ...fields });
+
+const operations = z.discriminatedUnion("type", [
+  operation("add_node", { node: nodeInput }),
+  operation("update_node", { id: node.id, patch: nodeUpdate }),
+  operation("remove_node", { id: node.id }),
+  operation("add_edge", { edge: edgeInput }),
+  operation("update_edge", { id: edge.id, patch: edgePatchSchema }),
+  operation("remove_edge", { id: edge.id }),
+  operation("add_slide", {
+    slide: slideInput,
+    layout: z.enum(PRESENTATION_LAYOUTS).optional(),
+  }),
+  operation("update_slide", {
+    id: slide.id,
+    patch: slidePatchSchema.extend({ grid: grid.optional() }),
+  }),
+  operation("remove_slide", { id: slide.id }),
+  operation("reorder_slides", {
+    slideIds: slide.id.array().max(PRESENTATION_MAX_SLIDES),
+  }),
+]);
+
+export const boardPatchOperationType = z.enum(
+  operations.options.map((op) => op.shape.type.value),
+);
+
+// A later operation can complete an added item before the board is validated.
+const stagedItem = z.object({ id: node.id });
+const stagedNode = stagedItem.extend({ type: node.type });
+const operationList = z
+  .array(
+    z.union([
+      operations,
+      operation("add_node", { node: stagedNode }),
+      operation("add_edge", { edge: stagedItem }),
+    ]),
+  )
+  .max(200);
+
+const fields = z
+  .registry<z.core.JSONSchemaMeta>()
+  .add(uuid, { id: "uuid", format: "uuid" })
+  .add(node.id, { id: "itemId" })
+  .add(edge.sourcePoint.unwrap(), { id: "point" })
+  .add(edge.appearance.unwrap(), { id: "appearance" })
+  .add(edge.sourceHandle.unwrap(), { id: "handle" })
+  .add(grid, {
+    id: "grid",
+    description: "See presentation_guide section grid.",
+  })
+  .add(slide.backgroundGradient, { id: "gradient" })
+  .add(node.position, { id: "position" })
+  .add(editableData, { id: "nodeData" })
+  .add(newNodeData, { $ref: "#/$defs/nodeData", required: ["kind", "title"] })
+  .add(operations, { id: "operation" })
+  .add(operationList, {
+    if: { maxItems: 1 },
+    then: { items: { $ref: "#/$defs/operation" } },
+  })
+  .add(nodeInput, {
+    description:
+      "Complete nodes need position and data.kind/title. Include shape/image/visualTable/frame settings for those block kinds.",
+  })
+  .add(edgeInput, {
+    description: edgeInput.description,
+    allOf: ["source", "target"].map((end) => ({
+      oneOf: [{ required: [end] }, { required: [end + "Point"] }],
+    })),
+  })
+  .add(nodeData.shape.chart, {
+    description: "Complete chart; see chart_guide section schema.",
+  })
+  .add(edgePatchSchema.shape.bend, {
+    description: edgePatchSchema.shape.bend.description,
+  });
+
+export const boardPatchInputSchema = z.toJSONSchema(
+  z.strictObject({
+    id: uuid,
+    baseRevision: z.number().int().nonnegative(),
+    mutationId: uuid,
+    name: z.string().trim().min(1).max(200).optional(),
+    response: z.enum(["compact", "document"]).optional(),
+    operations: operationList,
+  }),
+  { io: "input", metadata: fields },
+);
+
+export class BoardPatchTargetError extends Error {
+  readonly code = "BOARD_PATCH_TARGET_NOT_FOUND";
+  readonly statusCode = 404;
+
+  constructor(index: number, kind: "node" | "edge" | "slide") {
+    const reason = {
+      node: "блок не найден",
+      edge: "связь не найдена",
+      slide: "слайд не найден",
+    };
+    super(
+      `operations[${index}].id — ${reason[kind]}. Проверьте ID через read_board_scene.`,
+    );
+  }
+}
+
+/** Keep the request location when validating an individual operation field. */
+export function parseBoardPatchField<T>(
+  schema: z.ZodType<T>,
+  input: unknown,
+  path: PropertyKey[],
+): T {
+  const value = schema.safeParse(input);
+  if (value.success) return value.data;
+  throw new z.ZodError(
+    value.error.issues.map((issue) => {
+      if (
+        issue.code === "unrecognized_keys" &&
+        !issue.path.length &&
+        schema instanceof z.ZodObject
+      ) {
+        const fields = Object.keys(schema.shape).join(", ");
+        return {
+          code: "custom" as const,
+          params: { publicBoardRule: true },
+          path,
+          message:
+            `Допустимые поля — ${fields}.` +
+            (schema === nodePatchSchema
+              ? " Название блока задайте в patch.data.title."
+              : ""),
+        };
+      }
+      return { ...issue, path: [...path, ...issue.path] };
+    }),
+  );
+}

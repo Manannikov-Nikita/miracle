@@ -2,12 +2,18 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
   boardDocumentSchema,
-  boardEdgeAppearanceSchema,
-  boardEdgePointSchema,
   boardKindSchema,
   presentationSlideSchema,
   sourceSchema,
 } from "./validation.js";
+import {
+  BoardPatchTargetError,
+  boardPatchOperationType,
+  parseBoardPatchField,
+  nodePatchSchema,
+  edgePatchSchema,
+  slidePatchSchema,
+} from "./board-patch-schema.js";
 import { ProjectStore, problem, hash } from "./project-store.js";
 import {
   boardChangedEntities,
@@ -61,6 +67,11 @@ import type {
 
 const name = z.string().trim().min(1).max(200);
 const slideId = presentationSlideSchema.shape.id;
+// Nodes and edges may be completed by later operations in the atomic batch.
+const newBoardItem = z.looseObject({ id: slideId });
+const patchDocumentNodes = z.object({
+  document: z.object({ nodes: boardDocumentSchema.shape.nodes }),
+});
 const queryDto = (r: any): QueryDocument => ({
   id: r.id,
   name: r.name,
@@ -77,6 +88,49 @@ function withNewChartSize(node: BoardNode): BoardNode {
     height = DEFAULT_CHART_SIZE.height,
   } = node;
   return { ...node, width, height };
+}
+
+// A content edit is validated after merging the batch. Attribute final entity
+// fields back to the submitted payload only when that operation supplied them.
+function boardPatchIssuePath(
+  path: PropertyKey[],
+  document: BoardDocument,
+  operations: Record<string, unknown>[],
+  additions: WeakMap<object, number>,
+): PropertyKey[] {
+  const [root, collection, index, ...fields] = path;
+  if (
+    root !== "document" ||
+    typeof index !== "number" ||
+    !(
+      collection === "nodes" ||
+      collection === "edges" ||
+      collection === "slides"
+    )
+  )
+    return path;
+  const item = document[collection]?.[index];
+  if (!item) return path;
+  const kind = collection.slice(0, -1);
+  const addedAt = additions.get(item);
+  for (let i = operations.length - 1; i >= 0; i--) {
+    const op = operations[i];
+    if (i === addedAt) return ["operations", i, kind, ...fields];
+    if (op.type !== "update_" + kind || op.id !== item.id || !op.patch)
+      continue;
+    const patch = op.patch as Record<string, unknown>;
+    // Node data merges one level deep. Settings such as data.shape are replaced whole.
+    const [field, dataField] = fields;
+    if (typeof field !== "string" || !Object.hasOwn(patch, field)) continue;
+    if (
+      field === "data" &&
+      typeof dataField === "string" &&
+      (!patch.data || !Object.hasOwn(patch.data, dataField))
+    )
+      continue;
+    return ["operations", i, "patch", ...fields];
+  }
+  return path;
 }
 
 function checkBoardSize(document: BoardDocument) {
@@ -758,6 +812,12 @@ export class WorkspaceOperations {
     return this.store.once(`board-operations:${id}`, b.mutationId, b, () => {
       const base = this.boardAtRevision(id, b.baseRevision);
       const document = structuredClone(base.document);
+      // Remember the actual item even when several additions use the same ID.
+      const additions = new WeakMap<object, number>();
+      const append = <T extends object>(items: T[], item: T, index: number) => {
+        additions.set(item, index);
+        items.push(item);
+      };
       const slides = () => {
         if (!document.slides)
           throw problem(
@@ -766,38 +826,48 @@ export class WorkspaceOperations {
           );
         return document.slides;
       };
-      for (const op of b.operations) {
-        const key = typeof op.id === "string" ? op.id : "";
-        switch (op.type) {
+      for (const [index, op] of b.operations.entries()) {
+        const field = <T>(key: string, schema: z.ZodType<T>): T =>
+          parseBoardPatchField(schema, op[key], ["operations", index, key]);
+        const type = field("type", boardPatchOperationType);
+        const key =
+          type.startsWith("update_") || type.startsWith("remove_")
+            ? field("id", slideId)
+            : "";
+        switch (type) {
           case "add_slide": {
             const list = slides();
-            const slide = presentationSlideSchema.parse(op.slide);
+            const slide = field("slide", presentationSlideSchema);
             if (list.some((item) => item.id === slide.id))
-              throw problem(400, "Слайд с таким id уже существует");
-            const layout = z
-              .enum(PRESENTATION_LAYOUTS)
-              .optional()
-              .parse(op.layout);
+              throw new z.ZodError([
+                {
+                  code: "custom",
+                  params: { publicBoardRule: true },
+                  path: ["operations", index, "slide", "id"],
+                  message: "Слайд с таким id уже существует",
+                },
+              ]);
+            const layout = field(
+              "layout",
+              z.enum(PRESENTATION_LAYOUTS).optional(),
+            );
             slide.grid ??= { ...DEFAULT_PRESENTATION_GRID };
-            list.push(slide);
+            append(list, slide, index);
             if (layout)
               document.nodes.push(...createPresentationLayout(layout, slide));
             break;
           }
           case "update_slide": {
             const slide = slides().find((item) => item.id === key);
-            if (!slide) throw problem(404, "Слайд не найден");
-            const patch = presentationSlideSchema
-              .omit({ id: true })
-              .partial()
-              .parse(op.patch);
+            if (!slide) throw new BoardPatchTargetError(index, "slide");
+            const patch = field("patch", slidePatchSchema);
             Object.assign(slide, patch);
             break;
           }
           case "remove_slide": {
             const existing = slides();
             if (!existing.some((item) => item.id === key))
-              throw problem(404, "Слайд не найден");
+              throw new BoardPatchTargetError(index, "slide");
             document.slides = existing.filter((item) => item.id !== key);
             document.nodes = document.nodes.filter(
               (node) => node.slideId !== key,
@@ -811,10 +881,10 @@ export class WorkspaceOperations {
             const existing = new Map(
               slides().map((slide) => [slide.id, slide]),
             );
-            const order = z
-              .array(slideId)
-              .max(PRESENTATION_MAX_SLIDES)
-              .parse(op.slideIds);
+            const order = field(
+              "slideIds",
+              z.array(slideId).max(PRESENTATION_MAX_SLIDES),
+            );
             if (
               order.length !== existing.size ||
               new Set(order).size !== order.length ||
@@ -825,20 +895,18 @@ export class WorkspaceOperations {
             break;
           }
           case "add_node":
-            document.nodes.push(withNewChartSize(op.node as BoardNode));
+            append(
+              document.nodes,
+              withNewChartSize(
+                field("node", newBoardItem) as unknown as BoardNode,
+              ),
+              index,
+            );
             break;
           case "update_node": {
             const node = document.nodes.find((n) => n.id === key);
-            if (!node) throw problem(404, "Блок не найден");
-            const patch = z
-              .object({
-                position: z.object({ x: z.number(), y: z.number() }).optional(),
-                width: z.number().optional(),
-                height: z.number().optional(),
-                data: z.record(z.string(), z.unknown()).optional(),
-              })
-              .strict()
-              .parse(op.patch);
+            if (!node) throw new BoardPatchTargetError(index, "node");
+            const patch = field("patch", nodePatchSchema);
             const data = { ...node.data, ...patch.data };
             const frame =
               hasBoardCardHeading(data) &&
@@ -853,45 +921,23 @@ export class WorkspaceOperations {
           }
           case "remove_node":
             if (!document.nodes.some((n) => n.id === key))
-              throw problem(404, "Блок не найден");
+              throw new BoardPatchTargetError(index, "node");
             document.nodes = document.nodes.filter((n) => n.id !== key);
             document.edges = document.edges.filter(
               (e) => e.source !== key && e.target !== key,
             );
             break;
           case "add_edge":
-            document.edges.push(op.edge as any);
+            append(
+              document.edges,
+              field("edge", newBoardItem) as BoardDocument["edges"][number],
+              index,
+            );
             break;
           case "update_edge": {
             const edge = document.edges.find((e) => e.id === key);
-            if (!edge) throw problem(404, "Связь не найдена");
-            const patch = z
-              .object({
-                label: z.string().max(500).optional(),
-                labelPosition: z
-                  .number()
-                  .finite()
-                  .min(0)
-                  .max(1)
-                  .nullable()
-                  .optional(),
-                appearance: boardEdgeAppearanceSchema.optional(),
-                source: z.string().min(1).max(200).nullable().optional(),
-                target: z.string().min(1).max(200).nullable().optional(),
-                sourcePoint: boardEdgePointSchema.nullable().optional(),
-                targetPoint: boardEdgePointSchema.nullable().optional(),
-                bend: boardEdgePointSchema.nullable().optional(),
-                sourceHandle: z
-                  .enum(["top", "right", "bottom", "left"])
-                  .nullable()
-                  .optional(),
-                targetHandle: z
-                  .enum(["top", "right", "bottom", "left"])
-                  .nullable()
-                  .optional(),
-              })
-              .strict()
-              .parse(op.patch);
+            if (!edge) throw new BoardPatchTargetError(index, "edge");
+            const patch = field("patch", edgePatchSchema);
             // Null clears optional geometry fields. The complete document
             // validates both ends before any write commits.
             Object.assign(
@@ -915,14 +961,31 @@ export class WorkspaceOperations {
       // Clean references to explicitly removed members before full-document
       // validation. Invalid new IDs still fail the relationship checks.
       // Validate individual node payloads before resolving their geometry.
-      document.nodes = boardDocumentSchema.shape.nodes.parse(document.nodes);
-      document.nodes = reconcileFrameNodes(base.document.nodes, document.nodes);
-      return this.updateBoard(id, {
-        baseRevision: b.baseRevision,
-        mutationId: b.mutationId,
-        name: b.name,
-        document,
-      });
+      try {
+        const nodes = patchDocumentNodes.parse({ document }).document.nodes;
+        return this.updateBoard(id, {
+          baseRevision: b.baseRevision,
+          mutationId: b.mutationId,
+          name: b.name,
+          document: {
+            ...document,
+            nodes: reconcileFrameNodes(base.document.nodes, nodes),
+          },
+        });
+      } catch (error) {
+        if (!(error instanceof z.ZodError)) throw error;
+        throw new z.ZodError(
+          error.issues.map((issue) => ({
+            ...issue,
+            path: boardPatchIssuePath(
+              issue.path,
+              document,
+              b.operations,
+              additions,
+            ),
+          })),
+        );
+      }
     });
   }
 }

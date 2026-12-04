@@ -236,9 +236,12 @@ it("discovers compact board tools and aligns painted geometry through actual MCP
       "cancel_board_task",
     ]),
   );
-  const patchSchema = catalog.result.tools.find(
+  const ops = catalog.result.tools.find(
     (tool: any) => tool.name === "board_patch",
-  ).inputSchema.properties.operations.items.properties.patch.properties;
+  ).inputSchema.$defs.operation.oneOf;
+  const patchSchema = ops.find(
+    (op: any) => op.properties.type.const === "update_edge",
+  ).properties.patch.properties;
   expect(patchSchema.bend).toBeDefined();
   expect(patchSchema.sourcePoint).toBeDefined();
   expect(patchSchema.sourceHandle).toBeDefined();
@@ -347,11 +350,18 @@ it("reads only requested board items and acknowledges patches without copying ot
     ["target"],
   );
   expect(JSON.stringify(items)).not.toContain("PRIVATE_OTHER_CONTENT");
+  const metadata = await agent.mcp("read_board", { id: board.id });
+  expect(metadata).toMatchObject({
+    name: "Bounded content",
+    revision: items.revision,
+    nodeCount: 2,
+    edgeCount: 0,
+  });
+  expect(metadata).not.toHaveProperty("readWith");
   const request = {
     id: board.id,
     baseRevision: items.revision,
     mutationId: randomUUID(),
-    response: "compact",
     operations: [
       {
         type: "update_node",
@@ -361,9 +371,12 @@ it("reads only requested board items and acknowledges patches without copying ot
     ],
   };
   const receipt = await agent.mcp("board_patch", request);
-  expect(receipt).toMatchObject({ id: board.id, revision: items.revision + 1 });
-  expect(receipt.document).toBeUndefined();
-  expect(Buffer.byteLength(JSON.stringify(receipt))).toBeLessThan(2048);
+  expect(receipt).toEqual({
+    compact: true,
+    id: board.id,
+    name: "Bounded content",
+    revision: items.revision + 1,
+  });
   expect(await agent.mcp("board_patch", request)).toEqual(receipt);
   const actual = await s.request("GET", `/api/boards/${board.id}`);
   expect(actual.document.nodes[0].data.text).toBe("updated");
@@ -555,12 +568,14 @@ it("exposes chart appearance and geometry controls through the actual MCP discov
   const patchTool = result.tools.find(
     (tool: any) => tool.name === "board_patch",
   );
-  const patch =
-    patchTool.inputSchema.properties.operations.items.properties.patch
-      .properties;
+  const patch = patchTool.inputSchema.$defs.operation.oneOf.find(
+    (op: any) => op.properties.type.const === "update_node",
+  ).properties.patch.properties;
   expect(patch.width.type).toBe("number");
   expect(patch.height.type).toBe("number");
-  expect(patch.data.properties.chart.description).toContain("chart_guide");
+  expect(
+    patchTool.inputSchema.$defs.nodeData.properties.chart.description,
+  ).toContain("chart_guide");
   const { schema: chart } = await agent.mcp("chart_guide", {
     section: "schema",
   });
@@ -755,7 +770,15 @@ it("round-trips chart controls, resets and proportional sizes through MCP withou
     ],
   });
   expect(invalid.status).toBe(200);
-  expect(((await invalid.json()) as any).result.isError).toBe(true);
+  const rejected = ((await invalid.json()) as any).result;
+  expect(rejected.isError).toBe(true);
+  expect(JSON.parse(rejected.content[0].text)).toMatchObject({
+    code: "VALIDATION_ERROR",
+    error: expect.stringContaining(
+      "operations[0].patch.data.chart.seriesColors[*]",
+    ),
+  });
+  expect(rejected.content[0].text).not.toContain("bad");
   expect(
     await agent.mcp("read_board", { id: board.id, format: "document" }),
   ).toEqual(reread);
@@ -1425,12 +1448,24 @@ it("acknowledges large committed mutations and rereads exact documents through b
     revision: 2,
     compact: true,
   });
+  const fallback = await agent.mcp("read_board", {
+    id: board.id,
+    format: "document",
+  });
+  expect(fallback.readWith).toEqual({
+    tool: "read_board",
+    arguments: {
+      id: board.id,
+      revision: patched.revision,
+      format: "json",
+      offset: 0,
+    },
+  });
   let document = "",
     offset: number | null = 0;
   while (offset !== null) {
-    const page = await agent.mcp("read_board", {
-      id: board.id,
-      format: "json",
+    const page = await agent.mcp(fallback.readWith.tool, {
+      ...fallback.readWith.arguments,
       offset,
       limit: 64000,
     });

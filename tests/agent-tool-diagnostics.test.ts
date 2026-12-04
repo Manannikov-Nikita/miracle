@@ -48,6 +48,30 @@ describe("MCP diagnostics", () => {
     expect(diagnostic.error).not.toContain("USER_INPUT_SHOULD_STAY_PRIVATE");
   });
 
+  it("gives board agents the valid operation choices and hides authored record keys", () => {
+    const operation = z.discriminatedUnion("type", [
+      z.object({ type: z.literal("place") }),
+      z.object({ type: z.literal("move") }),
+    ]);
+    const result = z.object({ operations: z.array(operation) }).safeParse({
+      operations: [{ type: "PRIVATE_VALUE" }],
+    });
+    if (result.success) throw new Error("Expected invalid discriminator");
+    const diagnostic = toolDiagnostic(owner(), result.error, "board_spatial");
+    expect(diagnostic.error).toContain("operations[0].type");
+    expect(diagnostic.error).toContain("place");
+    expect(diagnostic.error).toContain("move");
+    expect(diagnostic.error).not.toContain("PRIVATE_VALUE");
+
+    const chart = z
+      .object({ seriesColors: z.record(z.string(), z.string()) })
+      .safeParse({ seriesColors: { PRIVATE_SERIES_NAME: 3 } });
+    if (chart.success) throw new Error("Expected invalid series color");
+    const details = toolDiagnostic(owner(), chart.error, "board_patch");
+    expect(details.error).toContain("seriesColors");
+    expect(details.error).not.toContain("PRIVATE_SERIES_NAME");
+  });
+
   it("retains a bounded, sanitized head and tail, using handles local to each task", () => {
     const actor = owner();
     const raw = [

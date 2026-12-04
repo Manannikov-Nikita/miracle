@@ -218,6 +218,12 @@ const artifactDataSchema = z.discriminatedUnion("kind", [
     frame: boardFrameSchema,
   }),
 ]);
+// These validation rules contain static domain guidance safe for agent activity.
+const publicBoardRule = {
+  code: "custom",
+  params: { publicBoardRule: true },
+} as const;
+
 export const boardDocumentSchema = z
   .object({
     schemaVersion: z.literal(1),
@@ -242,13 +248,13 @@ export const boardDocumentSchema = z
               (!data.visualTable || data.visualTable.sourceResultSetId)
             )
               context.addIssue({
-                code: "custom",
+                ...publicBoardRule,
                 path: ["visualTable"],
                 message: "Для таблицы нужны собственные строки и настройки",
               });
             if (data.visualTable && !["table", "result"].includes(data.kind))
               context.addIssue({
-                code: "custom",
+                ...publicBoardRule,
                 path: ["visualTable"],
                 message: "Вычисления доступны только таблицам",
               });
@@ -258,19 +264,19 @@ export const boardDocumentSchema = z
               !data.visualTable.sourceResultSetId
             )
               context.addIssue({
-                code: "custom",
+                ...publicBoardRule,
                 path: ["visualTable"],
                 message: "Для таблицы результата нужен снимок SQL",
               });
             if (data.kind === "image" && !data.image)
               context.addIssue({
-                code: "custom",
+                ...publicBoardRule,
                 path: ["image"],
                 message: "Для блока нужно изображение",
               });
             if (data.kind === "shape" && !data.shape)
               context.addIssue({
-                code: "custom",
+                ...publicBoardRule,
                 path: ["shape"],
                 message: "Для фигуры нужен тип и настройки оформления",
               });
@@ -300,7 +306,7 @@ export const boardDocumentSchema = z
               const point = end === "source" ? "sourcePoint" : "targetPoint";
               if ((edge[end] !== undefined) === (edge[point] !== undefined))
                 context.addIssue({
-                  code: "custom",
+                  ...publicBoardRule,
                   path: [end],
                   message:
                     "Для каждого конца стрелки нужен либо блок, либо координаты",
@@ -316,26 +322,49 @@ export const boardDocumentSchema = z
   .superRefine((d, ctx) => {
     const frameError = frameMembershipError(d.nodes);
     if (frameError)
-      ctx.addIssue({ code: "custom", path: ["nodes"], message: frameError });
-    const nodes = new Map(d.nodes.map((n) => [n.id, n]));
-    if (nodes.size !== d.nodes.length)
-      ctx.addIssue({ code: "custom", message: "Повторяющийся id блока" });
-    if (new Set(d.edges.map((e) => e.id)).size !== d.edges.length)
-      ctx.addIssue({ code: "custom", message: "Повторяющийся id связи" });
-    for (const e of d.edges)
-      if (
-        (e.source !== undefined && !nodes.has(e.source)) ||
-        (e.target !== undefined && !nodes.has(e.target))
-      )
-        ctx.addIssue({
-          code: "custom",
-          message: "Связь ссылается на отсутствующий блок",
-        });
+      ctx.addIssue({
+        ...publicBoardRule,
+        path: ["nodes"],
+        message: frameError,
+      });
+    function indexItems<T extends { id: string }>(
+      items: T[],
+      group: "nodes" | "edges" | "slides",
+      message: string,
+    ) {
+      const byId = new Map<string, T>();
+      for (const [index, item] of items.entries()) {
+        if (byId.has(item.id))
+          ctx.addIssue({
+            ...publicBoardRule,
+            path: [group, index, "id"],
+            message,
+          });
+        byId.set(item.id, item);
+      }
+      return byId;
+    }
+    const nodes = indexItems(d.nodes, "nodes", "Повторяющийся id блока");
+    indexItems(d.edges, "edges", "Повторяющийся id связи");
+    for (const [index, edge] of d.edges.entries())
+      for (const end of ["source", "target"] as const) {
+        const id = edge[end];
+        if (id !== undefined && !nodes.has(id))
+          ctx.addIssue({
+            ...publicBoardRule,
+            path: ["edges", index, end],
+            message: "Связь ссылается на отсутствующий блок",
+          });
+      }
     if (boardKind(d) === "presentation") {
-      const slides = new Set(d.slides?.map((slide) => slide.id));
-      if (!slides.size || slides.size !== d.slides?.length)
+      const slides = indexItems(
+        d.slides ?? [],
+        "slides",
+        "Повторяющийся id слайда",
+      );
+      if (!slides.size)
         ctx.addIssue({
-          code: "custom",
+          ...publicBoardRule,
           path: ["slides"],
           message: "Презентации нужны слайды с уникальными id",
         });
@@ -343,7 +372,7 @@ export const boardDocumentSchema = z
         d[group].forEach((item, index) => {
           if (!item.slideId || !slides.has(item.slideId))
             ctx.addIssue({
-              code: "custom",
+              ...publicBoardRule,
               path: [group, index, "slideId"],
               message: "Элемент должен принадлежать слайду этой презентации",
             });
@@ -353,7 +382,7 @@ export const boardDocumentSchema = z
           const id = edge[end];
           if (id && nodes.has(id) && nodes.get(id)?.slideId !== edge.slideId)
             ctx.addIssue({
-              code: "custom",
+              ...publicBoardRule,
               path: ["edges", index, end],
               message: "Связь и её блоки должны быть на одном слайде",
             });
@@ -365,27 +394,35 @@ export const boardDocumentSchema = z
       d.edges.some((edge) => edge.slideId !== undefined)
     ) {
       ctx.addIssue({
-        code: "custom",
+        ...publicBoardRule,
         message: "Слайды и slideId доступны только в презентациях",
       });
     }
-    for (const n of d.nodes) {
+    for (const [index, n] of d.nodes.entries()) {
       if (
         (n.data.view === "custom" || n.data.customChart !== undefined) &&
         n.data.kind !== "result"
       )
         ctx.addIssue({
-          code: "custom",
+          ...publicBoardRule,
+          path: ["nodes", index, "data", "kind"],
           message: "Кастомному графику нужен блок результата SQL",
         });
       if (n.data.view === "custom" && !n.data.customChart)
         ctx.addIssue({
-          code: "custom",
+          ...publicBoardRule,
+          path: ["nodes", index, "data", "customChart"],
           message: "Для кастомного графика нужны исходники версии 1",
         });
       if (n.data.kind === "result" && (!n.data.resultSetId || !n.data.source))
         ctx.addIssue({
-          code: "custom",
+          ...publicBoardRule,
+          path: [
+            "nodes",
+            index,
+            "data",
+            !n.data.resultSetId ? "resultSetId" : "source",
+          ],
           message: "Результату нужны snapshot и SQL",
         });
     }

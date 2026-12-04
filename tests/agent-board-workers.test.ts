@@ -403,6 +403,22 @@ it("lets a worker format a linked table while preserving its snapshot identity",
         { type: "update_node", id, patch: { data: { visualTable } } },
       ],
     });
+  await expect(
+    replaceTable("a", { ...table, sourceResultSetId: "invalid" }),
+  ).rejects.toMatchObject({
+    issues: [
+      {
+        path: [
+          "operations",
+          0,
+          "patch",
+          "data",
+          "visualTable",
+          "sourceResultSetId",
+        ],
+      },
+    ],
+  });
   for (const replacement of [
     { ...table, sourceResultSetId: otherId },
     { ...table, sourceSchema: "another schema" },

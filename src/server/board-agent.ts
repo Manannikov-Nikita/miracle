@@ -70,6 +70,14 @@ const sceneInput = z
   );
 const itemsInput = z.strictObject({
   ...page,
+  dataFields: z
+    .array(id)
+    .min(1)
+    .max(32)
+    .optional()
+    .describe(
+      "Return just the node id and these top-level data fields, e.g. ['chart'] or ['text','textStyle']. Edges are returned whole.",
+    ),
   offset: page.offset.describe(
     "Pass nextOffset from the preceding page; offsets are UTF-16 code units in the exact JSON.",
   ),
@@ -236,7 +244,18 @@ export function readBoardItems(ops: WorkspaceOperations, input: unknown) {
   const board = pagedBoard(ops, args);
   const nodes = selectedItems(byId(board.document.nodes), args.nodeIds);
   const edges = selectedItems(byId(board.document.edges), args.edgeIds);
-  const json = JSON.stringify({ nodes, edges });
+  const fields = args.dataFields && new Set(args.dataFields);
+  const json = JSON.stringify({
+    nodes: fields
+      ? nodes.map(({ id, data }) => ({
+          id,
+          data: Object.fromEntries(
+            Object.entries(data).filter(([key]) => fields.has(key)),
+          ),
+        }))
+      : nodes,
+    edges,
+  });
   const offset = args.offset;
   if (
     offset > json.length ||

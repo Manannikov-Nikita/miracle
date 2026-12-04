@@ -178,6 +178,40 @@ it("keeps separate slide coordinate spaces and rejects ID mismatches", () => {
   ).toThrow();
 });
 
+it("reads selected data fields without paging through unrelated content on the same node", () => {
+  const target = note("target", 10, 20, "Long note content. ".repeat(6000));
+  target.data.textStyle = { fontSize: 24 };
+  const edge = {
+    id: "arrow",
+    source: target.id,
+    targetPoint: { x: 50, y: 80 },
+  };
+  const board = ops.createBoard({
+    name: "Formatting",
+    document: { schemaVersion: 1, nodes: [target], edges: [edge] },
+  });
+  const args = { id: board.id, nodeIds: ["target"] };
+  const full = boardAgent.readBoardItems(ops, args);
+  expect(full.nextOffset).toBeGreaterThan(0);
+  const selected = boardAgent.readBoardItems(ops, {
+    ...args,
+    revision: full.revision,
+    dataFields: ["textStyle", "subtitle"],
+  });
+  expect(selected.nextOffset).toBeNull();
+  expect(JSON.parse(selected.jsonChunk)).toEqual({
+    nodes: [{ id: "target", data: { textStyle: { fontSize: 24 } } }],
+    edges: [],
+  });
+  const edgeOnly = { id: board.id, edgeIds: [edge.id] };
+  expect(
+    boardAgent.readBoardItems(ops, { ...edgeOnly, dataFields: ["chart"] }),
+  ).toEqual(boardAgent.readBoardItems(ops, edgeOnly));
+  expect(
+    JSON.parse(boardAgent.readBoardItems(ops, edgeOnly).jsonChunk),
+  ).toEqual({ nodes: [], edges: [edge] });
+});
+
 it("pages a large exact selected payload without exceeding the UTF-8 budget or including unselected objects", () => {
   const text = '\\"🐈🧪\n'.repeat(12500);
   const board = ops.createBoard({
