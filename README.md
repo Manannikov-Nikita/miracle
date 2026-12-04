@@ -12,7 +12,9 @@ Miracle работает на вашем компьютере и открыва�
 
 **English:** Miracle is a personal local SQL workspace for ClickHouse and Trino. Run queries and turn result snapshots into charts, tables, and notes on boards and presentation slides. It serves a Russian-language browser interface on loopback, stores its workspace in SQLite, and ships with its own runtime.
 
-**В версии 0.17.2** при ошибке правки агент видит номер операции и поле, которое нужно исправить. Например, при неверной ширине блока вторая операция укажет на `operations[1].patch.width`. Для изменения оформления агент может прочитать только настройки выбранного блока. Успешная правка возвращает идентификатор доски и новую ревизию. [Что нового](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.17.2) · [Проверки 0.17.2](docs/release-validation.md).
+**В версии 0.17.3** цветная шкала над полем ввода показывает, чем занят контекст агента. В Claude доступны категории из отчёта CLI, в Codex — счётчики последнего обращения к модели и базовые инструкции сессии. Панель указывает источник чисел и время последнего замера. [Что нового](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.17.3) · [Проверки 0.17.3](docs/release-validation.md).
+
+**В версии 0.17.2** при ошибке правки агент видит номер операции и поле, которое нужно исправить. Например, при неверной ширине блока вторая операция укажет на `operations[1].patch.width`. Для изменения оформления агент может прочитать только настройки выбранного блока. Успешная правка возвращает идентификатор доски и новую ревизию. [Что нового](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.17.2) · [Проверки 0.17.2](docs/release-validation-0.17.2-public.md).
 
 **В версии 0.17.1** превью SQL-результата по умолчанию содержит до пяти строк и занимает до 8 КиБ. По всем сохранённым строкам агент может посчитать сумму или найти дубликаты в DuckDB без повторного запроса к источнику. При продолжении чата Miracle сокращает повторяющиеся инструкции. Полный SQL и подробности длинной ошибки агент читает по запросу. [Пример работы со снимком](https://github.com/Manannikov-Nikita/miracle/blob/v0.17.1/docs/usage.md#анализ-сохранённого-результата-агентом) · [Что нового](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.17.1) · [Проверки 0.17.1](docs/release-validation-0.17.1-public.md).
 
@@ -47,7 +49,7 @@ Miracle работает на вашем компьютере и открыва�
 
 ## Установка
 
-Готовый установщик и архивы доступны в [стабильном выпуске 0.17.2](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.17.2). Команда ниже устанавливает последний стабильный выпуск.
+Готовый установщик и архивы доступны в [стабильном выпуске 0.17.3](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.17.3). Команда ниже устанавливает последний стабильный выпуск.
 
 macOS на Apple Silicon, GNU/Linux x64/ARM64 и Windows через терминал WSL 2:
 
@@ -100,7 +102,7 @@ miracle update --beta --check
 miracle update --beta
 ```
 
-Стабильные выпуски с 0.12.0 по 0.17.2 используют схему SQLite 8. В 0.17.0 встроенный DuckDB выполняет вычисления в таблицах и SQL-запросы к выгрузкам Parquet в папке `exports`. Экспериментальные датасеты из беты 0.12.0-beta.1 используют схему 9. Таким проектам нужна отдельная beta-установка. Для работы в стабильной версии используйте копию проекта, сделанную до запуска беты. [Бета 0.12.0-beta.1](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.12.0-beta.1) · [Совместимость](docs/local-installation.md).
+Стабильные выпуски с 0.12.0 по 0.17.3 используют схему SQLite 8. В 0.17.0 встроенный DuckDB выполняет вычисления в таблицах и SQL-запросы к выгрузкам Parquet в папке `exports`. Экспериментальные датасеты из беты 0.12.0-beta.1 используют схему 9. Таким проектам нужна отдельная beta-установка. Для работы в стабильной версии используйте копию проекта, сделанную до запуска беты. [Бета 0.12.0-beta.1](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.12.0-beta.1) · [Совместимость](docs/local-installation.md).
 
 ## Сохранность данных
 
