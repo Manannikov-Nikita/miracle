@@ -1,4 +1,9 @@
-import type { BoardNode } from "../../shared/types";
+import type { BoardNode, PresentationGrid } from "../../shared/types";
+import {
+  nearestPresentationGuide,
+  presentationGridLines,
+  PRESENTATION_SNAP_RADIUS,
+} from "../../shared/presentation";
 import { getNodeVisualBounds } from "./shape-geometry";
 import {
   unionBounds as bounds,
@@ -21,7 +26,7 @@ export {
 
 export type AlignmentGuide =
   | {
-      kind?: never;
+      kind?: "grid";
       distance?: never;
       axis: SnapAxis;
       coordinate: number;
@@ -40,6 +45,8 @@ type Snap = {
   target: Bounds;
   id: string;
   frame?: boolean;
+  grid?: boolean;
+  offset?: number;
 };
 
 function anchors(box: Bounds, axis: Axis): number[] {
@@ -48,12 +55,27 @@ function anchors(box: Bounds, axis: Axis): number[] {
   return [start, (start + end) / 2, end];
 }
 
+/** Ease into the guide from its outer radius, then lock the edge exactly. */
+export function presentationSnapOffset({
+  delta,
+  radius,
+}: {
+  delta: number;
+  radius: number;
+}) {
+  const distance = Math.abs(delta);
+  if (distance >= radius) return undefined;
+  const pull = Math.min(1, (radius - distance) / (radius * 0.36));
+  return pull === 1 ? delta : delta * pull * pull * (3 - 2 * pull);
+}
+
 function nearestSnap(
   moving: Bounds,
   stationary: readonly SnapTarget[],
   axis: Axis,
   threshold: number,
   frame?: SnapFrame,
+  grid?: ReturnType<typeof presentationGridLines>,
 ): Snap | undefined {
   let best: Snap | undefined;
   const movingAnchors = anchors(moving, axis);
@@ -92,6 +114,22 @@ function nearestSnap(
       }
     }
   }
+  if (grid) {
+    const guide = nearestPresentationGuide(moving, axis, grid[axis], threshold);
+    if (guide && (!best || Math.abs(guide.delta) <= Math.abs(best.delta))) {
+      const offset = presentationSnapOffset(guide);
+      if (offset !== undefined)
+        return {
+          delta: guide.delta,
+          coordinate: guide.coordinate,
+          offset,
+          target: grid.frame,
+          id: "",
+          frame: true,
+          grid: true,
+        };
+    }
+  }
   return best;
 }
 
@@ -100,21 +138,25 @@ export function snapBoardNodes(
   movingIds: ReadonlySet<string>,
   zoom: number,
   frame?: SnapFrame,
+  grid?: PresentationGrid,
 ): { nodes: BoardNode[]; guides: AlignmentGuide[] } {
   const moving = nodes.filter((node) => movingIds.has(node.id));
   const stationary = nodes.filter((node) => !movingIds.has(node.id));
-  if (!moving.length || (!stationary.length && !frame))
+  const layout = grid?.snap ? presentationGridLines(grid) : undefined;
+  if (!moving.length || (!stationary.length && !frame && !layout))
     return { nodes, guides: [] };
 
   const scale = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
-  const threshold = 6 / scale;
+  const threshold = layout
+    ? Math.min(PRESENTATION_SNAP_RADIUS, 6 / scale)
+    : 6 / scale;
   const box = bounds(moving.map(getNodeVisualBounds));
   const targets = stationary.map((node) => ({
     id: node.id,
     bounds: getNodeVisualBounds(node),
   }));
-  const snapX = nearestSnap(box, targets, "x", threshold, frame);
-  const snapY = nearestSnap(box, targets, "y", threshold, frame);
+  const snapX = nearestSnap(box, targets, "x", threshold, frame, layout);
+  const snapY = nearestSnap(box, targets, "y", threshold, frame, layout);
   const preferredSpacing = (
     spacing: SpacingSnap | undefined,
     anchor: Snap | undefined,
@@ -134,8 +176,8 @@ export function snapBoardNodes(
   // A perpendicular correction can close the shared strip. Revert any
   // invalid spacing candidate and validate the remaining one again.
   for (;;) {
-    dx = spacingX?.delta ?? snapX?.delta ?? 0;
-    dy = spacingY?.delta ?? snapY?.delta ?? 0;
+    dx = spacingX?.delta ?? snapX?.offset ?? snapX?.delta ?? 0;
+    dy = spacingY?.delta ?? snapY?.offset ?? snapY?.delta ?? 0;
     const final = {
       x: box.x + dx,
       y: box.y + dy,
@@ -160,9 +202,10 @@ export function snapBoardNodes(
   const result = updatePositions(nodes, positions);
   const padding = 8 / scale;
   const guides: AlignmentGuide[] = [];
-  if (!spacingX && snapX) {
+  if (!spacingX && snapX && (!snapX.grid || snapX.delta === dx)) {
     const target = snapX.target;
     guides.push({
+      ...(snapX.grid ? { kind: "grid" as const } : {}),
       axis: "x",
       coordinate: snapX.coordinate,
       from: snapX.frame ? target.y : Math.min(box.y + dy, target.y) - padding,
@@ -172,9 +215,10 @@ export function snapBoardNodes(
     });
   }
   guides.push(...xGuides);
-  if (!spacingY && snapY) {
+  if (!spacingY && snapY && (!snapY.grid || snapY.delta === dy)) {
     const target = snapY.target;
     guides.push({
+      ...(snapY.grid ? { kind: "grid" as const } : {}),
       axis: "y",
       coordinate: snapY.coordinate,
       from: snapY.frame ? target.x : Math.min(box.x + dx, target.x) - padding,

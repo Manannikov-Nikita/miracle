@@ -705,9 +705,11 @@
   pointer-events: none;
 }
 .presentation-node-content,
-.presentation-node-content:not([data-inspectable-chart]) * {
+.presentation-node-content:not([data-inspectable-chart], [data-slide-text], [data-slide-table]) * {
   pointer-events: none;
 }
+.presentation-node-content[data-slide-table],
+.presentation-artifact:not(.board-artifact-shape) > .presentation-node-content[data-slide-text],
 .presentation-node-content[data-inspectable-chart] .board-chart {
   pointer-events: auto;
 }
@@ -720,15 +722,6 @@
 .presentation-artifact .board-table-footer,
 .presentation-artifact .board-table-scroll th small {
   display: none;
-}
-.board-inspector-content-editor {
-  min-height: 160px;
-}
-.board-inspector-content-editor textarea,
-textarea.board-inspector-content-editor {
-  width: 100%;
-  min-height: 160px;
-  resize: vertical;
 }
 .board-result {
   height: 100%;
@@ -1546,7 +1539,8 @@ textarea.board-inspector-content-editor {
 }
 .presentation-workspace .react-flow__viewport-portal {
   pointer-events: none;
-  z-index: -1;
+  /* Keep the slide behind nested frame backgrounds as well as regular blocks. */
+  z-index: -2147483647;
 }
 .presentation-slide-background {
   background: #fff;
@@ -1554,7 +1548,7 @@ textarea.board-inspector-content-editor {
   box-shadow: 0 0 0 1px #0002;
 }
 .presentation-slides {
-  flex: 0 0 132px;
+  flex: 0 0 156px;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -1608,63 +1602,12 @@ textarea.board-inspector-content-editor {
   color: var(--board-muted);
   font-variant-numeric: tabular-nums;
 }
-.presentation-show {
-  position: fixed;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  z-index: 90;
-  background: #111315;
-  outline: none;
-}
-.presentation-show-title {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-.presentation-show-stage {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  place-items: center;
-  overflow: hidden;
-}
-.presentation-show-frame {
-  position: relative;
-  overflow: hidden;
-}
-.presentation-show-scene {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
 .board-workspace .presentation-readonly-flow {
   background: transparent;
 }
 .presentation-readonly-flow .react-flow__handle,
 .presentation-readonly-flow .board-node-toolbar {
   visibility: hidden;
-}
-.presentation-show-controls {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  gap: 8px;
-  min-height: 44px;
-  padding: 4px 8px;
-  color: var(--board-muted);
-  background: var(--board-bg);
-}
-.presentation-show-controls span {
-  min-width: 0;
-  max-width: 30ch;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 @container (max-width: 430px) {
   .presentation-workspace .board-body {
@@ -1691,4 +1634,67 @@ textarea.board-inspector-content-editor {
     flex: 0 0 78px;
     min-width: 0;
   }
+}
+
+.board-frame-caption {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--board-muted);
+  font-size: 13px;
+}
+.board-frame-members {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.board-frame-members li {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 0;
+}
+.board-frame-members li > span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.board-frame-members li > button {
+  display: grid;
+  place-items: center;
+  padding: 4px;
+}
+
+/* The first click selects the block. The active editor owns pointer gestures. */
+.presentation-node-content[data-slide-text]:not([data-slide-text-active]) :is(.board-sticky-editor, .board-markdown-editor),
+.presentation-node-content[data-slide-text]:not([data-slide-text-active]) :is(.board-sticky-editor, .board-markdown-editor) * {
+  pointer-events: none;
+}
+.presentation-artifact .board-text-content {
+  overflow: hidden;
+}
+.presentation-artifact .board-text-editor {
+  max-height: 100%;
+  overflow-y: auto;
+}
+
+.presentation-text-overflow {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 21px;
+  height: 21px;
+  color: #854d0e;
+  background: #fef3c7;
+  border-radius: 4px;
+  pointer-events: auto;
+  cursor: help;
 }

@@ -1,8 +1,10 @@
+import type { Engine } from "../shared/types";
+
 export type ErrorContext = "connection" | "query" | "general";
 
 export function describeError(
   error: unknown,
-  options: { context?: ErrorContext; engine?: "clickhouse" | "trino" } = {},
+  options: { context?: ErrorContext; engine?: Engine } = {},
 ): { title: string; hint: string; details: string } {
   // Read only the diagnostics supplied by the API, never arbitrary config fields.
   const value =

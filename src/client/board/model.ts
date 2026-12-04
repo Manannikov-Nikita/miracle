@@ -1,3 +1,4 @@
+import { reconcileFrameNodes } from "../../shared/board-frames";
 import { isDateColumn, isNumericColumn } from "../../shared/column-types";
 import { compareDateValues } from "../../shared/date-values";
 import { applyChartMarkRules, type ChartSourceRows } from "./chart-mark-rules";
@@ -64,7 +65,10 @@ export function createResultNode(
 export function removeNode(document: BoardDocument, id: string): BoardDocument {
   return {
     ...document,
-    nodes: document.nodes.filter((n) => n.id !== id),
+    nodes: reconcileFrameNodes(
+      document.nodes,
+      document.nodes.filter((n) => n.id !== id),
+    ),
     edges: document.edges.filter((e) => e.source !== id && e.target !== id),
   };
 }

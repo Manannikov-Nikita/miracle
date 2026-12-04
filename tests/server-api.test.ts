@@ -51,6 +51,21 @@ afterAll(async () => {
   await fixture?.close();
   rmSync(dataDir, { recursive: true, force: true });
 });
+it("shares export limits between sessions and rejects invalid replacements", async () => {
+  const path = "/api/settings/query-exports";
+  const initial = (await request("GET", path)).json();
+  expect(initial).toEqual({ maxRows: 1_000_000, maxBytes: 512 * 1024 ** 2 });
+  const settings = { maxRows: 123_456, maxBytes: 32 * 1024 ** 2 };
+  try {
+    expect((await request("PUT", path, settings)).statusCode).toBe(200);
+    for (const invalid of [{ maxRows: 1.5 }, { maxRows: 0 }, { maxBytes: -1 }, { maxRows: 2 ** 53 }]) {
+      expect((await request("PUT", path, { ...settings, ...invalid })).statusCode).toBe(400);
+    }
+    expect((await request("GET", path, undefined, true)).json()).toEqual(settings);
+  } finally {
+    await request("PUT", path, initial);
+  }
+});
 it("rejects unauthenticated reads, CSRF and cross-origin writes", async () => {
   expect(
     (

@@ -156,6 +156,14 @@ function Toggle({
   );
 }
 
+const textFontOptions = [
+  { value: "sans", label: "Без засечек" },
+  { value: "serif", label: "С засечками" },
+  { value: "mono", label: "Моноширинный" },
+  { value: "humanist", label: "PT Sans" },
+  { value: "display", label: "Roboto Condensed" },
+] as const;
+
 export function TextSettings({
   value,
   disabled,
@@ -163,7 +171,7 @@ export function TextSettings({
 }: {
   value: Required<TextStyleSpec>;
   disabled: boolean;
-  update: (patch: Partial<TextStyleSpec>) => void;
+  update: (patch: TextStyleSpec) => void;
 }) {
   return (
     <fieldset className="shape-settings-section">
@@ -175,14 +183,13 @@ export function TextSettings({
             aria-label="Шрифт"
             value={value.fontFamily}
             disabled={disabled}
-            options={[
-              { value: "sans", label: "Без засечек" },
-              { value: "serif", label: "С засечками" },
-              { value: "mono", label: "Моноширинный" },
-            ]}
-            onValueChange={(fontFamily) =>
-              update({ fontFamily: fontFamily as TextStyleSpec["fontFamily"] })
-            }
+            options={[...textFontOptions]}
+            onValueChange={(fontFamily) => {
+              const selected = textFontOptions.find(
+                ({ value }) => value === fontFamily,
+              );
+              if (selected) update({ fontFamily: selected.value });
+            }}
           />
         </label>
         <NumberField
@@ -302,19 +309,17 @@ export function TextSettings({
 
 export default function ShapeSettings({
   shape,
-  text,
   disabled,
   onChange,
 }: {
   shape: ShapeSpec;
-  text: string;
   disabled: boolean;
-  onChange: (patch: { shape?: ShapeSpec; text?: string }) => void;
+  onChange: (shape: ShapeSpec) => void;
 }) {
   const value = resolveShape(shape);
   const isLine = value.type === "line";
   const update = (patch: Partial<ShapeSpec>) => {
-    if (!disabled) onChange({ shape: { ...shape, ...patch } });
+    if (!disabled) onChange({ ...shape, ...patch });
   };
   return (
     <div
@@ -348,22 +353,6 @@ export default function ShapeSettings({
             ))}
           </div>
         </fieldset>
-      )}
-      {!isLine && (
-        <label>
-          Текст фигуры
-          <textarea
-            aria-label="Текст фигуры"
-            className="shape-text-editor"
-            maxLength={200000}
-            value={text}
-            readOnly={disabled}
-            placeholder="Введите текст…"
-            onChange={(event) => {
-              if (!disabled) onChange({ text: event.target.value });
-            }}
-          />
-        </label>
       )}
       <fieldset className="shape-settings-section">
         <legend>Оформление фигуры</legend>

@@ -3,7 +3,11 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import type { Board, ChartSpec } from "../src/shared/types";
-import PresentationShow from "../src/client/board/PresentationShow";
+import PresentationShow, {
+  exitPresentationFullscreen,
+  openPresentationPresenter,
+  requestPresentationFullscreen,
+} from "../src/client/board/PresentationShow";
 
 const spec: ChartSpec = {
   kind: "bar",
@@ -43,7 +47,12 @@ const board: Board = {
     schemaVersion: 1,
     kind: "presentation",
     slides: [
-      { id: "one", title: "Результат", background: "#fff" },
+      {
+        id: "one",
+        title: "Результат",
+        background: "#ffffff",
+        backgroundGradient: { endColor: "#e0e7ff", angle: 90 },
+      },
       { id: "two", title: "План", background: "#fff" },
     ],
     edges: [],
@@ -102,6 +111,33 @@ const key = (target: Element, key: string) =>
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!;
 const chart = () =>
   dialog().querySelector<SVGSVGElement>('[aria-label="Продажи"]')!;
+it("fits the entire slide within a mismatched stage aspect ratio", () => {
+  const frame = dialog().querySelector<HTMLElement>(
+    ".presentation-show-frame",
+  )!;
+  expect(Number.parseFloat(frame.style.width)).toBeCloseTo(568.89);
+  expect(Number.parseFloat(frame.style.height)).toBeCloseTo(320);
+});
+
+it("continues the projected slide gradient into the stage margins", () => {
+  const stage = dialog().querySelector<HTMLElement>(
+    ".presentation-show-stage",
+  )!;
+  expect(stage.style.backgroundImage).toContain("linear-gradient(90deg,");
+  // The horizontal color endpoints coincide with the 568.89px-wide slide.
+  expect(stage.style.backgroundImage).toMatch(/2\.5925\d*%/);
+  expect(stage.style.backgroundImage).toMatch(/97\.4074\d*%/);
+});
+
+it("renders gradients in presentation show mode", () => {
+  const surface = dialog().querySelector<HTMLElement>(
+    ".presentation-show-scene",
+  )!;
+  expect(surface.style.backgroundImage).toBe(
+    "linear-gradient(90deg, rgb(255, 255, 255), rgb(224, 231, 255))",
+  );
+});
+
 it("keeps charts keyboard-inspectable, while static table and custom content stay inert", async () => {
   const plot = chart();
   const legend =
@@ -144,9 +180,228 @@ it("dismisses a tooltip from the slide controls and keeps normal slide navigatio
   expect(dialog().querySelector('[role="tooltip"]')).toBeNull();
   expect(onClose).not.toHaveBeenCalled();
   await key(dialog(), "PageDown");
-  expect(
-    dialog().querySelector(".presentation-show-controls")?.textContent,
-  ).toContain("План");
+  expect(dialog().querySelector('[role="status"]')?.textContent).toContain(
+    "План",
+  );
   await key(dialog(), "Home");
   expect(chart()).toBeTruthy();
+});
+
+it("lets the stage advance by pointer without treating chart clicks as navigation", async () => {
+  await act(async () =>
+    chart().dispatchEvent(new MouseEvent("click", { bubbles: true })),
+  );
+  expect(chart()).toBeTruthy();
+  await act(async () =>
+    dialog().querySelector<HTMLElement>(".presentation-show-stage")!.click(),
+  );
+  expect(chart()).toBeNull();
+  const previous = dialog().querySelector<HTMLButtonElement>(
+    '[aria-label="Предыдущий слайд"]',
+  )!;
+  await act(async () => previous.click());
+  expect(chart()).toBeTruthy();
+});
+
+it("supports Space and Shift+Space on the stage", async () => {
+  await key(dialog(), " ");
+  expect(chart()).toBeNull();
+  await act(async () => {
+    dialog().dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: " ",
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  expect(chart()).toBeTruthy();
+});
+
+it("requests fullscreen immediately and falls back when the browser denies it", async () => {
+  const request = vi.fn().mockRejectedValue(new Error("Fullscreen denied"));
+  Object.defineProperty(document.documentElement, "requestFullscreen", {
+    configurable: true,
+    value: request,
+  });
+  try {
+    const entered = requestPresentationFullscreen();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(await entered).toBe(false);
+  } finally {
+    Reflect.deleteProperty(document.documentElement, "requestFullscreen");
+  }
+});
+
+it("exits only fullscreen owned by the show", async () => {
+  const exit = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperties(document, {
+    fullscreenElement: { configurable: true, value: document.documentElement },
+    exitFullscreen: { configurable: true, value: exit },
+  });
+  try {
+    await exitPresentationFullscreen(Promise.resolve(false));
+    expect(exit).not.toHaveBeenCalled();
+    await exitPresentationFullscreen(Promise.resolve(true));
+    expect(exit).toHaveBeenCalledOnce();
+  } finally {
+    Reflect.deleteProperty(document, "fullscreenElement");
+    Reflect.deleteProperty(document, "exitFullscreen");
+  }
+});
+
+it("closes when the browser leaves fullscreen after granting the request", async () => {
+  let fullscreenElement: HTMLElement | null = document.documentElement;
+  Object.defineProperty(document, "fullscreenElement", {
+    configurable: true,
+    get: () => fullscreenElement,
+  });
+  try {
+    await act(async () =>
+      root.render(
+        createElement(PresentationShow, {
+          board,
+          initialSlideId: "one",
+          onClose,
+          trigger: host,
+          fullscreenRequest: Promise.resolve(true),
+        }),
+      ),
+    );
+    fullscreenElement = null;
+    await act(async () => {
+      document.dispatchEvent(new Event("fullscreenchange"));
+    });
+    expect(onClose).toHaveBeenCalledOnce();
+  } finally {
+    Reflect.deleteProperty(document, "fullscreenElement");
+  }
+});
+
+it("keeps a denied show open when another feature leaves fullscreen", async () => {
+  let fullscreenElement: HTMLElement | null = document.documentElement;
+  Object.defineProperty(document, "fullscreenElement", {
+    configurable: true,
+    get: () => fullscreenElement,
+  });
+  try {
+    await act(async () =>
+      root.render(
+        createElement(PresentationShow, {
+          board,
+          initialSlideId: "one",
+          onClose,
+          trigger: host,
+          fullscreenRequest: Promise.resolve(false),
+        }),
+      ),
+    );
+    fullscreenElement = null;
+    await act(async () => {
+      document.dispatchEvent(new Event("fullscreenchange"));
+    });
+    expect(onClose).not.toHaveBeenCalled();
+  } finally {
+    Reflect.deleteProperty(document, "fullscreenElement");
+  }
+});
+
+it("skips excluded slides when starting from one and when navigating backward", async () => {
+  const withExcluded: Board = {
+    ...board,
+    document: {
+      ...board.document,
+      slides: [
+        board.document.slides![0],
+        {
+          id: "excluded",
+          title: "Заметки",
+          background: "#ffffff",
+          skipped: true,
+        },
+        board.document.slides![1],
+      ],
+    },
+  };
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await act(async () =>
+    root.render(
+      createElement(PresentationShow, {
+        board: withExcluded,
+        initialSlideId: "excluded",
+        onClose,
+        trigger: host,
+      }),
+    ),
+  );
+  const status = () => dialog().querySelector('[role="status"]')?.textContent;
+  expect(status()).toContain("2 / 2 · План");
+  await key(dialog(), "ArrowLeft");
+  expect(status()).toContain("1 / 2 · Результат");
+  await key(dialog(), "ArrowRight");
+  expect(status()).toContain("2 / 2 · План");
+});
+
+it("shows notes only in the presenter window and synchronizes its navigation", async () => {
+  const iframe = document.createElement("iframe");
+  document.body.append(iframe);
+  const popup = iframe.contentWindow!;
+  vi.spyOn(window, "open").mockReturnValue(popup);
+  const close = vi.spyOn(popup, "close").mockImplementation(() => {});
+  const exitFullscreen = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperties(document, {
+    fullscreenElement: { configurable: true, value: document.documentElement },
+    exitFullscreen: { configurable: true, value: exitFullscreen },
+  });
+  const deck: Board = {
+    ...board,
+    document: {
+      ...board.document,
+      slides: [
+        { ...board.document.slides![0], speakerNotes: "Объяснить прирост" },
+        { ...board.document.slides![1], speakerNotes: "Согласовать сроки" },
+      ],
+    },
+  };
+  try {
+    expect(openPresentationPresenter()).toBe(popup);
+    expect(window.open).toHaveBeenCalledOnce();
+    await act(async () =>
+      root.render(
+        createElement(PresentationShow, {
+          board: deck,
+          initialSlideId: "one",
+          trigger: host,
+          presenterWindow: popup,
+          fullscreenRequest: Promise.resolve(true),
+          onClose: () => root.render(null),
+        }),
+      ),
+    );
+    expect(dialog().textContent).not.toContain("Объяснить прирост");
+    expect(popup.document.body.textContent).toContain("Объяснить прирост");
+    expect(popup.document.body.textContent).toContain("План");
+    const next = popup.document.querySelector<HTMLButtonElement>(
+      '[aria-label="Следующий слайд"]',
+    )!;
+    await act(async () => next.click());
+    expect(dialog().querySelector('[role="status"]')?.textContent).toContain(
+      "План",
+    );
+    expect(popup.document.body.textContent).toContain("Согласовать сроки");
+    expect(popup.document.body.textContent).not.toContain("Объяснить прирост");
+    const end = Array.from(popup.document.querySelectorAll("button")).find(
+      (button) => button.textContent === "Завершить показ",
+    )!;
+    await act(async () => end.click());
+    expect(dialog()).toBeNull();
+    expect(close).toHaveBeenCalledOnce();
+    expect(exitFullscreen).toHaveBeenCalledOnce();
+  } finally {
+    Reflect.deleteProperty(document, "fullscreenElement");
+    Reflect.deleteProperty(document, "exitFullscreen");
+    iframe.remove();
+  }
 });

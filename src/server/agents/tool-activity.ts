@@ -107,6 +107,8 @@ export function miracleToolSummary(
       return { summary: "Исполнитель остановлен" };
     case "run_query":
       return { summary: "Запрос запущен", ...resources([value], "SQL-запрос") };
+    case "export_query_file":
+      return { summary: text(result?.path) || "Результат сохранён в Parquet" };
     case "query_status":
     case "cancel_query": {
       const status =
@@ -137,6 +139,7 @@ export function miracleToolSummary(
       return { summary: "Работа с объектами завершена" };
     case "project_context":
       return { summary: "Контекст проекта получен" };
+    case "presentation_guide":
     case "chart_guide":
     case "custom_chart_guide":
       return { summary: "Справка получена" };

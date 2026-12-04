@@ -1,3 +1,8 @@
+import {
+  changedFrameMembers,
+  getBoardFrame,
+  frameSelectionIds,
+} from "../../shared/board-frames";
 import type { AgentEntityWork } from "../../shared/agent-work";
 import type { BoardDocument } from "../../shared/types";
 import {
@@ -131,6 +136,40 @@ export function protectBoardChanges(
         edges.add(edge.id);
       }
     }
+  }
+  // Moving a frame or changing its membership is atomic with its contents.
+  if (locks.length) {
+    const changed = new Set(changes.nodeIds);
+    const before = new Map(base.nodes.map((node) => [node.id, node]));
+    const after = new Map(next.nodes.map((node) => [node.id, node]));
+    const blockedGroups: Set<string>[] = [];
+    for (const id of changed) {
+      const old = getBoardFrame(before.get(id)?.data);
+      const frame = getBoardFrame(after.get(id)?.data);
+      if (!old && !frame) continue;
+      const group = new Set([
+        ...frameSelectionIds(base.nodes, new Set([id])),
+        ...frameSelectionIds(next.nodes, new Set([id])),
+      ]);
+      for (const member of changedFrameMembers(old, frame))
+        if (nodeWork(locks, boardId, member)) nodes.add(id);
+      blockedGroups.push(group);
+    }
+    let previousSize = -1;
+    while (previousSize !== nodes.size) {
+      previousSize = nodes.size;
+      for (const group of blockedGroups)
+        if ([...group].some((id) => nodes.has(id)))
+          for (const member of group)
+            if (changed.has(member)) nodes.add(member);
+    }
+    for (const edge of [...base.edges, ...next.edges])
+      if (
+        changes.edgeIds.includes(edge.id) &&
+        ((edge.source && nodes.has(edge.source)) ||
+          (edge.target && nodes.has(edge.target)))
+      )
+        edges.add(edge.id);
   }
   const beforeSlides = base.slides ?? [];
   const nextSlides = next.slides ?? [];

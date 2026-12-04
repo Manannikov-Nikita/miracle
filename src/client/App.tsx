@@ -71,6 +71,7 @@ const PANE_DIVIDER_LABEL: Record<PairMode, string> = {
 };
 
 export default function App() {
+  const agentComposer = useRef<{ open: () => void }>(null);
   const [workspaceId, setWorkspaceId] = useState("");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<Error>();
@@ -588,6 +589,10 @@ export default function App() {
                                 kind={pane}
                                 active={visible && activeCanvas === pane}
                                 onActivate={() => focusPane(pane)}
+                                onDiscussSelection={() => {
+                                  focusPane(pane);
+                                  agentComposer.current?.open();
+                                }}
                                 incomingResult={
                                   pane === "board" ? incomingResult : null
                                 }
@@ -666,7 +671,13 @@ export default function App() {
               ["Менять размер без прилипания", "Option / Alt + край блока"],
               ["Сохранять пропорции графика", "Shift + угол графика"],
               ["Удалить выбранный объект", "Delete / Backspace"],
-              ["Настроить объект", "Enter"],
+              ["Настроить объект или редактировать текст слайда", "Enter"],
+              ["Меню выбранного элемента", "Shift + F10"],
+              ["Новый слайд", "⌘ / Ctrl + M"],
+              ["Предыдущий / следующий слайд в редакторе", "Page Up / Page Down"],
+              ["Показ с выбранного слайда", "Shift + F5"],
+              ["Листать во время показа", "← / → · Пробел"],
+              ["Завершить показ", "Esc"],
               ["Изменить размеры панелей", "Стрелки на разделителе"],
             ].map(([label, key]) => (
               <div key={label}>
@@ -681,6 +692,7 @@ export default function App() {
           onDismiss={(id) => setToasts((s) => s.filter((t) => t.id !== id))}
         />
         <AgentAssistant
+          composerRef={agentComposer}
           onOpenRun={async (id) => {
             const run = await api<QueryRun>(
               `/api/query-runs/${encodeURIComponent(id)}`,

@@ -1,5 +1,13 @@
+import {
+  createPresentationLayout,
+  PRESENTATION_LAYOUT_LABELS,
+  type PresentationLayout,
+} from "../../shared/presentation-layouts";
+import { copyFrameNode } from "../../shared/board-frames";
 import type { BoardDocument, PresentationSlide } from "../../shared/types";
 import {
+  DEFAULT_PRESENTATION_GRID,
+  PRESENTATION_BACKGROUND,
   PRESENTATION_HEIGHT,
   PRESENTATION_MAX_SLIDES,
   PRESENTATION_WIDTH,
@@ -35,7 +43,10 @@ export function validateCanvasInsertion(document: BoardDocument) {
     );
 }
 
-export function addPresentationSlide(document: BoardDocument) {
+export function addPresentationSlide(
+  document: BoardDocument,
+  layout?: PresentationLayout,
+) {
   const slides = document.slides ?? [];
   if (slides.length >= PRESENTATION_MAX_SLIDES)
     throw new Error(
@@ -46,10 +57,19 @@ export function addPresentationSlide(document: BoardDocument) {
   while (titles.has(`Слайд ${number}`)) number++;
   const slide: PresentationSlide = {
     id: crypto.randomUUID(),
-    title: `Слайд ${number}`,
-    background: "#ffffff",
+    title: layout ? PRESENTATION_LAYOUT_LABELS[layout] : `Слайд ${number}`,
+    background: PRESENTATION_BACKGROUND,
+    grid: { ...DEFAULT_PRESENTATION_GRID },
   };
-  return { slide, document: { ...document, slides: [...slides, slide] } };
+  const next = { ...document, slides: [...slides, slide] };
+  if (layout) {
+    next.nodes = [
+      ...document.nodes,
+      ...createPresentationLayout(layout, slide),
+    ];
+    validateCanvasInsertion(next);
+  }
+  return { slide, document: next };
 }
 
 export function duplicatePresentationSlide(
@@ -59,10 +79,14 @@ export function duplicatePresentationSlide(
   const slides = document.slides ?? [];
   const index = slides.findIndex((slide) => slide.id === slideId);
   if (index < 0) throw new Error("Слайд удалён.");
-  const { slide } = addPresentationSlide(document);
+  const { slide: added } = addPresentationSlide(document);
+  const source = slides[index];
   const suffix = " — копия";
-  slide.title = slides[index].title.slice(0, 200 - suffix.length) + suffix;
-  slide.background = slides[index].background;
+  const slide: PresentationSlide = {
+    ...structuredClone(source),
+    id: added.id,
+    title: source.title.slice(0, 200 - suffix.length) + suffix,
+  };
   const content = presentationSlideContent(document, slideId);
   const ids = new Map(
     content.nodes.map((node) => [node.id, crypto.randomUUID()]),
@@ -73,8 +97,7 @@ export function duplicatePresentationSlide(
     nodes: [
       ...document.nodes,
       ...content.nodes.map((node) => ({
-        ...structuredClone(node),
-        id: ids.get(node.id)!,
+        ...copyFrameNode(node, ids),
         slideId: slide.id,
       })),
     ],

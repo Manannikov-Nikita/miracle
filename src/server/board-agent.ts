@@ -11,12 +11,16 @@ import {
   placeBoardNode,
   resizeBoardNode,
   translateBoardNode,
+  unionBounds,
 } from "../shared/board-layout.js";
 import {
   boardKind,
   PRESENTATION_HEIGHT,
   PRESENTATION_WIDTH,
+  DEFAULT_PRESENTATION_GRID,
+  presentationInsertionOffset,
 } from "../shared/presentation.js";
+import { reconcileFrameNodes, getBoardFrame } from "../shared/board-frames.js";
 import { resolveShape } from "../shared/shapes.js";
 import type { BoardEdge, BoardNode } from "../shared/types.js";
 import { problem } from "./project-store.js";
@@ -82,6 +86,14 @@ const itemsInput = z.strictObject({
 const coordinate = z.number().min(-1_000_000).max(1_000_000);
 const dimension = z.number().gt(0).max(10_000);
 const spatialOperation = z.discriminatedUnion("type", [
+  z
+    .strictObject({
+      type: z.literal("snap_to_grid"),
+      nodeIds: ids,
+    })
+    .describe(
+      "Snap the selected group to its slide guides and margins, retaining relative positions.",
+    ),
   z
     .strictObject({
       type: z.literal("move"),
@@ -324,6 +336,13 @@ export function readBoardScene(ops: WorkspaceOperations, input: unknown) {
   const document = board.document;
   const kind = boardKind(document);
   const boardNodes = byId(document.nodes);
+  const parents = new Map(
+    document.nodes.flatMap((node) =>
+      (getBoardFrame(node.data)?.childIds ?? []).map(
+        (child) => [child, node.id] as const,
+      ),
+    ),
+  );
   const boardEdges = byId(document.edges);
   const focus = selectedItems(boardNodes, args.nodeIds);
   const focusEdges = selectedItems(boardEdges, args.edgeIds);
@@ -354,12 +373,16 @@ export function readBoardScene(ops: WorkspaceOperations, input: unknown) {
       .sort((a, b) => Math.hypot(a.gapX, a.gapY) - Math.hypot(b.gapX, b.gapY));
 
   function compactNode(node: BoardNode) {
+    const frame = getBoardFrame(node.data);
     const shape = node.data.kind === "shape" ? node.data.shape : undefined;
     return {
       type: "node" as const,
       id: node.id,
       slideId: node.slideId,
       kind: node.data.kind,
+      parentId: parents.get(node.id),
+      layout: frame?.layout,
+      memberCount: frame?.childIds.length,
       title: truncated(node.data.title, 100),
       shape: shape?.type,
       bounds: nodeBounds(node),
@@ -441,6 +464,15 @@ export function readBoardScene(ops: WorkspaceOperations, input: unknown) {
     kind,
     name: truncated(board.name, 100),
     slideId,
+    ...(slide && {
+      design: {
+        skipped: slide.skipped ?? false,
+        hasSpeakerNotes: Boolean(slide.speakerNotes),
+        background: slide.background,
+        backgroundGradient: slide.backgroundGradient,
+        grid: slide.grid ?? { ...DEFAULT_PRESENTATION_GRID, snap: false },
+      },
+    }),
     frame:
       kind === "presentation"
         ? { x: 0, y: 0, right: PRESENTATION_WIDTH, bottom: PRESENTATION_HEIGHT }
@@ -561,6 +593,24 @@ export function applyBoardSpatial(ops: WorkspaceOperations, input: unknown) {
               "BOARD_DISTRIBUTION_SPAN",
             );
           break;
+        case "snap_to_grid": {
+          const slide = current.document.slides?.find(
+            (item) => item.id === selected[0].slideId,
+          );
+          if (!slide)
+            throw problem(400, "Для привязки к сетке выберите блоки слайда");
+          const delta = presentationInsertionOffset(
+            unionBounds(selected.map(getNodeVisualBounds)),
+            {
+              ...(slide.grid ?? DEFAULT_PRESENTATION_GRID),
+              snap: true,
+            },
+          );
+          transformed = selected.map((node) =>
+            translateBoardNode(node, delta.x, delta.y),
+          );
+          break;
+        }
         case "move":
           transformed = selected.map((node) =>
             translateBoardNode(node, op.dx, op.dy),
@@ -580,10 +630,26 @@ export function applyBoardSpatial(ops: WorkspaceOperations, input: unknown) {
           transformed = [resizeBoardNode(selected[0], op, op.anchor)];
           break;
       }
-      for (const node of transformed) {
+      const previous = [...nodes.values()];
+      const changes = byId(transformed);
+      const resolved = reconcileFrameNodes(
+        previous,
+        previous.map((node) => changes.get(node.id) ?? node),
+      );
+      for (const node of resolved) {
+        if (node === nodes.get(node.id)) continue;
+        affected.add(node.id);
+        if (affected.size > maxSpatialNodes)
+          throw problem(
+            400,
+            "Слишком много объектов в одной операции доски",
+            "TOO_MANY_BOARD_ITEMS",
+          );
         if (
           Math.abs(node.position.x) > 1_000_000 ||
-          Math.abs(node.position.y) > 1_000_000
+          Math.abs(node.position.y) > 1_000_000 ||
+          (node.width ?? 0) > 10_000 ||
+          (node.height ?? 0) > 10_000
         )
           throw problem(
             400,

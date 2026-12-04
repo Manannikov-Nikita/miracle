@@ -1,0 +1,57 @@
+.sql-query-export {
+  display: grid;
+  gap: 8px;
+  padding: 8px 12px 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.sql-query-export-heading,
+.sql-query-export form {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+.sql-query-export-heading {
+  justify-content: space-between;
+  align-items: center;
+}
+
+.sql-query-export-heading h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.sql-query-export form {
+  flex-wrap: wrap;
+}
+
+.sql-query-export form label {
+  display: grid;
+  flex: 1 1 132px;
+  gap: 4px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.sql-query-export form input {
+  width: 100%;
+}
+
+.sql-query-export-receipt {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.sql-query-export-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}

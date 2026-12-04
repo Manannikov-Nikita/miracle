@@ -1,10 +1,15 @@
+import { copyFrameNode, frameSelectionIds } from "../../shared/board-frames";
 import { z } from "zod";
 import { withBoardTableTitles } from "../../shared/board-card-heading";
 import { boardDocumentSchema } from "../../shared/board-schema";
 import {
   PRESENTATION_WIDTH,
   PRESENTATION_HEIGHT,
+  presentationInsertionOffset,
+  presentationInsertionScale,
 } from "../../shared/presentation";
+import { getNodeVisualBounds } from "../../shared/board-geometry";
+import { unionBounds } from "../../shared/board-layout";
 import { validateCanvasInsertion } from "./presentation-model";
 import type { Board } from "../../shared/types";
 
@@ -41,8 +46,9 @@ export function createBoardFragment(
   selected: ReadonlySet<string>,
   slideId?: string,
 ): BoardFragment | null {
+  const members = frameSelectionIds(board.document.nodes, selected);
   const nodes = board.document.nodes
-    .filter((node) => node.slideId === slideId && selected.has(node.id))
+    .filter((node) => node.slideId === slideId && members.has(node.id))
     .map(({ slideId: _, ...node }) => node);
   if (!nodes.length) return null;
   const ids = new Set(nodes.map((node) => node.id));
@@ -137,29 +143,38 @@ export function pasteBoardFragment(
 ) {
   const source = fragment.document;
   const slideId = destination?.slideId;
-  if (
-    board.document.kind === "presentation" &&
-    !board.document.slides?.some((slide) => slide.id === slideId)
-  )
+  const slide =
+    board.document.kind === "presentation"
+      ? board.document.slides?.find((slide) => slide.id === slideId)
+      : undefined;
+  if (board.document.kind === "presentation" && !slide)
     throw new Error("Слайд для вставки удалён.");
-  const left = Math.min(...source.nodes.map((node) => node.position.x));
-  const top = Math.min(...source.nodes.map((node) => node.position.y));
-  const right = Math.max(
-    ...source.nodes.map((node) => node.position.x + (node.width ?? 480)),
+  const grid = slide?.grid;
+  const box = unionBounds(
+    source.nodes.map(
+      grid
+        ? getNodeVisualBounds
+        : (node) => ({
+            x: node.position.x,
+            y: node.position.y,
+            right: node.position.x + (node.width ?? 480),
+            bottom: node.position.y + (node.height ?? 300),
+          }),
+    ),
   );
-  const bottom = Math.max(
-    ...source.nodes.map((node) => node.position.y + (node.height ?? 300)),
-  );
+  const { x: left, y: top, right, bottom } = box;
   const margin = 32;
   const width = right - left;
   const height = bottom - top;
-  const scale = slideId
-    ? Math.min(
-        1,
-        (PRESENTATION_WIDTH - 2 * margin) / width,
-        (PRESENTATION_HEIGHT - 2 * margin) / height,
-      )
-    : 1;
+  const scale = grid
+    ? presentationInsertionScale(box, grid)
+    : slideId
+      ? Math.min(
+          1,
+          (PRESENTATION_WIDTH - 2 * margin) / width,
+          (PRESENTATION_HEIGHT - 2 * margin) / height,
+        )
+      : 1;
   const sameCanvas =
     fragment.boardId === board.id && fragment.slideId === slideId;
   const base =
@@ -169,12 +184,36 @@ export function pasteBoardFragment(
           x: center.x - (width * scale) / 2,
           y: center.y - (height * scale) / 2,
         };
+  const scaled = source.nodes.map((node) => ({
+    ...node,
+    position: {
+      x: (node.position.x - left) * scale,
+      y: (node.position.y - top) * scale,
+    },
+    width: scale === 1 ? node.width : (node.width ?? 480) * scale,
+    height: scale === 1 ? node.height : (node.height ?? 300) * scale,
+  }));
+  const scaledBox = grid
+    ? unionBounds(scaled.map(getNodeVisualBounds))
+    : undefined;
   // An oversized group is scaled uniformly and kept within the slide.
   const clamp = (value: number, end: number) =>
     Math.max(margin, Math.min(value, end));
-  const offset = (index: number) => {
-    const x = base.x + index * 32;
-    const y = base.y + index * 32;
+  const offset = (column: number, row = column) => {
+    const x = base.x + column * 32;
+    const y = base.y + row * 32;
+    if (grid && scaledBox) {
+      const shift = presentationInsertionOffset(
+        {
+          x: scaledBox.x + x,
+          right: scaledBox.right + x,
+          y: scaledBox.y + y,
+          bottom: scaledBox.bottom + y,
+        },
+        grid,
+      );
+      return { x: x + shift.x, y: y + shift.y };
+    }
     return scale < 1
       ? {
           x: clamp(x, PRESENTATION_WIDTH - margin - width * scale),
@@ -188,29 +227,51 @@ export function pasteBoardFragment(
       .map((node) => `${node.position.x}:${node.position.y}`),
   );
   let index = pasteIndex;
-  if (scale === 1 && !destination?.placement)
-    while (
-      source.nodes.some((node) =>
+  let origin = offset(index);
+  if (scale === 1 && !destination?.placement) {
+    const occupied = (point: { x: number; y: number }) =>
+      scaled.some(({ position }) =>
         existingPositions.has(
-          `${node.position.x - left + offset(index).x}:${node.position.y - top + offset(index).y}`,
+          `${position.x + point.x}:${position.y + point.y}`,
         ),
-      )
-    )
-      index++;
-  const origin = offset(index);
+      );
+    if (grid && occupied(origin)) {
+      // Work back into the slide at either margin. Once a full diagonal
+      // is occupied, try other rows rather than stacking a copy invisibly.
+      const steps = Math.ceil(PRESENTATION_WIDTH / 32) + 2;
+      const directions = [
+        [1, 1],
+        [-1, -1],
+        [-1, 1],
+        [1, -1],
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ];
+      search: for (let distance = 1; distance <= steps; distance++) {
+        for (const [dx, dy] of directions) {
+          const candidate = offset(dx * distance, dy * distance);
+          if (!occupied(candidate)) {
+            origin = candidate;
+            break search;
+          }
+        }
+      }
+    } else if (!grid) {
+      while (occupied(origin)) origin = offset(++index);
+    }
+  }
   const ids = new Map(
     source.nodes.map((node) => [node.id, crypto.randomUUID()]),
   );
-  const nodes = source.nodes.map((node) => ({
-    ...structuredClone(node),
-    id: ids.get(node.id)!,
+  const nodes = scaled.map((node) => ({
+    ...copyFrameNode(node, ids, scale),
     slideId,
     position: {
-      x: origin.x + (node.position.x - left) * scale,
-      y: origin.y + (node.position.y - top) * scale,
+      x: origin.x + node.position.x,
+      y: origin.y + node.position.y,
     },
-    width: scale === 1 ? node.width : (node.width ?? 480) * scale,
-    height: scale === 1 ? node.height : (node.height ?? 300) * scale,
   }));
   const edges = source.edges.map((edge) => ({
     ...structuredClone(edge),

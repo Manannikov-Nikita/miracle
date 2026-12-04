@@ -54,13 +54,15 @@ export function toArtifactFlowNode(
     }),
     selected: isSelected,
     dragHandle:
-      node.data.kind === "shape"
-        ? ".board-shape-content"
-        : node.data.kind === "image"
-          ? ".board-image-content"
-          : node.data.kind === "text"
-            ? ".board-text-content"
-            : `.board-node-header, ${tableHeaderDragSelector}`,
+      node.data.kind === "frame"
+        ? ".board-artifact-frame"
+        : node.data.kind === "shape"
+          ? ".board-shape-content"
+          : node.data.kind === "image"
+            ? ".board-image-content"
+            : node.data.kind === "text"
+              ? ".board-text-content"
+              : `.board-node-header, ${tableHeaderDragSelector}`,
     // These nodes have explicit sizes. React Flow resets internal measurements
     // when controlled nodes change, so the resizer needs them on every render.
     measured: { width: renderedWidth, height: renderedHeight },

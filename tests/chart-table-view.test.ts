@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { act, createElement, useState } from "react";
 import { getGridApi } from "ag-grid-community";
 import { createRoot, type Root } from "react-dom/client";
@@ -381,9 +381,7 @@ it("edits an original SQL cell from a reshaped table and restores the projection
   );
 });
 
-it("opens an unsaved SQL snapshot directly in the grid with editing and Markdown commands", async ({
-  onTestFinished,
-}) => {
+it.each([undefined, "#ffffff"])("opens an unsaved SQL snapshot in the editable grid on background %s", async (presentationBackground) => {
   Object.defineProperty(HTMLElement.prototype, "scrollTo", {
     configurable: true,
     value: vi.fn(),
@@ -435,6 +433,7 @@ it("opens an unsaved SQL snapshot directly in the grid with editing and Markdown
           view: "table",
           visualTableEnabled: false,
           onVisualTableChange: save,
+          presentationBackground,
           onSourceCapability: capability,
         }),
       ),
@@ -445,6 +444,14 @@ it("opens an unsaved SQL snapshot directly in the grid with editing and Markdown
   );
   expect(save).not.toHaveBeenCalled();
   expect(capability).toHaveBeenCalledWith(result.id, true);
+  const grid = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
+  await act(async () => grid.setFocusedCell(0, "jan"));
+  const paste = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, "clipboardData", { value: { getData: () => "73" } });
+  await act(async () => host.querySelector(".board-sql-table")!.dispatchEvent(paste));
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({
+    edits: [expect.objectContaining({ rowId: result.id + ":0", columnId: "jan", value: "73" })],
+  }));
   expect(commands()).toContain("Добавить столбец");
   expect(commands()).toContain(copy);
   expect(commands()).not.toContain("Формулы");

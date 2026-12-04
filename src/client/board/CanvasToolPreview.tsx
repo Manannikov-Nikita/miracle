@@ -37,9 +37,14 @@ export default function CanvasToolPreview({
       createToolNode(
         tool,
         { x: 0, y: 0 },
-        { id: "canvas-tool-preview", textColor: colors?.text, tableTitle },
+        {
+          id: "canvas-tool-preview",
+          slideId: presentation ? "preview" : undefined,
+          textColor: colors?.text,
+          tableTitle,
+        },
       ),
-    [tool, colors?.text, tableTitle],
+    [tool, colors?.text, tableTitle, presentation],
   );
   const scale = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
   const style = {
@@ -68,6 +73,11 @@ export default function CanvasToolPreview({
     >
       {node ? (
         <article
+          style={
+            node.data.kind === "frame"
+              ? { backgroundColor: node.data.frame?.background }
+              : undefined
+          }
           className={`board-artifact board-artifact-${node.data.kind}${presentation ? " presentation-artifact" : ""}`}
         >
           {!presentation && tool.kind === "table" && (

@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { requestSlideTextEdit } from "../src/client/board/slide-text-edit";
 import TextBlockContent from "../src/client/board/TextBlockContent";
 import TextBlockSettings from "../src/client/board/TextBlockSettings";
 import type { TextStyleSpec } from "../src/shared/text-style";
@@ -29,6 +30,10 @@ describe("standalone text content", () => {
 
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+      configurable: true,
+      value: vi.fn(),
+    });
     vi.stubGlobal(
       "DOMMatrixReadOnly",
       class {
@@ -50,7 +55,9 @@ describe("standalone text content", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     host.remove();
+    Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   async function render(settings = false, editable = true) {
@@ -64,10 +71,10 @@ describe("standalone text content", () => {
       lock = () => setCanEdit(false);
       return settings
         ? createElement(TextBlockSettings, {
-            ...value,
+            textStyle: value.textStyle,
             disabled: !canEdit,
-            onChange: (patch) =>
-              setValue((previous) => ({ ...previous, ...patch })),
+            onChange: (textStyle) =>
+              setValue((previous) => ({ ...previous, textStyle })),
           })
         : createElement(TextBlockContent, {
             ...value,
@@ -179,6 +186,12 @@ describe("standalone text content", () => {
   it.each([false, true])(
     "renders text artifacts without a card header on presentation=%s",
     async (presentation) => {
+      vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: Element) {
+        return this.matches(".board-text-value") ? 100 : 0;
+      });
+      vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
+        return this.matches(".board-text-content") ? 35 : 0;
+      });
       await act(async () =>
         root.render(
           createElement(
@@ -227,26 +240,74 @@ describe("standalone text content", () => {
       expect(content.textContent).toBe("Надпись");
       expect(content.style.color).toBe("var(--board-text)");
       expect(content.style.fontSize).toBe("32px");
+      expect(!!host.querySelector('[aria-label^="Текст не помещается"]')).toBe(presentation);
       if (presentation) {
         await edit();
+        expect(document.activeElement).toBe(host.querySelector("textarea"));
+        await act(async () => host.querySelector("textarea")!.blur());
+        const entry = host.querySelector<HTMLElement>("[data-slide-text]")!;
+        await act(async () => {
+          content.dispatchEvent(new MouseEvent("pointerdown", { button: 2, bubbles: true }));
+          // Exercise the browser focus transition even if a host makes the body focusable.
+          entry.tabIndex = -1;
+          entry.focus();
+          content.dispatchEvent(new MouseEvent("contextmenu", { button: 2, bubbles: true, cancelable: true }));
+        });
         expect(host.querySelector("textarea")).toBeNull();
+        const command = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+          .find(item => item.textContent === "Редактировать текст")!;
+        expect(command).toBeDefined();
+        await act(async () => command.click());
+        await vi.waitFor(() => expect(host.querySelector("textarea")).not.toBeNull());
+        const input = host.querySelector("textarea")!;
+        expect(document.activeElement).toBe(input);
+        const context = new MouseEvent("contextmenu", { button: 2, bubbles: true, cancelable: true });
+        await act(async () => { input.dispatchEvent(context); });
+        expect(context.defaultPrevented).toBe(false);
+        expect(document.querySelector('[role="menu"]')).toBeNull();
       }
     },
   );
 
-  it("edits text and typography independently through text-only settings", async () => {
+  it.each(["shape", "note", "markdown"] as const)("edits slide %s content and closes on Escape or a claim", async (kind) => {
+    const update = vi.fn();
+    const draw = async (editable: boolean) => {
+      await act(async () => root.render(createElement(BoardActions.Provider, {
+        value: {
+          boardId: "deck", presentation: true, editable: true, canEditNode: () => editable,
+          update, remove() {}, openSource() {}, inspect() {}, metadata() {}, resizeStart() {}, resize() {},
+        },
+      }, createElement(BoardFlow, {
+        width: 800, height: 600, nodeTypes,
+        nodes: [{ id: "block", type: "artifact", position: { x: 0, y: 0 }, width: 320, height: 160,
+          data: { kind, title: "", text: "One", ...(kind === "shape" && { shape: { type: "rectangle" } }) },
+        }],
+      }))));
+    };
+    await draw(true);
+    const entry = host.querySelector<HTMLElement>("[data-slide-text]")!;
+    await act(async () => { entry.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+    const control = entry.querySelector<HTMLElement>('textarea,[contenteditable="true"]')!;
+    expect(document.activeElement).toBe(control);
+    if (control instanceof HTMLTextAreaElement) {
+      await input(control, "One\nTwo");
+      expect(update).toHaveBeenCalledWith("block", { text: "One\nTwo" });
+    }
+    await act(async () => { control.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(entry.hasAttribute("data-slide-text-active")).toBe(false);
+    await act(async () => { requestSlideTextEdit(host); });
+    expect(entry.hasAttribute("data-slide-text-active")).toBe(true);
+    await draw(false);
+    expect(host.querySelector("[data-slide-text]")).toBeNull();
+    expect(host.querySelector('textarea:not([readonly]),[contenteditable="true"]')).toBeNull();
+  });
+
+  it("formats the text without duplicating the canvas editor", async () => {
     await render(true);
-    const editor = host.querySelector<HTMLTextAreaElement>(
-      'textarea[aria-label="Текст блока"]',
-    )!;
-    await input(editor, "Новый заголовок");
-    expect(current.textStyle).toEqual(style);
-    await input(
-      host.querySelector<HTMLInputElement>(
-        'input[aria-label="Размер текста"]',
-      )!,
-      "64",
-    );
+    expect(host.querySelector("textarea")).toBeNull();
+    const size = host.querySelector<HTMLInputElement>('input[aria-label="Размер текста"]')!;
+    const originalText = current.text;
+    await input(size, "64");
     await input(
       host.querySelector<HTMLInputElement>('input[aria-label="HEX · Текст"]')!,
       "#abcdef",
@@ -263,7 +324,7 @@ describe("standalone text content", () => {
         )!
         .click(),
     );
-    expect(current.text).toBe("Новый заголовок");
+    expect(current.text).toBe(originalText);
     expect(current.textStyle).toEqual({
       ...style,
       fontSize: 64,
@@ -278,17 +339,44 @@ describe("standalone text content", () => {
     ).toBeNull();
     const keys = vi.fn();
     host.addEventListener("keydown", keys);
-    editor.dispatchEvent(
+    size.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Delete", bubbles: true }),
     );
     expect(keys).not.toHaveBeenCalled();
   });
 
+  it("applies a title preset and supports a separate font change", async () => {
+    await render(true);
+    await act(async () =>
+      host
+        .querySelector<HTMLButtonElement>('button[aria-label="Заголовок"]')!
+        .click(),
+    );
+    expect(current.textStyle).toEqual({
+      ...style,
+      fontFamily: "display",
+      fontSize: 64,
+      bold: true,
+    });
+
+    const fonts = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Шрифт"]',
+    )!;
+    await act(async () => fonts.click());
+    const option = [
+      ...document.querySelectorAll<HTMLElement>('[role="option"]'),
+    ].find((item) => item.textContent?.trim() === "PT Sans")!;
+    await act(async () => option.click());
+    expect(current.textStyle).toMatchObject({
+      fontFamily: "humanist",
+      fontSize: 64,
+      bold: true,
+    });
+  });
+
   it("keeps locked settings readable while preventing text and style changes", async () => {
     await render(true, false);
-    const editor = host.querySelector<HTMLTextAreaElement>("textarea")!;
-    expect(editor.readOnly).toBe(true);
-    await input(editor, "Не сохранять");
+    expect(host.querySelector("textarea")).toBeNull();
     await act(async () =>
       host
         .querySelector<HTMLButtonElement>('button[aria-label="Жирный"]')!

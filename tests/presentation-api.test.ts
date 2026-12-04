@@ -80,6 +80,56 @@ it("uses the authenticated board API for presentation creation, filtering and sl
       { id: document.slides?.[0].id },
       { id: "next", title: "Next", background: "#112233" },
     ]);
+    const updateBackground = (
+      baseRevision: number,
+      backgroundGradient: unknown,
+    ) =>
+      app!.inject({
+        method: "PATCH",
+        url: `/api/boards/${id}`,
+        headers,
+        payload: {
+          baseRevision,
+          mutationId: randomUUID(),
+          operations: [
+            {
+              type: "update_slide",
+              id: "next",
+              patch: { backgroundGradient },
+            },
+          ],
+        },
+      });
+    const gradient = { endColor: "#abcdef", angle: 90 };
+    const gradientPatch = await updateBackground(
+      patch.json<Board>().revision,
+      gradient,
+    );
+    expect(gradientPatch.statusCode, gradientPatch.body).toBe(200);
+    expect(gradientPatch.json<Board>().document.slides?.[1]).toMatchObject({
+      id: "next",
+      title: "Next",
+      background: "#112233",
+      backgroundGradient: gradient,
+    });
+    const gradientRevision = gradientPatch.json<Board>().revision;
+    for (const invalidGradient of [
+      { endColor: "#abc", angle: 90 },
+      { endColor: "#abcdef", angle: 360 },
+      { endColor: "#abcdef", angle: 120.5 },
+    ]) {
+      const badGradient = await updateBackground(
+        gradientRevision,
+        invalidGradient,
+      );
+      expect(badGradient.statusCode, badGradient.body).toBe(400);
+    }
+    const solidPatch = await updateBackground(gradientRevision, null);
+    expect(solidPatch.statusCode, solidPatch.body).toBe(200);
+    expect(solidPatch.json<Board>().document.slides?.[1]).toMatchObject({
+      background: "#112233",
+      backgroundGradient: null,
+    });
   } finally {
     await app?.close();
     rmSync(root, { recursive: true, force: true });

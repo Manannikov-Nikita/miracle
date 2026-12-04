@@ -1,6 +1,9 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { BoardDocument, PresentationSlide } from "../../shared/types";
-import { PRESENTATION_WIDTH } from "../../shared/presentation";
+import {
+  PRESENTATION_WIDTH,
+  presentationBackground,
+} from "../../shared/presentation";
 import PresentationScene from "./PresentationScene";
 
 export default function PresentationThumbnail({
@@ -37,7 +40,7 @@ export default function PresentationThumbnail({
       className="presentation-thumbnail-frame"
       inert
       aria-hidden="true"
-      style={{ backgroundColor: slide.background }}
+      style={{ background: presentationBackground(slide) }}
     >
       {visible && scale > 0 && (
         <PresentationScene

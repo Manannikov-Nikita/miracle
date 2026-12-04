@@ -1,3 +1,5 @@
+import { requestSlideTextEdit } from "./slide-text-edit";
+import { wrapInFrame, updateFrameNode } from "./frame-tools";
 import CanvasDragOverlay from "./CanvasDragOverlay";
 import type { TableSettingsTarget } from "./TableSettings";
 import { withBoardResultView } from "./board-result-view";
@@ -45,8 +47,10 @@ import {
   DotsThree,
   CornersOut,
   PresentationChart,
+  DownloadSimple,
   ProjectorScreen,
   FileMd,
+  FrameCorners,
   ImageSquare,
   FloppyDisk,
   Note,
@@ -66,6 +70,7 @@ import type {
   BoardEdge,
   BoardNode,
   BoardNodeData,
+  BoardArtifactEdit,
   QuerySource,
   ResultSet,
 } from "../../shared/types";
@@ -73,10 +78,17 @@ import { api } from "../api";
 import {
   boardCardLabel,
   isBoardChartCard,
+  isBoardTableCard,
   hasBoardCardHeading,
   nextBoardTableTitle,
   withBoardTableTitles,
 } from "../../shared/board-card-heading";
+import {
+  copyFrameNode,
+  frameSelectionIds,
+  frameChildSurfaces,
+  reconcileFrameNodes,
+} from "../../shared/board-frames";
 import { DEFAULT_RESULT_SIZE } from "../../shared/chart-size";
 import {
   readCanvasSearchText,
@@ -89,8 +101,10 @@ import {
   type CanvasHandle,
 } from "../canvas-workspace";
 import {
+  PRESENTATION_MAX_SLIDES,
   PRESENTATION_HEIGHT,
   PRESENTATION_WIDTH,
+  presentationBackground,
 } from "../../shared/presentation";
 import { useProjectSync } from "../agents/ProjectSync";
 import { useAgentWorkLocks } from "../agents/useAgentWork";
@@ -112,6 +126,7 @@ import ArtifactNode, {
 } from "./ArtifactNode";
 import Inspector from "./Inspector";
 import ShapePicker from "./ShapePicker";
+import type { PresentationLayout } from "../../shared/presentation-layouts";
 import { presentationColors } from "./presentation-colors";
 import { type ShapeKind } from "../../shared/shapes";
 import BoardFlow from "./BoardFlow";
@@ -149,8 +164,14 @@ import {
   pasteBoardFragment,
   readBoardClipboard,
 } from "./clipboard";
+import { PresentationGridOverlay } from "./PresentationGrid";
+import { placePresentationNodes } from "./presentation-grid";
 import PresentationSlides from "./PresentationSlides";
-import PresentationShow from "./PresentationShow";
+import PresentationShow, {
+  requestPresentationFullscreen,
+  exitPresentationFullscreen,
+  openPresentationPresenter,
+} from "./PresentationShow";
 import {
   addPresentationSlide,
   duplicatePresentationSlide,
@@ -174,6 +195,7 @@ export interface BoardWorkspaceProps {
   kind?: BoardKind;
   active?: boolean;
   onActivate?: () => void;
+  onDiscussSelection?: () => void;
   onOpenSource: (source: QuerySource, title: string) => void;
   onNotify: (message: string, tone?: "error" | "success" | "info") => void;
 }
@@ -198,6 +220,7 @@ function Workspace({
   kind = "board",
   active = true,
   onActivate,
+  onDiscussSelection,
 }: BoardWorkspaceProps) {
   const notifyRef = useRef(onNotify);
   notifyRef.current = onNotify;
@@ -280,10 +303,18 @@ function Workspace({
     boardId: string;
     slideId: string;
     trigger: HTMLElement;
+    fullscreenRequest: Promise<boolean>;
+    presenterWindow?: Window;
   } | null>(null);
   const closeShow = useCallback(() => setShow(null), []);
   const showPending = useRef(false);
   const [startingShow, setStartingShow] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const canStartShow =
+    !startingShow &&
+    !store.loading &&
+    !store.conflict &&
+    board?.document.slides?.some((item) => !item.skipped);
   const flow = useReactFlow<BoardCanvasNode, BoardFlowEdge>();
   const transferDrag = useRef<{
     boardId: string;
@@ -318,7 +349,12 @@ function Workspace({
                     : original;
                 const node =
                   presentation && original.type === "artifact"
-                    ? { ...displayed, dragHandle: ".presentation-artifact" }
+                    ? {
+                        ...displayed,
+                        dragHandle: original.selected && isBoardTableCard(original.data)
+                          ? tableHeaderDragSelector + ", thead"
+                          : ".presentation-artifact",
+                      }
                     : displayed;
                 return node.type === "artifact" &&
                   nodeWork(agentLocks, board.id, node.id)
@@ -435,6 +471,7 @@ function Workspace({
   const duplicateDrag = useRef<{
     boardId: string;
     ids: Map<string, string>;
+    sourceSelection: string[];
     edgeIds: Set<string>;
     cancelled: boolean;
   } | null>(null);
@@ -766,8 +803,8 @@ function Workspace({
       },
       false,
     );
-    selectNodes(new Set(active.ids.keys()));
-    setSelected([...active.ids.keys()][0] ?? null);
+    selectNodes(new Set(active.sourceSelection));
+    setSelected(active.sourceSelection[0] ?? null);
     gesture.current = null;
     movingIds.current = null;
     setCopyDragging(false);
@@ -847,12 +884,13 @@ function Workspace({
       searchNavigation.current?.dispose();
     };
   }, []);
+  const lastFittedSlide = useRef<ReturnType<typeof fitPresentationSlide> | null>(null);
   const fitSlide = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas || !canvas.clientWidth || !canvas.clientHeight) return;
-    void flow.setViewport(
-      fitPresentationSlide(canvas.clientWidth, canvas.clientHeight),
-    );
+    const fitted = fitPresentationSlide(canvas.clientWidth, canvas.clientHeight);
+    lastFittedSlide.current = fitted;
+    void flow.setViewport(fitted);
   }, [flow]);
   const previousCamera = useRef<string | null>(null);
   const rememberedSelections = useRef(
@@ -895,13 +933,21 @@ function Workspace({
     }
   }, [workspaceId, cameraId]);
   useEffect(() => {
-    if (!presentation || !slideId || initialViewport) return;
+    if (!presentation || !slideId) return;
+    lastFittedSlide.current = null;
+    let initialFit = !initialViewport;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const fitWhenVisible = () => {
       if (!canvas.clientWidth || !canvas.clientHeight) return;
+      const previous = lastFittedSlide.current;
+      if (!initialFit) {
+        if (!previous) return;
+        const current = flow.getViewport();
+        if (Math.abs(previous.x - current.x) > 1 || Math.abs(previous.y - current.y) > 1 || Math.abs(previous.zoom - current.zoom) > 0.001) return;
+      }
+      initialFit = false;
       fitSlide();
-      observer?.disconnect();
     };
     const observer =
       typeof ResizeObserver === "undefined"
@@ -1051,12 +1097,24 @@ function Workspace({
       signal.removeEventListener("abort", schedule);
     };
   }, [searchReveal, cameraId, board?.id, slideId]);
-  const startShow = async (trigger: HTMLElement) => {
+  const startShow = async (trigger: HTMLElement, presenter = false) => {
     const target = store.current.current;
     const id = slideRef.current;
-    if (!target || !id || showPending.current) return;
+    if (
+      !target ||
+      !id ||
+      showPending.current ||
+      !target.document.slides?.some((item) => !item.skipped)
+    )
+      return;
+    const presenterWindow = presenter ? openPresentationPresenter() : null;
+    if (presenter && !presenterWindow) {
+      notify("Разрешите всплывающие окна для режима ведущего.", "error");
+      return;
+    }
     showPending.current = true;
     setStartingShow(true);
+    const fullscreenRequest = requestPresentationFullscreen();
     try {
       await store.flush();
       const current = store.current.current;
@@ -1065,12 +1123,55 @@ function Workspace({
         !current.document.slides?.some((slide) => slide.id === id)
       )
         throw new Error("Слайд изменился перед показом. Выберите его снова.");
-      setShow({ boardId: target.id, slideId: id, trigger });
+      setShow({
+        boardId: target.id,
+        slideId: id,
+        trigger,
+        fullscreenRequest,
+        presenterWindow: presenterWindow ?? undefined,
+      });
     } catch (error) {
+      presenterWindow?.close();
+      void exitPresentationFullscreen(fullscreenRequest);
       notify((error as Error).message, "error");
     } finally {
       showPending.current = false;
       setStartingShow(false);
+    }
+  };
+  const exportDeck = async (format: "pptx" | "html" | "pdf" | "png") => {
+    const current = store.current.current;
+    const id = slideRef.current;
+    if (!current || !id || exporting) return;
+    const printWindow =
+      format === "pdf"
+        ? window.open("", "_blank", "popup,width=1000,height=700")
+        : null;
+    if (format === "pdf" && !printWindow) {
+      notify("Разрешите всплывающие окна для печати в PDF.", "error");
+      return;
+    }
+    setExporting(true);
+    try {
+      if (format === "pptx") {
+        const { exportPresentationPowerPoint } =
+          await import("./presentation-powerpoint");
+        await exportPresentationPowerPoint(current);
+      } else {
+        const { exportRenderedPresentation } =
+          await import("./presentation-export");
+        await exportRenderedPresentation(
+          current,
+          id,
+          format,
+          printWindow ?? undefined,
+        );
+      }
+    } catch (error) {
+      printWindow?.close();
+      notify((error as Error).message, "error");
+    } finally {
+      setExporting(false);
     }
   };
   const slideMutation = (
@@ -1097,7 +1198,17 @@ function Workspace({
   };
   const updateSlide = (
     id: string,
-    patch: Pick<PresentationSlide, "title" | "background">,
+    patch: Partial<
+      Pick<
+        PresentationSlide,
+        | "title"
+        | "background"
+        | "backgroundGradient"
+        | "grid"
+        | "speakerNotes"
+        | "skipped"
+      >
+    >,
   ) =>
     slideMutation((document) => ({
       document: {
@@ -1117,12 +1228,12 @@ function Workspace({
       slides.splice(b, 0, slide);
       return { document: { ...document, slides } };
     });
-  const createSlide = (duplicate = false) =>
+  const createSlide = (duplicate = false, layout?: PresentationLayout) =>
     slideMutation((document) => {
       const result =
         duplicate && slideRef.current
           ? duplicatePresentationSlide(document, slideRef.current)
-          : addPresentationSlide(document);
+          : addPresentationSlide(document, layout);
       return { document: result.document, selection: result.slide.id };
     });
   const deleteSlide = (id: string) =>
@@ -1219,9 +1330,15 @@ function Workspace({
           target.document,
         );
         node.slideId = id;
+        const grid = target.document.slides?.find(
+          (slide) => slide.id === id,
+        )?.grid;
         const document = {
           ...target.document,
-          nodes: [...target.document.nodes, node],
+          nodes: [
+            ...target.document.nodes,
+            ...placePresentationNodes([node], grid),
+          ],
         };
         validateCanvasInsertion(document);
         return document;
@@ -1526,7 +1643,7 @@ function Workspace({
       });
   }, [incomingResult, store.loading, editable]);
   const update = useCallback(
-    (id: string, patch: Partial<BoardNodeData>) => {
+    (id: string, patch: BoardArtifactEdit) => {
       const current = store.current.current;
       if (current && store.canEditNode(id))
         change({
@@ -1538,6 +1655,23 @@ function Workspace({
     },
     [change],
   );
+  const duplicate = useCallback((id: string) => {
+    const current = store.current.current;
+    const slideId = slideRef.current;
+    if (!current || !slideId || !editableRef.current || conflictRef.current ||
+        !store.canEditNode(id)) return;
+    try {
+      const fragment = createBoardFragment(current, workspaceId, new Set([id]), slideId);
+      if (!fragment) return;
+      const pasted = pasteBoardFragment(fragment, current, { x: 0, y: 0 }, 0, { slideId });
+      change(pasted.document);
+      selectNodes(pasted.ids);
+      setSelected([...pasted.ids][0] ?? null);
+      setSelectedEdge(null);
+    } catch (error) {
+      notify((error as Error).message, "error");
+    }
+  }, [store.current, store.canEditNode, workspaceId, change, notify]);
   const remove = useCallback(
     (id: string) => {
       const current = store.current.current;
@@ -1582,7 +1716,10 @@ function Workspace({
     })!;
     const document = {
       ...current.document,
-      nodes: [...current.document.nodes, node],
+      nodes: [
+        ...current.document.nodes,
+        ...placePresentationNodes([node], slide?.grid),
+      ],
     };
     try {
       validateCanvasInsertion(document);
@@ -1594,7 +1731,7 @@ function Workspace({
     setSelected(node.id);
     selectNodes(new Set([node.id]));
     setSelectedEdge(null);
-    setInspecting(true);
+    if (!presentation) setInspecting(true);
   };
   const addImages = async (files: File[], point?: { x: number; y: number }) => {
     const captured = store.current.current;
@@ -1639,7 +1776,7 @@ function Workspace({
         throw new Error(
           "Документ изменился во время загрузки. Добавьте изображения ещё раз.",
         );
-      const nodes: BoardNode[] = uploaded.map(
+      const images: BoardNode[] = uploaded.map(
         ({ image, width, height }, index) => ({
           id: crypto.randomUUID(),
           type: "artifact",
@@ -1653,6 +1790,10 @@ function Workspace({
           data: { kind: "image", title: image.name, image },
         }),
       );
+      const grid = current.document.slides?.find(
+        (slide) => slide.id === capturedSlide,
+      )?.grid;
+      const nodes = placePresentationNodes(images, grid);
       const document = {
         ...current.document,
         nodes: [...current.document.nodes, ...nodes],
@@ -1672,7 +1813,7 @@ function Workspace({
     }
   };
   const addText = (
-    kind: "note" | "markdown" | "text" | "table",
+    kind: "note" | "markdown" | "text" | "table" | "frame",
     point?: CanvasPoint,
   ) => {
     const current = store.current.current;
@@ -1694,7 +1835,7 @@ function Workspace({
       point ??
       (slideId
         ? { x: PRESENTATION_WIDTH / 2, y: PRESENTATION_HEIGHT / 2 }
-        : plainText || kind === "table"
+        : plainText || kind === "table" || kind === "frame"
           ? canvasCenter()
           : { x: fallback.x + width / 2, y: fallback.y + height / 2 });
     const node = createToolNode({ kind }, center, {
@@ -1706,10 +1847,14 @@ function Workspace({
           ? nextBoardTableTitle(current.document.nodes)
           : undefined,
     })!;
-    const document = {
-      ...current.document,
-      nodes: [...current.document.nodes, node],
-    };
+    const nodes =
+      kind === "frame" && !point && selectionRef.current.size
+        ? wrapInFrame(current.document.nodes, node, selectionRef.current)
+        : [
+            ...current.document.nodes,
+            ...placePresentationNodes([node], slide?.grid),
+          ];
+    const document = { ...current.document, nodes };
     try {
       validateCanvasInsertion(document);
       change(document);
@@ -1719,9 +1864,9 @@ function Workspace({
     }
     setSelected(node.id);
     selectNodes(new Set([node.id]));
-    if (plainText) {
+    if (plainText || kind === "frame") {
       setSelectedEdge(null);
-      setInspecting(true);
+      if (!presentation) setInspecting(true);
     }
   };
   const chooseImage = (point?: CanvasPoint) => {
@@ -1848,7 +1993,10 @@ function Workspace({
       transferDrag.current = {
         boardId: current.id,
         cancelled: false,
-        ids: new Set(positions.map((item) => item.id)),
+        ids: frameSelectionIds(
+          slideNodes,
+          new Set(positions.map((item) => item.id)),
+        ),
         origin: canvasRef.current?.getBoundingClientRect() ?? {
           left: 0,
           top: 0,
@@ -1881,9 +2029,12 @@ function Workspace({
         return;
       }
       if (outOfPane) return;
-      let nodes = applyBoardNodeChanges(positions, slideNodes);
+      let nodes = reconcileFrameNodes(
+        slideNodes,
+        applyBoardNodeChanges(positions, slideNodes),
+      );
       if (!altPressed.current && !snapCancelled.current) {
-        const snapped = snapBoardNodes(nodes, ids, flow.getZoom());
+        const snapped = snapBoardNodes(nodes, transfer.ids, flow.getZoom());
         nodes = snapped.nodes;
         if (!finished) setGuides(snapped.guides);
       }
@@ -1933,10 +2084,14 @@ function Workspace({
     ) {
       // XYFlow keeps the original drag IDs for the complete gesture. Redirect
       // their position changes to copies rather than replacing original IDs.
-      const ids = new Map(dragging.map((id) => [id, crypto.randomUUID()]));
+      const members = frameSelectionIds(
+        current.document.nodes,
+        new Set(dragging),
+      );
+      const ids = new Map([...members].map((id) => [id, crypto.randomUUID()]));
       const copies = current.document.nodes
         .filter((node) => ids.has(node.id))
-        .map((node) => ({ ...structuredClone(node), id: ids.get(node.id)! }));
+        .map((node) => copyFrameNode(node, ids));
       const edges = current.document.edges
         .filter(
           (edge) =>
@@ -1956,6 +2111,7 @@ function Workspace({
       duplicateDrag.current = {
         boardId: current.id,
         ids,
+        sourceSelection: dragging,
         edgeIds: new Set(edges.map((edge) => edge.id)),
         cancelled: false,
       };
@@ -1968,15 +2124,22 @@ function Workspace({
         current.document.nodes,
       );
       try {
-        if (presentation) validateCanvasInsertion(workingDocument);
+        if (
+          presentation ||
+          copies.some((node) => node.data.kind === "frame") ||
+          workingDocument.nodes.length > 200 ||
+          workingDocument.edges.length > 500
+        )
+          validateCanvasInsertion(workingDocument);
       } catch (error) {
         duplicateDrag.current.cancelled = true;
         gesture.current = null;
         notify((error as Error).message, "error");
         return;
       }
-      selectNodes(new Set(ids.values()));
-      setSelected([...ids.values()][0] ?? null);
+      const selectedCopies = dragging.map((id) => ids.get(id)!);
+      selectNodes(new Set(selectedCopies));
+      setSelected(selectedCopies[0] ?? null);
       setSelectedEdge(null);
       setCopyDragging(true);
     }
@@ -2041,6 +2204,7 @@ function Workspace({
           activeResize.sides,
           flow.getZoom(),
           presentation ? slideSnapFrame : undefined,
+          current.document.slides?.find((slide) => slide.id === slideId)?.grid,
         );
         const visible = new Map(snapped.nodes.map((node) => [node.id, node]));
         next = next.map((node) => visible.get(node.id) ?? node);
@@ -2056,28 +2220,42 @@ function Workspace({
       !altPressed.current &&
       !snapCancelled.current
     ) {
+      const moving = movingIds.current;
+      const movesFrame = next.some(
+        (node) => moving.has(node.id) && node.data.kind === "frame",
+      );
+      if (movesFrame) next = reconcileFrameNodes(workingDocument.nodes, next);
+      const slideNodes = next.filter((node) => node.slideId === slideId);
       const snapped = snapBoardNodes(
-        next.filter((node) => node.slideId === slideId),
-        movingIds.current,
+        slideNodes,
+        movesFrame ? frameSelectionIds(slideNodes, moving) : moving,
         flow.getZoom(),
         presentation ? slideSnapFrame : undefined,
+        current.document.slides?.find((slide) => slide.id === slideId)?.grid,
       );
       const visible = new Map(snapped.nodes.map((node) => [node.id, node]));
       next = next.map((node) => visible.get(node.id) ?? node);
       setGuides(completed ? [] : snapped.guides);
-    } else if (dragPositions || completed) setGuides([]);
+    } else if ((!resizeChanges && dragPositions) || completed) setGuides([]);
     const removed = new Set(
       meaningful.filter((c) => c.type === "remove").map((c) => c.id),
     );
     const document = {
       ...workingDocument,
-      nodes: next,
+      nodes: reconcileFrameNodes(workingDocument.nodes, next),
       edges: workingDocument.edges.filter(
         (e) =>
           (!e.source || !removed.has(e.source)) &&
           (!e.target || !removed.has(e.target)),
       ),
     };
+    if (gesture.current) {
+      const original = new Map(
+        workingDocument.nodes.map((node) => [node.id, node]),
+      );
+      for (const node of document.nodes)
+        if (node !== original.get(node.id)) gestureNodes.current.add(node.id);
+    }
     change(document, !gesture.current, {
       deferDraft: Boolean(gesture.current) && !completed,
     });
@@ -2329,9 +2507,9 @@ function Workspace({
           item.id === id ? next : item,
         ),
       });
-      inspectNode(id);
+      if (!presentation) inspectNode(id);
     },
-    [store.current, change, inspectNode, metadata],
+    [store.current, change, inspectNode, metadata, presentation],
   );
   const recordMetadata = useCallback(
     (result: ResultSet) =>
@@ -2340,12 +2518,17 @@ function Workspace({
       ),
     [],
   );
+  const frameSurfaces = useMemo(
+    () => presentation ? frameChildSurfaces(visibleContent?.nodes ?? []) : undefined,
+    [presentation, visibleContent?.nodes],
+  );
   const actionContext = useMemo(
     () => ({
       boardId: board?.id ?? "",
       editable,
       presentation,
       slideBackground: slide?.background,
+      frameSurfaces,
       canEditNode: store.canEditNode,
       canRemoveNode: store.canRemoveNode,
       nodeWork: (id: string) =>
@@ -2357,6 +2540,13 @@ function Workspace({
       shapeTransformEnd,
       update,
       remove,
+      duplicate,
+      discuss: onDiscussSelection && ((id: string) => {
+        selectNodes(new Set([id]));
+        setSelected(id);
+        setSelectedEdge(null);
+        onDiscussSelection();
+      }),
       openSource: openNodeSource,
       inspect: inspectNode,
       inspectTableSettings,
@@ -2373,6 +2563,7 @@ function Workspace({
       editable,
       presentation,
       slide?.background,
+      frameSurfaces,
       resizeStart,
       resize,
       shapeTransformStart,
@@ -2380,6 +2571,8 @@ function Workspace({
       shapeTransformEnd,
       update,
       remove,
+      duplicate,
+      onDiscussSelection,
       openNodeSource,
       inspectNode,
       inspectTableSettings,
@@ -2405,7 +2598,7 @@ function Workspace({
           !canvasFocusTarget(event.target) ||
           !canvasRef.current?.contains(event.target) ||
           !event.target.closest(
-            `.board-node-header,.board-shape-content,.board-text-content,.presentation-artifact,.react-flow__pane,.react-flow__nodesselection-rect,${tableHeaderDragSelector}`,
+            `.board-artifact-frame,.board-node-header,.board-shape-content,.board-text-content,.presentation-artifact,.react-flow__pane,.react-flow__nodesselection-rect,${tableHeaderDragSelector}`,
           )
         )
           return;
@@ -2529,6 +2722,19 @@ function Workspace({
           target.closest("input,textarea,select,[contenteditable=true]")
         )
           return;
+        if (
+          presentation && !show && !dialog && !gesture.current && !store.conflict &&
+          e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey &&
+          selectionRef.current.size === 1 &&
+          (target === workspaceRef.current || target.matches(".react-flow__node.selected"))
+        ) {
+          const selectedCard = canvasRef.current?.querySelector(".board-artifact-selected");
+          if (requestSlideTextEdit(selectedCard)) {
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+          }
+        }
         if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
           const node = target.closest(".react-flow__node");
           const card =
@@ -2559,6 +2765,48 @@ function Workspace({
           return;
         }
         if (target.closest(".board-sql-table")) return;
+        if (
+          presentation &&
+          slide &&
+          !show &&
+          !dialog &&
+          !gesture.current &&
+          !store.loading &&
+          !store.conflict &&
+          !e.altKey &&
+          !target.closest(
+            '[role="dialog"],[role="menu"],[role="listbox"],[role="textbox"],[contenteditable]:not([contenteditable=false])',
+          )
+        ) {
+          if (
+            (e.ctrlKey || e.metaKey) &&
+            !e.shiftKey &&
+            (e.code === "KeyM" || e.key.toLowerCase() === "m") &&
+            editable &&
+            board &&
+            !boardWork(agentLocks, board.id) &&
+            (board.document.slides?.length ?? 0) < PRESENTATION_MAX_SLIDES
+          ) {
+            e.preventDefault();
+            if (!e.repeat) createSlide();
+            return;
+          }
+          if (!e.ctrlKey && !e.metaKey) {
+            if (e.shiftKey && e.key === "F5") {
+              e.preventDefault();
+              if (!e.repeat) void startShow(target);
+              return;
+            }
+            if (!e.shiftKey && (e.key === "PageUp" || e.key === "PageDown")) {
+              const slides = board?.document.slides ?? [];
+              const index = slides.findIndex((item) => item.id === slide.id);
+              const next = slides[index + (e.key === "PageDown" ? 1 : -1)];
+              e.preventDefault();
+              if (next) selectSlide(next.id);
+              return;
+            }
+          }
+        }
         if (
           presentation &&
           editable &&
@@ -2677,7 +2925,7 @@ function Workspace({
             }
             work={slideWork(agentLocks, board.id, slide.id)}
             onSelect={selectSlide}
-            onAdd={() => createSlide()}
+            onAdd={(layout) => createSlide(false, layout)}
             onDuplicate={() => createSlide(true)}
             onUpdate={updateSlide}
             onRemove={deleteSlide}
@@ -2872,8 +3120,11 @@ function Workspace({
                     presentation ||
                     node.data.kind === "shape" ||
                     node.data.kind === "text" ||
-                    node.data.kind === "image"
+                    node.data.kind === "image" ||
+                    node.data.kind === "frame"
                   ) {
+                    if (presentation && event.target instanceof Element && event.target.closest("[data-slide-table] .board-sql-table"))
+                      return;
                     if (!presentation && !canvasFocusTarget(event.target))
                       return;
                     // Some pointer adapters emit a click after drag-end. Keep
@@ -2887,7 +3138,11 @@ function Workspace({
                       return;
                     }
                     workspaceRef.current?.focus({ preventScroll: true });
-                    inspectNode(node.id);
+                    if (presentation) {
+                      setTableTarget(undefined);
+                      setSelected(node.id);
+                      selectNodes(new Set([node.id]));
+                    } else inspectNode(node.id);
                   }
                 }}
                 onNodeDragStart={(event) => {
@@ -2975,9 +3230,13 @@ function Workspace({
                       style={{
                         width: PRESENTATION_WIDTH,
                         height: PRESENTATION_HEIGHT,
-                        background: slide.background,
+                        background: presentationBackground(slide),
                       }}
-                    />
+                    >
+                      {slide.grid?.visible && (
+                        <PresentationGridOverlay grid={slide.grid} />
+                      )}
+                    </div>
                   </ViewportPortal>
                 )}
                 <AlignmentGuides guides={guides} />
@@ -3119,13 +3378,68 @@ function Workspace({
             {slide && (
               <button
                 className="board-header-icon presentation-show-button"
-                title="Начать показ"
+                title="Начать показ (Shift+F5)"
+                aria-keyshortcuts="Shift+F5"
                 aria-label="Начать показ"
-                disabled={startingShow || store.loading || store.conflict}
+                disabled={!canStartShow}
                 onClick={(event) => void startShow(event.currentTarget)}
               >
                 <ProjectorScreen size={18} aria-hidden="true" />
               </button>
+            )}
+            {slide && (
+              <button
+                className="board-header-icon"
+                title="Режим ведущего"
+                aria-label="Режим ведущего"
+                disabled={!canStartShow}
+                onClick={(event) => void startShow(event.currentTarget, true)}
+              >
+                <PresentationChart size={18} aria-hidden="true" />
+              </button>
+            )}
+            {slide && (
+              <DropdownMenu.Root>
+                <DropdownMenu.Trigger asChild>
+                  <button
+                    className="board-header-icon"
+                    aria-label="Экспорт презентации"
+                    title={
+                      exporting ? "Подготовка файла…" : "Экспорт презентации"
+                    }
+                    disabled={exporting || store.loading}
+                  >
+                    <DownloadSimple size={18} aria-hidden="true" />
+                  </button>
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Portal>
+                  <DropdownMenu.Content
+                    className="dropdown-menu"
+                    align="end"
+                    sideOffset={8}
+                  >
+                    {(
+                      [
+                        ["pptx", "PowerPoint (.pptx)"],
+                        ["pdf", "Печать / PDF"],
+                        ["html", "Автономная презентация (.html)"],
+                        ["png", "Текущий слайд (.png)"],
+                      ] as const
+                    ).map(([format, label]) => (
+                      <DropdownMenu.Item
+                        key={format}
+                        disabled={
+                          format !== "png" &&
+                          !board?.document.slides?.some((item) => !item.skipped)
+                        }
+                        onSelect={() => void exportDeck(format)}
+                      >
+                        {label}
+                      </DropdownMenu.Item>
+                    ))}
+                  </DropdownMenu.Content>
+                </DropdownMenu.Portal>
+              </DropdownMenu.Root>
             )}
             {editable && store.list.length > 0 && (
               <>
@@ -3183,6 +3497,12 @@ function Workspace({
                             ? "Переименовать презентацию"
                             : "Переименовать доску"}
                         </DropdownMenu.Item>
+                        {presentation && <DropdownMenu.Item
+                          disabled={!store.ready || dialogBusy}
+                          onSelect={() => openDialog("copy", boardMenuTrigger.current)}
+                        >
+                          Дублировать презентацию
+                        </DropdownMenu.Item>}
                         <DropdownMenu.Separator />
                         <DropdownMenu.Item
                           className="board-menu-danger"
@@ -3235,6 +3555,24 @@ function Workspace({
                   })
                 }
               >
+                <button
+                  disabled={!editable}
+                  title={
+                    selectedIds.size
+                      ? "Объединить выбранные блоки во фрейм"
+                      : "Добавить фрейм"
+                  }
+                  aria-label="Добавить фрейм"
+                  className="board-tools-icon"
+                  onPointerDown={(event) =>
+                    toolDrag.begin(event, { kind: "frame" })
+                  }
+                  onClick={(event) => {
+                    if (!toolDrag.suppressClick(event)) addText("frame");
+                  }}
+                >
+                  <FrameCorners size={18} aria-hidden="true" />
+                </button>
                 <ShapePicker
                   disabled={!editable}
                   open={shapePickerOpen}
@@ -3335,22 +3673,20 @@ function Workspace({
                 >
                   <FileMd size={18} aria-hidden="true" />
                 </button>
-                {!presentation && (
-                  <button
-                    disabled={!editable}
-                    onPointerDown={(event) =>
-                      toolDrag.begin(event, { kind: "table" })
-                    }
-                    onClick={(event) => {
-                      if (!toolDrag.suppressClick(event)) addText("table");
-                    }}
-                    title="Добавить таблицу"
-                    aria-label="Добавить таблицу"
-                    className="board-tools-icon"
-                  >
-                    <Table size={18} aria-hidden="true" />
-                  </button>
-                )}
+                <button
+                  disabled={!editable}
+                  onPointerDown={(event) =>
+                    toolDrag.begin(event, { kind: "table" })
+                  }
+                  onClick={(event) => {
+                    if (!toolDrag.suppressClick(event)) addText("table");
+                  }}
+                  title="Добавить таблицу"
+                  aria-label="Добавить таблицу"
+                  className="board-tools-icon"
+                >
+                  <Table size={18} aria-hidden="true" />
+                </button>
                 {slide && (
                   <button
                     className="board-tools-icon"
@@ -3413,6 +3749,8 @@ function Workspace({
             <Inspector
               boardId={board.id}
               node={selectedNode}
+              frameNodes={visibleContent?.nodes}
+              canEditFrameMember={store.canEditNode}
               supportsGrid={
                 gridCapabilities[selectedNode.data.resultSetId ?? ""] ??
                 "checking"
@@ -3463,9 +3801,7 @@ function Workspace({
                   return;
                 change({
                   ...current.document,
-                  nodes: current.document.nodes.map((n) =>
-                    n.id === node.id ? node : n,
-                  ),
+                  nodes: updateFrameNode(current.document.nodes, node),
                 });
               }}
               openSource={() => actionContext.openSource(selectedNode.id)}
@@ -3479,6 +3815,8 @@ function Workspace({
           initialSlideId={show.slideId}
           onClose={closeShow}
           trigger={show.trigger}
+          fullscreenRequest={show.fullscreenRequest}
+          presenterWindow={show.presenterWindow}
         />
       )}
       <Dialog.Root

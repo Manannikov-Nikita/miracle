@@ -394,7 +394,11 @@ export default function TableView({
         <>
           {boardGrid ? (
             <Suspense
-              fallback={<div className="board-loading">Загрузка таблицы…</div>}
+              fallback={
+                <div className="board-loading" role="status">
+                  Загрузка таблицы…
+                </div>
+              }
             >
               <SnapshotTableGrid
                 data={data}

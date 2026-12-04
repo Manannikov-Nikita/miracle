@@ -406,7 +406,7 @@ describe("shape artifact rendering", () => {
     expect(updates).toEqual([]);
   });
 
-  it.each([{ editable: false }, { presentation: true }])(
+  it.each([{ editable: false }, { presentation: true, editable: false }])(
     "shows immutable shape text for %j",
     async (options) => {
       await render({ type: "hexagon" }, options);

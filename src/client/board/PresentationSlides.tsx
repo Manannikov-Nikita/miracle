@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import * as Dialog from "@radix-ui/react-dialog";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
@@ -14,19 +15,84 @@ import {
   ArrowRight,
   Copy,
   DotsThree,
+  Eye,
+  EyeSlash,
+  NotePencil,
+  X,
   PencilSimple,
   Plus,
   Trash,
 } from "@phosphor-icons/react";
 import type { BoardDocument, PresentationSlide } from "../../shared/types";
-import { PRESENTATION_MAX_SLIDES } from "../../shared/presentation";
+import {
+  PRESENTATION_GRADIENT_ANGLE,
+  PRESENTATION_MAX_SLIDES,
+  presentationBackground,
+} from "../../shared/presentation";
+import {
+  PRESENTATION_LAYOUT_LABELS,
+  PRESENTATION_LAYOUTS,
+  type PresentationLayout,
+} from "../../shared/presentation-layouts";
 import type { AgentEntityWork } from "../../shared/agent-work";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
+import { PresentationGridSettings } from "./PresentationGrid";
 import PresentationThumbnail from "./PresentationThumbnail";
 import ColorPicker from "../colors/ColorPicker";
 import "./presentation-slides.css";
 
 const noSlides: PresentationSlide[] = [];
+const defaultEndColor = "#e0e7ff";
+const isHexColor = (value: string) => /^#[0-9a-f]{6}$/i.test(value);
+
+function SlideColorField({
+  label,
+  hexLabel,
+  value,
+  fallback,
+  onChange,
+}: {
+  label: string;
+  hexLabel: string;
+  value: string;
+  fallback: string;
+  onChange: (value: string) => void;
+}) {
+  const valid = isHexColor(value.trim());
+  const errorId = useId();
+  return (
+    <div className="presentation-slide-colors">
+      <label>
+        {label}
+        <ColorPicker
+          label={label}
+          value={(valid ? value.trim() : fallback).toLowerCase()}
+          onChange={onChange}
+        />
+      </label>
+      <label>
+        {hexLabel}
+        <input
+          type="text"
+          aria-label={hexLabel}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          autoComplete="off"
+          autoCapitalize="off"
+          spellCheck={false}
+          aria-invalid={!valid || undefined}
+          aria-describedby={valid ? undefined : errorId}
+        />
+      </label>
+      {!valid && (
+        <span id={errorId} className="presentation-slide-color-error">
+          Введите цвет в формате #RRGGBB.
+        </span>
+      )}
+    </div>
+  );
+}
+
 type SlideDrag = {
   boardId: string;
   id: string;
@@ -43,11 +109,21 @@ interface Props {
   deletionEditable: boolean;
   work?: AgentEntityWork;
   onSelect(id: string): void;
-  onAdd(): void;
+  onAdd(layout?: PresentationLayout): void;
   onDuplicate(): void;
   onUpdate(
     id: string,
-    patch: Pick<PresentationSlide, "title" | "background">,
+    patch: Partial<
+      Pick<
+        PresentationSlide,
+        | "title"
+        | "background"
+        | "backgroundGradient"
+        | "grid"
+        | "speakerNotes"
+        | "skipped"
+      >
+    >,
   ): void;
   onRemove(id: string): void;
   onReorder(from: string, to: string): void;
@@ -75,10 +151,26 @@ export default function PresentationSlides({
     action: "edit" | "delete";
   } | null>(null);
   const [title, setTitle] = useState("");
+  const [notesOpen, setNotesOpen] = useState(false);
+  const notesField = useRef<HTMLTextAreaElement>(null);
   const [background, setBackground] = useState("#ffffff");
+  const [gradientEnabled, setGradientEnabled] = useState(false);
+  const [gradientEnd, setGradientEnd] = useState(defaultEndColor);
+  const [gradientAngle, setGradientAngle] = useState(
+    String(PRESENTATION_GRADIENT_ANGLE),
+  );
   const backgroundColor = background.trim();
-  const validBackground = /^#[0-9a-f]{6}$/i.test(backgroundColor);
-  const backgroundErrorId = useId();
+  const endColor = gradientEnd.trim();
+  const angle = Number(gradientAngle);
+  const validAngle =
+    gradientAngle !== "" &&
+    Number.isInteger(angle) &&
+    angle >= 0 &&
+    angle <= 359;
+  const validBackground =
+    isHexColor(backgroundColor) &&
+    (!gradientEnabled || (isHexColor(endColor) && validAngle));
+  const gradient = gradientEnabled ? { endColor, angle } : null;
   const dragSlide = useRef<SlideDrag | null>(null);
   const [previewOrder, setPreviewOrder] = useState<string[] | null>(null);
   const orderKey = JSON.stringify(slides.map(({ id }) => id));
@@ -261,6 +353,11 @@ export default function PresentationSlides({
   const startDialog = (action: "edit" | "delete") => {
     setTitle(selected.title);
     setBackground(selected.background);
+    setGradientEnabled(Boolean(selected.backgroundGradient));
+    setGradientEnd(selected.backgroundGradient?.endColor ?? defaultEndColor);
+    setGradientAngle(
+      String(selected.backgroundGradient?.angle ?? PRESENTATION_GRADIENT_ANGLE),
+    );
     setDialog({ slide: selected, action });
   };
   const canAdd = structureEditable && slides.length < PRESENTATION_MAX_SLIDES;
@@ -270,13 +367,19 @@ export default function PresentationSlides({
       <div className="presentation-slide-tools">
         <span>Слайды</span>
         <AgentWorkIndicator work={work} compact />
+        <PresentationGridSettings
+          key={selected.id}
+          grid={selected.grid}
+          disabled={!metadataEditable}
+          onChange={(grid) => onUpdate(selected.id, { grid })}
+        />
         <button
           className="board-header-icon"
           type="button"
           aria-label="Добавить слайд"
           title="Добавить слайд"
           disabled={!canAdd}
-          onClick={onAdd}
+          onClick={() => onAdd()}
         >
           <Plus size={16} aria-hidden="true" />
         </button>
@@ -297,11 +400,45 @@ export default function PresentationSlides({
               sideOffset={6}
               onKeyDown={(event) => event.stopPropagation()}
             >
+              <DropdownMenu.Group>
+                <DropdownMenu.Label className="workspace-menu-heading">
+                  Добавить по макету
+                </DropdownMenu.Label>
+                {PRESENTATION_LAYOUTS.map((layout) => (
+                  <DropdownMenu.Item
+                    key={layout}
+                    disabled={!canAdd}
+                    onSelect={() => onAdd(layout)}
+                  >
+                    {PRESENTATION_LAYOUT_LABELS[layout]}
+                  </DropdownMenu.Item>
+                ))}
+              </DropdownMenu.Group>
+              <DropdownMenu.Separator />
               <DropdownMenu.Item
                 disabled={!metadataEditable}
                 onSelect={() => startDialog("edit")}
               >
                 <PencilSimple size={16} aria-hidden="true" /> Название и фон
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                onSelect={() => {
+                  setNotesOpen(true);
+                  requestAnimationFrame(() => notesField.current?.focus());
+                }}
+              >
+                <NotePencil size={16} aria-hidden="true" /> Заметки докладчика
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                disabled={!metadataEditable}
+                onSelect={() =>
+                  onUpdate(selected.id, { skipped: !selected.skipped })
+                }
+              >
+                {selected.skipped ? <Eye size={16} /> : <EyeSlash size={16} />}
+                {selected.skipped
+                  ? "Включить в показ"
+                  : "Пропустить при показе"}
               </DropdownMenu.Item>
               <DropdownMenu.Item disabled={!canAdd} onSelect={onDuplicate}>
                 <Copy size={16} aria-hidden="true" /> Дублировать слайд
@@ -359,7 +496,11 @@ export default function PresentationSlides({
               type="button"
               className="presentation-slide-thumbnail"
               aria-current={slide.id === selected.id ? "true" : undefined}
-              title={slide.title}
+              title={
+                slide.skipped
+                  ? slide.title + " · Пропущен при показе"
+                  : slide.title
+              }
               draggable={structureEditable}
               onClick={() => onSelect(slide.id)}
               onDragStart={(event) => {
@@ -400,6 +541,9 @@ export default function PresentationSlides({
                 <small>
                   {displayedSlides.findIndex(({ id }) => id === slide.id) + 1}
                 </small>{" "}
+                {slide.skipped && (
+                  <EyeSlash size={13} aria-label="Пропущен при показе" />
+                )}{" "}
                 {slide.title}
               </span>
             </button>
@@ -412,6 +556,48 @@ export default function PresentationSlides({
           </li>
         ))}
       </ol>
+      {notesOpen &&
+        listRef.current?.closest(".board-workspace") &&
+        createPortal(
+          <section
+            className="presentation-notes-dock nokey"
+            aria-label="Заметки докладчика"
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                setNotesOpen(false);
+                menuTrigger.current?.focus();
+              }
+              event.stopPropagation();
+            }}
+          >
+            <label>
+              Заметки докладчика
+              <textarea
+                ref={notesField}
+                aria-label="Заметки докладчика"
+                rows={3}
+                maxLength={12000}
+                readOnly={!metadataEditable}
+                value={selected.speakerNotes ?? ""}
+                onChange={(event) =>
+                  onUpdate(selected.id, { speakerNotes: event.target.value })
+                }
+              />
+            </label>
+            <button
+              type="button"
+              aria-label="Закрыть заметки"
+              title="Закрыть заметки"
+              onClick={() => {
+                setNotesOpen(false);
+                menuTrigger.current?.focus();
+              }}
+            >
+              <X size={16} />
+            </button>
+          </section>,
+          listRef.current.closest(".board-workspace")!,
+        )}
       <Dialog.Root
         open={!!dialog}
         onOpenChange={(open) => {
@@ -445,6 +631,9 @@ export default function PresentationSlides({
                   onUpdate(dialog.slide.id, {
                     title: title.trim(),
                     background: backgroundColor,
+                    ...(gradient || dialog.slide.backgroundGradient
+                      ? { backgroundGradient: gradient }
+                      : {}),
                   });
                 else return;
                 setDialog(null);
@@ -461,42 +650,68 @@ export default function PresentationSlides({
                       required
                     />
                   </label>
-                  <div className="presentation-slide-colors">
-                    <label>
-                      Цвет фона
-                      <ColorPicker
-                        label="Цвет фона"
-                        value={(validBackground
-                          ? backgroundColor
-                          : dialog.slide.background
-                        ).toLowerCase()}
-                        onChange={setBackground}
-                      />
-                    </label>
-                    <label>
-                      Код цвета фона
-                      <input
-                        type="text"
-                        value={background}
-                        onChange={(event) => setBackground(event.target.value)}
-                        autoComplete="off"
-                        autoCapitalize="off"
-                        spellCheck={false}
-                        aria-invalid={!validBackground || undefined}
-                        aria-describedby={
-                          validBackground ? undefined : backgroundErrorId
+                  <SlideColorField
+                    label="Цвет фона"
+                    hexLabel="Код цвета фона"
+                    value={background}
+                    fallback={dialog.slide.background}
+                    onChange={setBackground}
+                  />
+                  <label className="presentation-gradient-toggle">
+                    <input
+                      type="checkbox"
+                      aria-label="Двухцветный градиент"
+                      checked={gradientEnabled}
+                      onChange={(event) =>
+                        setGradientEnabled(event.target.checked)
+                      }
+                    />
+                    Двухцветный градиент
+                  </label>
+                  {gradientEnabled && (
+                    <>
+                      <SlideColorField
+                        label="Второй цвет"
+                        hexLabel="Код второго цвета"
+                        value={gradientEnd}
+                        fallback={
+                          dialog.slide.backgroundGradient?.endColor ??
+                          defaultEndColor
                         }
+                        onChange={setGradientEnd}
                       />
-                    </label>
-                    {!validBackground && (
-                      <span
-                        id={backgroundErrorId}
-                        className="presentation-slide-color-error"
-                      >
-                        Введите цвет в формате #RRGGBB.
-                      </span>
-                    )}
-                  </div>
+                      <div className="presentation-gradient-preview">
+                        <label>
+                          Угол, °
+                          <input
+                            type="number"
+                            aria-label="Угол градиента"
+                            aria-invalid={!validAngle || undefined}
+                            value={gradientAngle}
+                            min={0}
+                            max={359}
+                            step={1}
+                            required
+                            onChange={(event) =>
+                              setGradientAngle(event.target.value)
+                            }
+                          />
+                        </label>
+                        <div
+                          aria-hidden="true"
+                          className="presentation-gradient-swatch"
+                          style={{
+                            background: validBackground
+                              ? presentationBackground({
+                                  background: backgroundColor,
+                                  backgroundGradient: gradient,
+                                })
+                              : presentationBackground(dialog.slide),
+                          }}
+                        />
+                      </div>
+                    </>
+                  )}
                 </>
               )}
               <div className="board-dialog-actions">

@@ -1,0 +1,57 @@
+.presentation-grid-settings[data-visible] {
+  color: var(--board-accent);
+}
+.presentation-grid-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.presentation-grid-options {
+  display: grid;
+  gap: 8px;
+}
+.presentation-grid-dialog .presentation-grid-options label {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  color: var(--board-text);
+}
+.presentation-grid-options input {
+  accent-color: var(--board-accent);
+  margin: 0;
+}
+.presentation-grid-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.presentation-grid-overlay rect {
+  fill: #4a82fc12;
+}
+.presentation-grid-overlay line {
+  stroke: #4a82fc66;
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+.board-alignment-guides .presentation-grid-snap {
+  stroke: #5685ef;
+  stroke-width: 1.5;
+  stroke-dasharray: none;
+  animation: presentation-grid-snap 140ms ease-out;
+}
+@keyframes presentation-grid-snap {
+  from {
+    opacity: 0.45;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .board-alignment-guides .presentation-grid-snap {
+    animation: none;
+  }
+}
+.presentation-slide-background {
+  position: relative;
+}

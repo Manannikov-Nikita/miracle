@@ -1,6 +1,10 @@
+import { requestSlideTextEdit } from "./slide-text-edit";
 import { useRef, useState, type ContextType, type ReactElement } from "react";
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import {
+  ChatCircle,
+  Copy,
+  PencilSimple,
   ChartBar,
   Table,
   Code,
@@ -21,17 +25,26 @@ export default function BoardCardMenu({
   data,
   actions,
   children,
+  slideText = false,
 }: {
   id: string;
   data: BoardNodeData;
   actions: ContextType<typeof BoardActions>;
   children: ReactElement;
+  slideText?: boolean;
 }) {
   const editable = actions.editable && (actions.canEditNode?.(id) ?? true);
   const table = isBoardTableCard(data);
+  const subject = table
+    ? "таблицы"
+    : data.kind === "result" || data.kind === "table"
+      ? "графика"
+      : "блока";
   const [tableMenu] = useState(createTableMenuRegistry);
   const trigger = useRef<HTMLElement>(null);
-  const focusAfterClose = useRef<"properties" | "source" | "card" | null>(null);
+  const focusAfterClose = useRef<
+    "properties" | "source" | "card" | "text" | "chat" | null
+  >(null);
   return (
     <ContextMenu.Root
       modal={false}
@@ -51,7 +64,13 @@ export default function BoardCardMenu({
       </BoardTableMenuContext.Provider>
       <ContextMenu.Portal>
         <ContextMenu.Content
-          aria-label={table ? "Действия с таблицей" : "Действия с графиком"}
+          aria-label={
+            table
+              ? "Действия с таблицей"
+              : subject === "графика"
+                ? "Действия с графиком"
+                : "Действия с блоком"
+          }
           className="dropdown-menu board-card-menu nodrag nopan nowheel"
           collisionPadding={8}
           onEscapeKeyDown={() => {
@@ -73,13 +92,17 @@ export default function BoardCardMenu({
               return;
             }
             event.preventDefault();
-            if (destination === "properties") {
-              trigger.current
-                ?.closest(".board-workspace")
-                ?.querySelector<HTMLInputElement>(
+            if (destination === "chat") {
+              actions.discuss?.(id);
+            } else if (destination === "properties") {
+              const workspace = trigger.current?.closest(".board-workspace");
+              const field =
+                workspace?.querySelector<HTMLElement>(
                   ".board-card-heading-fields input",
-                )
-                ?.focus({ preventScroll: true });
+                ) ?? workspace?.querySelector<HTMLElement>(".board-inspector");
+              field?.focus({ preventScroll: true });
+            } else if (destination === "text") {
+              requestSlideTextEdit(trigger.current);
             } else if (destination === "card") {
               trigger.current
                 ?.closest<HTMLElement>(".react-flow__node")
@@ -90,6 +113,17 @@ export default function BoardCardMenu({
           onKeyUp={(event) => event.stopPropagation()}
           onClick={(event) => event.stopPropagation()}
         >
+          {slideText && (
+            <ContextMenu.Item
+              disabled={!editable}
+              onSelect={() => {
+                focusAfterClose.current = "text";
+              }}
+            >
+              <PencilSimple size={16} aria-hidden="true" />
+              Редактировать текст
+            </ContextMenu.Item>
+          )}
           <ContextMenu.Item
             onSelect={() => {
               focusAfterClose.current = "properties";
@@ -97,8 +131,18 @@ export default function BoardCardMenu({
             }}
           >
             <SlidersHorizontal size={16} aria-hidden="true" />
-            {table ? "Свойства таблицы" : "Свойства графика"}
+            {`Свойства ${subject}`}
           </ContextMenu.Item>
+          {actions.presentation && actions.discuss && (
+            <ContextMenu.Item
+              onSelect={() => {
+                focusAfterClose.current = "chat";
+              }}
+            >
+              <ChatCircle size={16} aria-hidden="true" />
+              Обсудить с агентом
+            </ContextMenu.Item>
+          )}
           {actions.switchView &&
             actions.editable &&
             (table || data.view === "chart") && (
@@ -132,6 +176,15 @@ export default function BoardCardMenu({
           {actions.editable && (
             <>
               <ContextMenu.Separator />
+              {actions.presentation && actions.duplicate && (
+                <ContextMenu.Item
+                  disabled={!editable}
+                  onSelect={() => actions.duplicate?.(id)}
+                >
+                  <Copy size={16} aria-hidden="true" />
+                  Дублировать
+                </ContextMenu.Item>
+              )}
               <ContextMenu.Item
                 className="board-menu-danger"
                 disabled={!editable || !(actions.canRemoveNode?.(id) ?? true)}

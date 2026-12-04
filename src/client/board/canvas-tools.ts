@@ -4,7 +4,7 @@ import { createEmptyVisualTable } from "../../shared/visual-table";
 
 export type CanvasTool =
   | { kind: "shape"; shape: ShapeKind }
-  | { kind: "text" | "note" | "markdown" | "image" | "table" };
+  | { kind: "text" | "note" | "markdown" | "image" | "table" | "frame" };
 export type CanvasPoint = { x: number; y: number };
 
 /** Shared defaults keep the dragged preview and the inserted block identical. */
@@ -19,6 +19,26 @@ export function createToolNode(
   },
 ): BoardNode | null {
   if (tool.kind === "image") return null;
+  if (tool.kind === "frame")
+    return {
+      id: options.id,
+      type: "artifact",
+      slideId: options.slideId,
+      position: { x: center.x - 320, y: center.y - 180 },
+      width: 640,
+      height: 360,
+      data: {
+        kind: "frame",
+        title: "Фрейм",
+        frame: {
+          background: options.slideId ? "#e8edf4" : "#364354",
+          layout: "free",
+          gap: 16,
+          padding: 24,
+          childIds: [],
+        },
+      },
+    };
   if (tool.kind === "table")
     return {
       id: options.id,

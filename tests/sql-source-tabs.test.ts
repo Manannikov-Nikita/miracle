@@ -9,7 +9,12 @@ import SqlWorkspace, {
   type SqlSourceRequest,
 } from "../src/client/components/SqlWorkspace";
 import { editorApi } from "./helpers/editor-api";
-import type { Connection, QuerySource } from "../src/shared/types";
+import type {
+  Connection,
+  QueryRun,
+  QuerySource,
+  ResultSet,
+} from "../src/shared/types";
 import { createMetadataStore } from "../src/client/metadata-store";
 import type {
   ProjectFileDeleter,
@@ -201,6 +206,67 @@ describe("chart source SQL tabs", () => {
       `[aria-label="Закрыть вкладку ${name}"]`,
     )!;
   }
+
+  it("exports the SQL that produced the displayed result after the editor changes", async () => {
+    const run: QueryRun = {
+      id: "completed-query",
+      source,
+      status: "completed",
+      resultSetId: "previous-result",
+      startedAt: "2026-12-04T00:00:00.000Z",
+    };
+    const result: ResultSet = {
+      id: run.resultSetId!,
+      columns: [{ id: "revenue", name: "revenue", type: "integer" }],
+      rowCount: 1,
+      byteCount: 1,
+      createdAt: run.startedAt,
+      source,
+    };
+    const refresh = vi.spyOn(props.metadata, "refresh");
+    props.onProjectFileSaved = vi.fn();
+    vi.mocked(fetch).mockImplementation(
+      editorApi(
+        async (url) => {
+          if (url === "/api/query-runs/completed-query")
+            return Response.json(run);
+          if (url === "/api/result-sets/previous-result")
+            return Response.json(result);
+          if (url.startsWith("/api/result-sets/previous-result/rows?"))
+            return Response.json({ result, rows: [[7]], offset: 0, total: 1 });
+          if (url === "/api/query-exports")
+            return Response.json({ path: "exports/sales.parquet", rowCount: 1 });
+          return Response.json([]);
+        },
+        () => props.workspaceId,
+      ),
+    );
+
+    await render({ source, name: "sales.sql", run });
+    await editSql("select new_value from recent_sales");
+    const exportFromResult = () =>
+      container.querySelector<HTMLButtonElement>(
+        '[aria-label="Повторить запрос и сохранить результат в Parquet"]',
+      );
+    await vi.waitFor(() => expect(exportFromResult()).toBeTruthy());
+    await act(async () => exportFromResult()!.click());
+    await act(async () =>
+      container
+        .querySelector<HTMLFormElement>(".sql-query-export form")!
+        .requestSubmit(),
+    );
+    const call = vi
+      .mocked(fetch)
+      .mock.calls.find(([url]) => url === "/api/query-exports");
+    expect(call?.[1]?.method).toBe("POST");
+    expect(JSON.parse(String(call?.[1]?.body))).toEqual({
+      source,
+      path: "sales.parquet",
+    });
+    expect(props.onProjectFileSaved).toHaveBeenCalledOnce();
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(container.textContent).toContain("exports/sales.parquet");
+  });
 
   it("collapses after closing the only tab and opens a fresh blank SQL tab", async () => {
     await render();

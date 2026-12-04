@@ -5,6 +5,8 @@ import type {
   SqlFunctionCatalog,
 } from "../shared/types";
 import type { MetadataSchema } from "../shared/metadata";
+import { duckdbIdentifier } from "../shared/local-duckdb";
+import { sameTrinoCatalog, trinoIdentifier } from "../shared/trino-identifiers";
 import {
   nameRelevance,
   prepareSearchQuery,
@@ -215,11 +217,14 @@ const matches = (actual: string[], suffix: string[]) =>
     (part, i) =>
       normalize(part) === normalize(actual[actual.length - suffix.length + i]),
   );
-const quote = (value: string, context: Context = {}) =>
-  /^[\p{L}_$][\p{L}\p{N}\p{M}_$]*$/u.test(value) &&
-  !reservedFor(context).has(value.toUpperCase())
+function quote(value: string, context: Context = {}) {
+  if (context.engine === "duckdb") return duckdbIdentifier(value);
+  if (context.engine === "trino") return trinoIdentifier(value);
+  return /^[\p{L}_$][\p{L}\p{N}\p{M}_$]*$/u.test(value) &&
+    !reservedFor(context).has(value.toUpperCase())
     ? value
     : `"${value.replace(/"/g, '""')}"`;
+}
 
 // Monaco's generic word boundaries split SQL identifiers (notably at $).
 // Replace the current component, including any suffix to the right of the
@@ -353,6 +358,14 @@ function tablesForPath(
 ) {
   if (!path.length) return [];
   const candidates = tables.filter((table) => matches(tableParts(table), path));
+  if (context.engine === "trino" && context.catalog && path.length < 3)
+    return candidates.filter(
+      (table) =>
+        (!table.catalog || sameTrinoCatalog(table.catalog, context.catalog)) &&
+        (path.length > 1 ||
+          !context.schema ||
+          normalize(table.schema) === normalize(context.schema)),
+    );
   const preferred = candidates.filter(
     (table) =>
       (!context.catalog || table.catalog === context.catalog) &&
@@ -712,13 +725,26 @@ export function sqlSuggestions(
     for (const table of tables) {
       if (!canAdd("table")) break;
       const path = tableParts(table);
+      const currentCatalog =
+        context.engine === "trino" &&
+        sameTrinoCatalog(table.catalog, context.catalog);
+      if (
+        qualifier.length === 1 &&
+        context.engine === "trino" &&
+        context.catalog &&
+        table.catalog &&
+        !currentCatalog
+      )
+        continue;
       if (!qualifier.length || matches(path.slice(0, -1), qualifier))
         add(
           {
             label: table.name,
             insertText: qualifier.length
               ? quote(table.name, context)
-              : path.map((part) => quote(part, context)).join("."),
+              : (currentCatalog ? path.slice(1) : path)
+                  .map((part) => quote(part, context))
+                  .join("."),
             kind: "table",
             detail: path.slice(0, -1).join("."),
             ...(sourceClause && !qualifier.length
@@ -734,12 +760,19 @@ export function sqlSuggestions(
       const path = [scope.catalog, scope.schema].filter(
         (part): part is string => Boolean(part),
       );
-      if (!qualifier.length)
-        schemas.set(path.join("."), {
-          insertText: path.map((part) => quote(part, context)).join("."),
+      if (!qualifier.length) {
+        const insertedPath =
+          context.engine === "trino" &&
+          sameTrinoCatalog(scope.catalog, context.catalog)
+            ? [scope.schema]
+            : path;
+        schemas.set(insertedPath.join("."), {
+          insertText: insertedPath
+            .map((part) => quote(part, context))
+            .join("."),
           name: scope.schema,
         });
-      else if (matches(path.slice(0, -1), qualifier))
+      } else if (matches(path.slice(0, -1), qualifier))
         schemas.set(path[path.length - 1], {
           insertText: quote(path[path.length - 1], context),
           name: scope.schema,

@@ -39,9 +39,7 @@ export default function BoardVisualTable({
   const transformed = !!(table?.pivot || table?.reshape);
   const [editingRows, setEditingRows] = useState(false);
   const [formulaColumn, setFormulaColumn] = useState<string>();
-  const canEditRows = Boolean(
-    props.editable && props.onChange && !props.presentationBackground,
-  );
+  const canEditRows = Boolean(props.editable && props.onChange);
   useEffect(() => {
     if (!transformed || !canEditRows) setEditingRows(false);
   }, [transformed, canEditRows]);
@@ -129,7 +127,13 @@ export default function BoardVisualTable({
     );
   }
   return (
-    <Suspense fallback={<div className="board-loading">Загрузка таблицы…</div>}>
+    <Suspense
+      fallback={
+        <div className="board-loading" role="status">
+          Загрузка таблицы…
+        </div>
+      }
+    >
       <SqlTableView
         {...props}
         layout={layout}

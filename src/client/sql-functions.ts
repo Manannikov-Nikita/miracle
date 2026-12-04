@@ -79,7 +79,9 @@ export function sqlFunctionSuggestion(
       ? "ClickHouse"
       : engine === "trino"
         ? "Trino"
-        : "SQL";
+        : engine === "duckdb"
+          ? "DuckDB"
+          : "SQL";
   const kind =
     fn.isWindow || fallback?.isWindow
       ? "Оконная функция"
@@ -99,16 +101,17 @@ export function sqlFunctionSuggestion(
 }
 
 export function standardFunctionSuggestions(
-  engine: "trino" | undefined,
+  engine: "trino" | "duckdb" | undefined,
   catalog: SqlFunctionCatalog | undefined,
   rowExpression: boolean,
 ) {
   const functions = engine
-    ? (catalog?.functions ?? trinoOffline)
+    ? (catalog?.functions ??
+      (engine === "trino" ? trinoOffline : commonSqlFunctions))
     : commonSqlFunctions;
   const byName = new Map(functions.map((fn) => [fn.name.toLowerCase(), fn]));
   // These are SQL expressions and do not appear in Trino's SHOW FUNCTIONS.
-  if (engine)
+  if (engine === "trino")
     for (const name of trinoSpecialForms)
       if (!byName.has(name.toLowerCase()))
         byName.set(name.toLowerCase(), {

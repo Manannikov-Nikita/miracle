@@ -123,6 +123,27 @@ describe("board inspector settings integration", () => {
     }
     await act(async () => root.render(createElement(Board)));
   }
+  it.each([false, true])(
+    "keeps titles independently editable for inline content (presentation %s)",
+    async (presentation) => {
+      for (const kind of ["text", "note", "markdown"] as const) {
+        const node = {
+          ...fixture(),
+          data: { kind, title: "Заголовок", text: "Содержимое" },
+        };
+        await render(node, { presentation });
+        expect(
+          container.querySelector("textarea, [contenteditable=true]"),
+        ).toBeNull();
+        const title = [...container.querySelectorAll("label")]
+          .find((label) => label.textContent?.trim() === "Название")
+          ?.querySelector("input");
+        expect(title?.value).toBe("Заголовок");
+        await edit(title!, "Новое название");
+        expect(current.data).toEqual({ ...node.data, title: "Новое название" });
+      }
+    },
+  );
   it.each([true, false])(
     "keeps original SQL available for an independent result (presentation %s)",
     async (presentation) => {

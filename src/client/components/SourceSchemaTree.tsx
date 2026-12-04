@@ -7,6 +7,11 @@ import {
   Table,
   TextT,
 } from "@phosphor-icons/react";
+import { duckdbIdentifier } from "../../shared/local-duckdb";
+import {
+  sameTrinoCatalog,
+  trinoIdentifier,
+} from "../../shared/trino-identifiers";
 import type { Connection, QuerySource, SchemaTable } from "../../shared/types";
 import {
   metadataSchemaKey,
@@ -144,11 +149,22 @@ export default function SourceSchemaTree({
     redraw();
   }
   function openTable(table: SchemaTable) {
+    const identifier =
+      source.engine === "duckdb"
+        ? duckdbIdentifier
+        : source.engine === "trino"
+          ? trinoIdentifier
+          : (part: string) => `"${part.replaceAll('"', '""')}"`;
+    const qualifier =
+      source.engine === "trino" &&
+      sameTrinoCatalog(table.catalog, source.catalog)
+        ? undefined
+        : table.catalog;
     onOpenSource({
       connectionId: source.id,
-      sql: `SELECT *\nFROM ${[table.catalog, table.schema, table.name]
+      sql: `SELECT *\nFROM ${[qualifier, table.schema, table.name]
         .filter((part): part is string => Boolean(part))
-        .map((part) => `"${part.replaceAll('"', '""')}"`)
+        .map(identifier)
         .join(".")}\nLIMIT 100;`,
       database: source.database,
       catalog: table.catalog || source.catalog,

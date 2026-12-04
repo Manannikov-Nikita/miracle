@@ -420,3 +420,41 @@ it("requires fixing a legacy dimension that has collapsed below its stroke width
   ).toThrow(expect.objectContaining({ code: "BOARD_SHAPE_TOO_SMALL" }));
   expect(ops.board(base.id)).toEqual(base);
 });
+
+it("changes free-frame membership independently of an unchanged locked sibling", () => {
+  const frame = {
+    background: "#ddeeff",
+    layout: "free" as const,
+    padding: 8,
+    gap: 12,
+    childIds: ["a"],
+  };
+  const base = board(
+    {
+      ...note("f", 0, 0, 400, 200),
+      data: { kind: "frame", title: "Frame", frame },
+    },
+    note("a", 30, 20, 90, 70),
+    note("b", 190, 20, 90, 70),
+  );
+  store.work.runAs(
+    { turnId: randomUUID(), chatId: randomUUID(), isActive: () => true },
+    () => store.work.begin([{ kind: "board-node", boardId: base.id, id: "a" }]),
+  );
+  const members = (revision: number, childIds: string[]) =>
+    ops.patchBoard(base.id, {
+      baseRevision: revision,
+      mutationId: randomUUID(),
+      operations: [
+        {
+          type: "update_node",
+          id: "f",
+          patch: { data: { frame: { ...frame, childIds } } },
+        },
+      ],
+    });
+  const result = members(base.revision, ["a", "b"]);
+  expect(result.document.nodes[0].data.frame?.childIds).toEqual(["a", "b"]);
+  expect(() => members(result.revision, ["b"])).toThrow();
+  expect(ops.board(base.id).revision).toBe(result.revision);
+});

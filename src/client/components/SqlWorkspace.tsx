@@ -18,6 +18,7 @@ import {
   Database,
   DotsThree,
   FloppyDisk,
+  FileArrowDown,
   Minus,
   Plus,
   Play,
@@ -91,6 +92,7 @@ import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
 import { hasDatePlaceholder } from "../../shared/date-batch";
 import DateBatchDialog from "./DateBatchDialog";
 import SqlDocumentFind from "./SqlDocumentFind";
+import SqlQueryExport from "./SqlQueryExport";
 import DateBatchProgress from "./DateBatchProgress";
 import { QueryDuration } from "./QueryTiming";
 import { EmptyState, ErrorBox, IconButton, Modal, Spinner } from "./UI";
@@ -107,6 +109,7 @@ import {
   sqlSuggestions,
 } from "../sql-completion";
 import type { MetadataStore } from "../metadata-store";
+import { LOCAL_DUCKDB_ID } from "../../shared/local-duckdb";
 import {
   clickhouseSqlConfiguration,
   clickhouseSqlLanguage,
@@ -501,6 +504,12 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
   const [saving, setSaving] = useState(false);
   const [saveOpen, setSaveOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
+  const [exportRequest, setExportRequest] = useState<{
+    source: QuerySource;
+    name: string;
+    fromResult?: boolean;
+  }>();
+  const exportOpener = useRef<HTMLElement | null>(null);
   const [findDocumentId, setFindDocumentId] = useState<string | null>(null);
   useEffect(() => {
     setFindDocumentId((id) =>
@@ -1415,10 +1424,12 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
           setTabs(nextTabs);
           setFiles(filesRef.current);
         }
+        if (projectPathContains("exports", moved.from) || projectPathContains("exports", moved.path))
+          p.metadata.refresh(LOCAL_DUCKDB_ID);
         return moved;
       });
     },
-    [documentSync.sync, mutateProjectFiles, p.activeConnectionId],
+    [documentSync.sync, mutateProjectFiles, p.activeConnectionId, p.metadata],
   );
   const deleteProjectFile = useCallback<ProjectFileDeleter>(
     (input) =>
@@ -1437,9 +1448,11 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
             : file,
         );
         setFiles(filesRef.current);
+        if (projectPathContains("exports", deleted.path))
+          p.metadata.refresh(LOCAL_DUCKDB_ID);
         return deleted;
       }),
-    [mutateProjectFiles],
+    [mutateProjectFiles, p.metadata],
   );
   useEffect(() => {
     p.onFileMoverChange?.(moveProjectFile);
@@ -1905,7 +1918,7 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
         setLaunchingTabs(new Set(launchingRef.current.keys()));
     }
   }
-  async function run() {
+  function getActiveQuery() {
     if (!visible || activeTextFileRef.current) return;
     const tab = activeRef.current;
     if (!tab.id || closingEditorTabs.current.has(tab.id) || workForId(tab.id))
@@ -1937,8 +1950,31 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
       catalog: tab.catalog ?? conn.catalog,
       schema: tab.schema ?? conn.schema,
     };
+    return { tab, conn, source };
+  }
+  function openQueryExport(opener: HTMLElement) {
+    if (exportRequest) return;
+    const query = getActiveQuery();
+    if (!query || hasDatePlaceholder(query.source.sql, query.conn.engine))
+      return;
+    exportOpener.current = opener;
+    setExportRequest({ source: query.source, name: query.tab.name });
+  }
+  function openResultExport(opener: HTMLElement) {
+    if (exportRequest || !result || result.source.dateRange) return;
+    exportOpener.current = opener;
+    setExportRequest({
+      source: result.source,
+      name: active.name,
+      fromResult: true,
+    });
+  }
+  async function run() {
+    const query = getActiveQuery();
+    if (!query) return;
+    const { tab, conn, source } = query;
     p.onConnectionChange(conn.id);
-    if (hasDatePlaceholder(sql, conn.engine)) {
+    if (hasDatePlaceholder(source.sql, conn.engine)) {
       setBatchRequest({ tabId: tab.id, source, initial: tab.dateRange });
       return;
     }
@@ -2239,7 +2275,7 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
   const closingDeletedDraft = files.find(
     (file) => file.id === closeFileId && file.deleted,
   );
-  if (!hasOpenDocuments) return null;
+  if (!hasOpenDocuments && !exportRequest) return null;
   return (
     <section
       className="sql-workspace"
@@ -2408,6 +2444,23 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
           )}
         </div>
       )}
+      {exportRequest && (
+        <SqlQueryExport
+          {...exportRequest}
+          onClose={() => {
+            setExportRequest(undefined);
+            requestAnimationFrame(() => exportOpener.current?.focus());
+          }}
+          onComplete={({ path, rowCount }) => {
+            p.onProjectFileSaved?.();
+            p.metadata.refresh(LOCAL_DUCKDB_ID);
+            p.onNotify(
+              `Сохранено строк: ${rowCount.toLocaleString("ru-RU")}. ${path}`,
+              "success",
+            );
+          }}
+        />
+      )}
       {activeTextFile ? (
         <ProjectTextEditor
           workspaceId={p.workspaceId}
@@ -2439,7 +2492,7 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
           }
           onRevealComplete={finishSearchReveal}
         />
-      ) : (
+      ) : hasOpenDocuments ? (
         <>
           <div className="sql-toolbar">
             <div className="sql-toolbar-context">
@@ -2491,6 +2544,25 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
               >
                 <FloppyDisk size={16} />
               </IconButton>
+              <IconButton
+                label={
+                  dateMode
+                    ? "Экспорт Parquet доступен для запросов без диапазона дат"
+                    : "Сохранить результат в Parquet"
+                }
+                disabled={
+                  Boolean(activeWork) ||
+                  Boolean(exportRequest) ||
+                  unfinished ||
+                  launching ||
+                  restoringRun ||
+                  dateMode
+                }
+                aria-expanded={Boolean(exportRequest)}
+                onClick={(event) => openQueryExport(event.currentTarget)}
+              >
+                <FileArrowDown size={16} />
+              </IconButton>
               <DropdownMenu.Root>
                 <DropdownMenu.Trigger asChild>
                   <IconButton label="Действия SQL">
@@ -2541,7 +2613,7 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
                       <DownloadSimple size={16} /> Скачать .sql файл
                     </DropdownMenu.Item>
                     <DropdownMenu.Separator />
-                    {connection && (
+                    {connection && connection.id !== LOCAL_DUCKDB_ID && (
                       <DropdownMenu.Item onSelect={() => setContextOpen(true)}>
                         <Database size={16} /> Контекст запроса
                       </DropdownMenu.Item>
@@ -2701,9 +2773,11 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
                   <span>
                     {!connection
                       ? "SQL"
-                      : connection.engine === "trino"
-                        ? "Trino SQL"
-                        : "ClickHouse SQL"}
+                      : connection.id === LOCAL_DUCKDB_ID
+                        ? "DuckDB SQL"
+                        : connection.engine === "trino"
+                          ? "Trino SQL"
+                          : "ClickHouse SQL"}
                   </span>
                   <span>
                     Стр {cursor.lineNumber}, стлб {cursor.column}
@@ -2759,6 +2833,21 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
                         </span>
                         {!activeRun.batch && <QueryDuration run={activeRun} />}
                       </span>
+                    )}
+                    {result && (
+                      <IconButton
+                        label={
+                          result.source.dateRange
+                            ? "Экспорт Parquet доступен для запросов без диапазона дат"
+                            : "Повторить запрос и сохранить результат в Parquet"
+                        }
+                        disabled={
+                          Boolean(exportRequest || result.source.dateRange)
+                        }
+                        onClick={(event) => openResultExport(event.currentTarget)}
+                      >
+                        <FileArrowDown size={15} />
+                      </IconButton>
                     )}
                     {result && (
                       <ResultCanvasActions
@@ -2888,7 +2977,7 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
             </Panel>
           </Group>
         </>
-      )}
+      ) : null}
       <Modal
         open={Boolean(closeFileId)}
         onOpenChange={(open) => {
@@ -2946,7 +3035,11 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
         </div>
       </Modal>
       <Modal
-        open={contextOpen && Boolean(connection) && !activeTextFile}
+        open={
+          contextOpen &&
+          Boolean(connection && connection.id !== LOCAL_DUCKDB_ID) &&
+          !activeTextFile
+        }
         onOpenChange={setContextOpen}
         title="Контекст запроса"
         onCloseAutoFocus={(event) => {

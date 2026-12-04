@@ -147,16 +147,16 @@ describe("shape inspector", () => {
   }
 
   it.each([false, true])(
-    "edits plain text on presentation=%s without changing style or node identity",
+    "preserves inline text when changing font size on presentation=%s",
     async (presentation) => {
       await render(true, presentation);
-      await input("Текст фигуры", "<b>Новый текст</b>\nВторая строка");
-      expect(current.data.text).toBe("<b>Новый текст</b>\nВторая строка");
-      expect(current.data.shape).toEqual(styledShape);
+      expect(host.querySelector("textarea")).toBeNull();
+      await input("Размер текста", "36");
+      expect(current.data.text).toBe("Первый шаг\nПродолжение");
+      expect(current.data.shape).toEqual({ ...styledShape, fontSize: 36 });
       expect(current.id).toBe("shape-1");
       expect(current.position).toEqual({ x: 15, y: 30 });
       expect(current.data.title).toBe("План");
-      expect(field("Текст фигуры").maxLength).toBe(200000);
     },
   );
 
@@ -288,9 +288,8 @@ describe("shape inspector", () => {
     expect(current.data.shape).toEqual(styledShape);
   });
 
-  it("blocks locked shape edits while leaving text available for reading", async () => {
+  it("blocks changes to locked shape formatting", async () => {
     await render(false);
-    expect(field("Текст фигуры").readOnly).toBe(true);
     for (const target of host.querySelectorAll<
       HTMLButtonElement | HTMLInputElement
     >(".shape-settings button, .shape-settings input"))
@@ -298,7 +297,7 @@ describe("shape inspector", () => {
     await click("Жирный");
     await click("Цвет · Заливка");
     expect(document.querySelector('[role="dialog"]')).toBeNull();
-    await input("Текст фигуры", "Не сохранить");
+    await input("Размер текста", "36");
     expect(changes).toHaveLength(0);
     expect(current.data.title).toBe("План");
     expect(current.data.shape).toEqual(styledShape);
@@ -311,7 +310,7 @@ describe("shape inspector", () => {
     const paste = vi.fn();
     document.addEventListener("keydown", keys);
     document.addEventListener("paste", paste);
-    const target = field("Текст фигуры");
+    const target = field("Размер текста");
     target.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Delete", bubbles: true }),
     );

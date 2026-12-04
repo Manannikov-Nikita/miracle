@@ -1,3 +1,4 @@
+import { localDuckDBConnection, localTableForPath } from "./local-duckdb.js";
 import { CHART_POINT_LIMIT } from "../shared/chart-appearance.js";
 import { registerBoardImageRoutes } from "./board-image-routes.js";
 import {
@@ -39,6 +40,7 @@ import {
 import { loadKey, SecretBox, verifyEncryptionKey } from "./secrets.js";
 import { resolveDataDir, resolvePort } from "./config.js";
 import { ProjectStore } from "./project-store.js";
+import { registerQueryExportSettings } from "./query-export-settings.js";
 import { registerProjectRoutes } from "./project-routes.js";
 import { registerProjectGitRoutes } from "./project-git-routes.js";
 import { WorkspaceOperations } from "./workspace-operations.js";
@@ -53,6 +55,9 @@ import {
   publicTrinoOptions,
   validateTrinoConnection,
 } from "./trinoOptions.js";
+import { assertProjectGitIdle } from "./project-git.js";
+import { exportQueryFile } from "./query-export.js";
+import { getQueryExportSettings } from "./query-export-settings.js";
 import { assertReadOnly } from "./sql.js";
 import { TrinoAuthManager } from "./trinoAuth.js";
 import { registerMetadataRoutes, readPage } from "./metadata.js";
@@ -443,6 +448,7 @@ export async function buildApp(
     const uuid = (req: FastifyRequest, key = "id") =>
       z.uuid().parse((req.params as any)[key]);
     registerProjectRoutes(app, projectStore, need);
+    registerQueryExportSettings(app, db);
     registerBoardImageRoutes(app, projectStore, need);
     registerProjectGitRoutes(app, projectStore, need);
     app.get("/api/health", async () => ({ ok: true }));
@@ -527,6 +533,8 @@ export async function buildApp(
       };
     }
     async function connection(id: string): Promise<EngineConnection> {
+      if (id === localDuckDBConnection.id)
+        return { ...localDuckDBConnection, projectRoot, dataDir, password: "" };
       const r = db.query("SELECT * FROM connections WHERE id=?1", [id]).rows[0];
       if (!r) throw err(404, "Подключение не найдено");
       const c: EngineConnection = {
@@ -540,9 +548,8 @@ export async function buildApp(
     }
     app.get("/api/connections", async (req) => {
       need(req);
-      return db
-        .query("SELECT * FROM connections ORDER BY created_at")
-        .rows.map(connectionDto);
+      const saved = db.query("SELECT * FROM connections ORDER BY created_at").rows.map(connectionDto);
+      return [...saved, localDuckDBConnection];
     });
     function validateConnection(input: unknown): EngineConnection {
       const b = connectionSchema.parse(input);
@@ -653,6 +660,8 @@ export async function buildApp(
     app.patch("/api/connections/:id", async (req) => {
       need(req);
       const id = uuid(req);
+      if (id === localDuckDBConnection.id)
+        throw err(400, "Встроенное подключение нельзя изменить");
       const { authSessionId, ...patch } = connectionWriteSchema
         .partial()
         .parse(req.body);
@@ -718,6 +727,17 @@ export async function buildApp(
         throw err(400, e.message);
       }
     });
+    app.get("/api/connections/:id/local-table", async (req) => {
+      need(req);
+      if (uuid(req) !== localDuckDBConnection.id)
+        throw err(404, "Подключение не найдено");
+      const { path } = z
+        .object({ path: z.string().min(1).max(4096) })
+        .parse(req.query);
+      const table = await localTableForPath(projectStore.context, path);
+      if (!table) throw err(404, "Таблица не найдена в папке exports");
+      return table;
+    });
     registerMetadataRoutes(app, { need, connection });
     app.get("/api/connections/:id/schema", async (req) => {
       need(req);
@@ -732,7 +752,7 @@ export async function buildApp(
           c.engine === "clickhouse"
             ? { schema: String(row[0]), name: String(row[1]) }
             : {
-                catalog: String(row[0]),
+                ...(c.engine === "trino" ? { catalog: String(row[0]) } : {}),
                 schema: String(row[1]),
                 name: String(row[2]),
               },
@@ -773,6 +793,19 @@ export async function buildApp(
         need(req);
         const c = await connection(uuid(req));
         try {
+          if (c.engine === "duckdb") {
+            const result = await engineMetadata(
+              c,
+              "SELECT function_name, bool_or(function_type='aggregate') FROM duckdb_functions() GROUP BY function_name ORDER BY function_name",
+            );
+            return {
+              functions: result.rows.map(([name, aggregate]) => ({
+                name: String(name),
+                isAggregate: aggregate === true,
+              })),
+              aggregateCombinators: [],
+            };
+          }
           if (c.engine === "trino") {
             const result = await engineMetadata(c, "SHOW FUNCTIONS");
             const functions = new Map<
@@ -851,6 +884,7 @@ export async function buildApp(
       need(req);
       return operations.deleteQuery(uuid(req), req.body);
     });
+    let activeExports = 0;
     async function startRun(
       source: QuerySource,
       mutationId: string = randomUUID(),
@@ -868,7 +902,7 @@ export async function buildApp(
         const r = db.query(
           "SELECT id FROM query_runs WHERE status IN ('running','cancelling')",
         );
-        if (r.rows.length >= limits.maxGlobalRuns)
+        if (r.rows.length + activeExports >= limits.maxGlobalRuns)
           throw err(429, "Достигнут лимит одновременных запросов");
         fresh = true;
         const created = db.query(
@@ -1000,6 +1034,96 @@ export async function buildApp(
         live.delete(id);
       }
     }
+    async function runQueryExport(
+      source: QuerySource,
+      path: string,
+      cancellation: AbortSignal,
+    ) {
+      cancellation.throwIfAborted();
+      const engine = await connection(source.connectionId);
+      cancellation.throwIfAborted();
+      if (source.dateRange)
+        throw err(
+          400,
+          "Экспорт поддерживает один SQL-запрос без запуска по датам",
+        );
+      try {
+        assertReadOnly(source.sql);
+      } catch (error) {
+        throw err(400, (error as Error).message);
+      }
+      const exportLimits = {
+        ...getQueryExportSettings(db),
+        timeoutMs: limits.timeoutMs,
+      };
+      if (live.size >= limits.maxGlobalRuns)
+        throw err(429, "Достигнут лимит одновременных запросов");
+      const id = randomUUID();
+      const controller = new AbortController();
+      let cancel: (() => Promise<void>) | undefined;
+      const timedOut = () =>
+        controller.abort(new Error("Превышено время выполнения запроса"));
+      const timer = setTimeout(timedOut, limits.timeoutMs);
+      const signal = AbortSignal.any([controller.signal, cancellation]);
+      activeExports++;
+      const promise = exportQueryFile(
+        projectStore.context,
+        engine,
+        source,
+        path,
+        exportLimits,
+        signal,
+        (fn) => {
+          cancel = fn;
+        },
+        (filePath) => {
+          assertProjectGitIdle(projectStore.context);
+          projectStore.work.checkProjectFileEntries([filePath], false);
+          const targets = [{ kind: "file" as const, id: filePath }];
+          if (filePath === "exports/" + path)
+            projectStore.atomic(() => projectStore.work.write(targets));
+        },
+      );
+      live.set(id, {
+        controller,
+        promise: promise.then(
+          () => {},
+          () => {},
+        ),
+      });
+      try {
+        return await promise;
+      } catch (error) {
+        await cancel?.().catch(() => {});
+        if (signal.aborted)
+          throw err(
+            400,
+            signal.reason?.message || "Экспорт отменён",
+          );
+        if ((error as { statusCode?: number }).statusCode) throw error;
+        throw err(400, queryErrorText(error, engine));
+      } finally {
+        clearTimeout(timer);
+        live.delete(id);
+        activeExports--;
+      }
+    }
+    app.post("/api/query-exports", async (req, reply) => {
+      need(req);
+      const { source, path } = z
+        .object({ source: sourceSchema, path: z.string().min(1).max(4096) })
+        .parse(req.body);
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      reply.raw.once("close", abort);
+      try {
+        const receipt = await runQueryExport(source, path, controller.signal);
+        reply.code(201);
+        return receipt;
+      } finally {
+        reply.raw.removeListener("close", abort);
+      }
+    });
     app.post("/api/query-runs", async (req, reply) => {
       need(req);
       const r = await startRun(
@@ -1125,7 +1249,9 @@ export async function buildApp(
         if (
           db.query(
             "SELECT id FROM query_runs WHERE status IN ('running','cancelling')",
-          ).rowCount >= limits.maxGlobalRuns
+          ).rowCount +
+            activeExports >=
+          limits.maxGlobalRuns
         )
           throw err(429, "Достигнут лимит одновременных запросов");
         const used = Number(
@@ -1311,7 +1437,10 @@ export async function buildApp(
       const input = z
         .object({
           table: visualTableSpecSchema,
-          rangeColumns: z.array(z.string().min(1).max(200)).max(VISUAL_TABLE_LIMITS.columns).optional(),
+          rangeColumns: z
+            .array(z.string().min(1).max(200))
+            .max(VISUAL_TABLE_LIMITS.columns)
+            .optional(),
           resultSetId: z.uuid().optional(),
           offset: z
             .number()
@@ -1446,7 +1575,17 @@ export async function buildApp(
               database: r.database_name || undefined,
               catalog: r.catalog || undefined,
               schema: r.schema_name || undefined,
-            })),
+            }))
+            .concat([
+              {
+                id: localDuckDBConnection.id,
+                name: localDuckDBConnection.name,
+                engine: "duckdb",
+                database: undefined,
+                catalog: undefined,
+                schema: "main",
+              },
+            ]),
         schema: async (id, input) => {
           const query = z
             .object({
@@ -1468,6 +1607,7 @@ export async function buildApp(
           );
         },
         run: startRun,
+        exportFile: runQueryExport,
         status: queryStatus,
         cancel: cancelRun,
         result: getResult,

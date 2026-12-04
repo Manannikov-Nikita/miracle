@@ -686,16 +686,17 @@ export default function ResultView({
     [storedLayout, visualTable, result, id],
   );
   const savedGrid = presentationBackground
-    ? visualTableEnabled
+    ? visualTableEnabled !== false
       ? visualTable
       : undefined
     : savedBoardSqlTable(
         { visualTable, visualTableEnabled, table, visibleColumns },
         result ?? undefined,
       );
+  const canEditGrid = Boolean(onVisualTableChange);
   const gridSpec = useMemo(() => {
     if (view !== "table" || result?.id !== id) return;
-    if (presentationBackground) return savedGrid;
+    if (presentationBackground && !canEditGrid) return savedGrid;
     if (!savedGrid && unsupportedSource === id) return;
     return resolveBoardSqlTable(result, savedGrid, table, visibleColumns);
   }, [
@@ -707,6 +708,7 @@ export default function ResultView({
     table,
     visibleColumns,
     unsupportedSource,
+    canEditGrid,
   ]);
   useEffect(() => setShowCustomTable(false), [id, view, boardId, nodeId]);
   useEffect(() => {
@@ -799,7 +801,7 @@ export default function ResultView({
       presentationBackground={presentationBackground}
       allowReaderSort={!presentationBackground}
       onSourceCapability={
-        !presentationBackground && !savedGrid
+        (!presentationBackground || onVisualTableChange) && !savedGrid
           ? reportSourceCapability
           : undefined
       }

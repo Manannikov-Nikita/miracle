@@ -116,7 +116,9 @@ export async function readPage(
     const name = ch ? "name" : "schema_name";
     const where = ch
       ? ["name NOT IN ('system','INFORMATION_SCHEMA','information_schema')"]
-      : [];
+      : c.engine === "duckdb"
+        ? ["catalog_name=current_database()"]
+        : [];
     if (after !== undefined) where.push(`${name}>${literal(after as string)}`);
     sql = ch
       ? "SELECT name FROM system.databases"
@@ -165,7 +167,10 @@ export async function readPage(
     const items: MetadataSchema[] = result.rows.map((row) =>
       ch
         ? { schema: String(row[0]) }
-        : { catalog: String(row[0]), schema: String(row[1]) },
+        : {
+            ...(c.engine === "trino" ? { catalog: String(row[0]) } : {}),
+            schema: String(row[1]),
+          },
     );
     return page(items, limit, scope, (item) => item.schema);
   }
@@ -173,7 +178,11 @@ export async function readPage(
     const items: SchemaTable[] = result.rows.map((row) =>
       ch
         ? { schema: schema!, name: String(row[0]) }
-        : { catalog: String(row[0]), schema: schema!, name: String(row[1]) },
+        : {
+            ...(c.engine === "trino" ? { catalog: String(row[0]) } : {}),
+            schema: schema!,
+            name: String(row[1]),
+          },
     );
     return page(items, limit, scope, (item) => item.name);
   }

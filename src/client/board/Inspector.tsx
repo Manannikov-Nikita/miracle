@@ -1,3 +1,4 @@
+import FrameSettings from "./FrameSettings";
 import { Fragment, useLayoutEffect, useRef, useState } from "react";
 import type { BoardNode, ResultSet } from "../../shared/types";
 import { Code, X } from "@phosphor-icons/react";
@@ -22,7 +23,6 @@ import { visualTableErrorMessage } from "../../shared/visual-table";
 import type { TableSpec } from "../../shared/tableTypes";
 import { createTableSpec, snapshotTableSpec } from "./tableModel";
 import CustomChartDetails from "./CustomChartDetails";
-import MarkdownEditor from "./MarkdownEditor";
 import ShapeSettings, { NumberField } from "./ShapeSettings";
 import TextBlockSettings from "./TextBlockSettings";
 
@@ -55,6 +55,8 @@ export default function Inspector({
   editExpression,
   presentation = false,
   autoFocus = true,
+  frameNodes = [],
+  canEditFrameMember = () => true,
 }: {
   boardId?: string;
   node: BoardNode;
@@ -68,6 +70,8 @@ export default function Inspector({
   editExpression?: (id: string) => void;
   presentation?: boolean;
   autoFocus?: boolean;
+  frameNodes?: BoardNode[];
+  canEditFrameMember?: (id: string) => boolean;
 }) {
   const firstField = useRef<HTMLInputElement>(null);
   const panel = useRef<HTMLElement>(null);
@@ -92,7 +96,7 @@ export default function Inspector({
     (source &&
     source.id === node.data.resultSetId &&
     tableView &&
-    !presentation &&
+    (!presentation || editable) &&
     !node.data.visualTable &&
     canShowNativeSettings
       ? resolveBoardSqlTable(source, undefined, table, node.data.visibleColumns)
@@ -225,15 +229,25 @@ export default function Inspector({
             />
           </label>
         )}
+        {node.data.kind === "frame" && (
+          <FrameSettings
+            node={node}
+            nodes={frameNodes}
+            disabled={!editable}
+            canEdit={canEditFrameMember}
+            change={(frame) =>
+              change({ ...node, data: { ...node.data, frame } })
+            }
+          />
+        )}
         {node.data.kind === "shape" && (
           <ShapeSettings
             key={node.id}
             shape={node.data.shape ?? { type: "rectangle" }}
-            text={node.data.text ?? ""}
             disabled={!editable}
-            onChange={(patch) => {
+            onChange={(shape) => {
               if (editable)
-                change({ ...node, data: { ...node.data, ...patch } });
+                change({ ...node, data: { ...node.data, shape } });
             }}
           />
         )}
@@ -286,44 +300,12 @@ export default function Inspector({
           <TextBlockSettings
             key={node.id}
             textStyle={node.data.textStyle}
-            text={node.data.text ?? ""}
             disabled={!editable}
-            onChange={(patch) => {
+            onChange={(textStyle) => {
               if (editable)
-                change({ ...node, data: { ...node.data, ...patch } });
+                change({ ...node, data: { ...node.data, textStyle } });
             }}
           />
-        )}
-        {presentation && node.data.kind === "note" && (
-          <label>
-            Текст заметки
-            <textarea
-              className="board-inspector-content-editor"
-              aria-label="Текст заметки"
-              maxLength={200000}
-              value={node.data.text ?? ""}
-              readOnly={!editable}
-              onChange={(event) =>
-                change({
-                  ...node,
-                  data: { ...node.data, text: event.target.value },
-                })
-              }
-            />
-          </label>
-        )}
-        {presentation && node.data.kind === "markdown" && (
-          <div className="board-inspector-content-editor">
-            <MarkdownEditor
-              key={node.id}
-              ariaLabel="Текст Markdown"
-              value={node.data.text ?? ""}
-              readOnly={!editable}
-              onChange={(text) =>
-                change({ ...node, data: { ...node.data, text } })
-              }
-            />
-          </div>
         )}
         {hasBoardCardHeading(node.data) && (
           <>

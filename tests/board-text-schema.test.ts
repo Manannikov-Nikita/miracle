@@ -177,6 +177,21 @@ describe("text block persistence and copy", () => {
     },
   );
 
+  it.each(["humanist", "display"])(
+    "persists local Cyrillic font %s",
+    (fontFamily) => {
+      const created = operations.createBoard({
+        name: "Текст",
+        document: textDocument({ fontFamily }),
+      });
+      expect(
+        operations.board(created.id).document.nodes[0].data.textStyle,
+      ).toEqual({
+        fontFamily,
+      });
+    },
+  );
+
   it("rejects invalid font updates atomically", () => {
     const created = operations.createBoard({
       name: "Текст",

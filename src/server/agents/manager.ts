@@ -62,6 +62,7 @@ import {
 const contextToolDefinitions = JSON.stringify(miracleTools);
 const workerTools = new Set([
   "read_board_scene",
+  "presentation_guide",
   "read_board_items",
   "board_patch",
   "board_spatial",
@@ -74,6 +75,11 @@ export interface AgentToolServices {
   connections: () => unknown[];
   schema: (id: string, input?: unknown) => Promise<unknown>;
   run: (source: QuerySource, mutationId: string) => Promise<QueryRun>;
+  exportFile: (
+    source: QuerySource,
+    path: string,
+    signal: AbortSignal,
+  ) => Promise<{ path: string; rowCount: number }>;
   status: (id: string) => QueryRun;
   cancel: (id: string) => QueryRun;
   result: (id: string) => Promise<ResultSet>;
@@ -162,6 +168,7 @@ export interface ActiveAgent {
   steers: Map<string, Promise<AgentTurn>>;
   ending?: boolean;
   runIds: Set<string>;
+  exportControllers?: Set<AbortController>;
   assistant?: AgentMessage;
   buffer: string;
   contextPrompt?: string;
@@ -1149,7 +1156,7 @@ export class AgentManager {
         "AGENT_WORK_SCOPE",
       );
     if (!workerTools.has(name)) throw forbidden();
-    if (name === "permission_prompt") return;
+    if (name === "permission_prompt" || name === "presentation_guide") return;
     if (name === "begin_entity_work" || name === "end_entity_work") {
       const { entities } = entityWorkInput.parse(input);
       if (
@@ -1414,6 +1421,7 @@ export class AgentManager {
     if (root.turn.status !== status) this.setStatus(root, status);
   }
   private revokeInteractions(active: ActiveAgent) {
+    for (const controller of active.exportControllers ?? []) controller.abort();
     this.cancelQuestions(active);
     for (const approval of active.approvals.values()) {
       this.resolveApproval(active, approval);

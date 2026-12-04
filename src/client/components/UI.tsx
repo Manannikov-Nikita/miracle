@@ -1,5 +1,6 @@
 import { useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { describeError, type ErrorContext } from "../error-message";
+import type { Engine } from "../../shared/types";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   X,
@@ -110,7 +111,7 @@ export function ErrorBox({
   error?: unknown;
   children?: ReactNode;
   context?: ErrorContext;
-  engine?: "clickhouse" | "trino";
+  engine?: Engine;
   title?: string;
   hint?: string;
   actions?: ReactNode;

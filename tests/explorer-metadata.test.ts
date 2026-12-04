@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import Explorer from "../src/client/components/Explorer";
+import SourceSchemaTree from "../src/client/components/SourceSchemaTree";
 import type { Connection } from "../src/shared/types";
 import { api } from "../src/client/api";
 import {
@@ -142,6 +143,94 @@ describe("schema explorer", () => {
     vi.unstubAllGlobals();
     vi.useRealTimers();
   });
+
+  it.each([
+    { engine: "duckdb", table: "events", path: "analytics.events" },
+    {
+      engine: "duckdb",
+      table: "order details",
+      path: 'analytics."order details"',
+    },
+    { engine: "clickhouse", table: "events", path: '"analytics"."events"' },
+    {
+      engine: "trino",
+      table: "events",
+      activeCatalog: "iceberg",
+      tableCatalog: "iceberg",
+      path: "analytics.events",
+    },
+    {
+      engine: "trino",
+      table: "events",
+      activeCatalog: "iceberg",
+      tableCatalog: "hive",
+      path: "hive.analytics.events",
+    },
+    {
+      engine: "trino",
+      table: "events",
+      tableCatalog: "iceberg",
+      path: "iceberg.analytics.events",
+    },
+    {
+      engine: "trino",
+      table: "order",
+      activeCatalog: "ICEBERG",
+      tableCatalog: "iceberg",
+      path: 'analytics."order"',
+    },
+    {
+      engine: "trino",
+      table: 'orders$partitions"active',
+      activeCatalog: "iceberg",
+      tableCatalog: "custom-catalog",
+      path: '"custom-catalog".analytics."orders$partitions""active"',
+    },
+  ] satisfies {
+    engine: Connection["engine"];
+    table: string;
+    path: string;
+    activeCatalog?: string;
+    tableCatalog?: string;
+  }[])(
+    "opens $engine table $table with the appropriate identifier quotes",
+    async ({ engine, table, path, activeCatalog, tableCatalog }) => {
+      const onOpenSource = vi.fn();
+      const scope = {
+        ...readySchema("analytics"),
+        catalog: tableCatalog,
+        tables: [{ catalog: tableCatalog, schema: "analytics", name: table }],
+      };
+      await act(async () => {
+        root.render(
+          createElement(SourceSchemaTree, {
+            source: { ...connections[0], engine, catalog: activeCatalog },
+            metadata: store as unknown as MetadataStore,
+            snapshot: {
+              status: "ready",
+              schemas: [scope],
+              background: false,
+              complete: true,
+            },
+            views: new Map(),
+            filter: table,
+            onOpenSource,
+          }),
+        );
+      });
+      const button = container.querySelector("button.table-tree-item");
+      expect(button).toBeTruthy();
+      await act(async () => {
+        button!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      });
+      expect(onOpenSource).toHaveBeenCalledWith(
+        expect.objectContaining({
+          catalog: tableCatalog ?? activeCatalog,
+          sql: `SELECT *\nFROM ${path}\nLIMIT 100;`,
+        }),
+      );
+    },
+  );
 
   it.each(["queries", "history"] as const)(
     "shows a concise %s loading error with retained details and retry",

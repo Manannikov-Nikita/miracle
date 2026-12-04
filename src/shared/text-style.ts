@@ -7,7 +7,9 @@ export const textStyleSchema = z
       .regex(/^#[0-9a-f]{6}$/i)
       .optional(),
     fontSize: z.number().finite().min(8).max(144).optional(),
-    fontFamily: z.enum(["sans", "serif", "mono"]).optional(),
+    fontFamily: z
+      .enum(["sans", "serif", "mono", "humanist", "display"])
+      .optional(),
     bold: z.boolean().optional(),
     italic: z.boolean().optional(),
     underline: z.boolean().optional(),

@@ -185,6 +185,40 @@ describe("Option drag copies board blocks", () => {
     );
   }
 
+  it("duplicates a selected free frame and moves its unselected child with it in one undo step", async () => {
+    board.document.nodes[0].data = {
+      kind: "frame",
+      title: "Group",
+      frame: {
+        background: "#abcdef",
+        layout: "free",
+        padding: 24,
+        gap: 12,
+        childIds: ["b"],
+      },
+    };
+    board.document.nodes[1].position = { x: 25, y: 40 };
+    await open();
+    await start();
+    await position(["a"], 100, 150, true);
+    await position(["a"], 150, 180, false);
+    const [frame, child] = copies();
+    expect((frame.data.frame as { childIds: string[] }).childIds).toEqual([
+      child.id,
+    ]);
+    expect(frame.position).toEqual({ x: 150, y: 180 });
+    expect(child.position).toEqual({ x: 175, y: 220 });
+    expect(child.selected).toBe(false);
+    expect(nodes()[1].position).toEqual({ x: 25, y: 40 });
+    await history("Отменить изменение");
+    expect(copies()).toHaveLength(0);
+    await history("Повторить изменение");
+    expect(copies().map((copy) => copy.position)).toEqual([
+      frame.position,
+      child.position,
+    ]);
+  });
+
   it("leaves the original snapshot fixed, moves one new identity, and saves one undoable copy", async () => {
     await open();
     const original = nodes()[0];
