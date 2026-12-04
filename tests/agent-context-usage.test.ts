@@ -368,9 +368,25 @@ describe("agent context disclosure", () => {
     paneTop = 80;
     await act(async () => resizeTargets.get(host)?.());
     expect(panel()!.style.maxHeight).toBe("124px");
-    anchorTop = 800;
+    anchorTop = 650;
     await act(async () => window.dispatchEvent(new Event("resize")));
-    expect(panel()!.style.maxHeight).toBe("440px");
+    expect(panel()!.style.maxHeight).toBe("554px");
+
+    // A tall draft can leave almost no room above the trigger. Keep the report
+    // reachable from the top of the pane in this case.
+    anchorTop = 118;
+    await act(async () => resizeTargets.get(composer)?.());
+    expect(panel()!.style.top).toBe("-30px");
+    expect(panel()!.style.maxHeight).toBe("584px");
+    anchorTop = 650;
+    await act(async () => resizeTargets.get(composer)?.());
+    expect(panel()!.style.top).toBe("");
+
+    const body = panel()!.querySelector<HTMLElement>(".agent-context-body")!;
+    expect(body.contains(panel()!.querySelector("table"))).toBe(true);
+    expect(body.contains(panel()!.querySelector(".agent-context-close"))).toBe(
+      false,
+    );
   });
 
   it("shows bounded approximate categories with explicit provider and capacity", async () => {
