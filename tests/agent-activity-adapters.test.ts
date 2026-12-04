@@ -96,6 +96,7 @@ describe("provider activity lifecycle", () => {
           phase: "completed",
           status: "completed",
           isError: false,
+          contextResultTokens: 4,
           result: "Read 10 lines",
         },
       },
@@ -113,6 +114,7 @@ describe("provider activity lifecycle", () => {
           phase: "completed",
           status: "completed",
           isError: false,
+          contextResultTokens: 4,
           result: "Read 10 lines",
         },
       },
@@ -143,6 +145,7 @@ describe("provider activity lifecycle", () => {
         phase: "completed",
         status: "failed",
         isError: true,
+        contextResultTokens: 6,
         result: "Command exited with code 1",
       },
     });

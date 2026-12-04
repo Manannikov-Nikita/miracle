@@ -4,10 +4,12 @@ import type { AgentSubagent } from "../../shared/agent-interactions.js";
 import type { AgentProviderImage } from "./images.js";
 import type { AgentContextUsage } from "../../shared/agent-context.js";
 import {
+  claudeContextReport,
   claudeContextUsage,
   claudeContextWindow,
   contextModel,
 } from "./provider-context.js";
+import { estimateContextText } from "./context-tokenizer.js";
 import { buildAgentCommand, childAgentEnvironment } from "./command.js";
 import {
   AgentTransport,
@@ -70,6 +72,17 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
   };
   let currentModel: string | undefined;
   let contextUsage: AgentContextUsage | undefined;
+  let rootRequest:
+    | {
+        id?: string;
+        streaming: boolean;
+        initial: Record<string, unknown>;
+        corrections: Record<string, unknown>;
+      }
+    | undefined;
+  let contextRequestId: string | undefined;
+  let contextTimeout: NodeJS.Timeout | undefined;
+  let localContextSummary = false;
   const tools = new Map<
     string,
     { name: string; input: unknown; completed: boolean }
@@ -101,6 +114,7 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
     finish = (error) => {
       if (settled) return;
       settled = true;
+      clearTimeout(contextTimeout);
       const ended =
         error ||
         agentError(
@@ -131,10 +145,37 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
   transport.child.stderr.on("data", (chunk) => {
     stderr = (stderr + chunk).slice(-8192);
   });
+  const onProtocolError = (error: Error) =>
+    finish(contextRequestId ? undefined : error);
   transport.json((message) => {
     if (settled) return;
+    if (contextRequestId) {
+      const response = message.response;
+      if (
+        message.type !== "control_response" ||
+        response?.request_id !== contextRequestId
+      )
+        return;
+      if (response.subtype === "success") {
+        const usage = claudeContextReport(response.response, contextUsage);
+        if (usage) emit({ type: "context-usage", usage });
+      }
+      finish();
+      return;
+    }
     const isChild = !!(message.parent_tool_use_id || message.agent_id);
-    if (message.type === "system" && message.subtype === "init") {
+    if (!isChild && message.type === "system" && message.subtype === "init") {
+      currentModel = contextModel(message.model) ?? currentModel;
+      const version =
+        typeof message.claude_code_version === "string" &&
+        /^(\d+)\.(\d+)\.(\d+)(?:$|[-+])/.exec(message.claude_code_version);
+      if (version) {
+        const [, major, minor, patch] = version.map(Number);
+        // Earlier CLIs may perform network token counts when they ignore detail:summary.
+        localContextSummary =
+          major > 2 ||
+          (major === 2 && (minor > 1 || (minor === 1 && patch >= 257)));
+      }
       ready();
     }
     if (
@@ -214,23 +255,73 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
     }
     // Child messages are observable activity only. They never belong to the root transcript.
     if (isChild) return;
+    if (message.type === "system" && message.subtype === "compact_boundary") {
+      contextUsage = undefined;
+      rootRequest = undefined;
+      emit({ type: "context-compacted" });
+    }
+    const streamEvent =
+      message.type === "stream_event" ? message.event : undefined;
     const rootMessage =
       message.type === "assistant"
         ? message.message
-        : message.type === "stream_event" &&
-            message.event?.type === "message_start"
-          ? message.event.message
+        : streamEvent?.type === "message_start"
+          ? streamEvent.message
           : undefined;
-    if (rootMessage) {
-      const model = contextModel(rootMessage.model);
-      if (model && model !== currentModel) {
+    const isStart = streamEvent?.type === "message_start";
+    const isDelta = streamEvent?.type === "message_delta";
+    const synthetic = rootMessage?.model === "<synthetic>";
+    if (
+      rootRequest &&
+      (streamEvent?.type === "message_stop" || (synthetic && isStart))
+    )
+      rootRequest.streaming = false;
+    if ((rootMessage && !synthetic) || (isDelta && rootRequest?.streaming)) {
+      const previousUsage = contextUsage;
+      if (rootMessage) {
+        const id = contextModel(rootMessage.id);
+        const model = contextModel(rootMessage.model) ?? currentModel;
+        if (
+          !rootRequest ||
+          !id ||
+          rootRequest.id !== id ||
+          model !== currentModel
+        ) {
+          contextUsage = undefined;
+          rootRequest = { id, streaming: false, initial: {}, corrections: {} };
+        }
         currentModel = model;
-        contextUsage = undefined;
+        if (isStart) rootRequest.streaming = true;
       }
-      const usage = claudeContextUsage(rootMessage.usage, currentModel);
-      if (usage) {
-        contextUsage = usage;
-        emit({ type: "context-usage", usage });
+      if (rootRequest) {
+        // The CLI replays assistant content blocks with the request's initial usage.
+        // Final stream counters take precedence even when that replay arrives later.
+        const raw = isDelta ? streamEvent.usage : rootMessage.usage;
+        const counters = isDelta
+          ? rootRequest.corrections
+          : rootRequest.initial;
+        for (const field of [
+          "input_tokens",
+          "cache_read_input_tokens",
+          "cache_creation_input_tokens",
+          "output_tokens",
+        ]) {
+          if (raw?.[field] != null) counters[field] = raw[field];
+        }
+        const usage = claudeContextUsage(
+          { ...rootRequest.initial, ...rootRequest.corrections },
+          currentModel,
+        );
+        if (usage) {
+          emit({
+            type: "context-usage",
+            usage,
+            ...(contextUsage ? { refresh: true } : {}),
+          });
+          contextUsage = usage;
+        } else if (previousUsage && !contextUsage) {
+          emit({ type: "context-invalidated" });
+        }
       }
     }
     if (message.type === "user" && Array.isArray(message.message?.content)) {
@@ -263,6 +354,9 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
               phase: "completed",
               status: block.is_error === true ? "failed" : "completed",
               isError: block.is_error === true,
+              ...(text
+                ? { contextResultTokens: estimateContextText(text) }
+                : {}),
               ...(result ? { result } : {}),
             },
           });
@@ -358,11 +452,10 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
           message.modelUsage,
           contextUsage.model,
         );
-        contextUsage = {
-          ...contextUsage,
-          ...(window !== undefined ? { contextWindow: window } : {}),
-        };
-        emit({ type: "context-usage", usage: contextUsage });
+        if (window !== undefined) {
+          contextUsage = { ...contextUsage, contextWindow: window };
+          emit({ type: "context-usage", usage: contextUsage, refresh: true });
+        }
       }
       if (
         !textEmitted &&
@@ -397,12 +490,25 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
         return;
       }
       // Only finish once every explicitly sent input was acknowledged by the provider.
-      finish(resultError);
+      if (resultError || options.boardOnly || !localContextSummary)
+        finish(resultError);
+      else {
+        // The native summary uses local category estimates and the most recent API usage.
+        // Older CLIs may reject, ignore, or close on this optional control request.
+        contextRequestId = randomUUID();
+        contextTimeout = setTimeout(() => finish(), 750);
+        transport.send({
+          type: "control_request",
+          request_id: contextRequestId,
+          request: { subtype: "get_context_usage", detail: "summary" },
+        });
+      }
     }
-  }, finish);
+  }, onProtocolError);
   void transport.closed.then((result) => {
     if (settled) return;
     if (cancelled) finish(agentError("Agent turn stopped", "AGENT_CANCELLED"));
+    else if (contextRequestId) finish();
     else if (result.error)
       finish(
         agentError(clean(`Unable to launch Claude: ${result.error.message}`)),
@@ -462,7 +568,7 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
     async steer(input) {
       await initialized;
       await inputCapabilities;
-      if (settled)
+      if (settled || contextRequestId)
         throw agentError("Задача агента уже завершена", "AGENT_TURN_ENDED");
       // Correlated results are necessary to retain queued input at a native turn boundary.
       if (!supportsInputReceipts)

@@ -60,11 +60,11 @@ afterEach(async () => {
   rmSync(root, { recursive: true, force: true });
   vi.unstubAllEnvs();
 });
-function chat(nativeSession?: string) {
+function chat(nativeSession?: string, provider: "codex" | "claude" = "codex") {
   const profile = store.saveProfile({
     name: "Test",
-    provider: "codex",
-    command: "codex",
+    provider,
+    command: provider,
   });
   const chat = store.createChat({ profileId: profile.id });
   if (nativeSession)
@@ -116,7 +116,8 @@ it("persists latest root telemetry and includes flushed visible text while exclu
     provider: "codex",
     usedTokens: 1200,
     contextWindow: 32000,
-    estimates: { conversation: 5 },
+    estimateMethod: "o200k_base",
+    estimates: { conversation: 8 },
   });
   expect(Number.isNaN(Date.parse(usage!.measuredAt))).toBe(false);
   expect(usage!.estimates.project).toBeGreaterThan(0);
@@ -458,4 +459,273 @@ it("keeps the editor source and long selections available on demand, including a
   expect(
     manager.readMessageSelection(manager.active!, newRef, 512, 100),
   ).toMatchObject({ selection: "s".repeat(100), nextOffset: 612 });
+});
+
+it("accounts for native calls and text results once and carries them into the next native turn", async () => {
+  const first = chat("existing");
+  const { options } = await begin(first.id, "Inspect rows", {
+    selection: "one two three ".repeat(100),
+  });
+  const action = (phase: string, extra = {}) =>
+    options.onEvent({
+      type: "action",
+      text: "read_result",
+      details: {
+        type: "mcpToolCall",
+        server: "miracle",
+        tool: "read_result",
+        id: "call",
+        phase,
+        arguments: { id: "result" },
+        ...extra,
+      },
+    });
+  const measure = (options: Parameters<typeof startAgentTurn>[0]) => {
+    options.onEvent({
+      type: "context-usage",
+      usage: { provider: "codex", usedTokens: 20000 },
+    });
+    return store
+      .conversation(first.id)
+      .messages.filter((m) => m.role === "user")
+      .at(-1)!.details!.contextUsage!.estimates;
+  };
+  action("started");
+  const started = measure(options);
+  expect(started.toolCalls).toBeGreaterThan(0);
+  expect(started.toolResults).toBe(0);
+  const completed = {
+    result: {
+      content: [
+        { type: "text", text: "visible response ".repeat(400) },
+        { type: "image", data: "base64 ".repeat(12000) },
+      ],
+    },
+  };
+  action("completed", completed);
+  action("completed", completed);
+  const ended = measure(options);
+  expect(ended.toolCalls).toBe(started.toolCalls);
+  expect(ended.toolResults).toBeGreaterThan(400);
+  expect(ended.toolResults).toBeLessThan(1300);
+  options.onEvent({ type: "message", text: "subsequent answer ".repeat(200) });
+  finish();
+  await manager.active!.completion;
+  const resumed = await begin(first.id, "Continue");
+  const next = measure(resumed.options);
+  expect(next.toolCalls).toBe(ended.toolCalls);
+  expect(next.toolResults).toBe(ended.toolResults);
+  expect(next.instructions).toBeGreaterThan(ended.instructions);
+  expect(next.project).toBeGreaterThan(ended.project);
+  expect(next.conversation).toBeGreaterThan(ended.conversation + 200);
+});
+
+it("starts from the actual outgoing history and discards pre-compaction payloads", async () => {
+  const first = chat();
+  store.message(first.id, undefined, "user", "old history ".repeat(20000));
+  const { options } = await begin(first.id, "Hello");
+  const measure = () => {
+    options.onEvent({
+      type: "context-usage",
+      usage: { provider: "codex", usedTokens: 10000 },
+    });
+    return store.conversation(first.id).messages.at(-1)!.details!.contextUsage!
+      .estimates;
+  };
+  expect(measure().conversation).toBeLessThan(10);
+  const schema = measure().tools;
+  expect(measure().instructions).toBeGreaterThan(200);
+  options.onEvent({ type: "context-compacted" });
+  expect(
+    store.conversation(first.id).messages.at(-1)!.details!.contextUsage,
+  ).toBeNull();
+  expect(measure()).toMatchObject({
+    conversation: 0,
+    instructions: 0,
+    project: 0,
+    tools: schema,
+  });
+});
+
+it("preserves the original request estimates when Claude enriches its capacity after the answer", async () => {
+  const first = chat();
+  const { options } = await begin(first.id, "Hello");
+  const usage = {
+    provider: "claude" as const,
+    model: "test",
+    usedTokens: 3000,
+  };
+  options.onEvent({ type: "context-usage", usage });
+  const previous = store.conversation(first.id).messages[0].details!
+    .contextUsage!;
+  options.onEvent({ type: "message", text: "answer ".repeat(2000) });
+  options.onEvent({
+    type: "context-usage",
+    usage: { ...usage, contextWindow: 50000 },
+    refresh: true,
+  });
+  expect(
+    store.conversation(first.id).messages[0].details!.contextUsage,
+  ).toMatchObject({
+    contextWindow: 50000,
+    measuredAt: previous.measuredAt,
+    estimates: previous.estimates,
+  });
+});
+
+it("keeps the previous checkpoint when the CLI fails before accepting a resumed prompt", async () => {
+  const first = chat("existing");
+  const original = await begin(first.id, "hello");
+  original.options.onEvent({
+    type: "context-usage",
+    usage: { provider: "codex", usedTokens: 10000 },
+  });
+  finish();
+  await manager.active!.completion;
+  vi.mocked(startAgentTurn).mockImplementationOnce(() => ({
+    completion: Promise.reject(new Error("command unavailable")),
+    cancel: async () => {},
+    respond: () => {},
+  }));
+  const failed = await begin(first.id, "undelivered ".repeat(1000));
+  await manager.active!.completion;
+  expect(store.turn(failed.turn.id).status).toBe("failed");
+  const next = await begin(first.id, "hello");
+  next.options.onEvent({
+    type: "context-usage",
+    usage: { provider: "codex", usedTokens: 10000 },
+  });
+  const usage = store.conversation(first.id).messages.at(-1)!.details!
+    .contextUsage!;
+  expect(usage.estimates.conversation).toBe(2);
+});
+
+it("drops an unrelated session checkpoint if the returned native thread changed", async () => {
+  const first = chat("before");
+  const original = await begin(first.id, "previous session ".repeat(500));
+  original.options.onEvent({
+    type: "context-usage",
+    usage: { provider: "codex", usedTokens: 10000 },
+  });
+  finish();
+  await manager.active!.completion;
+  const next = await begin(first.id, "hello");
+  next.options.onEvent({ type: "session", sessionId: "different-thread" });
+  next.options.onEvent({
+    type: "context-usage",
+    usage: { provider: "codex", usedTokens: 10000 },
+  });
+  const usage = store.conversation(first.id).messages.at(-1)!.details!
+    .contextUsage!;
+  expect(usage.estimates.conversation).toBe(1);
+});
+
+it("reports observable content after a successful Claude turn with no native measurement", async () => {
+  const first = chat(undefined, "claude");
+  const { options } = await begin(first.id, "hello");
+  options.onEvent({ type: "message", text: "hello" });
+  finish();
+  await manager.active!.completion;
+  const usage = store.conversation(first.id).messages[0].details!.contextUsage;
+  expect(usage).toMatchObject({
+    provider: "claude",
+    estimateMethod: "o200k_base",
+    estimates: { conversation: 2 },
+  });
+  expect(usage).not.toHaveProperty("usedTokens");
+  expect(usage).not.toHaveProperty("contextWindow");
+});
+
+it("keeps a measured Claude turn when the next launch fails without telemetry", async () => {
+  const first = chat("existing", "claude");
+  const saved = { ...oldSnapshot, provider: "claude" };
+  store.message(first.id, undefined, "user", "Previously measured", {
+    contextUsage: saved,
+  });
+  vi.mocked(startAgentTurn).mockImplementationOnce(() => ({
+    completion: Promise.reject(new Error("command unavailable")),
+    cancel: async () => {},
+    respond: () => {},
+  }));
+  await begin(first.id);
+  await manager.active!.completion;
+  const messages = store.conversation(first.id).messages;
+  expect(messages[0].details?.contextUsage).toEqual(saved);
+  expect(messages[1].details?.contextUsage).toBeUndefined();
+});
+
+it("recovers recorded tool output after the last compaction when upgrading an existing native session", async () => {
+  const first = chat("existing");
+  store.message(first.id, undefined, "user", "old input ".repeat(5000));
+  store.message(first.id, undefined, "action", "contextCompaction", {
+    id: "c",
+    type: "contextCompaction",
+    phase: "completed",
+  });
+  store.message(first.id, undefined, "action", "echo", {
+    type: "commandExecution",
+    id: "one",
+    phase: "completed",
+    command: "echo hello",
+    aggregatedOutput: "visible output ".repeat(200),
+  });
+  const next = await begin(first.id, "hello");
+  next.options.onEvent({
+    type: "context-usage",
+    usage: { provider: "codex", usedTokens: 20000 },
+  });
+  const usage = store.conversation(first.id).messages.at(-1)!.details!
+    .contextUsage!;
+  expect(usage.estimates.conversation).toBe(1);
+  expect(usage.estimates.toolResults).toBeGreaterThan(200);
+});
+
+it("publishes the Codex base instruction estimate only for the reporting root launch", async () => {
+  const first = chat("existing");
+  const { options } = await begin(first.id, "hello");
+  const usage = { provider: "codex" as const, usedTokens: 20000 };
+  options.onEvent({
+    type: "context-usage",
+    usage,
+    codexBaseInstructionTokens: 5099,
+  });
+  let root = store.conversation(first.id).messages[0];
+  expect(root.details!.contextUsage!.estimates.codexInstructions).toBe(5099);
+  expect(root.details!.contextUsage!.estimates.instructions).toBeLessThan(5099);
+  expect(root.details!.contextCheckpoint).not.toHaveProperty(
+    "estimates.codexInstructions",
+  );
+  options.onEvent({ type: "context-usage", usage });
+  root = store.conversation(first.id).messages[0];
+  expect(root.details!.contextUsage!.estimates).not.toHaveProperty(
+    "codexInstructions",
+  );
+});
+
+it("falls back to observed content after a model change invalidates Claude's previous measurement", async () => {
+  const first = chat("existing", "claude");
+  const { options } = await begin(first.id, "hello");
+  const usage = {
+    provider: "claude" as const,
+    model: "original",
+    usedTokens: 2000,
+    contextWindow: 50000,
+  };
+  options.onEvent({ type: "context-usage", usage });
+  options.onEvent({ type: "context-invalidated" });
+  options.onEvent({ type: "context-usage", usage, refresh: true });
+  expect(
+    store.conversation(first.id).messages[0].details!.contextUsage,
+  ).toBeNull();
+  options.onEvent({ type: "message", text: "hello" });
+  finish();
+  await manager.active!.completion;
+  const snapshot = store.conversation(first.id).messages[0].details!
+    .contextUsage!;
+  expect(snapshot).toMatchObject({
+    provider: "claude",
+    estimates: { conversation: 2 },
+  });
+  expect(snapshot).not.toHaveProperty("usedTokens");
+  expect(snapshot).not.toHaveProperty("model");
 });

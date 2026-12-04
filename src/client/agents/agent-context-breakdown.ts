@@ -1,75 +1,186 @@
-import type { AgentContextSnapshot } from "../../shared/agent-context";
+import type {
+  AgentContextSnapshot,
+  AgentContextCategory,
+} from "../../shared/agent-context";
 
 const categories = [
   ["conversation", "Переписка"],
   ["project", "Данные проекта"],
-  ["tools", "Инструменты Miracle"],
+  ["tools", "Описания инструментов Miracle"],
   ["instructions", "Инструкции Miracle"],
+  ["codexInstructions", "Базовые инструкции Codex"],
+  ["toolCalls", "Вызовы инструментов"],
+  ["toolResults", "Результаты инструментов"],
 ] as const;
 
-export interface ContextBreakdownRow {
-  id: (typeof categories)[number][0] | "other";
-  label: string;
-  tokens: number | null;
+type ContextTone =
+  | (typeof categories)[number][0]
+  | "reasoning"
+  | "other"
+  | "used"
+  | "free"
+  | "buffer"
+  | "deferred";
+export interface ContextSegment {
+  tone: ContextTone;
   width: number;
 }
+export interface ContextBreakdownRow extends ContextSegment {
+  id: string;
+  label: string;
+  tokens: number | null;
+  kind?: AgentContextCategory["kind"];
+}
 
-function tokenCount(value: unknown): number | null {
+// Use the same palette for equivalent Claude and Miracle categories.
+const nativeCategories: Readonly<
+  Record<string, readonly [string, ContextTone]>
+> = {
+  system_prompt: ["Системные инструкции", "instructions"],
+  system_tools: ["Системные инструменты", "tools"],
+  mcp_tools: ["Инструменты MCP", "toolCalls"],
+  mcp_instructions: ["Инструкции MCP", "codexInstructions"],
+  mcp_tools_deferred: ["Инструменты MCP", "deferred"],
+  system_tools_deferred: ["Системные инструменты", "deferred"],
+  custom_agents: ["Пользовательские агенты", "reasoning"],
+  memory_files: ["Файлы памяти", "project"],
+  skills: ["Навыки", "toolResults"],
+  messages: ["Сообщения", "conversation"],
+  autocompact_buffer: ["Буфер автосжатия", "buffer"],
+  compact_buffer: ["Буфер сжатия", "buffer"],
+  free_space: ["Свободное место", "free"],
+};
+
+function claudeBreakdown(
+  categories: AgentContextCategory[],
+  usedTokens: number | null,
+) {
+  const rows: ContextBreakdownRow[] = categories.map(
+    ({ id, name, tokens, kind }) => {
+      const key = id ?? name.toLowerCase().replace(/ +/g, "_");
+      const entry = Object.hasOwn(nativeCategories, key)
+        ? nativeCategories[key]
+        : undefined;
+      return {
+        id: key,
+        label: id && entry ? entry[0] : name,
+        tone: kind === "used" ? (entry?.[1] ?? "used") : kind,
+        tokens,
+        kind,
+        width: 0,
+      };
+    },
+  );
+  const occupied = rows.reduce(
+    (sum, row) => sum + (row.kind === "used" ? row.tokens! : 0),
+    0,
+  );
+  const consistent = usedTokens !== null && occupied <= usedTokens;
+  if (rows.length && consistent && occupied < usedTokens) {
+    rows.push({
+      id: "other",
+      tone: "other",
+      label: "Без разбивки",
+      tokens: usedTokens - occupied,
+      kind: "used",
+      width: 0,
+    });
+  }
+  return { rows, consistent };
+}
+
+export function tokenCount(value: unknown): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
     ? value
     : null;
 }
 
-/** Keep provider measurements intact; only the visible-content estimates shrink. */
 export function contextBreakdown(usage?: AgentContextSnapshot | null) {
   const usedTokens = tokenCount(usage?.usedTokens);
   const reportedWindow = tokenCount(usage?.contextWindow);
-  const contextWindow =
-    reportedWindow && reportedWindow > 0 ? reportedWindow : null;
-  const estimates = categories.map(
-    ([id]) => tokenCount(usage?.estimates?.[id]) ?? 0,
-  );
-  const sum = estimates.reduce((total, count) => total + count, 0);
-  if (usedTokens !== null && sum > usedTokens) {
-    const scaled = estimates.map((count) => (count / sum) * usedTokens);
-    const rounded = scaled.map(Math.floor);
-    let remainder =
-      usedTokens - rounded.reduce((total, count) => total + count, 0);
-    const order = scaled
-      .map((count, index) => ({ index, remainder: count - rounded[index] }))
-      .sort((a, b) => b.remainder - a.remainder || a.index - b.index);
-    for (const { index } of order) {
-      if (remainder <= 0) break;
-      rounded[index]++;
-      remainder--;
-    }
-    estimates.splice(0, estimates.length, ...rounded);
+  const contextWindow = reportedWindow || null;
+  const rows: ContextBreakdownRow[] = [];
+  for (const [id, label] of categories) {
+    const value = usage?.estimates?.[id];
+    // These categories exist only when their source was observed.
+    if (
+      (id === "toolCalls" ||
+        id === "toolResults" ||
+        id === "codexInstructions") &&
+      value === undefined
+    )
+      continue;
+    rows.push({ id, tone: id, label, tokens: tokenCount(value), width: 0 });
   }
-  const rows: ContextBreakdownRow[] = categories.map(([id, label], index) => ({
-    id,
-    label,
-    tokens: usedTokens === null ? null : estimates[index],
-    width: 0,
-  }));
+  const estimatedTokens = rows.every((row) => row.tokens !== null)
+    ? rows.reduce((sum, row) => sum + row.tokens!, 0)
+    : null;
+  const estimateSegments: ContextSegment[] = estimatedTokens
+    ? rows.map((row) => ({
+        tone: row.tone,
+        width: (row.tokens! / estimatedTokens) * 100,
+      }))
+    : [];
+  // The Codex total includes reasoning output. The visible transcript does not.
+  const reasoning =
+    usage?.provider === "codex"
+      ? tokenCount(usage.tokenDetails?.reasoningOutputTokens)
+      : null;
+  if (reasoning !== null)
+    rows.push({
+      id: "reasoning",
+      tone: "reasoning",
+      label: "Рассуждения · замер Codex",
+      tokens: reasoning,
+      width: 0,
+    });
+  const attributed =
+    estimatedTokens === null ? null : estimatedTokens + (reasoning ?? 0);
+  const residual =
+    usedTokens !== null && attributed !== null && attributed <= usedTokens
+      ? usedTokens - attributed
+      : null;
   rows.push({
     id: "other",
-    label: "Остальной контекст",
-    tokens:
-      usedTokens === null
-        ? null
-        : Math.max(
-            0,
-            usedTokens - estimates.reduce((total, count) => total + count, 0),
-          ),
+    tone: "other",
+    label: "Без разбивки",
+    tokens: residual,
     width: 0,
   });
+  const native = claudeBreakdown(usage?.categories ?? [], usedTokens);
+  const hasNativeRows = native.rows.length > 0;
+  const occupiedRows = hasNativeRows ? native.rows : rows;
+  const sharesKnown = hasNativeRows ? native.consistent : residual !== null;
+  let windowSegments: ContextSegment[] = [];
   if (usedTokens !== null && contextWindow !== null) {
-    const geometryTotal = Math.max(contextWindow, usedTokens);
-    for (const row of rows) row.width = (row.tokens! / geometryTotal) * 100;
+    const denominator = Math.max(contextWindow, usedTokens);
+    if (sharesKnown) {
+      for (const row of occupiedRows) {
+        if (!row.kind || row.kind === "used")
+          row.width = (row.tokens! / denominator) * 100;
+      }
+      windowSegments = occupiedRows;
+    } else {
+      // Only a measured subtotal can split an otherwise unclassified occupied region.
+      const exactReasoning =
+        reasoning !== null && reasoning <= usedTokens ? reasoning : 0;
+      windowSegments = [
+        { tone: "reasoning", width: (exactReasoning / denominator) * 100 },
+        {
+          tone: "used",
+          width: ((usedTokens - exactReasoning) / denominator) * 100,
+        },
+      ];
+    }
   }
   return {
     usedTokens,
     contextWindow,
+    estimatedTokens,
+    estimateSegments,
+    native,
+    windowSegments,
+    residual,
     percentage:
       usedTokens !== null && contextWindow !== null
         ? (usedTokens / contextWindow) * 100

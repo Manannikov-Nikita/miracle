@@ -30,15 +30,15 @@ describe("context breakdown totals", () => {
     ]);
   });
 
-  it("scales estimates down with integer remainders without changing actual usage", () => {
+  it("keeps raw estimates when their sum exceeds measured usage and leaves the residual unknown", () => {
     const result = contextBreakdown({
       ...snapshot,
       usedTokens: 7,
       estimates: { conversation: 4, project: 4, tools: 4, instructions: 4 },
     });
     expect(result.usedTokens).toBe(7);
-    expect(result.rows.map((row) => row.tokens)).toEqual([2, 2, 2, 1, 0]);
-    expect(result.rows.reduce((sum, row) => sum + row.tokens!, 0)).toBe(7);
+    expect(result.rows.map((row) => row.tokens)).toEqual([4, 4, 4, 4, null]);
+    expect(result.estimatedTokens).toBe(16);
   });
 
   it("reports over-limit usage truthfully while clamping segment geometry", () => {
@@ -107,6 +107,151 @@ describe("agent context disclosure", () => {
   const trigger = () =>
     host.querySelector<HTMLButtonElement>(".agent-context-trigger")!;
   const panel = () => host.querySelector<HTMLElement>(".agent-context-panel");
+
+  it("shows shares of occupied tokens, observed tool traffic and the arithmetic behind the residual", async () => {
+    await render({
+      ...snapshot,
+      estimates: { ...snapshot.estimates, toolCalls: 15, toolResults: 135 },
+      estimateMethod: "o200k_base",
+    });
+    await act(async () => trigger().click());
+    const row = (key: string) =>
+      panel()!.querySelector(`[data-context-category="${key}"]`)?.textContent;
+    expect(row("conversation")).toContain("30%");
+    expect(row("toolResults")).toContain("≈135");
+    expect(row("toolCalls")).toContain("≈15");
+    expect(row("other")).toContain("≈200");
+    expect(row("other")).toContain("20%");
+    expect(panel()!.textContent).toContain("o200k_base");
+    expect(panel()!.textContent).toContain("≈800");
+  });
+
+  it("accounts for Codex reasoning exactly once alongside local estimates", async () => {
+    await render({
+      ...snapshot,
+      tokenDetails: {
+        inputTokens: 700,
+        cachedInputTokens: 400,
+        outputTokens: 300,
+        reasoningOutputTokens: 210,
+      },
+    });
+    await act(async () => trigger().click());
+    const row = (key: string) =>
+      panel()!.querySelector(`[data-context-category="${key}"]`)?.textContent;
+    expect(row("reasoning")).toContain("210");
+    expect(row("reasoning")).not.toContain("≈");
+    expect(row("other")).toContain("≈140");
+    expect(panel()!.textContent).toContain("≈650");
+    expect(panel()!.textContent).toContain("отложить загрузку");
+  });
+
+  it("attributes observed Codex base instructions without inferring their size in old snapshots", async () => {
+    await render({
+      ...snapshot,
+      estimates: { ...snapshot.estimates, codexInstructions: 280 },
+    });
+    await act(async () => trigger().click());
+    const row = (key: string) =>
+      panel()!.querySelector(`[data-context-category="${key}"]`)?.textContent;
+    expect(row("codexInstructions")).toContain("Базовые инструкции Codex");
+    expect(row("codexInstructions")).toContain("≈280");
+    expect(row("other")).toContain("≈70");
+    await render(snapshot);
+    expect(row("codexInstructions")).toBeUndefined();
+  });
+
+  it("keeps oversized local estimates visible and avoids presenting a fabricated residual", async () => {
+    await render({ ...snapshot, usedTokens: 7 });
+    await act(async () => trigger().click());
+    const residual = panel()!.querySelector('[data-context-category="other"]');
+    expect(residual?.textContent).toContain("Неизвестно");
+    expect(panel()!.textContent).toContain("≈650");
+    expect(panel()!.textContent).toContain("превышает");
+    expect(panel()!.textContent).toContain("4 символа");
+  });
+
+  it("prioritises Claude’s own categories and keeps reserves and deferred tools outside occupied usage", async () => {
+    await render({
+      ...snapshot,
+      provider: "claude",
+      categories: [
+        { name: "System prompt", tokens: 620, kind: "used" },
+        { name: "Messages", tokens: 380, kind: "used" },
+        { name: "Free space", tokens: 2700, kind: "free" },
+        { name: "Autocompact buffer", tokens: 300, kind: "buffer" },
+        { name: "Deferred tools", tokens: 4200, kind: "deferred" },
+      ],
+    });
+    await act(async () => trigger().click());
+    const native = panel()!.querySelector('[aria-label="Категории Claude"]');
+    expect(native?.textContent).toContain("System prompt");
+    expect(native?.textContent).toContain("≈620");
+    expect(
+      native?.querySelector('[data-context-kind="used"]')?.textContent,
+    ).toContain("62%");
+    expect(
+      native?.querySelector('[data-context-kind="deferred"]')?.textContent,
+    ).not.toContain("%");
+    expect(
+      native?.querySelector('[data-context-kind="buffer"]')?.textContent,
+    ).toContain("Резерв");
+    expect(
+      native?.querySelector('[data-context-kind="free"]')?.textContent,
+    ).toContain("Свободно");
+    expect(
+      panel()!
+        .querySelector('[data-context-category="other"]')
+        ?.closest("details")?.open,
+    ).toBe(false);
+  });
+
+  it("shows inclusive Claude input and nested cache counters even without a window or native categories", async () => {
+    await render({
+      ...snapshot,
+      provider: "claude",
+      contextWindow: undefined,
+      tokenDetails: {
+        inputTokens: 1000,
+        cachedInputTokens: 510,
+        cacheCreationInputTokens: 0,
+        outputTokens: 20,
+      },
+    });
+    await act(async () => trigger().click());
+    expect(trigger().textContent).not.toContain("%");
+    expect(panel()!.textContent).toContain("Размер окна неизвестен");
+    const counters = panel()!.querySelector(
+      '[aria-label="Счётчики последнего запроса"]',
+    );
+    expect(counters?.textContent).toMatch(/Прочитано из кеша510/);
+    expect(counters?.textContent).toMatch(/Записано в кеш0/);
+    expect(counters?.textContent).toMatch(/Вывод20/);
+  });
+
+  it("shows measured local content even when Claude provides no telemetry", async () => {
+    await render({
+      ...snapshot,
+      provider: "claude",
+      usedTokens: undefined,
+      contextWindow: undefined,
+    });
+    expect(trigger().textContent).toContain("Только оценка Miracle");
+    expect(trigger().textContent).toContain("≈650");
+    await act(async () => trigger().click());
+    expect(panel()!.textContent).toContain("Claude");
+    expect(panel()!.querySelector(".agent-context-total")?.textContent).toBe(
+      "≈650 токенов",
+    );
+    expect(panel()!.textContent).not.toContain("%");
+    expect(
+      panel()!.querySelector('[data-context-category="other"]'),
+    ).toBeNull();
+    expect(panel()!.textContent).not.toContain("превышает");
+    expect(panel()!.textContent).toContain("не передал");
+    await render(null);
+    expect(trigger().textContent).not.toContain("Только оценка Miracle");
+  });
 
   it("uses a native keyboard button and consumes Escape before the parent chat closes", async () => {
     let parentEscapes = 0;
@@ -223,9 +368,25 @@ describe("agent context disclosure", () => {
     paneTop = 80;
     await act(async () => resizeTargets.get(host)?.());
     expect(panel()!.style.maxHeight).toBe("124px");
-    anchorTop = 800;
+    anchorTop = 650;
     await act(async () => window.dispatchEvent(new Event("resize")));
-    expect(panel()!.style.maxHeight).toBe("440px");
+    expect(panel()!.style.maxHeight).toBe("554px");
+
+    // A tall draft can leave almost no room above the trigger. Keep the report
+    // reachable from the top of the pane in this case.
+    anchorTop = 118;
+    await act(async () => resizeTargets.get(composer)?.());
+    expect(panel()!.style.top).toBe("-30px");
+    expect(panel()!.style.maxHeight).toBe("584px");
+    anchorTop = 650;
+    await act(async () => resizeTargets.get(composer)?.());
+    expect(panel()!.style.top).toBe("");
+
+    const body = panel()!.querySelector<HTMLElement>(".agent-context-body")!;
+    expect(body.contains(panel()!.querySelector("table"))).toBe(true);
+    expect(body.contains(panel()!.querySelector(".agent-context-close"))).toBe(
+      false,
+    );
   });
 
   it("shows bounded approximate categories with explicit provider and capacity", async () => {
@@ -255,7 +416,8 @@ describe("agent context disclosure", () => {
     expect(host.textContent).not.toContain("0 /");
     await render({ ...snapshot, contextWindow: undefined, model: undefined });
     expect(panel()!.textContent).toContain("Размер окна неизвестен");
-    expect(host.textContent).not.toContain("%");
+    expect(trigger().textContent).not.toContain("%");
+    expect(panel()!.textContent).toContain("30%");
     expect(panel()!.textContent).not.toContain("reported-model");
     expect(
       panel()!.querySelector('[data-context-category="conversation"]')
@@ -278,6 +440,6 @@ describe("agent context disclosure", () => {
     expect(
       panel()!.querySelector('[data-context-category="conversation"]')
         ?.textContent,
-    ).toContain("≈0");
+    ).toContain("≈300");
   });
 });
