@@ -12,7 +12,9 @@ Miracle работает на вашем компьютере и открыва�
 
 **English:** Miracle is a personal local SQL workspace for ClickHouse and Trino. Run queries and turn result snapshots into charts, tables, and notes on boards and presentation slides. It serves a Russian-language browser interface on loopback, stores its workspace in SQLite, and ships with its own runtime.
 
-**В версии 0.17.0** слайды можно собирать по готовым макетам, выравнивать по сетке и показывать с заметками ведущего. Презентацию можно экспортировать в PowerPoint или автономный HTML, распечатать в PDF, а отдельный слайд сохранить как PNG. Результаты SQL можно выгружать в Parquet и запрашивать через встроенное подключение «DuckDB · файлы проекта». [Что нового](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.17.0) · [Проверки 0.17.0](docs/release-validation.md).
+**В версии 0.17.1** превью SQL-результата по умолчанию содержит до пяти строк и занимает до 8 КиБ. По всем сохранённым строкам агент может посчитать сумму или найти дубликаты в DuckDB без повторного запроса к источнику. При продолжении чата Miracle сокращает повторяющиеся инструкции. Полный SQL и подробности длинной ошибки агент читает по запросу. [Пример работы со снимком](https://github.com/Manannikov-Nikita/miracle/blob/v0.17.1/docs/usage.md#анализ-сохранённого-результата-агентом) · [Что нового](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.17.1) · [Проверки 0.17.1](docs/release-validation.md).
+
+**В версии 0.17.0** слайды можно собирать по готовым макетам, выравнивать по сетке и показывать с заметками ведущего. Презентацию можно экспортировать в PowerPoint или автономный HTML, распечатать в PDF, а отдельный слайд сохранить как PNG. Результаты SQL можно выгружать в Parquet и запрашивать через встроенное подключение «DuckDB · файлы проекта». [Что нового](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.17.0) · [Проверки 0.17.0](docs/release-validation-0.17.0-public.md).
 
 **В версии 0.16.0** результат SQL становится самостоятельной таблицей на доске. Её можно редактировать и строить графики по своим формулам, правкам и фильтрам. В редакторах Trino и ClickHouse подсказки учитывают алиасы таблиц в JOIN, а при восстановлении черновика открывается существующая копия. [Что нового](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.16.0) · [Проверки 0.16.0](https://github.com/Manannikov-Nikita/miracle/blob/v0.17.0/docs/release-validation.md).
 
@@ -43,7 +45,7 @@ Miracle работает на вашем компьютере и открыва�
 
 ## Установка
 
-Готовый установщик и архивы доступны в [стабильном выпуске 0.17.0](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.17.0). Команда ниже устанавливает последний стабильный выпуск.
+Готовый установщик и архивы доступны в [стабильном выпуске 0.17.1](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.17.1). Команда ниже устанавливает последний стабильный выпуск.
 
 macOS на Apple Silicon, GNU/Linux x64/ARM64 и Windows через терминал WSL 2:
 
@@ -96,7 +98,7 @@ miracle update --beta --check
 miracle update --beta
 ```
 
-Стабильные выпуски с 0.12.0 по 0.17.0 используют схему SQLite 8. В 0.17.0 встроенный DuckDB выполняет вычисления в таблицах и SQL-запросы к выгрузкам Parquet в папке `exports`. Экспериментальные датасеты из беты 0.12.0-beta.1 используют схему 9. Таким проектам нужна отдельная beta-установка. Для работы в стабильной версии используйте копию проекта, сделанную до запуска беты. [Бета 0.12.0-beta.1](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.12.0-beta.1) · [Совместимость](docs/local-installation.md).
+Стабильные выпуски с 0.12.0 по 0.17.1 используют схему SQLite 8. В 0.17.0 встроенный DuckDB выполняет вычисления в таблицах и SQL-запросы к выгрузкам Parquet в папке `exports`. Экспериментальные датасеты из беты 0.12.0-beta.1 используют схему 9. Таким проектам нужна отдельная beta-установка. Для работы в стабильной версии используйте копию проекта, сделанную до запуска беты. [Бета 0.12.0-beta.1](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.12.0-beta.1) · [Совместимость](docs/local-installation.md).
 
 ## Сохранность данных
 
