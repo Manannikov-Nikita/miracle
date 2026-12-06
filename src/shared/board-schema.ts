@@ -1,3 +1,4 @@
+import { notebookOutputSchema } from "./notebook-output.js";
 import { boardFrameSchema, frameMembershipError } from "./board-frames.js";
 import { boardImageSchema } from "./board-images.js";
 import {
@@ -216,6 +217,10 @@ const artifactDataSchema = z.discriminatedUnion("kind", [
   artifactDataFields.extend({
     kind: z.literal("frame"),
     frame: boardFrameSchema,
+  }),
+  artifactDataFields.extend({
+    kind: z.literal("notebook-output"),
+    outputs: z.array(notebookOutputSchema).min(1),
   }),
 ]);
 // These validation rules contain static domain guidance safe for agent activity.

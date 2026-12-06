@@ -175,3 +175,61 @@ it("migrates an existing version 7 workspace without altering its boards", async
       .rows[0].count,
   ).toBe(0);
 });
+
+it("reopens a notebook cell with its local image and Plotly data after restart", async () => {
+  const { app, root, headers, upload } = await open();
+  const image = (await upload(input)).json();
+  const outputs = [
+    { type: "image", image },
+    {
+      type: "plotly",
+      figure: { data: [{ type: "bar", x: ["Paris"], y: [3] }] },
+    },
+  ];
+  const payload = {
+    name: "Jupyter",
+    document: {
+      schemaVersion: 1,
+      edges: [],
+      nodes: [
+        {
+          id: "output",
+          type: "artifact",
+          position: { x: 20, y: 30 },
+          data: { kind: "notebook-output", title: "plots.ipynb [3]", outputs },
+        },
+      ],
+    },
+  };
+  const saved = await app.inject({
+    method: "POST",
+    url: "/api/boards",
+    headers,
+    payload,
+  });
+  expect(saved.statusCode).toBe(201);
+  const missingImageReference = structuredClone(payload);
+  missingImageReference.document.nodes[0].data.outputs[0].image.id = "b".repeat(64);
+  expect(
+    (
+      await app.inject({
+        method: "POST",
+        url: "/api/boards",
+        headers,
+        payload: missingImageReference,
+      })
+    ).statusCode,
+  ).toBe(400);
+  await app.close();
+  const reopened = await open(join(root, "data"));
+  const board = await reopened.app.inject({
+    url: `/api/boards/${saved.json().id}`,
+    headers: reopened.headers,
+  });
+  expect(board.json().document.nodes[0].data.outputs).toEqual(outputs);
+  const graphic = await reopened.app.inject({
+    url: `/api/board-images/${image.id}`,
+    headers: reopened.headers,
+  });
+  expect(graphic.rawPayload).toEqual(Buffer.from(png, "base64"));
+});

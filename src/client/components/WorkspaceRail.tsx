@@ -1,6 +1,8 @@
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import type { ReactNode } from "react";
 import {
+  ArrowsLeftRight,
+  ChatCircle,
   Check,
   ClockCounterClockwise,
   Code,
@@ -26,6 +28,8 @@ export default function WorkspaceRail({
   onTogglePane,
   onToggleExplorer,
   onResetLayout,
+  onSwapColumns,
+  onOpenChat,
   onConnections,
   onHelp,
   onSettings,
@@ -39,6 +43,8 @@ export default function WorkspaceRail({
   onTogglePane: (pane: Pane) => void;
   onToggleExplorer: (kind: ExplorerKind) => void;
   onResetLayout: () => void;
+  onSwapColumns?: () => void;
+  onOpenChat?: () => void;
   onConnections: () => void;
   onHelp: () => void;
   onSettings: () => void;
@@ -73,6 +79,7 @@ export default function WorkspaceRail({
               {(
                 [
                   ["split", "Редактор и доска"],
+                  ["editors", "Два редактора"],
                   ["sql-presentation", "Редактор и презентация"],
                   ["board-presentation", "Доска и презентация"],
                   ["sql", "Только редактор"],
@@ -94,6 +101,24 @@ export default function WorkspaceRail({
               ))}
             </DropdownMenu.RadioGroup>
             <DropdownMenu.Separator />
+            {onSwapColumns && (
+              <DropdownMenu.Item
+                disabled={PANES_BY_MODE[mode].length < 2}
+                onSelect={onSwapColumns}
+              >
+                <ArrowsLeftRight size={16} />
+                Поменять колонки местами
+              </DropdownMenu.Item>
+            )}
+            {onOpenChat && (
+              <DropdownMenu.Item
+                disabled={PANES_BY_MODE[mode].includes("chat")}
+                onSelect={onOpenChat}
+              >
+                <ChatCircle size={16} />
+                Открыть чат в колонке
+              </DropdownMenu.Item>
+            )}
             <DropdownMenu.Item
               onSelect={() => onToggleExplorer(explorer || "sources")}
             >
@@ -131,7 +156,10 @@ export default function WorkspaceRail({
           <IconButton
             key={pane}
             label={label}
-            aria-pressed={PANES_BY_MODE[mode].includes(pane)}
+            aria-pressed={
+              PANES_BY_MODE[mode].includes(pane) ||
+              (pane === "sql" && PANES_BY_MODE[mode].includes("secondary"))
+            }
             onClick={() => onTogglePane(pane)}
           >
             <Icon size={21} />

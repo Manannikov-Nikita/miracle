@@ -74,6 +74,166 @@ describe("local agent panel", () => {
     vi.unstubAllGlobals();
     vi.clearAllMocks();
   });
+  it("moves the same live chat and draft between the floating window and a column", async () => {
+    const column = document.body.appendChild(document.createElement("div"));
+    const changeDock = vi.fn(),
+      focusColumn = vi.fn();
+    const subscribe = vi.spyOn(project, "subscribe");
+    const render = (docked: boolean) =>
+      act(async () =>
+        root.render(
+          createElement(
+            ProjectSyncContext.Provider,
+            { value: project },
+            createElement(AgentAssistant, {
+              docked,
+              dockHost: column,
+              onDockChange: changeDock,
+              onDockFocus: focusColumn,
+            }),
+          ),
+        ),
+      );
+    const click = async (container: HTMLElement, label: string) => {
+      const button = container.querySelector<HTMLButtonElement>(
+        `[aria-label="${label}"]`,
+      );
+      expect(button, label).toBeTruthy();
+      await act(async () => button!.click());
+    };
+    try {
+      await render(false);
+      await act(async () =>
+        host.querySelector<HTMLButtonElement>(".agent-toggle")!.click(),
+      );
+      const panel = host.querySelector("#agent-panel");
+      const draft = host.querySelector("textarea")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(
+          HTMLTextAreaElement.prototype,
+          "value",
+        )!.set!.call(draft, "Черновик про продажи");
+        draft.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      draft.setSelectionRange(3, 8);
+      const listeners = subscribe.mock.calls.length;
+      await click(host, "Открыть в колонке");
+      expect(changeDock).toHaveBeenLastCalledWith(true);
+      await render(true);
+      expect(column.querySelector("#agent-panel")).toBe(panel);
+      expect(column.querySelector("textarea")).toBe(draft);
+      expect(draft.value).toBe("Черновик про продажи");
+      expect(draft.selectionStart).toBe(3);
+      expect(draft.selectionEnd).toBe(8);
+      expect(host.querySelector(".agent-toggle")).toBeNull();
+      await act(async () => {
+        draft.focus();
+        draft.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+        project.emit({
+          id: 1,
+          type: "agent.event",
+          data: {
+            id: "stream",
+            chatId: "chat",
+            turnId: "turn",
+            role: "assistant",
+            content: "Данные готовы",
+            createdAt: "now",
+          },
+        });
+      });
+      expect(focusColumn).toHaveBeenCalled();
+      expect(column.querySelector(".agent-log")?.textContent).toContain(
+        "Данные готовы",
+      );
+      await click(column, "Вернуть в плавающее окно");
+      expect(changeDock).toHaveBeenLastCalledWith(false);
+      await render(false);
+      expect(host.querySelector("#agent-panel")).toBe(panel);
+      expect(host.querySelector("textarea")).toBe(draft);
+      expect(subscribe).toHaveBeenCalledTimes(listeners);
+      await click(host, "Открыть в колонке");
+      await render(true);
+      await click(column, "Закрыть чат агента");
+      expect(changeDock).toHaveBeenLastCalledWith(false);
+      await render(false);
+      expect(document.querySelector("#agent-panel")).toBeNull();
+      await act(async () =>
+        host.querySelector<HTMLButtonElement>(".agent-toggle")!.click(),
+      );
+      expect(host.querySelector("textarea")?.value).toBe(
+        "Черновик про продажи",
+      );
+    } finally {
+      column.remove();
+    }
+  });
+  it("opens a restored chat column and collapses the launcher when another view replaces it", async () => {
+    const column = document.body.appendChild(document.createElement("div"));
+    project.register("board", {
+      context: () => ({
+        boardId: "sales",
+        boardNodes: [
+          { id: "kept", title: "Заказы" },
+          { id: "omitted", title: "Возвраты" },
+        ],
+      }),
+      flush: async () => {},
+    });
+    try {
+      const render = (docked: boolean) =>
+        act(async () =>
+          root.render(
+            createElement(
+              ProjectSyncContext.Provider,
+              { value: project },
+              createElement(AgentAssistant, {
+                docked,
+                dockHost: column,
+                onDockChange: vi.fn(),
+              }),
+            ),
+          ),
+        );
+      await render(true);
+      expect(
+        column.querySelector('[aria-label="Чат локального агента"]'),
+      ).not.toBeNull();
+      const field = column.querySelector("textarea")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(
+          HTMLTextAreaElement.prototype,
+          "value",
+        )!.set!.call(field, "Сравни январь и февраль");
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        column
+          .querySelector<HTMLButtonElement>(
+            '[aria-label="Убрать из контекста Возвраты"]',
+          )!
+          .click();
+      });
+      await render(false);
+      expect(document.querySelector("#agent-panel")).toBeNull();
+      expect(
+        host.querySelector(".agent-toggle")?.getAttribute("aria-expanded"),
+      ).toBe("false");
+      await render(true);
+      expect(column.querySelector("textarea")?.value).toBe(
+        "Сравни январь и февраль",
+      );
+      expect(
+        column.querySelector(".agent-placement-bar")?.textContent,
+      ).toContain("Analysis");
+      expect(
+        column.querySelector('[aria-label="Убрать из контекста Заказы"]'),
+      ).not.toBeNull();
+      expect(
+        column.querySelector('[aria-label="Убрать из контекста Возвраты"]'),
+      ).toBeNull();
+    } finally {
+      column.remove();
+    }
+  });
   it("shows waiting state, native approvals and closes without cancelling the running agent", async () => {
     await act(async () =>
       root.render(

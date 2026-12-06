@@ -1,3 +1,4 @@
+import type { StoredNotebookOutput } from "./notebook-output.js";
 import type { BoardFrame } from "./board-frames.js";
 import type { BoardImage } from "./board-images.js";
 import type { ChartMarkStyle, ChartMarkRule } from "./chart-mark-style.js";
@@ -195,7 +196,11 @@ export interface ChartSpec {
 type ArtifactKind =
   "result" | "note" | "markdown" | "shape" | "text" | "image" | "table";
 export type BoardNodeData = BoardArtifactFields &
-  ({ kind: "frame"; frame: BoardFrame } | { kind: ArtifactKind });
+  (
+    | { kind: "frame"; frame: BoardFrame }
+    | { kind: "notebook-output"; outputs: StoredNotebookOutput[] }
+    | { kind: ArtifactKind }
+  );
 interface BoardArtifactFields {
   title: string;
   subtitle?: string;

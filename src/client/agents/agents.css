@@ -1,5 +1,45 @@
 /* Agent surfaces use the workspace's dark theme. Layer scale: launcher 80,
    panel 81, menus 2 and modal sheets 4 inside the isolated panel. */
+.agent-overlay-host:not([hidden]),
+.agent-panel-mount {
+  display: contents;
+}
+.agent-panel-mount > .agent-panel.agent-panel-docked {
+  position: relative;
+  inset: auto;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  z-index: 0;
+  box-shadow: none;
+  animation: none;
+}
+.agent-placement-bar {
+  display: flex;
+  align-items: center;
+  flex: 0 0 32px;
+  min-width: 0;
+  gap: 2px;
+  padding: 0 6px 0 12px;
+  border-bottom: 1px solid var(--agent-line);
+  color: var(--agent-soft);
+  font-size: 12px;
+}
+.agent-placement-bar > span {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.agent-placement-bar .agent-icon-button {
+  width: 26px;
+  height: 26px;
+  border-radius: 5px;
+}
 .agent-panel {
   --agent-bg: #202225;
   --agent-surface: #2b2d31;

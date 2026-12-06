@@ -8,15 +8,18 @@ import SqlTableColumnEditor, {
 } from "../src/client/board/SqlTableColumnEditor";
 
 const evaluate = vi.hoisted(() => vi.fn());
+const editorMount = vi.hoisted(() => vi.fn());
 vi.mock("../src/client/api", () => ({ evaluateVisualTable: evaluate }));
 vi.mock("@monaco-editor/react", () => ({
-  default: ({ value, onChange, options }: any) =>
-    createElement("textarea", {
+  default: ({ value, onChange, onMount, options }: any) => {
+    editorMount(onMount);
+    return createElement("textarea", {
       "aria-label": options.ariaLabel,
       value,
       readOnly: options.readOnly,
       onChange: (event: any) => onChange(event.target.value),
-    }),
+    });
+  },
 }));
 
 const table = (): VisualTableSpec => ({
@@ -29,6 +32,7 @@ let host: HTMLDivElement, root: Root;
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   evaluate.mockReset().mockResolvedValue({ rows: [] });
+  editorMount.mockClear();
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -104,6 +108,34 @@ it("requires a valid expression and saves only after its table evaluates", async
       type: "number",
     }),
   );
+});
+
+it("scopes the apply shortcut to this formula editor and unregisters it when disposed", async () => {
+  const save = vi.fn(),
+    dispose = vi.fn();
+  const addAction = vi.fn((_action: { run: () => void }) => ({ dispose }));
+  const onDidDispose = vi.fn((_fn: () => void) => {});
+  await act(async () =>
+    root.render(
+      createElement(SqlTableColumnEditor, {
+        spec: table(),
+        onSave: save,
+        onClose: vi.fn(),
+      }),
+    ),
+  );
+  editorMount.mock.lastCall![0](
+    { addAction, onDidDispose, focus() {} },
+    { KeyMod: { CtrlCmd: 1 }, KeyCode: { Enter: 2 } },
+  );
+  expect(addAction).toHaveBeenCalledWith(
+    expect.objectContaining({ keybindings: [3] }),
+  );
+  await fill("SQL-выражение столбца", '"Количество" * 2');
+  await act(async () => addAction.mock.calls[0][0].run());
+  expect(save).toHaveBeenCalledOnce();
+  onDidDispose.mock.calls[0][0]();
+  expect(dispose).toHaveBeenCalledOnce();
 });
 
 it("keeps the draft when DuckDB rejects the expression and lets it be corrected", async () => {

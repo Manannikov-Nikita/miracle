@@ -70,6 +70,7 @@ export interface AgentChat {
 export type AgentTurnStatus =
   "running" | "waiting" | "completed" | "cancelled" | "failed" | "interrupted";
 export interface AgentTargetContext {
+  jupyterNotebook?: { connectionId: string; path: string };
   editorDocumentId?: string;
   boardId?: string;
   slideId?: string;

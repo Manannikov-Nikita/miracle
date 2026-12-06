@@ -1,0 +1,457 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { EditorView } from "@codemirror/view";
+import {
+  currentCompletions,
+  startCompletion,
+  completionStatus,
+  acceptCompletion,
+} from "@codemirror/autocomplete";
+import { undo } from "@codemirror/commands";
+import { beforeEach, afterEach, expect, it, vi } from "vitest";
+import {
+  PythonCellEditor,
+  type PythonCellProps,
+} from "../src/client/jupyter/PythonCellEditor";
+
+let host: HTMLDivElement;
+let root: Root;
+let props: PythonCellProps;
+function view() {
+  return EditorView.findFromDOM(host.querySelector(".cm-content")!)!;
+}
+async function render(overrides: Partial<PythonCellProps> = {}) {
+  props = { ...props, ...overrides };
+  await act(async () => root.render(createElement(PythonCellEditor, props)));
+}
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  Object.defineProperty(Range.prototype, "getClientRects", {
+    configurable: true,
+    value: () => [],
+  });
+  Object.defineProperty(Range.prototype, "getBoundingClientRect", {
+    configurable: true,
+    value: () => new DOMRect(),
+  });
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  props = {
+    value: "import pandas as pd",
+    label: "Исходный текст ячейки 1",
+    readOnly: false,
+    onChange: vi.fn(),
+    onRun: vi.fn(),
+    onComplete: vi.fn(async () => null),
+  };
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  Reflect.deleteProperty(Range.prototype, "getClientRects");
+  Reflect.deleteProperty(Range.prototype, "getBoundingClientRect");
+  vi.unstubAllGlobals();
+});
+
+it("highlights Python tokens and preserves the same editor, cursor and undo history through execution", async () => {
+  await render();
+  const editor = view();
+  expect(editor.contentDOM.querySelector(".tok-keyword")?.textContent).toBe(
+    "import",
+  );
+  expect(editor.contentDOM.getAttribute("aria-label")).toBe(props.label);
+  editor.dispatch({
+    changes: { from: editor.state.doc.length, insert: "\ndf = 1" },
+    selection: { anchor: 22 },
+    userEvent: "input.type",
+  });
+  const changed = editor.state.doc.toString();
+  expect(props.onChange).toHaveBeenLastCalledWith(changed);
+  await render({ value: changed, readOnly: true });
+  await render({ readOnly: false });
+  expect(view()).toBe(editor);
+  expect(editor.state.selection.main.head).toBe(22);
+  editor.contentDOM.dispatchEvent(
+    new KeyboardEvent("keydown", {
+      key: "Enter",
+      shiftKey: true,
+      bubbles: true,
+    }),
+  );
+  expect(props.onRun).toHaveBeenCalledOnce();
+  expect(undo(editor)).toBe(true);
+  expect(editor.state.doc.toString()).toBe("import pandas as pd");
+});
+
+it("completes live object members at the kernel's UTF-16 replacement range", async () => {
+  const value = "# 🐍\ndf.gro";
+  await render({
+    value,
+    onComplete: vi.fn(async () => ({
+      matches: ["groupby"],
+      cursorStart: value.indexOf("gro"),
+      cursorEnd: value.length,
+    })),
+  });
+  const editor = view();
+  editor.focus();
+  editor.dispatch({ selection: { anchor: value.length } });
+  startCompletion(editor);
+  await vi.waitFor(() =>
+    expect(
+      currentCompletions(editor.state).map((item) => item.label),
+    ).toContain("groupby"),
+  );
+  expect(props.onComplete).toHaveBeenCalledWith(
+    value,
+    value.length,
+    true,
+    expect.any(AbortSignal),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 90));
+  expect(acceptCompletion(editor)).toBe(true);
+  expect(editor.state.doc.toString()).toBe("# 🐍\ndf.groupby");
+});
+
+it("offers builtins offline and runs the unmodified source with Shift+Enter while suggestions are visible", async () => {
+  await render({
+    value: "pri",
+    onComplete: vi.fn(async () => {
+      throw new Error("offline");
+    }),
+  });
+  const editor = view();
+  editor.focus();
+  editor.dispatch({ selection: { anchor: 3 } });
+  startCompletion(editor);
+  await vi.waitFor(() =>
+    expect(
+      currentCompletions(editor.state).map((item) => item.label),
+    ).toContain("print"),
+  );
+  key(editor, "Enter", { shiftKey: true });
+  expect(props.onRun).toHaveBeenCalledWith("next");
+  expect(editor.state.doc.toString()).toBe("pri");
+  expect(completionStatus(editor.state)).toBeNull();
+});
+
+function key(editor: EditorView, key: string, init: KeyboardEventInit = {}) {
+  const event = new KeyboardEvent("keydown", {
+    key,
+    cancelable: true,
+    bubbles: true,
+    ...init,
+  });
+  editor.contentDOM.dispatchEvent(event);
+  return event;
+}
+
+it("offers only kernel members after a dot, keeps public members first and filters locally as the prefix grows", async () => {
+  const request = vi.fn(async () => ({
+    matches: ["_hidden", "height", "head", "height", "tail"],
+    cursorStart: 6,
+    cursorEnd: 6,
+    items: [
+      { text: "head", type: "function", signature: "(n=5)" },
+      { text: "height", type: "instance" },
+    ],
+  }));
+  await render({ value: "sales.", onComplete: request });
+  const editor = view();
+  editor.focus();
+  editor.dispatch({ selection: { anchor: 6 } });
+  startCompletion(editor);
+  const options = () => currentCompletions(editor.state);
+  await vi.waitFor(() =>
+    expect(options().some((o) => o.label === "head")).toBe(true),
+  );
+  expect(options().map((o) => o.label)).toEqual([
+    "height",
+    "head",
+    "tail",
+    "_hidden",
+  ]);
+  expect(options().find((o) => o.label === "head")).toMatchObject({
+    type: "function",
+    detail: expect.stringContaining("(n=5)"),
+  });
+  expect(options().find((o) => o.label === "height")).toMatchObject({
+    type: "property",
+  });
+  type(editor, "h");
+  expect(options().map((o) => o.label)).toEqual(["height", "head"]);
+  type(editor, "e");
+  expect(options().map((o) => o.label)).toEqual(["height", "head"]);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it.each([8, 11])(
+  "completes midway through an identifier when the kernel replaces through offset %s",
+  async (end) => {
+    await render({
+      value: "sales.hexyz()",
+      onComplete: async () => ({
+        matches: ["head"],
+        cursorStart: 6,
+        cursorEnd: end,
+      }),
+    });
+    const editor = view();
+    editor.focus();
+    editor.dispatch({ selection: { anchor: 8 } });
+    startCompletion(editor);
+    await vi.waitFor(() =>
+      expect(currentCompletions(editor.state).map((o) => o.label)).toContain(
+        "head",
+      ),
+    );
+    key(editor, "Tab");
+    expect(editor.state.doc.toString()).toBe("sales.head()");
+    expect(editor.state.selection.main.head).toBe(10);
+  },
+);
+
+it("shows globals while a kernel is still pending, and dismisses that request on Escape", async () => {
+  let release!: () => void;
+  const delay = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const request = vi.fn(async () => {
+    await delay;
+    return null;
+  });
+  await render({ value: "pri", onCommandMode: vi.fn(), onComplete: request });
+  const editor = view();
+  editor.focus();
+  editor.dispatch({ selection: { anchor: 3 } });
+  startCompletion(editor);
+  await vi.waitFor(() =>
+    expect(
+      currentCompletions(editor.state).some((o) => o.label === "print"),
+    ).toBe(true),
+  );
+  const signal = vi.mocked(props.onComplete).mock.calls[0][3];
+  key(editor, "Escape");
+  release();
+  expect(signal.aborted).toBe(true);
+  expect(completionStatus(editor.state)).toBeNull();
+  expect(props.onCommandMode).not.toHaveBeenCalled();
+});
+
+it("keeps live globals ahead of generic candidates without duplicating Python builtins", async () => {
+  await render({
+    value: "pri",
+    onComplete: async () => ({
+      matches: ["priority_frame", "print", "priority_frame"],
+      cursorStart: 0,
+      cursorEnd: 3,
+    }),
+  });
+  const editor = view();
+  editor.focus();
+  editor.dispatch({ selection: { anchor: 3 } });
+  startCompletion(editor);
+  const labels = () => currentCompletions(editor.state).map((o) => o.label);
+  await vi.waitFor(() => expect(labels()).toContain("priority_frame"));
+  expect(labels().slice(0, 2)).toEqual(["priority_frame", "print"]);
+  expect(labels().filter((item) => item === "print")).toHaveLength(1);
+  expect(labels().filter((item) => item === "priority_frame")).toHaveLength(1);
+});
+
+it("upgrades the builtin to the actual kernel type and signature without a duplicate", async () => {
+  await render({
+    value: "pri",
+    onComplete: async () => ({
+      matches: ["print"],
+      cursorStart: 0,
+      cursorEnd: 3,
+      items: [{ text: "print", type: "class", signature: "(destination)" }],
+    }),
+  });
+  const editor = view();
+  editor.focus();
+  editor.dispatch({ selection: { anchor: 3 } });
+  startCompletion(editor);
+  await vi.waitFor(() =>
+    expect(
+      currentCompletions(editor.state).filter((o) => o.label === "print"),
+    ).toEqual([
+      expect.objectContaining({ type: "class", detail: "(destination)" }),
+    ]),
+  );
+});
+
+it("reopens after Escape while an abandoned kernel startup is still resolving", async () => {
+  let release!: () => void;
+  const slow = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const request = vi
+    .fn()
+    .mockImplementationOnce(async () => {
+      await slow;
+      return { matches: ["old"], cursorStart: 6, cursorEnd: 6 };
+    })
+    .mockResolvedValue({ matches: ["new"], cursorStart: 6, cursorEnd: 6 });
+  await render({
+    value: "sales.",
+    onCommandMode: vi.fn(),
+    onComplete: request,
+  });
+  const editor = view();
+  editor.focus();
+  editor.dispatch({ selection: { anchor: 6 } });
+  startCompletion(editor);
+  try {
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    key(editor, "Escape");
+    startCompletion(editor);
+    await vi.waitFor(() =>
+      expect(currentCompletions(editor.state).map((o) => o.label)).toEqual([
+        "new",
+      ]),
+    );
+  } finally {
+    release();
+  }
+});
+
+it("shows the short member from a qualified kernel match and replaces its full token", async () => {
+  await render({
+    value: "sales.hez()",
+    onComplete: async () => ({
+      matches: ["sales.head"],
+      cursorStart: 0,
+      cursorEnd: 8,
+    }),
+  });
+  const editor = view();
+  editor.focus();
+  editor.dispatch({ selection: { anchor: 8 } });
+  startCompletion(editor);
+  await vi.waitFor(() =>
+    expect(currentCompletions(editor.state).map((o) => o.label)).toEqual([
+      "head",
+    ]),
+  );
+  key(editor, "Enter");
+  expect(editor.state.doc.toString()).toBe("sales.head()");
+});
+
+// jsdom does not implement native contenteditable typing. Feed a character through
+// the same CodeMirror input handlers that receive browser DOM changes.
+function type(editor: EditorView, text: string) {
+  const { state } = editor;
+  const { from, to } = state.selection.main;
+  const defaultInsert = () =>
+    state.update(state.replaceSelection(text), { userEvent: "input.type" });
+  if (
+    !state
+      .facet(EditorView.inputHandler)
+      .some((handler) => handler(editor, from, to, text, defaultInsert))
+  )
+    editor.dispatch(defaultInsert());
+}
+
+async function openAt(source: string) {
+  const position = source.indexOf("|");
+  await render({ value: source.replace("|", "") });
+  const editor = view();
+  editor.focus();
+  editor.dispatch({ selection: { anchor: position } });
+  return editor;
+}
+
+it.each([
+  ["if True:|", "if True:\n    |"],
+  ["if True:\n    if ready:|", "if True:\n    if ready:\n        |"],
+  ["if True:\n    total = 2|", "if True:\n    total = 2\n    |"],
+  ["items = [|]", "items = [\n    |\n]"],
+  ["total = (|", "total = (\n    |"],
+])(
+  "indents Enter at %s and places the caret on the continuation line",
+  async (source, expected) => {
+    const editor = await openAt(source);
+    expect(key(editor, "Enter").defaultPrevented).toBe(true);
+    expect(editor.state.doc.toString()).toBe(expected.replace("|", ""));
+    expect(editor.state.selection.main.head).toBe(expected.indexOf("|"));
+    expect(props.onRun).not.toHaveBeenCalled();
+  },
+);
+
+it("indents and dedents each selected line with Tab and Shift+Tab", async () => {
+  const editor = await openAt("|first = 1\nsecond = 2");
+  editor.dispatch({ selection: { anchor: 0, head: editor.state.doc.length } });
+  key(editor, "Tab");
+  expect(editor.state.doc.toString()).toBe("    first = 1\n    second = 2");
+  key(editor, "Tab", { shiftKey: true });
+  expect(editor.state.doc.toString()).toBe("first = 1\nsecond = 2");
+});
+
+it.each([
+  ["(", ")"],
+  ["[", "]"],
+  ["{", "}"],
+  ["'", "'"],
+  ['"', '"'],
+])(
+  "pairs %s, skips its generated closer and removes an empty pair together",
+  async (open, close) => {
+    const editor = await openAt("value = |");
+    type(editor, open);
+    expect(editor.state.doc.toString()).toBe("value = " + open + close);
+    expect(editor.state.selection.main.head).toBe(9);
+    expect(key(editor, "Backspace").defaultPrevented).toBe(true);
+    expect(editor.state.doc.toString()).toBe("value = ");
+    type(editor, open);
+    type(editor, close);
+    expect(editor.state.doc.toString()).toBe("value = " + open + close);
+    expect(editor.state.selection.main.head).toBe(10);
+  },
+);
+
+it("outdents an else clause completed inside the previous block", async () => {
+  const editor = await openAt("if ready:\n    process()\n    else|");
+  type(editor, ":");
+  expect(editor.state.doc.toString()).toBe("if ready:\n    process()\nelse:");
+  key(editor, "Enter");
+  expect(editor.state.doc.toString()).toBe(
+    "if ready:\n    process()\nelse:\n    ",
+  );
+});
+
+it.each([
+  ["/", "z"],
+  [".", "я"],
+])(
+  "toggles Python comments and undoes/redoes them with the %s keyboard",
+  async (slash, z) => {
+    const editor = await openAt("|x = 1\ny = 2");
+    editor.dispatch({
+      selection: { anchor: 0, head: editor.state.doc.length },
+    });
+    key(editor, slash, { code: "Slash", ctrlKey: true });
+    expect(editor.state.doc.toString()).toBe("# x = 1\n# y = 2");
+    key(editor, z, { code: "KeyZ", ctrlKey: true });
+    expect(editor.state.doc.toString()).toBe("x = 1\ny = 2");
+    key(editor, z.toUpperCase(), {
+      code: "KeyZ",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    expect(editor.state.doc.toString()).toBe("# x = 1\n# y = 2");
+    key(editor, slash, { code: "Slash", ctrlKey: true });
+    expect(editor.state.doc.toString()).toBe("x = 1\ny = 2");
+  },
+);

@@ -1,0 +1,941 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { EditorView } from "@codemirror/view";
+import { completionStatus, currentCompletions } from "@codemirror/autocomplete";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { api } from "../src/client/api";
+import { NotebookPane } from "../src/client/jupyter/NotebookPane";
+import {
+  useJupyterNotebook,
+  type NotebookWorkspace,
+} from "../src/client/jupyter/useJupyterNotebook";
+import type { JupyterNotebook } from "../src/shared/jupyter";
+
+vi.mock("../src/client/api", () => ({ api: vi.fn() }));
+
+const base = "/api/jupyter/connections/c1";
+const notebook: JupyterNotebook = {
+  nbformat: 4,
+  nbformat_minor: 5,
+  metadata: {},
+  cells: ["alpha", "beta"].map((source) => ({
+    id: source,
+    cell_type: "code",
+    source,
+    execution_count: null,
+    outputs: [],
+    metadata: { tag: source },
+  })),
+};
+
+let root: Root;
+let host: HTMLDivElement;
+let workspace: NotebookWorkspace;
+let saves: JupyterNotebook[];
+let executions: string[];
+let executionGate: Promise<void> | undefined;
+function Pane() {
+  workspace = useJupyterNotebook("shortcuts");
+  return createElement(NotebookPane, {
+    workspace,
+    active: true,
+    onSelect: () => {},
+    children: null,
+  });
+}
+beforeEach(async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  Object.defineProperties(Range.prototype, {
+    getClientRects: { configurable: true, value: () => [] },
+    getBoundingClientRect: { configurable: true, value: () => new DOMRect() },
+  });
+  saves = [];
+  executions = [];
+  executionGate = undefined;
+  vi.mocked(api)
+    .mockReset()
+    .mockImplementation(async (url, init) => {
+      if (init?.method === "DELETE") return {};
+      if (url === "/api/jupyter/connections")
+        return {
+          id: "c1",
+          kernels: [
+            { name: "py", displayName: "Python" },
+            { name: "science", displayName: "Python (Conda science)" },
+          ],
+        };
+      if (url === base + "/contents?path=analysis.ipynb")
+        return {
+          name: "analysis.ipynb",
+          path: "analysis.ipynb",
+          type: "notebook",
+          last_modified: "initial",
+          content: structuredClone(notebook),
+        };
+      if (url === base + "/kernels/k1/interrupt") return {};
+      const body = JSON.parse(String(init?.body));
+      if (url === base + "/contents" && init?.method === "PUT") {
+        saves.push(body.content);
+        return { lastModified: "save-" + saves.length };
+      }
+      if (url === base + "/kernels") return { id: "k1" };
+      if (url === base + "/kernels/k1/execute") {
+        executions.push(body.code);
+        await executionGate;
+        return {
+          executionCount: executions.length,
+          outputs: [{ output_type: "stream", name: "stdout", text: body.code }],
+        };
+      }
+      if (url === base + "/kernels/k1/complete")
+        return {
+          matches: ["alpha_result"],
+          cursorStart: 0,
+          cursorEnd: body.cursorPos,
+        };
+      throw new Error("Unrecognized request " + url);
+    });
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root.render(createElement(Pane)));
+  await act(async () => {
+    await workspace.connect({
+      sshHost: "science",
+      baseUrl: "http://localhost:8888/",
+    });
+  });
+  await act(async () => {
+    await workspace.openNotebook("analysis.ipynb");
+  });
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  Reflect.deleteProperty(Range.prototype, "getClientRects");
+  Reflect.deleteProperty(Range.prototype, "getBoundingClientRect");
+  vi.unstubAllGlobals();
+});
+
+function cells() {
+  return [...host.querySelectorAll<HTMLElement>("article.jupyter-cell")];
+}
+function toolbarButton(label: string) {
+  const found = host.querySelector<HTMLButtonElement>(
+    `.jupyter-kernel-bar [aria-label="${label}"]`,
+  );
+  expect(found, label).toBeTruthy();
+  return found!;
+}
+
+it("shows the SSH host and kernel choices in a dialog and restores keyboard focus on Escape", async () => {
+  const trigger = toolbarButton("Выбрать ядро Python");
+  expect(trigger.textContent).toBe("Python");
+  expect(host.querySelector(".jupyter-kernel-bar")!.textContent).not.toContain(
+    "science",
+  );
+  expect(host.querySelector(".jupyter-kernel-bar select")).toBeNull();
+  await act(async () => trigger.focus());
+  await act(async () => trigger.click());
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  expect(dialog.querySelector(".modal-heading p")?.textContent).toBe(
+    "Подключение по SSH · science",
+  );
+  const current = dialog.querySelector<HTMLInputElement>('input[value="py"]')!;
+  expect(current.checked).toBe(true);
+  expect(document.activeElement).toBe(current);
+  await act(async () =>
+    dialog.querySelector<HTMLInputElement>('input[value="science"]')!.click(),
+  );
+  await press("Escape");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+  expect(workspace.kernelName).toBe("py");
+  await act(async () => trigger.click());
+  await act(async () =>
+    document.querySelector<HTMLInputElement>('input[value="science"]')!.click(),
+  );
+  await act(async () =>
+    document
+      .querySelector<HTMLButtonElement>(
+        '[role="dialog"] button[type="submit"]',
+      )!
+      .click(),
+  );
+  expect(workspace.kernelName).toBe("science");
+  expect(trigger.textContent).toBe("Python (Conda science)");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it("interrupts a running notebook from the toolbar without asking to shut down the kernel", async () => {
+  const pending = Promise.withResolvers<void>();
+  executionGate = pending.promise;
+  const confirm = vi.spyOn(window, "confirm");
+  try {
+    await act(async () => toolbarButton("Выполнить все ячейки").click());
+    await act(async () => toolbarButton("Прервать выполнение").click());
+    expect(workspace.error).toBe("");
+    expect(api).toHaveBeenCalledWith(
+      base + "/kernels/k1/interrupt",
+      expect.objectContaining({ method: "POST" }),
+    );
+    expect(confirm).not.toHaveBeenCalled();
+    await act(async () => pending.resolve());
+    expect(toolbarButton("Остановить ядро").disabled).toBe(false);
+  } finally {
+    confirm.mockRestore();
+  }
+});
+
+it("enables kernel actions according to execution state and confirms loss of variables", async () => {
+  expect(toolbarButton("Остановить ядро").disabled).toBe(true);
+  expect(toolbarButton("Перезапустить ядро").disabled).toBe(true);
+  const pending = Promise.withResolvers<void>();
+  executionGate = pending.promise;
+  await act(async () => toolbarButton("Выполнить все ячейки").click());
+  expect(toolbarButton("Выполнить все ячейки").disabled).toBe(true);
+  expect(toolbarButton("Прервать выполнение").disabled).toBe(false);
+  expect(toolbarButton("Перезапустить ядро").disabled).toBe(false);
+  expect(toolbarButton("Сохранить ноутбук").disabled).toBe(true);
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  try {
+    await act(async () => toolbarButton("Перезапустить ядро").click());
+    expect(confirm).toHaveBeenLastCalledWith(
+      expect.stringContaining("Перезапустить ядро"),
+    );
+    await act(async () => pending.resolve());
+    await act(async () => toolbarButton("Остановить ядро").click());
+    expect(confirm).toHaveBeenLastCalledWith(
+      expect.stringContaining("Остановить ядро"),
+    );
+    expect(toolbarButton("Остановить ядро").disabled).toBe(false);
+    confirm.mockReturnValue(true);
+    await act(async () => toolbarButton("Остановить ядро").click());
+    expect(toolbarButton("Остановить ядро").disabled).toBe(true);
+    expect(toolbarButton("Перезапустить ядро").disabled).toBe(true);
+    expect(toolbarButton("Сохранить ноутбук").disabled).toBe(false);
+  } finally {
+    confirm.mockRestore();
+  }
+});
+function editor(index: number) {
+  return EditorView.findFromDOM(cells()[index].querySelector(".cm-content")!)!;
+}
+async function focusEditor(index: number) {
+  await act(async () => editor(index).focus());
+  expect(document.activeElement).toBe(editor(index).contentDOM);
+}
+async function dispatchKey(
+  type: "keydown" | "keyup",
+  key: string,
+  modifiers: KeyboardEventInit = {},
+) {
+  const event = new KeyboardEvent(type, {
+    key,
+    bubbles: true,
+    cancelable: true,
+    ...modifiers,
+  });
+  await act(async () => {
+    document.activeElement!.dispatchEvent(event);
+  });
+  return event;
+}
+async function press(key: string, modifiers: KeyboardEventInit = {}) {
+  const event = await dispatchKey("keydown", key, modifiers);
+  await dispatchKey("keyup", key, modifiers);
+  // Selection may focus an editor in the next animation frame after insertion.
+  await act(
+    async () =>
+      new Promise<void>((done) => requestAnimationFrame(() => done())),
+  );
+  return event;
+}
+function sources() {
+  return workspace.document!.content.cells.map((cell) => cell.source);
+}
+async function commandMode(index = 0) {
+  await focusEditor(index);
+  await press("Escape");
+  expect(document.activeElement).toBe(cells()[index]);
+}
+
+it("navigates in command mode and returns keyboard focus to the selected editor", async () => {
+  await commandMode();
+  for (const [key, index] of [
+    ["j", 1],
+    ["k", 0],
+    ["ArrowDown", 1],
+    ["ArrowUp", 0],
+  ] as const) {
+    await press(key);
+    expect(document.activeElement).toBe(cells()[index]);
+  }
+  await press("Enter");
+  expect(document.activeElement).toBe(editor(0).contentDOM);
+  expect(executions).toEqual([]);
+});
+
+it.each([{ ctrlKey: true }, { metaKey: true }])(
+  "runs once in place and saves from both modes with %o",
+  async (modifier) => {
+    await focusEditor(0);
+    await press("Enter", modifier);
+    expect(executions).toEqual(["alpha"]);
+    expect(document.activeElement).toBe(editor(0).contentDOM);
+    await press("s", modifier);
+    expect(saves[0].cells[0]).toMatchObject({
+      source: "alpha",
+      execution_count: 1,
+    });
+    await press("Escape");
+    await press("Enter", modifier);
+    expect(executions).toEqual(["alpha", "alpha"]);
+    expect(document.activeElement).toBe(cells()[0]);
+    await press("s", modifier);
+    expect(saves[1].cells[0]).toMatchObject({
+      source: "alpha",
+      execution_count: 2,
+    });
+  },
+);
+
+it("runs with Shift+Enter, selects the next cell and appends at the end", async () => {
+  await focusEditor(0);
+  await press("Enter", { shiftKey: true });
+  expect(executions).toEqual(["alpha"]);
+  expect(document.activeElement).toBe(cells()[1]);
+  await press("Enter", { shiftKey: true });
+  expect(executions).toEqual(["alpha", "beta"]);
+  expect(sources()).toEqual(["alpha", "beta", ""]);
+  expect(cells()[2].contains(document.activeElement)).toBe(true);
+});
+
+it("inserts below the running cell with Alt+Enter and focuses the new editor", async () => {
+  await focusEditor(0);
+  await press("Enter", { altKey: true });
+  expect(executions).toEqual(["alpha"]);
+  expect(sources()).toEqual(["alpha", "", "beta"]);
+  expect(document.activeElement).toBe(editor(1).contentDOM);
+});
+
+it("keeps the user's new focus when a pending execution completes", async () => {
+  const pending = Promise.withResolvers<void>();
+  executionGate = pending.promise;
+  await focusEditor(0);
+  await press("Enter", { altKey: true });
+  await press("Enter", { altKey: true });
+  expect(executions).toEqual(["alpha"]);
+  await focusEditor(1);
+  await act(async () => pending.resolve());
+  expect(workspace.document!.content.cells[0].execution_count).toBe(1);
+  expect(sources()).toEqual(["alpha", "beta"]);
+  expect(document.activeElement).toBe(editor(1).contentDOM);
+});
+
+it("inserts on either side of the selection and converts cell types", async () => {
+  await commandMode(1);
+  await press("a");
+  expect(sources()).toEqual(["alpha", "", "beta"]);
+  expect(cells()[1].contains(document.activeElement)).toBe(true);
+  await commandMode(2);
+  await press("b");
+  expect(sources()).toEqual(["alpha", "", "beta", ""]);
+  await commandMode(2);
+  await press("m");
+  expect(workspace.document!.content.cells[2]).toMatchObject({
+    cell_type: "markdown",
+    source: "beta",
+  });
+  await press("Enter");
+  expect(document.activeElement).toBe(cells()[2].querySelector("textarea"));
+  await press("Escape");
+  await press("y");
+  await press("Enter");
+  expect(editor(2).state.doc.toString()).toBe("beta");
+  expect(document.activeElement).toBe(editor(2).contentDOM);
+});
+
+it("resolves notebook-relative images and links in Markdown cells and rich outputs", async () => {
+  const path = "reports/week.ipynb";
+  const linkedPath = "reports/next.ipynb";
+  const png =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+xlp8AAAAASUVORK5CYII=";
+  const source =
+    "![Plot](../images/plot%201.png) [Other](next.ipynb) [Web](https://example.org/report)";
+  const impl = vi.mocked(api).getMockImplementation()!;
+  vi.mocked(api).mockImplementation(async (url, opts) => {
+    if (url === base + "/contents?path=" + encodeURIComponent(path))
+      return {
+        type: "notebook",
+        name: "week.ipynb",
+        path,
+        last_modified: "initial",
+        content: {
+          ...notebook,
+          cells: [
+            {
+              cell_type: "markdown",
+              metadata: {},
+              source: source + " ![Local](attachment:t%20x.png)",
+              attachments: { "t x.png": { "image/png": [png] } },
+            },
+            {
+              ...notebook.cells[1],
+              outputs: [
+                {
+                  output_type: "display_data",
+                  data: { "text/markdown": source },
+                },
+              ],
+            },
+          ],
+        },
+      };
+    if (
+      url ===
+      base + "/contents?path=" + encodeURIComponent("images/plot 1.png")
+    )
+      return {
+        type: "file",
+        format: "base64",
+        mimetype: "image/png",
+        content: png + "\n",
+      };
+    if (url === base + "/contents?path=" + encodeURIComponent(linkedPath))
+      return {
+        type: "notebook",
+        name: "next.ipynb",
+        path: linkedPath,
+        last_modified: "linked",
+        content: structuredClone(notebook),
+      };
+    return impl(url, opts);
+  });
+  await act(async () => {
+    await workspace.openNotebook(path);
+  });
+  const dataUrl = "data:image/png;base64," + png;
+  expect(
+    cells()[0].querySelector('img[alt="Local"]')?.getAttribute("src"),
+  ).toBe(dataUrl);
+  for (const cell of cells()) {
+    expect(cell.querySelector('img[alt="Plot"]')?.getAttribute("src")).toBe(
+      dataUrl,
+    );
+    expect(
+      cell
+        .querySelector('a[href="https://example.org/report"]')
+        ?.getAttribute("rel"),
+    ).toContain("noopener");
+    expect(
+      cell.querySelector("button.jupyter-markdown-link")?.textContent,
+    ).toBe("Other");
+  }
+  await act(async () =>
+    cells()[1]
+      .querySelector<HTMLButtonElement>("button.jupyter-markdown-link")!
+      .click(),
+  );
+  expect(workspace.document?.path).toBe(linkedPath);
+});
+
+it("renders Markdown, edits its source and renders it again without running Python", async () => {
+  const source =
+    "# Продажи\n\n**Итого**\n\n| Канал | Заказы |\n| --- | --- |\n| Direct | 21 |\n\n$2^3$";
+  await act(async () => {
+    workspace.editCell(0, source);
+    workspace.changeCellType(0, "markdown");
+  });
+  const first = cells()[0];
+  expect(first.querySelector("h1")?.textContent).toBe("Продажи");
+  expect(first.querySelector("tbody td")?.textContent).toBe("Direct");
+  expect(first.querySelector(".katex")).toBeTruthy();
+  await act(async () => first.focus());
+  await press("Enter");
+  const area = first.querySelector("textarea")!;
+  expect(document.activeElement).toBe(area);
+  expect(area.value).toBe(source);
+  await act(async () => workspace.editCell(0, "## Итоги"));
+  await press("Enter", { metaKey: true });
+  expect(first.querySelector("h2")?.textContent).toBe("Итоги");
+  expect(document.activeElement).toBe(first);
+  await act(async () => {
+    first
+      .querySelector("h2")!
+      .dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+  });
+  expect(document.activeElement).toBe(first.querySelector("textarea"));
+  await press("Enter", { shiftKey: true });
+  expect(document.activeElement).toBe(cells()[1]);
+  expect(first.querySelector("h2")?.textContent).toBe("Итоги");
+  expect(executions).toEqual([]);
+});
+
+it("copies, cuts and pastes whole cells on either side of the selected cell", async () => {
+  await commandMode();
+  await press("c");
+  await press("j");
+  await press("v");
+  expect(sources()).toEqual(["alpha", "beta", "alpha"]);
+  const copy = workspace.document!.content.cells[2];
+  expect(copy.metadata).toEqual({ tag: "alpha" });
+  expect(copy.id).toBeTruthy();
+  expect(copy.id).not.toBe("alpha");
+  await commandMode(1);
+  await press("x");
+  expect(sources()).toEqual(["alpha", "alpha"]);
+  await commandMode(0);
+  await press("V", { shiftKey: true });
+  expect(sources()).toEqual(["beta", "alpha", "alpha"]);
+});
+
+it("deletes only on consecutive D presses and restores the original cell with Z", async () => {
+  await commandMode();
+  await press("d");
+  expect(sources()).toEqual(["alpha", "beta"]);
+  await press("j");
+  await press("d");
+  expect(sources()).toEqual(["alpha", "beta"]);
+  await press("d");
+  expect(sources()).toEqual(["alpha"]);
+  expect(document.activeElement).toBe(cells()[0]);
+  await press("z");
+  expect(sources()).toEqual(["alpha", "beta"]);
+  expect(workspace.document!.content.cells[1].metadata).toEqual({
+    tag: "beta",
+  });
+  expect(cells()[1].contains(document.activeElement)).toBe(true);
+});
+
+it("leaves typing in the editor and handles completion before notebook Escape", async () => {
+  await focusEditor(0);
+  const view = editor(0);
+  await act(async () =>
+    view.dispatch({ selection: { anchor: view.state.doc.length } }),
+  );
+  for (const key of [
+    "a",
+    "b",
+    "c",
+    "x",
+    "v",
+    "d",
+    "d",
+    "j",
+    "k",
+    "m",
+    "y",
+    "z",
+  ]) {
+    expect((await press(key)).defaultPrevented).toBe(false);
+  }
+  expect(sources()).toEqual(["alpha", "beta"]);
+  await press(" ", { code: "Space", ctrlKey: true });
+  await vi.waitFor(() =>
+    expect(
+      currentCompletions(view.state).some(
+        (item) => item.label === "alpha_result",
+      ),
+    ).toBe(true),
+  );
+  await press("Escape");
+  expect(completionStatus(view.state)).toBeNull();
+  expect(document.activeElement).toBe(view.contentDOM);
+  await press("Escape");
+  expect(document.activeElement).toBe(cells()[0]);
+});
+
+it("moves the entire cell in both directions and merges with the cell below", async () => {
+  await commandMode(1);
+  const move = { ctrlKey: true, shiftKey: true };
+  await press("ArrowUp", move);
+  expect(sources()).toEqual(["beta", "alpha"]);
+  expect(document.activeElement).toBe(cells()[0]);
+  await press("ArrowDown", move);
+  expect(sources()).toEqual(["alpha", "beta"]);
+  expect(document.activeElement).toBe(cells()[1]);
+  await press("k");
+  await press("M", { shiftKey: true });
+  expect(sources()).toEqual(["alpha\nbeta"]);
+  expect(document.activeElement).toBe(cells()[0]);
+});
+
+it.each(["code", "markdown"] as const)(
+  "splits a %s cell at its editor cursor",
+  async (kind) => {
+    await focusEditor(0);
+    const view = editor(0);
+    await act(async () =>
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: "🍎apple" },
+        selection: { anchor: 2 },
+      }),
+    );
+    if (kind === "markdown") {
+      await press("Escape");
+      await press("m");
+      await press("Enter");
+      const textarea = cells()[0].querySelector("textarea")!;
+      expect(document.activeElement).toBe(textarea);
+      textarea.setSelectionRange(2, 2);
+    }
+    await press("_", { ctrlKey: true, shiftKey: true, code: "Minus" });
+    expect(sources()).toEqual(["🍎", "apple", "beta"]);
+    expect(
+      workspace
+        .document!.content.cells.slice(0, 2)
+        .map((cell) => cell.cell_type),
+    ).toEqual([kind, kind]);
+    expect(cells()[1].contains(document.activeElement)).toBe(true);
+  },
+);
+
+it("uses physical keys for commands and save when the keyboard layout is Russian", async () => {
+  await commandMode();
+  await press("о", { code: "KeyJ" });
+  expect(document.activeElement).toBe(cells()[1]);
+  await press("ф", { code: "KeyA" });
+  expect(sources()).toEqual(["alpha", "", "beta"]);
+  await press("ы", { code: "KeyS", metaKey: true });
+  expect(saves[0].cells.map((cell) => cell.source)).toEqual([
+    "alpha",
+    "",
+    "beta",
+  ]);
+});
+
+it.each([{ ctrlKey: true }, { metaKey: true }])(
+  "uses %o clipboard commands only while the whole cell has focus",
+  async (modifier) => {
+    await focusEditor(0);
+    for (const key of ["x", "c", "v"]) {
+      expect((await press(key, modifier)).defaultPrevented).toBe(false);
+    }
+    expect(sources()).toEqual(["alpha", "beta"]);
+    await press("Escape");
+    await press("c", modifier);
+    await press("j");
+    await press("v", modifier);
+    expect(sources()).toEqual(["alpha", "beta", "alpha"]);
+    await press("x", modifier);
+    expect(sources()).toEqual(["alpha", "beta"]);
+  },
+);
+
+it.each(["Enter", "Tab"])(
+  "accepts a completion with %s, then inserts a newline without running a cell",
+  async (acceptKey) => {
+    await focusEditor(0);
+    const view = editor(0);
+    await act(async () =>
+      view.dispatch({ selection: { anchor: view.state.doc.length } }),
+    );
+    await press(" ", { code: "Space", ctrlKey: true });
+    await vi.waitFor(() =>
+      expect(
+        currentCompletions(view.state).some(
+          (item) => item.label === "alpha_result",
+        ),
+      ).toBe(true),
+    );
+    // CodeMirror ignores completion acceptance until its default interaction delay elapses.
+    await new Promise((done) => setTimeout(done, 100));
+    await press(acceptKey);
+    expect(sources()).toEqual(["alpha_result", "beta"]);
+    expect(document.activeElement).toBe(view.contentDOM);
+    await press("Enter");
+    expect(sources()).toEqual(["alpha_result\n", "beta"]);
+    expect(executions).toEqual([]);
+  },
+);
+
+it("opens shortcut help in command mode and returns focus to the selected cell", async () => {
+  await commandMode(1);
+  await press("h");
+  const help = document.querySelector<HTMLElement>('[role="dialog"]');
+  expect(help).toBeTruthy();
+  await press("Escape");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(document.activeElement).toBe(cells()[1]);
+});
+
+it("reports an attachment conflict and preserves both cells on Shift+M", async () => {
+  const name = "images.ipynb";
+  vi.mocked(api).mockResolvedValueOnce({
+    name,
+    path: name,
+    type: "notebook",
+    last_modified: "initial",
+    content: {
+      ...notebook,
+      cells: ["first", "second"].map((id) => ({
+        id,
+        cell_type: "markdown",
+        source: "![image](attachment:image.png)",
+        metadata: {},
+        attachments: { "image.png": { "image/png": id } },
+      })),
+    },
+  });
+  await act(async () => {
+    await workspace.openNotebook(name);
+  });
+  await act(async () => cells()[0].focus());
+  await press("Enter");
+  expect(document.activeElement).toBe(cells()[0].querySelector("textarea"));
+  await press("Escape");
+  await press("M", { shiftKey: true });
+  expect(cells()).toHaveLength(2);
+  expect(workspace.dirty).toBe(false);
+  expect(host.querySelector('[role="alert"]')?.textContent).toMatch(
+    /вложения/i,
+  );
+});
+
+it("preserves keyboard focus and the cursor in an unchanged cell after an agent saves another cell", async () => {
+  await focusEditor(1);
+  const active = editor(1);
+  await act(async () => active.dispatch({ selection: { anchor: 2 } }));
+  const updated = structuredClone(notebook);
+  updated.cells[0].source = "updated by agent";
+  vi.mocked(api).mockResolvedValueOnce({
+    name: "analysis.ipynb",
+    path: "analysis.ipynb",
+    type: "notebook",
+    last_modified: "agent-save",
+    content: updated,
+  });
+  await act(async () =>
+    workspace.onRemoteChange("c1", {
+      path: "analysis.ipynb",
+      lastModified: "agent-save",
+    }),
+  );
+  expect(sources()).toEqual(["updated by agent", "beta"]);
+  expect(document.activeElement).toBe(editor(1).contentDOM);
+  expect(editor(1).state.selection.main.head).toBe(2);
+  await press("Escape");
+  expect(document.activeElement).toBe(cells()[1]);
+});
+
+function clipboard(initialText = "") {
+  const values = new Map([["text/plain", initialText]]);
+  return {
+    getData: (type: string) => values.get(type) ?? "",
+    setData: (type: string, value: string) => values.set(type, value),
+    clearData: () => values.clear(),
+    get types() {
+      return [...values.keys()];
+    },
+  };
+}
+
+function clipboardEvent(
+  type: "copy" | "cut" | "paste",
+  data: ReturnType<typeof clipboard>,
+) {
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "clipboardData", { value: data });
+  return event;
+}
+
+async function nativeClipboard(
+  type: "copy" | "cut" | "paste",
+  data: ReturnType<typeof clipboard>,
+  target?: Element,
+) {
+  const event = clipboardEvent(type, data);
+  await act(async () => {
+    (target ?? document.activeElement)!.dispatchEvent(event);
+  });
+  return event;
+}
+
+it("copies the focused cell with a native copy event and pastes it after a different cell", async () => {
+  const data = clipboard();
+  await commandMode(1);
+  // Browsers may dispatch the menu command on body while the noneditable cell retains focus.
+  expect(
+    (await nativeClipboard("copy", data, document.body)).defaultPrevented,
+  ).toBe(true);
+  expect(data.getData("text/plain")).toBe("beta");
+  expect(document.activeElement).toBe(cells()[1]);
+  await press("k");
+  expect((await nativeClipboard("paste", data)).defaultPrevented).toBe(true);
+  expect(sources()).toEqual(["alpha", "beta", "beta"]);
+  expect(workspace.document!.content.cells[1].metadata).toEqual({
+    tag: "beta",
+  });
+  expect(workspace.document!.content.cells[1].id).not.toBe("beta");
+  expect(document.activeElement).toBe(cells()[1]);
+});
+
+it("cuts whole cells with native events and pastes into an empty notebook", async () => {
+  const data = clipboard();
+  await commandMode(1);
+  await nativeClipboard("cut", data);
+  expect(data.getData("text/plain")).toBe("beta");
+  expect(sources()).toEqual(["alpha"]);
+  await nativeClipboard("cut", data);
+  expect(data.getData("text/plain")).toBe("alpha");
+  expect(sources()).toEqual([]);
+  await nativeClipboard("paste", data);
+  expect(sources()).toEqual(["alpha"]);
+  expect(document.activeElement).toBe(cells()[0]);
+});
+
+it("lets CodeMirror copy, cut and paste a text selection without replacing the cell clipboard", async () => {
+  const data = clipboard();
+  await commandMode(1);
+  await press("c");
+  await focusEditor(0);
+  const view = editor(0);
+  await act(async () => view.dispatch({ selection: { anchor: 1, head: 4 } }));
+  await nativeClipboard("copy", data);
+  expect(data.getData("text/plain")).toBe("lph");
+  await nativeClipboard("cut", data);
+  expect(sources()).toEqual(["aa", "beta"]);
+  await nativeClipboard("paste", data);
+  expect(sources()).toEqual(["alpha", "beta"]);
+  expect(document.activeElement).toBe(view.contentDOM);
+  await press("Escape");
+  await press("v");
+  expect(sources()).toEqual(["alpha", "beta", "beta"]);
+});
+
+it("preserves native clipboard events for a Markdown text selection and for selected output text", async () => {
+  await commandMode(0);
+  await press("m");
+  await press("Enter");
+  const area = cells()[0].querySelector("textarea")!;
+  area.setSelectionRange(0, 3);
+  const data = clipboard("outside");
+  for (const type of ["copy", "cut", "paste"] as const) {
+    expect((await nativeClipboard(type, data)).defaultPrevented).toBe(false);
+  }
+  expect(sources()).toEqual(["alpha", "beta"]);
+  await focusEditor(1);
+  await press("Enter", { ctrlKey: true });
+  await press("Escape");
+  const output = cells()[1].querySelector("pre")!;
+  const range = document.createRange();
+  range.selectNodeContents(output);
+  const selection = document.getSelection()!;
+  selection.removeAllRanges();
+  selection.addRange(range);
+  expect(selection.toString()).toBe("beta");
+  expect((await nativeClipboard("copy", data)).defaultPrevented).toBe(false);
+  expect(data.getData("text/plain")).toBe("outside");
+});
+
+it.each([{ ctrlKey: true }, { metaKey: true }])(
+  "cuts and pastes once when %o keydown is followed by a native clipboard event",
+  async (modifier) => {
+    await commandMode(1);
+    const data = clipboard();
+    async function combo(key: string, type: "copy" | "cut" | "paste") {
+      // Browser keyboard dispatch and the native edit command belong to the same user gesture.
+      const options = { ...modifier, code: "Key" + key.toUpperCase() };
+      await dispatchKey("keydown", key, options);
+      await nativeClipboard(type, data);
+      await dispatchKey("keyup", key, options);
+    }
+    await combo("c", "copy");
+    expect(data.getData("text/plain")).toBe("beta");
+    expect(document.activeElement).toBe(cells()[1]);
+    await combo("x", "cut");
+    expect(sources()).toEqual(["alpha"]);
+    await combo("v", "paste");
+    expect(sources()).toEqual(["alpha", "beta"]);
+    expect(document.activeElement).toBe(cells()[1]);
+  },
+);
+
+it.each(["menu", "keyboard"] as const)(
+  "ignores unrelated system clipboard text during a %s paste",
+  async (gesture) => {
+    const data = clipboard();
+    await commandMode(1);
+    await nativeClipboard("copy", data);
+    expect(data.getData("text/plain")).toBe("beta");
+    data.setData("text/plain", "copied from outside Miracle");
+    await press("k");
+    const options = { code: "KeyV", ctrlKey: true };
+    if (gesture === "keyboard") {
+      const keydown = await dispatchKey("keydown", "v", options);
+      expect(keydown.defaultPrevented).toBe(false);
+    }
+    expect((await nativeClipboard("paste", data)).defaultPrevented).toBe(false);
+    if (gesture === "keyboard") await dispatchKey("keyup", "v", options);
+    expect(sources()).toEqual(["alpha", "beta"]);
+    await press("v");
+    expect(sources()).toEqual(["alpha", "beta", "beta"]);
+  },
+);
+
+it("navigates and runs a read-only notebook without modifying the saved cells", async () => {
+  const path = "readonly.ipynb";
+  vi.mocked(api).mockResolvedValueOnce({
+    name: path,
+    path,
+    type: "notebook",
+    last_modified: "initial",
+    writable: false,
+    content: structuredClone(notebook),
+  });
+  await act(async () => {
+    await workspace.openNotebook(path);
+  });
+  await commandMode();
+  await press("j");
+  expect(document.activeElement).toBe(cells()[1]);
+  for (const key of ["d", "d", "b", "m"]) await press(key);
+  expect(workspace.document!.content).toEqual(notebook);
+  await press("Enter", { ctrlKey: true });
+  expect(executions).toEqual(["beta"]);
+  expect(workspace.document!.content.cells[1].execution_count).toBe(1);
+  expect(workspace.dirty).toBe(false);
+  await press("s", { ctrlKey: true });
+  expect(saves).toEqual([]);
+});
+
+it("pastes a copied cell into another notebook on the same connection", async () => {
+  const data = clipboard();
+  await commandMode(1);
+  await nativeClipboard("copy", data);
+  expect(data.getData("text/plain")).toBe("beta");
+
+  const path = "summary.ipynb";
+  vi.mocked(api).mockResolvedValueOnce({
+    name: path,
+    path,
+    type: "notebook",
+    last_modified: "initial",
+    content: {
+      ...notebook,
+      cells: [{ ...notebook.cells[0], id: "summary", source: "summary" }],
+    },
+  });
+  await act(async () => {
+    await workspace.openNotebook(path);
+  });
+  await commandMode(0);
+  expect((await nativeClipboard("paste", data)).defaultPrevented).toBe(true);
+  expect(sources()).toEqual(["summary", "beta"]);
+  const pasted = workspace.document!.content.cells[1];
+  expect(pasted.metadata).toEqual({ tag: "beta" });
+  expect(pasted.id).toBeTruthy();
+  expect(pasted.id).not.toBe("beta");
+  expect(pasted.id).not.toBe("summary");
+});

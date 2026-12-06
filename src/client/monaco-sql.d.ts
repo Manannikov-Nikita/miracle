@@ -3,3 +3,6 @@ declare module "monaco-editor/languages/definitions/sql/sql.js" {
   export const language: languages.IMonarchLanguage;
   export const conf: languages.LanguageConfiguration;
 }
+declare module "monaco-editor/base/common/codiconsUtil.js" {
+  export function getCodiconFontCharacters(): Readonly<Record<string, number>>;
+}

@@ -31,6 +31,11 @@ export function useAgentChat() {
     [busy, setBusy] = useState(false);
   const [unread, setUnread] = useState(false),
     [open, setOpen] = useState(false);
+  const show = useCallback(() => {
+    setOpen(true);
+    setUnread(false);
+  }, []);
+  const close = useCallback(() => setOpen(false), []);
   const [newAutoApprove, setNewAutoApprove] = useState(false);
   const [approvalBusy, setApprovalBusy] = useState(false);
   const [interactionBusy, setInteractionBusy] = useState(false);
@@ -492,7 +497,8 @@ export function useAgentChat() {
         if (!value) setUnread(false);
         return !value;
       }),
-    close: () => setOpen(false),
+    show,
+    close,
     refresh,
     action,
     create,

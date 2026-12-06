@@ -1,3 +1,10 @@
+import { convertLegacyNotebookTable } from "../../shared/notebook-snapshot";
+import {
+  NOTEBOOK_OUTPUT_MIME,
+  readOutputDrag,
+  saveDroppedOutput,
+  type DroppedOutput,
+} from "../jupyter/output";
 import { requestSlideTextEdit } from "./slide-text-edit";
 import { wrapInFrame, updateFrameNode } from "./frame-tools";
 import CanvasDragOverlay from "./CanvasDragOverlay";
@@ -1303,6 +1310,38 @@ function Workspace({
     setSelectedEdge(null);
     setInspecting(false);
   };
+  const insertNotebookOutput = async (
+    output: DroppedOutput,
+    point: CanvasPoint,
+  ) => {
+    if (!store.ready) throw new Error("Дождитесь загрузки доски.");
+    if (conflictRef.current)
+      throw new Error("Сначала разрешите конфликт версий.");
+    const destination = registryHandle.current!.destination();
+    const sequence = store.selectionSequence();
+    const nodes = await saveDroppedOutput(output, point);
+    if (!mounted.current) return;
+    if (
+      !editableRef.current ||
+      (!destination && sequence !== store.selectionSequence())
+    )
+      throw new Error(
+        "Доска изменилась во время переноса. Перетащите вывод ещё раз.",
+      );
+    const updated = await store.applyTo(
+      destination?.boardId ?? null,
+      (target) => {
+        const document = {
+          ...target.document,
+          nodes: [...target.document.nodes, ...nodes],
+        };
+        validateCanvasInsertion(document);
+        return document;
+      },
+    );
+    if (mounted.current)
+      selectInserted(updated.ids, destination, updated.boardId);
+  };
   const insertCanvasResult = async (
     result: ResultSet,
     destination: CanvasDestination | null,
@@ -1654,6 +1693,25 @@ function Workspace({
         });
     },
     [change],
+  );
+  const convertNotebookTable = useCallback(
+    (id: string) => {
+      const current = store.current.current;
+      if (!current || !editableRef.current || conflictRef.current || !store.canEditNode(id)) return;
+      try {
+        const document = {
+          ...current.document,
+          nodes: current.document.nodes.map((node) =>
+            node.id === id ? convertLegacyNotebookTable(node) : node,
+          ),
+        };
+        validateCanvasInsertion(document);
+        change(document);
+      } catch (error) {
+        notify((error as Error).message, "error");
+      }
+    },
+    [store.current, store.canEditNode, change, notify],
   );
   const duplicate = useCallback((id: string) => {
     const current = store.current.current;
@@ -2539,6 +2597,7 @@ function Workspace({
       shapeTransform,
       shapeTransformEnd,
       update,
+      convertNotebookTable,
       remove,
       duplicate,
       discuss: onDiscussSelection && ((id: string) => {
@@ -2570,6 +2629,7 @@ function Workspace({
       shapeTransform,
       shapeTransformEnd,
       update,
+      convertNotebookTable,
       remove,
       duplicate,
       onDiscussSelection,
@@ -2940,6 +3000,7 @@ function Workspace({
               editable &&
               (!registry || store.ready) &&
               (e.dataTransfer.types.includes("application/x-miracle-result") ||
+                (!presentation && e.dataTransfer.types.includes(NOTEBOOK_OUTPUT_MIME)) ||
                 e.dataTransfer.types.includes("Files"))
             ) {
               e.preventDefault();
@@ -2947,6 +3008,18 @@ function Workspace({
             }
           }}
           onDrop={(e) => {
+            const output = readOutputDrag(e.dataTransfer);
+            if (output && !presentation && editable) {
+              e.preventDefault();
+              const point = flow.screenToFlowPosition({
+                x: e.clientX,
+                y: e.clientY,
+              });
+              void insertNotebookOutput(output, point).catch((error) =>
+                notify((error as Error).message, "error"),
+              );
+              return;
+            }
             if (e.dataTransfer.files?.length && editable) {
               e.preventDefault();
               void addImages(

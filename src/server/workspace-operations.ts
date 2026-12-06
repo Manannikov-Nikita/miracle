@@ -137,7 +137,9 @@ function checkBoardSize(document: BoardDocument) {
   const custom = document.nodes.some(
     (node) => node.data.customChart !== undefined,
   );
-  if (!custom && boardKind(document) === "board") return;
+  const presentation = boardKind(document) === "presentation";
+  if (!custom && !presentation && !document.nodes.some((node) => node.data.kind === "notebook-output"))
+    return;
   const bytes = Buffer.byteLength(JSON.stringify(document), "utf8");
   if (custom && bytes > CUSTOM_CHART_LIMITS.boardBytes)
     throw problem(
@@ -149,7 +151,9 @@ function checkBoardSize(document: BoardDocument) {
   if (bytes > 2 * 1024 * 1024 - 1024)
     throw problem(
       413,
-      "Презентация слишком велика. Сократите содержимое или разделите её",
+      presentation
+        ? "Презентация слишком велика. Сократите содержимое или разделите её"
+        : "Доска слишком большая. Уменьшите вывод ячейки или выберите другую доску.",
       "BOARD_TOO_LARGE",
     );
 }
@@ -414,13 +418,16 @@ export class WorkspaceOperations {
   }
   private refs(id: string, document: BoardDocument) {
     for (const node of document.nodes) {
-      if (
-        node.data.image &&
-        !this.db.query("SELECT id FROM board_images WHERE id=?1", [
-          node.data.image.id,
-        ]).rowCount
-      )
-        throw problem(400, "Изображение блока не найдено");
+      const images = node.data.image ? [node.data.image] : [];
+      if (node.data.kind === "notebook-output") {
+        for (const output of node.data.outputs) {
+          if (output.type === "image") images.push(output.image);
+        }
+      }
+      for (const image of images) {
+        const result = this.db.query("SELECT id FROM board_images WHERE id=?1", [image.id]);
+        if (!result.rowCount) throw problem(400, "Изображение блока не найдено");
+      }
     }
     this.db.query("DELETE FROM board_result_refs WHERE board_id=?1", [id]);
     const ids = new Set(

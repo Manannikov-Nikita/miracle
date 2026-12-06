@@ -1,0 +1,88 @@
+export interface JupyterConnectionInput {
+  sshHost: string;
+  sshPort?: number;
+  baseUrl: string;
+  token?: string;
+}
+
+export interface JupyterKernelSpec {
+  name: string;
+  displayName: string;
+}
+
+export interface JupyterConnection {
+  id: string;
+  kernels: JupyterKernelSpec[];
+}
+
+export interface JupyterCompletionItem {
+  text: string;
+  type?: string;
+  signature?: string;
+}
+
+export interface JupyterCompletion {
+  matches: string[];
+  cursorStart: number;
+  cursorEnd: number;
+  items?: JupyterCompletionItem[];
+}
+
+export interface JupyterExecution {
+  status?: "ok" | "error";
+  executionCount: number | null;
+  outputs: unknown[];
+}
+
+export function jupyterExecutionFailed(result: JupyterExecution): boolean {
+  return (
+    result.status === "error" ||
+    result.outputs.some(
+      (output) =>
+        typeof output === "object" &&
+        output !== null &&
+        "output_type" in output &&
+        output.output_type === "error",
+    )
+  );
+}
+
+// Keep notebook metadata, attachments and extension fields when editing a cell.
+export interface JupyterCell {
+  [field: string]: unknown;
+  id?: string;
+  cell_type: string;
+  source: string | string[];
+  metadata: Record<string, unknown>;
+  execution_count?: number | null;
+  outputs?: unknown[];
+}
+
+export interface JupyterNotebook {
+  [field: string]: unknown;
+  nbformat: number;
+  nbformat_minor: number;
+  metadata: Record<string, unknown> & {
+    kernelspec?: Record<string, unknown> & { name?: string };
+  };
+  cells: JupyterCell[];
+}
+
+export interface JupyterNotebookChange {
+  path: string;
+  lastModified?: string;
+  created?: boolean;
+}
+
+export interface JupyterEntry {
+  path: string;
+  name: string;
+  type: "directory" | "notebook" | "file";
+}
+
+export interface JupyterNotebookModel extends JupyterEntry {
+  type: "notebook";
+  content: JupyterNotebook;
+  last_modified: string;
+  writable?: boolean;
+}

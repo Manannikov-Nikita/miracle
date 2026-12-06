@@ -56,10 +56,10 @@ vi.mock("@monaco-editor/react", async () => {
           getModel: () => model,
           getSelection: () => ({}),
           getPosition: () => ({ lineNumber: 1, column: harness.cursor + 1 }),
-          addCommand: (_: number, callback: () => void) => {
-            harness.enter ||= callback;
+          addAction: (action: { id: string; run: () => void }) => {
+            if (action.id === "miracle.runSql") harness.enter = action.run;
+            return { dispose() {} };
           },
-          addAction() {},
           onDidChangeCursorPosition: (callback: (value: unknown) => void) => {
             harness.positionChanged = () =>
               callback({

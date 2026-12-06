@@ -178,6 +178,10 @@ it("searches saved documents in all groups and returns addressable content fragm
   file("sql/summary.sql", "SELECT 'выручка' AS metric");
   file("docs/README.md", "# Выручка\nОписание");
   file("notes.txt", "Выручка магазина");
+  file(
+    "reports/sales.ipynb",
+    JSON.stringify({ cells: [{ source: "Выручка" }] }),
+  );
   const response = await searchWorkspace(store, "ВЫРУЧКА");
   expect(response.incomplete).toBe(false);
   expect(response.groups.map((group) => [group.type, group.total])).toEqual([
@@ -185,8 +189,17 @@ it("searches saved documents in all groups and returns addressable content fragm
     ["presentations", 1],
     ["sql", 2],
     ["markdown", 1],
+    ["notebooks", 1],
     ["files", 1],
   ]);
+  expect(
+    response.groups.find((group) => group.type === "notebooks")?.items[0]
+      .target,
+  ).toMatchObject({
+    kind: "file",
+    path: "reports/sales.ipynb",
+    match: { text: "Выручка" },
+  });
   const results = response.groups.flatMap((group) => group.items);
   expect(
     results.find((item) => item.key === `board:${boardId}`)?.target,

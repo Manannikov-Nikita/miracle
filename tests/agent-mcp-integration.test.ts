@@ -210,6 +210,202 @@ async function addEngine(
   return { connection, executedSql };
 }
 
+it("discovers authorized notebook actions while keeping SSH setup in the browser", async () => {
+  const s = await open();
+  const agent = await s.start();
+  try {
+    const response = await fetch(agent.capability.endpoint, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: "Bearer " + agent.capability.token,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    const catalog = (await response.json()).result.tools as {
+      name: string;
+      inputSchema: object;
+      annotations: { readOnlyHint: boolean };
+    }[];
+    for (const [name, readOnly] of [
+      ["jupyter_list_connections", true],
+      ["jupyter_list_files", true],
+      ["jupyter_read_notebook", true],
+      ["jupyter_create_notebook", false],
+      ["jupyter_edit_cell", false],
+      ["jupyter_manage_cell", false],
+      ["jupyter_run_cell", false],
+      ["jupyter_complete", false],
+      ["jupyter_close_kernel", false],
+      ["jupyter_interrupt_kernel", false],
+      ["jupyter_restart_kernel", false],
+      ["jupyter_pin_output", false],
+    ] as const) {
+      const item = catalog.find((tool) => tool.name === name);
+      expect(item?.annotations.readOnlyHint, name).toBe(readOnly);
+      expect(JSON.stringify(item!.inputSchema)).not.toMatch(
+        /sshHost|baseUrl|password|token/i,
+      );
+    }
+    const list = await agent.mcp("jupyter_list_connections");
+    expect(list.connections).toEqual([]);
+  } finally {
+    s.release();
+  }
+});
+
+// Optional remote service; like tests/jupyter-integration.ts this creates a notebook.
+it.runIf(
+  process.env.JUPYTER_SSH_HOST &&
+    process.env.JUPYTER_BASE_URL &&
+    process.env.JUPYTER_TEST_KERNEL,
+)(
+  "edits, executes and pins a remote DataFrame through a live MCP capability",
+  async () => {
+    const s = await open();
+    const browser = await s.request("POST", "/api/jupyter/connections", {
+      sshHost: process.env.JUPYTER_SSH_HOST,
+      baseUrl: process.env.JUPYTER_BASE_URL,
+      token: process.env.JUPYTER_TOKEN,
+    });
+    try {
+      const agent = await s.start();
+      const { connections } = await agent.mcp("jupyter_list_connections");
+      expect(connections.map((c: { id: string }) => c.id)).toContain(
+        browser.id,
+      );
+      const create = {
+        connectionId: browser.id,
+        path: "",
+        mutationId: randomUUID(),
+      };
+      const book = await agent.mcp("jupyter_create_notebook", create);
+      expect(await agent.mcp("jupyter_create_notebook", create)).toEqual(book);
+      const ref = { connectionId: browser.id, path: book.path };
+      const read = await agent.mcp("jupyter_read_notebook", ref);
+      const cell = { ...ref, cellIndex: read.cellCount };
+      const insert = {
+        ...cell,
+        expectedLastModified: read.lastModified,
+        mutationId: randomUUID(),
+        operation: { kind: "insert", cellType: "markdown", source: "# Sales" },
+      };
+      const inserted = await agent.mcp("jupyter_manage_cell", insert);
+      expect(inserted.cell).toMatchObject({
+        cellIndex: cell.cellIndex,
+        cellType: "markdown",
+        source: "# Sales",
+      });
+      expect(await agent.mcp("jupyter_manage_cell", insert)).toEqual(inserted);
+      const asCode = await agent.mcp("jupyter_manage_cell", {
+        ...cell,
+        expectedLastModified: inserted.lastModified,
+        mutationId: randomUUID(),
+        operation: { kind: "changeType", cellType: "code" },
+      });
+      const edited = await agent.mcp("jupyter_edit_cell", {
+        ...cell,
+        expectedLastModified: asCode.lastModified,
+        mutationId: randomUUID(),
+        source:
+          'import pandas as pd\nsales = pd.DataFrame({"orders":[21, 13]})\nsales',
+      });
+      const kernel = { ...ref, kernelName: process.env.JUPYTER_TEST_KERNEL };
+      const run = {
+        ...cell,
+        ...kernel,
+        expectedLastModified: edited.lastModified,
+        mutationId: randomUUID(),
+      };
+      const executed = await agent.mcp("jupyter_run_cell", run);
+      expect(executed.status).toBe("ok");
+      expect(executed.cell.outputs[0].mimeTypes).toContain("text/html");
+      expect(await agent.mcp("jupyter_run_cell", run)).toEqual(executed);
+      const code = "sales.hea";
+      const names = await agent.mcp("jupyter_complete", {
+        ...kernel,
+        code,
+        cursorPos: code.length,
+      });
+      expect(names.matches).toContain("head");
+      const board = await agent.mcp("create_board", {
+        name: "Remote analysis",
+        mutationId: randomUUID(),
+      });
+      const pin = {
+        ...cell,
+        expectedLastModified: executed.lastModified,
+        boardId: board.id,
+        baseRevision: board.revision,
+        mutationId: randomUUID(),
+        x: 20,
+        y: 30,
+      };
+      const pinned = await agent.mcp("jupyter_pin_output", pin);
+      expect(await agent.mcp("jupyter_pin_output", pin)).toEqual(pinned);
+      const savedBoard = await s.request("GET", "/api/boards/" + board.id);
+      const document = savedBoard.document;
+      expect(document.nodes).toHaveLength(1);
+      const { kind, visualTable } = document.nodes[0].data;
+      expect(kind).toBe("table");
+      const orders = visualTable.columns.find(
+        (c: { name: string }) => c.name === "orders",
+      );
+      expect(orders.type).toBe("number");
+      expect(
+        visualTable.rows.map(
+          (r: { values: Record<string, number> }) => r.values[orders.id],
+        ),
+      ).toEqual([21, 13]);
+      const remote = await s.request(
+        "GET",
+        "/api/jupyter/connections/" +
+          browser.id +
+          "/contents?path=" +
+          encodeURIComponent(book.path),
+      );
+      expect(
+        remote.content.cells[cell.cellIndex].outputs[0].data["text/html"],
+      ).toContain("orders");
+      const restart = { ...kernel, mutationId: randomUUID() };
+      expect(await agent.mcp("jupyter_restart_kernel", restart)).toEqual({
+        ok: true,
+      });
+      const probe = await agent.mcp("jupyter_edit_cell", {
+        ...cell,
+        expectedLastModified: executed.lastModified,
+        mutationId: randomUUID(),
+        source: "sales",
+      });
+      const missing = await agent.mcp("jupyter_run_cell", {
+        ...run,
+        expectedLastModified: probe.lastModified,
+        mutationId: randomUUID(),
+      });
+      expect(missing.status).toBe("error");
+      await agent.mcp("jupyter_close_kernel", kernel);
+      await s.request("DELETE", "/api/jupyter/connections/" + browser.id, {});
+      const local = await s.request("POST", "/api/visual-table/evaluate", {
+        table: {
+          ...visualTable,
+          sort: { columnId: orders.id, direction: "asc" },
+        },
+        offset: 0,
+        limit: 10,
+      });
+      expect(
+        local.rows.map((r: { values: Record<string, number> }) =>
+          Number(r.values[orders.id]),
+        ),
+      ).toEqual([13, 21]);
+    } finally {
+      s.release();
+      await s.request("DELETE", "/api/jupyter/connections/" + browser.id, {});
+    }
+  },
+  90000,
+);
+
 it("discovers compact board tools and aligns painted geometry through actual MCP", async () => {
   const s = await open();
   const agent = await s.start();

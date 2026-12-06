@@ -43,12 +43,14 @@ function operationErrorTitle(error: unknown, fallback: string) {
 export default function Connections({
   open,
   onClose,
+  onJupyter,
   connections,
   onChanged,
   onNotify,
 }: {
   open: boolean;
   onClose: () => void;
+  onJupyter?: () => void;
   connections: Connection[];
   onChanged: (id?: string) => void;
   onNotify: (m: string, t?: "error" | "success" | "info") => void;
@@ -807,12 +809,19 @@ export default function Connections({
                 />
               )}
             </div>
-            {connections.length > 0 && (
+            {(connections.length > 0 || onJupyter) && (
               <div className="modal-actions">
-                <button className="button primary" onClick={() => edit()}>
-                  <Plus size={16} />
-                  Новое подключение
-                </button>
+                {onJupyter && (
+                  <button className="button" onClick={onJupyter}>
+                    Jupyter по SSH
+                  </button>
+                )}
+                {connections.length > 0 && (
+                  <button className="button primary" onClick={() => edit()}>
+                    <Plus size={16} />
+                    Новое подключение
+                  </button>
+                )}
               </div>
             )}
           </>

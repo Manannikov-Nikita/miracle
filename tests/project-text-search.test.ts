@@ -10,6 +10,8 @@ const harness = vi.hoisted(() => ({
   selection: vi.fn(),
   reveal: vi.fn(),
   focus: vi.fn(),
+  addAction: vi.fn(),
+  disposeAction: vi.fn(),
   modelPaths: [] as string[],
 }));
 
@@ -39,6 +41,7 @@ vi.mock("@monaco-editor/react", async () => {
       const latest = useRef(props);
       latest.current = props;
       useEffect(() => {
+        let disposed: (() => void) | undefined;
         props.onMount({
           getModel: () => ({
             uri: URI.parse(latest.current.path),
@@ -54,11 +57,15 @@ vi.mock("@monaco-editor/react", async () => {
           setSelection: harness.selection,
           revealRangeInCenter: harness.reveal,
           focus: harness.focus,
-          addCommand() {},
+          addAction: harness.addAction,
+          onDidDispose: (callback: () => void) => {
+            disposed = callback;
+          },
           getPosition: () => ({ lineNumber: 1, column: 1 }),
           onDidChangeCursorPosition: () => ({ dispose() {} }),
           onDidChangeModel: () => ({ dispose() {} }),
         });
+        return () => disposed?.();
       }, []);
       return createElement("textarea", { value: props.value, readOnly: true });
     },
@@ -73,6 +80,7 @@ let root: Root;
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.clearAllMocks();
+  harness.addAction.mockReturnValue({ dispose: harness.disposeAction });
   harness.modelPaths = [];
   container = document.createElement("div");
   document.body.append(container);
@@ -111,6 +119,13 @@ it("keeps the same Monaco model when the open file moves to another folder", asy
   expect(container.querySelector(".project-file-path")?.textContent).toBe(
     "docs/settings.json",
   );
+  expect(harness.addAction).toHaveBeenCalledWith(
+    expect.objectContaining({ keybindings: [3] }),
+  );
+  harness.addAction.mock.calls[0][0].run();
+  expect(props.onSave).toHaveBeenCalledOnce();
+  await act(async () => root.render(null));
+  expect(harness.disposeAction).toHaveBeenCalledOnce();
 });
 afterEach(async () => {
   await act(async () => root.unmount());

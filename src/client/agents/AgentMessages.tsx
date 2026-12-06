@@ -14,6 +14,14 @@ import AgentQuestion from "./AgentQuestion";
 function MessageReferences({ context }: { context: unknown }) {
   if (!context || typeof context !== "object") return null;
   const value = context as Record<string, unknown>;
+  const target = value.jupyterNotebook;
+  const notebookPath =
+    target &&
+    typeof target === "object" &&
+    "path" in target &&
+    typeof target.path === "string"
+      ? target.path
+      : undefined;
   const filePaths = Array.isArray(value.filePaths)
     ? value.filePaths.filter((path): path is string => typeof path === "string")
     : [];
@@ -44,6 +52,7 @@ function MessageReferences({ context }: { context: unknown }) {
       : undefined;
   return (
     <AgentContextChips
+      notebookPath={notebookPath}
       filePaths={filePaths}
       boardNodes={boardNodes}
       boardEdges={boardEdges}

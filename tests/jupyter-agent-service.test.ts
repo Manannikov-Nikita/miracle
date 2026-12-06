@@ -1,0 +1,404 @@
+import { afterEach, expect, it, vi } from "vitest";
+import * as ssh from "../src/server/jupyter-ssh.js";
+import * as protocol from "../src/server/jupyter-kernel.js";
+import { JupyterService } from "../src/server/jupyter-service.js";
+import { createJupyterAgentService } from "../src/server/jupyter-agent.js";
+
+async function setup() {
+  const name = "Untitled.ipynb";
+  const model = {
+    type: "notebook",
+    name,
+    path: name,
+    last_modified: "t1",
+    content: {
+      nbformat: 4,
+      nbformat_minor: 5,
+      metadata: { custom: true },
+      cells: [
+        {
+          id: "a",
+          source: "2+2",
+          metadata: { tags: ["keep"] },
+          cell_type: "code",
+          outputs: [],
+          execution_count: null,
+        },
+      ],
+    },
+  };
+  let runs = 0,
+    saves = 1;
+  const remote = vi.fn<ssh.JupyterTunnel["json"]>(
+    async (path, method, body) => {
+      if (path === "api/kernelspecs")
+        return {
+          kernelspecs: {
+            ds: { spec: { language: "python", display_name: "Data science" } },
+          },
+        };
+      if (path === "api/kernels" && method === "POST")
+        return { id: "kernel-" + ++runs };
+      if (path.endsWith("/restart") && method === "POST")
+        return { id: path.split("/")[2], name: "ds" };
+      if (path.startsWith("api/kernels/")) return null;
+      if (path === "api/contents") return { path: name, last_modified: "t1" };
+      if (path.startsWith("api/contents/" + name)) {
+        if (method === "PUT") {
+          model.content = (body as { content: typeof model.content }).content;
+          model.last_modified = "t" + ++saves;
+        }
+        return structuredClone(model);
+      }
+      throw Error("Unexpected request " + path);
+    },
+  );
+  vi.spyOn(ssh, "openJupyterTunnel").mockResolvedValue({
+    json: remote,
+    close: async () => {},
+    channels: vi.fn<ssh.JupyterTunnel["channels"]>(),
+    serverKey: "remote",
+  });
+  const runtime = new JupyterService();
+  const agent = createJupyterAgentService(runtime);
+  const { id: connectionId } = await runtime.connect({
+    sshHost: "remote",
+    token: "secret",
+    baseUrl: "https://jupyter.example/user/alice",
+  });
+  return { runtime, agent, model, remote, connectionId };
+}
+afterEach(() => vi.restoreAllMocks());
+
+it("requires a user-opened connection, conceals credentials, and replays successful mutations once", async () => {
+  const { runtime, agent, remote, connectionId, model } = await setup();
+  try {
+    expect(await agent.agentAction("chat", { action: "connections" })).toEqual({
+      connections: [
+        {
+          id: connectionId,
+          sshHost: "remote",
+          kernels: [{ name: "ds", displayName: "Data science" }],
+        },
+      ],
+    });
+    const create = {
+      action: "create",
+      path: "",
+      connectionId,
+      mutationId: "new",
+    };
+    const [a, b] = await Promise.all([
+      agent.agentAction("chat", create),
+      agent.agentAction("chat", create),
+    ]);
+    expect(a).toEqual(b);
+    expect(
+      remote.mock.calls.filter(
+        ([p, m]) => p === "api/contents" && m === "POST",
+      ),
+    ).toHaveLength(1);
+    const edit = {
+      action: "edit",
+      path: model.path,
+      connectionId,
+      cellIndex: 0,
+      expectedLastModified: "t1",
+      source: "42",
+      mutationId: "replace",
+    };
+    await agent.agentAction("chat", edit);
+    await agent.agentAction("chat", edit);
+    expect(model.content.cells[0]).toMatchObject({
+      source: "42",
+      id: "a",
+      metadata: { tags: ["keep"] },
+    });
+    await expect(
+      agent.agentAction("chat", { ...edit, source: "43" }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    await expect(
+      agent.agentAction("chat", { ...edit, mutationId: "stale" }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    expect(remote.mock.calls.filter(([, m]) => m === "PUT")).toHaveLength(1);
+  } finally {
+    await runtime.close();
+  }
+});
+
+it("keeps executed output and the server revision on an identical edit, and refuses to pin an edited result before rerun", async () => {
+  const { runtime, agent, model, connectionId, remote } = await setup();
+  const previous = {
+    source: ["2+", "2"],
+    execution_count: 7,
+    outputs: [{ output_type: "stream", text: "4" }],
+  };
+  Object.assign(model.content.cells[0], previous);
+  const target = {
+    path: model.path,
+    connectionId,
+    cellIndex: 0,
+    expectedLastModified: "t1",
+  };
+  try {
+    expect(
+      await agent.agentAction("chat", {
+        ...target,
+        action: "edit",
+        mutationId: "same",
+        source: "2+2",
+      }),
+    ).toMatchObject({
+      lastModified: "t1",
+      cell: { executionCount: 7, outputCount: 1 },
+    });
+    expect(
+      remote.mock.calls.filter(([, method]) => method === "PUT"),
+    ).toHaveLength(0);
+    expect(model.content.cells[0]).toMatchObject(previous);
+    expect(
+      await agent.agentAction("chat", {
+        ...target,
+        action: "edit",
+        mutationId: "changed",
+        source: "3+3",
+      }),
+    ).toMatchObject({
+      lastModified: "t2",
+      cell: { executionCount: null, outputCount: 0 },
+    });
+    await expect(
+      agent.agentAction("chat", {
+        ...target,
+        action: "output",
+        expectedLastModified: "t2",
+      }),
+    ).rejects.toThrow("нет результата");
+    const added = await agent.agentAction("chat", {
+      ...target,
+      action: "edit",
+      mutationId: "append",
+      source: "",
+      cellIndex: 1,
+      expectedLastModified: "t2",
+    });
+    expect(added).toMatchObject({ lastModified: "t3", cellCount: 2 });
+  } finally {
+    await runtime.close();
+  }
+});
+
+it("persists outputs while keeping large MIME bundles out of model context and isolating chat kernels", async () => {
+  const { runtime, agent, connectionId, model, remote } = await setup();
+  const outputs = [
+    {
+      output_type: "display_data",
+      data: { "image/png": "RICH-OUTPUT", "text/plain": "image preview" },
+      metadata: {},
+    },
+  ];
+  const exec = vi
+    .spyOn(protocol, "executeRemoteCell")
+    .mockResolvedValue({ executionCount: 1, outputs });
+  const run = {
+    action: "run",
+    path: model.path,
+    connectionId,
+    cellIndex: 0,
+    kernelName: "ds",
+    expectedLastModified: "t1",
+    mutationId: "run",
+  };
+  try {
+    const receipt = await agent.agentAction("A", run);
+    expect(receipt).toMatchObject({ status: "ok" });
+    expect(await agent.agentAction("A", run)).toEqual(receipt);
+    expect(JSON.stringify(receipt)).not.toContain("RICH-OUTPUT");
+    expect(
+      await agent.agentAction("A", {
+        action: "output",
+        connectionId,
+        path: model.path,
+        cellIndex: 0,
+        expectedLastModified: "t2",
+      }),
+    ).toMatchObject({ outputs });
+    await expect(
+      agent.agentAction("B", {
+        action: "interrupt",
+        connectionId,
+        path: model.path,
+        kernelName: "ds",
+      }),
+    ).rejects.toMatchObject({ statusCode: 404 });
+    await agent.agentAction("B", {
+      ...run,
+      mutationId: "run-b",
+      expectedLastModified: "t2",
+    });
+    await agent.agentAction("A", {
+      ...run,
+      mutationId: "next",
+      expectedLastModified: "t3",
+    });
+    expect(exec.mock.calls.map(([, id]) => id)).toEqual([
+      "kernel-1",
+      "kernel-2",
+      "kernel-1",
+    ]);
+    await expect(
+      runtime.interrupt(connectionId, "kernel-1"),
+    ).rejects.toMatchObject({ statusCode: 404 });
+    const restart = {
+      action: "restart",
+      connectionId,
+      path: model.path,
+      kernelName: "ds",
+      mutationId: "restart-once",
+    };
+    await expect(agent.agentAction("C", restart)).rejects.toMatchObject({
+      statusCode: 404,
+    });
+    expect(await agent.agentAction("A", restart)).toEqual({ ok: true });
+    expect(await agent.agentAction("A", restart)).toEqual({ ok: true });
+    expect(remote.mock.calls.filter(([p]) => p.endsWith("/restart"))).toEqual([
+      ["api/kernels/kernel-1/restart", "POST"],
+    ]);
+    await agent.closeChat("A");
+    expect(remote).toHaveBeenLastCalledWith("api/kernels/kernel-1", "DELETE");
+    await agent.agentAction("B", {
+      action: "interrupt",
+      connectionId,
+      path: model.path,
+      kernelName: "ds",
+    });
+    expect(remote).toHaveBeenLastCalledWith(
+      "api/kernels/kernel-2/interrupt",
+      "POST",
+    );
+  } finally {
+    await runtime.close();
+  }
+});
+
+it("pages complete cell source without breaking Unicode or silently omitting the tail", async () => {
+  const { runtime, agent, model, connectionId } = await setup();
+  model.content.cells[0].source = "a".repeat(8191) + "🐍" + '\nprint("tail")';
+  try {
+    const read = {
+      action: "read",
+      connectionId,
+      path: model.path,
+      cellIndex: 0,
+    };
+    const first = (await agent.agentAction("A", read)) as {
+      cells: Array<{
+        source: string;
+        sourceLength: number;
+        nextSourceOffset: number;
+      }>;
+    };
+    expect(first.cells[0].sourceLength).toBe(
+      model.content.cells[0].source.length,
+    );
+    expect(first.cells[0].source.endsWith("🐍")).toBe(true);
+    const rest = (await agent.agentAction("A", {
+      ...read,
+      sourceOffset: first.cells[0].nextSourceOffset,
+    })) as typeof first;
+    expect(first.cells[0].source + rest.cells[0].source).toBe(
+      model.content.cells[0].source,
+    );
+    expect(rest.cells[0].nextSourceOffset).toBeUndefined();
+  } finally {
+    await runtime.close();
+  }
+});
+it("invalidates mutation receipts when their authorized connection closes", async () => {
+  const { runtime, agent, connectionId } = await setup();
+  const action = {
+    action: "create",
+    path: "",
+    connectionId,
+    mutationId: "created",
+  };
+  await agent.agentAction("A", action);
+  await runtime.disconnect(connectionId);
+  await expect(agent.agentAction("A", action)).rejects.toMatchObject({
+    statusCode: 404,
+  });
+});
+
+it("manages saved cells using notebook indices, optimistic revisions and mutation receipts", async () => {
+  const { runtime, agent, model, remote, connectionId } = await setup();
+  try {
+    let n = 0;
+    async function manage(cellIndex: number, operation: object) {
+      const params = {
+        action: "manage",
+        cellIndex,
+        operation,
+        connectionId,
+        path: model.path,
+        mutationId: "cell-" + ++n,
+        expectedLastModified: model.last_modified,
+      };
+      const response = await agent.agentAction("chat", params);
+      expect(await agent.agentAction("chat", params)).toEqual(response);
+      return response;
+    }
+    await manage(0, {
+      kind: "insert",
+      cellType: "markdown",
+      source: "# 🐍\nnext",
+    });
+    expect(model.content.cells[0]).toMatchObject({
+      cell_type: "markdown",
+      source: "# 🐍\nnext",
+    });
+    expect(model.content.cells[0]).not.toHaveProperty("outputs");
+    await manage(0, { kind: "copy", toIndex: 2 });
+    const id = model.content.cells[2].id;
+    expect(id).not.toBe(model.content.cells[0].id);
+    await manage(2, { kind: "move", toIndex: 0 });
+    expect(model.content.cells[0].id).toBe(id);
+    await manage(0, { kind: "changeType", cellType: "code" });
+    expect(model.content.cells[0]).toMatchObject({
+      id,
+      outputs: [],
+      execution_count: null,
+    });
+    await expect(
+      manage(0, { kind: "split", cursorPos: 3 }),
+    ).rejects.toMatchObject({ statusCode: 400 });
+    await manage(0, { kind: "split", cursorPos: 4 });
+    expect(model.content.cells[0].source).toBe("# 🐍");
+    expect(model.content.cells[1].source).toBe("\nnext");
+    await manage(0, { kind: "mergeBelow" });
+    expect(model.content.cells[0].source).toBe("# 🐍\nnext");
+    await manage(0, { kind: "delete" });
+    expect(model.content.cells.map((c) => c.cell_type)).toEqual([
+      "markdown",
+      "code",
+    ]);
+    await expect(
+      agent.agentAction("chat", {
+        action: "manage",
+        cellIndex: 0,
+        operation: { kind: "delete" },
+        connectionId,
+        path: model.path,
+        expectedLastModified: "t1",
+        mutationId: "stale",
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    await expect(manage(1, { kind: "mergeBelow" })).rejects.toMatchObject({
+      statusCode: 404,
+    });
+    expect(
+      remote.mock.calls.filter(([, method]) => method === "PUT"),
+    ).toHaveLength(7);
+  } finally {
+    await runtime.close();
+  }
+});

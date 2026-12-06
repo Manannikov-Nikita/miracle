@@ -65,7 +65,11 @@ vi.mock("../src/client/components/SqlWorkspace", async () => {
           onChange: (event: { target: { value: string } }) =>
             setSql(event.target.value),
         }),
-        createElement("button", { onClick: onCollapse }, "Collapse SQL"),
+        createElement(
+          "button",
+          { onClick: () => onCollapse() },
+          "Collapse SQL",
+        ),
       );
     },
   };
@@ -314,6 +318,34 @@ describe("independent workspace panes on desktop", () => {
     expect(pane("sql")).toBe(sql);
     expect(pane("board")).toBe(board);
     expect(pane("presentation")).toBe(presentation);
+  });
+
+  it("swaps columns by dragging their headers and restores the order without losing the mounted draft", async () => {
+    await render("split");
+    const editor = pane("sql");
+    const board = pane("board");
+    const readOrder = () =>
+      [...host.querySelectorAll<HTMLElement>(".pane-host:not([inert])")].map(
+        (el) => el.dataset.pane,
+      );
+    expect(readOrder()).toEqual(["sql", "board"]);
+    const drag = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(drag, "dataTransfer", {
+      value: {
+        types: ["application/x-miracle-workspace-column"],
+        getData: () => "sql",
+      },
+    });
+    await act(async () => board.dispatchEvent(drag));
+    expect(readOrder()).toEqual(["board", "sql"]);
+    expect(pane("sql")).toBe(editor);
+    expect(pane("board")).toBe(board);
+    expect(JSON.parse(localStorage.getItem(viewKey)!).reversed).toBe(true);
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(createElement(App)));
+    await settle();
+    expect(readOrder()).toEqual(["board", "sql"]);
   });
 
   it("restores distinct split sizes for each pair and reads the legacy editor and board size", async () => {

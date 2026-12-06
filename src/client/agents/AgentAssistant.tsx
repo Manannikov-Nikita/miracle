@@ -1,11 +1,13 @@
 import {
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
   type Ref,
 } from "react";
-import { ChatCircle, X } from "@phosphor-icons/react";
+import { createPortal } from "react-dom";
+import { ArrowsOutSimple, ChatCircle, Columns, X } from "@phosphor-icons/react";
 import * as Dialog from "@radix-ui/react-dialog";
 import AgentChatView from "./AgentChatView";
 import { ErrorBox, Spinner } from "../components/UI";
@@ -27,12 +29,29 @@ import { ThinkingOrb } from "thinking-orbs";
 export default function AgentAssistant({
   onOpenRun,
   composerRef,
+  docked = false,
+  dockHost = null,
+  onDockChange,
+  onDockFocus,
 }: {
   composerRef?: Ref<{ open: () => void }>;
   onOpenRun?: (id: string) => Promise<void>;
+  docked?: boolean;
+  dockHost?: HTMLElement | null;
+  onDockChange?: (docked: boolean) => void;
+  onDockFocus?: () => void;
 } = {}) {
   const state = useAgentChat();
   const portalContainer = useAgentPortalContainer(state.open);
+  const overlayHost = useRef<HTMLDivElement>(null);
+  const [panelMount] = useState(() => {
+    const element = document.createElement("div");
+    element.className = "agent-panel-mount";
+    return element;
+  });
+  const previousDocked = useRef(false);
+  const popOut = useRef(false);
+  const placementButton = useRef<HTMLButtonElement>(null);
   const project = useProjectSync();
   const targetContext = useProjectTargetContext();
   const editorTabs = useOpenEditorTabs();
@@ -47,6 +66,7 @@ export default function AgentAssistant({
   const [dismissed, setDismissed] = useState({ key: "", ids: [] as string[] });
   const toggle = useRef<HTMLButtonElement>(null);
   const wasOpen = useRef(false);
+  const returnToLauncher = useRef(true);
   const requestIds = useRef(new Map<string, { content: string; id: string }>());
   const draftKey = state.selected || "new",
     draft = drafts[draftKey] || "";
@@ -61,14 +81,19 @@ export default function AgentAssistant({
       key,
       context.boardId,
       context.slideId,
+      context.jupyterNotebook?.connectionId,
+      context.jupyterNotebook?.path,
       (context.boardNodes || []).map((node) => node.id),
       (context.boardEdges || []).map((edge) => edge.id),
     ]);
   const currentSelection = selectionKey(targetContext);
-  const boardReferences = (context: typeof targetContext) => {
+  const currentReferences = (context: typeof targetContext) => {
     const omitted =
       dismissed.key === selectionKey(context) ? dismissed.ids : [];
     return {
+      jupyterNotebook: omitted.includes("jupyter")
+        ? undefined
+        : context.jupyterNotebook,
       boardNodes: (context.boardNodes || []).filter(
         (node) => !omitted.includes(`node:${node.id}`),
       ),
@@ -77,7 +102,7 @@ export default function AgentAssistant({
       ),
     };
   };
-  const dismissBoardReference = (id: string) =>
+  const dismissReference = (id: string) =>
     setDismissed((current) => ({
       key: currentSelection,
       ids: [...(current.key === currentSelection ? current.ids : []), id],
@@ -100,22 +125,53 @@ export default function AgentAssistant({
           : state.unread
             ? "Новое сообщение"
             : "Агент";
+  useLayoutEffect(() => {
+    // Keep React's portal target constant: changing it would remount the log,
+    // editor and live subscriptions when the panel changes columns.
+    const parent = (docked && dockHost) || overlayHost.current;
+    if (parent && panelMount.parentNode !== parent) {
+      const focused = document.activeElement;
+      parent.appendChild(panelMount);
+      if (focused instanceof HTMLElement && panelMount.contains(focused))
+        focused.focus({ preventScroll: true });
+      else if (popOut.current)
+        placementButton.current?.focus({ preventScroll: true });
+    }
+    if (docked !== previousDocked.current) {
+      previousDocked.current = docked;
+      if (docked) state.show();
+      else if (!popOut.current) {
+        returnToLauncher.current = false;
+        state.close();
+      }
+      popOut.current = false;
+    }
+  }, [docked, dockHost, panelMount, state.show, state.close]);
+  useLayoutEffect(() => () => panelMount.remove(), [panelMount]);
   useEffect(() => {
-    if (state.open) document.getElementById("agent-message")?.focus();
-    else if (wasOpen.current) toggle.current?.focus();
+    if (state.open) {
+      if (!previousDocked.current)
+        document.getElementById("agent-message")?.focus();
+    } else {
+      if (wasOpen.current && returnToLauncher.current) toggle.current?.focus();
+      returnToLauncher.current = true;
+    }
     wasOpen.current = state.open;
   }, [state.open, state.loading]);
   useImperativeHandle(composerRef, () => ({
     open() {
       setDismissed({ key: "", ids: [] });
-      if (!state.open) state.toggle();
+      if (!state.open) state.show();
       else document.getElementById("agent-message")?.focus();
     },
   }));
   const dismiss = () => {
     if (settingsBusy) return;
+    if (docked) {
+      returnToLauncher.current = false;
+      onDockChange?.(false);
+    }
     state.close();
-    toggle.current?.focus();
   };
   const send = async () => {
     const content = draft.trim();
@@ -137,13 +193,14 @@ export default function AgentAssistant({
       filePaths,
       boardId: current.boardId,
       slideId: current.slideId,
-      ...boardReferences(current),
+      ...currentReferences(current),
     };
     const signature = JSON.stringify({
       content,
       filePaths,
       boardId: references.boardId,
       slideId: references.slideId,
+      jupyterNotebook: references.jupyterNotebook,
       editorTarget: editorTarget
         ? { id: editorTarget.id, path: editorTarget.path }
         : undefined,
@@ -216,155 +273,206 @@ export default function AgentAssistant({
   };
   return (
     <>
-      <button
-        ref={toggle}
-        type="button"
-        className={`agent-toggle ${active ? "busy" : ""} ${active?.status === "waiting" ? "waiting" : ""}`}
-        aria-label={state.open ? "Закрыть чат агента" : `Чат агента: ${status}`}
-        aria-expanded={state.open}
-        aria-controls="agent-panel"
-        onClick={state.toggle}
-        disabled={settingsBusy}
-        title={state.open ? "Закрыть чат" : status}
-      >
-        {state.open ? (
-          <X size={23} />
-        ) : active?.status === "running" ? (
-          <ThinkingOrb
-            state="working"
-            size={32}
-            theme="dark"
-            aria-hidden="true"
-          />
-        ) : (
-          <ChatCircle size={25} />
-        )}
-        {state.unread && (
-          <span className="agent-unread" aria-label="Новое сообщение" />
-        )}
-      </button>
-      {state.open && (
-        <aside
-          id="agent-panel"
-          className="agent-panel"
-          role="complementary"
-          aria-label="Чат локального агента"
-          onKeyDown={(e) => {
-            if (e.key === "Escape" && !e.defaultPrevented) {
-              e.stopPropagation();
-              dismiss();
-            }
-          }}
+      {!docked && (
+        <button
+          ref={toggle}
+          type="button"
+          className={`agent-toggle ${active ? "busy" : ""} ${active?.status === "waiting" ? "waiting" : ""}`}
+          aria-label={
+            state.open ? "Закрыть чат агента" : `Чат агента: ${status}`
+          }
+          aria-expanded={state.open}
+          aria-controls="agent-panel"
+          onClick={state.toggle}
+          disabled={settingsBusy}
+          title={state.open ? "Закрыть чат" : status}
         >
-          <AgentActivityRail state={state} onOpenRun={onOpenRun} />
-          <div className="agent-main-pane">
-            {state.error && (
-              <div className="agent-error">
-                <ErrorBox>{state.error}</ErrorBox>
-                <button
-                  className="text-button"
-                  onClick={() =>
-                    void state
-                      .refresh()
-                      .then(() => state.setError(""))
-                      .catch((e) => state.setError(e.message))
-                  }
-                >
-                  Повторить подключение
-                </button>
-              </div>
-            )}
-            {state.loading ? (
-              <div className="agent-empty" role="status">
-                <Spinner /> Загружаем разговоры…
-              </div>
-            ) : (
-              <AgentChatView
-                state={state}
-                selectedProfile={selectedProfile}
-                onProfileChange={setProfileId}
-                draft={draft}
-                onDraftChange={(value) =>
-                  setDrafts((items) => ({ ...items, [draftKey]: value }))
-                }
-                onSend={send}
-                images={imageDraft.images}
-                imagesLoading={imageDraft.loading}
-                onImagesAdd={imageDraft.add}
-                onImageRemove={imageDraft.remove}
-                filePaths={files[draftKey] || []}
-                onFilesChange={(paths) => {
-                  setFiles((items) => ({ ...items, [draftKey]: paths }));
-                  setEditorTargets((items) =>
-                    items[draftKey]?.path &&
-                    !paths.includes(items[draftKey]!.path!)
-                      ? { ...items, [draftKey]: undefined }
-                      : items,
-                  );
-                }}
-                editorTabs={editorTabs}
-                editorTarget={editorTargets[draftKey]}
-                onEditorTargetChange={(tab) =>
-                  setEditorTargets((items) => ({ ...items, [draftKey]: tab }))
-                }
-                {...boardReferences(targetContext)}
-                onDismissBoardNode={(id) => dismissBoardReference(`node:${id}`)}
-                onDismissBoardEdge={(id) => dismissBoardReference(`edge:${id}`)}
-                onSettings={() => setSettings(true)}
-              />
-            )}
-          </div>
-          <Dialog.Root
-            open={settings}
-            onOpenChange={(open) => {
-              if (!settingsBusy) setSettings(open);
+          {state.open ? (
+            <X size={23} />
+          ) : active?.status === "running" ? (
+            <ThinkingOrb
+              state="working"
+              size={32}
+              theme="dark"
+              aria-hidden="true"
+            />
+          ) : (
+            <ChatCircle size={25} />
+          )}
+          {state.unread && (
+            <span className="agent-unread" aria-label="Новое сообщение" />
+          )}
+        </button>
+      )}
+      <div className="agent-overlay-host" ref={overlayHost} hidden={docked} />
+      {state.open &&
+        createPortal(
+          <aside
+            id="agent-panel"
+            className={
+              docked ? "agent-panel agent-panel-docked" : "agent-panel"
+            }
+            role="complementary"
+            aria-label="Чат локального агента"
+            onPointerDownCapture={docked ? onDockFocus : undefined}
+            onFocusCapture={docked ? onDockFocus : undefined}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && !e.defaultPrevented) {
+                e.stopPropagation();
+                dismiss();
+              }
             }}
           >
-            <Dialog.Portal container={portalContainer}>
-              <Dialog.Overlay className="agent-dialog-overlay" />
-              <Dialog.Content
-                className="agent-dialog agent-settings-dialog"
-                aria-describedby={undefined}
-                onEscapeKeyDown={(event) => {
-                  event.stopPropagation();
-                  if (settingsBusy) event.preventDefault();
-                }}
-                onPointerDownOutside={(event) => {
-                  if (settingsBusy) event.preventDefault();
-                }}
-                onCloseAutoFocus={(event) => {
-                  event.preventDefault();
-                  document.getElementById("agent-message")?.focus();
-                }}
-              >
-                <div className="agent-dialog-heading">
-                  <Dialog.Title>Настройки агента</Dialog.Title>
-                  <Dialog.Close
+            <AgentActivityRail state={state} onOpenRun={onOpenRun} />
+            <div className="agent-main-pane">
+              {onDockChange && (
+                <header className="agent-placement-bar">
+                  <span>{state.conversation?.chat.title || "Новый чат"}</span>
+                  <button
+                    type="button"
                     className="agent-icon-button"
-                    aria-label="Закрыть настройки"
-                    disabled={settingsBusy}
-                  >
-                    <X size={18} />
-                  </Dialog.Close>
-                </div>
-                <div className="agent-settings">
-                  <p className="agent-settings-intro">
-                    Ваш CLI, ваша учётная запись.
-                  </p>
-                  <AgentProfiles
-                    profiles={state.profiles}
-                    initialProfileId={
-                      state.conversation?.chat.profileId || selectedProfile
+                    ref={placementButton}
+                    aria-label={
+                      docked ? "Вернуть в плавающее окно" : "Открыть в колонке"
                     }
-                    onChanged={state.refresh}
-                    onBusyChange={setSettingsBusy}
-                  />
+                    title={
+                      docked ? "Вернуть в плавающее окно" : "Открыть в колонке"
+                    }
+                    disabled={settingsBusy}
+                    onClick={() => {
+                      popOut.current = docked;
+                      onDockChange(!docked);
+                    }}
+                  >
+                    {docked ? (
+                      <ArrowsOutSimple size={16} />
+                    ) : (
+                      <Columns size={16} />
+                    )}
+                  </button>
+                  {docked && (
+                    <button
+                      type="button"
+                      className="agent-icon-button"
+                      aria-label="Закрыть чат агента"
+                      title="Закрыть чат агента"
+                      disabled={settingsBusy}
+                      onClick={dismiss}
+                    >
+                      <X size={16} />
+                    </button>
+                  )}
+                </header>
+              )}
+              {state.error && (
+                <div className="agent-error">
+                  <ErrorBox>{state.error}</ErrorBox>
+                  <button
+                    className="text-button"
+                    onClick={() =>
+                      void state
+                        .refresh()
+                        .then(() => state.setError(""))
+                        .catch((e) => state.setError(e.message))
+                    }
+                  >
+                    Повторить подключение
+                  </button>
                 </div>
-              </Dialog.Content>
-            </Dialog.Portal>
-          </Dialog.Root>
-        </aside>
-      )}
+              )}
+              {state.loading ? (
+                <div className="agent-empty" role="status">
+                  <Spinner /> Загружаем разговоры…
+                </div>
+              ) : (
+                <AgentChatView
+                  state={state}
+                  selectedProfile={selectedProfile}
+                  onProfileChange={setProfileId}
+                  draft={draft}
+                  onDraftChange={(value) =>
+                    setDrafts((items) => ({ ...items, [draftKey]: value }))
+                  }
+                  onSend={send}
+                  images={imageDraft.images}
+                  imagesLoading={imageDraft.loading}
+                  onImagesAdd={imageDraft.add}
+                  onImageRemove={imageDraft.remove}
+                  filePaths={files[draftKey] || []}
+                  onFilesChange={(paths) => {
+                    setFiles((items) => ({ ...items, [draftKey]: paths }));
+                    setEditorTargets((items) =>
+                      items[draftKey]?.path &&
+                      !paths.includes(items[draftKey]!.path!)
+                        ? { ...items, [draftKey]: undefined }
+                        : items,
+                    );
+                  }}
+                  editorTabs={editorTabs}
+                  editorTarget={editorTargets[draftKey]}
+                  onEditorTargetChange={(tab) =>
+                    setEditorTargets((items) => ({ ...items, [draftKey]: tab }))
+                  }
+                  {...currentReferences(targetContext)}
+                  onDismissNotebook={() => dismissReference("jupyter")}
+                  onDismissBoardNode={(id) => dismissReference(`node:${id}`)}
+                  onDismissBoardEdge={(id) => dismissReference(`edge:${id}`)}
+                  onSettings={() => setSettings(true)}
+                />
+              )}
+            </div>
+            <Dialog.Root
+              open={settings}
+              onOpenChange={(open) => {
+                if (!settingsBusy) setSettings(open);
+              }}
+            >
+              <Dialog.Portal container={portalContainer}>
+                <Dialog.Overlay className="agent-dialog-overlay" />
+                <Dialog.Content
+                  className="agent-dialog agent-settings-dialog"
+                  aria-describedby={undefined}
+                  onEscapeKeyDown={(event) => {
+                    event.stopPropagation();
+                    if (settingsBusy) event.preventDefault();
+                  }}
+                  onPointerDownOutside={(event) => {
+                    if (settingsBusy) event.preventDefault();
+                  }}
+                  onCloseAutoFocus={(event) => {
+                    event.preventDefault();
+                    document.getElementById("agent-message")?.focus();
+                  }}
+                >
+                  <div className="agent-dialog-heading">
+                    <Dialog.Title>Настройки агента</Dialog.Title>
+                    <Dialog.Close
+                      className="agent-icon-button"
+                      aria-label="Закрыть настройки"
+                      disabled={settingsBusy}
+                    >
+                      <X size={18} />
+                    </Dialog.Close>
+                  </div>
+                  <div className="agent-settings">
+                    <p className="agent-settings-intro">
+                      Ваш CLI, ваша учётная запись.
+                    </p>
+                    <AgentProfiles
+                      profiles={state.profiles}
+                      initialProfileId={
+                        state.conversation?.chat.profileId || selectedProfile
+                      }
+                      onChanged={state.refresh}
+                      onBusyChange={setSettingsBusy}
+                    />
+                  </div>
+                </Dialog.Content>
+              </Dialog.Portal>
+            </Dialog.Root>
+          </aside>,
+          panelMount,
+        )}
     </>
   );
 }

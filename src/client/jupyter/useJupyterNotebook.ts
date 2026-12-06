@@ -1,0 +1,897 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { jupyterExecutionFailed } from "../../shared/jupyter";
+import type {
+  JupyterCell,
+  JupyterCompletion,
+  JupyterExecution,
+  JupyterKernelSpec,
+  JupyterNotebook,
+  JupyterNotebookModel,
+  JupyterNotebookChange,
+} from "../../shared/jupyter";
+import { api } from "../api";
+import {
+  sourceText,
+  asCellType,
+  clearCellOutput,
+  mergedCell,
+  splitNotebookCell,
+  refreshedCellKeys,
+  newCell,
+} from "../../shared/notebook-cells";
+
+import {
+  connectionPath,
+  useJupyterConnection,
+  type NotebookConnection,
+} from "./useJupyterConnection";
+export { connectionPath } from "./useJupyterConnection";
+
+type NotebookRun = {
+  kind: "execute" | "runAll";
+  ticket: symbol;
+  stopped: boolean;
+  executing: boolean;
+  interrupt: Promise<boolean> | null;
+  restart?: Promise<boolean>;
+};
+
+function post(body: unknown): RequestInit {
+  return { method: "POST", body: JSON.stringify(body) };
+}
+
+export { sourceText } from "../../shared/notebook-cells";
+function validateNotebook(model: JupyterNotebookModel) {
+  const notebook = model.content;
+  if (
+    model.type !== "notebook" ||
+    typeof model.path !== "string" ||
+    typeof model.name !== "string" ||
+    typeof model.last_modified !== "string" ||
+    notebook?.nbformat !== 4 ||
+    !notebook.metadata ||
+    !Array.isArray(notebook.cells) ||
+    !notebook.cells.every(
+      (cell) =>
+        cell &&
+        typeof cell.cell_type === "string" &&
+        (typeof cell.source === "string" ||
+          (Array.isArray(cell.source) &&
+            cell.source.every((line) => typeof line === "string"))) &&
+        (cell.execution_count == null ||
+          Number.isInteger(cell.execution_count)) &&
+        (cell.outputs === undefined || Array.isArray(cell.outputs)),
+    )
+  ) {
+    throw new Error("Поддерживаются ноутбуки в формате Jupyter nbformat 4.");
+  }
+}
+
+async function readNotebook(base: string, path: string, signal?: AbortSignal) {
+  const model = await api<JupyterNotebookModel>(
+    base + "/contents?path=" + encodeURIComponent(path),
+    { signal },
+  );
+  validateNotebook(model);
+  return model;
+}
+
+function withKernel(
+  content: JupyterNotebook,
+  spec: JupyterKernelSpec,
+): JupyterNotebook {
+  return {
+    ...content,
+    metadata: {
+      ...content.metadata,
+      kernelspec: {
+        ...content.metadata.kernelspec,
+        name: spec.name,
+        display_name: spec.displayName,
+        language: "python",
+      },
+    },
+  };
+}
+
+function useNotebookEditor(session: NotebookConnection) {
+  const { scope: transport } = session;
+  const connection = transport.connection;
+  const connectionId = connection?.id ?? "";
+  const scope = useMemo(
+    () => ({
+      active: true,
+      document: null as JupyterNotebookModel | null,
+      savedContent: null as JupyterNotebook | null,
+      version: 0,
+      keys: [] as string[],
+      clipboard: null as JupyterCell | null,
+      deleted: [] as {
+        cell: JupyterCell;
+        key: string;
+        index: number;
+        before?: string;
+        after?: string;
+      }[],
+      connectionId,
+      kernelId: "",
+      kernelGeneration: 0,
+      starting: null as Promise<string> | null,
+      run: null as NotebookRun | null,
+    }),
+    [transport, connectionId],
+  );
+  const [document, renderDocument] = useState<JupyterNotebookModel | null>(
+    null,
+  );
+  const [savedContent, renderSavedContent] = useState<JupyterNotebook | null>(
+    null,
+  );
+  function setSavedContent(content: JupyterNotebook | null) {
+    scope.savedContent = content;
+    renderSavedContent(content);
+  }
+  const version = scope.version;
+  function setDocument(doc: JupyterNotebookModel | null) {
+    scope.document = doc;
+    renderDocument(doc);
+  }
+  function replaceDocument(doc: JupyterNotebookModel | null) {
+    scope.version++;
+    scope.keys =
+      doc && scope.document?.path === doc.path
+        ? refreshedCellKeys(
+            scope.document.content.cells,
+            scope.keys,
+            doc.content.cells,
+          )
+        : (doc?.content.cells.map(() => crypto.randomUUID()) ?? []);
+    scope.deleted = [];
+    setDocument(doc);
+  }
+  const [kernelName, setKernelName] = useState("");
+  const [hasKernel, setHasKernel] = useState(false);
+  const kernelGeneration = scope.kernelGeneration;
+  const [busy, setBusy] = useState("");
+  const [runningCell, setRunningCell] = useState<number | null>(null);
+  const [interrupting, setInterrupting] = useState(false);
+  const [failure, setFailure] = useState<{
+    kind: string;
+    message: string;
+  } | null>(null);
+  const [revision, setRevision] = useState(0);
+  const [checkRemote, setCheckRemote] = useState<{
+    id: string;
+    path: string;
+  } | null>(null);
+  const [remoteNotice, setRemoteNotice] = useState("");
+  const localEditVersion = useRef(0);
+  const operation = useRef<symbol | null>(null);
+  const dirty = Boolean(document && document.content !== savedContent);
+  const base = connection ? connectionPath(connection.id) : "";
+
+  useEffect(() => {
+    scope.active = true;
+    operation.current = null;
+    setBusy("");
+    setFailure(null);
+    setRemoteNotice("");
+    setCheckRemote(null);
+    replaceDocument(null);
+    setSavedContent(null);
+    setRunningCell(null);
+    setHasKernel(false);
+    setInterrupting(false);
+    setKernelName("");
+    return () => {
+      scope.active = false;
+      scope.run = null;
+    };
+  }, [scope]);
+
+  const path = document?.path;
+  const lastModified = document?.last_modified;
+  useEffect(() => {
+    if (
+      !checkRemote ||
+      connection?.id !== checkRemote.id ||
+      path !== checkRemote.path ||
+      busy
+    )
+      return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const editVersion = localEditVersion.current;
+    void readNotebook(base, path, signal)
+      .then((model) => {
+        if (signal.aborted || version !== scope.version) return;
+        if (model.last_modified === lastModified) {
+          setRemoteNotice("");
+        } else if (
+          dirty ||
+          operation.current ||
+          editVersion !== localEditVersion.current
+        ) {
+          setRemoteNotice(
+            "Ноутбук изменён на сервере. В редакторе остаются ваши правки.",
+          );
+        } else {
+          replaceDocument(model);
+          setSavedContent(model.content);
+          setRemoteNotice("");
+        }
+      })
+      .catch((error) => {
+        if (!signal.aborted)
+          setRemoteNotice(
+            "Не удалось загрузить изменения ноутбука. " +
+              (error instanceof Error ? error.message : String(error)),
+          );
+      })
+      .finally(() => {
+        if (!signal.aborted) setCheckRemote(null);
+      });
+    return () => controller.abort();
+  }, [checkRemote, connection?.id, path, lastModified, base, dirty, busy]);
+
+  function onRemoteChange(id: string, change?: JupyterNotebookChange) {
+    if (connection?.id !== id) return;
+    if (!change || change.created) setRevision((current) => current + 1);
+    if (
+      path &&
+      (!change ||
+        (change.path === path && change.lastModified !== lastModified))
+    ) {
+      setCheckRemote({ id, path });
+    }
+  }
+
+  async function reloadRemote() {
+    const document = currentDocument(false);
+    if (
+      !document ||
+      operation.current ||
+      (document.content !== scope.savedContent &&
+        !window.confirm(
+          "Загрузить версию с сервера и заменить несохранённые изменения?",
+        ))
+    )
+      return;
+    return perform("reload", async () => {
+      const model = await readNotebook(base, document.path);
+      if (!scope.active) return;
+      replaceDocument(model);
+      setSavedContent(model.content);
+      setRemoteNotice("");
+      setCheckRemote(null);
+    });
+  }
+
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+
+  function mayReplace() {
+    return (
+      !scope.document ||
+      scope.document.content === scope.savedContent ||
+      window.confirm(
+        "В ноутбуке есть несохранённые изменения. Закрыть его без сохранения?",
+      )
+    );
+  }
+
+  async function perform(
+    kind: string,
+    work: (ticket: symbol) => Promise<void | boolean>,
+  ) {
+    // A restart can replace a hung execution. Other actions wait for the
+    // current request, including an interrupt on its way to the same kernel.
+    const previous = kind === "restart" ? scope.run : null;
+    if (
+      !scope.active ||
+      !transport.active ||
+      transport.busy ||
+      transport.connection?.id !== scope.connectionId ||
+      (operation.current && operation.current !== previous?.ticket)
+    )
+      return false;
+    const ticket = Symbol(kind);
+    transport.failure = null;
+    operation.current = ticket;
+    setBusy(kind);
+    setFailure(null);
+    try {
+      const completed = await work(ticket);
+      return (
+        scope.active && operation.current === ticket && completed !== false
+      );
+    } catch (e) {
+      if (scope.active && operation.current === ticket)
+        setFailure({
+          kind,
+          message: e instanceof Error ? e.message : String(e),
+        });
+      return false;
+    } finally {
+      if (scope.active && operation.current === ticket) {
+        if (previous && scope.run === previous) {
+          // A failed restart leaves the old execution in control until its
+          // reply arrives. The operator can interrupt it or retry the restart.
+          operation.current = previous.ticket;
+          setBusy(previous.kind);
+          setInterrupting(previous.interrupt !== null);
+        } else {
+          operation.current = null;
+          setBusy("");
+          setRunningCell(null);
+          setInterrupting(false);
+        }
+      }
+    }
+  }
+
+  async function ensureKernel(path: string, name: string) {
+    if (scope.kernelId) return scope.kernelId;
+    if (!scope.starting) {
+      const connectionId = scope.connectionId;
+      scope.starting = api<{ id: string }>(
+        base + "/kernels",
+        post({ name, path }),
+      )
+        .then((kernel) => {
+          if (
+            scope.active &&
+            connectionId &&
+            scope.connectionId === connectionId
+          ) {
+            scope.kernelId = kernel.id;
+            setHasKernel(true);
+          }
+          return kernel.id;
+        })
+        .finally(() => {
+          scope.starting = null;
+        });
+    }
+    return scope.starting;
+  }
+
+  function currentRuntime() {
+    return (
+      scope.active &&
+      transport.active &&
+      !transport.busy &&
+      scope.version === version &&
+      scope.kernelGeneration === kernelGeneration &&
+      transport.connection?.id === scope.connectionId
+    );
+  }
+
+  async function complete(
+    code: string,
+    cursorPos: number,
+    explicit: boolean,
+    signal: AbortSignal,
+  ) {
+    if (
+      !document ||
+      !kernelName ||
+      !currentRuntime() ||
+      operation.current ||
+      signal.aborted ||
+      (!explicit && !scope.kernelId)
+    )
+      return null;
+    const kernel = await ensureKernel(document.path, kernelName);
+    if (
+      !currentRuntime() ||
+      scope.kernelId !== kernel ||
+      operation.current ||
+      signal.aborted
+    )
+      return null;
+    const reply = await api<JupyterCompletion>(
+      base + "/kernels/" + encodeURIComponent(kernel) + "/complete",
+      { ...post({ code, cursorPos }), signal },
+    );
+    return currentRuntime() &&
+      scope.kernelId === kernel &&
+      !operation.current &&
+      !signal.aborted
+      ? reply
+      : null;
+  }
+
+  async function releaseKernel() {
+    // An explicit completion may have requested the first kernel just before a
+    // notebook or kernel switch. Release that kernel before changing documents.
+    if (scope.starting) await scope.starting.catch(() => {});
+    if (!scope.kernelId) return;
+    await api(`${base}/kernels/${encodeURIComponent(scope.kernelId)}`, {
+      method: "DELETE",
+    });
+    scope.kernelId = "";
+    if (scope.active) setHasKernel(false);
+  }
+
+  async function closeNotebook() {
+    if (!currentDocument(false) || !mayReplace()) return false;
+    return perform("close", async () => {
+      await releaseKernel();
+      if (!scope.active) return;
+      replaceDocument(null);
+      setSavedContent(null);
+      setRemoteNotice("");
+      setCheckRemote(null);
+      setKernelName("");
+    });
+  }
+
+  async function loadNotebook(path: string, create = false) {
+    if (!connection || operation.current) return false;
+    if (!create && document?.path === path) return true;
+    if (!mayReplace()) return false;
+    return perform(create ? "create" : "open", async () => {
+      const model = create
+        ? await api<JupyterNotebookModel>(base + "/contents", post({ path }))
+        : await readNotebook(base, path);
+
+      if (create && scope.active) setRevision((value) => value + 1);
+      if (create) validateNotebook(model);
+      if (!scope.active) return;
+      await releaseKernel();
+      if (!scope.active) return;
+      replaceDocument(model);
+      setSavedContent(model.content);
+      setRemoteNotice("");
+      setCheckRemote(null);
+      const preferred = model.content.metadata.kernelspec?.name;
+      setKernelName(
+        connection.kernels.find((spec) => spec.name === preferred)?.name ??
+          connection.kernels[0]?.name ??
+          "",
+      );
+    });
+  }
+
+  async function chooseKernel(name: string) {
+    const document = currentDocument(false);
+    const spec = connection?.kernels.find((item) => item.name === name);
+    if (!document || !spec || !currentRuntime()) return false;
+    if (name === kernelName) return true;
+    if (
+      scope.kernelId &&
+      !window.confirm("Сменить ядро? Переменные текущего ядра будут потеряны.")
+    )
+      return false;
+    return perform("kernel", async () => {
+      scope.kernelGeneration++;
+      await releaseKernel();
+      if (!scope.active) return;
+      setKernelName(name);
+      if (document.writable !== false) {
+        setDocument({
+          ...document,
+          content: withKernel(document.content, spec),
+        });
+      }
+    });
+  }
+
+  // Keep the command target synchronous: a keyboard chord or a run-followed-by-
+  // insert may issue two operations before React commits the next render.
+  function currentDocument(writable = true) {
+    const doc = scope.document;
+    if (
+      !doc ||
+      !scope.active ||
+      !transport.active ||
+      transport.busy ||
+      transport.connection?.id !== scope.connectionId ||
+      scope.version !== version ||
+      operation.current ||
+      (writable && doc.writable === false)
+    )
+      return null;
+    return doc;
+  }
+  function setCells(
+    doc: JupyterNotebookModel,
+    cells: JupyterCell[],
+    keys = scope.keys,
+  ) {
+    localEditVersion.current++;
+    scope.keys = keys;
+    setDocument({ ...doc, content: { ...doc.content, cells } });
+  }
+  function editCell(index: number, source: string) {
+    const doc = currentDocument(),
+      cell = doc?.content.cells[index];
+    if (!doc || !cell || sourceText(cell.source) === source) return;
+    const cells = [...doc.content.cells];
+    cells[index] = clearCellOutput({ ...cell, source });
+    setCells(doc, cells);
+  }
+  function insertCell(index: number, template?: JupyterCell) {
+    const doc = currentDocument();
+    if (
+      !doc ||
+      !Number.isInteger(index) ||
+      index < 0 ||
+      index > doc.content.cells.length
+    )
+      return false;
+    const cells = [...doc.content.cells],
+      keys = [...scope.keys];
+    cells.splice(index, 0, newCell(doc.content.nbformat_minor, template));
+    keys.splice(index, 0, crypto.randomUUID());
+    setCells(doc, cells, keys);
+    return true;
+  }
+  function addCell() {
+    return insertCell(scope.document?.content.cells.length ?? 0);
+  }
+  function deleteCell(index: number) {
+    const doc = currentDocument(),
+      cell = doc?.content.cells[index];
+    if (!doc || !cell) return false;
+    const cells = [...doc.content.cells],
+      keys = [...scope.keys];
+    scope.deleted.push({
+      cell,
+      index,
+      key: keys[index],
+      before: keys[index - 1],
+      after: keys[index + 1],
+    });
+    if (scope.deleted.length > 32) scope.deleted.shift();
+    cells.splice(index, 1);
+    keys.splice(index, 1);
+    setCells(doc, cells, keys);
+    return true;
+  }
+  function undoDeleteCell() {
+    const doc = currentDocument();
+    if (!doc) return null;
+    const last = scope.deleted.pop();
+    if (!last) return null;
+    const cells = [...doc.content.cells],
+      keys = [...scope.keys];
+    const after = last.after ? keys.indexOf(last.after) : -1,
+      before = last.before ? keys.indexOf(last.before) : -1;
+    const index =
+      after >= 0
+        ? after
+        : before >= 0
+          ? before + 1
+          : Math.min(last.index, cells.length);
+    cells.splice(index, 0, last.cell);
+    keys.splice(index, 0, last.key);
+    setCells(doc, cells, keys);
+    return index;
+  }
+  function copyCell(index: number) {
+    const cell = currentDocument(false)?.content.cells[index];
+    if (!cell) return false;
+    scope.clipboard = structuredClone(cell);
+    return true;
+  }
+  function cutCell(index: number) {
+    return !!currentDocument() && copyCell(index) && deleteCell(index);
+  }
+  function pasteCell(index: number, clipboardText?: string) {
+    const cell = scope.clipboard;
+    if (
+      !cell ||
+      (clipboardText !== undefined && clipboardText !== sourceText(cell.source))
+    )
+      return false;
+    return insertCell(index, cell);
+  }
+  function changeCellType(index: number, type: "code" | "markdown") {
+    const doc = currentDocument(),
+      cell = doc?.content.cells[index];
+    if (!doc || !cell) return false;
+    if (cell.cell_type !== type) {
+      const cells = [...doc.content.cells];
+      cells[index] = asCellType(cell, type);
+      setCells(doc, cells);
+    }
+    return true;
+  }
+  function moveCell(index: number, direction: -1 | 1) {
+    const doc = currentDocument(),
+      to = index + direction;
+    if (!doc?.content.cells[index] || !doc.content.cells[to]) return false;
+    const cells = [...doc.content.cells],
+      keys = [...scope.keys];
+    [cells[index], cells[to]] = [cells[to], cells[index]];
+    [keys[index], keys[to]] = [keys[to], keys[index]];
+    setCells(doc, cells, keys);
+    return true;
+  }
+  function splitCell(index: number, pos: number) {
+    const doc = currentDocument(),
+      cell = doc?.content.cells[index];
+    if (!doc || !cell) return false;
+    const split = splitNotebookCell(cell, doc.content.nbformat_minor, pos);
+    if (!split) return false;
+    const cells = [...doc.content.cells],
+      keys = [...scope.keys];
+    cells.splice(index, 1, ...split);
+    keys.splice(index + 1, 0, crypto.randomUUID());
+    setCells(doc, cells, keys);
+    return true;
+  }
+  function mergeCellBelow(index: number) {
+    const doc = currentDocument(),
+      first = doc?.content.cells[index],
+      second = doc?.content.cells[index + 1];
+    if (!doc || !first || !second) return false;
+    const merged = mergedCell(first, second);
+    if (!merged) {
+      setFailure({
+        kind: "cells",
+        message:
+          "Ячейки содержат разные вложения с одинаковым именем. Переименуйте вложение перед объединением.",
+      });
+      return false;
+    }
+    const cells = [...doc.content.cells],
+      keys = [...scope.keys];
+    cells.splice(index, 2, merged);
+    keys.splice(index + 1, 1);
+    setCells(doc, cells, keys);
+    return true;
+  }
+  async function runCells(onlyIndex?: number) {
+    const doc = currentDocument(false);
+    if (!doc || !kernelName || !connection || !currentRuntime()) return false;
+    const indices =
+      onlyIndex === undefined
+        ? doc.content.cells.flatMap((cell, index) =>
+            cell.cell_type === "code" ? [index] : [],
+          )
+        : doc.content.cells[onlyIndex]?.cell_type === "code"
+          ? [onlyIndex]
+          : [];
+    if (!indices.length) return false;
+    const kind = onlyIndex === undefined ? "runAll" : "execute";
+    return perform(kind, async (ticket) => {
+      const run: NotebookRun = {
+        kind,
+        ticket,
+        stopped: false,
+        executing: false,
+        interrupt: null,
+      };
+      scope.run = run;
+      setRunningCell(indices[0]);
+      try {
+        const kernel = await ensureKernel(doc.path, kernelName);
+        const ownsKernel = () =>
+          currentRuntime() &&
+          kernel === scope.kernelId &&
+          operation.current === ticket &&
+          scope.run === run;
+        const spec = connection.kernels.find(
+          (item) => item.name === kernelName,
+        );
+        let content = spec ? withKernel(doc.content, spec) : doc.content;
+        for (const index of indices) {
+          if (run.stopped || !ownsKernel()) return false;
+          setRunningCell(index);
+          run.executing = true;
+          const result = await api<JupyterExecution>(
+            `${base}/kernels/${encodeURIComponent(kernel)}/execute`,
+            post({ code: sourceText(content.cells[index].source) }),
+          );
+          run.executing = false;
+          // A refused restart leaves this result valid. Wait until perform()
+          // has restored the old ticket or confirmed the new generation.
+          if (run.restart) await run.restart;
+          if (!ownsKernel()) return false;
+          const cells = [...content.cells];
+          cells[index] = {
+            ...cells[index],
+            outputs: result.outputs,
+            execution_count: result.executionCount,
+          };
+          content = { ...content, cells };
+          setDocument({ ...doc, content });
+          if (doc.writable === false) setSavedContent(content);
+          if (run.stopped) return false;
+          if (kind === "runAll" && jupyterExecutionFailed(result)) {
+            throw new Error(
+              `Выполнение остановлено из-за ошибки в ячейке ${index + 1}.`,
+            );
+          }
+        }
+        return true;
+      } finally {
+        run.executing = false;
+        if (run.interrupt) await run.interrupt;
+        if (scope.run === run) scope.run = null;
+      }
+    });
+  }
+
+  async function interrupt(): Promise<boolean> {
+    const run = scope.run;
+    if (!currentRuntime() || !run || operation.current !== run.ticket)
+      return false;
+    if (run.interrupt) return run.interrupt;
+    run.stopped = true;
+    setInterrupting(true);
+    if (!run.executing) return true;
+    run.interrupt = api(
+      `${base}/kernels/${encodeURIComponent(scope.kernelId)}/interrupt`,
+      { method: "POST" },
+    )
+      .then(() => true)
+      .catch((e) => {
+        run.interrupt = null;
+        if (
+          scope.active &&
+          scope.run === run &&
+          operation.current === run.ticket
+        ) {
+          setInterrupting(false);
+          setFailure({
+            kind: "interrupt",
+            message: e instanceof Error ? e.message : String(e),
+          });
+        }
+        return false;
+      });
+    return run.interrupt;
+  }
+
+  async function restartKernel() {
+    const kernel = scope.kernelId;
+    const run = scope.run;
+    if (
+      !kernel ||
+      !currentRuntime() ||
+      (run && operation.current !== run.ticket)
+    )
+      return false;
+    const restart = perform("restart", async () => {
+      if (run) {
+        run.stopped = true;
+        if (run.interrupt) await run.interrupt;
+      }
+      if (!scope.active || scope.kernelId !== kernel) return false;
+      await api(`${base}/kernels/${encodeURIComponent(kernel)}/restart`, {
+        method: "POST",
+      });
+      scope.kernelGeneration++;
+      if (scope.run === run) scope.run = null;
+    });
+    if (run) run.restart = restart;
+    return restart;
+  }
+
+  async function shutdownKernel() {
+    if (!scope.kernelId || !currentRuntime()) return false;
+    return perform("shutdown", async () => {
+      scope.kernelGeneration++;
+      await releaseKernel();
+    });
+  }
+
+  async function save() {
+    const document = currentDocument();
+    if (!document || document.writable === false || operation.current)
+      return false;
+    if (document.content === scope.savedContent) return true;
+    return perform("save", async () => {
+      const result = await api<{ lastModified: string }>(base + "/contents", {
+        method: "PUT",
+        body: JSON.stringify({
+          path: document.path,
+          content: document.content,
+          expectedLastModified: document.last_modified,
+        }),
+      });
+      if (!scope.active) return;
+      setDocument({ ...document, last_modified: result.lastModified });
+      setSavedContent(document.content);
+    });
+  }
+
+  return {
+    connection,
+    document,
+    busy: transport.busy || busy,
+    error: transport.failure?.message ?? failure?.message ?? "",
+    errorKind: transport.failure?.kind ?? failure?.kind,
+    dirty,
+    revision,
+    remoteNotice,
+    onRemoteChange,
+    reloadRemote,
+    kernelName,
+    hasKernel,
+    runningCell,
+    interrupting,
+    connectionStatus: () => ({
+      busy: !!operation.current,
+      dirtyPath:
+        scope.document && scope.document.content !== scope.savedContent
+          ? scope.document.path
+          : undefined,
+    }),
+    closeNotebook,
+    openNotebook: (path: string) => loadNotebook(path),
+    createNotebook: (directory: string) => loadNotebook(directory, true),
+    chooseKernel,
+    complete,
+    editCell,
+    addCell,
+    insertCell,
+    deleteCell,
+    undoDeleteCell,
+    changeCellType,
+    copyCell,
+    cutCell,
+    pasteCell,
+    moveCell,
+    mergeCellBelow,
+    splitCell,
+    cellKeys: scope.keys,
+    canUndoDelete: scope.deleted.length > 0,
+    runCell: (index: number) => runCells(index),
+    runAllCells: () => runCells(),
+    restartKernel,
+    shutdownKernel,
+    save,
+    interrupt,
+  };
+}
+
+function withConnection(
+  editor: ReturnType<typeof useNotebookEditor>,
+  session: NotebookConnection,
+  editors: ReturnType<typeof useNotebookEditor>[],
+) {
+  const { connectionStatus, ...workspace } = editor;
+  return {
+    ...workspace,
+    canDisconnect:
+      !session.scope.busy &&
+      !editors.some((slot) => slot.connectionStatus().busy),
+    revision: editors.reduce((revision, slot) => revision + slot.revision, 0),
+    connect: session.connect,
+    disconnect: () =>
+      workspace.connection?.id === session.scope.connection?.id
+        ? session.disconnect(editors.map((slot) => slot.connectionStatus()))
+        : Promise.resolve(false),
+  };
+}
+
+export function useJupyterNotebook(workspaceId: string) {
+  const session = useJupyterConnection(workspaceId);
+  const editor = useNotebookEditor(session);
+  return withConnection(editor, session, [editor]);
+}
+
+export function useJupyterNotebooks(workspaceId: string) {
+  const session = useJupyterConnection(workspaceId);
+  const left = useNotebookEditor(session);
+  const right = useNotebookEditor(session);
+  const editors = [left, right];
+  return [
+    withConnection(left, session, editors),
+    withConnection(right, session, editors),
+  ] as const;
+}
+
+export type NotebookWorkspace = ReturnType<typeof useJupyterNotebook>;

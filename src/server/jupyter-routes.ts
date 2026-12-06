@@ -1,0 +1,136 @@
+import { z } from "zod";
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import { connectionInput, JUPYTER_MAX_BYTES } from "./jupyter-ssh.js";
+import { JupyterService } from "./jupyter-service.js";
+import { createJupyterAgentService } from "./jupyter-agent.js";
+
+const pathInput = z.string().max(4096);
+const notebookPath = pathInput.refine(
+  (path) => path.endsWith(".ipynb"),
+  "Выберите файл .ipynb.",
+);
+export function registerJupyterRoutes(
+  app: FastifyInstance,
+  need: (req: FastifyRequest) => void,
+) {
+  const root = "/api/jupyter/connections",
+    base = root + "/:id";
+  const runtime = new JupyterService();
+  const agent = createJupyterAgentService(runtime);
+  const reap = setInterval(() => runtime.reapIdle(), 60_000).unref();
+  app.addHook("onClose", async () => {
+    clearInterval(reap);
+    await runtime.close();
+  });
+  function params(req: FastifyRequest) {
+    need(req);
+    return req.params as { id: string; kid: string };
+  }
+  app.post(root, async (req) => {
+    need(req);
+    return runtime.connect(connectionInput.parse(req.body));
+  });
+  app.delete(base, async (req) => {
+    await runtime.disconnect(params(req).id);
+    return { ok: true };
+  });
+  app.get(base + "/contents", async (req) => {
+    const { id } = params(req),
+      { path } = z.object({ path: pathInput.default("") }).parse(req.query);
+    return runtime.getContents(id, path);
+  });
+  app.get(base + "/search", async (req, reply) => {
+    const { id } = params(req);
+    const { q, path, excludePath } = z
+      .object({
+        q: z.string().trim().min(1).max(200),
+        path: pathInput.default(""),
+        excludePath: notebookPath.optional(),
+      })
+      .parse(req.query);
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    reply.raw.once("close", cancel);
+    try {
+      return await runtime.searchNotebooks(
+        id,
+        q,
+        path,
+        excludePath,
+        controller.signal,
+      );
+    } finally {
+      reply.raw.off("close", cancel);
+    }
+  });
+  app.post(base + "/contents", async (req) => {
+    const { id } = params(req),
+      { path } = z.object({ path: pathInput }).parse(req.body);
+    return runtime.createNotebook(id, path);
+  });
+  app.put(base + "/contents", { bodyLimit: JUPYTER_MAX_BYTES }, async (req) => {
+    const { id } = params(req);
+    const { path, content, expectedLastModified } = z
+      .object({
+        path: notebookPath,
+        content: z
+          .object({ cells: z.array(z.unknown()), nbformat: z.literal(4) })
+          .passthrough(),
+        expectedLastModified: z.string().min(1).max(128),
+      })
+      .parse(req.body);
+    return runtime.saveNotebook(id, path, content, expectedLastModified);
+  });
+  app.post(base + "/kernels", async (req) => {
+    const { id } = params(req),
+      { name, path } = z
+        .object({ name: z.string().min(1).max(255), path: notebookPath })
+        .parse(req.body);
+    return runtime.startKernel(id, name, path);
+  });
+  app.post(base + "/kernels/:kid/execute", async (req) => {
+    const { id, kid } = params(req),
+      { code } = z
+        .object({ code: z.string().max(1024 * 1024) })
+        .parse(req.body);
+    return runtime.execute(id, kid, code);
+  });
+  app.post(base + "/kernels/:kid/complete", async (req, reply) => {
+    const { id, kid } = params(req),
+      { code, cursorPos } = z
+        .object({
+          code: z.string().max(256 * 1024),
+          cursorPos: z.number().int().nonnegative(),
+        })
+        .parse(req.body);
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    reply.raw.once("close", cancel);
+    try {
+      return await runtime.complete(
+        id,
+        kid,
+        code,
+        cursorPos,
+        controller.signal,
+      );
+    } finally {
+      reply.raw.off("close", cancel);
+    }
+  });
+  app.post(base + "/kernels/:kid/interrupt", async (req) => {
+    const { id, kid } = params(req);
+    await runtime.interrupt(id, kid);
+    return { ok: true };
+  });
+  app.delete(base + "/kernels/:kid", async (req) => {
+    const { id, kid } = params(req);
+    await runtime.closeKernel(id, kid);
+    return { ok: true };
+  });
+  app.post(base + "/kernels/:kid/restart", async (req) => {
+    const { id, kid } = params(req);
+    return runtime.restartKernel(id, kid);
+  });
+  return agent;
+}

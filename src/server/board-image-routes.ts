@@ -22,6 +22,41 @@ const inputSchema = z
   })
   .strict();
 
+export function storeBoardImage(
+  store: ProjectStore,
+  payload: unknown,
+): BoardImage {
+  const input = inputSchema.parse(payload);
+  const prefix = `data:${input.mimeType};base64,`;
+  if (!input.dataUrl.startsWith(prefix))
+    throw problem(400, "Некорректное изображение", "INVALID_BOARD_IMAGE");
+  const encoded = input.dataUrl.slice(prefix.length);
+  const bytes = Buffer.from(encoded, "base64");
+  if (
+    !bytes.length ||
+    bytes.length > BOARD_IMAGE_MAX_BYTES ||
+    bytes.toString("base64") !== encoded ||
+    !validImage(bytes, input.mimeType)
+  )
+    throw problem(
+      400,
+      "Нужно изображение PNG, JPEG, GIF или WebP до 5 МиБ",
+      "INVALID_BOARD_IMAGE",
+    );
+  const id = createHash("sha256").update(bytes).digest("hex");
+  // Content-addressed project assets survive copying, undo and board deletion.
+  store.db.query(
+    "INSERT OR IGNORE INTO board_images(id,mime_type,bytes) VALUES(?1,?2,?3)",
+    [id, input.mimeType, bytes],
+  );
+  return {
+    id,
+    name: input.name,
+    mimeType: input.mimeType,
+    size: bytes.length,
+  } satisfies BoardImage;
+}
+
 export function registerBoardImageRoutes(
   app: FastifyInstance,
   store: ProjectStore,
@@ -32,35 +67,7 @@ export function registerBoardImageRoutes(
     { bodyLimit: Math.ceil(BOARD_IMAGE_MAX_BYTES / 3) * 4 + 4096 },
     async (req) => {
       need(req);
-      const input = inputSchema.parse(req.body);
-      const prefix = `data:${input.mimeType};base64,`;
-      if (!input.dataUrl.startsWith(prefix))
-        throw problem(400, "Некорректное изображение", "INVALID_BOARD_IMAGE");
-      const encoded = input.dataUrl.slice(prefix.length);
-      const bytes = Buffer.from(encoded, "base64");
-      if (
-        !bytes.length ||
-        bytes.length > BOARD_IMAGE_MAX_BYTES ||
-        bytes.toString("base64") !== encoded ||
-        !validImage(bytes, input.mimeType)
-      )
-        throw problem(
-          400,
-          "Нужно изображение PNG, JPEG, GIF или WebP до 5 МиБ",
-          "INVALID_BOARD_IMAGE",
-        );
-      const id = createHash("sha256").update(bytes).digest("hex");
-      // Content-addressed project assets survive copying, undo and board deletion.
-      store.db.query(
-        "INSERT OR IGNORE INTO board_images(id,mime_type,bytes) VALUES(?1,?2,?3)",
-        [id, input.mimeType, bytes],
-      );
-      return {
-        id,
-        name: input.name,
-        mimeType: input.mimeType,
-        size: bytes.length,
-      } satisfies BoardImage;
+      return storeBoardImage(store, req.body);
     },
   );
   app.get("/api/board-images/:id", async (req, reply) => {
