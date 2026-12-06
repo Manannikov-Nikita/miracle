@@ -12,6 +12,7 @@ import {
   type JupyterTunnel,
 } from "./jupyter-ssh.js";
 import { completeRemoteCell, executeRemoteCell } from "./jupyter-kernel.js";
+import { searchRemoteNotebooks } from "./jupyter-search.js";
 
 const specs = z.object({
   kernelspecs: z.record(
@@ -43,6 +44,7 @@ interface MutationReceipt {
   done: boolean;
 }
 interface Connection {
+  search?: AbortController;
   receipts: Map<string, MutationReceipt>;
   sshHost: string;
   tunnel: JupyterTunnel;
@@ -120,6 +122,7 @@ export class JupyterService {
     const item = this.connections.get(id);
     if (!item) return;
     this.connections.delete(id);
+    item.search?.abort();
     for (const kernel of item.kernels.values()) kernel.completion?.abort();
     try {
       await Promise.allSettled(item.starting);
@@ -144,6 +147,31 @@ export class JupyterService {
   }
   getContents(connectionId: string, path: string) {
     return this.connection(connectionId).tunnel.json(contentsPath(path));
+  }
+  async searchNotebooks(
+    connectionId: string,
+    query: string,
+    path: string,
+    excludePath: string | undefined,
+    signal: AbortSignal,
+  ) {
+    const item = this.connection(connectionId);
+    item.search?.abort();
+    const search = new AbortController();
+    item.search = search;
+    try {
+      return await searchRemoteNotebooks(
+        item.tunnel,
+        connectionId,
+        item.sshHost,
+        query,
+        path,
+        excludePath,
+        AbortSignal.any([search.signal, signal]),
+      );
+    } finally {
+      if (item.search === search) item.search = undefined;
+    }
   }
   async createNotebook(connectionId: string, path: string) {
     const item = this.connection(connectionId);

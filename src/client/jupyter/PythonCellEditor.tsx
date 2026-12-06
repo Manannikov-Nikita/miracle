@@ -2,6 +2,8 @@ import { useLayoutEffect, useRef } from "react";
 import {
   acceptCompletion,
   autocompletion,
+  closeBrackets,
+  closeBracketsKeymap,
   closeCompletion,
   completionKeymap,
   type CompletionSource,
@@ -11,9 +13,13 @@ import {
   history,
   historyKeymap,
   indentWithTab,
+  redo,
+  toggleLineComment,
+  undo,
 } from "@codemirror/commands";
 import {
   bracketMatching,
+  indentOnInput,
   indentUnit,
   syntaxHighlighting,
 } from "@codemirror/language";
@@ -132,7 +138,9 @@ export function PythonCellEditor(props: PythonCellProps) {
         python(),
         syntaxHighlighting(classHighlighter),
         indentUnit.of("    "),
+        indentOnInput(),
         bracketMatching(),
+        closeBrackets(),
         history(),
         EditorView.lineWrapping,
         access.of(accessMode(latest.current.readOnly, latest.current.label)),
@@ -177,9 +185,35 @@ export function PythonCellEditor(props: PythonCellProps) {
         keymap.of([
           { key: "Tab", run: acceptCompletion },
           ...completionKeymap,
+          ...closeBracketsKeymap,
           indentWithTab,
           ...historyKeymap,
           ...defaultKeymap,
+          {
+            // Some layouts report a translated key and no legacy keyCode.
+            any(editor, event) {
+              if (
+                event.isComposing ||
+                event.altKey ||
+                !(event.ctrlKey || event.metaKey)
+              )
+                return false;
+              if (event.code === "Slash" && !event.shiftKey)
+                return toggleLineComment(editor);
+              const letter = /^[a-z]$/i.test(event.key)
+                ? event.key.toLowerCase()
+                : "";
+              if (event.code === "KeyZ" && (!letter || letter === "z"))
+                return event.shiftKey ? redo(editor) : undo(editor);
+              if (
+                event.code === "KeyY" &&
+                (!letter || letter === "y") &&
+                !event.shiftKey
+              )
+                return redo(editor);
+              return false;
+            },
+          },
         ]),
         EditorView.updateListener.of((update) => {
           if (

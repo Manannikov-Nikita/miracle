@@ -233,9 +233,11 @@ export async function searchWorkspace(
       const group: SearchGroupKey =
         extension === ".sql"
           ? "sql"
-          : [".md", ".markdown", ".mdx"].includes(extension)
-            ? "markdown"
-            : "files";
+          : extension === ".ipynb"
+            ? "notebooks"
+            : [".md", ".markdown", ".mdx"].includes(extension)
+              ? "markdown"
+              : "files";
       const base: SearchResult = {
         key: `file:${file.path}`,
         group,

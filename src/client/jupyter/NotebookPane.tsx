@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -12,13 +13,20 @@ import {
   FloppyDisk,
   Keyboard,
   Notebook,
+  PencilSimple,
   Play,
   Plus,
   Stop,
   X,
 } from "@phosphor-icons/react";
+import { EditorView } from "@codemirror/view";
+import {
+  resolveSearchMatch,
+  type NotebookSearchNavigation,
+} from "../../shared/workspace-search";
 import { IconButton, Modal, Spinner } from "../components/UI";
 import { NotebookOutputs } from "./NotebookOutputs";
+import { NotebookMarkdown } from "./NotebookMarkdown";
 import { PythonCellEditor } from "./PythonCellEditor";
 import { sourceText, type NotebookWorkspace } from "./useJupyterNotebook";
 import {
@@ -36,11 +44,15 @@ export function NotebookPane({
   active,
   onSelect,
   children,
+  searchNavigation,
+  onSearchHandled,
 }: {
   workspace: NotebookWorkspace;
   active: boolean;
   onSelect: (notebook: boolean) => void;
   children: ReactNode;
+  searchNavigation?: NotebookSearchNavigation;
+  onSearchHandled?: (requestId: string, missing: boolean) => void;
 }) {
   const [help, setHelp] = useState(false);
   const helpTrigger = useRef<HTMLElement | null>(null);
@@ -182,6 +194,8 @@ export function NotebookPane({
             key={connection.id + ":" + document.path}
             workspace={workspace}
             onHelp={openHelp}
+            searchNavigation={searchNavigation}
+            onSearchHandled={onSearchHandled}
           />
           <Modal
             open={help}
@@ -211,11 +225,18 @@ export function NotebookPane({
 interface NotebookCellsProps {
   workspace: NotebookWorkspace;
   onHelp: () => void;
+  searchNavigation?: NotebookSearchNavigation;
+  onSearchHandled?: (requestId: string, missing: boolean) => void;
 }
 
 type ClipboardCommand = "copy" | "cut" | "pasteBefore" | "pasteAfter";
 
-function NotebookCells({ workspace, onHelp }: NotebookCellsProps) {
+function NotebookCells({
+  workspace,
+  onHelp,
+  searchNavigation,
+  onSearchHandled,
+}: NotebookCellsProps) {
   const notebook = workspace.document!;
   const cells = notebook.content.cells;
   const keys = workspace.cellKeys;
@@ -225,6 +246,7 @@ function NotebookCells({ workspace, onHelp }: NotebookCellsProps) {
   const [focusRequest, requestFocus] = useState<{
     index: number;
     edit: boolean;
+    range?: { start: number; end: number };
   } | null>({ index: 0, edit: false });
   const group = useRef<HTMLDivElement>(null);
   const pendingClipboard = useRef<{
@@ -234,7 +256,51 @@ function NotebookCells({ workspace, onHelp }: NotebookCellsProps) {
   const pendingDelete = useRef<{ key: string; time: number } | null>(null);
   const latest = useRef(workspace);
   latest.current = workspace;
+  const openLinkedNotebook = useCallback((path: string) => {
+    void latest.current.openNotebook(path);
+  }, []);
+  const markdownLocation = {
+    path: notebook.path,
+    connectionId: workspace.connection!.id,
+    onOpen: openLinkedNotebook,
+  };
   const writable = !workspace.busy && notebook.writable !== false;
+
+  const lastSearch = useRef("");
+  useEffect(() => {
+    if (!searchNavigation || lastSearch.current === searchNavigation.requestId)
+      return;
+    const { requestId, target } = searchNavigation;
+    lastSearch.current = requestId;
+    const index = target.cellKey
+      ? keys.indexOf(target.cellKey)
+      : target.cellId
+        ? cells.findIndex((cell) => cell.id === target.cellId)
+        : (target.cellIndex ?? selected);
+    const range =
+      target.match && cells[index]
+        ? resolveSearchMatch(sourceText(cells[index].source), target.match)
+        : undefined;
+    const missing =
+      target.path !== notebook.path ||
+      target.connectionId !== workspace.connection?.id ||
+      (target.match !== undefined && !range) ||
+      (!target.cellKey &&
+        !target.cellId &&
+        target.cellIndex !== undefined &&
+        target.lastModified !== notebook.last_modified);
+    if (!missing) requestFocus({ index, edit: Boolean(range), range });
+    onSearchHandled?.(requestId, missing);
+  }, [
+    searchNavigation,
+    keys,
+    selected,
+    cells,
+    notebook.path,
+    notebook.last_modified,
+    workspace.connection?.id,
+    onSearchHandled,
+  ]);
 
   function focus(index: number, edit = false) {
     requestFocus({ index: Math.max(0, index), edit });
@@ -249,6 +315,18 @@ function NotebookCells({ workspace, onHelp }: NotebookCellsProps) {
       ? article?.querySelector<HTMLElement>(".cm-content, textarea")
       : article;
     (target ?? group.current)?.focus();
+    if (target && focusRequest.range) {
+      const { start, end } = focusRequest.range;
+      if (target instanceof HTMLTextAreaElement) {
+        target.setSelectionRange(start, end);
+      } else {
+        EditorView.findFromDOM(target)?.dispatch({
+          selection: { anchor: start, head: end },
+          scrollIntoView: true,
+        });
+      }
+      article?.scrollIntoView?.({ block: "nearest" });
+    }
     requestFocus(null);
   }, [focusRequest, keys]);
 
@@ -264,7 +342,10 @@ function NotebookCells({ workspace, onHelp }: NotebookCellsProps) {
     );
     const originKey = current.cellKeys[index];
     if (cell.cell_type === "code" && !(await current.runCell(index))) return;
-    if (mode === "stay") return;
+    if (mode === "stay") {
+      if (cell.cell_type === "markdown") focus(index);
+      return;
+    }
     // A long-running cell must not pull focus back from the board or a different cell.
     if (
       !origin?.isConnected ||
@@ -276,6 +357,7 @@ function NotebookCells({ workspace, onHelp }: NotebookCellsProps) {
     if (mode === "next" && index + 1 < length) focus(index + 1);
     else if (latest.current.document?.writable !== false)
       insert(index + 1, true);
+    else if (cell.cell_type === "markdown") focus(index);
   }
   function split(index: number, position: number) {
     if (workspace.splitCell(index, position)) focus(index + 1, true);
@@ -487,7 +569,13 @@ function NotebookCells({ workspace, onHelp }: NotebookCellsProps) {
       onBlurCapture={(event) => {
         pendingClipboard.current = null;
         pendingDelete.current = null;
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null))
+        if (
+          !event.currentTarget.contains(event.relatedTarget as Node | null) &&
+          !(
+            event.relatedTarget instanceof Element &&
+            event.relatedTarget.closest(".workspace-search-dialog")
+          )
+        )
           setEditing(false);
       }}
     >
@@ -496,6 +584,13 @@ function NotebookCells({ workspace, onHelp }: NotebookCellsProps) {
         const title = notebook.name + " · ячейка " + (index + 1);
         const source = sourceText(cell.source);
         const isSelected = index === selected;
+        const markdown = cell.cell_type === "markdown";
+        const showMarkdown =
+          markdown &&
+          !(focusRequest
+            ? focusRequest.edit &&
+              index === Math.min(focusRequest.index, keys.length - 1)
+            : isSelected && editing);
         return (
           <article
             className="jupyter-cell"
@@ -520,6 +615,15 @@ function NotebookCells({ workspace, onHelp }: NotebookCellsProps) {
                 )
               )
                 event.currentTarget.focus();
+            }}
+            onDoubleClick={(event) => {
+              if (
+                showMarkdown &&
+                event.target instanceof Element &&
+                event.target.closest(".jupyter-markdown") &&
+                !event.target.closest("a,button")
+              )
+                focus(index, true);
             }}
           >
             <div className="jupyter-cell-heading">
@@ -552,6 +656,25 @@ function NotebookCells({ workspace, onHelp }: NotebookCellsProps) {
                   </IconButton>
                 </>
               )}
+              {markdown && (
+                <IconButton
+                  label={
+                    (showMarkdown
+                      ? "Редактировать Markdown "
+                      : "Показать Markdown ") +
+                    (index + 1)
+                  }
+                  disabled={!!workspace.busy}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => focus(index, showMarkdown)}
+                >
+                  {showMarkdown ? (
+                    <PencilSimple size={14} />
+                  ) : (
+                    <Play size={14} weight="fill" />
+                  )}
+                </IconButton>
+              )}
             </div>
             {code ? (
               <PythonCellEditor
@@ -563,6 +686,12 @@ function NotebookCells({ workspace, onHelp }: NotebookCellsProps) {
                 onCommandMode={() => focus(index)}
                 onSplit={(position) => split(index, position)}
                 onComplete={workspace.complete}
+              />
+            ) : showMarkdown ? (
+              <NotebookMarkdown
+                source={source}
+                attachments={cell.attachments}
+                {...markdownLocation}
               />
             ) : (
               <textarea
@@ -593,7 +722,11 @@ function NotebookCells({ workspace, onHelp }: NotebookCellsProps) {
               />
             )}
             {code && !!cell.outputs?.length && (
-              <NotebookOutputs outputs={cell.outputs} title={title} />
+              <NotebookOutputs
+                outputs={cell.outputs}
+                title={title}
+                location={markdownLocation}
+              />
             )}
           </article>
         );

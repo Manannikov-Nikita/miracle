@@ -3,7 +3,7 @@ import type { StoredNotebookOutput } from "../shared/notebook-output.js";
 import {
   normalizeOutputs,
   notebookImageInput,
-  notebookSnapshotNode,
+  notebookSnapshotNodes,
   validateNotebookImages,
 } from "../shared/notebook-snapshot.js";
 import { problem, type ProjectStore } from "./project-store.js";
@@ -31,7 +31,7 @@ export function pinNotebookOutput(
   ops: WorkspaceOperations,
   model: unknown,
   input: unknown,
-): { boardId: string; nodeId: string; revision: number } {
+): { boardId: string; nodeId: string; nodeIds?: string[]; revision: number } {
   const args = pin.parse(input);
   const cell = savedCell.parse(model);
   if (cell.cellIndex !== args.cellIndex)
@@ -68,18 +68,28 @@ export function pinNotebookOutput(
             }
           : item,
       );
-      const node = notebookSnapshotNode(
-        args.mutationId,
-        `${cell.name} · ячейка ${args.cellIndex + 1}`,
-        outputs,
-        { x: args.x, y: args.y },
-      );
+      let nodes;
+      try {
+        nodes = notebookSnapshotNodes(
+          args.mutationId,
+          `${cell.name} · ячейка ${args.cellIndex + 1}`,
+          outputs,
+          { x: args.x, y: args.y },
+        );
+      } catch (error) {
+        throw problem(422, (error as Error).message);
+      }
       const updated = ops.patchBoard(board.id, {
         baseRevision: args.baseRevision,
         mutationId: args.mutationId,
-        operations: [{ type: "add_node", node }],
+        operations: nodes.map((node) => ({ type: "add_node", node })),
       });
-      return { boardId: board.id, nodeId: node.id, revision: updated.revision };
+      return {
+        boardId: board.id,
+        nodeId: nodes[0].id,
+        ...(nodes.length > 1 && { nodeIds: nodes.map((n) => n.id) }),
+        revision: updated.revision,
+      };
     },
   );
 }

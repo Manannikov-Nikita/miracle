@@ -563,25 +563,35 @@ it("pins the whole saved Pandas, Plotly and Matplotlib cell using local assets a
   expect(pinNotebookOutput(store, ops, savedAnalyticsCell, input)).toEqual(
     pinned,
   );
+  const saved = ops.board(board.id);
+  expect(saved.document.nodes).toHaveLength(3);
+  const [legacy, table, plots] = saved.document.nodes;
   expect(pinned).toEqual({
     boardId: board.id,
     nodeId: input.mutationId,
+    nodeIds: [table.id, plots.id],
     revision: board.revision + 1,
   });
-  const saved = ops.board(board.id);
-  expect(saved.document.nodes).toHaveLength(2);
-  expect(saved.document.nodes[0]).toEqual(legacyNode);
-  expect(saved.document.nodes[1]).toMatchObject({
+  expect(legacy).toEqual(legacyNode);
+  expect(table).toMatchObject({
     id: input.mutationId,
     position: { x: -40, y: 120 },
     data: {
+      kind: "table",
       title: "analytics.ipynb · ячейка 3",
+      visualTable: {
+        columns: [
+          { name: "Индекс", type: "text" },
+          { name: "Столбец 2", type: "text" },
+        ],
+        rows: [{ values: { c1: "score", c2: "12 & 15" } }],
+      },
+    },
+  });
+  expect(plots).toMatchObject({
+    data: {
       kind: "notebook-output",
       outputs: [
-        {
-          type: "table",
-          rows: [[{ text: "score", heading: true }, { text: "12 & 15" }]],
-        },
         { type: "plotly", figure: { data: [{ type: "bar", y: [3] }] } },
         {
           type: "image",

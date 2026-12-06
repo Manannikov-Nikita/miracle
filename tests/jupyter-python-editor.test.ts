@@ -5,7 +5,7 @@ import { EditorView } from "@codemirror/view";
 import {
   currentCompletions,
   startCompletion,
-  closeCompletion,
+  completionStatus,
   acceptCompletion,
 } from "@codemirror/autocomplete";
 import { undo } from "@codemirror/commands";
@@ -123,7 +123,7 @@ it("completes live object members at the kernel's UTF-16 replacement range", asy
   expect(editor.state.doc.toString()).toBe("# 🐍\ndf.groupby");
 });
 
-it("offers builtins when kernel completion is unavailable", async () => {
+it("offers builtins offline and runs the unmodified source with Shift+Enter while suggestions are visible", async () => {
   await render({
     value: "pri",
     onComplete: vi.fn(async () => {
@@ -139,5 +139,126 @@ it("offers builtins when kernel completion is unavailable", async () => {
       currentCompletions(editor.state).map((item) => item.label),
     ).toContain("print"),
   );
-  closeCompletion(editor);
+  key(editor, "Enter", { shiftKey: true });
+  expect(props.onRun).toHaveBeenCalledWith("next");
+  expect(editor.state.doc.toString()).toBe("pri");
+  expect(completionStatus(editor.state)).toBeNull();
 });
+
+function key(editor: EditorView, key: string, init: KeyboardEventInit = {}) {
+  const event = new KeyboardEvent("keydown", {
+    key,
+    cancelable: true,
+    bubbles: true,
+    ...init,
+  });
+  editor.contentDOM.dispatchEvent(event);
+  return event;
+}
+
+// jsdom does not implement native contenteditable typing. Feed a character through
+// the same CodeMirror input handlers that receive browser DOM changes.
+function type(editor: EditorView, text: string) {
+  const { state } = editor;
+  const { from, to } = state.selection.main;
+  const defaultInsert = () =>
+    state.update(state.replaceSelection(text), { userEvent: "input.type" });
+  if (
+    !state
+      .facet(EditorView.inputHandler)
+      .some((handler) => handler(editor, from, to, text, defaultInsert))
+  )
+    editor.dispatch(defaultInsert());
+}
+
+async function openAt(source: string) {
+  const position = source.indexOf("|");
+  await render({ value: source.replace("|", "") });
+  const editor = view();
+  editor.focus();
+  editor.dispatch({ selection: { anchor: position } });
+  return editor;
+}
+
+it.each([
+  ["if True:|", "if True:\n    |"],
+  ["if True:\n    if ready:|", "if True:\n    if ready:\n        |"],
+  ["if True:\n    total = 2|", "if True:\n    total = 2\n    |"],
+  ["items = [|]", "items = [\n    |\n]"],
+  ["total = (|", "total = (\n    |"],
+])(
+  "indents Enter at %s and places the caret on the continuation line",
+  async (source, expected) => {
+    const editor = await openAt(source);
+    expect(key(editor, "Enter").defaultPrevented).toBe(true);
+    expect(editor.state.doc.toString()).toBe(expected.replace("|", ""));
+    expect(editor.state.selection.main.head).toBe(expected.indexOf("|"));
+    expect(props.onRun).not.toHaveBeenCalled();
+  },
+);
+
+it("indents and dedents each selected line with Tab and Shift+Tab", async () => {
+  const editor = await openAt("|first = 1\nsecond = 2");
+  editor.dispatch({ selection: { anchor: 0, head: editor.state.doc.length } });
+  key(editor, "Tab");
+  expect(editor.state.doc.toString()).toBe("    first = 1\n    second = 2");
+  key(editor, "Tab", { shiftKey: true });
+  expect(editor.state.doc.toString()).toBe("first = 1\nsecond = 2");
+});
+
+it.each([
+  ["(", ")"],
+  ["[", "]"],
+  ["{", "}"],
+  ["'", "'"],
+  ['"', '"'],
+])(
+  "pairs %s, skips its generated closer and removes an empty pair together",
+  async (open, close) => {
+    const editor = await openAt("value = |");
+    type(editor, open);
+    expect(editor.state.doc.toString()).toBe("value = " + open + close);
+    expect(editor.state.selection.main.head).toBe(9);
+    expect(key(editor, "Backspace").defaultPrevented).toBe(true);
+    expect(editor.state.doc.toString()).toBe("value = ");
+    type(editor, open);
+    type(editor, close);
+    expect(editor.state.doc.toString()).toBe("value = " + open + close);
+    expect(editor.state.selection.main.head).toBe(10);
+  },
+);
+
+it("outdents an else clause completed inside the previous block", async () => {
+  const editor = await openAt("if ready:\n    process()\n    else|");
+  type(editor, ":");
+  expect(editor.state.doc.toString()).toBe("if ready:\n    process()\nelse:");
+  key(editor, "Enter");
+  expect(editor.state.doc.toString()).toBe(
+    "if ready:\n    process()\nelse:\n    ",
+  );
+});
+
+it.each([
+  ["/", "z"],
+  [".", "я"],
+])(
+  "toggles Python comments and undoes/redoes them with the %s keyboard",
+  async (slash, z) => {
+    const editor = await openAt("|x = 1\ny = 2");
+    editor.dispatch({
+      selection: { anchor: 0, head: editor.state.doc.length },
+    });
+    key(editor, slash, { code: "Slash", ctrlKey: true });
+    expect(editor.state.doc.toString()).toBe("# x = 1\n# y = 2");
+    key(editor, z, { code: "KeyZ", ctrlKey: true });
+    expect(editor.state.doc.toString()).toBe("x = 1\ny = 2");
+    key(editor, z.toUpperCase(), {
+      code: "KeyZ",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    expect(editor.state.doc.toString()).toBe("# x = 1\n# y = 2");
+    key(editor, slash, { code: "Slash", ctrlKey: true });
+    expect(editor.state.doc.toString()).toBe("x = 1\ny = 2");
+  },
+);

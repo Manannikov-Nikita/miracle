@@ -18,6 +18,24 @@ import {
 import { boardDocumentSchema } from "../src/shared/board-schema";
 
 const title = "analysis.ipynb · [3]";
+it("renders an IPython Markdown display in preference to its plain object repr", () => {
+  const outputs = [
+    {
+      output_type: "display_data",
+      data: {
+        "text/markdown": ["# Итоги\n", "**42**"],
+        "text/plain": "<IPython.core.display.Markdown object>",
+      },
+    },
+  ];
+  const items = normalizeOutputs(outputs);
+  const html = renderToStaticMarkup(
+    createElement(OutputList, { items, title }),
+  );
+  expect(html).toContain("<h1>Итоги</h1>");
+  expect(html).toContain("<strong>42</strong>");
+  expect(html).not.toContain("Markdown object");
+});
 const figure = {
   data: [{ type: "bar", x: ["A"], y: [3] }],
   layout: { title: { text: "Sales" } },
@@ -82,16 +100,16 @@ describe("Jupyter output snapshots", () => {
   });
 
   it("rejects snapshots exceeding the existing board byte limit", async () => {
-    const node = await saveDroppedOutput(
+    const nodes = await saveDroppedOutput(
       { title, items: [{ type: "text", text: "д".repeat(1024 * 1024) }] },
       { x: 0, y: 0 },
     );
     expect(() =>
-      validateCanvasInsertion({ schemaVersion: 1, nodes: [node], edges: [] }),
+      validateCanvasInsertion({ schemaVersion: 1, nodes, edges: [] }),
     ).toThrow("слишком много данных");
   });
 
-  it("persists one complete drag as a board node using local image assets; stale and forged drags are ignored", async () => {
+  it("persists one complete drag as native table and rich output cards using local image assets; stale and forged drags are ignored", async () => {
     const entries = new Map<string, string>();
     const transfer = {
       setData: (k: string, v: string) => entries.set(k, v),
@@ -106,7 +124,7 @@ describe("Jupyter output snapshots", () => {
     expect(readOutputDrag(transfer)).toBeNull();
     expect([...entries.values()].join("")).not.toContain("score");
     const id = "a".repeat(64);
-    const node = await saveDroppedOutput(
+    const nodes = await saveDroppedOutput(
       drop,
       { x: 45, y: 67 },
       async (image) => {
@@ -116,12 +134,18 @@ describe("Jupyter output snapshots", () => {
       },
     );
     const saved = boardDocumentSchema.parse(
-      JSON.parse(
-        JSON.stringify({ schemaVersion: 1, nodes: [node], edges: [] }),
-      ),
+      JSON.parse(JSON.stringify({ schemaVersion: 1, nodes, edges: [] })),
     );
     expect(saved.nodes[0].position).toEqual({ x: 45, y: 67 });
-    const payload = JSON.stringify(saved.nodes[0].data);
+    expect(saved.nodes.map((node) => node.data.kind)).toEqual([
+      "notebook-output",
+      "table",
+      "notebook-output",
+    ]);
+    expect(saved.nodes[1].data.visualTable?.columns.map((c) => c.name)).toEqual(
+      ["Индекс", "score"],
+    );
+    const payload = JSON.stringify(saved.nodes);
     expect(payload).toContain("score");
     expect(payload).toContain('"bar"');
     expect(payload).toContain(id);

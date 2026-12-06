@@ -46,6 +46,11 @@ import ProjectGitButton, {
   type ProjectGitEditorState,
 } from "./git/ProjectGitButton";
 import ExplorerPanel from "./components/ExplorerPanel";
+import {
+  openNotebookSearchResult,
+  type NotebookDirectoryListing,
+} from "./jupyter/notebook-search";
+import type { NotebookSearchNavigation } from "../shared/workspace-search";
 import { useJupyterNotebook } from "./jupyter/useJupyterNotebook";
 import { JupyterConnectionDialog } from "./jupyter/JupyterConnectionDialog";
 import { JupyterProjectSync } from "./jupyter/JupyterProjectSync";
@@ -79,6 +84,32 @@ export default function App() {
   const agentComposer = useRef<{ open: () => void }>(null);
   const [workspaceId, setWorkspaceId] = useState("");
   const jupyter = useJupyterNotebook(workspaceId);
+  const latestNotebook = useRef(jupyter);
+  latestNotebook.current = jupyter;
+  const [notebookDirectory, setNotebookDirectory] =
+    useState<NotebookDirectoryListing>();
+  const [notebookNavigation, setNotebookNavigation] =
+    useState<NotebookSearchNavigation>();
+  const notebookContext = useMemo(
+    () =>
+      jupyter.connection
+        ? {
+            connectionId: jupyter.connection.id,
+            host: jupyter.connection.host,
+            document: jupyter.document,
+            cellKeys: jupyter.cellKeys,
+            dirty: jupyter.dirty,
+            directory: notebookDirectory,
+          }
+        : undefined,
+    [
+      jupyter.connection,
+      jupyter.document,
+      jupyter.cellKeys,
+      jupyter.dirty,
+      notebookDirectory,
+    ],
+  );
   const [jupyterDialog, setJupyterDialog] = useState(false);
   const [notebookSelected, setNotebookSelected] = useState(false);
   const notebookActive = notebookSelected && !!jupyter.document;
@@ -103,6 +134,8 @@ export default function App() {
   useEffect(() => {
     setSearchOpen(false);
     setSearchNavigation(undefined);
+    setNotebookNavigation(undefined);
+    setNotebookDirectory(undefined);
   }, [workspaceId]);
   const [queryRevision, setQueryRevision] = useState(0);
   const [sourceToOpen, setSourceToOpen] = useState<SqlSourceRequest | null>(
@@ -467,6 +500,7 @@ export default function App() {
                     filter={filter}
                     onConnect={() => setJupyterDialog(true)}
                     onOpened={showNotebook}
+                    onListed={setNotebookDirectory}
                   />
                 )}
                 fileRevision={fileRevision}
@@ -509,6 +543,21 @@ export default function App() {
                   open={searchOpen}
                   onOpenChange={setSearchOpen}
                   onNavigate={() => setExplorerDrawer(false)}
+                  notebookContext={notebookContext}
+                  onOpenNotebook={async (navigation) => {
+                    try {
+                      await openNotebookSearchResult(
+                        latestNotebook.current,
+                        navigation.target,
+                      );
+                    } catch (error) {
+                      notify((error as Error).message, "error");
+                      return;
+                    }
+                    setNotebookNavigation(navigation);
+                    setNotebookSelected(true);
+                    setPaneVisibility("sql", true);
+                  }}
                   onOpenFile={(file, navigation) => {
                     setSavedToOpen(null);
                     setSourceToOpen(null);
@@ -569,6 +618,14 @@ export default function App() {
                                 workspace={jupyter}
                                 active={notebookActive}
                                 onSelect={setNotebookSelected}
+                                searchNavigation={notebookNavigation}
+                                onSearchHandled={(requestId, missing) => {
+                                  setNotebookNavigation((current) =>
+                                    current?.requestId === requestId ? undefined : current,
+                                  );
+                                  if (missing)
+                                    notify("Совпадение в ноутбуке изменилось. Повторите поиск.");
+                                }}
                               >
                                 <SqlWorkspace
                                   workspaceId={workspaceId}

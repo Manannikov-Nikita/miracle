@@ -261,6 +261,122 @@ it("inserts on either side of the selection and converts cell types", async () =
   expect(document.activeElement).toBe(editor(2).contentDOM);
 });
 
+it("resolves notebook-relative images and links in Markdown cells and rich outputs", async () => {
+  const path = "reports/week.ipynb";
+  const linkedPath = "reports/next.ipynb";
+  const png =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+xlp8AAAAASUVORK5CYII=";
+  const source =
+    "![Plot](../images/plot%201.png) [Other](next.ipynb) [Web](https://example.org/report)";
+  const impl = vi.mocked(api).getMockImplementation()!;
+  vi.mocked(api).mockImplementation(async (url, opts) => {
+    if (url === base + "/contents?path=" + encodeURIComponent(path))
+      return {
+        type: "notebook",
+        name: "week.ipynb",
+        path,
+        last_modified: "initial",
+        content: {
+          ...notebook,
+          cells: [
+            {
+              cell_type: "markdown",
+              metadata: {},
+              source: source + " ![Local](attachment:t%20x.png)",
+              attachments: { "t x.png": { "image/png": [png] } },
+            },
+            {
+              ...notebook.cells[1],
+              outputs: [
+                {
+                  output_type: "display_data",
+                  data: { "text/markdown": source },
+                },
+              ],
+            },
+          ],
+        },
+      };
+    if (
+      url ===
+      base + "/contents?path=" + encodeURIComponent("images/plot 1.png")
+    )
+      return {
+        type: "file",
+        format: "base64",
+        mimetype: "image/png",
+        content: png + "\n",
+      };
+    if (url === base + "/contents?path=" + encodeURIComponent(linkedPath))
+      return {
+        type: "notebook",
+        name: "next.ipynb",
+        path: linkedPath,
+        last_modified: "linked",
+        content: structuredClone(notebook),
+      };
+    return impl(url, opts);
+  });
+  await act(async () => {
+    await workspace.openNotebook(path);
+  });
+  const dataUrl = "data:image/png;base64," + png;
+  expect(
+    cells()[0].querySelector('img[alt="Local"]')?.getAttribute("src"),
+  ).toBe(dataUrl);
+  for (const cell of cells()) {
+    expect(cell.querySelector('img[alt="Plot"]')?.getAttribute("src")).toBe(
+      dataUrl,
+    );
+    expect(
+      cell
+        .querySelector('a[href="https://example.org/report"]')
+        ?.getAttribute("rel"),
+    ).toContain("noopener");
+    expect(
+      cell.querySelector("button.jupyter-markdown-link")?.textContent,
+    ).toBe("Other");
+  }
+  await act(async () =>
+    cells()[1]
+      .querySelector<HTMLButtonElement>("button.jupyter-markdown-link")!
+      .click(),
+  );
+  expect(workspace.document?.path).toBe(linkedPath);
+});
+
+it("renders Markdown, edits its source and renders it again without running Python", async () => {
+  const source =
+    "# Продажи\n\n**Итого**\n\n| Канал | Заказы |\n| --- | --- |\n| Direct | 21 |\n\n$2^3$";
+  await act(async () => {
+    workspace.editCell(0, source);
+    workspace.changeCellType(0, "markdown");
+  });
+  const first = cells()[0];
+  expect(first.querySelector("h1")?.textContent).toBe("Продажи");
+  expect(first.querySelector("tbody td")?.textContent).toBe("Direct");
+  expect(first.querySelector(".katex")).toBeTruthy();
+  await act(async () => first.focus());
+  await press("Enter");
+  const area = first.querySelector("textarea")!;
+  expect(document.activeElement).toBe(area);
+  expect(area.value).toBe(source);
+  await act(async () => workspace.editCell(0, "## Итоги"));
+  await press("Enter", { metaKey: true });
+  expect(first.querySelector("h2")?.textContent).toBe("Итоги");
+  expect(document.activeElement).toBe(first);
+  await act(async () => {
+    first
+      .querySelector("h2")!
+      .dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+  });
+  expect(document.activeElement).toBe(first.querySelector("textarea"));
+  await press("Enter", { shiftKey: true });
+  expect(document.activeElement).toBe(cells()[1]);
+  expect(first.querySelector("h2")?.textContent).toBe("Итоги");
+  expect(executions).toEqual([]);
+});
+
 it("copies, cuts and pastes whole cells on either side of the selected cell", async () => {
   await commandMode();
   await press("c");
@@ -470,7 +586,9 @@ it("reports an attachment conflict and preserves both cells on Shift+M", async (
   await act(async () => {
     await workspace.openNotebook(name);
   });
-  await act(async () => cells()[0].querySelector("textarea")!.focus());
+  await act(async () => cells()[0].focus());
+  await press("Enter");
+  expect(document.activeElement).toBe(cells()[0].querySelector("textarea"));
   await press("Escape");
   await press("M", { shiftKey: true });
   expect(cells()).toHaveLength(2);

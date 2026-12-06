@@ -344,8 +344,17 @@ it.runIf(
       const savedBoard = await s.request("GET", "/api/boards/" + board.id);
       const document = savedBoard.document;
       expect(document.nodes).toHaveLength(1);
-      expect(document.nodes[0].data.outputs[0].type).toBe("table");
-      expect(JSON.stringify(document.nodes[0].data.outputs)).toContain("21");
+      const { kind, visualTable } = document.nodes[0].data;
+      expect(kind).toBe("table");
+      const orders = visualTable.columns.find(
+        (c: { name: string }) => c.name === "orders",
+      );
+      expect(orders.type).toBe("number");
+      expect(
+        visualTable.rows.map(
+          (r: { values: Record<string, number> }) => r.values[orders.id],
+        ),
+      ).toEqual([21, 13]);
       const remote = await s.request(
         "GET",
         "/api/jupyter/connections/" +
@@ -357,6 +366,20 @@ it.runIf(
         remote.content.cells[cell.cellIndex].outputs[0].data["text/html"],
       ).toContain("orders");
       await agent.mcp("jupyter_close_kernel", kernel);
+      await s.request("DELETE", "/api/jupyter/connections/" + browser.id, {});
+      const local = await s.request("POST", "/api/visual-table/evaluate", {
+        table: {
+          ...visualTable,
+          sort: { columnId: orders.id, direction: "asc" },
+        },
+        offset: 0,
+        limit: 10,
+      });
+      expect(
+        local.rows.map((r: { values: Record<string, number> }) =>
+          Number(r.values[orders.id]),
+        ),
+      ).toEqual([13, 21]);
     } finally {
       s.release();
       await s.request("DELETE", "/api/jupyter/connections/" + browser.id, {});

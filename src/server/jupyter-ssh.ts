@@ -9,6 +9,11 @@ import { z } from "zod";
 import { problem } from "./project-store.js";
 
 export const JUPYTER_MAX_BYTES = 16 * 1024 * 1024;
+export interface JupyterReadOptions {
+  signal: AbortSignal;
+  maxBytes: number;
+  onBytes: (length: number) => void;
+}
 const invalidUrl = () =>
   problem(
     400,
@@ -165,6 +170,7 @@ export async function openJupyterTunnel(input: ConnectionInput) {
       path: string,
       method: "GET" | "POST" | "DELETE" | "PUT" = "GET",
       data?: unknown,
+      read?: JupyterReadOptions,
     ) {
       if (stopped) throw sshFailed();
       const url = new URL(path, base);
@@ -172,7 +178,7 @@ export async function openJupyterTunnel(input: ConnectionInput) {
         const response = await request(url, {
           method,
           dispatcher,
-          signal: AbortSignal.timeout(45_000),
+          signal: read?.signal ?? AbortSignal.timeout(45_000),
           headers:
             data === undefined
               ? headers
@@ -180,7 +186,9 @@ export async function openJupyterTunnel(input: ConnectionInput) {
           body: data === undefined ? undefined : JSON.stringify(data),
         });
         if (response.statusCode < 200 || response.statusCode >= 300) {
-          await response.body.dump();
+          await response.body.dump(
+            read ? { limit: 1, signal: read.signal } : undefined,
+          );
           if ([401, 403].includes(response.statusCode))
             throw problem(
               422,
@@ -202,7 +210,22 @@ export async function openJupyterTunnel(input: ConnectionInput) {
           await response.body.dump();
           return null;
         }
-        return await response.body.json();
+        if (!read) return await response.body.json();
+        const tooLarge = () =>
+          problem(413, "Ответ Jupyter превышает ограничение поиска.");
+        if (Number(response.headers["content-length"]) > read.maxBytes) {
+          await response.body.dump({ limit: 1, signal: read.signal });
+          throw tooLarge();
+        }
+        let length = 0;
+        const chunks: Buffer[] = [];
+        for await (const chunk of response.body) {
+          length += chunk.length;
+          read.onBytes(chunk.length);
+          if (length > read.maxBytes) throw tooLarge();
+          chunks.push(chunk);
+        }
+        return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
       } catch (error) {
         if (error instanceof Error && "statusCode" in error) throw error;
         throw problem(

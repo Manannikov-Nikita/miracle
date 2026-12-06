@@ -42,6 +42,108 @@ function setup() {
 }
 afterEach(() => vi.restoreAllMocks());
 
+it("searches remote notebook names and cell sources through the Contents API, excluding the draft, checkpoints and outputs", async () => {
+  const { app, connect, remote, tunnel } = setup();
+  try {
+    const { id } = await connect();
+    const root = "reports";
+    const entry = (path: string, type: string, size?: number) => ({
+      name: path.split("/").at(-1),
+      path,
+      type,
+      size,
+    });
+    const file = "reports/sub/needle report.ipynb";
+    const models: Record<string, unknown> = {
+      "api/contents/reports": {
+        type: "directory",
+        path: root,
+        content: [
+          entry("reports/sub", "directory"),
+          entry("reports/.ipynb_checkpoints", "directory"),
+          entry("reports/draft.ipynb", "notebook"),
+          entry("reports/large.ipynb", "notebook", 20 * 1024 * 1024),
+          entry("reports/data.csv", "file"),
+          entry("outside/cannot.ipynb", "notebook"),
+        ],
+      },
+      "api/contents/reports/sub": {
+        type: "directory",
+        path: "reports/sub",
+        content: [entry(file, "notebook")],
+      },
+      "api/contents/reports/sub/needle%20report.ipynb": {
+        type: "notebook",
+        path: file,
+        last_modified: "version1",
+        content: {
+          cells: [
+            {
+              id: "one",
+              cell_type: "code",
+              source: ["# 🐍\n", "foo = 'needle'"],
+              outputs: [{ text: "needle" }],
+            },
+            { cell_type: "markdown", source: "Legacy needle cell" },
+            {
+              cell_type: "code",
+              source: "2 + 2",
+              outputs: [{ text: "needle" }],
+            },
+          ],
+        },
+      },
+    };
+    remote.mockImplementation(async (path) => {
+      if (!models[path]) throw Error("Unexpected request " + path);
+      return models[path];
+    });
+    const response = await app.inject({
+      method: "GET",
+      url: endpoint + "/" + id + "/search",
+      query: { q: "needle", path: root, excludePath: "reports/draft.ipynb" },
+    });
+    expect(response.statusCode).toBe(200);
+    const { items, incomplete } = response.json();
+    expect(items).toHaveLength(3);
+    expect(incomplete).toBe(true);
+    expect(items[0].target).toEqual({
+      kind: "notebook",
+      connectionId: id,
+      path: file,
+    });
+    expect(items[1].target).toMatchObject({
+      path: file,
+      cellIndex: 0,
+      cellId: "one",
+      lastModified: "version1",
+      match: { start: 12, end: 18, text: "needle" },
+    });
+    expect(items[2].target).toMatchObject({
+      path: file,
+      cellIndex: 1,
+      lastModified: "version1",
+      match: { text: "needle" },
+    });
+    expect(items[1].snippet.text).toContain("foo = 'needle'");
+    expect(
+      remote.mock.calls
+        .slice(1)
+        .map(([path]) => path)
+        .sort(),
+    ).toEqual(Object.keys(models).sort());
+    expect(tunnel.channels).not.toHaveBeenCalled();
+    const unsafe = await app.inject({
+      method: "GET",
+      url: endpoint + "/" + id + "/search",
+      query: { q: "needle", path: "../outside" },
+    });
+    expect(unsafe.statusCode).toBe(400);
+  } finally {
+    await app.close();
+  }
+});
+
 it("returns registered Python kernels without credentials and refuses other clients' kernels", async () => {
   const { app, connect, remote, tunnel } = setup();
   try {
@@ -73,6 +175,96 @@ it("returns registered Python kernels without credentials and refuses other clie
       "DELETE",
     );
     expect(tunnel.close).toHaveBeenCalledTimes(1);
+  } finally {
+    await app.close();
+  }
+});
+
+it("cancels the in-flight Contents reads when a new search supersedes the old one", async () => {
+  const { app, connect, remote } = setup();
+  try {
+    const { id } = await connect();
+    const paths = Array.from({ length: 8 }, (_, i) => "file" + i + ".ipynb");
+    const reads: AbortSignal[] = [];
+    let started!: () => void;
+    const batch = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    let first = true;
+    remote.mockImplementation(async (path, method, _data, read) => {
+      expect(method).toBe("GET");
+      if (path === "api/contents") {
+        const content = first
+          ? paths.map((path) => ({ type: "notebook", name: path, path }))
+          : [];
+        first = false;
+        return { type: "directory", path: "", content };
+      }
+      reads.push(read!.signal);
+      if (reads.length === 3) started();
+      return new Promise((_resolve, reject) =>
+        read!.signal.addEventListener(
+          "abort",
+          () => reject(Error("cancelled")),
+          { once: true },
+        ),
+      );
+    });
+    const url = endpoint + "/" + id + "/search";
+    const previous = app
+      .inject({ method: "GET", url, query: { q: "previous" } })
+      .then((r) => r.statusCode);
+    await batch;
+    const replacement = await app.inject({
+      method: "GET",
+      url,
+      query: { q: "replacement" },
+    });
+    expect(await previous).toBe(409);
+    expect(replacement.json()).toEqual({ items: [], incomplete: false });
+    expect(reads).toHaveLength(3);
+    expect(reads.every((r) => r.aborted)).toBe(true);
+  } finally {
+    await app.close();
+  }
+});
+
+it("caps remote notebook reads and reports when the global byte budget ends a search", async () => {
+  const { app, connect, remote } = setup();
+  try {
+    const { id } = await connect();
+    const files = Array.from({ length: 100 }, (_, i) => "book" + i + ".ipynb");
+    let loaded = 0,
+      simulateLargeBodies = false;
+    remote.mockImplementation(async (url, _method, _data, read) => {
+      const path = url.split("/")[2] ?? "";
+      if (!path)
+        return {
+          type: "directory",
+          path,
+          content: files.map((path) => ({
+            type: "notebook",
+            name: path,
+            path,
+          })),
+        };
+      loaded++;
+      expect(read!.maxBytes).toBe(2 * 1024 * 1024);
+      if (simulateLargeBodies) read!.onBytes(read!.maxBytes);
+      return { type: "notebook", path, content: { cells: [] } };
+    });
+    const search = () =>
+      app.inject({
+        method: "GET",
+        url: endpoint + "/" + id + "/search",
+        query: { q: "absent" },
+      });
+    expect((await search()).json()).toEqual({ items: [], incomplete: true });
+    expect(loaded).toBe(64);
+    simulateLargeBodies = true;
+    loaded = 0;
+    expect((await search()).json()).toEqual({ items: [], incomplete: true });
+    expect(loaded).toBeLessThan(12);
   } finally {
     await app.close();
   }

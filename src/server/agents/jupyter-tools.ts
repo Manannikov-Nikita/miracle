@@ -113,7 +113,7 @@ export const jupyterTools = [
   ),
   tool(
     "jupyter_pin_output",
-    "Copy one saved notebook cell's outputs to a board at (x,y). Pass the current notebook timestamp and board revision. The mutationId is also the new node ID.",
+    "Copy one saved notebook cell's outputs to a board at (x,y). Pass the current notebook timestamp and board revision. Tables become native editable board tables. Mixed output returns nodeIds in display order; mutationId identifies the first card.",
     pin,
     false,
   ),

@@ -39,6 +39,30 @@ export function registerJupyterRoutes(
       { path } = z.object({ path: pathInput.default("") }).parse(req.query);
     return runtime.getContents(id, path);
   });
+  app.get(base + "/search", async (req, reply) => {
+    const { id } = params(req);
+    const { q, path, excludePath } = z
+      .object({
+        q: z.string().trim().min(1).max(200),
+        path: pathInput.default(""),
+        excludePath: notebookPath.optional(),
+      })
+      .parse(req.query);
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    reply.raw.once("close", cancel);
+    try {
+      return await runtime.searchNotebooks(
+        id,
+        q,
+        path,
+        excludePath,
+        controller.signal,
+      );
+    } finally {
+      reply.raw.off("close", cancel);
+    }
+  });
   app.post(base + "/contents", async (req) => {
     const { id } = params(req),
       { path } = z.object({ path: pathInput }).parse(req.body);

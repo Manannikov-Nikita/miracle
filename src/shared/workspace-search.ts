@@ -3,6 +3,7 @@ export const SEARCH_GROUPS = [
   "presentations",
   "sql",
   "markdown",
+  "notebooks",
   "files",
 ] as const;
 export type SearchGroupKey = (typeof SEARCH_GROUPS)[number];
@@ -15,7 +16,22 @@ export interface SearchTextMatch {
   before: string;
   after: string;
 }
+export interface NotebookSearchTarget {
+  kind: "notebook";
+  connectionId: string;
+  path: string;
+  cellKey?: string;
+  cellId?: string;
+  cellIndex?: number;
+  lastModified?: string;
+  match?: SearchTextMatch;
+}
+export interface NotebookSearchNavigation {
+  requestId: string;
+  target: NotebookSearchTarget;
+}
 export type SearchTarget =
+  | NotebookSearchTarget
   | { kind: "file"; path: string; revision: string; match?: SearchTextMatch }
   | { kind: "query"; id: string; revision: number; match?: SearchTextMatch }
   | {
@@ -106,7 +122,14 @@ export function findSearchMatch(
 ): SearchTextMatch | undefined {
   const range = findSearchRanges(text, query).next().value;
   if (!range) return;
-  const { start, end } = range;
+  return searchMatchAt(text, range.start, range.end);
+}
+
+export function searchMatchAt(
+  text: string,
+  start: number,
+  end: number,
+): SearchTextMatch {
   return {
     start,
     end,

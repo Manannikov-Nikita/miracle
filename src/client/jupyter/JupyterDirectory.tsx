@@ -11,6 +11,7 @@ import {
   PlugsConnected,
   Plus,
 } from "@phosphor-icons/react";
+import type { NotebookDirectoryListing } from "./notebook-search";
 import type { JupyterEntry } from "../../shared/jupyter";
 import { api } from "../api";
 import { IconButton, Spinner } from "../components/UI";
@@ -20,11 +21,13 @@ export function JupyterDirectory({
   workspace,
   onConnect,
   onOpened,
+  onListed,
   filter,
 }: {
   workspace: NotebookWorkspace;
   onConnect: () => void;
   onOpened: () => void;
+  onListed?: (directory: NotebookDirectoryListing) => void;
   filter: string;
 }) {
   const [path, setPath] = useState("");
@@ -45,6 +48,7 @@ export function JupyterDirectory({
     setStatus("loading");
     setError("");
     setEntries([]);
+    onListed?.({ connectionId: id, entries: [] });
     void api<{ type: string; content: JupyterEntry[] }>(
       connectionPath(id) + "/contents?path=" + encodeURIComponent(path),
       { signal },
@@ -62,6 +66,10 @@ export function JupyterDirectory({
           )
         )
           throw new Error("Сервер не вернул каталог Jupyter.");
+        onListed?.({
+          connectionId: id,
+          entries: model.content.filter((entry) => entry.type === "notebook"),
+        });
         setEntries(
           [...model.content].sort(
             (a, b) =>
@@ -78,7 +86,7 @@ export function JupyterDirectory({
         }
       });
     return () => controller.abort();
-  }, [id, expanded, path, revision, workspace.revision]);
+  }, [id, expanded, path, revision, workspace.revision, onListed]);
 
   const shown = entries.filter((entry) =>
     entry.name.toLowerCase().includes(filter.trim().toLowerCase()),

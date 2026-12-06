@@ -5,6 +5,7 @@ import {
   Code,
   FileMd,
   FileText,
+  Notebook,
   MagnifyingGlass,
   ProjectorScreen,
   SquaresFour,
@@ -18,10 +19,15 @@ import type { QueryDocument } from "../../shared/types";
 import {
   SEARCH_GROUPS,
   type SearchGroupKey,
+  type NotebookSearchNavigation,
   type SearchResponse,
   type SearchResult,
   type SearchTarget,
 } from "../../shared/workspace-search";
+import {
+  useNotebookSearch,
+  type NotebookSearchContext,
+} from "../jupyter/notebook-search";
 import { api } from "../api";
 import { useCanvasWorkspace } from "../canvas-workspace";
 import { IconButton, Spinner } from "./UI";
@@ -36,6 +42,7 @@ const labels: Record<SearchGroupKey, string> = {
   presentations: "Презентации",
   sql: "SQL",
   markdown: "Markdown",
+  notebooks: "Ноутбуки",
   files: "Другие файлы",
 };
 const icons = {
@@ -43,6 +50,7 @@ const icons = {
   presentations: ProjectorScreen,
   sql: Code,
   markdown: FileMd,
+  notebooks: Notebook,
   files: FileText,
 };
 
@@ -52,6 +60,8 @@ export default function WorkspaceSearch({
   onOpenChange,
   onOpenFile,
   onOpenQuery,
+  notebookContext,
+  onOpenNotebook,
   onNavigate,
 }: {
   workspaceId: string;
@@ -59,6 +69,8 @@ export default function WorkspaceSearch({
   onOpenChange: (open: boolean) => void;
   onOpenFile: (file: ProjectTextFile, navigation: SearchNavigation) => void;
   onOpenQuery: (query: QueryDocument, navigation: SearchNavigation) => void;
+  notebookContext?: NotebookSearchContext;
+  onOpenNotebook?: (navigation: NotebookSearchNavigation) => void;
   onNavigate?: () => void;
 }) {
   const canvas = useCanvasWorkspace();
@@ -76,17 +88,35 @@ export default function WorkspaceSearch({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [opening, setOpening] = useState("");
-  const [active, setActive] = useState(0);
+  const [activeKey, setActiveKey] = useState<string>();
   const [activeType, setActiveType] = useState<SearchGroupKey | "all">("all");
   const [retry, setRetry] = useState(0);
   const trimmed = query.trim();
-  const groups = SEARCH_GROUPS.flatMap(
-    (type) =>
-      response?.groups.filter(
-        (group) => group.type === type && group.items.length,
-      ) || [],
+  const [submittedQuery, setSubmittedQuery] = useState("");
+  const notebooks = useNotebookSearch(
+    notebookContext,
+    open && submittedQuery === trimmed ? trimmed : "",
+    retry,
   );
-  const currentItems = response?.query === trimmed && !pending;
+  const notebookItems = notebooks.items;
+  const groups = SEARCH_GROUPS.flatMap((type) => {
+    const saved =
+      response?.query === trimmed
+        ? response.groups.find((group) => group.type === type)
+        : undefined;
+    if (type === "notebooks" && notebookItems.length) {
+      return [
+        {
+          type,
+          total: (saved?.total ?? 0) + notebookItems.length,
+          items: [...(saved?.items ?? []), ...notebookItems],
+        },
+      ];
+    }
+    return saved?.items.length ? [saved] : [];
+  });
+  const currentItems =
+    (response?.query === trimmed && !pending) || Boolean(notebookItems.length);
   const tabs = [
     {
       type: "all" as const,
@@ -108,10 +138,16 @@ export default function WorkspaceSearch({
     .flatMap((group) => group.items)
     .sort((a, b) => (b.relevance ?? 0) - (a.relevance ?? 0));
 
+  const active = Math.max(
+    0,
+    items.findIndex((item) => item.key === activeKey),
+  );
+  const setActive = (index: number) => setActiveKey(items[index]?.key);
+
   const changeType = (type: SearchGroupKey | "all", focusTab = false) => {
     if (opening) return;
     setActiveType(type);
-    setActive(0);
+    setActiveKey(undefined);
     if (results.current) results.current.scrollTop = 0;
     if (focusTab) document.getElementById(`${id}-tab-${type}`)?.focus();
   };
@@ -131,9 +167,12 @@ export default function WorkspaceSearch({
 
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
+      const searchKey = event.code
+        ? event.code === "KeyK"
+        : event.key.toLowerCase() === "k";
       if (
         !(event.metaKey || event.ctrlKey) ||
-        event.code !== "KeyK" ||
+        !searchKey ||
         event.altKey ||
         event.shiftKey ||
         event.repeat ||
@@ -168,8 +207,9 @@ export default function WorkspaceSearch({
   useEffect(() => {
     searchRequest.current?.abort();
     setResponse(null);
+    setSubmittedQuery("");
     setError("");
-    setActive(0);
+    setActiveKey(undefined);
     setActiveType("all");
     if (!open || !trimmed) {
       setPending(false);
@@ -179,6 +219,7 @@ export default function WorkspaceSearch({
     searchRequest.current = controller;
     setPending(true);
     const timer = setTimeout(() => {
+      setSubmittedQuery(trimmed);
       void api<SearchResponse>(`/api/search?q=${encodeURIComponent(trimmed)}`, {
         signal: controller.signal,
       })
@@ -245,7 +286,23 @@ export default function WorkspaceSearch({
     try {
       const target = result.target;
       const requestId = crypto.randomUUID();
-      if (target.kind === "file") {
+      if (target.kind === "notebook") {
+        if (
+          !onOpenNotebook ||
+          notebookContext?.connectionId !== target.connectionId
+        )
+          throw new Error("Подключение Jupyter изменилось. Повторите поиск.");
+        if (
+          notebookContext.dirty &&
+          target.path !== notebookContext.document?.path
+        )
+          throw new Error(
+            "Сохраните изменения в открытом ноутбуке перед переходом к другому.",
+          );
+        pendingOpen.current = () => {
+          if (!controller.signal.aborted) onOpenNotebook({ requestId, target });
+        };
+      } else if (target.kind === "file") {
         const file = await api<ProjectTextFile>(
           `/api/project/file?path=${encodeURIComponent(target.path)}`,
           { signal: controller.signal },
@@ -367,10 +424,9 @@ export default function WorkspaceSearch({
                 ) {
                   event.preventDefault();
                   setActive(
-                    (index) =>
-                      (index +
-                        (event.key === "ArrowDown" ? 1 : -1) +
-                        items.length) %
+                    (active +
+                      (event.key === "ArrowDown" ? 1 : -1) +
+                      items.length) %
                       items.length,
                   );
                 } else if (event.key === "Enter") {
@@ -481,13 +537,29 @@ export default function WorkspaceSearch({
                   />
                   <strong>Найдите нужный документ</strong>
                   <p>Введите название, путь или фрагмент текста.</p>
-                  <span>Доски, презентации, SQL и файлы проекта</span>
+                  <span>Доски, презентации, SQL, ноутбуки и файлы проекта</span>
                 </div>
               )}
               {trimmed && pending && (
                 <div className="workspace-search-message" role="status">
                   <span>Ищем в сохранённых документах…</span>
                 </div>
+              )}
+              {notebooks.limited && (
+                <p className="workspace-search-warning" role="status">
+                  Показаны первые 40 совпадений Jupyter. Уточните запрос.
+                </p>
+              )}
+              {notebooks.incomplete && (
+                <p className="workspace-search-warning" role="status">
+                  Удалённые ноутбуки проверены частично. Если нужного совпадения
+                  нет, откройте файл и повторите поиск.
+                </p>
+              )}
+              {notebooks.pending && !pending && (
+                <p className="workspace-search-warning" role="status">
+                  Ищем в удалённых ноутбуках…
+                </p>
               )}
               {response?.incomplete && (
                 <p className="workspace-search-warning" role="status">
@@ -500,7 +572,9 @@ export default function WorkspaceSearch({
                 !error &&
                 response &&
                 !items.length &&
-                !response.incomplete && (
+                !response.incomplete &&
+                !notebooks.pending &&
+                !notebooks.incomplete && (
                   <div className="workspace-search-message" role="status">
                     <strong>Ничего не найдено</strong>
                     <p>Попробуйте другое название или фрагмент текста.</p>
@@ -568,7 +642,11 @@ export default function WorkspaceSearch({
             </div>
           </div>
           <div className="workspace-search-footer">
-            <span>Поиск по сохранённым документам</span>
+            <span>
+              {notebookContext
+                ? "Документы проекта и ноутбуки подключённого Jupyter"
+                : "Поиск по сохранённым документам"}
+            </span>
             <span>
               <kbd>← →</kbd> тип <kbd>↑ ↓</kbd> выбор <kbd>Enter</kbd> открыть{" "}
               <kbd>Esc</kbd> закрыть

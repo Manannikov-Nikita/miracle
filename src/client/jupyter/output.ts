@@ -2,7 +2,7 @@ import type { BoardImage } from "../../shared/board-images";
 import type { StoredNotebookOutput } from "../../shared/notebook-output";
 import {
   notebookImageInput,
-  notebookSnapshotNode,
+  notebookSnapshotNodes,
   validateNotebookImages,
   type DisplayOutput,
 } from "../../shared/notebook-snapshot";
@@ -47,7 +47,7 @@ export async function saveDroppedOutput(
   { title, items }: DroppedOutput,
   position: BoardNode["position"],
   upload: Upload = uploadImage,
-): Promise<BoardNode> {
+): Promise<BoardNode[]> {
   validateNotebookImages(items);
   const outputs: StoredNotebookOutput[] = [];
   for (const item of items) {
@@ -58,5 +58,5 @@ export async function saveDroppedOutput(
       outputs.push(item);
     }
   }
-  return notebookSnapshotNode(crypto.randomUUID(), title, outputs, position);
+  return notebookSnapshotNodes(crypto.randomUUID(), title, outputs, position);
 }

@@ -8,19 +8,29 @@ import {
   type DisplayOutput,
 } from "./output";
 import { PlotlyOutput } from "./PlotlyOutput";
+import {
+  NotebookMarkdown,
+  type NotebookMarkdownLocation,
+} from "./NotebookMarkdown";
 import "./outputs.css";
 
 export function OutputList({
   items,
   title,
+  location,
 }: {
   items: readonly DisplayOutput[];
   title: string;
+  location?: NotebookMarkdownLocation;
 }) {
   return (
     <div className="notebook-output-list">
       {items.map((item, index) => {
         switch (item.type) {
+          case "markdown":
+            return (
+              <NotebookMarkdown key={index} source={item.text} {...location} />
+            );
           case "text":
             return (
               <pre key={index} data-error={item.error}>
@@ -82,9 +92,11 @@ export function OutputList({
 export function NotebookOutputs({
   outputs,
   title,
+  location,
 }: {
   outputs: readonly unknown[];
   title: string;
+  location?: NotebookMarkdownLocation;
 }) {
   const items = useMemo(() => normalizeOutputs(outputs), [outputs]);
   if (items.length === 0) return null;
@@ -101,7 +113,7 @@ export function NotebookOutputs({
       >
         <DotsSixVertical size={17} aria-hidden="true" /> Вывод
       </div>
-      <OutputList title={title} items={items} />
+      <OutputList title={title} items={items} location={location} />
     </section>
   );
 }

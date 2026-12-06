@@ -8,6 +8,8 @@ import {
   plotlyFigureSchema,
   type StoredNotebookOutput,
 } from "./notebook-output.js";
+import { notebookVisualTable, pandasDataResource } from "./notebook-table.js";
+import { BOARD_CARD_SUBTITLE_LIMIT } from "./board-card-heading.js";
 import type { BoardNode } from "./types.js";
 
 export type InlineImage = {
@@ -101,7 +103,16 @@ function pandasTable(html: string): TableOutput | null {
       : footer?.tagName === "p"
         ? textContent(footer)
         : "";
-    return { type: "table", rows, ...(label && { caption: label }) };
+    const header = sections.find((node) => node.tagName === "thead");
+    return {
+      type: "table",
+      rows,
+      ...(header && {
+        headerRowCount: elements(header).filter((node) => node.tagName === "tr")
+          .length,
+      }),
+      ...(label && { caption: label }),
+    };
   }
   return null;
 }
@@ -119,13 +130,18 @@ function displayBundle(data: Record<string, unknown>): DisplayOutput {
         dataUrl: `data:${mimeType};base64,${encoded}`,
       };
   }
+  const resource = pandasDataResource(
+    data["application/vnd.dataresource+json"],
+  );
+  if (resource) return resource;
   const html = multiline(data["text/html"]);
   if (html) {
     const table = pandasTable(html);
     if (table) return table;
   }
-  const text =
-    multiline(data["text/plain"]) || multiline(data["text/markdown"]);
+  const markdown = multiline(data["text/markdown"]);
+  if (markdown) return { type: "markdown", text: markdown };
+  const text = multiline(data["text/plain"]);
   if (text) return { type: "text", text };
   if ("application/json" in data)
     return {
@@ -192,7 +208,7 @@ export function notebookImageInput(image: InlineImage, index: number) {
   };
 }
 
-export function notebookSnapshotNode(
+function richOutputNode(
   id: string,
   title: string,
   outputs: StoredNotebookOutput[],
@@ -209,5 +225,97 @@ export function notebookSnapshotNode(
       ? 410
       : 260,
     data: { kind: "notebook-output", title: title.slice(0, 500), outputs },
+  };
+}
+
+function tableNode(
+  id: string,
+  title: string,
+  output: TableOutput,
+  position: BoardNode["position"],
+): BoardNode {
+  const spec = notebookVisualTable(output);
+  const dimensions = output.caption?.match(
+    /^(\d+) rows?\s*[×x]\s*(\d+) columns?$/i,
+  );
+  const truncated =
+    dimensions &&
+    (Number(dimensions[1]) > (spec.rows?.length ?? 0) ||
+      Number(dimensions[2]) > spec.columns.length ||
+      output.rows.some((row) =>
+        row.some((c) => c.heading && (c.text === "..." || c.text === "…")),
+      ));
+  const subtitle = truncated
+    ? "Показан фрагмент · " + output.caption
+    : output.caption;
+  return {
+    id,
+    type: "artifact",
+    position,
+    width: 760,
+    height: 420,
+    data: {
+      kind: "table",
+      title: title.slice(0, 500),
+      ...(subtitle && {
+        subtitle: subtitle.slice(0, BOARD_CARD_SUBTITLE_LIMIT),
+      }),
+      visualTable: spec,
+    },
+  };
+}
+
+export function notebookSnapshotNodes(
+  id: string,
+  title: string,
+  outputs: StoredNotebookOutput[],
+  position: BoardNode["position"],
+): BoardNode[] {
+  const nodes: BoardNode[] = [];
+  let pending: StoredNotebookOutput[] = [];
+  let y = position.y;
+  const nextId = () => (nodes.length ? crypto.randomUUID() : id);
+  function append(node: BoardNode) {
+    nodes.push(node);
+    y += (node.height ?? 260) + 24;
+  }
+  function flush() {
+    if (pending.length) {
+      append(richOutputNode(nextId(), title, pending, { x: position.x, y }));
+      pending = [];
+    }
+  }
+  for (const item of outputs) {
+    if (item.type === "table") {
+      flush();
+      append(tableNode(nextId(), title, item, { x: position.x, y }));
+    } else pending.push(item);
+  }
+  flush();
+  return nodes;
+}
+
+export function convertLegacyNotebookTable(node: BoardNode): BoardNode {
+  if (
+    node.data.kind !== "notebook-output" ||
+    node.data.outputs.length !== 1 ||
+    node.data.outputs[0].type !== "table"
+  )
+    throw new Error("Выберите вывод с одной таблицей.");
+  const { outputs, ...heading } = node.data;
+  const native = tableNode(
+    node.id,
+    node.data.title,
+    outputs[0] as TableOutput,
+    node.position,
+  );
+  return {
+    ...node,
+    data: {
+      ...native.data,
+      ...heading,
+      kind: "table",
+      visualTable: native.data.visualTable,
+    },
   };
 }

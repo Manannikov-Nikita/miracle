@@ -119,6 +119,75 @@
   border: 0;
   border-radius: 0 0 6px 6px;
 }
+.jupyter-cell-heading > .icon-button:last-child:nth-child(2) {
+  margin-left: auto;
+}
+.jupyter-markdown {
+  padding: 10px 14px;
+  font-size: 14px;
+  line-height: 1.55;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.jupyter-markdown > :first-child {
+  margin-top: 0;
+}
+.jupyter-markdown > :last-child {
+  margin-bottom: 0;
+}
+.jupyter-markdown :is(h1, h2, h3, h4) {
+  line-height: 1.25;
+  margin: 1em 0 0.45em;
+}
+.jupyter-markdown h1 {
+  font-size: 1.7em;
+}
+.jupyter-markdown h2 {
+  font-size: 1.4em;
+}
+.jupyter-markdown h3 {
+  font-size: 1.2em;
+}
+.jupyter-markdown :is(p, pre, blockquote, ul, ol, table) {
+  margin: 0.65em 0;
+}
+.jupyter-markdown :is(ul, ol) {
+  padding-left: 1.6em;
+}
+.jupyter-markdown ul {
+  list-style: disc;
+}
+.jupyter-markdown ol {
+  list-style: decimal;
+}
+.jupyter-markdown pre {
+  padding: 8px 10px;
+  background: var(--surface);
+  overflow: auto;
+}
+.jupyter-markdown :not(pre) > code {
+  background: var(--surface);
+  padding: 1px 4px;
+}
+.jupyter-markdown blockquote {
+  border-left: 3px solid var(--border);
+  padding-left: 0.85em;
+}
+.jupyter-markdown table {
+  border-collapse: collapse;
+}
+.jupyter-markdown :is(th, td) {
+  border: 1px solid var(--border);
+  padding: 4px 8px;
+}
+.jupyter-markdown :is(a, .jupyter-markdown-link) {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.jupyter-markdown img {
+  max-width: 100%;
+  height: auto;
+}
 .jupyter-add-cell {
   margin: 3px 0 12px;
 }

@@ -1,3 +1,4 @@
+import { convertLegacyNotebookTable } from "../../shared/notebook-snapshot";
 import {
   NOTEBOOK_OUTPUT_MIME,
   readOutputDrag,
@@ -1318,7 +1319,7 @@ function Workspace({
       throw new Error("Сначала разрешите конфликт версий.");
     const destination = registryHandle.current!.destination();
     const sequence = store.selectionSequence();
-    const node = await saveDroppedOutput(output, point);
+    const nodes = await saveDroppedOutput(output, point);
     if (!mounted.current) return;
     if (
       !editableRef.current ||
@@ -1332,7 +1333,7 @@ function Workspace({
       (target) => {
         const document = {
           ...target.document,
-          nodes: [...target.document.nodes, node],
+          nodes: [...target.document.nodes, ...nodes],
         };
         validateCanvasInsertion(document);
         return document;
@@ -1692,6 +1693,25 @@ function Workspace({
         });
     },
     [change],
+  );
+  const convertNotebookTable = useCallback(
+    (id: string) => {
+      const current = store.current.current;
+      if (!current || !editableRef.current || conflictRef.current || !store.canEditNode(id)) return;
+      try {
+        const document = {
+          ...current.document,
+          nodes: current.document.nodes.map((node) =>
+            node.id === id ? convertLegacyNotebookTable(node) : node,
+          ),
+        };
+        validateCanvasInsertion(document);
+        change(document);
+      } catch (error) {
+        notify((error as Error).message, "error");
+      }
+    },
+    [store.current, store.canEditNode, change, notify],
   );
   const duplicate = useCallback((id: string) => {
     const current = store.current.current;
@@ -2577,6 +2597,7 @@ function Workspace({
       shapeTransform,
       shapeTransformEnd,
       update,
+      convertNotebookTable,
       remove,
       duplicate,
       discuss: onDiscussSelection && ((id: string) => {
@@ -2608,6 +2629,7 @@ function Workspace({
       shapeTransform,
       shapeTransformEnd,
       update,
+      convertNotebookTable,
       remove,
       duplicate,
       onDiscussSelection,

@@ -102,6 +102,7 @@ export const BoardActions = createContext<{
     section: "columns" | "data",
     columnId?: string,
   ) => void;
+  convertNotebookTable?: (id: string) => void;
   switchView?: (id: string, view: "chart" | "table") => void;
   canSwitchView?: (data: BoardNodeData) => boolean;
   metadata: (result: ResultSet) => void;
@@ -716,7 +717,21 @@ function ArtifactNode({
             </Suspense>
           ))}
         {data.kind === "notebook-output" && (
-          <OutputList title={data.title} items={data.outputs} />
+          <>
+            {editable &&
+              data.outputs.length === 1 &&
+              data.outputs[0].type === "table" &&
+              actions.convertNotebookTable && (
+                <button
+                  type="button"
+                  className="button small nodrag"
+                  onClick={() => actions.convertNotebookTable?.(id)}
+                >
+                  Преобразовать в таблицу
+                </button>
+              )}
+            <OutputList title={data.title} items={data.outputs} />
+          </>
         )}
         {data.kind === "result" && data.resultSetId && chartViewport.mount && (
           <BoardChartOverviewContext.Provider value={chartViewport.overview}>
