@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type {
   JupyterCompletion,
   JupyterCompletionItem,
+  JupyterExecution,
 } from "../shared/jupyter.js";
 import { problem } from "./project-store.js";
 import { JUPYTER_MAX_BYTES, type JupyterTunnel } from "./jupyter-ssh.js";
@@ -21,6 +22,7 @@ export class CellExecution {
   private sawIdle = false;
   private sawReply = false;
   private executionCount: number | null = null;
+  private status?: "ok" | "error";
 
   constructor(private readonly requestId: string) {}
 
@@ -38,6 +40,8 @@ export class CellExecution {
       if (content.status === "abort" || content.status === "aborted")
         throw problem(409, "Ядро отменило выполнение ячейки.");
       this.sawReply = true;
+      if (content.status === "ok" || content.status === "error")
+        this.status = content.status;
       if (typeof content.execution_count === "number")
         this.executionCount = content.execution_count;
     } else if (message.channel === "iopub") {
@@ -106,8 +110,12 @@ export class CellExecution {
     }
   }
 
-  result() {
-    return { outputs: this.outputs, executionCount: this.executionCount };
+  result(): JupyterExecution {
+    return {
+      outputs: this.outputs,
+      executionCount: this.executionCount,
+      status: this.status,
+    };
   }
 }
 
@@ -118,6 +126,8 @@ interface ShellRequest<T> {
   timeoutMs: number;
   timeoutMessage: string;
   maxBytes: number;
+  waitForReady?: boolean;
+  onSent?: () => void;
   signal?: AbortSignal;
   receive: (message: KernelMessage) => T | undefined;
 }
@@ -137,6 +147,10 @@ function requestKernel<T>(
   return new Promise<T>((resolve, reject) => {
     let bytes = 0;
     let finished = false;
+    const probes = new Set<string>();
+    let shellReady = false,
+      iopubReady = false;
+    let retry: ReturnType<typeof setInterval> | undefined;
     const timeout = setTimeout(
       () => fail(problem(408, request.timeoutMessage)),
       request.timeoutMs,
@@ -145,6 +159,7 @@ function requestKernel<T>(
     function close() {
       finished = true;
       clearTimeout(timeout);
+      clearInterval(retry);
       request.signal?.removeEventListener("abort", cancel);
       channel.close();
     }
@@ -166,14 +181,13 @@ function requestKernel<T>(
     );
     request.signal?.addEventListener("abort", cancel, { once: true });
     if (request.signal?.aborted) return cancel();
-    channel.addEventListener("open", () => {
-      if (finished) return;
+    function send(id: string, type: string, content: Record<string, unknown>) {
       channel.send(
         JSON.stringify({
           channel: "shell",
           header: {
-            msg_type: request.type,
-            msg_id: request.id,
+            msg_type: type,
+            msg_id: id,
             username: "miracle",
             session,
             date: new Date().toISOString(),
@@ -182,9 +196,28 @@ function requestKernel<T>(
           metadata: {},
           parent_header: {},
           buffers: [],
-          content: request.content,
+          content,
         }),
       );
+      if (id === request.id) request.onSent?.();
+    }
+    // At startup/restart Jupyter can open the WebSocket before shell and IOPub
+    // are both connected. Retry only the side-effect-free readiness probe.
+    function probe() {
+      if (probes.size >= 15)
+        return fail(problem(408, "Ядро не готово к выполнению."));
+      const id = randomUUID();
+      probes.add(id);
+      send(id, "kernel_info_request", {});
+    }
+    channel.addEventListener("open", () => {
+      if (finished) return;
+      if (request.waitForReady) {
+        retry = setInterval(probe, 1000);
+        probe();
+      } else {
+        send(request.id, request.type, request.content);
+      }
     });
     channel.addEventListener("message", (event) => {
       if (finished || typeof event.data !== "string") return;
@@ -193,6 +226,21 @@ function requestKernel<T>(
         return fail(problem(413, "Ответ ядра превышает допустимый размер."));
       try {
         const reply: KernelMessage = JSON.parse(event.data);
+        if (probes.has(reply.parent_header?.msg_id ?? "")) {
+          shellReady ||=
+            reply.channel === "shell" &&
+            reply.header?.msg_type === "kernel_info_reply";
+          iopubReady ||=
+            reply.channel === "iopub" &&
+            reply.header?.msg_type === "status" &&
+            reply.content?.execution_state === "idle";
+          if (shellReady && iopubReady) {
+            probes.clear();
+            clearInterval(retry);
+            send(request.id, request.type, request.content);
+          }
+          return;
+        }
         if (reply.parent_header?.msg_id !== request.id) return;
         const result = request.receive(reply);
         if (result !== undefined) {
@@ -216,12 +264,16 @@ export function executeRemoteCell(
   code: string,
   session: string,
   signal?: AbortSignal,
+  waitForReady = false,
+  onSent?: () => void,
 ) {
   const id = randomUUID();
   const run = new CellExecution(id);
   return requestKernel(tunnel, kernelId, session, {
     id,
     type: "execute_request",
+    waitForReady,
+    onSent,
     signal,
     content: {
       code,

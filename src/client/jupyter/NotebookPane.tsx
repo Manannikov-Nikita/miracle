@@ -10,13 +10,10 @@ import {
 } from "react";
 import {
   Code,
-  FloppyDisk,
-  Keyboard,
   Notebook,
   PencilSimple,
   Play,
   Plus,
-  Stop,
   X,
 } from "@phosphor-icons/react";
 import { EditorView } from "@codemirror/view";
@@ -26,6 +23,7 @@ import {
 } from "../../shared/workspace-search";
 import { IconButton, Modal, Spinner } from "../components/UI";
 import { NotebookOutputs } from "./NotebookOutputs";
+import { NotebookKernelToolbar } from "./NotebookKernelToolbar";
 import { NotebookMarkdown } from "./NotebookMarkdown";
 import { PythonCellEditor } from "./PythonCellEditor";
 import { sourceText, type NotebookWorkspace } from "./useJupyterNotebook";
@@ -60,7 +58,7 @@ export function NotebookPane({
     helpTrigger.current = window.document.activeElement as HTMLElement | null;
     setHelp(true);
   };
-  const { document, connection, dirty, busy, kernelName, error } = workspace;
+  const { document, connection, dirty, busy, error } = workspace;
   const readOnly = document?.writable === false;
   return (
     <div className="jupyter-editor-stack">
@@ -118,54 +116,11 @@ export function NotebookPane({
             }
           }}
         >
-          <header className="jupyter-kernel-bar">
-            <div className="jupyter-kernel-select">
-              <label htmlFor="jupyter-kernel">
-                Ядро Python · {connection.host}
-              </label>
-              <select
-                id="jupyter-kernel"
-                value={kernelName}
-                disabled={!!busy || !connection.kernels.length}
-                onChange={(event) =>
-                  void workspace.chooseKernel(event.target.value)
-                }
-              >
-                {!connection.kernels.length && (
-                  <option value="">Нет ядер Python</option>
-                )}
-                {connection.kernels.map((spec) => (
-                  <option key={spec.name} value={spec.name}>
-                    {spec.displayName}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <IconButton label="Сочетания клавиш ноутбука" onClick={openHelp}>
-              <Keyboard size={17} />
-            </IconButton>
-            {busy === "execute" && (
-              <IconButton
-                label="Прервать выполнение"
-                onClick={() => void workspace.interrupt()}
-              >
-                <Stop size={16} />
-              </IconButton>
-            )}
-            <IconButton
-              label="Сохранить ноутбук"
-              disabled={!!busy || !dirty || readOnly}
-              onClick={() => void workspace.save()}
-            >
-              {busy === "save" ? <Spinner /> : <FloppyDisk size={17} />}
-            </IconButton>
-          </header>
-          {!connection.kernels.length && (
-            <p className="jupyter-notice">
-              Зарегистрируйте ipykernel из нужного Conda-окружения на удалённом
-              сервере.
-            </p>
-          )}
+          <NotebookKernelToolbar
+            key={"kernel:" + connection.id + ":" + document.path}
+            workspace={workspace}
+            onHelp={openHelp}
+          />
           {readOnly && (
             <p className="jupyter-notice">Ноутбук открыт только для чтения.</p>
           )}
@@ -183,9 +138,18 @@ export function NotebookPane({
             </div>
           )}
           {error &&
-            ["kernel", "execute", "save", "close", "reload", "cells"].includes(
-              workspace.errorKind ?? "",
-            ) && (
+            [
+              "kernel",
+              "execute",
+              "runAll",
+              "interrupt",
+              "restart",
+              "shutdown",
+              "save",
+              "close",
+              "reload",
+              "cells",
+            ].includes(workspace.errorKind ?? "") && (
               <p className="jupyter-error" role="alert">
                 {error}
               </p>

@@ -50,27 +50,87 @@
 .jupyter-kernel-bar {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface);
-}
-.jupyter-kernel-select {
-  display: flex;
-  flex-direction: column;
+  flex: 0 0 32px;
   min-width: 0;
-  flex: 1;
+  gap: 2px;
+  padding: 0 6px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg);
+}
+.jupyter-kernel-trigger {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 190px;
+  height: 25px;
   gap: 4px;
-}
-.jupyter-kernel-select label {
-  font-size: 11px;
-}
-.jupyter-kernel-select select {
-  width: fit-content;
-  max-width: 100%;
-  padding: 3px 8px;
+  padding: 0 5px;
+  margin-right: 4px;
+  border-radius: 5px;
+  color: var(--text);
   font-size: 12px;
-  border-radius: 4px;
+}
+.jupyter-kernel-trigger > svg:first-child,
+.jupyter-kernel-bar .jupyter-run-all {
+  color: var(--accent);
+}
+.jupyter-kernel-trigger > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.jupyter-kernel-trigger:hover,
+.jupyter-kernel-choice:hover {
+  background: var(--hover);
+}
+.jupyter-kernel-bar .icon-button {
+  width: 25px;
+  height: 25px;
+  border-radius: 5px;
+}
+.jupyter-notebook-actions {
+  display: flex;
+  gap: 2px;
+  margin-left: auto;
+}
+.jupyter-kernel-list {
+  max-height: min(45vh, 360px);
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.jupyter-kernel-choice {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  color: var(--text);
+  cursor: pointer;
+}
+.jupyter-kernel-choice + .jupyter-kernel-choice {
+  border-top: 1px solid var(--border-subtle);
+}
+.jupyter-kernel-choice:has(input:checked) {
+  background: var(--control-bg);
+}
+.jupyter-kernel-choice input {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
+.jupyter-kernel-choice > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.jupyter-kernel-choice small {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
 }
 .jupyter-cells {
   flex: 1;

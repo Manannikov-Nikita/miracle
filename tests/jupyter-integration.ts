@@ -2,8 +2,10 @@
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
 import { buildApp } from "../src/server/app.js";
+import { openJupyterTunnel } from "../src/server/jupyter-ssh.js";
 import type {
   JupyterConnection,
   JupyterEntry,
@@ -159,6 +161,66 @@ try {
         example.cells.map((cell: { outputs: unknown[] }) => cell.outputs),
       );
       console.log("PASS notebook outputs saved on remote service");
+      const observer = await openJupyterTunnel({
+        sshHost,
+        baseUrl,
+        token: process.env.JUPYTER_TOKEN,
+      });
+      try {
+        async function waitForBusy() {
+          const deadline = Date.now() + 15_000;
+          do {
+            const state = (await observer.json("api/kernels/" + kernel.id)) as {
+              execution_state: string;
+            };
+            if (state.execution_state === "busy") return;
+            await delay(50);
+          } while (Date.now() < deadline);
+          throw Error("Kernel did not start executing");
+        }
+        const long = execute("import time\ntime.sleep(60)");
+        await waitForBusy();
+        await request("POST", kernelUrl + "/interrupt");
+        const stopped = await long;
+        assert.equal(stopped.status, "error");
+        assert.ok(
+          stopped.outputs.some(
+            (value) =>
+              (value as { ename?: string }).ename === "KeyboardInterrupt",
+          ),
+        );
+        assert.equal(
+          (await execute("assert 'sales' in globals()")).status,
+          "ok",
+        );
+        console.log("PASS interrupt running cell and retain kernel variables");
+
+        const stuck = app
+          .inject({
+            method: "POST",
+            url: kernelUrl + "/execute",
+            headers,
+            payload: {
+              code: "import signal, time\nsignal.signal(signal.SIGINT, signal.SIG_IGN)\ntime.sleep(60)",
+            },
+          })
+          .then((r) => r.statusCode);
+        await waitForBusy();
+        const restart = await request<{ id: string }>(
+          "POST",
+          kernelUrl + "/restart",
+        );
+        assert.equal(restart.id, kernel.id);
+        assert.equal(await stuck, 409);
+        const fresh = await execute("assert 'sales' not in globals()");
+        assert.equal(fresh.status, "ok");
+        assert.equal(fresh.executionCount, 1);
+        console.log(
+          "PASS restart busy kernel in place with a fresh Python process",
+        );
+      } finally {
+        await observer.close();
+      }
     } finally {
       await request("DELETE", kernelUrl);
     }

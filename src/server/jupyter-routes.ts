@@ -128,5 +128,9 @@ export function registerJupyterRoutes(
     await runtime.closeKernel(id, kid);
     return { ok: true };
   });
+  app.post(base + "/kernels/:kid/restart", async (req) => {
+    const { id, kid } = params(req);
+    return runtime.restartKernel(id, kid);
+  });
   return agent;
 }

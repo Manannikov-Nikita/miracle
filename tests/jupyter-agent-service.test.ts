@@ -39,6 +39,8 @@ async function setup() {
         };
       if (path === "api/kernels" && method === "POST")
         return { id: "kernel-" + ++runs };
+      if (path.endsWith("/restart") && method === "POST")
+        return { id: path.split("/")[2], name: "ds" };
       if (path.startsWith("api/kernels/")) return null;
       if (path === "api/contents") return { path: name, last_modified: "t1" };
       if (path.startsWith("api/contents/" + name)) {
@@ -209,6 +211,7 @@ it("persists outputs while keeping large MIME bundles out of model context and i
   };
   try {
     const receipt = await agent.agentAction("A", run);
+    expect(receipt).toMatchObject({ status: "ok" });
     expect(await agent.agentAction("A", run)).toEqual(receipt);
     expect(JSON.stringify(receipt)).not.toContain("RICH-OUTPUT");
     expect(
@@ -246,6 +249,21 @@ it("persists outputs while keeping large MIME bundles out of model context and i
     await expect(
       runtime.interrupt(connectionId, "kernel-1"),
     ).rejects.toMatchObject({ statusCode: 404 });
+    const restart = {
+      action: "restart",
+      connectionId,
+      path: model.path,
+      kernelName: "ds",
+      mutationId: "restart-once",
+    };
+    await expect(agent.agentAction("C", restart)).rejects.toMatchObject({
+      statusCode: 404,
+    });
+    expect(await agent.agentAction("A", restart)).toEqual({ ok: true });
+    expect(await agent.agentAction("A", restart)).toEqual({ ok: true });
+    expect(remote.mock.calls.filter(([p]) => p.endsWith("/restart"))).toEqual([
+      ["api/kernels/kernel-1/restart", "POST"],
+    ]);
     await agent.closeChat("A");
     expect(remote).toHaveBeenLastCalledWith("api/kernels/kernel-1", "DELETE");
     await agent.agentAction("B", {

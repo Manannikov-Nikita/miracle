@@ -238,6 +238,7 @@ it("discovers authorized notebook actions while keeping SSH setup in the browser
       ["jupyter_complete", false],
       ["jupyter_close_kernel", false],
       ["jupyter_interrupt_kernel", false],
+      ["jupyter_restart_kernel", false],
       ["jupyter_pin_output", false],
     ] as const) {
       const item = catalog.find((tool) => tool.name === name);
@@ -317,6 +318,7 @@ it.runIf(
         mutationId: randomUUID(),
       };
       const executed = await agent.mcp("jupyter_run_cell", run);
+      expect(executed.status).toBe("ok");
       expect(executed.cell.outputs[0].mimeTypes).toContain("text/html");
       expect(await agent.mcp("jupyter_run_cell", run)).toEqual(executed);
       const code = "sales.hea";
@@ -365,6 +367,22 @@ it.runIf(
       expect(
         remote.content.cells[cell.cellIndex].outputs[0].data["text/html"],
       ).toContain("orders");
+      const restart = { ...kernel, mutationId: randomUUID() };
+      expect(await agent.mcp("jupyter_restart_kernel", restart)).toEqual({
+        ok: true,
+      });
+      const probe = await agent.mcp("jupyter_edit_cell", {
+        ...cell,
+        expectedLastModified: executed.lastModified,
+        mutationId: randomUUID(),
+        source: "sales",
+      });
+      const missing = await agent.mcp("jupyter_run_cell", {
+        ...run,
+        expectedLastModified: probe.lastModified,
+        mutationId: randomUUID(),
+      });
+      expect(missing.status).toBe("error");
       await agent.mcp("jupyter_close_kernel", kernel);
       await s.request("DELETE", "/api/jupyter/connections/" + browser.id, {});
       const local = await s.request("POST", "/api/visual-table/evaluate", {

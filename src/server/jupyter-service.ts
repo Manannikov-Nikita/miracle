@@ -32,10 +32,30 @@ const contentMetadata = z.object({
 const kernelUrl = (id: string) => "api/kernels/" + encodeURIComponent(id);
 
 interface Kernel {
+  name: string;
+  needsReady: boolean;
   session: string;
-  busy: boolean;
   chatId?: string;
+  execution?: { controller: AbortController; sent: boolean };
   completion?: AbortController;
+  control?: Promise<unknown>;
+  closing?: Promise<void>;
+}
+
+function assertKernelReady(kernel: Kernel) {
+  if (kernel.control || kernel.closing)
+    throw problem(409, "Дождитесь завершения операции с ядром.");
+}
+
+async function controlKernel<T>(kernel: Kernel, action: () => Promise<T>) {
+  assertKernelReady(kernel);
+  const pending = action();
+  kernel.control = pending;
+  try {
+    return await pending;
+  } finally {
+    kernel.control = undefined;
+  }
 }
 interface MutationReceipt {
   chatId: string;
@@ -127,8 +147,8 @@ export class JupyterService {
     try {
       await Promise.allSettled(item.starting);
       await Promise.allSettled(
-        Array.from(item.kernels.keys(), (key) =>
-          item.tunnel.json(kernelUrl(key), "DELETE"),
+        Array.from(item.kernels, ([key, kernel]) =>
+          this.shutdown(item, key, kernel),
         ),
       );
     } finally {
@@ -234,9 +254,12 @@ export class JupyterService {
       const result = kernelModel.parse(
         await item.tunnel.json("api/kernels", "POST", { name, path }),
       );
+      if (item.kernels.has(result.id))
+        throw problem(422, "Jupyter вернул уже используемое ядро.");
       item.kernels.set(result.id, {
+        name,
+        needsReady: true,
         session: randomUUID(),
-        busy: false,
         chatId,
       });
       return result;
@@ -302,25 +325,48 @@ export class JupyterService {
     signal?: AbortSignal,
   ) {
     const { item, kernel } = this.kernel(connectionId, id, chatId);
+    assertKernelReady(kernel);
     if (signal?.aborted) throw problem(409, "Выполнение отменено.");
-    if (kernel.busy) throw problem(409, "Дождитесь завершения текущей ячейки.");
-    kernel.busy = true;
+    if (kernel.execution)
+      throw problem(409, "Дождитесь завершения текущей ячейки.");
+    const execution = { controller: new AbortController(), sent: false };
+    const session = kernel.session;
+    kernel.execution = execution;
     kernel.completion?.abort();
+    const runSignal = execution.controller.signal;
     try {
-      return await executeRemoteCell(
+      const outcome = await executeRemoteCell(
         item.tunnel,
         id,
         code,
-        kernel.session,
-        signal,
+        session,
+        signal ? AbortSignal.any([runSignal, signal]) : runSignal,
+        kernel.needsReady,
+        () => {
+          execution.sent = true;
+        },
+      ).then(
+        (result) => ({ ok: true as const, result }),
+        (error: unknown) => ({ ok: false as const, error }),
       );
-    } catch (error) {
-      await item.tunnel
-        .json(kernelUrl(id) + "/interrupt", "POST")
-        .catch(() => {});
-      throw error;
+      // Discard the old process's reply only after Jupyter confirms a restart or shutdown.
+      if (kernel.control) await kernel.control.catch(() => {});
+      if (kernel.closing) await kernel.closing.catch(() => {});
+      if (kernel.session !== session)
+        throw problem(409, "Сеанс выполнения ядра завершён.");
+      if (!outcome.ok) {
+        if (
+          execution.sent &&
+          !runSignal.aborted &&
+          kernel.execution === execution
+        )
+          await this.interrupt(connectionId, id, chatId).catch(() => {});
+        throw outcome.error;
+      }
+      kernel.needsReady = false;
+      return outcome.result;
     } finally {
-      kernel.busy = false;
+      if (kernel.execution === execution) kernel.execution = undefined;
     }
   }
   async complete(
@@ -332,7 +378,8 @@ export class JupyterService {
     chatId?: string,
   ) {
     const { item, kernel } = this.kernel(connectionId, id, chatId);
-    if (kernel.busy)
+    assertKernelReady(kernel);
+    if (kernel.execution)
       throw problem(409, "Подсказки появятся после выполнения ячейки.");
     kernel.completion?.abort();
     const completion = new AbortController();
@@ -353,23 +400,66 @@ export class JupyterService {
     }
   }
   async interrupt(connectionId: string, id: string, chatId?: string) {
-    const { item } = this.kernel(connectionId, id, chatId);
-    await item.tunnel.json(kernelUrl(id) + "/interrupt", "POST");
+    const { item, kernel } = this.kernel(connectionId, id, chatId);
+    return controlKernel(kernel, () => {
+      kernel.completion?.abort();
+      if (kernel.execution && !kernel.execution.sent) {
+        kernel.execution.controller.abort();
+        return Promise.resolve(null);
+      }
+      return item.tunnel.json(kernelUrl(id) + "/interrupt", "POST");
+    });
+  }
+  async restartKernel(connectionId: string, id: string, chatId?: string) {
+    const { item, kernel } = this.kernel(connectionId, id, chatId);
+    return controlKernel(kernel, async () => {
+      kernel.completion?.abort();
+      if (kernel.execution && !kernel.execution.sent)
+        kernel.execution.controller.abort();
+      const result = kernelModel.safeParse(
+        await item.tunnel.json(kernelUrl(id) + "/restart", "POST"),
+      );
+      if (!result.success || result.data.id !== id)
+        throw problem(422, "Jupyter не подтвердил перезапуск выбранного ядра.");
+      kernel.session = randomUUID();
+      kernel.needsReady = true;
+      kernel.execution?.controller.abort();
+      kernel.execution = undefined;
+      return { id, name: kernel.name };
+    });
   }
   async closeKernel(connectionId: string, id: string, chatId?: string) {
     const { item, kernel } = this.kernel(connectionId, id, chatId);
+    return this.shutdown(item, id, kernel);
+  }
+  private async shutdown(item: Connection, id: string, kernel: Kernel) {
+    if (kernel.closing) return kernel.closing;
     kernel.completion?.abort();
+    if (kernel.execution && !kernel.execution.sent)
+      kernel.execution.controller.abort();
+    const pending = async () => {
+      // Leaving a notebook/chat while a restart is pending must still release its kernel.
+      if (kernel.control) await kernel.control.catch(() => {});
+      try {
+        await item.tunnel.json(kernelUrl(id), "DELETE");
+      } catch (error) {
+        if (!(
+          error instanceof Error &&
+          "statusCode" in error &&
+          error.statusCode === 404
+        ))
+          throw error;
+      }
+      kernel.session = randomUUID();
+      kernel.execution?.controller.abort();
+      item.kernels.delete(id);
+    };
+    kernel.closing = pending();
     try {
-      await item.tunnel.json(kernelUrl(id), "DELETE");
-    } catch (error) {
-      if (!(
-        error instanceof Error &&
-        "statusCode" in error &&
-        error.statusCode === 404
-      ))
-        throw error;
+      await kernel.closing;
+    } finally {
+      kernel.closing = undefined;
     }
-    item.kernels.delete(id);
   }
   async mutateOnce(
     connectionId: string,

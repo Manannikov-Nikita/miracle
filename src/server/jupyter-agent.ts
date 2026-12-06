@@ -7,6 +7,7 @@ import {
   splitNotebookCell,
 } from "../shared/notebook-cells.js";
 import { z } from "zod";
+import { jupyterExecutionFailed } from "../shared/jupyter.js";
 import type { JupyterService } from "./jupyter-service.js";
 import { problem } from "./project-store.js";
 
@@ -111,6 +112,11 @@ export const jupyterActionSchemas = {
     cursorPos: z.number().int().nonnegative(),
   }),
   interrupt: z.strictObject({ action: z.literal("interrupt"), ...kernel }),
+  restart: z.strictObject({
+    action: z.literal("restart"),
+    ...kernel,
+    ...mutation,
+  }),
   close: z.strictObject({ action: z.literal("close"), ...kernel }),
   // Consumed by the board tool on the server. Raw output is never a chat response.
   output: z.strictObject({
@@ -130,6 +136,7 @@ export const jupyterAgentActionSchema = z.discriminatedUnion("action", [
   jupyterActionSchemas.run,
   jupyterActionSchemas.complete,
   jupyterActionSchemas.interrupt,
+  jupyterActionSchemas.restart,
   jupyterActionSchemas.close,
   jupyterActionSchemas.output,
 ]);
@@ -361,7 +368,8 @@ export function createJupyterAgentService(
           chat,
         );
       }
-      case "interrupt": {
+      case "interrupt":
+      case "restart": {
         const { id } = await runtime.agentKernel(
           connectionId,
           chat,
@@ -369,7 +377,9 @@ export function createJupyterAgentService(
           path,
           false,
         );
-        await runtime.interrupt(connectionId, id, chat);
+        if (action.action === "restart")
+          await runtime.restartKernel(connectionId, id, chat);
+        else await runtime.interrupt(connectionId, id, chat);
         return { ok: true };
       }
       case "close":
@@ -429,6 +439,7 @@ export function createJupyterAgentService(
       };
     }
     let resultIndex: number | null = index;
+    let status: "ok" | "error" | undefined;
     if (action.action === "manage") {
       if (doc.writable === false)
         throw problem(403, "Ноутбук открыт только для чтения.");
@@ -472,6 +483,7 @@ export function createJupyterAgentService(
         signal,
       );
       cell.outputs = result.outputs;
+      status = jupyterExecutionFailed(result) ? "error" : "ok";
       cell.execution_count = result.executionCount;
       const spec = runtime
         .listConnections()
@@ -493,6 +505,7 @@ export function createJupyterAgentService(
     );
     return {
       ...receipt(doc, saved.lastModified),
+      ...(status && { status }),
       cell: resultIndex === null ? null : cellSummary(doc, resultIndex, true),
     };
   }

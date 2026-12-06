@@ -59,6 +59,12 @@ const entries = [
     false,
   ],
   [
+    "jupyter_restart_kernel",
+    "restart",
+    "Restart this chat's active notebook kernel, clearing Python variables. Preserve saved cells and outputs. Reuse the mutationId for identical retries.",
+    false,
+  ],
+  [
     "jupyter_close_kernel",
     "close",
     "Shut down this chat's notebook kernel and release its in-memory Python variables.",

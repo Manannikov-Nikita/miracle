@@ -1,0 +1,199 @@
+import { useRef, useState } from "react";
+import {
+  ArrowClockwise,
+  CaretDown,
+  Cpu,
+  FastForward,
+  FloppyDisk,
+  Keyboard,
+  Stop,
+} from "@phosphor-icons/react";
+import { IconButton, Modal, Spinner } from "../components/UI";
+import type { NotebookWorkspace } from "./useJupyterNotebook";
+
+export function NotebookKernelToolbar({
+  workspace,
+  onHelp,
+}: {
+  workspace: NotebookWorkspace;
+  onHelp: () => void;
+}) {
+  const { connection, document, kernelName, busy, hasKernel, interrupting } =
+    workspace;
+  const [choosing, setChoosing] = useState(false);
+  const [selection, setSelection] = useState(kernelName);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const currentChoice = useRef<HTMLInputElement>(null);
+  if (!connection || !document) return null;
+
+  const current = connection.kernels.find((spec) => spec.name === kernelName);
+  const label = current?.displayName || kernelName || "Нет ядер Python";
+  const executing = busy === "execute" || busy === "runAll";
+  const stopLabel = executing ? "Прервать выполнение" : "Остановить ядро";
+  const canRun =
+    kernelName &&
+    document.content.cells.some((cell) => cell.cell_type === "code");
+  return (
+    <>
+      <header
+        className="jupyter-kernel-bar"
+        role="group"
+        aria-label="Управление ноутбуком"
+      >
+        <button
+          type="button"
+          className="jupyter-kernel-trigger"
+          ref={trigger}
+          aria-label="Выбрать ядро Python"
+          aria-description={label}
+          aria-haspopup="dialog"
+          aria-expanded={choosing}
+          title={label}
+          onClick={() => {
+            setSelection(kernelName);
+            setChoosing(true);
+          }}
+        >
+          <Cpu size={15} aria-hidden="true" />
+          <span>{label}</span>
+          <CaretDown size={10} aria-hidden="true" />
+        </button>
+        <IconButton
+          label="Выполнить все ячейки"
+          className="jupyter-run-all"
+          disabled={!!busy || !canRun}
+          onClick={() => void workspace.runAllCells()}
+        >
+          {busy === "runAll" ? (
+            <Spinner />
+          ) : (
+            <FastForward size={15} weight="fill" />
+          )}
+        </IconButton>
+        <IconButton
+          label={stopLabel}
+          disabled={executing ? interrupting : !!busy || !hasKernel}
+          onClick={() => {
+            if (executing) void workspace.interrupt();
+            else if (
+              window.confirm(
+                "Остановить ядро? Переменные текущего ядра будут потеряны.",
+              )
+            )
+              void workspace.shutdownKernel();
+          }}
+        >
+          {interrupting || busy === "shutdown" ? (
+            <Spinner />
+          ) : (
+            <Stop size={14} weight="fill" />
+          )}
+        </IconButton>
+        <IconButton
+          label="Перезапустить ядро"
+          disabled={!hasKernel || (!!busy && !executing)}
+          onClick={() => {
+            if (
+              window.confirm(
+                "Перезапустить ядро? Переменные текущего ядра будут потеряны.",
+              )
+            )
+              void workspace.restartKernel();
+          }}
+        >
+          {busy === "restart" ? <Spinner /> : <ArrowClockwise size={16} />}
+        </IconButton>
+        <div className="jupyter-notebook-actions">
+          <IconButton
+            label="Сохранить ноутбук"
+            disabled={!!busy || !workspace.dirty || document.writable === false}
+            onClick={() => void workspace.save()}
+          >
+            {busy === "save" ? <Spinner /> : <FloppyDisk size={16} />}
+          </IconButton>
+          <IconButton label="Сочетания клавиш ноутбука" onClick={onHelp}>
+            <Keyboard size={16} />
+          </IconButton>
+        </div>
+      </header>
+      <Modal
+        open={choosing}
+        onOpenChange={setChoosing}
+        title="Ядро Python"
+        description={`Подключение по SSH · ${connection.host}`}
+        onOpenAutoFocus={(event) => {
+          if (currentChoice.current && !currentChoice.current.disabled) {
+            event.preventDefault();
+            currentChoice.current.focus();
+          }
+        }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          trigger.current?.focus();
+        }}
+      >
+        {connection.kernels.length ? (
+          <form
+            onSubmit={async (event) => {
+              event.preventDefault();
+              if (await workspace.chooseKernel(selection)) setChoosing(false);
+            }}
+          >
+            <div
+              className="jupyter-kernel-list"
+              role="radiogroup"
+              aria-label="Доступные ядра Python"
+            >
+              {connection.kernels.map((spec) => (
+                <label key={spec.name} className="jupyter-kernel-choice">
+                  <input
+                    ref={spec.name === kernelName ? currentChoice : undefined}
+                    type="radio"
+                    name="jupyter-kernel"
+                    value={spec.name}
+                    checked={spec.name === selection}
+                    disabled={!!busy}
+                    onChange={() => setSelection(spec.name)}
+                  />
+                  <span>
+                    {spec.displayName}
+                    {spec.name !== spec.displayName && (
+                      <small>{spec.name}</small>
+                    )}
+                  </span>
+                  {spec.name === kernelName && <small>Текущее</small>}
+                </label>
+              ))}
+            </div>
+            {workspace.errorKind === "kernel" && workspace.error && (
+              <p className="jupyter-error" role="alert">
+                {workspace.error}
+              </p>
+            )}
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="button"
+                onClick={() => setChoosing(false)}
+              >
+                Отмена
+              </button>
+              <button
+                type="submit"
+                className="button primary"
+                disabled={!!busy || !selection}
+              >
+                Выбрать
+              </button>
+            </div>
+          </form>
+        ) : (
+          <p className="muted">
+            Зарегистрируйте ipykernel из нужного Conda-окружения на удалённом
+            сервере.
+          </p>
+        )}
+      </Modal>
+    </>
+  );
+}

@@ -66,7 +66,13 @@ beforeEach(async () => {
     .mockImplementation(async (url, init) => {
       if (init?.method === "DELETE") return {};
       if (url === "/api/jupyter/connections")
-        return { id: "c1", kernels: [{ name: "py", displayName: "Python" }] };
+        return {
+          id: "c1",
+          kernels: [
+            { name: "py", displayName: "Python" },
+            { name: "science", displayName: "Python (Conda science)" },
+          ],
+        };
       if (url === base + "/contents?path=analysis.ipynb")
         return {
           name: "analysis.ipynb",
@@ -75,6 +81,7 @@ beforeEach(async () => {
           last_modified: "initial",
           content: structuredClone(notebook),
         };
+      if (url === base + "/kernels/k1/interrupt") return {};
       const body = JSON.parse(String(init?.body));
       if (url === base + "/contents" && init?.method === "PUT") {
         saves.push(body.content);
@@ -123,6 +130,104 @@ afterEach(async () => {
 function cells() {
   return [...host.querySelectorAll<HTMLElement>("article.jupyter-cell")];
 }
+function toolbarButton(label: string) {
+  const found = host.querySelector<HTMLButtonElement>(
+    `.jupyter-kernel-bar [aria-label="${label}"]`,
+  );
+  expect(found, label).toBeTruthy();
+  return found!;
+}
+
+it("shows the SSH host and kernel choices in a dialog and restores keyboard focus on Escape", async () => {
+  const trigger = toolbarButton("Выбрать ядро Python");
+  expect(trigger.textContent).toBe("Python");
+  expect(host.querySelector(".jupyter-kernel-bar")!.textContent).not.toContain(
+    "science",
+  );
+  expect(host.querySelector(".jupyter-kernel-bar select")).toBeNull();
+  await act(async () => trigger.focus());
+  await act(async () => trigger.click());
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  expect(dialog.querySelector(".modal-heading p")?.textContent).toBe(
+    "Подключение по SSH · science",
+  );
+  const current = dialog.querySelector<HTMLInputElement>('input[value="py"]')!;
+  expect(current.checked).toBe(true);
+  expect(document.activeElement).toBe(current);
+  await act(async () =>
+    dialog.querySelector<HTMLInputElement>('input[value="science"]')!.click(),
+  );
+  await press("Escape");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+  expect(workspace.kernelName).toBe("py");
+  await act(async () => trigger.click());
+  await act(async () =>
+    document.querySelector<HTMLInputElement>('input[value="science"]')!.click(),
+  );
+  await act(async () =>
+    document
+      .querySelector<HTMLButtonElement>(
+        '[role="dialog"] button[type="submit"]',
+      )!
+      .click(),
+  );
+  expect(workspace.kernelName).toBe("science");
+  expect(trigger.textContent).toBe("Python (Conda science)");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it("interrupts a running notebook from the toolbar without asking to shut down the kernel", async () => {
+  const pending = Promise.withResolvers<void>();
+  executionGate = pending.promise;
+  const confirm = vi.spyOn(window, "confirm");
+  try {
+    await act(async () => toolbarButton("Выполнить все ячейки").click());
+    await act(async () => toolbarButton("Прервать выполнение").click());
+    expect(workspace.error).toBe("");
+    expect(api).toHaveBeenCalledWith(
+      base + "/kernels/k1/interrupt",
+      expect.objectContaining({ method: "POST" }),
+    );
+    expect(confirm).not.toHaveBeenCalled();
+    await act(async () => pending.resolve());
+    expect(toolbarButton("Остановить ядро").disabled).toBe(false);
+  } finally {
+    confirm.mockRestore();
+  }
+});
+
+it("enables kernel actions according to execution state and confirms loss of variables", async () => {
+  expect(toolbarButton("Остановить ядро").disabled).toBe(true);
+  expect(toolbarButton("Перезапустить ядро").disabled).toBe(true);
+  const pending = Promise.withResolvers<void>();
+  executionGate = pending.promise;
+  await act(async () => toolbarButton("Выполнить все ячейки").click());
+  expect(toolbarButton("Выполнить все ячейки").disabled).toBe(true);
+  expect(toolbarButton("Прервать выполнение").disabled).toBe(false);
+  expect(toolbarButton("Перезапустить ядро").disabled).toBe(false);
+  expect(toolbarButton("Сохранить ноутбук").disabled).toBe(true);
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  try {
+    await act(async () => toolbarButton("Перезапустить ядро").click());
+    expect(confirm).toHaveBeenLastCalledWith(
+      expect.stringContaining("Перезапустить ядро"),
+    );
+    await act(async () => pending.resolve());
+    await act(async () => toolbarButton("Остановить ядро").click());
+    expect(confirm).toHaveBeenLastCalledWith(
+      expect.stringContaining("Остановить ядро"),
+    );
+    expect(toolbarButton("Остановить ядро").disabled).toBe(false);
+    confirm.mockReturnValue(true);
+    await act(async () => toolbarButton("Остановить ядро").click());
+    expect(toolbarButton("Остановить ядро").disabled).toBe(true);
+    expect(toolbarButton("Перезапустить ядро").disabled).toBe(true);
+    expect(toolbarButton("Сохранить ноутбук").disabled).toBe(false);
+  } finally {
+    confirm.mockRestore();
+  }
+});
 function editor(index: number) {
   return EditorView.findFromDOM(cells()[index].querySelector(".cm-content")!)!;
 }

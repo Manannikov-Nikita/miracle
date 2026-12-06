@@ -29,8 +29,22 @@ export interface JupyterCompletion {
 }
 
 export interface JupyterExecution {
+  status?: "ok" | "error";
   executionCount: number | null;
   outputs: unknown[];
+}
+
+export function jupyterExecutionFailed(result: JupyterExecution): boolean {
+  return (
+    result.status === "error" ||
+    result.outputs.some(
+      (output) =>
+        typeof output === "object" &&
+        output !== null &&
+        "output_type" in output &&
+        output.output_type === "error",
+    )
+  );
 }
 
 // Keep notebook metadata, attachments and extension fields when editing a cell.

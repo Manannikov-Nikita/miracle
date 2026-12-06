@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import Fastify from "fastify";
 import { afterEach, expect, it, vi } from "vitest";
 import { registerJupyterRoutes } from "../src/server/jupyter-routes.js";
@@ -41,6 +42,250 @@ function setup() {
   return { app, remote, tunnel, connect };
 }
 afterEach(() => vi.restoreAllMocks());
+
+it("retains the in-flight cell result when the remote service refuses a restart", async () => {
+  const { app, remote, connect } = setup();
+  const running = Promise.withResolvers<void>(),
+    finishCell = Promise.withResolvers<void>(),
+    restarting = Promise.withResolvers<void>(),
+    refuse = Promise.withResolvers<void>();
+  try {
+    const { id } = await connect(),
+      base = `${endpoint}/${id}/kernels`;
+    remote.mockResolvedValueOnce({ id: "owned" });
+    await app.inject({
+      method: "POST",
+      url: base,
+      payload: { name: "analysis", path: "a.ipynb" },
+    });
+    vi.spyOn(kernelProtocol, "executeRemoteCell").mockImplementation(
+      async (_t, _id, _code, _session, _signal, _ready, sent) => {
+        sent!();
+        running.resolve();
+        await finishCell.promise;
+        return {
+          status: "ok",
+          executionCount: 4,
+          outputs: [{ text: "saved" }],
+        };
+      },
+    );
+    const output = app
+      .inject({
+        method: "POST",
+        url: base + "/owned/execute",
+        payload: { code: "4" },
+      })
+      .then((r) => r.json());
+    await running.promise;
+    remote.mockImplementationOnce(async () => {
+      restarting.resolve();
+      await refuse.promise;
+      throw Object.assign(Error("unavailable"), { statusCode: 422 });
+    });
+    const restart = app
+      .inject({ method: "POST", url: base + "/owned/restart" })
+      .then((r) => r.statusCode);
+    await restarting.promise;
+    finishCell.resolve();
+    refuse.resolve();
+    expect(await restart).toBe(422);
+    expect(await output).toMatchObject({
+      status: "ok",
+      executionCount: 4,
+      outputs: [{ text: "saved" }],
+    });
+  } finally {
+    finishCell.resolve();
+    refuse.resolve();
+    await app.close();
+  }
+});
+
+it("cancels a run before its WebSocket opens without submitting code or interrupting an idle kernel", async () => {
+  const { app, connect, remote, tunnel } = setup();
+  const events = new EventEmitter(),
+    opened = Promise.withResolvers<void>();
+  const send = vi.fn();
+  try {
+    const { id } = await connect(),
+      base = `${endpoint}/${id}/kernels`;
+    remote.mockResolvedValueOnce({ id: "owned" });
+    await app.inject({
+      method: "POST",
+      url: base,
+      payload: { name: "analysis", path: "x.ipynb" },
+    });
+    tunnel.channels.mockImplementation(() => {
+      opened.resolve();
+      return {
+        send,
+        addEventListener: events.on.bind(events),
+        close: vi.fn(),
+      } as unknown as ReturnType<typeof tunnel.channels>;
+    });
+    const run = app
+      .inject({
+        method: "POST",
+        url: base + "/owned/execute",
+        payload: { code: "print(1)" },
+      })
+      .then((r) => r.statusCode);
+    await opened.promise;
+    expect(
+      (await app.inject({ method: "POST", url: base + "/owned/interrupt" }))
+        .statusCode,
+    ).toBe(200);
+    events.emit("open");
+    expect(await run).toBe(409);
+    expect(send).not.toHaveBeenCalled();
+    expect(remote.mock.calls.some(([p]) => p.endsWith("/interrupt"))).toBe(
+      false,
+    );
+  } finally {
+    await app.close();
+  }
+});
+
+it("restarts the owned kernel in place, supersedes a stuck execution and serializes kernel controls", async () => {
+  const { app, remote, connect } = setup();
+  const running = Promise.withResolvers<void>();
+  const restarting = Promise.withResolvers<void>();
+  const resumed = Promise.withResolvers<void>();
+  try {
+    const { id } = await connect();
+    const foreign = await connect();
+    const base = `${endpoint}/${id}/kernels`;
+    const call = (action: string, payload?: object) =>
+      app.inject({ method: "POST", url: base + "/k1/" + action, payload });
+    remote.mockImplementation(async (path) => {
+      if (path === "api/kernels") return { id: "k1" };
+      if (path === "api/kernels/k1/restart") {
+        restarting.resolve();
+        await resumed.promise;
+        return { id: "k1" };
+      }
+      return null;
+    });
+    const execute = vi
+      .spyOn(kernelProtocol, "executeRemoteCell")
+      .mockImplementationOnce(
+        async (_t, _id, _code, _session, signal, _ready, sent) => {
+          sent!();
+          running.resolve();
+          await new Promise<void>((_resolve, reject) =>
+            signal!.addEventListener(
+              "abort",
+              () => reject(new Error("superseded")),
+              { once: true },
+            ),
+          );
+          return { outputs: [], executionCount: null };
+        },
+      )
+      .mockResolvedValue({ outputs: [], executionCount: 1 });
+    await app.inject({
+      method: "POST",
+      url: base,
+      payload: { name: "analysis", path: "a.ipynb" },
+    });
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: `${endpoint}/${foreign.id}/kernels/k1/restart`,
+        })
+      ).statusCode,
+    ).toBe(404);
+    const old = call("execute", { code: "while True: pass" }).then(
+      (r) => r.statusCode,
+    );
+    await running.promise;
+    const restart = call("restart").then((r) => r.json());
+    await restarting.promise;
+    for (const [action, body] of [
+      ["restart", undefined],
+      ["interrupt", undefined],
+      ["execute", { code: "2" }],
+      ["complete", { code: "df", cursorPos: 2 }],
+    ] as const) {
+      expect((await call(action, body)).statusCode).toBe(409);
+    }
+    resumed.resolve();
+    expect(await restart).toEqual({ id: "k1", name: "analysis" });
+    expect(await old).toBe(409);
+    expect((await call("execute", { code: "2" })).statusCode).toBe(200);
+    expect(execute.mock.calls[0][3]).not.toBe(execute.mock.calls[1][3]);
+    expect(
+      remote.mock.calls.filter(([p]) => p.endsWith("/restart")),
+    ).toHaveLength(1);
+    expect(remote.mock.calls.some(([p]) => p.endsWith("/interrupt"))).toBe(
+      false,
+    );
+  } finally {
+    resumed.resolve();
+    await app.close();
+  }
+});
+
+it("allows retry after a refused restart and releases the owned kernel only once on overlapping shutdown", async () => {
+  const { app, remote, connect } = setup();
+  const closing = Promise.withResolvers<void>(),
+    finish = Promise.withResolvers<void>();
+  try {
+    const { id } = await connect();
+    const base = `${endpoint}/${id}/kernels`,
+      kernel = base + "/mine";
+    remote.mockResolvedValueOnce({ id: "mine" });
+    await app.inject({
+      method: "POST",
+      url: base,
+      payload: { name: "analysis", path: "a.ipynb" },
+    });
+    remote.mockRejectedValueOnce(
+      Object.assign(new Error("offline"), { statusCode: 422 }),
+    );
+    expect(
+      (await app.inject({ method: "POST", url: kernel + "/restart" }))
+        .statusCode,
+    ).toBe(422);
+    remote.mockResolvedValueOnce({ id: "mine" });
+    expect(
+      (await app.inject({ method: "POST", url: kernel + "/restart" }))
+        .statusCode,
+    ).toBe(200);
+    remote.mockImplementation(async () => {
+      closing.resolve();
+      await finish.promise;
+      return null;
+    });
+    const shutdown = app
+      .inject({ method: "DELETE", url: kernel })
+      .then((r) => r.statusCode);
+    await closing.promise;
+    const duplicate = app
+      .inject({ method: "DELETE", url: kernel })
+      .then((r) => r.statusCode);
+    expect(
+      (await app.inject({ method: "POST", url: kernel + "/restart" }))
+        .statusCode,
+    ).toBe(409);
+    finish.resolve();
+    expect(await Promise.all([shutdown, duplicate])).toEqual([200, 200]);
+    expect(
+      remote.mock.calls.filter(
+        ([p, m]) => p === "api/kernels/mine" && m === "DELETE",
+      ),
+    ).toHaveLength(1);
+    expect(
+      (await app.inject({ method: "POST", url: kernel + "/interrupt" }))
+        .statusCode,
+    ).toBe(404);
+  } finally {
+    finish.resolve();
+    await app.close();
+  }
+});
 
 it("searches remote notebook names and cell sources through the Contents API, excluding the draft, checkpoints and outputs", async () => {
   const { app, connect, remote, tunnel } = setup();

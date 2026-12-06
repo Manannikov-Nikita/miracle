@@ -48,13 +48,26 @@ const model = {
 const png = [
   { output_type: "display_data", data: { "image/png": "cG5n" }, metadata: {} },
 ];
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
 describe("remote notebook lifecycle", () => {
   let root: ReturnType<typeof createRoot>;
   let state: ReturnType<typeof useJupyterNotebook>;
   let project: ProjectSync;
   const call = vi.mocked(api);
-  function Probe({ visible = true }: { visible?: boolean }) {
-    state = useJupyterNotebook("workspace");
+  function Probe({
+    visible = true,
+    workspaceId = "workspace",
+  }: {
+    visible?: boolean;
+    workspaceId?: string;
+  }) {
+    state = useJupyterNotebook(workspaceId);
     return createElement(
       ProjectSyncContext.Provider,
       { value: project },
@@ -86,14 +99,360 @@ describe("remote notebook lifecycle", () => {
       });
     });
   }
-  async function open() {
+  async function open(content = notebook, writable = true) {
     await connect();
-    call.mockResolvedValueOnce(model);
+    call.mockResolvedValueOnce({ ...model, content, writable });
     await act(async () => {
       await state.openNotebook(model.path);
     });
     expect(state.kernelName).toBe("conda-sales");
   }
+  const batchNotebook: JupyterNotebook = {
+    ...notebook,
+    cells: [
+      notebook.cells[0],
+      { ...notebook.cells[1], source: "x = 40" },
+      { cell_type: "raw", source: "untouched", metadata: {} },
+      { ...notebook.cells[1], id: "two", source: "x += 2" },
+      {
+        ...notebook.cells[1],
+        id: "three",
+        source: "print(x)",
+        execution_count: 7,
+        outputs: png,
+      },
+    ],
+  };
+  const executions = () =>
+    call.mock.calls.filter(([url]) => url.endsWith("/execute"));
+
+  it("runs only code in order on one kernel and updates results as each reply arrives", async () => {
+    await open(batchNotebook);
+    const second = deferred<unknown>();
+    call
+      .mockResolvedValueOnce({ id: "sales" })
+      .mockResolvedValueOnce({ executionCount: 1, outputs: png })
+      .mockReturnValueOnce(second.promise)
+      .mockResolvedValueOnce({ executionCount: 3, outputs: [] });
+    let task!: Promise<boolean>;
+    await act(async () => {
+      task = state.runAllCells();
+      expect(await state.runAllCells()).toBe(false);
+      expect(await state.runCell(4)).toBe(false);
+    });
+    expect(state.busy).toBe("runAll");
+    expect(state.runningCell).toBe(3);
+    expect(state.document!.content.cells[1].outputs).toEqual(png);
+    expect(state.dirty).toBe(true);
+    expect(executions()).toHaveLength(2);
+    await act(async () => {
+      second.resolve({ executionCount: 2, outputs: [] });
+      expect(await task).toBe(true);
+    });
+    expect(
+      executions().map(([url, opts]) => [
+        url,
+        JSON.parse(String(opts?.body)).code,
+      ]),
+    ).toEqual(
+      ["x = 40", "x += 2", "print(x)"].map((code) => [
+        base + "/kernels/sales/execute",
+        code,
+      ]),
+    );
+    expect(state.document!.content.cells.map((c) => c.execution_count)).toEqual(
+      [undefined, 1, undefined, 2, 3],
+    );
+    expect(state.busy).toBe("");
+    expect(state.runningCell).toBeNull();
+  });
+  it.each([
+    { outputs: [{ output_type: "error", ename: "NameError" }] },
+    { status: "error", outputs: [] },
+  ])(
+    "stops a batch on a Python error, keeping completed and unvisited cells ($status)",
+    async (failure) => {
+      await open(batchNotebook);
+      call
+        .mockResolvedValueOnce({ id: "sales" })
+        .mockResolvedValueOnce({ executionCount: 1, outputs: png })
+        .mockResolvedValueOnce({ executionCount: 2, ...failure });
+      await act(async () => {
+        expect(await state.runAllCells()).toBe(false);
+      });
+      expect(executions()).toHaveLength(2);
+      expect(state.document!.content.cells[1].outputs).toEqual(png);
+      expect(state.document!.content.cells[3]).toMatchObject({
+        outputs: failure.outputs,
+        execution_count: 2,
+      });
+      expect(state.document!.content.cells[4]).toEqual(batchNotebook.cells[4]);
+      expect(state.errorKind).toBe("runAll");
+      expect(state.dirty).toBe(true);
+    },
+  );
+  it("stops during kernel startup without submitting the first cell or creating a second kernel", async () => {
+    await open(batchNotebook);
+    const startup = deferred<{ id: string }>();
+    call.mockReturnValueOnce(startup.promise);
+    let run!: Promise<boolean>;
+    await act(async () => {
+      run = state.runAllCells();
+      expect(await state.interrupt()).toBe(true);
+    });
+    expect(state.interrupting).toBe(true);
+    await act(async () => {
+      startup.resolve({ id: "sales" });
+      expect(await run).toBe(false);
+    });
+    expect(state.interrupting).toBe(false);
+    expect(state.hasKernel).toBe(true);
+    expect(state.dirty).toBe(false);
+    expect(call.mock.lastCall?.[0]).toBe(base + "/kernels");
+    expect(executions()).toHaveLength(0);
+  });
+  it("interrupts a batch once, preserves its interrupted cell and waits for the interrupt acknowledgement", async () => {
+    await open(batchNotebook, false);
+    const executing = deferred<unknown>(),
+      stopping = deferred<unknown>();
+    call
+      .mockResolvedValueOnce({ id: "sales" })
+      .mockReturnValueOnce(executing.promise)
+      .mockReturnValueOnce(stopping.promise);
+    let run!: Promise<boolean>, stop!: Promise<boolean>;
+    await act(async () => {
+      run = state.runAllCells();
+    });
+    await act(async () => {
+      stop = state.interrupt();
+      void state.interrupt();
+      executing.resolve({
+        executionCount: 1,
+        outputs: [{ output_type: "error", ename: "KeyboardInterrupt" }],
+      });
+    });
+    expect(state.busy).toBe("runAll");
+    expect(state.document!.content.cells[1].execution_count).toBe(1);
+    expect(await state.runCell(1)).toBe(false);
+    await act(async () => {
+      stopping.resolve({ ok: true });
+      expect(await stop).toBe(true);
+      expect(await run).toBe(false);
+    });
+    expect(executions()).toHaveLength(1);
+    expect(
+      call.mock.calls.filter(([url]) => url.endsWith("/interrupt")),
+    ).toHaveLength(1);
+    expect(state.dirty).toBe(false);
+  });
+  it("restarts a hung execution on the same kernel and ignores late replies while a new execution runs", async () => {
+    await open(batchNotebook);
+    const old = deferred<unknown>(),
+      restart = deferred<unknown>(),
+      next = deferred<unknown>();
+    call
+      .mockResolvedValueOnce({ id: "sales" })
+      .mockResolvedValueOnce({ executionCount: 4, outputs: png })
+      .mockReturnValueOnce(old.promise)
+      .mockReturnValueOnce(restart.promise)
+      .mockReturnValueOnce(next.promise);
+    let batch!: Promise<boolean>,
+      reset!: Promise<boolean>,
+      rerun!: Promise<boolean>;
+    await act(async () => {
+      batch = state.runAllCells();
+    });
+    await act(async () => {
+      reset = state.restartKernel();
+      expect(await state.restartKernel()).toBe(false);
+      expect(await state.runAllCells()).toBe(false);
+      expect(await state.shutdownKernel()).toBe(false);
+    });
+    expect(state.busy).toBe("restart");
+    expect(call.mock.lastCall?.[0]).toBe(base + "/kernels/sales/restart");
+    await act(async () => {
+      restart.resolve({ id: "sales", name: "conda-sales" });
+      expect(await reset).toBe(true);
+    });
+    expect(state.hasKernel).toBe(true);
+    expect(state.document!.content.cells[1].outputs).toEqual(png);
+    await act(async () => {
+      rerun = state.runCell(4);
+    });
+    await act(async () => {
+      old.resolve({ executionCount: 5, outputs: png });
+      expect(await batch).toBe(false);
+    });
+    expect(state.busy).toBe("execute");
+    expect(state.runningCell).toBe(4);
+    expect(state.document!.content.cells[3]).toEqual(batchNotebook.cells[3]);
+    await act(async () => {
+      next.resolve({ executionCount: 1, outputs: [] });
+      expect(await rerun).toBe(true);
+    });
+    expect(state.document!.content.cells[4].execution_count).toBe(1);
+  });
+  it("shuts down an idle kernel, preserves the draft and starts one fresh runtime on the next run", async () => {
+    await open();
+    call
+      .mockResolvedValueOnce({ id: "old" })
+      .mockResolvedValueOnce({ executionCount: 4, outputs: png });
+    await act(async () => {
+      await state.runCell(1);
+    });
+    const snapshot = state.document;
+    call.mockRejectedValueOnce(new Error("shutdown unavailable"));
+    await act(async () => {
+      expect(await state.shutdownKernel()).toBe(false);
+    });
+    expect(state.errorKind).toBe("shutdown");
+    expect(state.hasKernel).toBe(true);
+    await act(async () => {
+      expect(await state.shutdownKernel()).toBe(true);
+    });
+    expect(call.mock.lastCall).toEqual([
+      base + "/kernels/old",
+      { method: "DELETE" },
+    ]);
+    expect(state.document).toBe(snapshot);
+    expect(state.dirty).toBe(true);
+    expect(state.hasKernel).toBe(false);
+    call
+      .mockResolvedValueOnce({ id: "fresh" })
+      .mockResolvedValueOnce({ executionCount: 1, outputs: [] });
+    await act(async () => {
+      expect(await state.runCell(1)).toBe(true);
+    });
+    expect(call.mock.lastCall?.[0]).toBe(base + "/kernels/fresh/execute");
+  });
+  it("waits for the interrupt acknowledgement before restart and recovers when the restart fails", async () => {
+    await open(batchNotebook);
+    const execution = deferred<unknown>(),
+      stopping = deferred<unknown>();
+    call
+      .mockResolvedValueOnce({ id: "sales" })
+      .mockReturnValueOnce(execution.promise)
+      .mockReturnValueOnce(stopping.promise)
+      .mockRejectedValueOnce(new Error("restart unavailable"));
+    let task!: Promise<boolean>, restart!: Promise<boolean>;
+    await act(async () => {
+      task = state.runAllCells();
+    });
+    await act(async () => {
+      void state.interrupt();
+      restart = state.restartKernel();
+    });
+    expect(call.mock.lastCall?.[0]).toBe(base + "/kernels/sales/interrupt");
+    await act(async () => {
+      stopping.resolve({ ok: true });
+      expect(await restart).toBe(false);
+    });
+    expect(state.errorKind).toBe("restart");
+    expect(state.busy).toBe("runAll");
+    expect(await state.runCell(4)).toBe(false);
+    await act(async () => {
+      execution.resolve({ executionCount: 2, outputs: png });
+      expect(await task).toBe(false);
+    });
+    expect(state.document!.content.cells[1].outputs).toEqual(png);
+    expect(executions()).toHaveLength(1);
+    expect(state.dirty).toBe(true);
+    expect(state.busy).toBe("");
+  });
+  it.each([true, false])(
+    "buffers the current cell's reply through a pending restart (refused: %s)",
+    async (refused) => {
+      await open(batchNotebook);
+      const execution = deferred<unknown>();
+      const reset = Promise.withResolvers<{ id: string }>();
+      call
+        .mockResolvedValueOnce({ id: "sales" })
+        .mockReturnValueOnce(execution.promise)
+        .mockReturnValueOnce(reset.promise);
+      let task!: Promise<boolean>, restart!: Promise<boolean>;
+      await act(async () => {
+        task = state.runAllCells();
+      });
+      await act(async () => {
+        restart = state.restartKernel();
+        expect(await state.restartKernel()).toBe(false);
+        execution.resolve({ executionCount: 6, outputs: png });
+      });
+      expect(state.busy).toBe("restart");
+      expect(state.document!.content.cells[1].outputs).toEqual([]);
+      await act(async () => {
+        if (refused) reset.reject(new Error("Restart refused"));
+        else reset.resolve({ id: "sales" });
+        expect(await restart).toBe(!refused);
+        expect(await task).toBe(false);
+      });
+      expect(state.document!.content.cells[1].outputs).toEqual(
+        refused ? png : [],
+      );
+      expect(state.errorKind).toBe(refused ? "restart" : undefined);
+      expect(state.dirty).toBe(refused);
+      expect(state.busy).toBe("");
+      expect(executions()).toHaveLength(1);
+    },
+  );
+  it("rejects completion and stale run callbacks from before a same-ID kernel restart", async () => {
+    await open();
+    const before = state.runAllCells,
+      completing = deferred<unknown>();
+    call
+      .mockResolvedValueOnce({ id: "sales" })
+      .mockReturnValueOnce(completing.promise);
+    let completion!: ReturnType<typeof state.complete>;
+    await act(async () => {
+      completion = state.complete(
+        "sales.",
+        6,
+        true,
+        new AbortController().signal,
+      );
+    });
+    expect(state.hasKernel).toBe(true);
+    await act(async () => {
+      expect(await state.restartKernel()).toBe(true);
+    });
+    await act(async () => {
+      completing.resolve({ matches: ["head"], cursorStart: 6, cursorEnd: 6 });
+      expect(await completion).toBeNull();
+      expect(await before()).toBe(false);
+    });
+    expect(executions()).toHaveLength(0);
+    expect(state.dirty).toBe(false);
+  });
+  it("does not start a kernel for an all-Markdown notebook", async () => {
+    await open({ ...notebook, cells: [notebook.cells[0]] });
+    await act(async () => {
+      expect(await state.runAllCells()).toBe(false);
+    });
+    expect(state.hasKernel).toBe(false);
+    expect(
+      call.mock.calls.filter(([url]) => url.endsWith("/kernels")),
+    ).toHaveLength(0);
+  });
+  it("ignores an old batch result after switching workspace", async () => {
+    await open(batchNotebook);
+    const old = deferred<unknown>();
+    call.mockResolvedValueOnce({ id: "old" }).mockReturnValueOnce(old.promise);
+    let run!: Promise<boolean>;
+    await act(async () => {
+      run = state.runAllCells();
+    });
+    await act(async () =>
+      root.render(createElement(Probe, { workspaceId: "next" })),
+    );
+    await act(async () => {
+      old.resolve({ executionCount: 1, outputs: png });
+      expect(await run).toBe(false);
+    });
+    expect(state.document).toBeNull();
+    expect(state.hasKernel).toBe(false);
+    expect(state.busy).toBe("");
+    expect(executions()).toHaveLength(1);
+  });
   it("uses the chosen remote kernel for successive cells and saves nbformat with the opened revision", async () => {
     await open();
     call

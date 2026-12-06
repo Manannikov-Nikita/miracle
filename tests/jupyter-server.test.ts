@@ -1,11 +1,77 @@
-import { describe, expect, it } from "vitest";
+import { EventEmitter } from "node:events";
+import { describe, expect, it, vi } from "vitest";
 import {
   jupyterBaseUrl,
   connectionInput,
   contentsPath,
   sshForwardArgs,
+  type JupyterTunnel,
 } from "../src/server/jupyter-ssh.js";
-import { CellExecution } from "../src/server/jupyter-kernel.js";
+import {
+  CellExecution,
+  executeRemoteCell,
+} from "../src/server/jupyter-kernel.js";
+
+it("waits for shell and IOPub after restart, replaying only the readiness probe", async () => {
+  vi.useFakeTimers();
+  const events = new EventEmitter();
+  const sent: { header: { msg_type: string; msg_id: string } }[] = [];
+  const channel = {
+    addEventListener: events.on.bind(events),
+    send: (data: string) => sent.push(JSON.parse(data)),
+    close: vi.fn(),
+  };
+  const receive = (
+    channel: string,
+    type: string,
+    id: string,
+    content: object,
+  ) =>
+    events.emit("message", {
+      data: JSON.stringify({
+        channel,
+        header: { msg_type: type },
+        parent_header: { msg_id: id },
+        content,
+      }),
+    });
+  try {
+    const run = executeRemoteCell(
+      { channels: () => channel } as unknown as JupyterTunnel,
+      "remote",
+      "x += 1",
+      "session",
+      undefined,
+      true,
+    );
+    events.emit("open");
+    expect(sent[0].header.msg_type).toBe("kernel_info_request");
+    receive("shell", "kernel_info_reply", sent[0].header.msg_id, {});
+    receive("iopub", "status", "another_client", { execution_state: "idle" });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sent.map((x) => x.header.msg_type)).toEqual([
+      "kernel_info_request",
+      "kernel_info_request",
+    ]);
+    receive("iopub", "status", sent[1].header.msg_id, {
+      execution_state: "idle",
+    });
+    const request = sent[2];
+    expect(request.header.msg_type).toBe("execute_request");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(sent).toHaveLength(3);
+    receive("shell", "execute_reply", request.header.msg_id, {
+      status: "ok",
+      execution_count: 1,
+    });
+    receive("iopub", "status", request.header.msg_id, {
+      execution_state: "idle",
+    });
+    expect(await run).toEqual({ status: "ok", executionCount: 1, outputs: [] });
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 describe("remote Jupyter transport", () => {
   it("uses a private socket forwarding to the Hub origin and preserves its prefix", () => {
@@ -77,6 +143,7 @@ describe("Jupyter execution replies", () => {
     ).toBe(true);
     expect(run.result()).toEqual({
       executionCount: 3,
+      status: "ok",
       outputs: [
         {
           output_type: "display_data",
@@ -105,6 +172,30 @@ describe("Jupyter execution replies", () => {
       ename: "ValueError",
     });
     expect(() => msg("execute_reply", { status: "abort" }, "shell")).toThrow();
+  });
+  it("reports a shell error even when the kernel cleared its visible output", () => {
+    const execution = new CellExecution("failed");
+    for (const [channel, type, content] of [
+      [
+        "iopub",
+        "error",
+        { ename: "ValueError", evalue: "test", traceback: [] },
+      ],
+      ["iopub", "clear_output", { wait: false }],
+      ["shell", "execute_reply", { status: "error", execution_count: 7 }],
+      ["iopub", "status", { execution_state: "idle" }],
+    ] as const)
+      execution.consume({
+        channel,
+        header: { msg_type: type },
+        parent_header: { msg_id: "failed" },
+        content,
+      });
+    expect(execution.result()).toEqual({
+      status: "error",
+      executionCount: 7,
+      outputs: [],
+    });
   });
 });
 
