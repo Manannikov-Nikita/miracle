@@ -4,6 +4,7 @@ import {
   ChartLine,
   Code,
   FileText,
+  Notebook,
   X,
 } from "@phosphor-icons/react";
 import type { AgentTargetContext } from "../../shared/agents";
@@ -300,6 +301,8 @@ export default function AgentFileMentions({
 }
 
 export function AgentContextChips({
+  notebookPath,
+  onDismissNotebook,
   filePaths,
   onFilesChange,
   editorTarget,
@@ -309,6 +312,8 @@ export function AgentContextChips({
   boardEdges = [],
   onDismissBoardEdge,
 }: {
+  notebookPath?: string;
+  onDismissNotebook?: () => void;
   filePaths: string[];
   onFilesChange?: (paths: string[]) => void;
   editorTarget?: OpenEditorTab;
@@ -320,6 +325,7 @@ export function AgentContextChips({
 }) {
   if (
     !filePaths.length &&
+    !notebookPath &&
     !boardNodes.length &&
     !boardEdges.length &&
     !editorTarget
@@ -327,6 +333,27 @@ export function AgentContextChips({
     return null;
   return (
     <div className="agent-context-chips" aria-label="Контекст сообщения">
+      {notebookPath && (
+        <span
+          className="agent-context-chip"
+          title={"Ноутбук Jupyter · " + notebookPath}
+        >
+          <Notebook size={14} />
+          <span>Jupyter · {notebookPath}</span>
+          {onDismissNotebook && (
+            <button
+              type="button"
+              aria-label={"Убрать ноутбук " + notebookPath}
+              onClick={() => {
+                onDismissNotebook();
+                document.getElementById("agent-message")?.focus();
+              }}
+            >
+              <X size={12} />
+            </button>
+          )}
+        </span>
+      )}
       {editorTarget && !editorTarget.path && (
         <span
           className="agent-context-chip"

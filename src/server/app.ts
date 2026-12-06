@@ -1,5 +1,6 @@
 import { localDuckDBConnection, localTableForPath } from "./local-duckdb.js";
 import { CHART_POINT_LIMIT } from "../shared/chart-appearance.js";
+import { registerJupyterRoutes } from "./jupyter-routes.js";
 import { registerBoardImageRoutes } from "./board-image-routes.js";
 import {
   checkCustomChartMetadata,
@@ -452,6 +453,7 @@ export async function buildApp(
     registerProjectRoutes(app, projectStore, need);
     registerQueryExportSettings(app, db);
     registerBoardImageRoutes(app, projectStore, need);
+    const jupyter = registerJupyterRoutes(app, need);
     registerProjectGitRoutes(app, projectStore, need);
     app.get("/api/health", async () => ({ ok: true }));
     app.get("/api/session", async (_req, reply) => {
@@ -1622,6 +1624,7 @@ export async function buildApp(
       projectStore,
       operations,
       {
+        jupyter,
         connections: () =>
           db
             .query(

@@ -46,7 +46,7 @@ const uuid = z.string();
 const grid = z.object({});
 const slideInput = presentationSlideSchema.extend({ grid: grid.optional() });
 const nodeData = artifact.extend({
-  kind: z.enum([...artifact.shape.kind.options, "frame"]),
+  kind: z.enum([...artifact.shape.kind.options, "frame", "notebook-output"]),
   frame: z.unknown().optional(),
   chart: settings.optional(),
   customChart: settings.optional(),

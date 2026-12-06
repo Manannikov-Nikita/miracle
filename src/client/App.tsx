@@ -46,6 +46,11 @@ import ProjectGitButton, {
   type ProjectGitEditorState,
 } from "./git/ProjectGitButton";
 import ExplorerPanel from "./components/ExplorerPanel";
+import { useJupyterNotebook } from "./jupyter/useJupyterNotebook";
+import { JupyterConnectionDialog } from "./jupyter/JupyterConnectionDialog";
+import { JupyterProjectSync } from "./jupyter/JupyterProjectSync";
+import { JupyterDirectory } from "./jupyter/JupyterDirectory";
+import { NotebookPane } from "./jupyter/NotebookPane";
 import { CanvasWorkspaceProvider } from "./canvas-workspace";
 import {
   PANE_MIN_WIDTH,
@@ -73,6 +78,10 @@ const PANE_DIVIDER_LABEL: Record<PairMode, string> = {
 export default function App() {
   const agentComposer = useRef<{ open: () => void }>(null);
   const [workspaceId, setWorkspaceId] = useState("");
+  const jupyter = useJupyterNotebook(workspaceId);
+  const [jupyterDialog, setJupyterDialog] = useState(false);
+  const [notebookSelected, setNotebookSelected] = useState(false);
+  const notebookActive = notebookSelected && !!jupyter.document;
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<Error>();
   const [workspaceError, setWorkspaceError] = useState<ApiRequestError>();
@@ -282,7 +291,19 @@ export default function App() {
         : view,
     );
   }
-  const showSql = () => setPaneVisibility("sql", true);
+  const showSql = () => {
+    setNotebookSelected(false);
+    setPaneVisibility("sql", true);
+  };
+  function showNotebook() {
+    setExplorerDrawer(false);
+    setNotebookSelected(true);
+    setPaneView({ mode: "split", focusedPane: "sql" });
+  }
+  function showJupyterDirectory() {
+    setExplorer("queries");
+    setExplorerDrawer(narrow);
+  }
   const openCanvas = useCallback((kind: BoardKind) => {
     setPaneView((view) =>
       PANES_BY_MODE[view.mode].includes("sql")
@@ -357,6 +378,7 @@ export default function App() {
       workspaceId={workspaceId}
       reloadRequired={!!workspaceError}
     >
+      <JupyterProjectSync workspace={jupyter} visible={notebookActive && visiblePanes.includes("sql")} />
       <QueryEvents onChanged={() => setQueryRevision((r) => r + 1)} />
       <div className="app-shell">
         {workspaceError && (
@@ -438,6 +460,15 @@ export default function App() {
                   setFileToOpen(file);
                   showSql();
                 }}
+                remoteFiles={(filter) => (
+                  <JupyterDirectory
+                    key={jupyter.connection?.id ?? "disconnected"}
+                    workspace={jupyter}
+                    filter={filter}
+                    onConnect={() => setJupyterDialog(true)}
+                    onOpened={showNotebook}
+                  />
+                )}
                 fileRevision={fileRevision}
                 onMoveFile={moveProjectFile}
                 onDeleteFile={deleteProjectFile}
@@ -534,54 +565,60 @@ export default function App() {
                             onFocusCapture={() => focusPane(pane)}
                           >
                             {pane === "sql" ? (
-                              <SqlWorkspace
-                                workspaceId={workspaceId}
-                                key={workspaceId}
-                                visible={visible}
-                                connections={connections}
-                                activeConnectionId={connectionId}
-                                onConnectionChange={setConnectionId}
-                                metadata={metadata}
-                                sourceToOpen={sourceToOpen}
-                                savedToOpen={savedToOpen}
-                                fileToOpen={fileToOpen}
-                                searchNavigation={searchNavigation}
-                                onSearchNavigationConsumed={(requestId) =>
-                                  setSearchNavigation((current) =>
-                                    current?.requestId === requestId
-                                      ? undefined
-                                      : current,
-                                  )
-                                }
-                                onFileConsumed={() => setFileToOpen(null)}
-                                onProjectFileSaved={projectFilesChanged}
-                                onFileMoverChange={registerFileMover}
-                                onFileDeleterChange={registerFileDeleter}
-                                onGitEditorStateChange={setGitEditorState}
-                                onSourceConsumed={() => setSourceToOpen(null)}
-                                onSavedConsumed={() => setSavedToOpen(null)}
-                                onQueriesChanged={() =>
-                                  setQueryRevision((r) => r + 1)
-                                }
-                                onResult={(r) => {
-                                  setIncomingResult(r);
-                                  openCanvas("board");
-                                }}
-                                onNotify={notify}
-                                onOpenConnections={() =>
-                                  setConnectionsOpen(true)
-                                }
-                                onMaximize={() =>
-                                  changePaneMode(
-                                    paneMode === "sql"
-                                      ? lastSqlPair.current
-                                      : "sql",
-                                  )
-                                }
-                                onCollapse={() =>
-                                  setPaneVisibility("sql", false)
-                                }
-                              />
+                              <NotebookPane
+                                workspace={jupyter}
+                                active={notebookActive}
+                                onSelect={setNotebookSelected}
+                              >
+                                <SqlWorkspace
+                                  workspaceId={workspaceId}
+                                  key={workspaceId}
+                                  visible={visible && !notebookActive}
+                                  connections={connections}
+                                  activeConnectionId={connectionId}
+                                  onConnectionChange={setConnectionId}
+                                  metadata={metadata}
+                                  sourceToOpen={sourceToOpen}
+                                  savedToOpen={savedToOpen}
+                                  fileToOpen={fileToOpen}
+                                  searchNavigation={searchNavigation}
+                                  onSearchNavigationConsumed={(requestId) =>
+                                    setSearchNavigation((current) =>
+                                      current?.requestId === requestId
+                                        ? undefined
+                                        : current,
+                                    )
+                                  }
+                                  onFileConsumed={() => setFileToOpen(null)}
+                                  onProjectFileSaved={projectFilesChanged}
+                                  onFileMoverChange={registerFileMover}
+                                  onFileDeleterChange={registerFileDeleter}
+                                  onGitEditorStateChange={setGitEditorState}
+                                  onSourceConsumed={() => setSourceToOpen(null)}
+                                  onSavedConsumed={() => setSavedToOpen(null)}
+                                  onQueriesChanged={() =>
+                                    setQueryRevision((r) => r + 1)
+                                  }
+                                  onResult={(r) => {
+                                    setIncomingResult(r);
+                                    openCanvas("board");
+                                  }}
+                                  onNotify={notify}
+                                  onOpenConnections={() =>
+                                    setConnectionsOpen(true)
+                                  }
+                                  onMaximize={() =>
+                                    changePaneMode(
+                                      paneMode === "sql"
+                                        ? lastSqlPair.current
+                                        : "sql",
+                                    )
+                                  }
+                                  onCollapse={() =>
+                                    setPaneVisibility("sql", false)
+                                  }
+                                />
+                              </NotebookPane>
                             ) : (
                               <BoardWorkspace
                                 workspaceId={workspaceId}
@@ -624,7 +661,22 @@ export default function App() {
             </div>
           </main>
         </div>
+        {jupyterDialog && (
+          <JupyterConnectionDialog
+            workspace={jupyter}
+            onClose={() => setJupyterDialog(false)}
+            onConnected={() => {
+              setJupyterDialog(false);
+              showJupyterDirectory();
+            }}
+          />
+        )}
         <Connections
+          onJupyter={() => {
+            setConnectionsOpen(false);
+            if (jupyter.connection) showJupyterDirectory();
+            else setJupyterDialog(true);
+          }}
           open={connectionsOpen}
           onClose={() => setConnectionsOpen(false)}
           connections={connections}

@@ -1,3 +1,4 @@
+import { OutputList } from "../jupyter/NotebookOutputs";
 import { slideTextEditEvent } from "./slide-text-edit";
 import { getBoardFrame } from "../../shared/board-frames";
 import ImageContent from "./ImageContent";
@@ -30,6 +31,7 @@ import {
   Warning,
   Code,
   FileMd,
+  Notebook,
   SlidersHorizontal,
   Trash,
 } from "@phosphor-icons/react";
@@ -560,7 +562,11 @@ function ArtifactNode({
           {data.kind !== "note" && (
             <>
               <span className="board-node-kind" aria-hidden="true">
-                <FileMd size={16} />
+                {data.kind === "notebook-output" ? (
+                  <Notebook size={16} />
+                ) : (
+                  <FileMd size={16} />
+                )}
               </span>
               <strong title={data.title}>{data.title}</strong>
             </>
@@ -709,6 +715,9 @@ function ArtifactNode({
               />
             </Suspense>
           ))}
+        {data.kind === "notebook-output" && (
+          <OutputList title={data.title} items={data.outputs} />
+        )}
         {data.kind === "result" && data.resultSetId && chartViewport.mount && (
           <BoardChartOverviewContext.Provider value={chartViewport.overview}>
             <ArtifactResult

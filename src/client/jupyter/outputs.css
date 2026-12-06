@@ -1,0 +1,90 @@
+.notebook-output-cell {
+  min-width: 0;
+  padding: 8px 12px 12px;
+}
+.notebook-output-grip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 6px;
+  padding: 2px 6px 2px 1px;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: grab;
+  user-select: none;
+}
+.notebook-output-grip:hover {
+  color: var(--text);
+}
+.notebook-output-grip:active {
+  cursor: grabbing;
+}
+.notebook-output-list {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  min-width: 0;
+  overflow: auto;
+}
+.notebook-output-list > * {
+  min-width: 0;
+}
+.notebook-output-list pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: inherit;
+  font:
+    12px/1.5 "JetBrains Mono",
+    monospace;
+}
+.notebook-output-list pre[data-error] {
+  color: var(--danger, #db776d);
+}
+.notebook-output-list > img {
+  max-width: 100%;
+  height: auto;
+  object-fit: contain;
+}
+.notebook-output-table {
+  overflow: auto;
+}
+.notebook-output-table table {
+  width: auto;
+  border-collapse: collapse;
+  color: inherit;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.notebook-output-table td,
+.notebook-output-table th {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--board-border, var(--border));
+  text-align: right;
+  white-space: pre;
+}
+.notebook-output-table caption {
+  caption-side: bottom;
+  text-align: left;
+  padding-top: 6px;
+  font-size: 12px;
+}
+.notebook-plotly {
+  width: 100%;
+  height: 320px;
+  border: 0;
+  background: white;
+}
+.board-artifact-notebook-output .notebook-output-list {
+  padding: 8px;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+}
+.board-artifact-notebook-output
+  .notebook-output-list:has(> .notebook-plotly:only-child) {
+  display: block;
+}
+.board-artifact-notebook-output .notebook-plotly:only-child {
+  height: 100%;
+}

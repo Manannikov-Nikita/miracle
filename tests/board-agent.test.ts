@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { pinNotebookOutput } from "../src/server/jupyter-pin";
 import * as boardAgent from "../src/server/board-agent";
 import { Database, migrate } from "../src/server/db";
 import { ProjectStore } from "../src/server/project-store";
@@ -512,4 +513,117 @@ it("grows only first chart conversions of default tables and preserves full-snap
   });
   expect(renamed.document.nodes[0].width).toBeUndefined();
   expect(renamed.document.nodes[0].height).toBeUndefined();
+});
+
+const savedAnalyticsCell = {
+  path: "data/analytics.ipynb",
+  name: "analytics.ipynb",
+  last_modified: "2026-12-06T09:00:00Z",
+  cellIndex: 2,
+  outputs: [
+    {
+      output_type: "execute_result",
+      data: {
+        "text/html":
+          "<table><tr><th>score</th><td>12 &amp; 15</td></tr></table><script>external()</script>",
+      },
+    },
+    {
+      output_type: "display_data",
+      data: {
+        "application/vnd.plotly.v1+json": { data: [{ type: "bar", y: [3] }] },
+      },
+    },
+    {
+      output_type: "display_data",
+      data: {
+        "image/png":
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6mQAAAAASUVORK5CYII=",
+      },
+    },
+  ],
+};
+
+it("pins the whole saved Pandas, Plotly and Matplotlib cell using local assets and replays the board mutation exactly once", () => {
+  const legacyNode = note("legacy", 10, 20, "Keep old metadata");
+  legacyNode.data.outputs = { originalExtension: true };
+  const board = ops.createBoard({
+    name: "Notebook results",
+    document: { schemaVersion: 1, nodes: [legacyNode], edges: [] },
+  });
+  const input = {
+    boardId: board.id,
+    mutationId: randomUUID(),
+    baseRevision: board.revision,
+    cellIndex: 2,
+    x: -40,
+    y: 120,
+  };
+  const pinned = pinNotebookOutput(store, ops, savedAnalyticsCell, input);
+  expect(pinNotebookOutput(store, ops, savedAnalyticsCell, input)).toEqual(
+    pinned,
+  );
+  expect(pinned).toEqual({
+    boardId: board.id,
+    nodeId: input.mutationId,
+    revision: board.revision + 1,
+  });
+  const saved = ops.board(board.id);
+  expect(saved.document.nodes).toHaveLength(2);
+  expect(saved.document.nodes[0]).toEqual(legacyNode);
+  expect(saved.document.nodes[1]).toMatchObject({
+    id: input.mutationId,
+    position: { x: -40, y: 120 },
+    data: {
+      title: "analytics.ipynb · ячейка 3",
+      kind: "notebook-output",
+      outputs: [
+        {
+          type: "table",
+          rows: [[{ text: "score", heading: true }, { text: "12 & 15" }]],
+        },
+        { type: "plotly", figure: { data: [{ type: "bar", y: [3] }] } },
+        {
+          type: "image",
+          image: {
+            mimeType: "image/png",
+            id: expect.stringMatching(/^[0-9a-f]{64}$/),
+          },
+        },
+      ],
+    },
+  });
+  expect(JSON.stringify(saved.document)).not.toMatch(/external|base64/);
+  expect(() =>
+    pinNotebookOutput(store, ops, savedAnalyticsCell, { ...input, x: 10 }),
+  ).toThrow(/другими данными/);
+  expect(() =>
+    pinNotebookOutput(store, ops, savedAnalyticsCell, {
+      ...input,
+      mutationId: randomUUID(),
+    }),
+  ).toThrow(/Доска изменилась/);
+});
+
+it("rolls back image assets and the whole cell when an agent snapshot exceeds the board limit", () => {
+  const board = ops.createBoard({ name: "Limits" });
+  const large = {
+    ...savedAnalyticsCell,
+    outputs: [
+      ...savedAnalyticsCell.outputs,
+      { output_type: "stream", text: "я".repeat(1024 * 1024) },
+    ],
+  };
+  expect(() =>
+    pinNotebookOutput(store, ops, large, {
+      boardId: board.id,
+      mutationId: randomUUID(),
+      baseRevision: board.revision,
+      cellIndex: 2,
+      x: 0,
+      y: 0,
+    }),
+  ).toThrow(/слишком велика|Доска слишком большая/);
+  expect(ops.board(board.id).revision).toBe(board.revision);
+  expect(db.query("SELECT COUNT(*) AS n FROM board_images").rows[0].n).toBe(0);
 });

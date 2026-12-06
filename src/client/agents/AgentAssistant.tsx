@@ -61,14 +61,17 @@ export default function AgentAssistant({
       key,
       context.boardId,
       context.slideId,
+      context.jupyterNotebook?.connectionId,
+      context.jupyterNotebook?.path,
       (context.boardNodes || []).map((node) => node.id),
       (context.boardEdges || []).map((edge) => edge.id),
     ]);
   const currentSelection = selectionKey(targetContext);
-  const boardReferences = (context: typeof targetContext) => {
+  const currentReferences = (context: typeof targetContext) => {
     const omitted =
       dismissed.key === selectionKey(context) ? dismissed.ids : [];
     return {
+      jupyterNotebook: omitted.includes("jupyter") ? undefined : context.jupyterNotebook,
       boardNodes: (context.boardNodes || []).filter(
         (node) => !omitted.includes(`node:${node.id}`),
       ),
@@ -77,7 +80,7 @@ export default function AgentAssistant({
       ),
     };
   };
-  const dismissBoardReference = (id: string) =>
+  const dismissReference = (id: string) =>
     setDismissed((current) => ({
       key: currentSelection,
       ids: [...(current.key === currentSelection ? current.ids : []), id],
@@ -137,13 +140,14 @@ export default function AgentAssistant({
       filePaths,
       boardId: current.boardId,
       slideId: current.slideId,
-      ...boardReferences(current),
+      ...currentReferences(current),
     };
     const signature = JSON.stringify({
       content,
       filePaths,
       boardId: references.boardId,
       slideId: references.slideId,
+      jupyterNotebook: references.jupyterNotebook,
       editorTarget: editorTarget
         ? { id: editorTarget.id, path: editorTarget.path }
         : undefined,
@@ -307,9 +311,10 @@ export default function AgentAssistant({
                 onEditorTargetChange={(tab) =>
                   setEditorTargets((items) => ({ ...items, [draftKey]: tab }))
                 }
-                {...boardReferences(targetContext)}
-                onDismissBoardNode={(id) => dismissBoardReference(`node:${id}`)}
-                onDismissBoardEdge={(id) => dismissBoardReference(`edge:${id}`)}
+                {...currentReferences(targetContext)}
+                onDismissNotebook={() => dismissReference("jupyter")}
+                onDismissBoardNode={(id) => dismissReference(`node:${id}`)}
+                onDismissBoardEdge={(id) => dismissReference(`edge:${id}`)}
                 onSettings={() => setSettings(true)}
               />
             )}

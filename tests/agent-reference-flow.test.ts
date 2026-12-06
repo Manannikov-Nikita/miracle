@@ -441,3 +441,31 @@ it("keeps referenced files with their draft when starting a different conversati
     "sql/monthly trips.sql",
   );
 });
+
+it.each([false, true])(
+  "labels active Jupyter context separately and honors its dismissal (%s)",
+  async (dismiss) => {
+    const notebook = { connectionId: "remote", path: "reports/monthly.ipynb" };
+    await act(async () => {
+      context = { ...context, jupyterNotebook: notebook };
+      project.contextChanged();
+    });
+    const chip = host.querySelector<HTMLButtonElement>(
+      '[aria-label="Убрать ноутбук reports/monthly.ipynb"]',
+    );
+    expect(chip?.parentElement?.textContent).toContain(
+      "Jupyter · reports/monthly.ipynb",
+    );
+    if (dismiss) await act(async () => chip!.click());
+    await type("Explain");
+    await act(async () =>
+      host
+        .querySelector<HTMLButtonElement>('[aria-label="Отправить сообщение"]')!
+        .click(),
+    );
+    expect(sent[0].context.jupyterNotebook).toEqual(
+      dismiss ? undefined : notebook,
+    );
+    expect(sent[0].context.filePaths).not.toContain(notebook.path);
+  },
+);

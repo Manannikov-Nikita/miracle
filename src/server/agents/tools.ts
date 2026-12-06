@@ -1,3 +1,4 @@
+import { jupyterTools, isJupyterTool, callJupyterTool } from "./jupyter-tools.js";
 import { z } from "zod";
 import { readResultPage, resultReadInput } from "./result-preview.js";
 import { queryReceipt, readDiagnostic } from "./tool-diagnostics.js";
@@ -179,6 +180,7 @@ const tool = (
   annotations: { readOnlyHint, destructiveHint: false, openWorldHint: false },
 });
 export const miracleTools = [
+  ...jupyterTools,
   tool(
     "begin_entity_work",
     "Before reading an entity for editing, claim the exact entities you will work on. Use board-node/board-edge with boardId for blocks and links; board-slide with boardId and the slide id for slide metadata; board for the name and slide list/order. Slide deletion also touches its blocks and links. File id is a project-relative path; claim before native file writes. Read fresh content after claiming. Locks remain until end_entity_work or task end.",
@@ -667,7 +669,7 @@ async function executeMiracleTool(
     case "materialize_result":
     case "export_query_file": {
       const controller = new AbortController();
-      const exports = (active.exportControllers ??= new Set());
+      const exports = (active.toolControllers ??= new Set());
       exports.add(controller);
       try {
         result =
@@ -817,7 +819,8 @@ async function executeMiracleTool(
     case "permission_prompt":
       return manager.requestPermission(active, args);
     default:
-      throw problem(404, "Unknown Miracle tool");
+      if (!isJupyterTool(name)) throw problem(404, "Unknown Miracle tool");
+      result = await callJupyterTool(manager, active, name, args);
   }
   store.work.assertActor();
   if (!manager.isActive(active))

@@ -35,6 +35,8 @@ export interface ComposerProps {
   onSettings: () => void;
   filePaths?: string[];
   onFilesChange?: (paths: string[]) => void;
+  jupyterNotebook?: AgentTargetContext["jupyterNotebook"];
+  onDismissNotebook?: () => void;
   editorTabs?: OpenEditorTab[];
   editorTarget?: OpenEditorTab;
   onEditorTargetChange?: (tab: OpenEditorTab | undefined) => void;
@@ -57,6 +59,8 @@ export default function AgentComposer({
   onSettings,
   filePaths = [],
   onFilesChange,
+  jupyterNotebook,
+  onDismissNotebook,
   editorTabs = [],
   editorTarget,
   onEditorTargetChange,
@@ -174,6 +178,8 @@ export default function AgentComposer({
           </div>
         )}
         <AgentContextChips
+          notebookPath={jupyterNotebook?.path}
+          onDismissNotebook={onDismissNotebook}
           filePaths={filePaths}
           onFilesChange={onFilesChange}
           editorTarget={editorTarget}

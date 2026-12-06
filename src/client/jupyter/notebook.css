@@ -1,0 +1,246 @@
+.jupyter-editor-stack,
+.jupyter-notebook {
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.jupyter-sql-host,
+.jupyter-notebook {
+  flex: 1;
+  min-height: 0;
+}
+.jupyter-sql-host[hidden] {
+  display: none;
+}
+.jupyter-document-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 0 6px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+.jupyter-document-tabs button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 10px;
+  white-space: nowrap;
+  border-bottom: 2px solid transparent;
+  font-size: 12px;
+  color: var(--muted);
+  min-width: 0;
+}
+.jupyter-document-tabs button[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--text);
+}
+.jupyter-document-tabs button span,
+.jupyter-directory-toggle span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.jupyter-document-tabs i {
+  color: var(--warning);
+  font-size: 8px;
+}
+.jupyter-kernel-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+.jupyter-kernel-select {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  gap: 4px;
+}
+.jupyter-kernel-select label {
+  font-size: 11px;
+}
+.jupyter-kernel-select select {
+  width: fit-content;
+  max-width: 100%;
+  padding: 3px 8px;
+  font-size: 12px;
+  border-radius: 4px;
+}
+.jupyter-cells {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+}
+.jupyter-cell {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  margin-bottom: 12px;
+  min-width: 0;
+}
+.jupyter-cell:focus-within {
+  border-color: var(--accent);
+}
+.jupyter-cell-heading {
+  display: flex;
+  align-items: center;
+  padding: 2px 6px 2px 10px;
+  min-height: 25px;
+  gap: 8px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11px;
+  border-radius: 6px 6px 0 0;
+}
+.jupyter-cell-heading code {
+  margin-left: auto;
+  white-space: pre;
+}
+.jupyter-cell-heading .icon-button {
+  width: 25px;
+  height: 25px;
+  color: var(--accent);
+}
+.jupyter-cell textarea {
+  display: block;
+  width: 100%;
+  resize: vertical;
+  font:
+    12px/1.55 ui-monospace,
+    monospace;
+  tab-size: 4;
+  border: 0;
+  border-radius: 0 0 6px 6px;
+}
+.jupyter-add-cell {
+  margin: 3px 0 12px;
+}
+.jupyter-notice,
+.jupyter-tree-note,
+.jupyter-form-note,
+.jupyter-error {
+  margin: 6px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.jupyter-form-note {
+  margin: 0;
+}
+.jupyter-error {
+  color: var(--danger);
+}
+.jupyter-ssh-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 12px;
+}
+.explorer-body:has(.jupyter-directory) .project-file-tree {
+  flex: 0 0 auto;
+  padding-bottom: 12px;
+}
+.jupyter-directory {
+  padding: 4px 0 8px;
+  border-top: 1px solid var(--border);
+}
+.jupyter-directory-heading,
+.jupyter-directory-toggle,
+.jupyter-tree-note {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.jupyter-directory-heading {
+  padding: 3px 6px 4px;
+}
+.jupyter-directory-heading .icon-button {
+  width: 22px;
+  height: 24px;
+}
+.jupyter-directory-toggle {
+  flex: 1;
+  min-width: 0;
+  padding: 4px;
+  gap: 5px;
+  text-align: left;
+  font-size: 12px;
+}
+.jupyter-directory-toggle svg {
+  color: var(--accent);
+  flex: none;
+}
+.jupyter-directory-toggle span {
+  color: var(--muted);
+  font-size: 11px;
+}
+.jupyter-parent {
+  color: var(--accent);
+}
+.jupyter-python-editor .cm-editor {
+  font:
+    12px/1.55 ui-monospace,
+    monospace;
+  color: var(--text);
+  border-radius: 0 0 6px 6px;
+}
+.jupyter-python-editor .cm-focused {
+  outline: none;
+}
+.jupyter-python-editor .cm-scroller {
+  min-height: 3.8em;
+  max-height: 28em;
+  overflow: auto;
+  font-family: inherit;
+}
+.jupyter-python-editor .cm-content {
+  padding: 8px 0;
+  caret-color: var(--text);
+}
+.jupyter-python-editor .cm-line {
+  padding: 0 10px;
+}
+.jupyter-python-editor .tok-keyword {
+  color: #d7a4ec;
+}
+.jupyter-python-editor .tok-comment {
+  color: #9caaa0;
+  font-style: italic;
+}
+.jupyter-python-editor .tok-string,
+.jupyter-python-editor .tok-string2 {
+  color: #aed5a7;
+}
+.jupyter-python-editor .tok-number,
+.jupyter-python-editor .tok-bool,
+.jupyter-python-editor .tok-atom {
+  color: #e5ba86;
+}
+.jupyter-python-editor .tok-definition,
+.jupyter-python-editor .tok-typeName,
+.jupyter-python-editor .tok-className {
+  color: #9eccec;
+}
+.jupyter-python-editor .tok-propertyName {
+  color: #c3cced;
+}
+.jupyter-python-editor .cm-tooltip-autocomplete {
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+  color: var(--text);
+  border-radius: 5px;
+}
+.jupyter-python-editor .cm-tooltip-autocomplete ul li[aria-selected] {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+.jupyter-python-editor .cm-completionDetail {
+  opacity: 0.75;
+}

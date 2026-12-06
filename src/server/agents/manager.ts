@@ -1,3 +1,4 @@
+import type { JupyterAgentService } from "../jupyter-agent.js";
 import {
   createHash,
   randomBytes,
@@ -87,6 +88,7 @@ const workerTools = new Set([
 ]);
 
 export interface AgentToolServices {
+  jupyter: JupyterAgentService;
   connections: () => unknown[];
   schema: (id: string, input?: unknown) => Promise<unknown>;
   run: (source: QuerySource, mutationId: string) => Promise<QueryRun>;
@@ -115,6 +117,7 @@ interface Approval {
 const targetIdentity = (context: AgentTargetContext) =>
   JSON.stringify({
     editorDocumentId: context.editorDocumentId,
+    jupyterNotebook: context.jupyterNotebook,
     boardId: context.boardId,
     slideId: context.slideId,
     selection: context.selection,
@@ -145,6 +148,7 @@ const agentInputSchema = z
     context: z
       .object({
         editorDocumentId: z.uuid().optional(),
+        jupyterNotebook: z.object({ connectionId: z.uuid(), path: z.string().min(1).max(4096) }).optional(),
         boardId: z.uuid().optional(),
         slideId: z.string().min(1).max(200).optional(),
         selection: z.string().max(100000).optional(),
@@ -188,7 +192,7 @@ export interface ActiveAgent {
   steers: Map<string, Promise<AgentTurn>>;
   ending?: boolean;
   runIds: Set<string>;
-  exportControllers?: Set<AbortController>;
+  toolControllers?: Set<AbortController>;
   assistant?: AgentMessage;
   buffer: string;
   contextAccounting?: ContextAccounting;
@@ -1704,7 +1708,7 @@ export class AgentManager {
     if (root.turn.status !== status) this.setStatus(root, status);
   }
   private revokeInteractions(active: ActiveAgent) {
-    for (const controller of active.exportControllers ?? []) controller.abort();
+    for (const controller of active.toolControllers ?? []) controller.abort();
     this.cancelQuestions(active);
     for (const approval of active.approvals.values()) {
       this.resolveApproval(active, approval);

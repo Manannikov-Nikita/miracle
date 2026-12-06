@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ReactNode,
 } from "react";
 import {
   ArrowClockwise,
@@ -62,6 +63,7 @@ export default function Explorer({
   onClose,
   workspaceId = "",
   onOpenFile,
+  remoteFiles,
   onMoveFile,
   onDeleteFile,
   fileRevision = 0,
@@ -80,6 +82,7 @@ export default function Explorer({
   onClose?: () => void;
   workspaceId?: string;
   onOpenFile?: (file: ProjectTextFile) => void;
+  remoteFiles?: (filter: string) => ReactNode;
   onMoveFile?: ProjectFileMover;
   onDeleteFile?: ProjectFileDeleter;
   fileRevision?: number;
@@ -346,6 +349,7 @@ export default function Explorer({
                 actionsTarget={fileActionsTarget}
               />
             )}
+            {remoteFiles?.(filter)}
             {queries.length > 0 && (
               <button
                 type="button"
