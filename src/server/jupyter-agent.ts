@@ -1,4 +1,11 @@
-import { randomUUID } from "node:crypto";
+import {
+  asCellType,
+  clearCellOutput,
+  mergedCell,
+  newCell,
+  sourceText,
+  splitNotebookCell,
+} from "../shared/notebook-cells.js";
 import { z } from "zod";
 import type { JupyterService } from "./jupyter-service.js";
 import { problem } from "./project-store.js";
@@ -16,6 +23,34 @@ const paging = {
   offset: z.number().int().nonnegative().optional(),
   limit: z.number().int().min(1).max(100).optional(),
 };
+const cellType = z.enum(["code", "markdown"]);
+const structureOperation = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("insert"),
+    cellType: cellType.default("code"),
+    source: z
+      .string()
+      .max(1024 * 1024)
+      .default(""),
+  }),
+  z.strictObject({ kind: z.literal("delete") }),
+  z.strictObject({
+    kind: z.literal("move"),
+    toIndex: cellIndex.describe("Final cell index, from 0 to cellCount - 1"),
+  }),
+  z.strictObject({
+    kind: z.literal("copy"),
+    toIndex: cellIndex.describe(
+      "Insertion index, from 0 to cellCount inclusive",
+    ),
+  }),
+  z.strictObject({ kind: z.literal("changeType"), cellType }),
+  z.strictObject({
+    kind: z.literal("split"),
+    cursorPos: cellIndex.describe("UTF-16 offset in the source"),
+  }),
+  z.strictObject({ kind: z.literal("mergeBelow") }),
+]);
 const kernel = { ...notebook, kernelName: z.string().min(1).max(255) };
 export const jupyterActionSchemas = {
   connections: z.strictObject({ action: z.literal("connections") }),
@@ -54,6 +89,14 @@ export const jupyterActionSchemas = {
     cellIndex,
     source: z.string().max(1024 * 1024),
   }),
+  manage: z.strictObject({
+    action: z.literal("manage"),
+    ...notebook,
+    ...revision,
+    ...mutation,
+    cellIndex,
+    operation: structureOperation,
+  }),
   run: z.strictObject({
     action: z.literal("run"),
     ...kernel,
@@ -83,6 +126,7 @@ export const jupyterAgentActionSchema = z.discriminatedUnion("action", [
   jupyterActionSchemas.read,
   jupyterActionSchemas.create,
   jupyterActionSchemas.edit,
+  jupyterActionSchemas.manage,
   jupyterActionSchemas.run,
   jupyterActionSchemas.complete,
   jupyterActionSchemas.interrupt,
@@ -102,6 +146,7 @@ export interface JupyterAgentService {
 const text = z.union([z.string(), z.array(z.string())]);
 const object = z.record(z.string(), z.unknown());
 const notebookModel = z.object({
+  writable: z.boolean().optional(),
   type: z.literal("notebook"),
   path: z.string().max(4096),
   name: z.string().max(1000),
@@ -136,7 +181,6 @@ const directoryModel = z.object({
   type: z.literal("directory"),
   content: z.array(entry),
 });
-const plain = (s: string | string[]) => (Array.isArray(s) ? s.join("") : s);
 const clipped = (s: string, n: number) =>
   s.length > n ? s.slice(0, n) + "…" : s;
 function outputSummary(output: unknown) {
@@ -169,6 +213,58 @@ function getCell(doc: Notebook, index: number) {
   if (!cell) throw problem(404, "Ячейка не найдена.");
   return cell;
 }
+function manageCells(
+  doc: Notebook,
+  index: number,
+  op: z.infer<typeof structureOperation>,
+) {
+  const { cells, nbformat_minor: minor } = doc.content;
+  function insertionIndex(position: number) {
+    if (position > cells.length)
+      throw problem(400, "Позиция вставки за пределами ноутбука.");
+    return position;
+  }
+  if (op.kind === "insert") {
+    const target = insertionIndex(index);
+    const fresh = asCellType(newCell(minor), op.cellType);
+    cells.splice(target, 0, { ...fresh, source: op.source });
+    return target;
+  }
+  const cell = getCell(doc, index);
+  switch (op.kind) {
+    case "delete":
+      cells.splice(index, 1);
+      return null;
+    case "copy":
+      cells.splice(insertionIndex(op.toIndex), 0, newCell(minor, cell));
+      return op.toIndex;
+    case "move":
+      getCell(doc, op.toIndex);
+      cells.splice(index, 1);
+      cells.splice(op.toIndex, 0, cell);
+      return op.toIndex;
+    case "changeType":
+      cells[index] = asCellType(cell, op.cellType);
+      return index;
+    case "split": {
+      const pair = splitNotebookCell(cell, minor, op.cursorPos);
+      if (!pair) throw problem(400, "Недопустимая позиция разделения ячейки.");
+      cells.splice(index, 1, ...pair);
+      return index;
+    }
+    case "mergeBelow": {
+      const merged = mergedCell(cell, getCell(doc, index + 1));
+      if (!merged)
+        throw problem(
+          409,
+          "В ячейках находятся разные вложения с одинаковым именем.",
+        );
+      cells.splice(index, 2, merged);
+      return index;
+    }
+  }
+}
+
 function cellSummary(
   doc: Notebook,
   index: number,
@@ -177,7 +273,7 @@ function cellSummary(
   sourceLimit = detailed ? 8192 : 380,
 ) {
   const cell = getCell(doc, index);
-  const source = plain(cell.source);
+  const source = sourceText(cell.source);
   // Return exact, composable chunks, including a complete pair on a page boundary.
   if (
     sourceOffset > source.length ||
@@ -332,30 +428,34 @@ export function createJupyterAgentService(
         outputs: cell.outputs,
       };
     }
-    if (action.action === "edit") {
+    let resultIndex: number | null = index;
+    if (action.action === "manage") {
+      if (doc.writable === false)
+        throw problem(403, "Ноутбук открыт только для чтения.");
+      const op = action.operation;
+      if (
+        (op.kind === "move" && op.toIndex === index) ||
+        (op.kind === "changeType" &&
+          doc.content.cells[index]?.cell_type === op.cellType)
+      )
+        return { ...receipt(doc), cell: cellSummary(doc, index, true) };
+      resultIndex = manageCells(doc, index, op);
+    } else if (action.action === "edit") {
       const existing = doc.content.cells[index];
-      if (existing && plain(existing.source) === action.source)
+      if (existing && sourceText(existing.source) === action.source)
         return { ...receipt(doc), cell: cellSummary(doc, index, true) };
       if (index === doc.content.cells.length)
-        doc.content.cells.push({
-          ...(doc.content.nbformat_minor >= 5 ? { id: randomUUID() } : {}),
-          cell_type: "code",
-          metadata: {},
-          source: "",
-          outputs: [],
-          execution_count: null,
-        });
+        doc.content.cells.push(newCell(doc.content.nbformat_minor));
       const cell = getCell(doc, index);
-      cell.source = action.source;
-      if (cell.cell_type === "code") {
-        cell.outputs = [];
-        cell.execution_count = null;
-      }
+      doc.content.cells[index] = clearCellOutput({
+        ...cell,
+        source: action.source,
+      });
     } else {
       const cell = getCell(doc, index);
       if (cell.cell_type !== "code")
         throw problem(400, "Выберите ячейку Python.");
-      const code = plain(cell.source);
+      const code = sourceText(cell.source);
       if (code.length > 1024 * 1024)
         throw problem(413, "Код ячейки превышает допустимый размер.");
       const { id } = await runtime.agentKernel(
@@ -393,7 +493,7 @@ export function createJupyterAgentService(
     );
     return {
       ...receipt(doc, saved.lastModified),
-      cell: cellSummary(doc, index, true),
+      cell: resultIndex === null ? null : cellSummary(doc, resultIndex, true),
     };
   }
 

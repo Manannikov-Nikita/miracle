@@ -702,6 +702,7 @@ export default function App() {
           <div className="shortcut-list">
             {[
               ["Поиск по проекту", "⌘ / Ctrl + K"],
+              ["Справка по управлению ячейками Jupyter", "Esc, затем H в ноутбуке"],
               [
                 "Выполнить запрос под курсором или выделение",
                 "⌘ / Ctrl + Enter",

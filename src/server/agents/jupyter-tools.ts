@@ -35,6 +35,12 @@ const entries = [
     false,
   ],
   [
+    "jupyter_manage_cell",
+    "manage",
+    "Insert, delete, move, copy, change the type of, split, or merge saved notebook cells. Use zero-based indices, the current lastModified and one mutationId per change. mergeBelow keeps the first cell's type. Splits use UTF-16 offsets.",
+    false,
+  ],
+  [
     "jupyter_run_cell",
     "run",
     "Execute the specified saved Python cell on the remote kernel and save its outputs. Variables persist for this chat, path and kernel. Reuse mutationId for identical retries.",
@@ -147,7 +153,12 @@ export async function callJupyterTool(
     if (!entry) throw new Error("Unknown Jupyter tool");
     const action = entry[1];
     const value = await call({ ...args, action });
-    if (action === "create" || action === "edit" || action === "run") {
+    if (
+      action === "create" ||
+      action === "edit" ||
+      action === "manage" ||
+      action === "run"
+    ) {
       const receipt = z
         .object({ path: z.string(), lastModified: z.string().optional() })
         .parse(value);

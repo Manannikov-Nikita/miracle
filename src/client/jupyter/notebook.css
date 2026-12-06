@@ -244,3 +244,21 @@
 .jupyter-python-editor .cm-completionDetail {
   opacity: 0.75;
 }
+.jupyter-cell[data-selected="true"] {
+  border-color: var(--accent);
+  box-shadow: inset 3px 0 var(--accent);
+}
+.jupyter-cell[data-mode="edit"] {
+  border-color: #9eccec;
+  box-shadow: inset 3px 0 #9eccec;
+}
+.jupyter-cell:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+.jupyter-cell[data-selected="true"] .jupyter-cell-heading {
+  box-shadow: inset 3px 0 var(--accent);
+}
+.jupyter-cell[data-mode="edit"] .jupyter-cell-heading {
+  box-shadow: inset 3px 0 #9eccec;
+}

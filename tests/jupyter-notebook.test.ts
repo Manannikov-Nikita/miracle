@@ -442,4 +442,89 @@ describe("remote notebook lifecycle", () => {
     expect(state.connection?.id).toBe("c1");
     expect(state.dirty).toBe(true);
   });
+  it("keeps cell identity through command batches, pastes fresh IDs, and restores cut cells", async () => {
+    await open();
+    const [first, second] = state.cellKeys;
+    await act(async () => {
+      expect(state.copyCell(0)).toBe(true);
+      expect(state.pasteCell(2)).toBe(true);
+      expect(state.cutCell(0)).toBe(true);
+      expect(state.undoDeleteCell()).toBe(0);
+    });
+    const cells = state.document!.content.cells;
+    expect(state.cellKeys.slice(0, 2)).toEqual([first, second]);
+    expect(new Set(state.cellKeys).size).toBe(3);
+    expect(cells[2]).toMatchObject({
+      cell_type: "markdown",
+      metadata: { a: 1 },
+      attachments: {},
+      source: ["Анализ"],
+    });
+    expect(cells[2].id).not.toBe(cells[0].id);
+    expect(state.canUndoDelete).toBe(false);
+  });
+  it("moves cells and splits/merges source while clearing obsolete Python outputs", async () => {
+    await open();
+    const key = state.cellKeys[1];
+    await act(async () => {
+      state.editCell(1, "a = '🐍'\nb = 2");
+      state.moveCell(1, -1);
+      state.splitCell(0, 8);
+    });
+    expect(state.cellKeys[0]).toBe(key);
+    expect(state.document!.content.cells.map((c) => c.source)).toEqual([
+      "a = '🐍'",
+      "\nb = 2",
+      ["Анализ"],
+    ]);
+    await act(async () => {
+      state.mergeCellBelow(0);
+      state.changeCellType(0, "markdown");
+    });
+    expect(state.document!.content.cells[0]).toMatchObject({
+      id: "data",
+      cell_type: "markdown",
+    });
+    expect(state.document!.content.cells[0]).not.toHaveProperty("outputs");
+    await act(async () => {
+      state.changeCellType(0, "code");
+    });
+    expect(state.document!.content.cells[0]).toMatchObject({
+      outputs: [],
+      execution_count: null,
+    });
+  });
+  it("blocks stale document commands after navigation and structural changes during remote execution", async () => {
+    await open();
+    const oldInsert = state.insertCell;
+    await act(async () => {
+      call.mockResolvedValueOnce({
+        ...model,
+        path: "next.ipynb",
+        name: "next.ipynb",
+      });
+      await state.openNotebook("next.ipynb");
+    });
+    expect(oldInsert(0)).toBe(false);
+    let resolve!: (value: unknown) => void;
+    call.mockResolvedValueOnce({ id: "k" }).mockReturnValueOnce(
+      new Promise((r) => {
+        resolve = r;
+      }),
+    );
+    let pending!: Promise<boolean>;
+    await act(async () => {
+      pending = state.runCell(1);
+    });
+    expect(state.insertCell(0)).toBe(false);
+    expect(state.deleteCell(0)).toBe(false);
+    await act(async () => {
+      resolve({ executionCount: 1, outputs: [] });
+      expect(await pending).toBe(true);
+    });
+    call.mockRejectedValueOnce(new Error("network"));
+    await act(async () => {
+      expect(await state.runCell(1)).toBe(false);
+    });
+  });
 });

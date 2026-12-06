@@ -11,6 +11,15 @@ import type {
   JupyterNotebookChange,
 } from "../../shared/jupyter";
 import { api } from "../api";
+import {
+  sourceText,
+  asCellType,
+  clearCellOutput,
+  mergedCell,
+  splitNotebookCell,
+  refreshedCellKeys,
+  newCell,
+} from "../../shared/notebook-cells";
 
 const connections = "/api/jupyter/connections";
 
@@ -26,9 +35,7 @@ function dropConnection(id: string) {
   return api(connectionPath(id), { method: "DELETE", keepalive: true });
 }
 
-export const sourceText = (source: JupyterCell["source"]) =>
-  Array.isArray(source) ? source.join("") : source;
-
+export { sourceText } from "../../shared/notebook-cells";
 function validateNotebook(model: JupyterNotebookModel) {
   const notebook = model.content;
   if (
@@ -86,6 +93,18 @@ export function useJupyterNotebook(workspaceId: string) {
   const scope = useMemo(
     () => ({
       active: true,
+      document: null as JupyterNotebookModel | null,
+      savedContent: null as JupyterNotebook | null,
+      version: 0,
+      keys: [] as string[],
+      clipboard: null as JupyterCell | null,
+      deleted: [] as {
+        cell: JupyterCell;
+        key: string;
+        index: number;
+        before?: string;
+        after?: string;
+      }[],
       connectionId: "",
       kernelId: "",
       starting: null as Promise<string> | null,
@@ -95,10 +114,34 @@ export function useJupyterNotebook(workspaceId: string) {
   const [connection, setConnection] = useState<
     (JupyterConnection & { host: string }) | null
   >(null);
-  const [document, setDocument] = useState<JupyterNotebookModel | null>(null);
-  const [savedContent, setSavedContent] = useState<JupyterNotebook | null>(
+  const [document, renderDocument] = useState<JupyterNotebookModel | null>(
     null,
   );
+  const [savedContent, renderSavedContent] = useState<JupyterNotebook | null>(
+    null,
+  );
+  function setSavedContent(content: JupyterNotebook | null) {
+    scope.savedContent = content;
+    renderSavedContent(content);
+  }
+  const version = scope.version;
+  function setDocument(doc: JupyterNotebookModel | null) {
+    scope.document = doc;
+    renderDocument(doc);
+  }
+  function replaceDocument(doc: JupyterNotebookModel | null) {
+    scope.version++;
+    scope.keys =
+      doc && scope.document?.path === doc.path
+        ? refreshedCellKeys(
+            scope.document.content.cells,
+            scope.keys,
+            doc.content.cells,
+          )
+        : (doc?.content.cells.map(() => crypto.randomUUID()) ?? []);
+    scope.deleted = [];
+    setDocument(doc);
+  }
   const [kernelName, setKernelName] = useState("");
   const [busy, setBusy] = useState("");
   const [runningCell, setRunningCell] = useState<number | null>(null);
@@ -125,7 +168,7 @@ export function useJupyterNotebook(workspaceId: string) {
     setRemoteNotice("");
     setCheckRemote(null);
     setConnection(null);
-    setDocument(null);
+    replaceDocument(null);
     setSavedContent(null);
     setRunningCell(null);
     setKernelName("");
@@ -161,7 +204,7 @@ export function useJupyterNotebook(workspaceId: string) {
     const editVersion = localEditVersion.current;
     void readNotebook(base, path, signal)
       .then((model) => {
-        if (signal.aborted) return;
+        if (signal.aborted || version !== scope.version) return;
         if (model.last_modified === lastModified) {
           setRemoteNotice("");
         } else if (
@@ -173,7 +216,7 @@ export function useJupyterNotebook(workspaceId: string) {
             "Ноутбук изменён на сервере. В редакторе остаются ваши правки.",
           );
         } else {
-          setDocument(model);
+          replaceDocument(model);
           setSavedContent(model.content);
           setRemoteNotice("");
         }
@@ -204,10 +247,11 @@ export function useJupyterNotebook(workspaceId: string) {
   }
 
   async function reloadRemote() {
+    const document = currentDocument(false);
     if (
       !document ||
       operation.current ||
-      (dirty &&
+      (document.content !== scope.savedContent &&
         !window.confirm(
           "Загрузить версию с сервера и заменить несохранённые изменения?",
         ))
@@ -216,7 +260,7 @@ export function useJupyterNotebook(workspaceId: string) {
     return perform("reload", async () => {
       const model = await readNotebook(base, document.path);
       if (!scope.active) return;
-      setDocument(model);
+      replaceDocument(model);
       setSavedContent(model.content);
       setRemoteNotice("");
       setCheckRemote(null);
@@ -235,7 +279,8 @@ export function useJupyterNotebook(workspaceId: string) {
 
   function mayReplace() {
     return (
-      !dirty ||
+      !scope.document ||
+      scope.document.content === scope.savedContent ||
       window.confirm(
         "В ноутбуке есть несохранённые изменения. Закрыть его без сохранения?",
       )
@@ -288,7 +333,7 @@ export function useJupyterNotebook(workspaceId: string) {
       scope.connectionId = "";
       scope.kernelId = "";
       setConnection(null);
-      setDocument(null);
+      replaceDocument(null);
       setSavedContent(null);
       setRemoteNotice("");
       setCheckRemote(null);
@@ -322,6 +367,7 @@ export function useJupyterNotebook(workspaceId: string) {
   ) {
     if (
       !document ||
+      version !== scope.version ||
       !kernelName ||
       !scope.active ||
       operation.current ||
@@ -337,10 +383,16 @@ export function useJupyterNotebook(workspaceId: string) {
       signal.aborted
     )
       return null;
-    return api<JupyterCompletion>(
+    const reply = await api<JupyterCompletion>(
       base + "/kernels/" + encodeURIComponent(kernel) + "/complete",
       { ...post({ code, cursorPos }), signal },
     );
+    return scope.active &&
+      scope.version === version &&
+      scope.kernelId === kernel &&
+      !signal.aborted
+      ? reply
+      : null;
   }
 
   async function releaseKernel() {
@@ -355,11 +407,11 @@ export function useJupyterNotebook(workspaceId: string) {
   }
 
   async function closeNotebook() {
-    if (!document || operation.current || !mayReplace()) return false;
+    if (!currentDocument(false) || !mayReplace()) return false;
     return perform("close", async () => {
       await releaseKernel();
       if (!scope.active) return;
-      setDocument(null);
+      replaceDocument(null);
       setSavedContent(null);
       setRemoteNotice("");
       setCheckRemote(null);
@@ -381,7 +433,7 @@ export function useJupyterNotebook(workspaceId: string) {
       if (!scope.active) return;
       await releaseKernel();
       if (!scope.active) return;
-      setDocument(model);
+      replaceDocument(model);
       setSavedContent(model.content);
       setRemoteNotice("");
       setCheckRemote(null);
@@ -395,6 +447,7 @@ export function useJupyterNotebook(workspaceId: string) {
   }
 
   async function chooseKernel(name: string) {
+    const document = currentDocument(false);
     const spec = connection?.kernels.find((item) => item.name === name);
     if (!document || !spec || name === kernelName || operation.current) return;
     if (
@@ -415,55 +468,175 @@ export function useJupyterNotebook(workspaceId: string) {
     });
   }
 
+  // Keep the command target synchronous: a keyboard chord or a run-followed-by-
+  // insert may issue two operations before React commits the next render.
+  function currentDocument(writable = true) {
+    const doc = scope.document;
+    if (
+      !doc ||
+      !scope.active ||
+      scope.version !== version ||
+      operation.current ||
+      (writable && doc.writable === false)
+    )
+      return null;
+    return doc;
+  }
+  function setCells(
+    doc: JupyterNotebookModel,
+    cells: JupyterCell[],
+    keys = scope.keys,
+  ) {
+    localEditVersion.current++;
+    scope.keys = keys;
+    setDocument({ ...doc, content: { ...doc.content, cells } });
+  }
   function editCell(index: number, source: string) {
-    if (operation.current) return;
-    localEditVersion.current++;
-    setDocument((doc) => {
-      const cell = doc?.content.cells[index];
-      if (
-        !doc ||
-        doc.writable === false ||
-        !cell ||
-        sourceText(cell.source) === source
-      )
-        return doc;
-      const cells = [...doc.content.cells];
-      cells[index] =
-        cell.cell_type === "code"
-          ? { ...cell, source, execution_count: null, outputs: [] }
-          : { ...cell, source };
-      return { ...doc, content: { ...doc.content, cells } };
-    });
+    const doc = currentDocument(),
+      cell = doc?.content.cells[index];
+    if (!doc || !cell || sourceText(cell.source) === source) return;
+    const cells = [...doc.content.cells];
+    cells[index] = clearCellOutput({ ...cell, source });
+    setCells(doc, cells);
   }
-
+  function insertCell(index: number, template?: JupyterCell) {
+    const doc = currentDocument();
+    if (
+      !doc ||
+      !Number.isInteger(index) ||
+      index < 0 ||
+      index > doc.content.cells.length
+    )
+      return false;
+    const cells = [...doc.content.cells],
+      keys = [...scope.keys];
+    cells.splice(index, 0, newCell(doc.content.nbformat_minor, template));
+    keys.splice(index, 0, crypto.randomUUID());
+    setCells(doc, cells, keys);
+    return true;
+  }
   function addCell() {
-    if (operation.current) return;
-    localEditVersion.current++;
-    const cell: JupyterCell = {
-      cell_type: "code",
-      ...(document && document.content.nbformat_minor >= 5
-        ? { id: crypto.randomUUID() }
-        : {}),
-      source: "",
-      metadata: {},
-      execution_count: null,
-      outputs: [],
-    };
-    setDocument((doc) =>
-      doc && doc.writable !== false
-        ? {
-            ...doc,
-            content: { ...doc.content, cells: [...doc.content.cells, cell] },
-          }
-        : doc,
-    );
+    return insertCell(scope.document?.content.cells.length ?? 0);
   }
-
+  function deleteCell(index: number) {
+    const doc = currentDocument(),
+      cell = doc?.content.cells[index];
+    if (!doc || !cell) return false;
+    const cells = [...doc.content.cells],
+      keys = [...scope.keys];
+    scope.deleted.push({
+      cell,
+      index,
+      key: keys[index],
+      before: keys[index - 1],
+      after: keys[index + 1],
+    });
+    if (scope.deleted.length > 32) scope.deleted.shift();
+    cells.splice(index, 1);
+    keys.splice(index, 1);
+    setCells(doc, cells, keys);
+    return true;
+  }
+  function undoDeleteCell() {
+    const doc = currentDocument();
+    if (!doc) return null;
+    const last = scope.deleted.pop();
+    if (!last) return null;
+    const cells = [...doc.content.cells],
+      keys = [...scope.keys];
+    const after = last.after ? keys.indexOf(last.after) : -1,
+      before = last.before ? keys.indexOf(last.before) : -1;
+    const index =
+      after >= 0
+        ? after
+        : before >= 0
+          ? before + 1
+          : Math.min(last.index, cells.length);
+    cells.splice(index, 0, last.cell);
+    keys.splice(index, 0, last.key);
+    setCells(doc, cells, keys);
+    return index;
+  }
+  function copyCell(index: number) {
+    const cell = currentDocument(false)?.content.cells[index];
+    if (!cell) return false;
+    scope.clipboard = structuredClone(cell);
+    return true;
+  }
+  function cutCell(index: number) {
+    return !!currentDocument() && copyCell(index) && deleteCell(index);
+  }
+  function pasteCell(index: number, clipboardText?: string) {
+    const cell = scope.clipboard;
+    if (
+      !cell ||
+      (clipboardText !== undefined && clipboardText !== sourceText(cell.source))
+    )
+      return false;
+    return insertCell(index, cell);
+  }
+  function changeCellType(index: number, type: "code" | "markdown") {
+    const doc = currentDocument(),
+      cell = doc?.content.cells[index];
+    if (!doc || !cell) return false;
+    if (cell.cell_type !== type) {
+      const cells = [...doc.content.cells];
+      cells[index] = asCellType(cell, type);
+      setCells(doc, cells);
+    }
+    return true;
+  }
+  function moveCell(index: number, direction: -1 | 1) {
+    const doc = currentDocument(),
+      to = index + direction;
+    if (!doc?.content.cells[index] || !doc.content.cells[to]) return false;
+    const cells = [...doc.content.cells],
+      keys = [...scope.keys];
+    [cells[index], cells[to]] = [cells[to], cells[index]];
+    [keys[index], keys[to]] = [keys[to], keys[index]];
+    setCells(doc, cells, keys);
+    return true;
+  }
+  function splitCell(index: number, pos: number) {
+    const doc = currentDocument(),
+      cell = doc?.content.cells[index];
+    if (!doc || !cell) return false;
+    const split = splitNotebookCell(cell, doc.content.nbformat_minor, pos);
+    if (!split) return false;
+    const cells = [...doc.content.cells],
+      keys = [...scope.keys];
+    cells.splice(index, 1, ...split);
+    keys.splice(index + 1, 0, crypto.randomUUID());
+    setCells(doc, cells, keys);
+    return true;
+  }
+  function mergeCellBelow(index: number) {
+    const doc = currentDocument(),
+      first = doc?.content.cells[index],
+      second = doc?.content.cells[index + 1];
+    if (!doc || !first || !second) return false;
+    const merged = mergedCell(first, second);
+    if (!merged) {
+      setFailure({
+        kind: "cells",
+        message:
+          "Ячейки содержат разные вложения с одинаковым именем. Переименуйте вложение перед объединением.",
+      });
+      return false;
+    }
+    const cells = [...doc.content.cells],
+      keys = [...scope.keys];
+    cells.splice(index, 2, merged);
+    keys.splice(index + 1, 1);
+    setCells(doc, cells, keys);
+    return true;
+  }
   async function runCell(index: number) {
+    const document = currentDocument(false);
     const cell = document?.content.cells[index];
     if (!document || cell?.cell_type !== "code" || !kernelName || !connection)
-      return;
-    await perform("execute", async () => {
+      return false;
+    const succeeded = await perform("execute", async () => {
       setRunningCell(index);
       const kernel = await ensureKernel(document.path, kernelName);
       if (!scope.active) return;
@@ -489,6 +662,7 @@ export function useJupyterNotebook(workspaceId: string) {
       setDocument({ ...document, content });
       if (document.writable === false) setSavedContent(content);
     });
+    return succeeded && scope.version === version;
   }
 
   async function interrupt() {
@@ -508,9 +682,10 @@ export function useJupyterNotebook(workspaceId: string) {
   }
 
   async function save() {
+    const document = currentDocument();
     if (!document || document.writable === false || operation.current)
       return false;
-    if (!dirty) return true;
+    if (document.content === scope.savedContent) return true;
     return perform("save", async () => {
       const result = await api<{ lastModified: string }>(base + "/contents", {
         method: "PUT",
@@ -548,6 +723,18 @@ export function useJupyterNotebook(workspaceId: string) {
     complete,
     editCell,
     addCell,
+    insertCell,
+    deleteCell,
+    undoDeleteCell,
+    changeCellType,
+    copyCell,
+    cutCell,
+    pasteCell,
+    moveCell,
+    mergeCellBelow,
+    splitCell,
+    cellKeys: scope.keys,
+    canUndoDelete: scope.deleted.length > 0,
     runCell,
     save,
     interrupt,

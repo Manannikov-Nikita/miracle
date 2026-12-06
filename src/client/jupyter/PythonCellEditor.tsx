@@ -22,10 +22,16 @@ import {
   Annotation,
   Compartment,
   EditorState,
+  Prec,
   Transaction,
 } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { classHighlighter } from "@lezer/highlight";
+import {
+  isSplitCell,
+  runCellMode,
+  type RunCellMode,
+} from "./notebook-shortcuts";
 import type { JupyterCompletion } from "../../shared/jupyter";
 
 export interface PythonCellProps {
@@ -33,7 +39,9 @@ export interface PythonCellProps {
   label: string;
   readOnly: boolean;
   onChange: (value: string) => void;
-  onRun: () => void;
+  onRun: (mode: RunCellMode) => void;
+  onCommandMode?: () => void;
+  onSplit?: (cursorPos: number) => void;
   onComplete: (
     code: string,
     cursorPos: number,
@@ -53,7 +61,8 @@ function accessMode(readOnly: boolean, label: string) {
       "aria-label": label,
       "aria-multiline": "true",
       "aria-readonly": String(readOnly),
-      "aria-keyshortcuts": "Control+Space Shift+Enter",
+      "aria-keyshortcuts":
+        "Control+Space Control+Enter Meta+Enter Shift+Enter Alt+Enter Escape",
       spellcheck: "false",
       autocapitalize: "off",
       autocorrect: "off",
@@ -116,11 +125,6 @@ export function PythonCellEditor(props: PythonCellProps) {
 
   useLayoutEffect(() => {
     if (!host.current) return;
-    const run = (view: EditorView) => {
-      closeCompletion(view);
-      latest.current.onRun();
-      return true;
-    };
     const view = new EditorView({
       parent: host.current,
       doc: latest.current.value,
@@ -138,9 +142,39 @@ export function PythonCellEditor(props: PythonCellProps) {
           ),
         }),
         autocompletion({ activateOnTypingDelay: 230, defaultKeymap: false }),
+        Prec.highest(
+          EditorView.domEventHandlers({
+            keydown(event, editor) {
+              if (event.isComposing || event.keyCode === 229) return false;
+              const mode = runCellMode(event);
+              if (mode) {
+                if (!event.repeat) {
+                  closeCompletion(editor);
+                  latest.current.onRun(mode);
+                }
+                return true;
+              }
+              if (isSplitCell(event) && latest.current.onSplit) {
+                if (!editor.state.readOnly && !event.repeat)
+                  latest.current.onSplit(editor.state.selection.main.head);
+                return true;
+              }
+              if (
+                event.key === "Escape" &&
+                latest.current.onCommandMode &&
+                !event.shiftKey &&
+                !event.altKey &&
+                !event.ctrlKey &&
+                !event.metaKey
+              ) {
+                if (!closeCompletion(editor)) latest.current.onCommandMode();
+                return true;
+              }
+              return false;
+            },
+          }),
+        ),
         keymap.of([
-          { key: "Shift-Enter", run },
-          { key: "Mod-Enter", run },
           { key: "Tab", run: acceptCompletion },
           ...completionKeymap,
           indentWithTab,

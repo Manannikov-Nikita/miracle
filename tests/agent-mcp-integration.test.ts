@@ -233,6 +233,7 @@ it("discovers authorized notebook actions while keeping SSH setup in the browser
       ["jupyter_read_notebook", true],
       ["jupyter_create_notebook", false],
       ["jupyter_edit_cell", false],
+      ["jupyter_manage_cell", false],
       ["jupyter_run_cell", false],
       ["jupyter_complete", false],
       ["jupyter_close_kernel", false],
@@ -282,9 +283,28 @@ it.runIf(
       const ref = { connectionId: browser.id, path: book.path };
       const read = await agent.mcp("jupyter_read_notebook", ref);
       const cell = { ...ref, cellIndex: read.cellCount };
-      const edited = await agent.mcp("jupyter_edit_cell", {
+      const insert = {
         ...cell,
         expectedLastModified: read.lastModified,
+        mutationId: randomUUID(),
+        operation: { kind: "insert", cellType: "markdown", source: "# Sales" },
+      };
+      const inserted = await agent.mcp("jupyter_manage_cell", insert);
+      expect(inserted.cell).toMatchObject({
+        cellIndex: cell.cellIndex,
+        cellType: "markdown",
+        source: "# Sales",
+      });
+      expect(await agent.mcp("jupyter_manage_cell", insert)).toEqual(inserted);
+      const asCode = await agent.mcp("jupyter_manage_cell", {
+        ...cell,
+        expectedLastModified: inserted.lastModified,
+        mutationId: randomUUID(),
+        operation: { kind: "changeType", cellType: "code" },
+      });
+      const edited = await agent.mcp("jupyter_edit_cell", {
+        ...cell,
+        expectedLastModified: asCode.lastModified,
         mutationId: randomUUID(),
         source:
           'import pandas as pd\nsales = pd.DataFrame({"orders":[21, 13]})\nsales',

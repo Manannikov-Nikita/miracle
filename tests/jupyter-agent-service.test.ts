@@ -310,3 +310,77 @@ it("invalidates mutation receipts when their authorized connection closes", asyn
     statusCode: 404,
   });
 });
+
+it("manages saved cells using notebook indices, optimistic revisions and mutation receipts", async () => {
+  const { runtime, agent, model, remote, connectionId } = await setup();
+  try {
+    let n = 0;
+    async function manage(cellIndex: number, operation: object) {
+      const params = {
+        action: "manage",
+        cellIndex,
+        operation,
+        connectionId,
+        path: model.path,
+        mutationId: "cell-" + ++n,
+        expectedLastModified: model.last_modified,
+      };
+      const response = await agent.agentAction("chat", params);
+      expect(await agent.agentAction("chat", params)).toEqual(response);
+      return response;
+    }
+    await manage(0, {
+      kind: "insert",
+      cellType: "markdown",
+      source: "# 🐍\nnext",
+    });
+    expect(model.content.cells[0]).toMatchObject({
+      cell_type: "markdown",
+      source: "# 🐍\nnext",
+    });
+    expect(model.content.cells[0]).not.toHaveProperty("outputs");
+    await manage(0, { kind: "copy", toIndex: 2 });
+    const id = model.content.cells[2].id;
+    expect(id).not.toBe(model.content.cells[0].id);
+    await manage(2, { kind: "move", toIndex: 0 });
+    expect(model.content.cells[0].id).toBe(id);
+    await manage(0, { kind: "changeType", cellType: "code" });
+    expect(model.content.cells[0]).toMatchObject({
+      id,
+      outputs: [],
+      execution_count: null,
+    });
+    await expect(
+      manage(0, { kind: "split", cursorPos: 3 }),
+    ).rejects.toMatchObject({ statusCode: 400 });
+    await manage(0, { kind: "split", cursorPos: 4 });
+    expect(model.content.cells[0].source).toBe("# 🐍");
+    expect(model.content.cells[1].source).toBe("\nnext");
+    await manage(0, { kind: "mergeBelow" });
+    expect(model.content.cells[0].source).toBe("# 🐍\nnext");
+    await manage(0, { kind: "delete" });
+    expect(model.content.cells.map((c) => c.cell_type)).toEqual([
+      "markdown",
+      "code",
+    ]);
+    await expect(
+      agent.agentAction("chat", {
+        action: "manage",
+        cellIndex: 0,
+        operation: { kind: "delete" },
+        connectionId,
+        path: model.path,
+        expectedLastModified: "t1",
+        mutationId: "stale",
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    await expect(manage(1, { kind: "mergeBelow" })).rejects.toMatchObject({
+      statusCode: 404,
+    });
+    expect(
+      remote.mock.calls.filter(([, method]) => method === "PUT"),
+    ).toHaveLength(7);
+  } finally {
+    await runtime.close();
+  }
+});
