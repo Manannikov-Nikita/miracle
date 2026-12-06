@@ -7,9 +7,11 @@ import {
   useState,
   type ReactNode,
   type KeyboardEvent as ReactKeyboardEvent,
+  type DragEventHandler,
 } from "react";
 import {
   Code,
+  Columns,
   Notebook,
   PencilSimple,
   Play,
@@ -41,6 +43,9 @@ export function NotebookPane({
   workspace,
   active,
   onSelect,
+  onOpenBeside,
+  onTabDragStart,
+  onClosed,
   children,
   searchNavigation,
   onSearchHandled,
@@ -48,6 +53,9 @@ export function NotebookPane({
   workspace: NotebookWorkspace;
   active: boolean;
   onSelect: (notebook: boolean) => void;
+  onOpenBeside?: (path: string) => void;
+  onTabDragStart?: DragEventHandler<HTMLButtonElement>;
+  onClosed?: () => void;
   children: ReactNode;
   searchNavigation?: NotebookSearchNavigation;
   onSearchHandled?: (requestId: string, missing: boolean) => void;
@@ -79,16 +87,28 @@ export function NotebookPane({
             type="button"
             aria-pressed={active}
             onClick={() => onSelect(true)}
+            draggable={!!onTabDragStart}
+            onDragStart={onTabDragStart}
             title={document.path}
           >
             <Notebook size={14} />
             <span>{document.name}</span>
             {dirty && <i aria-label="Есть несохранённые изменения">●</i>}
           </button>
+          {onOpenBeside && (
+            <IconButton
+              label="Открыть ноутбук в соседней колонке"
+              onClick={() => onOpenBeside(document.path)}
+            >
+              <Columns size={14} />
+            </IconButton>
+          )}
           <IconButton
             label="Закрыть ноутбук"
             disabled={!!busy}
-            onClick={() => void workspace.closeNotebook()}
+            onClick={async () => {
+              if (await workspace.closeNotebook()) onClosed?.();
+            }}
           >
             <X size={14} />
           </IconButton>

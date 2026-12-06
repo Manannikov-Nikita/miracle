@@ -55,6 +55,7 @@ export default function ProjectFileTree({
   filter,
   revision,
   onOpenFile,
+  onOpenFileBeside,
   onOpenSource,
   onMoveFile,
   onDeleteFile,
@@ -66,6 +67,7 @@ export default function ProjectFileTree({
   filter: string;
   revision: number;
   onOpenFile: (file: ProjectTextFile) => void;
+  onOpenFileBeside?: (file: ProjectTextFile) => void;
   onOpenSource?: (source: QuerySource) => void;
   onMoveFile?: ProjectFileMover;
   onDeleteFile?: ProjectFileDeleter;
@@ -119,7 +121,9 @@ export default function ProjectFileTree({
   }
   function menuAction(action: ProjectMenuAction) {
     skipMenuFocus.current = true;
-    if (action === "new-file" || action === "new-directory") {
+    if (action === "open-beside") {
+      if (menuEntry?.kind === "file" && onOpenFileBeside) void open(menuEntry.path, onOpenFileBeside);
+    } else if (action === "new-file" || action === "new-directory") {
       startCreate(
         action === "new-file" ? "file" : "directory",
         menuEntry?.path || "",
@@ -614,7 +618,7 @@ export default function ProjectFileTree({
     setExpanded(next);
   }
 
-  async function open(path: string) {
+  async function open(path: string, show = onOpenFile) {
     if (renaming && !movingRef.current) setRenaming(null);
     selectionRevision.current++;
     openRequest.current?.abort();
@@ -637,7 +641,7 @@ export default function ProjectFileTree({
         `/api/project/file?path=${encodeURIComponent(path)}`,
         { signal: controller.signal },
       );
-      if (!controller.signal.aborted) onOpenFile(file);
+      if (!controller.signal.aborted) show(file);
     } catch (error) {
       if (!controller.signal.aborted)
         onNotify((error as Error).message, "error");
@@ -1129,6 +1133,7 @@ export default function ProjectFileTree({
         locked={!!menuEntry && locked(menuEntry.path)}
         canMove={!!onMoveFile}
         canDelete={!!onDeleteFile}
+        canOpenBeside={!!onOpenFileBeside && !/\.parquet$/i.test(menuEntry?.path ?? "")}
         onAction={menuAction}
         onCloseAutoFocus={(event) => {
           event.preventDefault();

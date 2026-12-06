@@ -24,6 +24,10 @@ export interface NotebookSearchContext {
   document: JupyterNotebookModel | null;
   cellKeys: string[];
   dirty: boolean;
+  otherDocument?: Pick<
+    NotebookSearchContext,
+    "document" | "cellKeys" | "dirty"
+  >;
   directory?: NotebookDirectoryListing;
 }
 
@@ -33,7 +37,7 @@ const limit = 40;
 export function searchNotebooks(context: NotebookSearchContext, query: string) {
   const prepared = prepareSearchQuery(query);
   function* matches() {
-    const { host, connectionId, document: doc } = context;
+    const { host, connectionId } = context;
     function byName(entry: Pick<JupyterEntry, "path" | "name">) {
       return notebookNameResult(
         host,
@@ -42,7 +46,11 @@ export function searchNotebooks(context: NotebookSearchContext, query: string) {
         prepared,
       );
     }
-    if (doc) {
+    const openPaths = new Set<string>();
+    for (const draft of [context, context.otherDocument]) {
+      const doc = draft?.document;
+      if (!draft || !doc || openPaths.has(doc.path)) continue;
+      openPaths.add(doc.path);
       const byTitle = byName(doc);
       if (byTitle) yield byTitle;
       for (const [index, cell] of doc.content.cells.entries()) {
@@ -52,7 +60,7 @@ export function searchNotebooks(context: NotebookSearchContext, query: string) {
             kind: "notebook",
             connectionId,
             path: doc.path,
-            cellKey: context.cellKeys[index],
+            cellKey: draft.cellKeys[index],
           },
           doc.name,
           index,
@@ -63,7 +71,7 @@ export function searchNotebooks(context: NotebookSearchContext, query: string) {
     }
     if (context.directory?.connectionId === connectionId) {
       for (const entry of context.directory.entries) {
-        if (entry.path === doc?.path) continue;
+        if (openPaths.has(entry.path)) continue;
         const byTitle = byName(entry);
         if (byTitle) yield byTitle;
       }
@@ -142,6 +150,7 @@ export function useNotebookSearch(
       target.kind !== "notebook" ||
       target.connectionId !== connectionId ||
       target.path === openPath ||
+      target.path === context?.otherDocument?.document?.path ||
       known.has(result.key)
     )
       continue;

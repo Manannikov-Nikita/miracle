@@ -294,7 +294,8 @@ export default function WorkspaceSearch({
           throw new Error("Подключение Jupyter изменилось. Повторите поиск.");
         if (
           notebookContext.dirty &&
-          target.path !== notebookContext.document?.path
+          target.path !== notebookContext.document?.path &&
+          target.path !== notebookContext.otherDocument?.document?.path
         )
           throw new Error(
             "Сохраните изменения в открытом ноутбуке перед переходом к другому.",

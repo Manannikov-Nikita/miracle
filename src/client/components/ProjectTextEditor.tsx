@@ -226,10 +226,13 @@ export default function ProjectTextEditor({
             onMount={(editor) => {
               syncModel.current(editor);
               setEditor(editor);
-              editor.addCommand(
-                monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS,
-                () => save.current(),
-              );
+              const saveAction = editor.addAction({
+                id: "miracle.saveProjectText",
+                label: "Сохранить файл",
+                keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS],
+                run: () => save.current(),
+              });
+              editor.onDidDispose(() => saveAction.dispose());
             }}
             loading={
               <div className="editor-loading">

@@ -4,6 +4,7 @@ import {
   ArrowUp,
   CaretDown,
   CaretRight,
+  Columns,
   File,
   Folder,
   Notebook,
@@ -21,12 +22,16 @@ export function JupyterDirectory({
   workspace,
   onConnect,
   onOpened,
+  onOpenNotebook,
+  onOpenBeside,
   onListed,
   filter,
 }: {
   workspace: NotebookWorkspace;
   onConnect: () => void;
   onOpened: () => void;
+  onOpenNotebook?: (path: string) => void;
+  onOpenBeside?: (path: string) => void;
   onListed?: (directory: NotebookDirectoryListing) => void;
   filter: string;
 }) {
@@ -131,7 +136,7 @@ export function JupyterDirectory({
             </IconButton>
             <IconButton
               label="Отключить Jupyter"
-              disabled={!!busy}
+              disabled={!workspace.canDisconnect}
               onClick={() => void workspace.disconnect()}
             >
               <Plugs size={14} />
@@ -181,7 +186,7 @@ export function JupyterDirectory({
             const directory = entry.type === "directory";
             const notebook = entry.type === "notebook";
             const Icon = directory ? Folder : notebook ? Notebook : File;
-            return (
+            const entryButton = (
               <button
                 type="button"
                 key={entry.path}
@@ -195,12 +200,25 @@ export function JupyterDirectory({
                 disabled={!directory && (!notebook || !!busy)}
                 onClick={async () => {
                   if (directory) setPath(entry.path);
+                  else if (onOpenNotebook) onOpenNotebook(entry.path);
                   else if (await workspace.openNotebook(entry.path)) onOpened();
                 }}
               >
                 <Icon size={15} />
                 <span className="project-file-name">{entry.name}</span>
               </button>
+            );
+            if (!notebook || !onOpenBeside) return entryButton;
+            return (
+              <div key={entry.path} className="jupyter-directory-entry">
+                {entryButton}
+                <IconButton
+                  label={`Открыть ${entry.name} в соседней колонке`}
+                  onClick={() => onOpenBeside(entry.path)}
+                >
+                  <Columns size={14} />
+                </IconButton>
+              </div>
             );
           })}
         </>

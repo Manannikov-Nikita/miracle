@@ -425,12 +425,15 @@ export default function SqlTableColumnEditor({
               }}
               onMount={(instance, monaco) => {
                 editor.current = instance;
-                instance.addCommand(
-                  monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter,
-                  () => {
+                const applyAction = instance.addAction({
+                  id: "miracle.applyTableColumn",
+                  label: "Применить изменения столбца",
+                  keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter],
+                  run: () => {
                     void saveRef.current();
                   },
-                );
+                });
+                instance.onDidDispose(() => applyAction.dispose());
                 if (!columnId || expressionOnly) instance.focus();
               }}
               loading={

@@ -2,6 +2,7 @@ import type { ReactElement } from "react";
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import {
   FilePlus,
+  Columns,
   FolderPlus,
   ArrowRight,
   PencilSimple,
@@ -11,7 +12,7 @@ import type { ProjectTreeEntry } from "../../shared/project-files";
 
 export type ProjectFileAction = "rename" | "move" | "delete";
 export type ProjectMenuAction =
-  ProjectFileAction | "new-file" | "new-directory";
+  ProjectFileAction | "new-file" | "new-directory" | "open-beside";
 
 export default function ProjectFileContextMenu({
   children,
@@ -20,6 +21,7 @@ export default function ProjectFileContextMenu({
   locked,
   canMove,
   canDelete,
+  canOpenBeside,
   onAction,
   onCloseAutoFocus,
 }: {
@@ -29,6 +31,7 @@ export default function ProjectFileContextMenu({
   locked: boolean;
   canMove: boolean;
   canDelete: boolean;
+  canOpenBeside?: boolean;
   onAction: (action: ProjectMenuAction) => void;
   onCloseAutoFocus: (event: Event) => void;
 }) {
@@ -46,6 +49,9 @@ export default function ProjectFileContextMenu({
           <ContextMenu.Label className="project-menu-label">
             {entry?.name || "Корень проекта"}
           </ContextMenu.Label>
+          {canOpenBeside && !folder && <ContextMenu.Item disabled={busy} onSelect={() => onAction("open-beside")}>
+            <Columns size={16}/>Открыть в соседней колонке
+          </ContextMenu.Item>}
           {folder && (
             <>
               <ContextMenu.Item

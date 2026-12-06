@@ -6,6 +6,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { EditorView } from "@codemirror/view";
 import { undo } from "@codemirror/commands";
 import SqlWorkspace, {
+  SQL_TAB_DRAG_TYPE,
+  type SqlColumnId,
+  type SqlDocumentDrop,
   type SqlSourceRequest,
 } from "../src/client/components/SqlWorkspace";
 import { editorApi } from "./helpers/editor-api";
@@ -235,7 +238,10 @@ describe("chart source SQL tabs", () => {
           if (url.startsWith("/api/result-sets/previous-result/rows?"))
             return Response.json({ result, rows: [[7]], offset: 0, total: 1 });
           if (url === "/api/query-exports")
-            return Response.json({ path: "exports/sales.parquet", rowCount: 1 });
+            return Response.json({
+              path: "exports/sales.parquet",
+              rowCount: 1,
+            });
           return Response.json([]);
         },
         () => props.workspaceId,
@@ -894,6 +900,284 @@ describe("chart source SQL tabs", () => {
     );
     await readyEditor();
   }
+  function twoColumns(project?: ProjectSync) {
+    const right = document.createElement("div");
+    container.after(right);
+    let drop: SqlDocumentDrop | null = null;
+    const focus = (column: SqlColumnId) => {
+      if (props.columns!.focused === column) return;
+      props = { ...props, columns: { ...props.columns!, focused: column } };
+      const workspace = createElement(SqlWorkspace, props);
+      root.render(
+        project
+          ? createElement(
+              ProjectSyncContext.Provider,
+              { value: project },
+              workspace,
+            )
+          : workspace,
+      );
+    };
+    props.columns = {
+      focused: 0,
+      hosts: [null, right],
+      visible: [true, true],
+      onFocus: focus,
+      onOpenBeside: focus,
+      onRegisterDocumentDrop: (handler) => {
+        drop = handler;
+      },
+    };
+    const active = (node: HTMLElement) =>
+      node.querySelector("[role=tab][aria-selected=true]")?.textContent;
+    const move = async (node: HTMLElement, name: string) => {
+      const button = node.querySelector<HTMLButtonElement>(
+        `[aria-label="Открыть в соседней колонке: ${name}"]`,
+      );
+      expect(button).not.toBeNull();
+      await act(async () => button!.click());
+    };
+    return {
+      right,
+      active,
+      move,
+      drop: (id: string, column: SqlColumnId) => drop!(id, column),
+    };
+  }
+  it("keeps separate SQL and Markdown editors, routes native tab drops and restores the group and draft after remount", async () => {
+    const { right, active, move, drop } = twoColumns();
+    try {
+      await openProjectFile("older.sql", "select 9");
+      await openProjectFile("sales.sql", "select 40");
+      await editSql("select 42");
+      await openProjectFile("notes.md", "# Initial");
+      await move(container, "notes.md");
+      expect(active(container)).toBe("sales.sql");
+      expect(active(right)).toBe("notes.md");
+      expect(editorValue()).toBe("select 42");
+      const markdown = EditorView.findFromDOM(
+        right.querySelector(".cm-editor")!,
+      )!;
+      await act(async () =>
+        markdown.dispatch({
+          changes: {
+            from: 0,
+            to: markdown.state.doc.length,
+            insert: "# Draft",
+          },
+        }),
+      );
+      const tab = right.querySelector<HTMLElement>("[role=tab]")!;
+      const data = new Map<string, string>();
+      const drag = new Event("dragstart", { bubbles: true });
+      Object.defineProperty(drag, "dataTransfer", {
+        value: {
+          setData: (key: string, value: string) => data.set(key, value),
+        },
+      });
+      tab.dispatchEvent(drag);
+      const { id, group, workspaceId } = JSON.parse(
+        data.get(SQL_TAB_DRAG_TYPE)!,
+      );
+      expect({ group, workspaceId }).toEqual({
+        group: 1,
+        workspaceId: props.workspaceId,
+      });
+      const sqlPath = editor().getAttribute("data-model-path");
+      await act(async () => drop(id, 0));
+      expect(active(container)).toBe("notes.md");
+      expect(active(right)).toBeUndefined();
+      expect(editorValue()).toBe("# Draft");
+      await move(container, "notes.md");
+      await act(async () => root.unmount());
+      root = createRoot(container);
+      props = { ...props, fileToOpen: null };
+      await renderPane();
+      await readyEditor();
+      expect(active(container)).toBe("sales.sql");
+      expect(editor().getAttribute("data-model-path")).toBe(sqlPath);
+      expect(editorValue()).toBe("select 42");
+      expect(active(right)).toBe("notes.md");
+      expect(
+        EditorView.findFromDOM(
+          right.querySelector(".cm-editor")!,
+        )?.state.doc.toString(),
+      ).toBe("# Draft");
+      expect(
+        document.querySelectorAll('[role=tab][title="notes.md"]'),
+      ).toHaveLength(1);
+    } finally {
+      right.remove();
+    }
+  });
+  it("shows loading, failure and retry in the secondary host when it is the only visible editor", async () => {
+    const { right } = twoColumns();
+    props.visible = false;
+    props.columns = { ...props.columns!, focused: 1, visible: [false, true] };
+    let reply!: (r: Response) => void;
+    vi.mocked(fetch).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          reply = resolve;
+        }),
+    );
+    try {
+      await renderPane();
+      expect(right.textContent).toContain("Загружаем SQL-документы");
+      expect(container.textContent).not.toContain("Загружаем");
+      await act(async () =>
+        reply(
+          new Response(
+            JSON.stringify({ error: "Документы временно недоступны" }),
+            { status: 503 },
+          ),
+        ),
+      );
+      expect(right.textContent).toContain("Документы временно недоступны");
+      const retry = [...right.querySelectorAll("button")].find(
+        (button) => button.textContent === "Повторить загрузку SQL",
+      );
+      await act(async () => retry!.click());
+      expect(
+        right.querySelector('[aria-label="Test SQL editor"]'),
+      ).not.toBeNull();
+    } finally {
+      right.remove();
+    }
+  });
+  it("routes an explicit sidebar placement to the chosen group while an ordinary open keeps the existing tab and SQL draft", async () => {
+    const { right, active } = twoColumns();
+    try {
+      await openProjectFile("first.sql", "select 1");
+      await openProjectFile("second.sql", "select 2");
+      await editSql("select unsaved");
+      props.fileTargetColumn = 1;
+      await openProjectFile("second.sql", "select from_disk");
+      expect(active(container)).toBe("first.sql");
+      expect(active(right)).toBe("second.sql");
+      expect(right.querySelector("textarea")?.value).toBe("select unsaved");
+      props.fileTargetColumn = undefined;
+      await act(async () =>
+        container.querySelector<HTMLElement>("[role=tab]")!.focus(),
+      );
+      expect(props.columns?.focused).toBe(0);
+      await openProjectFile("second.sql", "select new_disk_copy");
+      expect(props.columns?.focused).toBe(1);
+      expect(right.querySelector("textarea")?.value).toBe("select unsaved");
+      expect(active(container)).toBe("first.sql");
+      expect(
+        document.querySelectorAll('[role=tab][title="second.sql"]'),
+      ).toHaveLength(1);
+      expect(document.querySelectorAll("#editor")).toHaveLength(1);
+      expect(right.querySelector("#secondary-editor")).not.toBeNull();
+    } finally {
+      right.remove();
+    }
+  });
+  it("uses the focused SQL group for agent context and new query requests, with one shared editor synchronization", async () => {
+    const project = new ProjectSync();
+    const { right, active, move } = twoColumns(project);
+    try {
+      props.sourceToOpen = {
+        source: { ...source, sql: "select 1" },
+        name: "left.sql",
+      };
+      await renderPane(project);
+      await readyEditor();
+      const left = project.context().editorDocumentId;
+      expect(left).toBeTruthy();
+      props.sourceToOpen = {
+        source: { ...source, sql: "select 2" },
+        name: "right.sql",
+      };
+      await renderPane(project);
+      const second = project.context().editorDocumentId;
+      expect(second).toBeTruthy();
+      expect(second).not.toBe(left);
+      await move(container, "right.sql");
+      expect(active(container)).toBe("left.sql");
+      expect(active(right)).toBe("right.sql");
+      expect(project.context().editorDocumentId).toBe(second);
+      const leftEditor = editor();
+      await act(async () => leftEditor.focus());
+      await editSql("select left_draft");
+      expect(project.context().editorDocumentId).toBe(left);
+      const rightEditor = right.querySelector("textarea")!;
+      await act(async () => {
+        rightEditor.focus();
+        Object.getOwnPropertyDescriptor(
+          HTMLTextAreaElement.prototype,
+          "value",
+        )!.set!.call(rightEditor, "select right_draft");
+        rightEditor.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(project.context().editorDocumentId).toBe(second);
+      expect((leftEditor as HTMLTextAreaElement).value).toBe(
+        "select left_draft",
+      );
+      await act(async () => {
+        await project.prepare({ editorDocumentId: second });
+      });
+      const docs = await (await fetch("/api/editor-documents")).json();
+      expect(docs.find((doc: { id: string }) => doc.id === second)?.sql).toBe(
+        "select right_draft",
+      );
+      props.sourceToOpen = {
+        source: { ...source, sql: "select 3" },
+        name: "third.sql",
+      };
+      await renderPane(project);
+      expect(active(right)).toBe("third.sql");
+      expect(active(container)).toBe("left.sql");
+    } finally {
+      right.remove();
+    }
+  });
+  it("reveals a project-search hit in its owning column and leaves the other SQL editor selected", async () => {
+    const { right, active, move } = twoColumns();
+    try {
+      await openProjectFile("keep.sql", "select 1");
+      await openProjectFile("search.md", "Find needle");
+      await move(container, "search.md");
+      const markdown = EditorView.findFromDOM(
+        right.querySelector(".cm-editor")!,
+      )!;
+      await act(async () => {
+        markdown.dispatch({ changes: { from: 0, insert: "Draft: " } });
+        editor().focus();
+      });
+      expect(props.columns?.focused).toBe(0);
+      props.searchNavigation = {
+        requestId: "secondary-match",
+        target: {
+          kind: "file",
+          path: "search.md",
+          revision: "disk-v1",
+          match: {
+            start: 5,
+            end: 11,
+            text: "needle",
+            before: "Find ",
+            after: "",
+          },
+        },
+      };
+      props.onSearchNavigationConsumed = vi.fn();
+      await openProjectFile("search.md", "Find needle");
+      const selection = markdown.state.selection.main;
+      expect(markdown.state.sliceDoc(selection.from, selection.to)).toBe(
+        "needle",
+      );
+      expect(markdown.hasFocus).toBe(true);
+      expect(props.columns?.focused).toBe(1);
+      expect(active(container)).toBe("keep.sql");
+      expect(props.onSearchNavigationConsumed).toHaveBeenCalledExactlyOnceWith(
+        "secondary-match",
+      );
+    } finally {
+      right.remove();
+    }
+  });
   it.each(["sql", "md"])(
     "moves an open dirty %s file without losing its identity or draft",
     async (extension) => {

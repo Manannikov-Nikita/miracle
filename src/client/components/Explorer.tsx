@@ -63,6 +63,7 @@ export default function Explorer({
   onClose,
   workspaceId = "",
   onOpenFile,
+  onOpenFileBeside,
   remoteFiles,
   onMoveFile,
   onDeleteFile,
@@ -82,6 +83,7 @@ export default function Explorer({
   onClose?: () => void;
   workspaceId?: string;
   onOpenFile?: (file: ProjectTextFile) => void;
+  onOpenFileBeside?: (file: ProjectTextFile) => void;
   remoteFiles?: (filter: string) => ReactNode;
   onMoveFile?: ProjectFileMover;
   onDeleteFile?: ProjectFileDeleter;
@@ -341,6 +343,7 @@ export default function Explorer({
                 filter={filter}
                 revision={treeRevision + fileRevision}
                 onOpenFile={onOpenFile}
+                onOpenFileBeside={onOpenFileBeside}
                 onOpenSource={onOpenSource}
                 onMoveFile={onMoveFile}
                 onDeleteFile={onDeleteFile}

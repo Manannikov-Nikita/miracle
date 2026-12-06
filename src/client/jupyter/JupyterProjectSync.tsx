@@ -5,33 +5,38 @@ import type { NotebookWorkspace } from "./useJupyterNotebook";
 
 export function JupyterProjectSync({
   workspace,
+  otherWorkspace,
   visible,
 }: {
   workspace: NotebookWorkspace;
+  otherWorkspace?: NotebookWorkspace;
   visible: boolean;
 }) {
   const sync = useProjectSync();
-  const latest = useRef(workspace);
-  latest.current = workspace;
+  const latest = useRef({ workspace, otherWorkspace });
+  latest.current = { workspace, otherWorkspace };
   const connectionId = workspace.connection?.id;
   const path = visible ? workspace.document?.path : undefined;
 
   useEffect(() => {
     if (!sync || !connectionId) return;
+    function update(change?: JupyterNotebookChange) {
+      const { workspace, otherWorkspace } = latest.current;
+      workspace.onRemoteChange(connectionId!, change);
+      otherWorkspace?.onRemoteChange(connectionId!, change);
+    }
     const unsubscribe = sync.subscribe((event) => {
       if (event.type !== "jupyter.changed" || event.entityId !== connectionId)
         return;
       const change = event.data as Partial<JupyterNotebookChange> | null;
       if (change && typeof change.path === "string")
-        latest.current.onRemoteChange(connectionId, {
+        update({
           path: change.path,
           created: change.created,
           lastModified: change.lastModified,
         });
     });
-    const onReconnect = sync.onReconnect(() =>
-      latest.current.onRemoteChange(connectionId),
-    );
+    const onReconnect = sync.onReconnect(() => update());
     return () => {
       unsubscribe();
       onReconnect();
@@ -48,7 +53,15 @@ export function JupyterProjectSync({
           context.jupyterNotebook.path !== path
         )
           return;
-        const current = latest.current;
+        const current = [
+          latest.current.workspace,
+          latest.current.otherWorkspace,
+        ].find(
+          (slot) =>
+            slot?.connection?.id === connectionId &&
+            slot.document?.path === path,
+        );
+        if (!current) throw new Error("Выбранный ноутбук уже закрыт.");
         if (current.busy)
           throw new Error(
             "Дождитесь завершения операции с ноутбуком перед отправкой сообщения.",

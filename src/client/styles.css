@@ -430,6 +430,9 @@ svg {
   color: var(--text);
 }
 .pane-host {
+  display: flex;
+  flex-direction: column;
+  position: relative;
   height: 100%;
   min-height: 0;
   overflow: hidden;
@@ -437,6 +440,45 @@ svg {
 .pane-host[inert] {
   visibility: hidden;
 }
+.column-heading {
+  display: flex;
+  align-items: center;
+  height: 25px;
+  flex: none;
+  padding: 0 5px;
+  background: var(--surface);
+  color: var(--muted);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.column-grip {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  user-select: none;
+}
+.column-grip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.column-grip[draggable="true"] { cursor: grab; }
+.column-grip[draggable="true"]:active { cursor: grabbing; }
+.column-heading .icon-button { width: 23px; height: 21px; }
+.column-body { flex: 1; min-height: 0; min-width: 0; position: relative; }
+.secondary-sql-host, .docked-chat-host { height: 100%; min-width: 0; }
+.pane-host[data-drop-target]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  z-index: 20;
+  pointer-events: none;
+}
+.column-menu [role="menuitem"] { display: flex; align-items: center; gap: 8px; }
 .resize-separator {
   position: relative;
   background: var(--border-subtle);

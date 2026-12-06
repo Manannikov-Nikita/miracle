@@ -149,7 +149,9 @@ vi.mock("@monaco-editor/react", async () => {
             harness.focuses++;
           },
           addCommand() {},
-          addAction() {},
+          addAction() {
+            return { dispose() {} };
+          },
           onDidChangeCursorPosition() {},
           onDidChangeCursorSelection() {},
           onDidChangeModel: (callback: () => void) =>

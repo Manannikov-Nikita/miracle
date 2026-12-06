@@ -2,9 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { jupyterExecutionFailed } from "../../shared/jupyter";
 import type {
   JupyterCell,
-  JupyterConnection,
   JupyterCompletion,
-  JupyterConnectionInput,
   JupyterExecution,
   JupyterKernelSpec,
   JupyterNotebook,
@@ -22,7 +20,12 @@ import {
   newCell,
 } from "../../shared/notebook-cells";
 
-const connections = "/api/jupyter/connections";
+import {
+  connectionPath,
+  useJupyterConnection,
+  type NotebookConnection,
+} from "./useJupyterConnection";
+export { connectionPath } from "./useJupyterConnection";
 
 type NotebookRun = {
   kind: "execute" | "runAll";
@@ -33,16 +36,8 @@ type NotebookRun = {
   restart?: Promise<boolean>;
 };
 
-export function connectionPath(id: string) {
-  return `${connections}/${encodeURIComponent(id)}`;
-}
-
 function post(body: unknown): RequestInit {
   return { method: "POST", body: JSON.stringify(body) };
-}
-
-function dropConnection(id: string) {
-  return api(connectionPath(id), { method: "DELETE", keepalive: true });
 }
 
 export { sourceText } from "../../shared/notebook-cells";
@@ -99,7 +94,10 @@ function withKernel(
   };
 }
 
-export function useJupyterNotebook(workspaceId: string) {
+function useNotebookEditor(session: NotebookConnection) {
+  const { scope: transport } = session;
+  const connection = transport.connection;
+  const connectionId = connection?.id ?? "";
   const scope = useMemo(
     () => ({
       active: true,
@@ -115,17 +113,14 @@ export function useJupyterNotebook(workspaceId: string) {
         before?: string;
         after?: string;
       }[],
-      connectionId: "",
+      connectionId,
       kernelId: "",
       kernelGeneration: 0,
       starting: null as Promise<string> | null,
       run: null as NotebookRun | null,
     }),
-    [workspaceId],
+    [transport, connectionId],
   );
-  const [connection, setConnection] = useState<
-    (JupyterConnection & { host: string }) | null
-  >(null);
   const [document, renderDocument] = useState<JupyterNotebookModel | null>(
     null,
   );
@@ -182,28 +177,15 @@ export function useJupyterNotebook(workspaceId: string) {
     setFailure(null);
     setRemoteNotice("");
     setCheckRemote(null);
-    setConnection(null);
     replaceDocument(null);
     setSavedContent(null);
     setRunningCell(null);
     setHasKernel(false);
     setInterrupting(false);
     setKernelName("");
-    function release() {
-      if (scope.connectionId)
-        void dropConnection(scope.connectionId).catch(() => {});
-      scope.connectionId = "";
-      scope.kernelId = "";
-      scope.run = null;
-    }
-    const pageHide = (event: PageTransitionEvent) => {
-      if (!event.persisted) release();
-    };
-    window.addEventListener("pagehide", pageHide);
     return () => {
       scope.active = false;
-      window.removeEventListener("pagehide", pageHide);
-      release();
+      scope.run = null;
     };
   }, [scope]);
 
@@ -314,10 +296,14 @@ export function useJupyterNotebook(workspaceId: string) {
     const previous = kind === "restart" ? scope.run : null;
     if (
       !scope.active ||
+      !transport.active ||
+      transport.busy ||
+      transport.connection?.id !== scope.connectionId ||
       (operation.current && operation.current !== previous?.ticket)
     )
       return false;
     const ticket = Symbol(kind);
+    transport.failure = null;
     operation.current = ticket;
     setBusy(kind);
     setFailure(null);
@@ -351,36 +337,6 @@ export function useJupyterNotebook(workspaceId: string) {
     }
   }
 
-  async function connect(input: JupyterConnectionInput) {
-    if (connection) return false;
-    return perform("connect", async () => {
-      const connected = await api<JupyterConnection>(connections, post(input));
-      if (!scope.active) {
-        await dropConnection(connected.id);
-        return;
-      }
-      scope.connectionId = connected.id;
-      setConnection({ ...connected, host: input.sshHost });
-    });
-  }
-
-  async function disconnect() {
-    if (!connection || operation.current || !mayReplace()) return false;
-    return perform("disconnect", async () => {
-      await dropConnection(connection.id);
-      if (!scope.active) return;
-      scope.connectionId = "";
-      scope.kernelId = "";
-      setHasKernel(false);
-      setConnection(null);
-      replaceDocument(null);
-      setSavedContent(null);
-      setRemoteNotice("");
-      setCheckRemote(null);
-      setKernelName("");
-    });
-  }
-
   async function ensureKernel(path: string, name: string) {
     if (scope.kernelId) return scope.kernelId;
     if (!scope.starting) {
@@ -410,9 +366,11 @@ export function useJupyterNotebook(workspaceId: string) {
   function currentRuntime() {
     return (
       scope.active &&
+      transport.active &&
+      !transport.busy &&
       scope.version === version &&
       scope.kernelGeneration === kernelGeneration &&
-      connection?.id === scope.connectionId
+      transport.connection?.id === scope.connectionId
     );
   }
 
@@ -534,6 +492,9 @@ export function useJupyterNotebook(workspaceId: string) {
     if (
       !doc ||
       !scope.active ||
+      !transport.active ||
+      transport.busy ||
+      transport.connection?.id !== scope.connectionId ||
       scope.version !== version ||
       operation.current ||
       (writable && doc.writable === false)
@@ -849,9 +810,9 @@ export function useJupyterNotebook(workspaceId: string) {
   return {
     connection,
     document,
-    busy,
-    error: failure?.message ?? "",
-    errorKind: failure?.kind,
+    busy: transport.busy || busy,
+    error: transport.failure?.message ?? failure?.message ?? "",
+    errorKind: transport.failure?.kind ?? failure?.kind,
     dirty,
     revision,
     remoteNotice,
@@ -861,8 +822,13 @@ export function useJupyterNotebook(workspaceId: string) {
     hasKernel,
     runningCell,
     interrupting,
-    connect,
-    disconnect,
+    connectionStatus: () => ({
+      busy: !!operation.current,
+      dirtyPath:
+        scope.document && scope.document.content !== scope.savedContent
+          ? scope.document.path
+          : undefined,
+    }),
     closeNotebook,
     openNotebook: (path: string) => loadNotebook(path),
     createNotebook: (directory: string) => loadNotebook(directory, true),
@@ -889,6 +855,43 @@ export function useJupyterNotebook(workspaceId: string) {
     save,
     interrupt,
   };
+}
+
+function withConnection(
+  editor: ReturnType<typeof useNotebookEditor>,
+  session: NotebookConnection,
+  editors: ReturnType<typeof useNotebookEditor>[],
+) {
+  const { connectionStatus, ...workspace } = editor;
+  return {
+    ...workspace,
+    canDisconnect:
+      !session.scope.busy &&
+      !editors.some((slot) => slot.connectionStatus().busy),
+    revision: editors.reduce((revision, slot) => revision + slot.revision, 0),
+    connect: session.connect,
+    disconnect: () =>
+      workspace.connection?.id === session.scope.connection?.id
+        ? session.disconnect(editors.map((slot) => slot.connectionStatus()))
+        : Promise.resolve(false),
+  };
+}
+
+export function useJupyterNotebook(workspaceId: string) {
+  const session = useJupyterConnection(workspaceId);
+  const editor = useNotebookEditor(session);
+  return withConnection(editor, session, [editor]);
+}
+
+export function useJupyterNotebooks(workspaceId: string) {
+  const session = useJupyterConnection(workspaceId);
+  const left = useNotebookEditor(session);
+  const right = useNotebookEditor(session);
+  const editors = [left, right];
+  return [
+    withConnection(left, session, editors),
+    withConnection(right, session, editors),
+  ] as const;
 }
 
 export type NotebookWorkspace = ReturnType<typeof useJupyterNotebook>;
