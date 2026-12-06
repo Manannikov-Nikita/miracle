@@ -109,7 +109,28 @@ describe("Jupyter execution replies", () => {
 });
 
 describe("remote kernel completion", () => {
-  it("uses a complete_request and maps Unicode offsets in both directions", async () => {
+  it.each([
+    { form: "standard", metadata: undefined, extra: {} },
+    {
+      form: "unknown metadata",
+      metadata: { _jupyter_types_experimental: true },
+      extra: {},
+    },
+    {
+      form: "IPython",
+      metadata: {
+        _jupyter_types_experimental: [
+          null,
+          { text: "other", type: "class" },
+          { text: "head", type: "function", signature: "(n: 'int'=5)" },
+          { text: "head", type: "instance" },
+        ],
+      },
+      extra: {
+        items: [{ text: "head", type: "function", signature: "(n: 'int'=5)" }],
+      },
+    },
+  ])("maps Unicode and $form metadata", async ({ metadata, extra }) => {
     const { completeRemoteCell } =
       await import("../src/server/jupyter-kernel.js");
     const { EventEmitter } = await import("node:events");
@@ -146,6 +167,7 @@ describe("remote kernel completion", () => {
           content: {
             status: "ok",
             matches: ["head"],
+            metadata,
             cursor_start: [...source].length - 3,
             cursor_end: [...source].length,
           },
@@ -158,6 +180,7 @@ describe("remote kernel completion", () => {
       matches: ["head"],
       cursorStart: source.length - 3,
       cursorEnd: source.length,
+      ...extra,
     });
   });
 });

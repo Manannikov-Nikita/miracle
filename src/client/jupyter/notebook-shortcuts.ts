@@ -77,7 +77,7 @@ export const notebookShortcuts = [
   ["Выполнить ячейку", "Ctrl / ⌘ + Enter"],
   ["Выполнить и перейти к следующей", "Shift+Enter"],
   ["Выполнить и добавить ячейку снизу", "Alt / Option + Enter"],
-  ["Подсказки Python / принять подсказку", "Ctrl+Space / Tab"],
+  ["Подсказки Python / принять подсказку", "Ctrl+Space / Tab или Enter"],
   ["Сохранить ноутбук", "Ctrl / ⌘ + S"],
   ["Сочетания клавиш ноутбука", "H"],
 ] as const;

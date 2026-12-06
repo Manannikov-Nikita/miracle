@@ -15,10 +15,17 @@ export interface JupyterConnection {
   kernels: JupyterKernelSpec[];
 }
 
+export interface JupyterCompletionItem {
+  text: string;
+  type?: string;
+  signature?: string;
+}
+
 export interface JupyterCompletion {
   matches: string[];
   cursorStart: number;
   cursorEnd: number;
+  items?: JupyterCompletionItem[];
 }
 
 export interface JupyterExecution {

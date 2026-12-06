@@ -1,4 +1,8 @@
 import { randomUUID } from "node:crypto";
+import type {
+  JupyterCompletion,
+  JupyterCompletionItem,
+} from "../shared/jupyter.js";
 import { problem } from "./project-store.js";
 import { JUPYTER_MAX_BYTES, type JupyterTunnel } from "./jupyter-ssh.js";
 
@@ -234,6 +238,41 @@ export function executeRemoteCell(
   });
 }
 
+function completionItems(metadata: unknown, matches: string[]) {
+  if (
+    !metadata ||
+    typeof metadata !== "object" ||
+    !("_jupyter_types_experimental" in metadata)
+  )
+    return [];
+  const entries = metadata._jupyter_types_experimental;
+  if (!Array.isArray(entries)) return [];
+  const remaining = new Set(matches);
+  const items: JupyterCompletionItem[] = [];
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object" || !remaining.has(entry.text))
+      continue;
+    const type =
+      typeof entry.type === "string" &&
+      /^[a-z][a-z0-9_-]{0,31}$/i.test(entry.type)
+        ? entry.type
+        : undefined;
+    const signature =
+      typeof entry.signature === "string"
+        ? entry.signature.slice(0, 512).replace(/\s+/g, " ").trim()
+        : undefined;
+    if (!type && !signature) continue;
+    items.push({
+      text: entry.text,
+      ...(type && { type }),
+      ...(signature && { signature }),
+    });
+    remaining.delete(entry.text);
+    if (!remaining.size) break;
+  }
+  return items;
+}
+
 export function completeRemoteCell(
   tunnel: JupyterTunnel,
   kernelId: string,
@@ -241,7 +280,7 @@ export function completeRemoteCell(
   cursorPos: number,
   session: string,
   signal: AbortSignal,
-) {
+): Promise<JupyterCompletion> {
   // CodeMirror uses UTF-16 offsets; Jupyter 5.2+ uses Unicode code points.
   if (
     !Number.isInteger(cursorPos) ||
@@ -287,8 +326,11 @@ export function completeRemoteCell(
         end > points.length
       )
         throw problem(422, "Ядро вернуло некорректные подсказки.");
+      const candidates = matches.slice(0, 500) as string[];
+      const items = completionItems(message.content?.metadata, candidates);
       return {
-        matches: matches.slice(0, 500) as string[],
+        matches: candidates,
+        ...(items.length > 0 && { items }),
         cursorStart: points.slice(0, start).join("").length,
         cursorEnd: points.slice(0, end).join("").length,
       };

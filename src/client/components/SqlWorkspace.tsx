@@ -93,6 +93,12 @@ import { hasDatePlaceholder } from "../../shared/date-batch";
 import DateBatchDialog from "./DateBatchDialog";
 import SqlDocumentFind from "./SqlDocumentFind";
 import SqlQueryExport from "./SqlQueryExport";
+import {
+  completionColors,
+  completionFont,
+  completionFontSize,
+  completionRowHeight,
+} from "../editor-completion-theme";
 import DateBatchProgress from "./DateBatchProgress";
 import { QueryDuration } from "./QueryTiming";
 import { EmptyState, ErrorBox, IconButton, Modal, Spinner } from "./UI";
@@ -152,14 +158,7 @@ monaco.editor.defineTheme("miracle-dark", {
     "editorCursor.foreground": "#b9d3c5",
     "editorWidget.background": "#2b2d31",
     "editorWidget.border": "#45484e",
-    "editorSuggestWidget.background": "#2b2d31",
-    "editorSuggestWidget.border": "#45484e",
-    "editorSuggestWidget.foreground": "#eeeff0",
-    "editorSuggestWidget.selectedBackground": "#35443c",
-    "editorSuggestWidget.selectedForeground": "#eeeff0",
-    "editorSuggestWidget.selectedIconForeground": "#b9d3c5",
-    "editorSuggestWidget.highlightForeground": "#b5f0d0",
-    "editorSuggestWidget.focusHighlightForeground": "#b5f0d0",
+    ...completionColors,
     "editorIndentGuide.background1": "#303338",
   },
 });
@@ -2739,8 +2738,7 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
                       overflowWidgetsDomNode: editorOverlays,
                       fixedOverflowWidgets: true,
                       fontSize: 13,
-                      fontFamily:
-                        '"JetBrains Mono", "SFMono-Regular", Consolas, monospace',
+                      fontFamily: completionFont,
                       lineHeight: 23,
                       minimap: { enabled: false },
                       scrollBeyondLastLine: false,
@@ -2753,8 +2751,8 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
                       tabSize: 4,
                       ariaLabel: "Редактор SQL",
                       quickSuggestions: true,
-                      suggestFontSize: 13,
-                      suggestLineHeight: 28,
+                      suggestFontSize: completionFontSize,
+                      suggestLineHeight: completionRowHeight,
                       overviewRulerLanes: 0,
                       hideCursorInOverviewRuler: true,
                       scrollbar: {

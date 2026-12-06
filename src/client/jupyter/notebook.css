@@ -300,18 +300,85 @@
 .jupyter-python-editor .tok-propertyName {
   color: #c3cced;
 }
-.jupyter-python-editor .cm-tooltip-autocomplete {
-  border: 1px solid var(--border);
-  background: var(--surface-raised);
-  color: var(--text);
-  border-radius: 5px;
+/* The completion popup is portaled out of the notebook's scroll container. */
+.cm-tooltip.miracle-python-completions.cm-tooltip-autocomplete {
+  z-index: 60;
+  width: min(430px, calc(100vw - 16px));
+  border: 1px solid var(--completion-border);
+  background: var(--completion-background);
+  color: var(--completion-foreground);
+  overflow: hidden;
 }
-.jupyter-python-editor .cm-tooltip-autocomplete ul li[aria-selected] {
-  background: var(--accent);
-  color: var(--accent-text);
+.cm-tooltip.miracle-python-completions.cm-tooltip-autocomplete > ul {
+  max-width: 100%;
+  min-width: 0;
+  max-height: min(calc(12 * var(--completion-row-height)), calc(100vh - 16px));
+  margin: 0;
+  padding: 0;
+  font: var(--completion-font-size)/var(--completion-row-height) var(--completion-font);
+  scrollbar-width: thin;
+  scrollbar-color: #79797980 transparent;
+  overscroll-behavior: contain;
 }
-.jupyter-python-editor .cm-completionDetail {
-  opacity: 0.75;
+.cm-tooltip.miracle-python-completions.cm-tooltip-autocomplete > ul > li {
+  height: var(--completion-row-height);
+  line-height: var(--completion-row-height);
+  padding-block: 0;
+  display: flex;
+  align-items: center;
+}
+.cm-tooltip.miracle-python-completions.cm-tooltip-autocomplete li[aria-selected] {
+  background: var(--completion-selected-background);
+  color: var(--completion-selected-foreground);
+}
+.miracle-python-completions .cm-completionLabel,
+.miracle-python-completions .cm-completionDetail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.miracle-python-completions .cm-completionLabel {
+  min-width: 0;
+}
+.cm-tooltip.miracle-python-completions .cm-completionDetail {
+  display: none;
+  padding-left: 1.1em;
+  margin-left: auto;
+  font-size: 85%;
+  font-style: normal;
+}
+.miracle-python-completions li[aria-selected] .cm-completionDetail {
+  display: block;
+  max-width: 55%;
+}
+.cm-tooltip.miracle-python-completions .cm-completionMatchedText {
+  color: var(--completion-highlight-foreground);
+  font-weight: bold;
+  text-decoration: none;
+}
+.miracle-python-completions li[aria-selected] .cm-completionMatchedText {
+  color: var(--completion-focus-highlight-foreground);
+}
+.miracle-python-completions .miracle-completion-symbol {
+  flex: 0 0 16px;
+  margin-left: 2px;
+  margin-right: 4px;
+  text-align: center;
+  font: normal 16px/1 codicon;
+  -webkit-font-smoothing: antialiased;
+  color: var(--vscode-foreground, #ccc);
+}
+.miracle-completion-symbol:is([data-kind="function"], [data-kind="method"]) {
+  color: var(--vscode-symbolIcon-functionForeground, #b180d7);
+}
+.miracle-completion-symbol[data-kind="class"] {
+  color: var(--vscode-symbolIcon-classForeground, #ee9d28);
+}
+.miracle-completion-symbol[data-kind="variable"] {
+  color: var(--vscode-symbolIcon-variableForeground, #75beff);
+}
+.miracle-python-completions li[aria-selected] .miracle-completion-symbol {
+  color: var(--completion-selected-icon-foreground);
 }
 .jupyter-cell[data-selected="true"] {
   border-color: var(--accent);

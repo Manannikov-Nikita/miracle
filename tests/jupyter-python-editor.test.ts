@@ -156,6 +156,199 @@ function key(editor: EditorView, key: string, init: KeyboardEventInit = {}) {
   return event;
 }
 
+it("offers only kernel members after a dot, keeps public members first and filters locally as the prefix grows", async () => {
+  const request = vi.fn(async () => ({
+    matches: ["_hidden", "height", "head", "height", "tail"],
+    cursorStart: 6,
+    cursorEnd: 6,
+    items: [
+      { text: "head", type: "function", signature: "(n=5)" },
+      { text: "height", type: "instance" },
+    ],
+  }));
+  await render({ value: "sales.", onComplete: request });
+  const editor = view();
+  editor.focus();
+  editor.dispatch({ selection: { anchor: 6 } });
+  startCompletion(editor);
+  const options = () => currentCompletions(editor.state);
+  await vi.waitFor(() =>
+    expect(options().some((o) => o.label === "head")).toBe(true),
+  );
+  expect(options().map((o) => o.label)).toEqual([
+    "height",
+    "head",
+    "tail",
+    "_hidden",
+  ]);
+  expect(options().find((o) => o.label === "head")).toMatchObject({
+    type: "function",
+    detail: expect.stringContaining("(n=5)"),
+  });
+  expect(options().find((o) => o.label === "height")).toMatchObject({
+    type: "property",
+  });
+  type(editor, "h");
+  expect(options().map((o) => o.label)).toEqual(["height", "head"]);
+  type(editor, "e");
+  expect(options().map((o) => o.label)).toEqual(["height", "head"]);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it.each([8, 11])(
+  "completes midway through an identifier when the kernel replaces through offset %s",
+  async (end) => {
+    await render({
+      value: "sales.hexyz()",
+      onComplete: async () => ({
+        matches: ["head"],
+        cursorStart: 6,
+        cursorEnd: end,
+      }),
+    });
+    const editor = view();
+    editor.focus();
+    editor.dispatch({ selection: { anchor: 8 } });
+    startCompletion(editor);
+    await vi.waitFor(() =>
+      expect(currentCompletions(editor.state).map((o) => o.label)).toContain(
+        "head",
+      ),
+    );
+    key(editor, "Tab");
+    expect(editor.state.doc.toString()).toBe("sales.head()");
+    expect(editor.state.selection.main.head).toBe(10);
+  },
+);
+
+it("shows globals while a kernel is still pending, and dismisses that request on Escape", async () => {
+  let release!: () => void;
+  const delay = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const request = vi.fn(async () => {
+    await delay;
+    return null;
+  });
+  await render({ value: "pri", onCommandMode: vi.fn(), onComplete: request });
+  const editor = view();
+  editor.focus();
+  editor.dispatch({ selection: { anchor: 3 } });
+  startCompletion(editor);
+  await vi.waitFor(() =>
+    expect(
+      currentCompletions(editor.state).some((o) => o.label === "print"),
+    ).toBe(true),
+  );
+  const signal = vi.mocked(props.onComplete).mock.calls[0][3];
+  key(editor, "Escape");
+  release();
+  expect(signal.aborted).toBe(true);
+  expect(completionStatus(editor.state)).toBeNull();
+  expect(props.onCommandMode).not.toHaveBeenCalled();
+});
+
+it("keeps live globals ahead of generic candidates without duplicating Python builtins", async () => {
+  await render({
+    value: "pri",
+    onComplete: async () => ({
+      matches: ["priority_frame", "print", "priority_frame"],
+      cursorStart: 0,
+      cursorEnd: 3,
+    }),
+  });
+  const editor = view();
+  editor.focus();
+  editor.dispatch({ selection: { anchor: 3 } });
+  startCompletion(editor);
+  const labels = () => currentCompletions(editor.state).map((o) => o.label);
+  await vi.waitFor(() => expect(labels()).toContain("priority_frame"));
+  expect(labels().slice(0, 2)).toEqual(["priority_frame", "print"]);
+  expect(labels().filter((item) => item === "print")).toHaveLength(1);
+  expect(labels().filter((item) => item === "priority_frame")).toHaveLength(1);
+});
+
+it("upgrades the builtin to the actual kernel type and signature without a duplicate", async () => {
+  await render({
+    value: "pri",
+    onComplete: async () => ({
+      matches: ["print"],
+      cursorStart: 0,
+      cursorEnd: 3,
+      items: [{ text: "print", type: "class", signature: "(destination)" }],
+    }),
+  });
+  const editor = view();
+  editor.focus();
+  editor.dispatch({ selection: { anchor: 3 } });
+  startCompletion(editor);
+  await vi.waitFor(() =>
+    expect(
+      currentCompletions(editor.state).filter((o) => o.label === "print"),
+    ).toEqual([
+      expect.objectContaining({ type: "class", detail: "(destination)" }),
+    ]),
+  );
+});
+
+it("reopens after Escape while an abandoned kernel startup is still resolving", async () => {
+  let release!: () => void;
+  const slow = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const request = vi
+    .fn()
+    .mockImplementationOnce(async () => {
+      await slow;
+      return { matches: ["old"], cursorStart: 6, cursorEnd: 6 };
+    })
+    .mockResolvedValue({ matches: ["new"], cursorStart: 6, cursorEnd: 6 });
+  await render({
+    value: "sales.",
+    onCommandMode: vi.fn(),
+    onComplete: request,
+  });
+  const editor = view();
+  editor.focus();
+  editor.dispatch({ selection: { anchor: 6 } });
+  startCompletion(editor);
+  try {
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    key(editor, "Escape");
+    startCompletion(editor);
+    await vi.waitFor(() =>
+      expect(currentCompletions(editor.state).map((o) => o.label)).toEqual([
+        "new",
+      ]),
+    );
+  } finally {
+    release();
+  }
+});
+
+it("shows the short member from a qualified kernel match and replaces its full token", async () => {
+  await render({
+    value: "sales.hez()",
+    onComplete: async () => ({
+      matches: ["sales.head"],
+      cursorStart: 0,
+      cursorEnd: 8,
+    }),
+  });
+  const editor = view();
+  editor.focus();
+  editor.dispatch({ selection: { anchor: 8 } });
+  startCompletion(editor);
+  await vi.waitFor(() =>
+    expect(currentCompletions(editor.state).map((o) => o.label)).toEqual([
+      "head",
+    ]),
+  );
+  key(editor, "Enter");
+  expect(editor.state.doc.toString()).toBe("sales.head()");
+});
+
 // jsdom does not implement native contenteditable typing. Feed a character through
 // the same CodeMirror input handlers that receive browser DOM changes.
 function type(editor: EditorView, text: string) {

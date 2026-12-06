@@ -6,7 +6,7 @@ import {
   closeBracketsKeymap,
   closeCompletion,
   completionKeymap,
-  type CompletionSource,
+  completionStatus,
 } from "@codemirror/autocomplete";
 import {
   defaultKeymap,
@@ -23,7 +23,7 @@ import {
   indentUnit,
   syntaxHighlighting,
 } from "@codemirror/language";
-import { python, pythonLanguage } from "@codemirror/lang-python";
+import { python } from "@codemirror/lang-python";
 import {
   Annotation,
   Compartment,
@@ -39,6 +39,11 @@ import {
   type RunCellMode,
 } from "./notebook-shortcuts";
 import type { JupyterCompletion } from "../../shared/jupyter";
+import { pythonCompletions } from "./python-completion";
+import {
+  pythonCompletionAppearance,
+  pythonCompletionPortal,
+} from "./completion-appearance";
 
 export interface PythonCellProps {
   value: string;
@@ -76,53 +81,6 @@ function accessMode(readOnly: boolean, label: string) {
   ];
 }
 
-function remoteCompletion(
-  request: PythonCellProps["onComplete"],
-): CompletionSource {
-  return async (context) => {
-    if (
-      context.state.readOnly ||
-      (!context.explicit && !context.matchBefore(/[.\p{ID_Continue}]+$/u))
-    )
-      return null;
-    const controller = new AbortController();
-    context.addEventListener("abort", () => controller.abort(), {
-      onDocChange: true,
-    });
-    const code = context.state.doc.toString();
-    try {
-      const result = await request(
-        code,
-        context.pos,
-        context.explicit,
-        controller.signal,
-      );
-      if (
-        context.aborted ||
-        !result ||
-        !result.matches.length ||
-        result.cursorStart < 0 ||
-        result.cursorStart > context.pos ||
-        result.cursorEnd < context.pos ||
-        result.cursorEnd > code.length
-      )
-        return null;
-      return {
-        from: result.cursorStart,
-        to: result.cursorEnd,
-        options: result.matches.map((label) => ({
-          label,
-          detail: "ядро",
-          boost: 30,
-        })),
-      };
-    } catch {
-      // The Python language extension still provides builtins, keywords and local names.
-      return null;
-    }
-  };
-}
-
 export function PythonCellEditor(props: PythonCellProps) {
   const host = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -131,6 +89,9 @@ export function PythonCellEditor(props: PythonCellProps) {
 
   useLayoutEffect(() => {
     if (!host.current) return;
+    const completion = pythonCompletions((...args) =>
+      latest.current.onComplete(...args),
+    );
     const view = new EditorView({
       parent: host.current,
       doc: latest.current.value,
@@ -144,12 +105,16 @@ export function PythonCellEditor(props: PythonCellProps) {
         history(),
         EditorView.lineWrapping,
         access.of(accessMode(latest.current.readOnly, latest.current.label)),
-        pythonLanguage.data.of({
-          autocomplete: remoteCompletion((...args) =>
-            latest.current.onComplete(...args),
-          ),
+        pythonCompletionPortal(host.current.ownerDocument),
+        autocompletion({
+          ...pythonCompletionAppearance,
+          override: completion.sources,
+          activateOnTypingDelay: 120,
+          updateSyncTime: 0,
+          filterStrict: true,
+          interactionDelay: 0,
+          defaultKeymap: false,
         }),
-        autocompletion({ activateOnTypingDelay: 230, defaultKeymap: false }),
         Prec.highest(
           EditorView.domEventHandlers({
             keydown(event, editor) {
@@ -216,6 +181,7 @@ export function PythonCellEditor(props: PythonCellProps) {
           },
         ]),
         EditorView.updateListener.of((update) => {
+          if (!completionStatus(update.state)) completion.cancel();
           if (
             update.docChanged &&
             !update.transactions.some((tr) => tr.annotation(external))
@@ -227,6 +193,7 @@ export function PythonCellEditor(props: PythonCellProps) {
     });
     viewRef.current = view;
     return () => {
+      completion.cancel();
       viewRef.current = null;
       view.destroy();
     };
