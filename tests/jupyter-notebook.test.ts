@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
+import { NotebookOutputs } from "../src/client/jupyter/NotebookOutputs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../src/client/api";
 import { useJupyterNotebook } from "../src/client/jupyter/useJupyterNotebook";
@@ -136,6 +138,55 @@ describe("remote notebook lifecycle", () => {
     });
     expect(state.dirty).toBe(false);
   });
+  it("invalidates only changed code and removes its drag handle and saved pin source until re-execution", async () => {
+    await connect();
+    const code = notebook.cells[1];
+    const executed = { ...code, execution_count: 7, outputs: png };
+    call.mockResolvedValueOnce({
+      ...model,
+      content: { ...notebook, cells: [notebook.cells[0], executed] },
+    });
+    await act(async () => {
+      await state.openNotebook(model.path);
+    });
+    const output = () =>
+      renderToStaticMarkup(
+        createElement(NotebookOutputs, {
+          title: model.name,
+          outputs: state.document!.content.cells[1].outputs ?? [],
+        }),
+      );
+    expect(output()).toContain('draggable="true"');
+    const originalText = Array.isArray(code.source)
+      ? code.source.join("")
+      : code.source;
+    await act(async () => {
+      state.editCell(1, originalText);
+    });
+    expect(state.dirty).toBe(false);
+    expect(state.document?.content.cells[1]).toEqual(executed);
+    await act(async () => {
+      state.editCell(0, "Новый заголовок");
+    });
+    expect(state.document?.content.cells[0]).not.toHaveProperty("outputs");
+    expect(state.document?.content.cells[1]).toEqual(executed);
+    await act(async () => {
+      state.editCell(1, "print(123)");
+    });
+    expect(output()).not.toContain("draggable");
+    call.mockResolvedValueOnce({ lastModified: "after-edit" });
+    await act(async () => {
+      await state.save();
+    });
+    const saved = JSON.parse(String(call.mock.lastCall?.[1]?.body));
+    expect(saved.content.cells[1]).toEqual({
+      ...executed,
+      source: "print(123)",
+      execution_count: null,
+      outputs: [],
+    });
+  });
+
   it("completes against the same selected kernel used to execute, without executing the edited text", async () => {
     await open();
     const code = "# 🐍\ndf.gro";

@@ -124,6 +124,68 @@ it("requires a user-opened connection, conceals credentials, and replays success
   }
 });
 
+it("keeps executed output and the server revision on an identical edit, and refuses to pin an edited result before rerun", async () => {
+  const { runtime, agent, model, connectionId, remote } = await setup();
+  const previous = {
+    source: ["2+", "2"],
+    execution_count: 7,
+    outputs: [{ output_type: "stream", text: "4" }],
+  };
+  Object.assign(model.content.cells[0], previous);
+  const target = {
+    path: model.path,
+    connectionId,
+    cellIndex: 0,
+    expectedLastModified: "t1",
+  };
+  try {
+    expect(
+      await agent.agentAction("chat", {
+        ...target,
+        action: "edit",
+        mutationId: "same",
+        source: "2+2",
+      }),
+    ).toMatchObject({
+      lastModified: "t1",
+      cell: { executionCount: 7, outputCount: 1 },
+    });
+    expect(
+      remote.mock.calls.filter(([, method]) => method === "PUT"),
+    ).toHaveLength(0);
+    expect(model.content.cells[0]).toMatchObject(previous);
+    expect(
+      await agent.agentAction("chat", {
+        ...target,
+        action: "edit",
+        mutationId: "changed",
+        source: "3+3",
+      }),
+    ).toMatchObject({
+      lastModified: "t2",
+      cell: { executionCount: null, outputCount: 0 },
+    });
+    await expect(
+      agent.agentAction("chat", {
+        ...target,
+        action: "output",
+        expectedLastModified: "t2",
+      }),
+    ).rejects.toThrow("нет результата");
+    const added = await agent.agentAction("chat", {
+      ...target,
+      action: "edit",
+      mutationId: "append",
+      source: "",
+      cellIndex: 1,
+      expectedLastModified: "t2",
+    });
+    expect(added).toMatchObject({ lastModified: "t3", cellCount: 2 });
+  } finally {
+    await runtime.close();
+  }
+});
+
 it("persists outputs while keeping large MIME bundles out of model context and isolating chat kernels", async () => {
   const { runtime, agent, connectionId, model, remote } = await setup();
   const outputs = [

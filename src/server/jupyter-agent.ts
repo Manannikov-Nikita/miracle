@@ -333,6 +333,9 @@ export function createJupyterAgentService(
       };
     }
     if (action.action === "edit") {
+      const existing = doc.content.cells[index];
+      if (existing && plain(existing.source) === action.source)
+        return { ...receipt(doc), cell: cellSummary(doc, index, true) };
       if (index === doc.content.cells.length)
         doc.content.cells.push({
           ...(doc.content.nbformat_minor >= 5 ? { id: randomUUID() } : {}),

@@ -418,19 +418,22 @@ export function useJupyterNotebook(workspaceId: string) {
   function editCell(index: number, source: string) {
     if (operation.current) return;
     localEditVersion.current++;
-    setDocument((doc) =>
-      doc && doc.writable !== false
-        ? {
-            ...doc,
-            content: {
-              ...doc.content,
-              cells: doc.content.cells.map((cell, i) =>
-                i === index ? { ...cell, source } : cell,
-              ),
-            },
-          }
-        : doc,
-    );
+    setDocument((doc) => {
+      const cell = doc?.content.cells[index];
+      if (
+        !doc ||
+        doc.writable === false ||
+        !cell ||
+        sourceText(cell.source) === source
+      )
+        return doc;
+      const cells = [...doc.content.cells];
+      cells[index] =
+        cell.cell_type === "code"
+          ? { ...cell, source, execution_count: null, outputs: [] }
+          : { ...cell, source };
+      return { ...doc, content: { ...doc.content, cells } };
+    });
   }
 
   function addCell() {
