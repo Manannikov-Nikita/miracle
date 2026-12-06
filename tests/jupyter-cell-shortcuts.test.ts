@@ -686,3 +686,33 @@ it("navigates and runs a read-only notebook without modifying the saved cells", 
   await press("s", { ctrlKey: true });
   expect(saves).toEqual([]);
 });
+
+it("pastes a copied cell into another notebook on the same connection", async () => {
+  const data = clipboard();
+  await commandMode(1);
+  await nativeClipboard("copy", data);
+  expect(data.getData("text/plain")).toBe("beta");
+
+  const path = "summary.ipynb";
+  vi.mocked(api).mockResolvedValueOnce({
+    name: path,
+    path,
+    type: "notebook",
+    last_modified: "initial",
+    content: {
+      ...notebook,
+      cells: [{ ...notebook.cells[0], id: "summary", source: "summary" }],
+    },
+  });
+  await act(async () => {
+    await workspace.openNotebook(path);
+  });
+  await commandMode(0);
+  expect((await nativeClipboard("paste", data)).defaultPrevented).toBe(true);
+  expect(sources()).toEqual(["summary", "beta"]);
+  const pasted = workspace.document!.content.cells[1];
+  expect(pasted.metadata).toEqual({ tag: "beta" });
+  expect(pasted.id).toBeTruthy();
+  expect(pasted.id).not.toBe("beta");
+  expect(pasted.id).not.toBe("summary");
+});
