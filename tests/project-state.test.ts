@@ -735,14 +735,17 @@ it("starts a fresh native session with transcript when the saved session is miss
   ).toContain("Previous task completed: ORBIT");
 });
 
-it("reopens a saved Jupyter profile after restart using only its ID and protects stored tokens", async () => {
+it.each([
+  "https://jupyter.example/user/analysis/",
+  "http://10.23.1.4:8888/user/analysis/",
+])("reopens a saved Jupyter profile for %s after restart using its ID and protects stored tokens", async (baseUrl) => {
   const s = await open();
   const url = "/api/jupyter/profiles";
   const { name, ...target } = {
     name: "Analysis",
     sshHost: "analysis",
     sshPort: 2322,
-    baseUrl: "https://jupyter.example/user/analysis/",
+    baseUrl,
   };
   const token = "test-jupyter-profile-secret";
   expect((await s.request("GET", url)).json()).toEqual([]);

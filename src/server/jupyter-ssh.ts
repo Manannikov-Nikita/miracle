@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { isIP } from "node:net";
 import { tmpdir } from "node:os";
@@ -9,6 +10,7 @@ import { Agent, request, WebSocket } from "undici";
 import { z } from "zod";
 import { problem } from "./project-store.js";
 import { connectionTlsOptions, isLoopbackHostname } from "./tlsTrust.js";
+import { localJupyterRelay } from "./jupyter-local-relay.js";
 
 export const JUPYTER_MAX_BYTES = 16 * 1024 * 1024;
 export interface JupyterReadOptions {
@@ -64,13 +66,6 @@ export function jupyterBaseUrl(value: string) {
       !isIP(url.hostname.replace(/^\[|\]$/g, "")))
   )
     throw invalidUrl();
-  // SSH protects traffic up to its server. The forwarded connection from
-  // there to a separate Jupyter host must have its own authenticated TLS.
-  if (url.protocol === "http:" && !isLoopbackHostname(url.hostname))
-    throw problem(
-      400,
-      "Для Jupyter на другом узле укажите HTTPS. HTTP доступен через SSH только для loopback-адреса на SSH-хосте.",
-    );
   // JupyterLab's landing page and the Hub single-user server share one API prefix.
   const parts = url.pathname.split("/").filter(Boolean);
   if (parts.at(-1) === "lab" && parts.at(-2) !== "user") parts.pop();
@@ -97,18 +92,34 @@ export function contentsPath(path: string) {
   return ["api/contents", ...encoded].join("/");
 }
 
+const requiresLocalRelay = (url: URL) =>
+  url.protocol === "http:" && !isLoopbackHostname(url.hostname);
+
+const relayUnavailable = () =>
+  problem(
+    422,
+    "Не удалось подтвердить локальный HTTP-адрес Jupyter. Проверьте SSH-подключение, возможность запуска python3 и пересылку Unix-сокетов. Также можно использовать HTTPS.",
+  );
+
+// OpenSSH joins the remote command's arguments for the user's login shell.
+const quoteRemote = (value: string) =>
+  "'" + value.replaceAll("'", "'\\''") + "'";
+
 export function sshForwardArgs(
   input: ConnectionInput,
   url: URL,
   socketPath: string,
+  relayDirectory?: string,
 ) {
+  if (requiresLocalRelay(url) !== Boolean(relayDirectory))
+    throw relayUnavailable();
   const port = url.port || (url.protocol === "https:" ? "443" : "80");
   const host =
     url.protocol === "http:" && url.hostname === "localhost"
       ? "127.0.0.1"
       : url.hostname;
   return [
-    "-N",
+    ...(relayDirectory ? [] : ["-N"]),
     "-T",
     "-a",
     "-x",
@@ -132,9 +143,24 @@ export function sshForwardArgs(
     "ServerAliveCountMax=2",
     ...(input.sshPort ? ["-p", String(input.sshPort)] : []),
     "-L",
-    socketPath + ":" + host + ":" + port,
+    relayDirectory
+      ? socketPath + ":" + relayDirectory + "/relay"
+      : socketPath + ":" + host + ":" + port,
     "--",
     input.sshHost,
+    ...(relayDirectory
+      ? [
+          "exec",
+          "python3",
+          "-I",
+          "-u",
+          "-c",
+          quoteRemote(localJupyterRelay),
+          quoteRemote(host.replace(/^\[|\]$/g, "")),
+          port,
+          quoteRemote(relayDirectory),
+        ]
+      : []),
   ];
 }
 
@@ -146,12 +172,42 @@ const sshFailed = () =>
 
 export async function openJupyterTunnel(input: ConnectionInput) {
   const base = jupyterBaseUrl(input.baseUrl);
-  const dir = await mkdtemp(join(tmpdir(), "miracle-jp-"));
+  // macOS sockaddr_un.sun_path has 104 bytes, including the terminator.
+  const tempRoot =
+    Buffer.byteLength(join(tmpdir(), "miracle-jp-XXXXXX/ssh")) < 104
+      ? tmpdir()
+      : "/tmp";
+  const dir = await mkdtemp(join(tempRoot, "miracle-jp-"));
   const socketPath = join(dir, "ssh");
-  const child = spawn("ssh", sshForwardArgs(input, base, socketPath), {
-    shell: false,
-    stdio: "ignore",
-    windowsHide: true,
+  const relayDirectory = requiresLocalRelay(base)
+    ? "/tmp/miracle-jp-" + randomUUID()
+    : undefined;
+  const child = spawn(
+    "ssh",
+    sshForwardArgs(input, base, socketPath, relayDirectory),
+    {
+      shell: false,
+      stdio: relayDirectory ? ["pipe", "pipe", "ignore"] : "ignore",
+      windowsHide: true,
+    },
+  );
+  let ready = !relayDirectory;
+  let rejected = false;
+  let otherHost = false;
+  let reply = "";
+  child.stdout?.on("data", (data: Buffer) => {
+    if (ready || rejected) return;
+    if (reply.length + data.length > 128) {
+      rejected = true;
+      return;
+    }
+    reply += data.toString("latin1");
+    if (reply.includes("\n")) {
+      otherHost = reply === "DENIED\n";
+      const match = /^READY ([a-fA-F0-9:.]+)\n$/.exec(reply);
+      ready = !!match && isIP(match[1]) !== 0;
+      rejected = !ready;
+    }
   });
   const dispatcher = new Agent({
     connect: {
@@ -168,14 +224,24 @@ export async function openJupyterTunnel(input: ConnectionInput) {
   child.once("error", exited);
   child.once("exit", exited);
   async function close() {
+    child.stdin?.end();
     child.kill();
     await dispatcher.destroy();
     await rm(dir, { recursive: true, force: true });
   }
   try {
     const deadline = Date.now() + 15_000;
-    while (!(await stat(socketPath).catch(() => undefined))?.isSocket()) {
-      if (stopped || Date.now() >= deadline) throw sshFailed();
+    while (
+      !ready ||
+      !(await stat(socketPath).catch(() => undefined))?.isSocket()
+    ) {
+      if (otherHost)
+        throw problem(
+          422,
+          "Адрес Jupyter не назначен интерфейсу SSH-хоста. Для другого узла укажите HTTPS или подключитесь по SSH к самому серверу Jupyter.",
+        );
+      if (rejected || stopped || Date.now() >= deadline)
+        throw relayDirectory ? relayUnavailable() : sshFailed();
       await delay(50);
     }
   } catch (error) {
@@ -188,7 +254,9 @@ export async function openJupyterTunnel(input: ConnectionInput) {
   const unreadable = () =>
     problem(
       422,
-      "Не удалось прочитать ответ Jupyter через SSH. Проверьте URL, порт и доступность сервера.",
+      relayDirectory
+        ? "Не удалось прочитать ответ Jupyter через SSH. Проверьте URL, порт, доступность сервера и разрешена ли пересылка Unix-сокетов."
+        : "Не удалось прочитать ответ Jupyter через SSH. Проверьте URL, порт и доступность сервера.",
     );
   function target(path: string) {
     const url = new URL(path, base);

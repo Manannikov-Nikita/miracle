@@ -90,16 +90,22 @@ describe("remote Jupyter transport", () => {
     expect(args.slice(-2)).toEqual(["--", "alice@analytics"]);
     expect(args).not.toContain("TOKEN");
   });
-  it("keeps plaintext on the SSH server loopback and requires HTTPS for a separate Jupyter host", () => {
+  it("never passes an unverified HTTP destination to direct TCP forwarding", () => {
     for (const host of [
       "jupyter.example",
       "10.1.1.1",
       "127.0.0.1.example",
       "[fd00::1]",
-    ])
-      expect(() => jupyterBaseUrl("http://" + host + ":8888/")).toThrow(
-        /HTTPS/,
-      );
+    ]) {
+      const input = {
+        sshHost: "jumphost",
+        baseUrl: "http://" + host + ":8888/",
+      };
+      const url = jupyterBaseUrl(input.baseUrl);
+      expect(() => sshForwardArgs(input, url, "/tmp/tunnel")).toThrow();
+    }
+  });
+  it("keeps loopback forwarding numeric on the SSH server", () => {
     for (const [host, target] of [
       ["localhost", "127.0.0.1"],
       ["127.0.0.2", "127.0.0.2"],

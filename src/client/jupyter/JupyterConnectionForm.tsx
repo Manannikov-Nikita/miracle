@@ -106,9 +106,11 @@ export function JupyterConnectionForm({
             onChange={(event) => setUrl(event.target.value)}
           />
           <small>
-            Для Jupyter на другой машине укажите HTTPS. На самом SSH-хосте
-            доступен также HTTP по адресу 127.0.0.1 или [::1]. Для JupyterHub
-            включите путь /user/имя/ к запущенному серверу.
+            Для HTTP на SSH-хосте укажите localhost или 127.0.0.1 для IPv4,
+            [::1] для IPv6. Если Jupyter слушает только IP сетевого интерфейса,
+            укажите этот IP. При подключении Miracle проверит, что он принадлежит
+            SSH-хосту. Для другой машины нужен HTTPS. Для JupyterHub добавьте
+            путь /user/имя/.
           </small>
         </label>
         <label>
