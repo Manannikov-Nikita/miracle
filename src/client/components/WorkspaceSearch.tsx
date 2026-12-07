@@ -292,14 +292,6 @@ export default function WorkspaceSearch({
           notebookContext?.connectionId !== target.connectionId
         )
           throw new Error("Подключение Jupyter изменилось. Повторите поиск.");
-        if (
-          notebookContext.dirty &&
-          target.path !== notebookContext.document?.path &&
-          target.path !== notebookContext.otherDocument?.document?.path
-        )
-          throw new Error(
-            "Сохраните изменения в открытом ноутбуке перед переходом к другому.",
-          );
         pendingOpen.current = () => {
           if (!controller.signal.aborted) onOpenNotebook({ requestId, target });
         };

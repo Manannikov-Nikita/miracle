@@ -45,7 +45,7 @@ async function open(port: number, name: string) {
     "x-miracle-instance": session.instanceId,
     "x-miracle-workspace": session.workspaceId,
   };
-  return { app, headers };
+  return { app, headers, csrf: session.csrfToken, project };
 }
 
 it("authenticates file suggestions and isolates project, instance, Host and Origin", async () => {
@@ -94,4 +94,59 @@ it("authenticates file suggestions and isolates project, instance, Host and Orig
       })
     ).statusCode,
   ).toBe(400);
+});
+
+it("shares file editor identities across opens and atomic saves, follows moves and distinguishes replacements", async () => {
+  const { app, headers, csrf, project } = await open(3031, "sales.sql");
+  const read = async (path: string) => {
+    const reply = await app.inject({
+      url: "/api/project/file",
+      query: { path },
+      headers,
+    });
+    expect(reply.statusCode).toBe(200);
+    return reply.json();
+  };
+  const writes = { ...headers, "x-csrf-token": csrf };
+  const [left, right] = await Promise.all([
+    read("sales.sql"),
+    read("sales.sql"),
+  ]);
+  expect(left.editorId).toBeTruthy();
+  expect(left.editorId).toBe(right.editorId);
+  const save = await app.inject({
+    method: "PUT",
+    url: "/api/project/file?path=sales.sql",
+    headers: writes,
+    payload: { content: "select 42", baseRevision: left.revision },
+  });
+  expect(save.statusCode).toBe(200);
+  expect(save.json().editorId).toBe(left.editorId);
+  mkdirSync(join(project, "reports"));
+  const moved = await app.inject({
+    method: "POST",
+    url: "/api/project/file/move",
+    headers: writes,
+    payload: { path: "sales.sql", directory: "reports" },
+  });
+  expect(moved.statusCode).toBe(200);
+  expect((await read("reports/sales.sql")).editorId).toBe(left.editorId);
+  writeFileSync(join(project, "sales.sql"), "select 1");
+  expect((await read("sales.sql")).editorId).not.toBe(left.editorId);
+  const movedDirectory = await app.inject({
+    method: "POST",
+    url: "/api/project/file/move",
+    headers: writes,
+    payload: { path: "reports", directory: "", name: "archived" },
+  });
+  expect(movedDirectory.statusCode).toBe(200);
+  expect((await read("archived/sales.sql")).editorId).toBe(left.editorId);
+  const removed = await app.inject({
+    method: "DELETE",
+    url: "/api/project/entry?path=archived%2Fsales.sql",
+    headers: writes,
+  });
+  expect(removed.statusCode).toBe(200);
+  writeFileSync(join(project, "archived", "sales.sql"), "new file");
+  expect((await read("archived/sales.sql")).editorId).not.toBe(left.editorId);
 });

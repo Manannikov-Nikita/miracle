@@ -32,38 +32,10 @@
 .jupyter-directory-entry:focus-within > .icon-button {
   opacity: 1;
 }
-.jupyter-document-tabs {
-  display: flex;
-  gap: 2px;
-  padding: 0 6px;
-  border-bottom: 1px solid var(--border);
-  overflow-x: auto;
-  flex-shrink: 0;
-}
-.jupyter-document-tabs button {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 9px 10px;
-  white-space: nowrap;
-  border-bottom: 2px solid transparent;
-  font-size: 12px;
-  color: var(--muted);
-  min-width: 0;
-}
-.jupyter-document-tabs button[aria-pressed="true"] {
-  border-color: var(--accent);
-  color: var(--text);
-}
-.jupyter-document-tabs button span,
 .jupyter-directory-toggle span {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.jupyter-document-tabs i {
-  color: var(--warning);
-  font-size: 8px;
 }
 .jupyter-kernel-bar {
   display: flex;

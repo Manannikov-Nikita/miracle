@@ -34,13 +34,20 @@ import Explorer, {
   type ExplorerSourceView,
 } from "./components/Explorer";
 import SqlWorkspace, { type SqlSourceRequest } from "./components/SqlWorkspace";
+import { useCanvasTabs } from "./useCanvasTabs";
+import { isCanvasSlot, canvasSlots, type CanvasSlot } from "./canvas-tabs";
 import BoardWorkspace from "./board/BoardWorkspace";
 import { ProjectSyncProvider, useProjectSync } from "./agents/ProjectSync";
 import AgentAssistant from "./agents/AgentAssistant";
+import { WorkspaceDocumentBody } from "./components/WorkspaceDocumentBody";
+import { WorkspaceCanvasTab, WorkspaceFileTab } from "./components/WorkspaceFileTab";
+import { useJupyterFileTabs } from "./jupyter/JupyterFileTabs";
+import type { JupyterFileTarget } from "../shared/jupyter";
 import WorkspaceRail from "./components/WorkspaceRail";
 import WorkspaceColumn, {
   columnDragType,
-  startColumnDrag,
+  paneTabDragType,
+  startPaneTabDrag,
   paneLabels,
 } from "./components/WorkspaceColumn";
 import {
@@ -55,12 +62,9 @@ import ProjectGitButton, {
   type ProjectGitEditorState,
 } from "./git/ProjectGitButton";
 import ExplorerPanel from "./components/ExplorerPanel";
-import {
-  openNotebookSearchResult,
-  type NotebookDirectoryListing,
-} from "./jupyter/notebook-search";
+import { type NotebookDirectoryListing } from "./jupyter/notebook-search";
 import type { NotebookSearchNavigation } from "../shared/workspace-search";
-import { useJupyterNotebooks } from "./jupyter/useJupyterNotebook";
+import { useNotebookTabs } from "./jupyter/useNotebookTabs";
 import { JupyterConnectionDialog } from "./jupyter/JupyterConnectionDialog";
 import { JupyterProjectSync } from "./jupyter/JupyterProjectSync";
 import { JupyterDirectory } from "./jupyter/JupyterDirectory";
@@ -70,6 +74,9 @@ import {
   PANE_MIN_WIDTH,
   PANE_ORDER,
   orderedPanes,
+  placePaneTab,
+  panesInTabGroup,
+  readTabGroups,
   openBeside,
   PANES_BY_MODE,
   isPairMode,
@@ -77,7 +84,6 @@ import {
   readPaneLayout,
   resetPaneLayout,
   savePaneLayout,
-  selectPaneMode,
   setPaneVisible,
   type PairMode,
   type Pane,
@@ -101,13 +107,23 @@ const isCanvasPane = (pane: Pane) =>
 export default function App() {
   const agentComposer = useRef<{ open: () => void }>(null);
   const [workspaceId, setWorkspaceId] = useState("");
-  const notebooks = useJupyterNotebooks(workspaceId);
-  const [flippedNotebooks, setFlippedNotebooks] = useState(false);
+  const notebooks = useNotebookTabs(workspaceId);
   const [lastEditor, setLastEditor] = useState<EditorGroup>(0);
-  const notebookFor = (group: EditorGroup) =>
-    notebooks[flippedNotebooks ? otherGroup(group) : group];
-  const jupyter = notebookFor(lastEditor);
-  const siblingNotebook = notebookFor(otherGroup(lastEditor));
+  const selectedNotebook = notebooks.selected;
+  const jupyter = notebooks.workspace(selectedNotebook[lastEditor]);
+  const notebookTabs = (jupyter.connection ? notebooks.tabs : []).map(
+    ({ path, column }) => {
+      const editor = notebooks.editors.get(path);
+      return {
+        id: path,
+        path,
+        column,
+        name: editor?.document?.name ?? path.split("/").pop() ?? path,
+        dirty: !!editor?.dirty,
+        busy: !!editor?.busy,
+      };
+    },
+  );
   const [notebookShown, setNotebookShown] = useState<[boolean, boolean]>([
     false,
     false,
@@ -115,6 +131,78 @@ export default function App() {
   const [secondaryHost, setSecondaryHost] = useState<HTMLDivElement | null>(
     null,
   );
+  const [sqlCounts, setSqlCounts] = useState<[number, number]>([0, 0]);
+  const reportSqlCount = useCallback((column: EditorGroup, count: number) => {
+    setSqlCounts((previous) => {
+      if (previous[column] === count) return previous;
+      const next: [number, number] = [...previous];
+      next[column] = count;
+      return next;
+    });
+  }, []);
+  const [primaryDocuments, setPrimaryDocuments] = useState<HTMLElement | null>(
+    null,
+  );
+  const [secondaryDocuments, setSecondaryDocuments] =
+    useState<HTMLElement | null>(null);
+  const documentHosts = [primaryDocuments, secondaryDocuments];
+  const [tabHosts] = useState(() => {
+    const host = () => {
+      const node = document.createElement("span");
+      node.className = "sql-tab-host";
+      return node;
+    };
+    return [host(), host()] as const;
+  });
+  const remote = useJupyterFileTabs(workspaceId, jupyter.connection?.id);
+  const [activeRemote, setActiveRemote] = useState<
+    [string | null, string | null]
+  >([null, null]);
+  function selectRemote(group: EditorGroup, id: string | null) {
+    setActiveRemote((previous) => {
+      const next: [string | null, string | null] = [...previous];
+      if (id && next[otherGroup(group)] === id) {
+        next[otherGroup(group)] =
+          remote.tabs.find(
+            (tab) => tab.id !== id && tab.column === otherGroup(group),
+          )?.id ?? null;
+      }
+      next[group] = id;
+      return next[0] === previous[0] && next[1] === previous[1]
+        ? previous
+        : next;
+    });
+  }
+  function remoteActive(group: EditorGroup) {
+    return remote.tabs.find(
+      (tab) => tab.id === activeRemote[group] && tab.column === group,
+    );
+  }
+  function openRemoteFile(
+    file: JupyterFileTarget,
+    target: EditorGroup,
+    beside = false,
+  ) {
+    const id = remote.open(file, target);
+    showEditor(target, false, beside);
+    selectRemote(target, id);
+  }
+  function moveRemoteFile(id: string, target: EditorGroup, beside = false) {
+    remote.move(id, target);
+    showEditor(target, false, beside);
+    selectRemote(target, id);
+  }
+  async function closeRemoteFile(id: string, group: EditorGroup) {
+    if (!(await remote.close(id))) return;
+    setActiveRemote((previous) => {
+      if (previous[group] !== id) return previous;
+      const next: [string | null, string | null] = [...previous];
+      next[group] =
+        remote.tabs.find((tab) => tab.id !== id && tab.column === group)?.id ??
+        null;
+      return next;
+    });
+  }
   const [chatHost, setChatHost] = useState<HTMLDivElement | null>(null);
   const dropDocument = useRef<SqlDocumentDrop | null>(null);
   const registerDocumentDrop = useCallback(
@@ -138,11 +226,7 @@ export default function App() {
             cellKeys: jupyter.cellKeys,
             dirty: jupyter.dirty,
             directory: notebookDirectory,
-            otherDocument: {
-              document: siblingNotebook.document,
-              cellKeys: siblingNotebook.cellKeys,
-              dirty: siblingNotebook.dirty,
-            },
+            otherDocuments: Array.from(notebooks.editors.values()),
           }
         : undefined,
     [
@@ -151,13 +235,12 @@ export default function App() {
       jupyter.cellKeys,
       jupyter.dirty,
       notebookDirectory,
-      siblingNotebook.document,
-      siblingNotebook.cellKeys,
-      siblingNotebook.dirty,
+      notebooks.editors,
     ],
   );
   const [jupyterDialog, setJupyterDialog] = useState(false);
   function selectNotebook(group: EditorGroup, show: boolean) {
+    selectRemote(group, null);
     setNotebookShown((previous) => {
       if (previous[group] === show) return previous;
       const next: [boolean, boolean] = [...previous];
@@ -166,7 +249,7 @@ export default function App() {
     });
   }
   const notebookActive = (group: EditorGroup) =>
-    notebookShown[group] && !!notebookFor(group).document;
+    notebookShown[group] && !!selectedNotebook[group];
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<Error>();
   const [workspaceError, setWorkspaceError] = useState<ApiRequestError>();
@@ -190,7 +273,6 @@ export default function App() {
     setSearchNavigation(undefined);
     setNotebookNavigation(undefined);
     setNotebookDirectory(undefined);
-    setFlippedNotebooks(false);
     setNotebookShown([false, false]);
   }, [workspaceId]);
   const [queryRevision, setQueryRevision] = useState(0);
@@ -232,7 +314,12 @@ export default function App() {
     () => setFileRevision((value) => value + 1),
     [],
   );
-  const [incomingResult, setIncomingResult] = useState<ResultSet | null>(null);
+  const [incomingResult, setIncomingResult] = useState<{
+    result: ResultSet;
+    documentId?: string;
+  } | null>(null);
+  const [boardHost, setBoardHost] = useState<HTMLDivElement | null>(null);
+  const [deckHost, setDeckHost] = useState<HTMLDivElement | null>(null);
   const [narrow, setNarrow] = useState(() => window.innerWidth < 1024);
   const [paneView, setPaneView] = useState<PaneView>({
     mode: "split",
@@ -240,11 +327,59 @@ export default function App() {
   });
   const { mode: paneMode, focusedPane } = paneView;
   const visiblePanes = orderedPanes(paneView);
+  const canvases = useCanvasTabs(workspaceId, paneView, setPaneView);
+  const previousFileCounts = useRef<[number, number]>([0, 0]);
+  const countsWorkspace = useRef(workspaceId);
+  useEffect(() => {
+    if (countsWorkspace.current !== workspaceId) {
+      countsWorkspace.current = workspaceId;
+      previousFileCounts.current = [0, 0];
+    }
+    for (const column of [0, 1] as const) {
+      const remainingNotebooks = notebookTabs.filter(
+        (tab) => tab.column === column,
+      );
+      const remainingFiles = remote.tabs.filter((tab) => tab.column === column);
+      const count =
+        sqlCounts[column] + remainingNotebooks.length + remainingFiles.length;
+      const lostFile = count < previousFileCounts.current[column];
+      previousFileCounts.current[column] = count;
+      if (
+        !lostFile ||
+        notebookActive(column) ||
+        remoteActive(column) ||
+        sqlCounts[column]
+      )
+        continue;
+      if (remainingNotebooks.length) {
+        notebooks.open(remainingNotebooks[0].id, column, false);
+        selectNotebook(column, true);
+      } else if (remainingFiles.length) {
+        selectRemote(column, remainingFiles[0].id);
+      } else {
+        const pane = editorPanes[column];
+        setPaneView((view) => {
+          if (!orderedPanes(view).includes(pane)) return view;
+          const sibling = panesInTabGroup(view, pane).find(
+            (tab) => tab !== pane,
+          );
+          if (!sibling) return view;
+          const next = placePaneTab(view, sibling, pane);
+          return {
+            ...next,
+            focusedPane: view.focusedPane === pane ? sibling : view.focusedPane,
+          };
+        });
+      }
+    }
+  });
   const activeCanvas =
     focusedPane && isCanvasPane(focusedPane)
       ? focusedPane
       : visiblePanes.find(isCanvasPane);
-  const docked = visiblePanes.includes("chat");
+  const docked = visiblePanes.some((pane) =>
+    panesInTabGroup(paneView, pane).includes("chat"),
+  );
   // A pane keeps its React identity when the two visible siblings exchange places.
   const panelOrder =
     paneView.reversed && visiblePanes.length === 2
@@ -291,6 +426,7 @@ export default function App() {
         setPaneView({
           mode,
           reversed: saved.reversed === true && isPairMode(mode),
+          tabGroups: readTabGroups(saved.tabGroups, PANES_BY_MODE[mode]),
           focusedPane: PANES_BY_MODE[mode].includes(saved.focusedPane)
             ? saved.focusedPane
             : null,
@@ -304,6 +440,10 @@ export default function App() {
             ? {
                 mode: saved.beforeChat.mode,
                 reversed: saved.beforeChat.reversed === true,
+                tabGroups: readTabGroups(
+                  saved.beforeChat.tabGroups,
+                  PANES_BY_MODE[saved.beforeChat.mode as PaneMode],
+                ),
                 focusedPane: null,
               }
             : null;
@@ -318,6 +458,10 @@ export default function App() {
         setExplorer("sources");
       }
     }
+    if (next !== workspaceId) {
+      setActiveRemote([null, null]);
+      setSqlCounts([0, 0]);
+    }
     setWorkspaceId(next);
   }
   useEffect(() => {
@@ -329,6 +473,7 @@ export default function App() {
           focusedPane,
           explorer,
           reversed: paneView.reversed,
+          tabGroups: paneView.tabGroups,
           lastEditor,
           beforeChat: docked ? lastWithoutChat.current : undefined,
         }),
@@ -338,6 +483,7 @@ export default function App() {
     paneMode,
     focusedPane,
     paneView.reversed,
+    paneView.tabGroups,
     lastEditor,
     docked,
     explorer,
@@ -409,6 +555,7 @@ export default function App() {
           lastEditorPair.current[index] = {
             mode: paneMode,
             reversed: paneView.reversed,
+            tabGroups: paneView.tabGroups,
             focusedPane: pane,
           };
         }
@@ -419,9 +566,9 @@ export default function App() {
       group.current?.setLayout(readPaneLayout(workspaceId, paneMode));
     });
     return () => cancelAnimationFrame(handle);
-  }, [group, paneMode, paneView.reversed, workspaceId]);
+  }, [group, paneMode, paneView.reversed, paneView.tabGroups, workspaceId]);
   function changePaneMode(mode: PaneMode) {
-    setPaneView((view) => selectPaneMode(view, mode));
+    canvases.preset(mode);
   }
   function setPaneVisibility(pane: Pane, visible?: boolean) {
     setPaneView((view) => setPaneVisible(view, pane, visible));
@@ -442,10 +589,20 @@ export default function App() {
     const pane = editorPanes[group];
     setPaneView((view) => {
       const current = orderedPanes(view);
-      const anchor = view.focusedPane ?? current[0];
+      const sourcePane = editorPanes[otherGroup(group)];
+      const anchor =
+        current.find((p) => panesInTabGroup(view, p).includes(sourcePane)) ??
+        view.focusedPane ??
+        current[0];
+      const neighbor = current.find((p) => p !== anchor);
       const next =
         beside && !current.includes(pane) && anchor
-          ? openBeside(view, anchor, pane)
+          ? placePaneTab(
+              view,
+              pane,
+              neighbor ?? anchor,
+              neighbor ? undefined : "right",
+            )
           : setPaneVisible(view, pane, true);
       return { ...next, focusedPane: pane };
     });
@@ -463,41 +620,71 @@ export default function App() {
     setExplorer("queries");
     setExplorerDrawer(narrow);
   }
-  async function openNotebook(
-    path: string,
-    target: EditorGroup,
-    beside: boolean,
-  ) {
-    const sibling = otherGroup(target);
-    if (notebookFor(target).document?.path === path) {
-      showEditor(target, true, beside);
-    } else if (notebookFor(sibling).document?.path === path) {
-      if (beside) {
-        setFlippedNotebooks((previous) => !previous);
-        selectNotebook(sibling, notebookActive(target));
-        showEditor(target, true, true);
-      } else showEditor(sibling, true);
-    } else if (await notebookFor(target).openNotebook(path)) {
-      showEditor(target, true, beside);
+  function openNotebook(path: string, group: EditorGroup, beside: boolean) {
+    const target = notebooks.open(path, group, beside);
+    showEditor(target, true, beside);
+  }
+  async function createNotebook(directory: string) {
+    try {
+      const model = await notebooks.create(directory);
+      if (model) {
+        notebooks.open(model.path, lastEditor, false, model);
+        showEditor(lastEditor, true);
+      }
+    } catch (error) {
+      notify((error as Error).message, "error");
     }
   }
-  const openCanvas = useCallback((kind: BoardKind) => {
-    setPaneView((view) => {
-      const panes = orderedPanes(view);
-      if (panes.includes(kind)) return view;
-      const anchor =
-        (view.focusedPane &&
-          isEditorPane(view.focusedPane) &&
-          view.focusedPane) ||
-        panes.find(isEditorPane);
-      return anchor
-        ? openBeside(view, anchor, kind)
-        : setPaneVisible(view, kind, true);
-    });
-  }, []);
-  const openCanvasPair = useCallback(() => {
-    setPaneView((view) => selectPaneMode(view, "board-presentation"));
-  }, []);
+  function activateNotebook(id: string, group: EditorGroup) {
+    notebooks.open(id, group, false);
+    showEditor(group, true);
+  }
+  function moveNotebook(id: string, group: EditorGroup, beside = false) {
+    notebooks.open(id, group, true);
+    showEditor(group, true, beside);
+  }
+  async function closeNotebook(id: string) {
+    await notebooks.close(id);
+  }
+  function notebookContent(path: string, column: EditorGroup, active: boolean) {
+    const workspace = notebooks.workspace(path);
+    if (!workspace.document)
+      return workspace.error ? (
+        <div className="jupyter-notice" role="alert">
+          {workspace.error}{" "}
+          <button
+            type="button"
+            className="button small"
+            onClick={() => void workspace.openNotebook(path)}
+          >
+            Повторить
+          </button>
+        </div>
+      ) : (
+        <Spinner />
+      );
+    return (
+      <NotebookPane
+        key={path}
+        workspace={workspace}
+        active
+        focusOnOpen={active && focusedPane === editorPanes[column]}
+        onOpenNotebook={(linkedPath) => openNotebook(linkedPath, column, false)}
+        searchNavigation={
+          active && notebookNavigation?.target.path === path
+            ? notebookNavigation
+            : undefined
+        }
+        onSearchHandled={(requestId, missing) => {
+          setNotebookNavigation((current) =>
+            current?.requestId === requestId ? undefined : current,
+          );
+          if (missing)
+            notify("Совпадение в ноутбуке изменилось. Повторите поиск.");
+        }}
+      />
+    );
+  }
   function swapColumns() {
     setPaneView((view) =>
       isPairMode(view.mode) ? { ...view, reversed: !view.reversed } : view,
@@ -505,6 +692,20 @@ export default function App() {
   }
   function dockChat(show: boolean) {
     if (show === docked) return;
+    if (!show && paneView.tabGroups?.some((tabs) => tabs.includes("chat"))) {
+      setPaneView((view) => {
+        if (orderedPanes(view).includes("chat"))
+          return setPaneVisible(view, "chat", false);
+        return {
+          ...view,
+          tabGroups: readTabGroups(
+            view.tabGroups?.map((tabs) => tabs.filter((tab) => tab !== "chat")),
+          ),
+        };
+      });
+      lastWithoutChat.current = null;
+      return;
+    }
     if (show) {
       lastWithoutChat.current = paneView;
       const anchor = focusedPane ?? visiblePanes[0];
@@ -532,41 +733,252 @@ export default function App() {
     }
   }
   function hideColumn(pane: Pane) {
-    if (pane === "chat") dockChat(false);
+    if (
+      pane === "chat" &&
+      !paneView.tabGroups?.some((tabs) => tabs.includes("chat"))
+    )
+      dockChat(false);
     else setPaneVisibility(pane, false);
   }
-  function onColumnDrop(event: React.DragEvent, pane: Pane) {
-    const data = event.dataTransfer;
-    if (
-      !data.types.includes(columnDragType) &&
-      !data.types.includes(editorTabDragType)
-    )
-      return;
-    event.preventDefault();
-    event.stopPropagation();
+  function onColumnDrop(
+    data: DataTransfer,
+    pane: Pane,
+    edge?: "left" | "right",
+  ) {
     if (data.types.includes(columnDragType)) {
       const source = data.getData(columnDragType);
       if (source !== pane && visiblePanes.some((item) => item === source))
         swapColumns();
       return;
     }
+    if (data.types.includes(paneTabDragType)) {
+      const source = PANE_ORDER.find(
+        (item) => item === data.getData(paneTabDragType),
+      );
+      if (!source) return;
+      if (isCanvasSlot(source)) {
+        canvases.drop(source, pane, edge);
+        return;
+      }
+      if (source === "chat" && !docked) lastWithoutChat.current = paneView;
+      const tabs = panesInTabGroup(paneView, pane);
+      const effective =
+        source === "sql" && tabs.includes("secondary") && !edge
+          ? "secondary"
+          : source;
+      setPaneView(placePaneTab(paneView, effective, pane, edge));
+      if (isEditorPane(effective)) setLastEditor(effective === "sql" ? 0 : 1);
+      return;
+    }
+    if (!data.types.includes(editorTabDragType)) return;
     try {
       const {
         id,
         workspaceId: origin,
         group,
+        kind,
       } = JSON.parse(data.getData(editorTabDragType));
-      if (typeof id !== "string" || origin !== workspaceId) return;
-      const target =
-        pane === "sql"
-          ? 0
-          : pane === "secondary"
-            ? 1
-            : otherGroup(group === 1 ? 1 : group === 0 ? 0 : lastEditor);
-      dropDocument.current?.(id, target);
+      if (
+        typeof id !== "string" ||
+        origin !== workspaceId ||
+        (group !== 0 && group !== 1)
+      )
+        return;
+      const tabs = panesInTabGroup(paneView, pane);
+      if (kind === "canvas") {
+        const tab = canvases.layout.tabs.find((item) => item.id === id);
+        if (tab && (tab.slot === "board" ? 0 : 1) === group)
+          canvases.drop(tab.kind, pane, edge, tab);
+        return;
+      }
+      const editor = tabs.find(isEditorPane);
+      const other = visiblePanes.find((p) => p !== pane);
+      const oppositeEditor =
+        other && panesInTabGroup(paneView, other).find(isEditorPane);
+      let target: EditorGroup = group;
+      if (editor) {
+        target = editor === "sql" ? 0 : 1;
+        if (edge) target = otherGroup(target);
+      } else if (oppositeEditor) {
+        target = oppositeEditor === "sql" ? 1 : 0;
+      }
+      if (kind === "notebook") {
+        if (!notebookTabs.some((tab) => tab.id === id && tab.column === group))
+          return;
+        moveNotebook(id, target);
+      } else if (kind === "remote") {
+        if (!remote.tabs.some((tab) => tab.id === id && tab.column === group))
+          return;
+        moveRemoteFile(id, target);
+      } else if (!kind && dropDocument.current) {
+        if (!dropDocument.current(id, target)) return;
+      } else return;
+      setPaneView(placePaneTab(paneView, editorPanes[target], pane, edge));
     } catch {
-      /* An unrelated tab drag has no editor document in this workspace. */
+      /* Ignore unrecognized document drags. */
     }
+  }
+
+  function columnTabs(pane: Pane) {
+    const tabs = panesInTabGroup(paneView, pane);
+    return tabs.map((tab) => {
+      if (isCanvasSlot(tab))
+        return canvases.layout.tabs
+          .filter((doc) => doc.slot === tab)
+          .map((doc) => (
+            <WorkspaceCanvasTab
+              key={doc.id}
+              boardId={doc.id}
+              onError={(message) => notify(message, "error")}
+              canvasKind={doc.kind}
+              path={doc.name}
+              name={doc.name}
+              dirty={false}
+              active={pane === tab && canvases.layout.selected[tab] === doc.id}
+              onSelect={() => canvases.openDocument(doc, doc.kind, tab)}
+              onClose={() => canvases.close(doc.id)}
+              onMove={() => canvases.beside(doc)}
+              onDragStart={(event) => {
+                event.dataTransfer.setData(
+                  editorTabDragType,
+                  JSON.stringify({
+                    workspaceId,
+                    kind: "canvas",
+                    id: doc.id,
+                    group: tab === "board" ? 0 : 1,
+                  }),
+                );
+                event.dataTransfer.effectAllowed = "move";
+              }}
+            />
+          ));
+      if (!isEditorPane(tab))
+        return (
+          <div
+            key={tab}
+            className={`query-tab pane-tab ${pane === tab ? "active" : ""}`}
+          >
+            <button
+              role="tab"
+              aria-selected={pane === tab}
+              draggable
+              onDragStart={(event) => startPaneTabDrag(event.dataTransfer, tab)}
+              onClick={() =>
+                setPaneView((view) => placePaneTab(view, tab, pane))
+              }
+            >
+              <span>{paneLabels[tab]}</span>
+            </button>
+          </div>
+        );
+      const column: EditorGroup = tab === "sql" ? 0 : 1;
+      function dragFile(
+        event: React.DragEvent,
+        id: string,
+        kind: "notebook" | "remote",
+      ) {
+        event.dataTransfer.setData(
+          editorTabDragType,
+          JSON.stringify({ workspaceId, id, group: column, kind }),
+        );
+        event.dataTransfer.effectAllowed = "move";
+      }
+      return (
+        <Fragment key={tab}>
+          <span
+            className="sql-tab-host"
+            ref={(node) => {
+              if (node && tabHosts[column].parentNode !== node)
+                node.appendChild(tabHosts[column]);
+            }}
+          />
+          {notebookTabs
+            .filter((item) => item.column === column)
+            .map((item) => (
+              <WorkspaceFileTab
+                key={item.id}
+                notebook
+                path={item.path}
+                name={item.name}
+                dirty={item.dirty}
+                busy={item.busy}
+                active={
+                  pane === tab &&
+                  notebookActive(column) &&
+                  selectedNotebook[column] === item.id
+                }
+                onSelect={() => activateNotebook(item.id, column)}
+                onClose={() => void closeNotebook(item.id)}
+                onMove={() => moveNotebook(item.id, otherGroup(column), true)}
+                onDragStart={(event) => dragFile(event, item.id, "notebook")}
+              />
+            ))}
+          {remote.tabs
+            .filter((item) => item.column === column)
+            .map((item) => (
+              <WorkspaceFileTab
+                key={item.id}
+                path={item.path}
+                name={item.path.split("/").pop() || item.path}
+                dirty={item.dirty}
+                active={pane === tab && remoteActive(column)?.id === item.id}
+                onSelect={() => moveRemoteFile(item.id, column)}
+                onClose={() => void closeRemoteFile(item.id, column)}
+                onMove={() => moveRemoteFile(item.id, otherGroup(column), true)}
+                onDragStart={(event) => dragFile(event, item.id, "remote")}
+              />
+            ))}
+        </Fragment>
+      );
+    });
+  }
+  function renderCanvas(
+    slot: CanvasSlot,
+    kind: BoardKind,
+    documentId?: string,
+  ) {
+    const selected = canvases.layout.selected[slot] === (documentId ?? null);
+    const receivesResult =
+      kind === "board" &&
+      selected &&
+      visiblePanes.includes(slot) &&
+      (incomingResult?.documentId
+        ? incomingResult.documentId === documentId
+        : canvases.preferred("board")?.id === documentId);
+    return (
+      <WorkspaceDocumentBody
+        key={documentId ? "canvas:" + documentId : "library:" + slot + kind}
+        host={slot === "board" ? boardHost : deckHost}
+        active={selected}
+      >
+        <BoardWorkspace
+          workspaceId={workspaceId}
+          kind={kind}
+          documentId={documentId}
+          onDocumentChange={(doc) =>
+            canvases.changed(doc, kind, slot, documentId)
+          }
+          onDocumentsChanged={(docs) => canvases.setCatalog(kind, docs)}
+          onDocumentDeleted={(_, id) => canvases.close(id)}
+          onOpenDocument={(doc) => canvases.openDocument(doc, kind, slot)}
+          active={
+            selected && visiblePanes.includes(slot) && activeCanvas === slot
+          }
+          onActivate={() => focusPane(slot)}
+          onDiscussSelection={() => {
+            focusPane(slot);
+            agentComposer.current?.open();
+          }}
+          incomingResult={receivesResult ? incomingResult?.result : null}
+          onIncomingConsumed={() => setIncomingResult(null)}
+          onOpenSource={(source, name) => {
+            setSourceToOpen({ source, name });
+            showSql();
+          }}
+          onNotify={notify}
+        />
+      </WorkspaceDocumentBody>
+    );
   }
   function resetCurrentSplit() {
     if (workspaceId && isPairMode(paneMode)) {
@@ -585,7 +997,7 @@ export default function App() {
     }
     if (paneMode === "split")
       group.current?.setLayout(readPaneLayout(workspaceId, "split"));
-    setPaneView({ mode: "split", focusedPane: "sql" });
+    canvases.preset("split", true);
     setLastEditor(0);
     window.dispatchEvent(new Event("miracle:reset-layout"));
   }
@@ -631,9 +1043,41 @@ export default function App() {
       workspaceId={workspaceId}
       reloadRequired={!!workspaceError}
     >
+      {notebooks.controllers}
+      {notebookTabs.map(({ id, column }) => {
+        const active =
+          notebookActive(column) &&
+          selectedNotebook[column] === id &&
+          visiblePanes.includes(editorPanes[column]);
+        return (
+          <WorkspaceDocumentBody
+            key={JSON.stringify(["notebook", jupyter.connection?.id, id])}
+            host={documentHosts[column]}
+            active={active}
+          >
+            {notebookContent(id, column, active)}
+          </WorkspaceDocumentBody>
+        );
+      })}
+      {remote.tabs.map(({ id, column }) => {
+        const active =
+          remoteActive(column)?.id === id &&
+          visiblePanes.includes(editorPanes[column]);
+        return (
+          <WorkspaceDocumentBody
+            key={id}
+            host={documentHosts[column]}
+            active={active}
+          >
+            {remote.render(id, active && focusedPane === editorPanes[column])}
+          </WorkspaceDocumentBody>
+        );
+      })}
       <JupyterProjectSync
         workspace={jupyter}
-        otherWorkspace={siblingNotebook}
+        otherWorkspaces={[...notebooks.editors.values()].filter(
+          (editor) => editor.document?.path !== jupyter.document?.path,
+        )}
         visible={
           notebookActive(lastEditor) &&
           visiblePanes.includes(editorPanes[lastEditor])
@@ -647,6 +1091,10 @@ export default function App() {
         <div className="workspace-body">
           <WorkspaceRail
             mode={paneMode}
+            viewMode={canvases.visibleMode ?? ""}
+            visibleCanvasKinds={visiblePanes.flatMap((pane) =>
+              isCanvasSlot(pane) ? (canvases.activeKind(pane) ?? []) : [],
+            )}
             explorer={narrow && !explorerDrawer ? null : explorer}
             connectionCount={connections.length}
             gitControl={
@@ -672,13 +1120,15 @@ export default function App() {
               setExplorerDrawer(false);
             }}
             onTogglePane={(pane) =>
-              setPaneVisibility(
-                pane === "sql" &&
-                  !visiblePanes.includes("sql") &&
-                  visiblePanes.includes("secondary")
-                  ? "secondary"
-                  : pane,
-              )
+              isCanvasSlot(pane)
+                ? canvases.toggle(pane)
+                : setPaneVisibility(
+                    pane === "sql" &&
+                      !visiblePanes.includes("sql") &&
+                      visiblePanes.includes("secondary")
+                      ? "secondary"
+                      : pane,
+                  )
             }
             onSwapColumns={swapColumns}
             onOpenChat={() => dockChat(true)}
@@ -743,12 +1193,18 @@ export default function App() {
                     workspace={jupyter}
                     filter={filter}
                     onConnect={() => setJupyterDialog(true)}
+                    onDisconnect={() => remote.disconnect(jupyter.disconnect)}
                     onOpened={showNotebook}
+                    onCreateNotebook={createNotebook}
                     onOpenNotebook={(path) =>
                       void openNotebook(path, lastEditor, false)
                     }
                     onOpenBeside={(path) =>
                       void openNotebook(path, otherGroup(lastEditor), true)
+                    }
+                    onOpenFile={(file) => openRemoteFile(file, lastEditor)}
+                    onOpenFileBeside={(file) =>
+                      openRemoteFile(file, otherGroup(lastEditor), true)
                     }
                     onListed={setNotebookDirectory}
                   />
@@ -768,7 +1224,24 @@ export default function App() {
           )}
           <main className="workbench">
             {paneMode === "none" && (
-              <div className="workbench-empty" role="status">
+              <div
+                className="workbench-empty"
+                role="status"
+                onDragOver={(event) => {
+                  if (event.dataTransfer.types.includes(paneTabDragType))
+                    event.preventDefault();
+                }}
+                onDrop={(event) => {
+                  const pane = PANE_ORDER.find(
+                    (p) => p === event.dataTransfer.getData(paneTabDragType),
+                  );
+                  if (pane) {
+                    event.preventDefault();
+                    if (isCanvasSlot(pane)) void canvases.open(pane);
+                    else setPaneVisibility(pane, true);
+                  }
+                }}
+              >
                 <p>Области скрыты</p>
                 <span>
                   Включите редактор, доску или презентацию кнопками слева.
@@ -783,10 +1256,18 @@ export default function App() {
               <CanvasWorkspaceProvider
                 key={workspaceId}
                 workspaceId={workspaceId}
-                onOpen={openCanvas}
-                onTransferOpen={openCanvasPair}
+                documentTabs
+                onOpen={canvases.open}
+                onTransferOpen={canvases.showPair}
                 onNotify={notify}
               >
+                {canvases.layout.tabs.map((doc) =>
+                  renderCanvas(doc.slot, doc.kind, doc.id),
+                )}
+                {canvasSlots.map((slot) => {
+                  const kind = canvases.layout.library[slot];
+                  return kind ? renderCanvas(slot, kind) : null;
+                })}
                 <WorkspaceSearch
                   key={`search:${workspaceId}`}
                   workspaceId={workspaceId}
@@ -795,21 +1276,17 @@ export default function App() {
                   onNavigate={() => setExplorerDrawer(false)}
                   notebookContext={notebookContext}
                   onOpenNotebook={async (navigation) => {
-                    const target =
-                      siblingNotebook.document?.path === navigation.target.path
-                        ? otherGroup(lastEditor)
-                        : lastEditor;
-                    try {
-                      await openNotebookSearchResult(
-                        notebookFor(target),
-                        navigation.target,
+                    if (
+                      jupyter.connection?.id !== navigation.target.connectionId
+                    ) {
+                      notify(
+                        "Подключение Jupyter изменилось. Повторите поиск.",
+                        "error",
                       );
-                    } catch (error) {
-                      notify((error as Error).message, "error");
                       return;
                     }
                     setNotebookNavigation(navigation);
-                    showEditor(target, true);
+                    openNotebook(navigation.target.path, lastEditor, false);
                   }}
                   onOpenFile={(file, navigation) => {
                     setSavedToOpen(null);
@@ -852,11 +1329,8 @@ export default function App() {
                 >
                   {panelOrder.map((pane) => {
                     const editor: EditorGroup = pane === "secondary" ? 1 : 0;
-                    const paneTitle =
-                      isEditorPane(pane) && notebookActive(editor)
-                        ? notebookFor(editor).document?.name
-                        : paneLabels[pane];
                     const visible = visiblePanes.includes(pane);
+                    const remoteFile = remoteActive(editor);
                     return (
                       <Fragment key={pane}>
                         <Panel
@@ -868,167 +1342,171 @@ export default function App() {
                         >
                           <WorkspaceColumn
                             pane={pane}
-                            title={paneTitle}
+                            title={
+                              isCanvasSlot(pane)
+                                ? canvases.layout.tabs.find(
+                                    (doc) =>
+                                      doc.id === canvases.layout.selected[pane],
+                                  )?.name
+                                : undefined
+                            }
+                            tabs={visible ? columnTabs(pane) : null}
+                            onMaximize={
+                              isEditorPane(pane)
+                                ? () => {
+                                    if (paneMode === pane)
+                                      setPaneView(
+                                        lastEditorPair.current[editor],
+                                      );
+                                    else changePaneMode(pane);
+                                  }
+                                : undefined
+                            }
                             visible={visible}
                             paired={visiblePanes.length === 2}
                             onFocus={() => focusPane(pane)}
                             onSwap={swapColumns}
                             onClose={() => hideColumn(pane)}
-                            onDrop={(event) => onColumnDrop(event, pane)}
+                            onDrop={(data, edge) =>
+                              onColumnDrop(data, pane, edge)
+                            }
                           >
                             {isEditorPane(pane) ? (
-                              <NotebookPane
-                                workspace={notebookFor(editor)}
-                                active={notebookActive(editor)}
-                                onSelect={(show) => {
-                                  selectNotebook(editor, show);
-                                  focusPane(pane);
-                                }}
-                                onTabDragStart={
-                                  visible && visiblePanes.length === 2
-                                    ? (event) => {
-                                        selectNotebook(editor, true);
-                                        focusPane(pane);
-                                        startColumnDrag(
-                                          event.dataTransfer,
-                                          pane,
-                                        );
+                              <>
+                                <div
+                                  className="workspace-document-host"
+                                  ref={
+                                    editor === 0
+                                      ? setPrimaryDocuments
+                                      : setSecondaryDocuments
+                                  }
+                                  hidden={
+                                    !notebookActive(editor) && !remoteFile
+                                  }
+                                />
+                                <div
+                                  className="workspace-file-content"
+                                  hidden={
+                                    notebookActive(editor) || !!remoteFile
+                                  }
+                                >
+                                  {pane === "secondary" ? (
+                                    <div
+                                      className="secondary-sql-host"
+                                      ref={setSecondaryHost}
+                                    />
+                                  ) : (
+                                    <SqlWorkspace
+                                      columns={{
+                                        hosts: [null, secondaryHost],
+                                        tabHosts,
+                                        onDocumentCountChange: reportSqlCount,
+                                        onSelectFile: (group) =>
+                                          showEditor(group, false),
+                                        notebookActive: [
+                                          !visiblePanes.includes("sql") ||
+                                            notebookActive(0) ||
+                                            !!remoteActive(0),
+                                          !visiblePanes.includes("secondary") ||
+                                            notebookActive(1) ||
+                                            !!remoteActive(1),
+                                        ],
+                                        visible: [
+                                          visiblePanes.includes("sql") &&
+                                            !notebookActive(0) &&
+                                            !remoteActive(0),
+                                          visiblePanes.includes("secondary") &&
+                                            !notebookActive(1) &&
+                                            !remoteActive(1),
+                                        ],
+                                        focused: lastEditor,
+                                        onFocus: (group) =>
+                                          focusPane(editorPanes[group]),
+                                        onOpenBeside: openSqlBeside,
+                                        onRegisterDocumentDrop:
+                                          registerDocumentDrop,
+                                      }}
+                                      workspaceId={workspaceId}
+                                      key={workspaceId}
+                                      visible={
+                                        visible &&
+                                        !notebookActive(0) &&
+                                        !remoteActive(0)
                                       }
-                                    : undefined
-                                }
-                                onOpenBeside={(path) =>
-                                  void openNotebook(
-                                    path,
-                                    otherGroup(editor),
-                                    true,
-                                  )
-                                }
-                                searchNavigation={
-                                  notebookFor(editor).document?.path ===
-                                  notebookNavigation?.target.path
-                                    ? notebookNavigation
-                                    : undefined
-                                }
-                                onSearchHandled={(requestId, missing) => {
-                                  setNotebookNavigation((current) =>
-                                    current?.requestId === requestId
-                                      ? undefined
-                                      : current,
-                                  );
-                                  if (missing)
-                                    notify(
-                                      "Совпадение в ноутбуке изменилось. Повторите поиск.",
-                                    );
-                                }}
-                              >
-                                {pane === "secondary" ? (
-                                  <div
-                                    className="secondary-sql-host"
-                                    ref={setSecondaryHost}
-                                  />
-                                ) : (
-                                  <SqlWorkspace
-                                    columns={{
-                                      hosts: [null, secondaryHost],
-                                      visible: [
-                                        visiblePanes.includes("sql") &&
-                                          !notebookActive(0),
-                                        visiblePanes.includes("secondary") &&
-                                          !notebookActive(1),
-                                      ],
-                                      focused: lastEditor,
-                                      onFocus: (group) =>
-                                        focusPane(editorPanes[group]),
-                                      onOpenBeside: openSqlBeside,
-                                      onRegisterDocumentDrop:
-                                        registerDocumentDrop,
-                                    }}
-                                    workspaceId={workspaceId}
-                                    key={workspaceId}
-                                    visible={visible && !notebookActive(0)}
-                                    connections={connections}
-                                    activeConnectionId={connectionId}
-                                    onConnectionChange={setConnectionId}
-                                    metadata={metadata}
-                                    sourceToOpen={sourceToOpen}
-                                    savedToOpen={savedToOpen}
-                                    fileToOpen={fileToOpen}
-                                    fileTargetColumn={fileTargetColumn}
-                                    searchNavigation={searchNavigation}
-                                    onSearchNavigationConsumed={(requestId) =>
-                                      setSearchNavigation((current) =>
-                                        current?.requestId === requestId
-                                          ? undefined
-                                          : current,
-                                      )
-                                    }
-                                    onFileConsumed={() => {
-                                      setFileToOpen(null);
-                                      setFileTargetColumn(undefined);
-                                    }}
-                                    onProjectFileSaved={projectFilesChanged}
-                                    onFileMoverChange={registerFileMover}
-                                    onFileDeleterChange={registerFileDeleter}
-                                    onGitEditorStateChange={setGitEditorState}
-                                    onSourceConsumed={() =>
-                                      setSourceToOpen(null)
-                                    }
-                                    onSavedConsumed={() => setSavedToOpen(null)}
-                                    onQueriesChanged={() =>
-                                      setQueryRevision((r) => r + 1)
-                                    }
-                                    onResult={(r) => {
-                                      setIncomingResult(r);
-                                      openCanvas("board");
-                                    }}
-                                    onNotify={notify}
-                                    onOpenConnections={() =>
-                                      setConnectionsOpen(true)
-                                    }
-                                    onMaximize={(index = 0) => {
-                                      const target = editorPanes[index];
-                                      if (paneMode === target)
-                                        setPaneView(
-                                          lastEditorPair.current[index],
-                                        );
-                                      else changePaneMode(target);
-                                    }}
-                                    onCollapse={(index = 0) =>
-                                      setPaneVisibility(
-                                        editorPanes[index],
-                                        false,
-                                      )
-                                    }
-                                  />
-                                )}
-                              </NotebookPane>
+                                      connections={connections}
+                                      activeConnectionId={connectionId}
+                                      onConnectionChange={setConnectionId}
+                                      metadata={metadata}
+                                      sourceToOpen={sourceToOpen}
+                                      savedToOpen={savedToOpen}
+                                      fileToOpen={fileToOpen}
+                                      fileTargetColumn={fileTargetColumn}
+                                      searchNavigation={searchNavigation}
+                                      onSearchNavigationConsumed={(requestId) =>
+                                        setSearchNavigation((current) =>
+                                          current?.requestId === requestId
+                                            ? undefined
+                                            : current,
+                                        )
+                                      }
+                                      onFileConsumed={() => {
+                                        setFileToOpen(null);
+                                        setFileTargetColumn(undefined);
+                                      }}
+                                      onProjectFileSaved={projectFilesChanged}
+                                      onFileMoverChange={registerFileMover}
+                                      onFileDeleterChange={registerFileDeleter}
+                                      onGitEditorStateChange={setGitEditorState}
+                                      onSourceConsumed={() =>
+                                        setSourceToOpen(null)
+                                      }
+                                      onSavedConsumed={() =>
+                                        setSavedToOpen(null)
+                                      }
+                                      onQueriesChanged={() =>
+                                        setQueryRevision((r) => r + 1)
+                                      }
+                                      onResult={(r) => {
+                                        setIncomingResult({
+                                          result: r,
+                                          documentId:
+                                            canvases.preferred("board")?.id,
+                                        });
+                                        void canvases.open("board");
+                                      }}
+                                      onNotify={notify}
+                                      onOpenConnections={() =>
+                                        setConnectionsOpen(true)
+                                      }
+                                      onMaximize={(index = 0) => {
+                                        const target = editorPanes[index];
+                                        if (paneMode === target)
+                                          setPaneView(
+                                            lastEditorPair.current[index],
+                                          );
+                                        else changePaneMode(target);
+                                      }}
+                                      onCollapse={(index = 0) =>
+                                        setPaneVisibility(
+                                          editorPanes[index],
+                                          false,
+                                        )
+                                      }
+                                    />
+                                  )}
+                                </div>
+                              </>
                             ) : pane === "chat" ? (
                               <div
                                 className="docked-chat-host"
                                 ref={setChatHost}
                               />
                             ) : (
-                              <BoardWorkspace
-                                workspaceId={workspaceId}
-                                key={workspaceId}
-                                kind={pane as BoardKind}
-                                active={visible && activeCanvas === pane}
-                                onActivate={() => focusPane(pane)}
-                                onDiscussSelection={() => {
-                                  focusPane(pane);
-                                  agentComposer.current?.open();
-                                }}
-                                incomingResult={
-                                  pane === "board" ? incomingResult : null
+                              <div
+                                className="workspace-document-host"
+                                ref={
+                                  pane === "board" ? setBoardHost : setDeckHost
                                 }
-                                onIncomingConsumed={() =>
-                                  setIncomingResult(null)
-                                }
-                                onOpenSource={(source, name) => {
-                                  setSourceToOpen({ source, name });
-                                  showSql();
-                                }}
-                                onNotify={notify}
                               />
                             )}
                           </WorkspaceColumn>
@@ -1037,7 +1515,9 @@ export default function App() {
                           <Separator
                             className="resize-separator vertical"
                             aria-label={
-                              PANE_DIVIDER_LABEL[paneMode] ?? "Ширина колонок"
+                              PANE_DIVIDER_LABEL[
+                                canvases.visibleMode as PairMode
+                              ] ?? "Ширина колонок"
                             }
                             disableDoubleClick
                             onDoubleClick={resetCurrentSplit}

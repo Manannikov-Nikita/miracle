@@ -168,6 +168,121 @@ describe("canvas destination routing", () => {
     expect(registry.getCanvas("presentation")).toBe(next);
   });
 
+  it("uses the active named canvas for results and the presentation under the pointer for drops", async () => {
+    const { handle } = setup();
+    const writes: string[] = [];
+    const registry = new CanvasWorkspace({
+      documentTabs: true,
+      onOpen() {},
+      onTransfer() {},
+    });
+    function mount(id: string, side: "left" | "right") {
+      registry.register(
+        "presentation",
+        {
+          ...handle,
+          active: () => side === "left",
+          destination: () => ({ kind: "presentation", boardId: id }),
+          containsPoint: ({ x }) => (side === "left" ? x < 500 : x >= 500),
+          insertResult: async (_result, dest) => {
+            writes.push("result:" + dest?.boardId);
+          },
+          insertFragment: async (_fragment, dest) => {
+            writes.push("drop:" + dest?.boardId);
+          },
+        },
+        id,
+      );
+    }
+    mount("first", "left");
+    mount("second", "right");
+    await registry.addResult("presentation", result);
+    await registry.drop(fragment, { x: 600, y: 100 });
+    expect(writes).toEqual(["result:first", "drop:second"]);
+  });
+
+  it("waits for the addressed document to mount and load instead of navigating its same-kind sibling", async () => {
+    const opened: string[] = [];
+    const navigated: string[] = [];
+    const { handle } = setup();
+    const registry = new CanvasWorkspace({
+      documentTabs: true,
+      onOpen(_kind, id) {
+        opened.push(id!);
+      },
+      onTransfer() {},
+    });
+    registry.register(
+      "board",
+      {
+        ...handle,
+        ready: () => true,
+        openSearchResult: async () => {
+          throw Error("wrong board");
+        },
+      },
+      "source",
+    );
+    const request = registry.openSearchResult({
+      kind: "board",
+      id: "target",
+      revision: 1,
+    });
+    await Promise.resolve();
+    let loaded = false;
+    registry.register(
+      "board",
+      {
+        ...handle,
+        ready: () => loaded,
+        openSearchResult: async (target) => {
+          navigated.push(target.id);
+        },
+      },
+      "target",
+    );
+    await Promise.resolve();
+    expect(navigated).toEqual([]);
+    loaded = true;
+    registry.changed();
+    await request;
+    expect(opened).toEqual(["target"]);
+    expect(navigated).toEqual(["target"]);
+  });
+
+  it("cancels a pending tab mount when another search wins", async () => {
+    const { handle } = setup();
+    const selected: string[] = [];
+    const registry = new CanvasWorkspace({
+      documentTabs: true,
+      onOpen() {},
+      onTransfer() {},
+    });
+    const first = registry.openSearchResult({
+      kind: "board",
+      id: "one",
+      revision: 1,
+    });
+    await Promise.resolve();
+    const second = registry.openSearchResult({
+      kind: "board",
+      id: "two",
+      revision: 1,
+    });
+    registry.register(
+      "board",
+      {
+        ...handle,
+        openSearchResult: async (target) => {
+          selected.push(target.id);
+        },
+      },
+      "two",
+    );
+    await expect(first).rejects.toMatchObject({ name: "AbortError" });
+    await second;
+    expect(selected).toEqual(["two"]);
+  });
   it("reports insertion failure without changing the transfer source", async () => {
     const { registry, handle } = setup();
     const before = structuredClone(fragment);

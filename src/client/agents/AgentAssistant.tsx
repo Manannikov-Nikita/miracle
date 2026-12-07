@@ -1,3 +1,4 @@
+import { startPaneTabDrag } from "../components/WorkspaceColumn";
 import {
   useEffect,
   useImperativeHandle,
@@ -276,6 +277,8 @@ export default function AgentAssistant({
       {!docked && (
         <button
           ref={toggle}
+          draggable
+          onDragStart={(event) => startPaneTabDrag(event.dataTransfer, "chat")}
           type="button"
           className={`agent-toggle ${active ? "busy" : ""} ${active?.status === "waiting" ? "waiting" : ""}`}
           aria-label={

@@ -3,7 +3,8 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { api } from "../src/client/api";
-import { useJupyterNotebooks } from "../src/client/jupyter/useJupyterNotebook";
+import { useNotebookTabs } from "../src/client/jupyter/useNotebookTabs";
+import type { NotebookWorkspace } from "../src/client/jupyter/useJupyterNotebook";
 import { searchNotebooks } from "../src/client/jupyter/notebook-search";
 import { NotebookPane } from "../src/client/jupyter/NotebookPane";
 import { JupyterDirectory } from "../src/client/jupyter/JupyterDirectory";
@@ -72,10 +73,12 @@ it("shares one SSH connection while isolating two notebooks, edits, concurrent r
       };
     return { ok: true };
   });
-  let editors!: ReturnType<typeof useJupyterNotebooks>;
+  let tabs!: ReturnType<typeof useNotebookTabs>;
+  let editors!: NotebookWorkspace[];
   function Probe() {
-    editors = useJupyterNotebooks("project");
-    return null;
+    tabs = useNotebookTabs("project");
+    editors = tabs.selected.map((path) => tabs.workspace(path));
+    return tabs.controllers;
   }
   const base = "/api/jupyter/connections/qa";
   try {
@@ -88,10 +91,8 @@ it("shares one SSH connection while isolating two notebooks, edits, concurrent r
     });
     expect(editors[1].connection).toEqual(editors[0].connection);
     await act(async () => {
-      await Promise.all([
-        editors[0].openNotebook("left.ipynb"),
-        editors[1].openNotebook("right.ipynb"),
-      ]);
+      tabs.open("left.ipynb", 0, false);
+      tabs.open("right.ipynb", 1, false);
     });
     await act(async () => {
       editors[0].editCell(0, "draft left");
@@ -106,11 +107,13 @@ it("shares one SSH connection while isolating two notebooks, edits, concurrent r
         document: left.document,
         cellKeys: left.cellKeys,
         dirty: true,
-        otherDocument: {
-          document: right.document,
-          cellKeys: right.cellKeys,
-          dirty: true,
-        },
+        otherDocuments: [
+          {
+            document: right.document,
+            cellKeys: right.cellKeys,
+            dirty: true,
+          },
+        ],
       },
       "draft",
     );
@@ -118,6 +121,22 @@ it("shares one SSH connection while isolating two notebooks, edits, concurrent r
       { path: "left.ipynb" },
       { path: "right.ipynb" },
     ]);
+    await act(async () => {
+      tabs.open("third.ipynb", 1, false);
+    });
+    expect(tabs.selected).toEqual(["left.ipynb", "third.ipynb"]);
+    await act(async () => {
+      tabs.open("third.ipynb", 0, true);
+    });
+    expect(tabs.selected).toEqual(["third.ipynb", "right.ipynb"]);
+    await act(async () => {
+      await tabs.close("third.ipynb");
+    });
+    expect(tabs.selected).toEqual(["left.ipynb", "right.ipynb"]);
+    expect(editors[1].document?.content.cells[0].source).toBe("draft right");
+    expect(
+      request.mock.calls.filter(([url]) => url.includes("/contents?")),
+    ).toHaveLength(3);
     let first!: Promise<boolean>;
     await act(async () => {
       first = editors[0].runCell(0);
@@ -142,7 +161,7 @@ it("shares one SSH connection while isolating two notebooks, edits, concurrent r
     expect(editors[0].hasKernel).toBe(true);
     confirm.mockReturnValue(true);
     await act(async () => {
-      expect(await editors[1].closeNotebook()).toBe(true);
+      expect(await tabs.close("right.ipynb")).toBe(true);
     });
     expect(editors[1].document).toBeNull();
     expect(editors[0].document?.content.cells[0]).toMatchObject({
@@ -210,16 +229,18 @@ it("routes keyboard saves and agent context to the focused notebook while keepin
         };
       return {};
     });
-  let slots!: ReturnType<typeof useJupyterNotebooks>;
-  const move = vi.fn();
+  let tabs!: ReturnType<typeof useNotebookTabs>;
+  let slots!: NotebookWorkspace[];
   function Probe({ focused }: { focused: 0 | 1 }) {
-    slots = useJupyterNotebooks("keyboard");
+    tabs = useNotebookTabs("keyboard");
+    slots = tabs.selected.map((path) => tabs.workspace(path));
     return createElement(
       ProjectSyncContext.Provider,
       { value: project },
+      tabs.controllers,
       createElement(JupyterProjectSync, {
         workspace: slots[focused],
-        otherWorkspace: slots[focused === 0 ? 1 : 0],
+        otherWorkspaces: [slots[focused === 0 ? 1 : 0]],
         visible: true,
       }),
       ...slots.map((workspace, i) =>
@@ -227,9 +248,6 @@ it("routes keyboard saves and agent context to the focused notebook while keepin
           key: i,
           workspace,
           active: true,
-          onSelect: () => {},
-          onOpenBeside: move,
-          children: null,
         }),
       ),
     );
@@ -243,10 +261,8 @@ it("routes keyboard saves and agent context to the focused notebook while keepin
       });
     });
     await act(async () => {
-      await Promise.all([
-        slots[0].openNotebook("left.ipynb"),
-        slots[1].openNotebook("right.ipynb"),
-      ]);
+      tabs.open("left.ipynb", 0, false);
+      tabs.open("right.ipynb", 1, false);
     });
     await act(async () => {
       slots[0].editCell(0, "left draft");
@@ -278,14 +294,7 @@ it("routes keyboard saves and agent context to the focused notebook while keepin
       await project.prepare();
     });
     expect(saved).toEqual(["right.ipynb", "left.ipynb"]);
-    await act(async () =>
-      host
-        .querySelectorAll<HTMLButtonElement>(
-          '[aria-label="Открыть ноутбук в соседней колонке"]',
-        )[1]
-        .click(),
-    );
-    expect(move).toHaveBeenCalledWith("right.ipynb");
+    expect(host.querySelector(".jupyter-document-tabs")).toBeNull();
   } finally {
     await act(async () => root.unmount());
     host.remove();
@@ -316,13 +325,16 @@ it("keeps the Jupyter directory when column focus changes and offers both open t
           : [{ type: "directory", path: "reports", name: "reports" }],
       };
     });
-  let slots!: ReturnType<typeof useJupyterNotebooks>;
+  let tabs!: ReturnType<typeof useNotebookTabs>;
+  let slots!: NotebookWorkspace[];
   function Probe({ focused }: { focused: 0 | 1 }) {
-    slots = useJupyterNotebooks("files");
+    tabs = useNotebookTabs("files");
+    slots = tabs.selected.map((path) => tabs.workspace(path));
     return createElement(JupyterDirectory, {
       workspace: slots[focused],
       onConnect: () => {},
       onOpened: () => {},
+      onOpenFile: vi.fn(),
       onOpenNotebook: current,
       onOpenBeside: beside,
       filter: "",

@@ -1,17 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { connectionPath } from "./useJupyterNotebook";
-import type { NotebookWorkspace } from "./useJupyterNotebook";
 import type { JupyterEntry, JupyterNotebookModel } from "../../shared/jupyter";
 import { prepareSearchQuery } from "../../shared/search-relevance";
 import {
   notebookNameResult,
   notebookCellResults,
 } from "../../shared/notebook-search";
-import type {
-  NotebookSearchTarget,
-  SearchResult,
-} from "../../shared/workspace-search";
+import type { SearchResult } from "../../shared/workspace-search";
 import { sourceText } from "../../shared/notebook-cells";
 
 export interface NotebookDirectoryListing {
@@ -24,10 +20,10 @@ export interface NotebookSearchContext {
   document: JupyterNotebookModel | null;
   cellKeys: string[];
   dirty: boolean;
-  otherDocument?: Pick<
+  otherDocuments?: Pick<
     NotebookSearchContext,
     "document" | "cellKeys" | "dirty"
-  >;
+  >[];
   directory?: NotebookDirectoryListing;
 }
 
@@ -47,7 +43,7 @@ export function searchNotebooks(context: NotebookSearchContext, query: string) {
       );
     }
     const openPaths = new Set<string>();
-    for (const draft of [context, context.otherDocument]) {
+    for (const draft of [context, ...(context.otherDocuments ?? [])]) {
       const doc = draft?.document;
       if (!draft || !doc || openPaths.has(doc.path)) continue;
       openPaths.add(doc.path);
@@ -83,23 +79,6 @@ export function searchNotebooks(context: NotebookSearchContext, query: string) {
     items.push(result);
   }
   return { items, more: false };
-}
-
-export async function openNotebookSearchResult(
-  workspace: NotebookWorkspace,
-  target: NotebookSearchTarget,
-) {
-  if (target.connectionId !== workspace.connection?.id)
-    throw new Error("Подключение Jupyter изменилось. Повторите поиск.");
-  if (target.path === workspace.document?.path) return;
-  if (workspace.dirty)
-    throw new Error(
-      "Сохраните изменения в открытом ноутбуке перед переходом к другому.",
-    );
-  if (!(await workspace.openNotebook(target.path)))
-    throw new Error(
-      "Не удалось открыть найденный ноутбук. Проверьте подключение и доступ к файлу.",
-    );
 }
 
 type RemoteResults = { items: SearchResult[]; incomplete: boolean };
@@ -150,7 +129,9 @@ export function useNotebookSearch(
       target.kind !== "notebook" ||
       target.connectionId !== connectionId ||
       target.path === openPath ||
-      target.path === context?.otherDocument?.document?.path ||
+      context?.otherDocuments?.some(
+        (draft) => draft.document?.path === target.path,
+      ) ||
       known.has(result.key)
     )
       continue;

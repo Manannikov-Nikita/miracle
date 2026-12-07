@@ -3,6 +3,7 @@ import { mkdtemp, rm, stat } from "node:fs/promises";
 import { isIP } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { Agent, request, WebSocket } from "undici";
 import { z } from "zod";
@@ -73,12 +74,19 @@ export function contentsPath(path: string) {
   const parts = path ? path.split("/") : [];
   if (
     path.length > 4096 ||
+    /[\uD800-\uDFFF]/u.test(path) ||
     parts.some(
       (p) => !p || p === "." || p === ".." || /[\\\x00-\x1f\x7f]/.test(p),
     )
   )
     throw problem(400, "Некорректный путь в каталоге Jupyter.");
-  return ["api/contents", ...parts.map(encodeURIComponent)].join("/");
+  const encoded = parts.map((part) => {
+    // Jupyter matches its action routes before decoding the file path.
+    if (part === "checkpoints") return "%63heckpoints";
+    if (part === "trust") return "%74rust";
+    return encodeURIComponent(part);
+  });
+  return ["api/contents", ...encoded].join("/");
 }
 
 export function sshForwardArgs(
@@ -136,7 +144,6 @@ export async function openJupyterTunnel(input: ConnectionInput) {
   const dispatcher = new Agent({
     connect: { socketPath },
     allowH2: false,
-    maxResponseSize: JUPYTER_MAX_BYTES,
     webSocket: { maxPayloadSize: JUPYTER_MAX_BYTES },
   });
   let stopped = false;
@@ -163,6 +170,50 @@ export async function openJupyterTunnel(input: ConnectionInput) {
   const headers: Record<string, string> = input.token
     ? { authorization: "token " + input.token }
     : {};
+  const unreadable = () =>
+    problem(
+      422,
+      "Не удалось прочитать ответ Jupyter через SSH. Проверьте URL, порт и доступность сервера.",
+    );
+  async function send(
+    path: string,
+    method: "GET" | "POST" | "DELETE" | "PUT",
+    data: unknown,
+    signal: AbortSignal,
+  ) {
+    if (stopped) throw sshFailed();
+    const response = await request(new URL(path, base), {
+      method,
+      dispatcher,
+      signal,
+      headersTimeout: 45_000,
+      bodyTimeout: 45_000,
+      headers:
+        data === undefined
+          ? headers
+          : { ...headers, "content-type": "application/json" },
+      body: data === undefined ? undefined : JSON.stringify(data),
+    });
+    if (response.statusCode >= 200 && response.statusCode < 300)
+      return response;
+    await response.body.dump({ limit: 1, signal }).catch(() => {});
+    if ([401, 403].includes(response.statusCode))
+      throw problem(
+        422,
+        "Jupyter отклонил запрос. Проверьте токен и права на пользовательский сервер.",
+      );
+    if (response.statusCode === 404)
+      throw problem(
+        404,
+        "Ресурс Jupyter не найден. Проверьте путь к серверу или файлу.",
+      );
+    throw problem(
+      422,
+      "Jupyter вернул HTTP " +
+        response.statusCode +
+        ". Проверьте базовый URL и состояние сервера.",
+    );
+  }
   return {
     serverKey: JSON.stringify([input.sshHost, input.sshPort, base.href]),
     close,
@@ -172,66 +223,40 @@ export async function openJupyterTunnel(input: ConnectionInput) {
       data?: unknown,
       read?: JupyterReadOptions,
     ) {
-      if (stopped) throw sshFailed();
-      const url = new URL(path, base);
+      const signal = read?.signal ?? AbortSignal.timeout(45_000);
       try {
-        const response = await request(url, {
-          method,
-          dispatcher,
-          signal: read?.signal ?? AbortSignal.timeout(45_000),
-          headers:
-            data === undefined
-              ? headers
-              : { ...headers, "content-type": "application/json" },
-          body: data === undefined ? undefined : JSON.stringify(data),
-        });
-        if (response.statusCode < 200 || response.statusCode >= 300) {
-          await response.body.dump(
-            read ? { limit: 1, signal: read.signal } : undefined,
-          );
-          if ([401, 403].includes(response.statusCode))
-            throw problem(
-              422,
-              "Jupyter отклонил запрос. Проверьте токен и права на пользовательский сервер.",
-            );
-          if (response.statusCode === 404)
-            throw problem(
-              404,
-              "Ресурс Jupyter не найден. Проверьте путь к серверу или файлу.",
-            );
-          throw problem(
-            422,
-            "Jupyter вернул HTTP " +
-              response.statusCode +
-              ". Проверьте базовый URL и состояние сервера.",
-          );
-        }
+        const response = await send(path, method, data, signal);
         if (response.statusCode === 204) {
           await response.body.dump();
           return null;
         }
-        if (!read) return await response.body.json();
+        const maxBytes = read?.maxBytes ?? JUPYTER_MAX_BYTES;
         const tooLarge = () =>
-          problem(413, "Ответ Jupyter превышает ограничение поиска.");
-        if (Number(response.headers["content-length"]) > read.maxBytes) {
-          await response.body.dump({ limit: 1, signal: read.signal });
+          problem(413, "Ответ Jupyter превышает допустимый размер.");
+        if (Number(response.headers["content-length"]) > maxBytes) {
+          await response.body.dump({ limit: 1, signal }).catch(() => {});
           throw tooLarge();
         }
         let length = 0;
         const chunks: Buffer[] = [];
         for await (const chunk of response.body) {
           length += chunk.length;
-          read.onBytes(chunk.length);
-          if (length > read.maxBytes) throw tooLarge();
+          read?.onBytes(chunk.length);
+          if (length > maxBytes) throw tooLarge();
           chunks.push(chunk);
         }
         return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
       } catch (error) {
         if (error instanceof Error && "statusCode" in error) throw error;
-        throw problem(
-          422,
-          "Не удалось прочитать ответ Jupyter через SSH. Проверьте URL, порт и доступность сервера.",
-        );
+        throw unreadable();
+      }
+    },
+    async download(path: string, signal: AbortSignal): Promise<Readable> {
+      try {
+        return (await send(path, "GET", undefined, signal)).body;
+      } catch (error) {
+        if (error instanceof Error && "statusCode" in error) throw error;
+        throw unreadable();
       }
     },
     channels(path: string) {

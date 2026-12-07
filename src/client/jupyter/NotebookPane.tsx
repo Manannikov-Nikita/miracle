@@ -5,19 +5,9 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type ReactNode,
   type KeyboardEvent as ReactKeyboardEvent,
-  type DragEventHandler,
 } from "react";
-import {
-  Code,
-  Columns,
-  Notebook,
-  PencilSimple,
-  Play,
-  Plus,
-  X,
-} from "@phosphor-icons/react";
+import { PencilSimple, Play, Plus } from "@phosphor-icons/react";
 import { EditorView } from "@codemirror/view";
 import {
   resolveSearchMatch,
@@ -42,21 +32,15 @@ import "./notebook.css";
 export function NotebookPane({
   workspace,
   active,
-  onSelect,
-  onOpenBeside,
-  onTabDragStart,
-  onClosed,
-  children,
+  focusOnOpen = true,
+  onOpenNotebook,
   searchNavigation,
   onSearchHandled,
 }: {
   workspace: NotebookWorkspace;
   active: boolean;
-  onSelect: (notebook: boolean) => void;
-  onOpenBeside?: (path: string) => void;
-  onTabDragStart?: DragEventHandler<HTMLButtonElement>;
-  onClosed?: () => void;
-  children: ReactNode;
+  focusOnOpen?: boolean;
+  onOpenNotebook?: (path: string) => void;
   searchNavigation?: NotebookSearchNavigation;
   onSearchHandled?: (requestId: string, missing: boolean) => void;
 }) {
@@ -66,57 +50,10 @@ export function NotebookPane({
     helpTrigger.current = window.document.activeElement as HTMLElement | null;
     setHelp(true);
   };
-  const { document, connection, dirty, busy, error } = workspace;
+  const { document, connection, busy, error } = workspace;
   const readOnly = document?.writable === false;
   return (
     <div className="jupyter-editor-stack">
-      {document && (
-        <div
-          className="jupyter-document-tabs"
-          role="group"
-          aria-label="Редакторы"
-        >
-          <button
-            type="button"
-            aria-pressed={!active}
-            onClick={() => onSelect(false)}
-          >
-            <Code size={14} /> Файлы и SQL
-          </button>
-          <button
-            type="button"
-            aria-pressed={active}
-            onClick={() => onSelect(true)}
-            draggable={!!onTabDragStart}
-            onDragStart={onTabDragStart}
-            title={document.path}
-          >
-            <Notebook size={14} />
-            <span>{document.name}</span>
-            {dirty && <i aria-label="Есть несохранённые изменения">●</i>}
-          </button>
-          {onOpenBeside && (
-            <IconButton
-              label="Открыть ноутбук в соседней колонке"
-              onClick={() => onOpenBeside(document.path)}
-            >
-              <Columns size={14} />
-            </IconButton>
-          )}
-          <IconButton
-            label="Закрыть ноутбук"
-            disabled={!!busy}
-            onClick={async () => {
-              if (await workspace.closeNotebook()) onClosed?.();
-            }}
-          >
-            <X size={14} />
-          </IconButton>
-        </div>
-      )}
-      <div className="jupyter-sql-host" hidden={active}>
-        {children}
-      </div>
       {document && active && connection && (
         <section
           className="jupyter-notebook"
@@ -178,6 +115,8 @@ export function NotebookPane({
             key={connection.id + ":" + document.path}
             workspace={workspace}
             onHelp={openHelp}
+            focusOnOpen={focusOnOpen}
+            onOpenNotebook={onOpenNotebook}
             searchNavigation={searchNavigation}
             onSearchHandled={onSearchHandled}
           />
@@ -209,6 +148,8 @@ export function NotebookPane({
 interface NotebookCellsProps {
   workspace: NotebookWorkspace;
   onHelp: () => void;
+  focusOnOpen: boolean;
+  onOpenNotebook?: (path: string) => void;
   searchNavigation?: NotebookSearchNavigation;
   onSearchHandled?: (requestId: string, missing: boolean) => void;
 }
@@ -218,6 +159,8 @@ type ClipboardCommand = "copy" | "cut" | "pasteBefore" | "pasteAfter";
 function NotebookCells({
   workspace,
   onHelp,
+  focusOnOpen,
+  onOpenNotebook,
   searchNavigation,
   onSearchHandled,
 }: NotebookCellsProps) {
@@ -231,7 +174,7 @@ function NotebookCells({
     index: number;
     edit: boolean;
     range?: { start: number; end: number };
-  } | null>({ index: 0, edit: false });
+  } | null>(focusOnOpen ? { index: 0, edit: false } : null);
   const group = useRef<HTMLDivElement>(null);
   const pendingClipboard = useRef<{
     key: string;
@@ -240,9 +183,13 @@ function NotebookCells({
   const pendingDelete = useRef<{ key: string; time: number } | null>(null);
   const latest = useRef(workspace);
   latest.current = workspace;
-  const openLinkedNotebook = useCallback((path: string) => {
-    void latest.current.openNotebook(path);
-  }, []);
+  const openLinkedNotebook = useCallback(
+    (path: string) => {
+      if (onOpenNotebook) onOpenNotebook(path);
+      else void latest.current.openNotebook(path);
+    },
+    [onOpenNotebook],
+  );
   const markdownLocation = {
     path: notebook.path,
     connectionId: workspace.connection!.id,

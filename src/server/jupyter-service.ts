@@ -1,8 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import type {
-  JupyterConnectionInput,
-  JupyterKernelSpec,
+import {
+  MAX_JUPYTER_TEXT_FILE_BYTES,
+  type JupyterConnectionInput,
+  type JupyterEntry,
+  type JupyterFileDocument,
+  type JupyterKernelSpec,
 } from "../shared/jupyter.js";
 import { problem } from "./project-store.js";
 import {
@@ -29,6 +32,34 @@ const contentMetadata = z.object({
   path: z.string(),
   last_modified: z.string().min(1),
 });
+const fileMetadata = contentMetadata.extend({
+  type: z.literal("file"),
+  size: z.number().int().nonnegative().nullish(),
+  writable: z.boolean().optional(),
+});
+const fileModel = fileMetadata.extend({
+  format: z.enum(["text", "base64"]),
+  content: z.string(),
+});
+const nonTextControls = /[\u0000-\u0008\u000b\u000e-\u001f\u007f]/;
+const notText = () =>
+  problem(415, "Редактировать можно только текстовые файлы UTF-8.");
+const rasterSignatures = [
+  ["png", /^89504e470d0a1a0a/],
+  ["jpeg", /^ffd8ff/],
+  ["gif", /^474946383[79]61/],
+  ["webp", /^52494646[0-9a-f]{8}57454250/],
+] as const;
+
+function rasterPreview(bytes: Buffer) {
+  if (bytes.length > 1024 * 1024) return undefined;
+  const header = bytes.subarray(0, 12).toString("hex");
+  const mime = rasterSignatures.find(([, pattern]) =>
+    pattern.test(header),
+  )?.[0];
+  return mime && `data:image/${mime};base64,${bytes.toString("base64")}`;
+}
+
 const kernelUrl = (id: string) => "api/kernels/" + encodeURIComponent(id);
 
 interface Kernel {
@@ -168,6 +199,141 @@ export class JupyterService {
   getContents(connectionId: string, path: string) {
     return this.connection(connectionId).tunnel.json(contentsPath(path));
   }
+  async openFile(
+    connectionId: string,
+    path: string,
+  ): Promise<JupyterFileDocument> {
+    const { tunnel } = this.connection(connectionId);
+    const target = contentsPath(path);
+    const metadata = fileMetadata.safeParse(
+      await tunnel.json(target + "?content=0"),
+    );
+    if (!metadata.success || metadata.data.path !== path)
+      throw problem(415, "Jupyter не вернул данные обычного файла.");
+    const name = path.split("/").at(-1)!;
+    const size = metadata.data.size ?? null;
+    const large = {
+      kind: "large" as const,
+      path,
+      name,
+      size,
+      lastModified: metadata.data.last_modified,
+    };
+    if (size !== null && size > MAX_JUPYTER_TEXT_FILE_BYTES) return large;
+    let response: unknown;
+    try {
+      response = await tunnel.json(target + "?content=1&type=file");
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        "statusCode" in error &&
+        error.statusCode === 413
+      )
+        return large;
+      throw error;
+    }
+    const result = fileModel.safeParse(response);
+    if (!result.success || result.data.path !== path)
+      throw problem(422, "Jupyter вернул некорректное содержимое файла.");
+    const model = result.data;
+    const bytes = Buffer.from(
+      model.content,
+      model.format === "base64" ? "base64" : "utf8",
+    );
+    const info = {
+      ...large,
+      size: model.size ?? size ?? bytes.length,
+      lastModified: model.last_modified,
+    };
+    if (
+      bytes.length > MAX_JUPYTER_TEXT_FILE_BYTES ||
+      info.size > MAX_JUPYTER_TEXT_FILE_BYTES
+    )
+      return info;
+    if (model.format !== "text" || nonTextControls.test(model.content)) {
+      const imagePreview = rasterPreview(bytes);
+      return { ...info, kind: "binary", imagePreview };
+    }
+    return {
+      ...info,
+      kind: "text",
+      content: model.content,
+      writable: model.writable ?? metadata.data.writable ?? false,
+    };
+  }
+  async createFile(connectionId: string, path: string): Promise<JupyterEntry> {
+    const item = this.connection(connectionId);
+    const target = contentsPath(path);
+    return this.updateContents(item, path, async () => {
+      try {
+        await item.tunnel.json(target + "?content=0");
+        throw problem(409, "Файл с таким именем уже существует в Jupyter.");
+      } catch (error) {
+        if (!(
+          error instanceof Error &&
+          "statusCode" in error &&
+          error.statusCode === 404
+        ))
+          throw error;
+      }
+      const type = path.endsWith(".ipynb") ? "notebook" : "file";
+      const model =
+        type === "file"
+          ? { type, format: "text", content: "" }
+          : {
+              type,
+              format: "json",
+              content: {
+                nbformat: 4,
+                nbformat_minor: 5,
+                cells: [],
+                metadata: {},
+              },
+            };
+      const saved = contentMetadata.parse(
+        await item.tunnel.json(target, "PUT", model),
+      );
+      if (saved.path !== path)
+        throw problem(422, "Jupyter вернул неожиданный путь созданного файла.");
+      return { type, path, name: path.split("/").at(-1)! };
+    });
+  }
+  async saveFile(
+    connectionId: string,
+    path: string,
+    content: string,
+    expectedLastModified: string,
+  ) {
+    if (Buffer.byteLength(content) > MAX_JUPYTER_TEXT_FILE_BYTES)
+      throw problem(413, "Текстовый файл превышает 2 МиБ.");
+    if (nonTextControls.test(content) || /[\uD800-\uDFFF]/u.test(content))
+      throw notText();
+    const item = this.connection(connectionId);
+    const target = contentsPath(path);
+    return this.updateContents(item, path, async () => {
+      const previous = await this.openFile(connectionId, path);
+      if (previous.kind !== "text") throw notText();
+      if (!previous.writable)
+        throw problem(403, "Файл Jupyter доступен только для чтения.");
+      if (expectedLastModified !== previous.lastModified)
+        throw problem(
+          409,
+          "Файл изменён на сервере. Откройте его заново перед сохранением.",
+        );
+      const saved = contentMetadata.parse(
+        await item.tunnel.json(target, "PUT", {
+          type: "file",
+          format: "text",
+          content,
+        }),
+      );
+      return { ok: true, lastModified: saved.last_modified };
+    });
+  }
+  downloadFile(connectionId: string, path: string, signal: AbortSignal) {
+    const target = contentsPath(path).replace(/^api\/contents\//, "files/");
+    return this.connection(connectionId).tunnel.download(target, signal);
+  }
   async searchNotebooks(
     connectionId: string,
     query: string,
@@ -213,11 +379,7 @@ export class JupyterService {
         413,
         "Ноутбук с сохранёнными результатами превышает 16 МиБ.",
       );
-    const lockKey = JSON.stringify([item.tunnel.serverKey, path]);
-    if (this.saves.has(lockKey))
-      throw problem(409, "Сохранение ноутбука уже выполняется.");
-    this.saves.add(lockKey);
-    try {
+    return this.updateContents(item, path, async () => {
       const previous = contentMetadata.parse(
         await item.tunnel.json(target + "?content=0"),
       );
@@ -234,6 +396,19 @@ export class JupyterService {
         }),
       );
       return { ok: true, lastModified: saved.last_modified };
+    });
+  }
+  private async updateContents<T>(
+    item: Connection,
+    path: string,
+    update: () => Promise<T>,
+  ) {
+    const lockKey = JSON.stringify([item.tunnel.serverKey, path]);
+    if (this.saves.has(lockKey))
+      throw problem(409, "Изменение файла Jupyter уже выполняется.");
+    this.saves.add(lockKey);
+    try {
+      return await update();
     } finally {
       this.saves.delete(lockKey);
     }

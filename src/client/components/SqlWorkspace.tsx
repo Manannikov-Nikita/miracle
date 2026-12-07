@@ -264,7 +264,12 @@ function SqlColumn({
     !p.columns || placement.secondary.includes(id) === (column === 1);
   const textFiles = shared.textFiles.filter((f) => owns(f.id));
   const sqlTabs = shared.sqlTabs.filter((t) => owns(t.id));
-  const hasOpenDocuments = Boolean(sqlTabs.length || textFiles.length);
+  const documentCount = sqlTabs.length + textFiles.length;
+  const hasOpenDocuments = documentCount > 0;
+  const reportCount = p.columns?.onDocumentCountChange;
+  useEffect(() => {
+    reportCount?.(column, documentCount);
+  }, [reportCount, column, documentCount]);
   const activeId = placement.selected[column];
   const setActiveId = (id: string) => selectDocument(id, column);
   const addTab = () => shared.addTab(column);
@@ -295,6 +300,7 @@ function SqlColumn({
     setActiveId(id);
   }
   useEffect(() => {
+    if (p.columns?.tabHosts) return;
     const node = activeTabRef.current;
     const strip = node?.parentElement;
     if (!node || !strip) return;
@@ -306,7 +312,7 @@ function SqlColumn({
     const observer = new ResizeObserver(reveal);
     observer.observe(strip);
     return () => observer.disconnect();
-  }, [visibleId]);
+  }, [visibleId, Boolean(p.columns?.tabHosts)]);
   const [saving, setSaving] = useState(false);
   const [saveOpen, setSaveOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
@@ -1106,6 +1112,93 @@ function SqlColumn({
     );
   }
   if (!hasOpenDocuments && !exportRequest && !p.columns) return null;
+  const tabHost = p.columns?.tabHosts?.[column];
+  const selectedTabId = p.columns?.notebookActive?.[column]
+    ? undefined
+    : visibleId;
+  const documentTabs = (
+    <>
+      {sqlTabs.map((t) => {
+        const file = files.find((file) => file.id === t.id);
+        const name = file?.name ?? t.name;
+        return (
+          <div
+            key={t.id}
+            ref={t.id === selectedTabId ? activeTabRef : undefined}
+            className={`query-tab ${t.id === selectedTabId ? "active" : ""}${workForId(t.id) ? " agent-work-active" : ""}`}
+          >
+            <button
+              role="tab"
+              aria-selected={t.id === selectedTabId}
+              title={file?.path ?? name}
+              draggable={Boolean(p.columns)}
+              onDragStart={(event) => dragTab(event, t.id)}
+              onClick={() => activateTab(t.id)}
+            >
+              <Code size={13} />
+              <span>{file?.deleted ? `${name} (черновик)` : name}</span>
+              <AgentWorkIndicator work={workForId(t.id)} compact />
+              {runs[t.id]?.status === "running" && <Spinner />}
+              {(file ? file.savedContent !== t.sql : !t.queryId) && (
+                <i className="unsaved-dot" title="Личный черновик" />
+              )}
+            </button>
+            {adjacentAction(t.id, name)}
+            <IconButton
+              label={`Закрыть вкладку ${name}`}
+              disabled={
+                ["running", "cancelling", "paused"].includes(
+                  runs[t.id]?.status || "",
+                ) ||
+                fileSaving.has(t.id) ||
+                Boolean(workForId(t.id))
+              }
+              onClick={() => {
+                if (file) closeProjectFile(file);
+                else void removeEditorTab(t.id);
+              }}
+            >
+              <X size={12} />
+            </IconButton>
+          </div>
+        );
+      })}
+      {textFiles.map((file) => (
+        <div
+          className={`query-tab ${file.id === selectedTabId ? "active" : ""}${workForId(file.id) ? " agent-work-active" : ""}`}
+          key={file.id}
+          ref={file.id === selectedTabId ? activeTabRef : undefined}
+        >
+          <button
+            role="tab"
+            title={file.path}
+            draggable={Boolean(p.columns)}
+            onDragStart={(event) => dragTab(event, file.id)}
+            aria-selected={file.id === selectedTabId}
+            onClick={() => activateTab(file.id)}
+          >
+            <Code size={13} />
+            <span>{file.deleted ? `${file.name} (черновик)` : file.name}</span>
+            <AgentWorkIndicator work={workForId(file.id)} compact />
+            {file.content !== file.savedContent && (
+              <i className="unsaved-dot" title="Есть несохранённые изменения" />
+            )}
+          </button>
+          {adjacentAction(file.id, file.name)}
+          <IconButton
+            label={`Закрыть вкладку ${file.name}`}
+            disabled={fileSaving.has(file.id) || Boolean(workForId(file.id))}
+            onClick={() => closeProjectFile(file)}
+          >
+            <X size={12} />
+          </IconButton>
+        </div>
+      ))}
+      <IconButton label="Новый SQL-файл" onClick={addTab}>
+        <Plus size={15} />
+      </IconButton>
+    </>
+  );
   return (
     <section
       className="sql-workspace"
@@ -1146,110 +1239,33 @@ function SqlColumn({
           </button>
         </div>
       )}
-      <div className="sql-tabs-bar">
-        <div className="query-tabs" role="tablist" aria-label="Файлы и запросы">
-          {sqlTabs.map((t) => {
-            const file = files.find((file) => file.id === t.id);
-            const name = file?.name ?? t.name;
-            return (
-              <div
-                key={t.id}
-                ref={t.id === visibleId ? activeTabRef : undefined}
-                className={`query-tab ${t.id === visibleId ? "active" : ""}${workForId(t.id) ? " agent-work-active" : ""}`}
-              >
-                <button
-                  role="tab"
-                  aria-selected={t.id === visibleId}
-                  title={file?.path ?? name}
-                  draggable={Boolean(p.columns)}
-                  onDragStart={(event) => dragTab(event, t.id)}
-                  onClick={() => activateTab(t.id)}
-                >
-                  <Code size={13} />
-                  <span>{file?.deleted ? `${name} (черновик)` : name}</span>
-                  <AgentWorkIndicator work={workForId(t.id)} compact />
-                  {runs[t.id]?.status === "running" && <Spinner />}
-                  {(file ? file.savedContent !== t.sql : !t.queryId) && (
-                    <i className="unsaved-dot" title="Личный черновик" />
-                  )}
-                </button>
-                {adjacentAction(t.id, name)}
-                <IconButton
-                  label={`Закрыть вкладку ${name}`}
-                  disabled={
-                    ["running", "cancelling", "paused"].includes(
-                      runs[t.id]?.status || "",
-                    ) ||
-                    fileSaving.has(t.id) ||
-                    Boolean(workForId(t.id))
-                  }
-                  onClick={() => {
-                    if (file) closeProjectFile(file);
-                    else void removeEditorTab(t.id);
-                  }}
-                >
-                  <X size={12} />
-                </IconButton>
-              </div>
-            );
-          })}
-          {textFiles.map((file) => (
-            <div
-              className={`query-tab ${file.id === visibleId ? "active" : ""}${workForId(file.id) ? " agent-work-active" : ""}`}
-              key={file.id}
-              ref={file.id === visibleId ? activeTabRef : undefined}
+      {p.columns?.tabHosts ? (
+        tabHost && createPortal(documentTabs, tabHost)
+      ) : (
+        <div className="sql-tabs-bar">
+          <div
+            className="query-tabs"
+            role="tablist"
+            aria-label="Файлы и запросы"
+          >
+            {documentTabs}
+          </div>
+          <div className="sql-pane-controls">
+            <IconButton
+              label="Развернуть редактор"
+              onClick={() => p.onMaximize(column)}
             >
-              <button
-                role="tab"
-                title={file.path}
-                draggable={Boolean(p.columns)}
-                onDragStart={(event) => dragTab(event, file.id)}
-                aria-selected={file.id === visibleId}
-                onClick={() => activateTab(file.id)}
-              >
-                <Code size={13} />
-                <span>
-                  {file.deleted ? `${file.name} (черновик)` : file.name}
-                </span>
-                <AgentWorkIndicator work={workForId(file.id)} compact />
-                {file.content !== file.savedContent && (
-                  <i
-                    className="unsaved-dot"
-                    title="Есть несохранённые изменения"
-                  />
-                )}
-              </button>
-              {adjacentAction(file.id, file.name)}
-              <IconButton
-                label={`Закрыть вкладку ${file.name}`}
-                disabled={
-                  fileSaving.has(file.id) || Boolean(workForId(file.id))
-                }
-                onClick={() => closeProjectFile(file)}
-              >
-                <X size={12} />
-              </IconButton>
-            </div>
-          ))}
-          <IconButton label="Новый SQL-файл" onClick={addTab}>
-            <Plus size={15} />
-          </IconButton>
+              <ArrowsOutSimple size={16} />
+            </IconButton>
+            <IconButton
+              label="Свернуть редактор"
+              onClick={() => p.onCollapse(column)}
+            >
+              <Minus size={16} />
+            </IconButton>
+          </div>
         </div>
-        <div className="sql-pane-controls">
-          <IconButton
-            label="Развернуть редактор"
-            onClick={() => p.onMaximize(column)}
-          >
-            <ArrowsOutSimple size={16} />
-          </IconButton>
-          <IconButton
-            label="Свернуть редактор"
-            onClick={() => p.onCollapse(column)}
-          >
-            <Minus size={16} />
-          </IconButton>
-        </div>
-      </div>
+      )}
       {activeFile && (activeFile.deleted || fileErrors[activeFile.id]) && (
         <div className="query-error" role="alert">
           <ErrorBox>

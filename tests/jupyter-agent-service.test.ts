@@ -54,6 +54,7 @@ async function setup() {
     },
   );
   vi.spyOn(ssh, "openJupyterTunnel").mockResolvedValue({
+    download: vi.fn<ssh.JupyterTunnel["download"]>(),
     json: remote,
     close: async () => {},
     channels: vi.fn<ssh.JupyterTunnel["channels"]>(),

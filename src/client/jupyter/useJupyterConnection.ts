@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useReducer } from "react";
 import type {
+  JupyterCell,
   JupyterConnection,
   JupyterConnectionInput,
 } from "../../shared/jupyter";
@@ -22,6 +23,7 @@ export function useJupyterConnection(workspaceId: string) {
     () => ({
       active: true,
       connection: null as (JupyterConnection & { host: string }) | null,
+      clipboard: null as JupyterCell | null,
       busy: "",
       failure: null as { kind: string; message: string } | null,
     }),
@@ -80,7 +82,10 @@ export function useJupyterConnection(workspaceId: string) {
     });
   }
 
-  async function disconnect(statuses: EditorStatus[]) {
+  async function disconnect(
+    statuses: EditorStatus[],
+    dirtyFiles: readonly string[] = [],
+  ) {
     const id = scope.connection?.id;
     if (
       !id ||
@@ -89,19 +94,23 @@ export function useJupyterConnection(workspaceId: string) {
       statuses.some((status) => status.busy)
     )
       return false;
-    const dirtyPaths = statuses.flatMap((status) =>
+    const dirtyNotebooks = statuses.flatMap((status) =>
       status.dirtyPath ? [status.dirtyPath] : [],
     );
-    if (
-      dirtyPaths.length &&
-      !window.confirm(
-        "Отключиться от Jupyter и закрыть несохранённые ноутбуки?\n" +
-          dirtyPaths.join("\n"),
-      )
-    )
+    const warning = [
+      dirtyNotebooks.length &&
+        "Несохранённые ноутбуки будут закрыты.\n" + dirtyNotebooks.join("\n"),
+      dirtyFiles.length &&
+        "Файлы с несохранёнными правками останутся открытыми для чтения.\n" +
+          dirtyFiles.join("\n"),
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    if (warning && !window.confirm("Отключиться от Jupyter?\n\n" + warning))
       return false;
     return change("disconnect", async () => {
       await drop(id);
+      scope.clipboard = null;
       scope.connection = null;
     });
   }

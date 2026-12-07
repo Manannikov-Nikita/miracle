@@ -15,12 +15,15 @@ import {
   Question,
   SquaresFour,
 } from "@phosphor-icons/react";
+import { startPaneTabDrag } from "./WorkspaceColumn";
 import type { ExplorerKind } from "./Explorer";
 import { Brand, IconButton } from "./UI";
 import { PANES_BY_MODE, type Pane, type PaneMode } from "../workspace-panes";
 
 export default function WorkspaceRail({
   mode,
+  visibleCanvasKinds,
+  viewMode,
   explorer,
   connectionCount,
   gitControl,
@@ -36,6 +39,8 @@ export default function WorkspaceRail({
   onSearch,
 }: {
   mode: PaneMode;
+  viewMode?: PaneMode | "";
+  visibleCanvasKinds?: ("board" | "presentation")[];
   explorer: ExplorerKind | null;
   connectionCount: number;
   gitControl?: ReactNode;
@@ -72,7 +77,7 @@ export default function WorkspaceRail({
             </DropdownMenu.Label>
             <DropdownMenu.Separator />
             <DropdownMenu.RadioGroup
-              value={mode}
+              value={viewMode ?? mode}
               onValueChange={(value) => onSelectMode(value as PaneMode)}
               aria-label="Вид рабочей области"
             >
@@ -155,10 +160,14 @@ export default function WorkspaceRail({
         ).map(([pane, label, Icon]) => (
           <IconButton
             key={pane}
+            draggable
+            onDragStart={(event) => startPaneTabDrag(event.dataTransfer, pane)}
             label={label}
             aria-pressed={
-              PANES_BY_MODE[mode].includes(pane) ||
-              (pane === "sql" && PANES_BY_MODE[mode].includes("secondary"))
+              pane !== "sql" && visibleCanvasKinds
+                ? visibleCanvasKinds.includes(pane)
+                : PANES_BY_MODE[mode].includes(pane) ||
+                  (pane === "sql" && PANES_BY_MODE[mode].includes("secondary"))
             }
             onClick={() => onTogglePane(pane)}
           >

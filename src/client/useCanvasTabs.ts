@@ -1,0 +1,287 @@
+import {
+  useMemo,
+  useRef,
+  useReducer,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
+import type { BoardKind, BoardSummary } from "../shared/types";
+import { api } from "./api";
+import {
+  canvasSlots,
+  isCanvasSlot,
+  otherCanvasSlot,
+  putCanvasTab,
+  readCanvasTabs,
+  removeCanvasTab,
+  saveCanvasTabs,
+  targetCanvasSlot,
+  type CanvasSlot,
+  type CanvasTab,
+  type CanvasTabs,
+} from "./canvas-tabs";
+import {
+  orderedPanes,
+  PANES_BY_MODE,
+  selectPaneMode,
+  type PaneMode,
+  panesInTabGroup,
+  placePaneTab,
+  setPaneVisible,
+  type Pane,
+  type PaneView,
+} from "./workspace-panes";
+
+export function useCanvasTabs(
+  workspaceId: string,
+  view: PaneView,
+  setView: Dispatch<SetStateAction<PaneView>>,
+) {
+  const scope = useMemo(
+    () => ({
+      layout: readCanvasTabs(workspaceId),
+      catalog: new Map<BoardKind, BoardSummary[]>(),
+    }),
+    [workspaceId],
+  );
+  const latestScope = useRef(scope);
+  latestScope.current = scope;
+  const [, refresh] = useReducer((n: number) => n + 1, 0);
+  const persist = (layout: CanvasTabs) => {
+    if (layout === scope.layout || latestScope.current !== scope) return;
+    scope.layout = layout;
+    if (workspaceId) saveCanvasTabs(workspaceId, layout);
+    refresh();
+  };
+  const visible = orderedPanes(view);
+  function activeKind(slot: CanvasSlot) {
+    return (
+      scope.layout.tabs.find((tab) => tab.id === scope.layout.selected[slot])
+        ?.kind ?? scope.layout.library[slot]
+    );
+  }
+  function preferred(kind: BoardKind) {
+    const { tabs, selected } = scope.layout;
+    const visibleSlots = visible.filter(isCanvasSlot);
+    if (view.focusedPane && isCanvasSlot(view.focusedPane))
+      visibleSlots.unshift(view.focusedPane);
+    for (const slot of [...visibleSlots, ...canvasSlots]) {
+      const tab = tabs.find(
+        (tab) => tab.id === selected[slot] && tab.kind === kind,
+      );
+      if (tab) return tab;
+    }
+    return tabs.find((tab) => tab.kind === kind);
+  }
+  function librarySlot(kind: BoardKind) {
+    return canvasSlots.find((slot) => scope.layout.library[slot] === kind);
+  }
+  function defaultSlot(kind: BoardKind) {
+    const existing = preferred(kind)?.slot ?? librarySlot(kind);
+    if (existing) return existing;
+    const focused = view.focusedPane;
+    if (focused && isCanvasSlot(focused)) return focused;
+    return kind;
+  }
+  function show(slot: CanvasSlot) {
+    setView((current) => ({
+      ...setPaneVisible(current, slot, true),
+      focusedPane: slot,
+    }));
+  }
+  function openDocument(
+    doc: Pick<BoardSummary, "id" | "name">,
+    kind: BoardKind,
+    origin: CanvasSlot,
+  ) {
+    const slot =
+      scope.layout.tabs.find((tab) => tab.id === doc.id)?.slot ?? origin;
+    persist(putCanvasTab(scope.layout, doc, kind, slot));
+    show(slot);
+  }
+  function changed(
+    doc: BoardSummary,
+    kind: BoardKind,
+    slot: CanvasSlot,
+    pinned?: string,
+  ) {
+    const layout = scope.layout;
+    if (pinned) {
+      const tab = layout.tabs.find((item) => item.id === pinned);
+      if (tab && doc.id === pinned && tab.name !== doc.name)
+        persist({
+          ...layout,
+          tabs: layout.tabs.map((item) =>
+            item.id === pinned ? { ...item, name: doc.name } : item,
+          ),
+        });
+    } else if (layout.library[slot] === kind) {
+      persist(
+        putCanvasTab(layout, doc, kind, slot, layout.selected[slot] === null),
+      );
+    }
+  }
+  function requestLibrary(kind: BoardKind, slot: CanvasSlot) {
+    const layout = scope.layout;
+    const library = { ...layout.library };
+    for (const previous of canvasSlots)
+      if (library[previous] === kind) delete library[previous];
+    library[slot] = kind;
+    persist({
+      ...layout,
+      library,
+      selected: { ...layout.selected, [slot]: null },
+    });
+  }
+  async function open(kind: BoardKind, id?: string, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const slot = defaultSlot(kind);
+    const tab = id
+      ? scope.layout.tabs.find((item) => item.id === id && item.kind === kind)
+      : preferred(kind);
+    if (tab) {
+      openDocument(tab, kind, tab.slot);
+    } else if (id) {
+      let doc = scope.catalog.get(kind)?.find((item) => item.id === id);
+      if (!doc) {
+        const list = await api<BoardSummary[]>(
+          kind === "board" ? "/api/boards" : "/api/boards?kind=presentation",
+          { signal },
+        );
+        signal?.throwIfAborted();
+        if (scope !== latestScope.current)
+          throw new DOMException("Рабочая область изменилась.", "AbortError");
+        doc = list.find((item) => item.id === id);
+      }
+      if (!doc) throw new Error("Документ больше не доступен.");
+      openDocument(doc, kind, slot);
+    } else {
+      requestLibrary(kind, slot);
+      show(slot);
+    }
+  }
+  function toggle(kind: BoardKind) {
+    const active = visible.find(
+      (p) => isCanvasSlot(p) && activeKind(p) === kind,
+    );
+    if (active) setView((current) => setPaneVisible(current, active, false));
+    else {
+      const tab = preferred(kind);
+      const slot = tab?.slot ?? defaultSlot(kind);
+      if (tab) persist(putCanvasTab(scope.layout, tab, kind, slot));
+      else requestLibrary(kind, slot);
+      setView((current) => setPaneVisible(current, slot, true));
+    }
+  }
+  function hideEmptySlot(current: PaneView, slot: CanvasSlot) {
+    if (
+      scope.layout.tabs.some((item) => item.slot === slot) ||
+      scope.layout.library[slot]
+    )
+      return current;
+    if (orderedPanes(current).includes(slot))
+      return setPaneVisible(current, slot, false);
+    return current;
+  }
+  function close(id: string) {
+    const old = scope.layout.tabs.find((tab) => tab.id === id);
+    if (!old) return;
+    persist(removeCanvasTab(scope.layout, id));
+    setView((current) => hideEmptySlot(current, old.slot));
+  }
+  function drop(
+    kind: BoardKind,
+    target: Pane,
+    edge?: "left" | "right",
+    explicit?: CanvasTab,
+  ) {
+    const doc = explicit ?? preferred(kind);
+    const source = doc?.slot ?? defaultSlot(kind);
+    const slot = targetCanvasSlot(view, target, source, edge);
+    if (doc) persist(putCanvasTab(scope.layout, doc, kind, slot));
+    else requestLibrary(kind, slot);
+    setView((current) => {
+      const next = placePaneTab(current, slot, target, edge);
+      return slot === source ? next : hideEmptySlot(next, source);
+    });
+  }
+  function beside(tab: CanvasTab) {
+    const source = visible.find((p) =>
+      panesInTabGroup(view, p).includes(tab.slot),
+    );
+    const sibling = visible.find((p) => p !== source);
+    if (sibling) drop(tab.kind, sibling, undefined, tab);
+    else if (source) drop(tab.kind, source, "right", tab);
+    else openDocument(tab, tab.kind, tab.slot);
+  }
+  function showPair() {
+    const board = preferred("board"),
+      deck = preferred("presentation");
+    const boardSlot =
+      board?.slot ?? otherCanvasSlot(deck?.slot ?? "presentation");
+    const deckSlot = otherCanvasSlot(boardSlot);
+    if (board) persist(putCanvasTab(scope.layout, board, "board", boardSlot));
+    else requestLibrary("board", boardSlot);
+    if (deck)
+      persist(putCanvasTab(scope.layout, deck, "presentation", deckSlot));
+    else requestLibrary("presentation", deckSlot);
+    setView((current) => ({
+      ...current,
+      mode: "board-presentation",
+      reversed: boardSlot === "presentation",
+      focusedPane: boardSlot,
+      tabGroups: current.tabGroups?.filter(
+        (tabs) => !(tabs.includes("board") && tabs.includes("presentation")),
+      ),
+    }));
+  }
+  function modeFor(panes: readonly (Pane | undefined)[]) {
+    if (new Set(panes).size !== panes.length) return;
+    return (Object.keys(PANES_BY_MODE) as PaneMode[]).find(
+      (mode) =>
+        PANES_BY_MODE[mode].length === panes.length &&
+        PANES_BY_MODE[mode].every((p) => panes.includes(p)),
+    );
+  }
+  function preset(mode: PaneMode, reset = false) {
+    if (mode === "board-presentation") {
+      showPair();
+      return;
+    }
+    const panes = PANES_BY_MODE[mode];
+    const kind = panes.find(isCanvasSlot);
+    let nextMode: PaneMode = mode;
+    if (kind) {
+      const doc = preferred(kind);
+      const slot = doc?.slot ?? defaultSlot(kind);
+      if (doc) persist(putCanvasTab(scope.layout, doc, kind, slot));
+      else requestLibrary(kind, slot);
+      nextMode = modeFor(panes.map((p) => (p === kind ? slot : p))) ?? mode;
+    }
+    setView((current) =>
+      reset
+        ? { mode: nextMode, focusedPane: PANES_BY_MODE[nextMode][0] ?? null }
+        : selectPaneMode(current, nextMode),
+    );
+  }
+  const visibleMode = modeFor(
+    visible.map((p) => (isCanvasSlot(p) ? activeKind(p) : p)),
+  );
+  return {
+    layout: scope.layout,
+    showPair,
+    preset,
+    visibleMode,
+    activeKind,
+    preferred,
+    open,
+    openDocument,
+    changed,
+    close,
+    drop,
+    beside,
+    toggle,
+    setCatalog: (kind: BoardKind, entries: BoardSummary[]) =>
+      scope.catalog.set(kind, entries),
+  };
+}

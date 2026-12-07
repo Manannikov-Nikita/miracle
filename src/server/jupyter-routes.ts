@@ -5,6 +5,7 @@ import { JupyterService } from "./jupyter-service.js";
 import { createJupyterAgentService } from "./jupyter-agent.js";
 
 const pathInput = z.string().max(4096);
+const filePath = pathInput.min(1);
 const notebookPath = pathInput.refine(
   (path) => path.endsWith(".ipynb"),
   "Выберите файл .ipynb.",
@@ -38,6 +39,43 @@ export function registerJupyterRoutes(
     const { id } = params(req),
       { path } = z.object({ path: pathInput.default("") }).parse(req.query);
     return runtime.getContents(id, path);
+  });
+  app.get(base + "/files", async (req) => {
+    const { id } = params(req);
+    const { path } = z.object({ path: filePath }).parse(req.query);
+    return runtime.openFile(id, path);
+  });
+  app.post(base + "/files", async (req) => {
+    const { id } = params(req);
+    const { path } = z.object({ path: filePath }).parse(req.body);
+    return runtime.createFile(id, path);
+  });
+  app.put(base + "/files", { bodyLimit: JUPYTER_MAX_BYTES }, async (req) => {
+    const { id } = params(req);
+    const { path, content, expectedLastModified } = z
+      .object({
+        path: filePath,
+        content: z.string(),
+        expectedLastModified: z.string().min(1).max(128),
+      })
+      .parse(req.body);
+    return runtime.saveFile(id, path, content, expectedLastModified);
+  });
+  app.get(base + "/files/download", async (req, reply) => {
+    const { id } = params(req);
+    const { path } = z.object({ path: filePath }).parse(req.query);
+    const controller = new AbortController();
+    reply.raw.once("close", () => controller.abort());
+    const asset = await runtime.downloadFile(id, path, controller.signal);
+    const name = encodeURIComponent(path.split("/").at(-1)!).replace(
+      /['()*]/g,
+      (char) => "%" + char.charCodeAt(0).toString(16).toUpperCase(),
+    );
+    return reply
+      .header("Content-Disposition", "attachment; filename*=UTF-8''" + name)
+      .header("X-Content-Type-Options", "nosniff")
+      .type("application/octet-stream")
+      .send(asset);
   });
   app.get(base + "/search", async (req, reply) => {
     const { id } = params(req);
