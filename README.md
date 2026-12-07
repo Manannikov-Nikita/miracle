@@ -12,7 +12,9 @@ Miracle работает на вашем компьютере и открыва�
 
 **English:** Miracle is a personal local SQL workspace for ClickHouse and Trino. Run queries and turn result snapshots into charts, tables, and notes on boards and presentation slides. It serves a Russian-language browser interface on loopback, stores its workspace in SQLite, and ships with its own runtime.
 
-**В версии 0.18.0** можно открыть JupyterLab или личный сервер JupyterHub по SSH. Удалённые ноутбуки видны рядом с файлами проекта. Выберите ядро Conda и запустите Python на сервере. Перетащите вывод на доску. Таблица Pandas станет редактируемой, график Plotly сохранит интерактивность, а рисунок Matplotlib появится как изображение. [Пример ноутбука](examples/jupyter/analytics.ipynb) · [Что нового](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.18.0) · [Проверки 0.18.0](docs/release-validation.md).
+**В версии 0.18.1** у каждого SQL-файла, Markdown-документа, ноутбука, доски и презентации есть вкладка с собственным названием. Перетащите её в другую колонку, чтобы поставить два документа рядом. В проводнике Jupyter можно создать файл с любым расширением или без него, отредактировать текст и сохранить его на сервере. [Пример рабочей области](docs/assets/workspace-tabs-0.18.1.png) · [Что нового](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.18.1) · [Проверки 0.18.1](docs/release-validation.md).
+
+**В версии 0.18.0** можно открыть JupyterLab или личный сервер JupyterHub по SSH. Удалённые ноутбуки видны рядом с файлами проекта. Выберите ядро Conda и запустите Python на сервере. Перетащите вывод на доску. Таблица Pandas станет редактируемой, график Plotly сохранит интерактивность, а рисунок Matplotlib появится как изображение. [Пример ноутбука](examples/jupyter/analytics.ipynb) · [Что нового](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.18.0) · [Проверки 0.18.0](docs/release-validation-0.18.0-public.md).
 
 Щёлкните правой кнопкой по файлу в проводнике и выберите «Открыть в соседней колонке». Чтобы переставить ноутбук и доску, откройте меню «…» в заголовке любой из колонок и выберите «Поменять колонки местами». Чтобы закрепить чат агента рядом, нажмите «Открыть в колонке» в заголовке плавающего чата.
 
@@ -54,7 +56,7 @@ Miracle работает на вашем компьютере и открыва�
 
 ## Установка
 
-Готовый установщик и архивы доступны в [стабильном выпуске 0.18.0](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.18.0). Команда ниже устанавливает последний стабильный выпуск.
+Готовый установщик и архивы доступны в [стабильном выпуске 0.18.1](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.18.1). Команда ниже устанавливает последний стабильный выпуск.
 
 macOS на Apple Silicon, GNU/Linux x64/ARM64 и Windows через терминал WSL 2:
 
@@ -107,7 +109,7 @@ miracle update --beta --check
 miracle update --beta
 ```
 
-Стабильные выпуски с 0.12.0 по 0.18.0 используют схему SQLite 8. В 0.17.0 встроенный DuckDB выполняет вычисления в таблицах и SQL-запросы к выгрузкам Parquet в папке `exports`. Экспериментальные датасеты из беты 0.12.0-beta.1 используют схему 9. Таким проектам нужна отдельная beta-установка. Для работы в стабильной версии используйте копию проекта, сделанную до запуска беты. [Бета 0.12.0-beta.1](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.12.0-beta.1) · [Совместимость](docs/local-installation.md).
+Стабильные выпуски с 0.12.0 по 0.18.1 используют схему SQLite 8. В 0.17.0 встроенный DuckDB выполняет вычисления в таблицах и SQL-запросы к выгрузкам Parquet в папке `exports`. Экспериментальные датасеты из беты 0.12.0-beta.1 используют схему 9. Таким проектам нужна отдельная beta-установка. Для работы в стабильной версии используйте копию проекта, сделанную до запуска беты. [Бета 0.12.0-beta.1](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.12.0-beta.1) · [Совместимость](docs/local-installation.md).
 
 ## Сохранность данных
 
