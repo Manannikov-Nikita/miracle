@@ -68,6 +68,7 @@ export default function WorkspaceColumn({
   onClose,
   onCreate,
   visible,
+  activeColumn,
   onFocus,
   onDrop,
   children,
@@ -81,6 +82,7 @@ export default function WorkspaceColumn({
   onClose: () => void;
   onCreate: (kind: NewDocumentKind, trigger?: HTMLButtonElement) => void;
   visible: boolean;
+  activeColumn: boolean;
   onFocus: () => void;
   onDrop: (data: DataTransfer, edge?: "left" | "right") => void;
   children: ReactNode;
@@ -90,6 +92,43 @@ export default function WorkspaceColumn({
   const tabList = useRef<HTMLDivElement>(null);
   const createTrigger = useRef<HTMLButtonElement>(null);
   const creatingDocument = useRef(false);
+  const hostRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!visible || !activeColumn) return;
+    function handleTabShortcut(event: KeyboardEvent) {
+      if (
+        event.metaKey === event.ctrlKey || event.shiftKey || event.altKey ||
+        event.isComposing || event.defaultPrevented || !event.cancelable
+      ) return;
+      const key = event.code || event.key.toLowerCase();
+      const closeTab = key === "KeyW" || key === "w";
+      const digit = /^(?:Digit)?([1-9])$/.exec(key);
+      if (!closeTab && !digit) return;
+      const openOverlay = document.querySelector(
+        '[role="dialog"]:not([data-state="closed"]), [role="alertdialog"], ' +
+        '[role="menu"][data-state="open"], [role="listbox"][data-state="open"]',
+      );
+      if (openOverlay) return;
+
+      // The strip includes the SQL portal, in the same order the user sees.
+      const strip = tabList.current;
+      const tabs = strip?.querySelectorAll<HTMLButtonElement>('button[role="tab"]');
+      if (!tabs?.length) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.repeat) return;
+      if (digit) {
+        tabs[Number(digit[1]) - 1]?.click();
+        return;
+      }
+      const close = pane === "chat"
+        ? hostRef.current?.querySelector<HTMLButtonElement>("[data-close-docked-chat]")
+        : strip?.querySelector<HTMLButtonElement>('.query-tab.active [data-close-tab]');
+      close?.click();
+    }
+    window.addEventListener("keydown", handleTabShortcut, true);
+    return () => window.removeEventListener("keydown", handleTabShortcut, true);
+  }, [visible, activeColumn, pane]);
   useLayoutEffect(() => {
     const strip = tabList.current;
     if (!strip || !visible) return;
@@ -143,7 +182,6 @@ export default function WorkspaceColumn({
     };
   }, [visible]);
 
-  const hostRef = useRef<HTMLDivElement>(null);
   const focusColumn = useEffectEvent(onFocus);
   const dropTab = useEffectEvent(onDrop);
   useLayoutEffect(() => {

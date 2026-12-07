@@ -356,6 +356,7 @@ export default function AgentAssistant({
                       type="button"
                       className="agent-icon-button"
                       aria-label="Закрыть чат агента"
+                      data-close-docked-chat
                       title="Закрыть чат агента"
                       disabled={settingsBusy}
                       onClick={dismiss}

@@ -2,6 +2,7 @@
 import { act, createElement, Profiler, useEffect, useLayoutEffect, useRef, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { EditorView } from "@codemirror/view";
 import App from "../src/client/App";
 import type { ReactElement } from "react";
 import type { JupyterDirectory } from "../src/client/jupyter/JupyterDirectory";
@@ -346,6 +347,19 @@ it("keeps search, explorer and workspace controls on the rail after removing the
   expect(dialog().querySelector('input[aria-label="Поиск по проекту"]')).not.toBeNull();
 });
 
+it("shows numbered tab selection and closing in workspace shortcut help", async () => {
+  await click(named(host, "button", "Сочетания клавиш"));
+  const section = named(dialog(), "summary", "Рабочая область").closest("details")!;
+  expect(section.open).toBe(true);
+  for (const [action, keys] of [
+    ["Выбрать вкладку по номеру в активной колонке", "⌘ / Ctrl + 1–9"],
+    ["Закрыть активную вкладку", "⌘ / Ctrl + W"],
+  ]) {
+    const row = named(section, "span", action).parentElement!;
+    expect(row.querySelector("kbd")?.textContent).toBe(keys);
+  }
+});
+
 const emptyActions = [
   { kind: "sql", label: "Создать SQL-запрос", name: "query_1.sql" },
   { kind: "board", label: "Создать доску", name: "Новая доска" },
@@ -520,7 +534,6 @@ it("creates SQL, board and presentation tabs in the invoking column across mixed
   ).toBeNull();
 });
 
-
 const localFile = (name: string) => ({
   path: name,
   name,
@@ -529,6 +542,117 @@ const localFile = (name: string) => ({
   size: 6,
   updatedAt: "now",
 });
+async function pressTabShortcut(
+  target: HTMLElement,
+  key: string,
+  code: string,
+  modifier: "metaKey" | "ctrlKey",
+  repeat = false,
+) {
+  const event = new KeyboardEvent("keydown", {
+    key, code, [modifier]: true, repeat, bubbles: true, cancelable: true,
+  });
+  await act(async () => {
+    target.focus();
+    target.dispatchEvent(event);
+  });
+  return event;
+}
+function selectedTabName(column: number) {
+  return columns()[column]
+    .querySelector('[role="tab"][aria-selected="true"]')
+    ?.textContent?.trim();
+}
+function sqlInputIn(column: number) {
+  const inputs = columns()[column].querySelectorAll<HTMLTextAreaElement>(
+    'textarea[aria-label="SQL в редакторе"]',
+  );
+  const input = [...inputs].find((item) => !item.closest("[inert],[hidden]"));
+  expect(input).toBeDefined();
+  return input!;
+}
+
+it("selects the exact numbered tab in the last active column with Cmd or Ctrl, including the ninth of ten tabs", async () => {
+  await choose(1, "SQL-файл");
+  for (let n = 1; n <= 8; n++) {
+    await act(async () => explorer.onOpenFile!(localFile("file-" + n + ".txt"), true));
+  }
+  expect(tabNames(1)).toHaveLength(10);
+  expect(tabNames(1)).toContain(initialBoard.name);
+  await click(named(columns()[1], '[role="tab"]', "query_2.sql"));
+  const eventsFromRail = named(host, "button", "Вид и раскладка");
+  for (const n of [9, 1, 2, 3, 4, 5, 6, 7, 8]) {
+    const expected = tabNames(1)[n - 1];
+    const target = n === 9 ? sqlInputIn(1) : eventsFromRail;
+    const event = await pressTabShortcut(
+      target, String(n), "Digit" + n, n % 2 ? "metaKey" : "ctrlKey",
+    );
+    expect(selectedTabName(1)).toBe(expected);
+    expect(event.defaultPrevented).toBe(true);
+    expect(selectedTabName(0)).toBe("исходный.sql");
+  }
+});
+
+it("closes only the current tab in the last active column with Cmd or Ctrl W", async () => {
+  await choose(1, "SQL-файл");
+  expect(selectedTabName(1)).toBe("query_2.sql");
+  const fromEditor = await pressTabShortcut(sqlInputIn(1), "w", "KeyW", "ctrlKey");
+  expect(tabNames(1)).toEqual([initialBoard.name]);
+  expect(fromEditor.defaultPrevented).toBe(true);
+  expect(selectedTabName(0)).toBe("исходный.sql");
+  const repeating = await pressTabShortcut(document.body, "w", "KeyW", "ctrlKey", true);
+  expect(repeating.defaultPrevented).toBe(true);
+  expect(tabNames(1)).toEqual([initialBoard.name]);
+  expect(flushCanvas).not.toHaveBeenCalled();
+
+  await act(async () => named(columns()[1], '[role="tab"]', initialBoard.name).focus());
+  const fromRail = await pressTabShortcut(
+    named(host, "button", "Вид и раскладка"), "w", "KeyW", "metaKey",
+  );
+  expect(columns()).toHaveLength(1);
+  expect(fromRail.defaultPrevented).toBe(true);
+  expect(flushCanvas).toHaveBeenCalledTimes(1);
+  expect(tabNames(0)).toEqual(["исходный.sql"]);
+});
+
+it("prompts before closing a modified Markdown file with Cmd W and keeps its edits on cancel", async () => {
+  const name = "draft.md";
+  await act(async () => explorer.onOpenFile!(localFile(name), true));
+  const editor = EditorView.findFromDOM(columns()[0].querySelector<HTMLElement>(".cm-editor")!)!;
+  const draft = "# Unsaved changes";
+  await act(async () => editor.dispatch({
+    changes: { from: 0, to: editor.state.doc.length, insert: draft },
+  }));
+
+  const event = await pressTabShortcut(editor.contentDOM, "w", "KeyW", "metaKey");
+  expect(event.defaultPrevented).toBe(true);
+  expect(dialog().textContent).toContain("Сохранить изменения?");
+  expect(selectedTabName(0)).toBe(name);
+  await click(named(dialog(), "button", "Отмена"));
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(editor.state.doc.toString()).toBe(draft);
+  expect(selectedTabName(0)).toBe(name);
+
+  await pressTabShortcut(editor.contentDOM, "w", "KeyW", "metaKey");
+  await click(named(dialog(), "button", "Закрыть без сохранения"));
+  expect(tabNames(0)).toEqual(["исходный.sql"]);
+  expect(selectedTabName(1)).toBe(initialBoard.name);
+});
+
+it("leaves document tabs in place when their shortcuts are pressed inside a modal", async () => {
+  await choose(1, "SQL-файл");
+  const tabs = tabNames(1);
+  await choose(1, "Доска");
+  const input = dialog().querySelector("input")!;
+  const boardIndex = tabs.indexOf(initialBoard.name) + 1;
+  await pressTabShortcut(input, String(boardIndex), "Digit" + boardIndex, "metaKey");
+  await pressTabShortcut(input, "w", "KeyW", "ctrlKey");
+  expect(dialog().contains(input)).toBe(true);
+  expect(tabNames(1)).toEqual(tabs);
+  expect(selectedTabName(1)).toBe("query_2.sql");
+  expect(selectedTabName(0)).toBe("исходный.sql");
+});
+
 it("replaces only the selected document in the last physical column across file types", async () => {
   async function openText(name: string, append = false) {
     await act(async () => {

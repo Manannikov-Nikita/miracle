@@ -65,6 +65,7 @@ export function WorkspaceFileTab({
         )}
       </button>
       <IconButton
+        data-close-tab
         label={`Закрыть вкладку ${name}`}
         disabled={busy}
         onClick={onClose}

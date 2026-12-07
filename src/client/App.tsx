@@ -1811,6 +1811,7 @@ export default function App() {
                                 : undefined
                             }
                             visible={visible}
+                            activeColumn={pane === (focusedPane ?? visiblePanes[0])}
                             paired={visiblePanes.length === 2}
                             onFocus={() => focusPane(pane)}
                             onSwap={swapColumns}

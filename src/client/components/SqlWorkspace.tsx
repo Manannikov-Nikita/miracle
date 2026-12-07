@@ -1215,6 +1215,7 @@ function SqlColumn({
               )}
             </button>
             <IconButton
+              data-close-tab
               label={`Закрыть вкладку ${name}`}
               disabled={
                 ["running", "cancelling", "paused"].includes(
@@ -1255,6 +1256,7 @@ function SqlColumn({
             )}
           </button>
           <IconButton
+            data-close-tab
             label={`Закрыть вкладку ${file.name}`}
             disabled={fileSaving.has(file.id) || Boolean(workForId(file.id))}
             onClick={() => closeProjectFile(file)}
