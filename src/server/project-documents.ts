@@ -842,28 +842,9 @@ export class ProjectDocuments {
   setFolders(input: unknown) {
     assertProjectGitIdle(this.context);
     const next = folderSchema.parse(input);
-    const old = this.folders();
     for (const kind of Object.keys(next) as ProjectFolderKind[])
       next[kind] = this.directory(next[kind]);
     return this.store.atomic(() => {
-      for (const row of this.rows()) {
-        const before = old[row.kind],
-          after = next[row.kind];
-        if (before === after || !contains(before, row.path)) continue;
-        this.refresh(row.id);
-        const dir = after + parent(row.path).slice(before.length);
-        const path = this.allocate(dir, basename(row.path), suffixes[row.kind]);
-        this.store.work.check([
-          { kind: row.kind === "query" ? "query" : "board", id: row.id },
-          { kind: "file", id: row.path },
-          { kind: "file", id: path },
-        ]);
-        this.db.query(
-          "UPDATE project_documents SET previous_path=path,path=?2,pending=1 WHERE id=?1",
-          [row.id, path],
-        );
-        this.retry(row.id);
-      }
       this.storeFolders(next);
       return next;
     });
