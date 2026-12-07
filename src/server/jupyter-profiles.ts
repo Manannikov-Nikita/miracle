@@ -44,7 +44,7 @@ export function registerJupyterProfiles(
       try {
         previousUrl = jupyterBaseUrl(previous.baseUrl).href;
       } catch {
-        // A legacy remote HTTP address cannot be reused with its saved token.
+        // An invalid legacy URL cannot establish the same destination.
       }
       if (
         profile.sshHost !== previous.sshHost ||
