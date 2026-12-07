@@ -49,6 +49,7 @@ export interface PythonCellProps {
   value: string;
   label: string;
   readOnly: boolean;
+  kernelGeneration?: number;
   onChange: (value: string) => void;
   onRun: (mode: RunCellMode) => void;
   onCommandMode?: () => void;
@@ -198,6 +199,12 @@ export function PythonCellEditor(props: PythonCellProps) {
       view.destroy();
     };
   }, []);
+
+  // A completion list can survive a React render. Drop matches from the
+  // previous process even when its replacement uses the same kernel name.
+  useLayoutEffect(() => {
+    if (viewRef.current) closeCompletion(viewRef.current);
+  }, [props.kernelGeneration]);
 
   useLayoutEffect(() => {
     const view = viewRef.current;

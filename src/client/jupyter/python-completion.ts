@@ -116,10 +116,10 @@ const descriptions = {
 
 export function pythonCompletions(request: Request) {
   let pending: AbortController | undefined;
-  let liveNames = new Set<string>();
+  let hiddenFallbackNames = new Set<string>();
   const cancel = () => {
     pending?.abort();
-    liveNames.clear();
+    hiddenFallbackNames.clear();
   };
   const fallback: CompletionSource = async (context) => {
     const result = await localPython(context);
@@ -129,14 +129,16 @@ export function pythonCompletions(request: Request) {
     return {
       ...result,
       get options() {
-        return liveNames.size
-          ? result.options.filter((option) => !liveNames.has(option.label))
+        return hiddenFallbackNames.size
+          ? result.options.filter(
+              (option) => !hiddenFallbackNames.has(option.label),
+            )
           : result.options;
       },
     };
   };
   const kernel: CompletionSource = async (context) => {
-    liveNames.clear();
+    hiddenFallbackNames.clear();
     if (
       context.state.readOnly ||
       (!context.explicit && !context.matchBefore(/[.\p{ID_Continue}]+$/u))
@@ -217,7 +219,19 @@ export function pythonCompletions(request: Request) {
           ),
         );
       }
-      liveNames = new Set(options.map((option) => option.label));
+      hiddenFallbackNames = new Set(options.map((option) => option.label));
+      // Python's local parser includes the unfinished name in an import as a
+      // definition. CodeMirror ranks an exact match above longer kernel names.
+      const exact = local && known.get(code.slice(local.from, context.pos));
+      const replaced = code.slice(reply.cursorStart, reply.cursorEnd);
+      if (
+        exact &&
+        (exact.apply ?? exact.label) === exact.label &&
+        !exact.detail &&
+        !exact.info &&
+        reply.matches.some((match) => match && match !== replaced)
+      )
+        hiddenFallbackNames.add(exact.label);
       return {
         from,
         to: context.pos,

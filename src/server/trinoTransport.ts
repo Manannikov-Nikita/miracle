@@ -2,7 +2,7 @@ import { createHttpTransport, type HttpResponse } from "./http-transport.js";
 import type { EngineConnection } from "./connectors.js";
 import { connectionTransportError } from "./connectionErrors.js";
 import { ConnectionDiagnosticError } from "./connectionErrors.js";
-import { connectionTlsOptions } from "./tlsTrust.js";
+import { sqlSocketOptions } from "./tlsTrust.js";
 
 export type TrinoResponse = HttpResponse;
 interface TrinoRequestOptions {
@@ -26,11 +26,9 @@ export function createTrinoTransport(
   config: { authentication?: boolean } = {},
 ) {
   const ca = c.trino?.tls?.caCert;
+  const base = new URL(c.url);
   const transport = createHttpTransport({
-    connect:
-      new URL(c.url).protocol === "https:"
-        ? connectionTlsOptions(ca)
-        : { rejectUnauthorized: true },
+    connect: sqlSocketOptions(base, ca),
     ...(ca ? { connections: 1 } : {}),
   });
   return {
@@ -41,7 +39,7 @@ export function createTrinoTransport(
       const external =
         config.authentication !== false && c.trino?.externalAuthentication;
       const token = external ? c.trinoAuth?.getToken() : undefined;
-      if (external && new URL(url).origin !== new URL(c.url).origin)
+      if (new URL(url).origin !== base.origin)
         throw new ConnectionDiagnosticError(
           "Trino вернул недопустимый адрес запроса.",
           "TRINO_AUTH_PROTOCOL",

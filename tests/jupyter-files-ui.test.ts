@@ -68,6 +68,11 @@ function Workspace() {
       },
       "Disconnect",
     ),
+    createElement(
+      "button",
+      { onClick: () => remote.markDeleted(connectionId, path) },
+      "Mark deleted",
+    ),
     ...remote.tabs.map((tab) => remote.render(tab.id)),
   );
 }
@@ -234,3 +239,48 @@ it.each([false, true])(
     }
   },
 );
+
+it("retains a deleted remote file's unsaved text for copying and blocks further saves", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.mocked(api).mockImplementation(async (url) => {
+    if (url === "/api/jupyter/connections")
+      return { id: connectionId, kernels: [] };
+    return {
+      kind: "text",
+      path,
+      name: "README",
+      content: "saved",
+      writable: true,
+      lastModified: "t1",
+    };
+  });
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const click = async (label: string) =>
+    act(async () =>
+      [...host.querySelectorAll("button")]
+        .find((button) => button.textContent === label)!
+        .click(),
+    );
+  try {
+    await act(async () => root.render(createElement(Workspace)));
+    await click("Connect");
+    await click("Open");
+    const text = host.querySelector("textarea")!;
+    await act(async () => {
+      text.value = "unsaved draft";
+      text.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("Mark deleted");
+    expect(text.readOnly).toBe(true);
+    expect(text.value).toBe("unsaved draft");
+    expect(host.querySelector('[aria-label^="Сохранить файл"]')).toBeNull();
+    expect(host.querySelector('[role="status"]')?.textContent).toContain(
+      "удалён",
+    );
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+    vi.mocked(api).mockReset();
+  }
+});

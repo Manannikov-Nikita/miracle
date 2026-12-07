@@ -1,26 +1,53 @@
 .modal.color-settings {
-  width: min(600px, calc(100vw - 32px));
+  display: grid;
+  grid-template-columns: clamp(110px, 23%, 190px) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  width: min(840px, calc(100vw - 24px));
+  height: min(600px, calc(100dvh - 32px));
+  max-height: none;
+  padding: 0;
+  overflow: hidden;
+}
+
+.color-settings .modal-heading {
+  grid-column: 1 / -1;
+  align-items: center;
+  margin: 0;
+  border-bottom: 1px solid var(--border);
+  padding: 12px 16px 12px var(--modal-padding);
+}
+
+.color-settings .modal-title {
+  margin: 0;
 }
 
 .settings-tabs {
   display: flex;
-  gap: 16px;
-  border-bottom: 1px solid var(--border);
-  margin-bottom: 20px;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+  padding: 12px 8px;
+  overflow-y: auto;
+  border-right: 1px solid var(--border);
 }
 
 .settings-tabs button {
   background: transparent;
   border: 0;
-  border-bottom: 2px solid transparent;
+  border-radius: 6px;
   color: var(--muted);
   font-size: 13px;
-  padding: 5px 0 9px;
+  text-align: left;
+  padding: 8px 10px;
+}
+
+.settings-tabs button:hover {
+  background: var(--surface-raised);
 }
 
 .settings-tabs button[aria-selected="true"] {
   color: var(--accent);
-  border-bottom-color: currentColor;
+  background: var(--surface-raised);
 }
 
 .color-settings-section[hidden] {
@@ -49,6 +76,13 @@
 
 .color-settings-section {
   display: grid;
+  grid-area: 2 / 2;
+  min-height: 0;
+  align-content: start;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding: var(--modal-padding);
   gap: 16px;
   min-width: 0;
 }
@@ -143,9 +177,6 @@
   list-style: none;
   padding: 0;
   margin: 0;
-  max-height: min(360px, 45dvh);
-  overflow-y: auto;
-  overscroll-behavior: contain;
 }
 
 .saved-color-row {
@@ -192,7 +223,34 @@
   line-height: 1.5;
 }
 
-@media (max-width: 440px) {
+@media (max-width: 520px) {
+  .modal.color-settings {
+    --modal-padding: 12px;
+    grid-template-columns: 102px minmax(0, 1fr);
+  }
+
+  .settings-tabs {
+    padding-inline: 5px;
+  }
+
+  .settings-tabs button {
+    padding-inline: 6px;
+    overflow-wrap: anywhere;
+  }
+
+  .color-settings-heading {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .saved-color-row {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .saved-color-actions {
+    grid-column: 2;
+  }
+
   .color-settings .color-settings-add {
     grid-template-columns: auto minmax(0, 1fr);
   }

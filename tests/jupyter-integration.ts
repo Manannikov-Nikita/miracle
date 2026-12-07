@@ -8,6 +8,7 @@ import { buildApp } from "../src/server/app.js";
 import { openJupyterTunnel } from "../src/server/jupyter-ssh.js";
 import type {
   JupyterConnection,
+  JupyterCompletion,
   JupyterEntry,
   JupyterExecution,
   JupyterNotebookModel,
@@ -96,6 +97,26 @@ try {
     try {
       const execute = (code: string) =>
         request<JupyterExecution>("POST", kernelUrl + "/execute", { code });
+      const importPrefix = "from pandas import read_c";
+      const cold = await request<JupyterCompletion>(
+        "POST",
+        kernelUrl + "/complete",
+        {
+          code: importPrefix,
+          cursorPos: importPrefix.length,
+        },
+      );
+      assert.ok(
+        cold.matches.some(
+          (match) =>
+            importPrefix.slice(0, cold.cursorStart) +
+              match +
+              importPrefix.slice(cold.cursorEnd) ===
+            "from pandas import read_csv",
+        ),
+        "The new Conda kernel completes an installed package before the first execution",
+      );
+      console.log("PASS cold kernel import completion");
       const environment = await execute(
         'import os, sys, platform\nprint(platform.node(), sys.prefix, os.path.isdir(os.path.join(sys.prefix, "conda-meta")))',
       );

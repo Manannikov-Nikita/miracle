@@ -80,12 +80,15 @@ export interface JupyterNotebookChange {
   path: string;
   lastModified?: string;
   created?: boolean;
+  deleted?: boolean;
 }
 
 export interface JupyterEntry {
   path: string;
   name: string;
   type: "directory" | "notebook" | "file";
+  last_modified?: string;
+  writable?: boolean;
 }
 
 export interface JupyterFileTarget {

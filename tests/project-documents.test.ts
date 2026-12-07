@@ -4,6 +4,7 @@ import {
   readFileSync,
   rmSync,
   writeFileSync,
+  symlinkSync,
   existsSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -71,6 +72,9 @@ it("creates editable board and slide files directly from the project tree", asyn
       (await request("POST", "/api/project/document/open", { path: file.path }))
         .document.id,
     ).toBe(opened.document.id);
+    await request("DELETE", "/api/project/entry?path=" + encodeURIComponent(file.path));
+    expect(existsSync(join(root, file.path))).toBe(false);
+    await request("GET", "/api/boards/" + opened.document.id, undefined, 404);
   }
 });
 
@@ -107,12 +111,14 @@ it("preserves ordinary files, imports native SQL edits, and follows folder chang
     baseRevision: read.revision,
   });
   expect(readFileSync(join(root, path), "utf8")).toBe("select 90");
+  expect((await request("GET", "/api/project/tree")).entries[0].path).toBe("notebooks");
   const folders = await request("GET", "/api/project/document-folders");
   await request("PUT", "/api/project/document-folders", {
     ...folders,
     query: "analytics/queries",
     notebook: "remote/lab",
   });
+  expect((await request("GET", "/api/project/tree")).entries[0].path).toBe("remote");
   expect(existsSync(join(root, path))).toBe(false);
   const moved = "analytics/" + path;
   expect(readFileSync(join(root, moved), "utf8")).toBe("select 90");
@@ -380,4 +386,15 @@ it("restores case-distinct source names as separate files even when their bytes 
   expect((await request("GET", "/api/queries/" + files[0].id)).sql).toBe(
     "select 2",
   );
+});
+
+
+it("keeps the explorer available when the configured Jupyter folder is replaced with an inaccessible link", async () => {
+  await request("GET", "/api/project/tree");
+  rmSync(join(root, "notebooks"), { recursive: true });
+  symlinkSync(join(root, ".miracle"), join(root, "notebooks"));
+  const tree = await request("GET", "/api/project/tree");
+  const paths = tree.entries.map((entry: { path: string }) => entry.path);
+  expect(paths).toContain("queries");
+  expect(paths).not.toContain("notebooks");
 });

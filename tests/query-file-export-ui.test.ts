@@ -2,7 +2,8 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
-import SettingsDialog from "../src/client/components/SettingsDialog";
+import Connections from "../src/client/components/Connections";
+import { LOCAL_DUCKDB_ID } from "../src/shared/local-duckdb";
 import SqlQueryExport from "../src/client/components/SqlQueryExport";
 import { api } from "../src/client/api";
 
@@ -68,26 +69,49 @@ it("exports the captured SQL into a project subfolder and reports the resulting 
   }
 });
 
-it("loads export limits on the general settings tab and saves rows and MiB", async () => {
+it("configures the Parquet folder and limits in the built-in DuckDB connection", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
   const MiB = 1024 * 1024;
   vi.mocked(api)
-    .mockResolvedValueOnce({ maxRows: 100_000, maxBytes: 128 * MiB })
+    .mockResolvedValueOnce({
+      exportFolder: "reports/current",
+      maxRows: 100_000,
+      maxBytes: 128 * MiB,
+    })
     .mockResolvedValueOnce({ maxRows: 75_000, maxBytes: 256.5 * MiB });
   try {
     await act(async () => {
       root.render(
-        createElement(SettingsDialog, { open: true, onOpenChange: vi.fn() }),
+        createElement(Connections, {
+          open: true,
+          onClose: vi.fn(),
+          onChanged: vi.fn(),
+          onNotify: vi.fn(),
+          connections: [
+            {
+              id: LOCAL_DUCKDB_ID,
+              name: "DuckDB",
+              engine: "duckdb",
+              url: "",
+              username: "",
+              hasPassword: false,
+            },
+          ],
+        }),
       );
     });
-    const general = [
-      ...document.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
-    ].find((button) => button.textContent === "Общие")!;
-    expect(general).toBeTruthy();
-    await act(async () => general.click());
+    const edit = document.querySelector<HTMLButtonElement>(
+      '[aria-label="Настроить DuckDB"]',
+    );
+    expect(edit).toBeTruthy();
+    await act(async () => edit!.click());
+    const folder = document.querySelector<HTMLInputElement>(
+      'input[name="exportFolder"]',
+    )!;
+    expect(folder.value).toBe("reports/current");
     const rows = document.querySelector<HTMLInputElement>(
       'input[name="maxRows"]',
     )!;
@@ -101,6 +125,7 @@ it("loads export limits on the general settings tab and saves rows and MiB", asy
       "value",
     )!.set!;
     await act(async () => {
+      setValue.call(folder, "exports/next");
       setValue.call(rows, "75000");
       rows.dispatchEvent(new Event("input", { bubbles: true }));
       setValue.call(size, "256.5");
@@ -111,6 +136,7 @@ it("loads export limits on the general settings tab and saves rows and MiB", asy
     expect(url).toBe("/api/settings/query-exports");
     expect(options?.method).toBe("PUT");
     expect(JSON.parse(String(options?.body))).toEqual({
+      exportFolder: "exports/next",
       maxRows: 75_000,
       maxBytes: 256.5 * MiB,
     });

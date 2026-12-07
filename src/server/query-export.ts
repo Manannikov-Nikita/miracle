@@ -104,7 +104,7 @@ function publish(
 }
 
 export async function exportQueryFile(
-  context: ProjectContext,
+  context: ProjectContext & { exportFolder?: string },
   connection: EngineConnection,
   source: QuerySource,
   path: string,

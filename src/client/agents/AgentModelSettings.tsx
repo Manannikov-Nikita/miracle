@@ -119,11 +119,12 @@ export default function AgentModelSettings({
       </Menu.Trigger>
       <Menu.Portal container={portalContainer}>
         <Menu.Content
+          collisionBoundary={portalContainer}
+          collisionPadding={4}
           className="agent-menu agent-model-menu"
           side="top"
           align="end"
           sideOffset={12}
-          collisionPadding={12}
         >
           <Menu.Label className="agent-menu-label">Модель</Menu.Label>
           <Menu.RadioGroup

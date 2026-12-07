@@ -10,6 +10,7 @@ import { createPortal } from "react-dom";
 import {
   CaretRight,
   Code,
+  Database,
   FileText,
   Notebook,
   PresentationChart,
@@ -41,6 +42,7 @@ import ProjectFileActionDialog, {
   type ProjectFileOperation,
 } from "./ProjectFileActionDialog";
 import { api } from "../api";
+import { DEFAULT_EXPORT_FOLDER } from "../../shared/query-exports";
 import { LOCAL_DUCKDB_ID, localTableSql } from "../../shared/local-duckdb";
 import type { QuerySource } from "../../shared/types";
 import { ErrorBox, IconButton } from "./UI";
@@ -80,6 +82,7 @@ type SearchState = {
 
 export default function ProjectFileTree({
   workspaceId,
+  exportFolder = DEFAULT_EXPORT_FOLDER,
   filter,
   revision,
   onOpenFile,
@@ -95,6 +98,7 @@ export default function ProjectFileTree({
   actionsTarget,
 }: {
   workspaceId: string;
+  exportFolder?: string;
   filter: string;
   revision: number;
   onOpenFile: (file: ProjectTextFile) => void;
@@ -718,7 +722,7 @@ export default function ProjectFileTree({
       }
       if (
         onOpenSource &&
-        path.startsWith("exports/") &&
+        path.startsWith(exportFolder + "/") &&
         /\.parquet$/i.test(path)
       ) {
         const table = await api<{ schema: string; name: string }>(
@@ -1188,6 +1192,9 @@ export default function ProjectFileTree({
                     className={expanded.has(entry.path) ? "expanded" : ""}
                     aria-hidden="true"
                   />
+                  {entry.path === exportFolder && (
+                    <Database size={16} weight="duotone" data-document-kind="exports" aria-label="Экспорт DuckDB" />
+                  )}
                   {entry.folderKinds?.length ? (
                     entry.folderKinds.map((kind) => {
                       const Icon = documentIcons[kind];
@@ -1201,7 +1208,7 @@ export default function ProjectFileTree({
                         />
                       );
                     })
-                  ) : expanded.has(entry.path) ? (
+                  ) : entry.path === exportFolder ? null : expanded.has(entry.path) ? (
                     <FolderOpen size={15} aria-hidden="true" />
                   ) : (
                     <Folder size={15} aria-hidden="true" />

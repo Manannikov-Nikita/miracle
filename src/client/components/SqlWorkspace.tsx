@@ -72,6 +72,7 @@ import { sqlStatementAt } from "../sql-statements";
 import SqlRelationColors from "./SqlRelationColors";
 import { attachSqlDiagnostics } from "../sql-diagnostics-controller";
 import { sqlCompletionInput, sqlSuggestions } from "../sql-completion";
+import { duckDBExportFolder } from "../../shared/query-exports";
 import { LOCAL_DUCKDB_ID } from "../../shared/local-duckdb";
 import {
   clickhouseSqlConfiguration,
@@ -1304,6 +1305,7 @@ function SqlColumn({
       )}
       {exportRequest && (
         <SqlQueryExport
+          exportFolder={duckDBExportFolder(p.connections)}
           {...exportRequest}
           onClose={() => {
             setExportRequest(undefined);

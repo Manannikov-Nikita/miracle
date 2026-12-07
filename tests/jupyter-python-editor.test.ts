@@ -5,6 +5,7 @@ import { EditorView } from "@codemirror/view";
 import {
   currentCompletions,
   startCompletion,
+  selectedCompletion,
   completionStatus,
   acceptCompletion,
 } from "@codemirror/autocomplete";
@@ -267,6 +268,73 @@ it("keeps live globals ahead of generic candidates without duplicating Python bu
   expect(labels().slice(0, 2)).toEqual(["priority_frame", "print"]);
   expect(labels().filter((item) => item === "print")).toHaveLength(1);
   expect(labels().filter((item) => item === "priority_frame")).toHaveLength(1);
+});
+
+it.each([
+  {
+    module: "pandas",
+    prefix: "read_c",
+    matches: ["read_clipboard", "read_csv"],
+  },
+  { module: "builtins", prefix: "pri", matches: ["print"] },
+])(
+  "selects an applicable kernel import from $module when the parser includes the unfinished name",
+  async ({ module, prefix, matches }) => {
+    const value = "from " + module + " import " + prefix;
+    const loaded = Promise.withResolvers<void>();
+    await render({
+      value,
+      onComplete: async () => {
+        await loaded.promise;
+        return {
+          matches,
+          cursorStart: value.lastIndexOf(prefix),
+          cursorEnd: value.length,
+        };
+      },
+    });
+    const editor = view();
+    editor.focus();
+    editor.dispatch({ selection: { anchor: value.length } });
+    startCompletion(editor);
+    await vi.waitFor(() =>
+      expect(selectedCompletion(editor.state)?.label).toBe(prefix),
+    );
+    loaded.resolve();
+    await vi.waitFor(() =>
+      expect(currentCompletions(editor.state).map((o) => o.label)).toEqual(
+        matches,
+      ),
+    );
+    expect(selectedCompletion(editor.state)?.label).toBe(matches[0]);
+    key(editor, "Tab");
+    expect(editor.state.doc.toString()).toBe(
+      "from " + module + " import " + matches[0],
+    );
+  },
+);
+
+it("retains the kernel signature for an exact imported name", async () => {
+  const value = "from analytics import read_c";
+  await render({
+    value,
+    onComplete: async () => ({
+      matches: ["read_c", "read_csv"],
+      cursorStart: value.indexOf("read_c"),
+      cursorEnd: value.length,
+      items: [{ text: "read_c", type: "function", signature: "(file)" }],
+    }),
+  });
+  const editor = view();
+  editor.focus();
+  editor.dispatch({ selection: { anchor: value.length } });
+  startCompletion(editor);
+  await vi.waitFor(() =>
+    expect(selectedCompletion(editor.state)).toMatchObject({
+      label: "read_c",
+      detail: "(file)",
+    }),
+  );
 });
 
 it("upgrades the builtin to the actual kernel type and signature without a duplicate", async () => {

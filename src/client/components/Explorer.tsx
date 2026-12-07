@@ -29,6 +29,7 @@ import type { MetadataStore } from "../metadata-store";
 import SourceSchemaTree, { type ExplorerSourceView } from "./SourceSchemaTree";
 import SearchHighlight from "./SearchHighlight";
 import ProjectFileTree, { type ProjectDocumentOpener } from "./ProjectFileTree";
+import { duckDBExportFolder } from "../../shared/query-exports";
 import { LOCAL_DUCKDB_ID } from "../../shared/local-duckdb";
 import type { ProjectTextFile } from "../../shared/project-files";
 import type {
@@ -309,6 +310,7 @@ export default function Explorer({
         )}
         {kind === "queries" && onOpenFile && (
           <ProjectFileTree
+            exportFolder={duckDBExportFolder(connections)}
             workspaceId={workspaceId}
             filter={filter}
             revision={treeRevision + fileRevision + queryRevision}

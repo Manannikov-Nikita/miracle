@@ -364,18 +364,25 @@ describe("project file tree", () => {
     ).toHaveLength(1);
   });
 
-  it("opens a Parquet export in the local query editor with its catalog name", async () => {
-    const path = "exports/sales/Order File.parquet";
+  it.each(["exports", "reports"])("opens Parquet in the configured %s folder using its catalog name", async (exportFolder) => {
+    const path = exportFolder + "/sales/Order File.parquet";
     const table = { schema: "sales", name: "Order File" };
     vi.mocked(api)
       .mockResolvedValueOnce({
         path: "",
+        entries: [{ path: exportFolder, name: exportFolder, kind: "directory" }],
+        truncated: false,
+      })
+      .mockResolvedValueOnce({
+        path: exportFolder,
         entries: [{ path, name: "Order File.parquet", kind: "file" }],
         truncated: false,
       })
       .mockResolvedValueOnce(table);
     const onOpenSource = vi.fn();
-    await render({ onOpenSource });
+    await render({ onOpenSource, exportFolder });
+    expect(item(exportFolder).querySelector('[aria-label="Экспорт DuckDB"]')).not.toBeNull();
+    await click(exportFolder);
     await click(path);
     expect(vi.mocked(api).mock.calls.at(-1)?.[0]).toBe(
       `/api/connections/${LOCAL_DUCKDB_ID}/local-table?path=${encodeURIComponent(path)}`,

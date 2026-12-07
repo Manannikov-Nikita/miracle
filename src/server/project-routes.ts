@@ -45,8 +45,8 @@ export function registerProjectRoutes(
     const { path } = z
       .object({ path: z.string().max(4096).default("") })
       .parse(req.query);
-    store.documents?.ensureFolders();
-    const tree = await listProjectTree(store.context, path);
+    const pinnedDirectory = store.documents?.ensureFolders();
+    const tree = await listProjectTree(store.context, path, { pinnedDirectory });
     return store.documents?.describe(tree) ?? tree;
   });
   app.get("/api/project/document", async (req) => {

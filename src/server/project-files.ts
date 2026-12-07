@@ -43,6 +43,7 @@ import {
   type ProjectTreeEntry,
   type SaveProjectFile,
 } from "../shared/project-files.js";
+import { DEFAULT_EXPORT_FOLDER } from "../shared/query-exports.js";
 import { problem } from "./project-store.js";
 
 type FileContext = Pick<ProjectContext, "projectRoot" | "dataDir">;
@@ -392,7 +393,7 @@ export function projectEntryWorkMatcher(
 export async function listProjectTree(
   context: FileContext,
   path = "",
-  limits: { maxEntries?: number } = {},
+  limits: { maxEntries?: number; pinnedDirectory?: string } = {},
 ): Promise<ProjectTree> {
   try {
     const absolute = explorerPath(context, path, true);
@@ -419,8 +420,24 @@ export async function listProjectTree(
         // Files may disappear during enumeration; inaccessible entries stay hidden.
       }
     }
+    const prefix = path ? path + "/" : "";
+    const pinnedName = limits.pinnedDirectory?.startsWith(prefix)
+      ? limits.pinnedDirectory.slice(prefix.length).split("/")[0]
+      : undefined;
+    const pinned = pinnedName ? prefix + pinnedName : undefined;
+    if (pinned && pinnedName && maxEntries > 0 && result.truncated &&
+      !result.entries.some((entry) => entry.path === pinned)) {
+      // The mount may be beyond the scan limit, or disappear during enumeration.
+      try {
+        explorerPath(context, pinned, true);
+        if (result.entries.length >= maxEntries) result.entries.pop();
+        result.entries.push({ kind: "directory", name: pinnedName, path: pinned });
+      } catch {}
+    }
     result.entries.sort(
       (a, b) =>
+        Number(b.kind === "directory" && b.path === pinned) -
+          Number(a.kind === "directory" && a.path === pinned) ||
         Number(b.kind === "directory") - Number(a.kind === "directory") ||
         (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
     );
@@ -1048,9 +1065,29 @@ export function saveProjectFile(
   }
 }
 
+export function ensureExportFolder(
+  context: FileContext,
+  path: string,
+  beforeWrite?: (path: string) => void,
+) {
+  if (!validRelativePath(path) || path.split("/").some((part) => part.startsWith(".")))
+    throw problem(400, "Введите относительный путь к папке экспорта внутри проекта.", "INVALID_FILE_PATH");
+  let directory = "";
+  for (const name of path.split("/")) {
+    const entry = createEntryPath(context, { directory, name }, true);
+    if (!lstatSync(entry.absolute, { throwIfNoEntry: false })) {
+      beforeWrite?.(entry.path);
+      mkdirSync(entry.absolute, { mode: 0o700 });
+    }
+    explorerPath(context, entry.path, true);
+    directory = entry.path;
+  }
+  return relative(realpathSync.native(context.projectRoot), realpathSync.native(explorerPath(context, directory, true)));
+}
+
 /** Prepare an export destination using the same scope and symlink checks as the explorer. */
 export function queryExportDestination(
-  context: FileContext,
+  context: FileContext & { exportFolder?: string },
   relativePath: string,
   beforeWrite?: (path: string) => void,
 ) {
@@ -1064,17 +1101,9 @@ export function queryExportDestination(
       "Введите относительный путь к файлу .parquet",
       "INVALID_FILE_PATH",
     );
-  const parts = ["exports", ...relativePath.split("/")];
+  const parts = [context.exportFolder ?? DEFAULT_EXPORT_FOLDER, ...relativePath.split("/")];
   const name = parts.pop()!;
-  let directory = "";
-  for (const part of parts) {
-    const entry = createEntryPath(context, { directory, name: part }, true);
-    if (!lstatSync(entry.absolute, { throwIfNoEntry: false })) {
-      beforeWrite?.(entry.path);
-      mkdirSync(entry.absolute);
-    }
-    directory = entry.path;
-  }
+  const directory = ensureExportFolder(context, parts.join("/"), beforeWrite);
   const target = createEntryPath(context, { directory, name });
   if (lstatSync(target.absolute, { throwIfNoEntry: false }))
     throw alreadyExists();

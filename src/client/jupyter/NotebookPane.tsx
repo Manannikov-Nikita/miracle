@@ -654,6 +654,7 @@ function NotebookCells({
                 onRun={(mode) => void run(index, mode)}
                 onCommandMode={() => focus(index)}
                 onSplit={(position) => split(index, position)}
+                kernelGeneration={workspace.kernelGeneration}
                 onComplete={workspace.complete}
               />
             ) : showMarkdown ? (

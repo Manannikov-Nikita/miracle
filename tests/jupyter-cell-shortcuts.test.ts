@@ -270,6 +270,67 @@ async function commandMode(index = 0) {
   expect(document.activeElement).toBe(cells()[index]);
 }
 
+it("completes imports from the selected environment on typing before a cell runs, and replaces the list on a kernel switch", async () => {
+  const request = vi.mocked(api);
+  const existing = request.getMockImplementation()!;
+  const started: string[] = [];
+  const completed: string[] = [];
+  request.mockImplementation(async (url, init) => {
+    if (url === base + "/kernels") {
+      const { name, path } = JSON.parse(String(init?.body));
+      expect(path).toBe("analysis.ipynb");
+      started.push(name);
+      return { id: name };
+    }
+    if (url.endsWith("/complete")) {
+      const { code, cursorPos } = JSON.parse(String(init?.body));
+      expect(code).toBe("from analysis import agg");
+      expect(cursorPos).toBe(code.length);
+      const kernel = url.split("/").at(-2);
+      completed.push(kernel!);
+      return {
+        matches: [kernel === "py" ? "aggregate_sales" : "aggregate_science"],
+        cursorStart: code.length - 3,
+        cursorEnd: cursorPos,
+      };
+    }
+    return existing(url, init);
+  });
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  try {
+    await focusEditor(0);
+    const cell = editor(0);
+    const value = "from analysis import agg";
+    await act(async () =>
+      cell.dispatch({
+        changes: { from: 0, to: cell.state.doc.length, insert: value },
+        selection: { anchor: value.length },
+        userEvent: "input.type",
+      }),
+    );
+    const labels = () =>
+      currentCompletions(cell.state).map((item) => item.label);
+    await vi.waitFor(() => expect(labels()).toContain("aggregate_sales"));
+    await act(async () => {
+      await workspace.chooseKernel("science");
+    });
+    expect(labels()).not.toContain("aggregate_sales");
+    await act(async () => {
+      cell.dispatch({
+        changes: { from: value.length - 1, to: value.length, insert: "g" },
+        userEvent: "input.type",
+      });
+    });
+    await vi.waitFor(() => expect(labels()).toContain("aggregate_science"));
+    expect(labels()).not.toContain("aggregate_sales");
+    expect(started).toEqual(["py", "science"]);
+    expect(completed).toEqual(["py", "science"]);
+    expect(executions).toEqual([]);
+  } finally {
+    confirm.mockRestore();
+  }
+});
+
 it("navigates in command mode and returns keyboard focus to the selected editor", async () => {
   await commandMode();
   for (const [key, index] of [

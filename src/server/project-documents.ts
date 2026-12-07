@@ -123,8 +123,21 @@ export class ProjectDocuments {
   }
 
   ensureFolders() {
-    for (const directory of new Set(Object.values(this.folders())))
-      this.directory(directory);
+    const folders = this.folders();
+    let notebookMount: string | undefined;
+    for (const directory of new Set(Object.values(folders))) {
+      try {
+        const path = this.directory(directory);
+        if (directory === folders.notebook) notebookMount = path;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        // A missing or replaced mount does not prevent browsing the rest of the project.
+        if (directory !== folders.notebook ||
+          !["INVALID_FILE_PATH", "ENOENT", "ENOTDIR", "EACCES", "EPERM"].includes(code ?? ""))
+          throw error;
+      }
+    }
+    return notebookMount;
   }
 
   private chooseDefaultFolders() {

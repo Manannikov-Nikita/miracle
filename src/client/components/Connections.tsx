@@ -17,6 +17,8 @@ import type { useJupyterProfiles } from "../jupyter/useJupyterProfiles";
 import type { NotebookWorkspace } from "../jupyter/useJupyterNotebook";
 import type { JupyterProfile } from "../../shared/jupyter";
 import type { Connection, ConnectionInput } from "../../shared/types";
+import QueryExportSettingsForm from "./QueryExportSettings";
+import { DEFAULT_EXPORT_FOLDER } from "../../shared/query-exports";
 import { LOCAL_DUCKDB_ID } from "../../shared/local-duckdb";
 import { parseTrinoJdbcUrl } from "../../shared/trino-url";
 import { api, json } from "../api";
@@ -118,7 +120,12 @@ export default function Connections({
     }
   }, [open]);
   function edit(c?: Connection) {
-    if (c?.engine === "duckdb") return;
+    if (c?.engine === "duckdb") {
+      setJupyterForm(false);
+      setEditedProfile(undefined);
+      setEditing(c);
+      return;
+    }
     setJupyterForm(false);
     setEditedProfile(undefined);
     setEditing(c ?? null);
@@ -377,7 +384,16 @@ export default function Connections({
             )}
           </div>
         )}
-        {editing !== undefined && jupyterForm ? (
+        {editing?.engine === "duckdb" ? (
+          <div className="connection-form">
+            <QueryExportSettingsForm onSaving={setBusy} onSaved={() => onChanged(LOCAL_DUCKDB_ID)} />
+            <div className="modal-actions connection-form-actions">
+              <button type="button" className="button" disabled={busy} onClick={() => setEditing(undefined)}>
+                <ArrowLeft size={16} aria-hidden="true" /> Назад
+              </button>
+            </div>
+          </div>
+        ) : editing !== undefined && jupyterForm ? (
           <JupyterConnectionForm
             profile={editedProfile}
             busy={busy}
@@ -795,7 +811,12 @@ export default function Connections({
                       </span>
                       <div className="connection-detail">
                         <strong title={c.name}>{c.name}</strong>
-                        <span>Встроенное подключение · Parquet в exports/</span>
+                        <span>Встроенное подключение · Parquet в {c.exportFolder ?? DEFAULT_EXPORT_FOLDER}/</span>
+                      </div>
+                      <div className="connection-item-actions">
+                        <IconButton label={`Настроить ${c.name}`} onClick={() => edit(c)}>
+                          <PencilSimple size={16} />
+                        </IconButton>
                       </div>
                     </div>
                   );

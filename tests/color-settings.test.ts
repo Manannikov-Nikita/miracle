@@ -139,10 +139,13 @@ describe("saved color settings", () => {
   it("switches settings panels from the keyboard and reports failed SQL settings writes", async () => {
     await render();
     const palette = button("Палитра");
+    expect(
+      palette.closest('[role="tablist"]')?.getAttribute("aria-orientation"),
+    ).toBe("vertical");
     await act(async () => {
       palette.focus();
       palette.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
       );
     });
     const sql = button("SQL-редактор");

@@ -72,6 +72,20 @@ it("follows growing activity only while the reader is at the bottom", async () =
     details: { id: "call", phase: "started" },
   });
   await render();
+  expect(log.scrollTop).toBe(0);
+  await act(async () =>
+    host.querySelector<HTMLButtonElement>(".agent-activity-trigger")!.click(),
+  );
+  state.conversation!.messages.push({
+    id: "another",
+    chatId: "chat",
+    turnId: "turn",
+    role: "action",
+    content: "Search",
+    createdAt: "now",
+    details: { id: "search", phase: "started" },
+  });
+  await render();
   expect(log.scrollTop).toBe(900);
   log.scrollTop = 200;
   await act(async () => log.dispatchEvent(new Event("scroll")));

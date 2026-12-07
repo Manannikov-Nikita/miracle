@@ -12,6 +12,7 @@ import {
   Notebook,
   PencilSimple,
   Plugs,
+  Trash,
   Plus,
 } from "@phosphor-icons/react";
 import type { NotebookDirectoryListing } from "./notebook-search";
@@ -34,6 +35,7 @@ interface DirectoryProps {
   onCreateNotebook?: (path: string) => void | Promise<void>;
   onOpenBeside?: (path: string) => void;
   onOpenFile: (target: JupyterFileTarget) => void;
+  onDeleted?: (target: JupyterFileTarget) => void;
   onOpenFileBeside?: (target: JupyterFileTarget) => void;
   onListed?: (directory: NotebookDirectoryListing) => void;
   filter: string;
@@ -64,6 +66,9 @@ export function JupyterDirectory(props: DirectoryProps) {
   );
   const [error, setError] = useState("");
   const [createIn, setCreateIn] = useState<string>();
+  const [deleteEntry, setDeleteEntry] = useState<JupyterEntry>();
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
   const [disconnecting, setDisconnecting] = useState(false);
   const { connection, busy } = workspace;
   const id = connection?.id;
@@ -121,6 +126,28 @@ export function JupyterDirectory(props: DirectoryProps) {
   const refresh = () => {
     setRevision((value) => value + 1);
   };
+  async function remove() {
+    if (!id || !deleteEntry?.last_modified || deleting) return;
+    const target = { connectionId: id, path: deleteEntry.path };
+    setDeleting(true);
+    setDeleteError("");
+    try {
+      const url =
+        jupyterFileUrl(target) +
+        "&" +
+        new URLSearchParams({
+          expectedLastModified: deleteEntry.last_modified,
+        });
+      await api(url, { method: "DELETE" });
+      setDeleteEntry(undefined);
+      props.onDeleted?.(target);
+      refresh();
+    } catch (reason) {
+      setDeleteError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setDeleting(false);
+    }
+  }
   async function createNotebook(directory: string) {
     if (onCreateNotebook) await onCreateNotebook(directory);
     else if (await workspace.createNotebook(directory)) onOpened();
@@ -347,6 +374,23 @@ export function JupyterDirectory(props: DirectoryProps) {
                             </a>
                           </ContextMenu.Item>
                         )}
+                        {!directory && (
+                          <>
+                            <ContextMenu.Separator className="project-menu-separator" />
+                            <ContextMenu.Item
+                              className="project-menu-delete"
+                              disabled={
+                                entry.writable === false || !entry.last_modified
+                              }
+                              onSelect={() => {
+                                setDeleteError("");
+                                setDeleteEntry(entry);
+                              }}
+                            >
+                              <Trash size={16} /> Удалить…
+                            </ContextMenu.Item>
+                          </>
+                        )}
                       </ContextMenu.Content>
                     </ContextMenu.Portal>
                   </ContextMenu.Root>
@@ -372,6 +416,53 @@ export function JupyterDirectory(props: DirectoryProps) {
             );
           })}
         </>
+      )}
+      {connection && deleteEntry && (
+        <Modal
+          open
+          dismissible={!deleting}
+          title={
+            deleteEntry.type === "notebook"
+              ? "Удалить ноутбук Jupyter?"
+              : "Удалить файл Jupyter?"
+          }
+          onOpenChange={(open) => {
+            if (!open) setDeleteEntry(undefined);
+          }}
+        >
+          <p>
+            Файл <strong>{deleteEntry.path}</strong> будет удалён с сервера{" "}
+            {connection.host}.
+          </p>
+          <p className="muted">
+            Если файл открыт, его содержимое и несохранённые правки останутся во
+            вкладке.
+          </p>
+          {deleteError && (
+            <p className="jupyter-error" role="alert">
+              {deleteError}
+            </p>
+          )}
+          <div className="modal-actions">
+            <button
+              type="button"
+              className="button"
+              autoFocus
+              disabled={deleting}
+              onClick={() => setDeleteEntry(undefined)}
+            >
+              Отмена
+            </button>
+            <button
+              type="button"
+              className="button danger"
+              disabled={deleting}
+              onClick={() => void remove()}
+            >
+              {deleting && <Spinner />}Удалить
+            </button>
+          </div>
+        </Modal>
       )}
       {connection && createIn !== undefined && (
         <JupyterNameDialog

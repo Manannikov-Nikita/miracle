@@ -106,8 +106,9 @@ export function JupyterConnectionForm({
             onChange={(event) => setUrl(event.target.value)}
           />
           <small>
-            Укажите адрес, доступный с SSH-хоста. Для JupyterHub включите путь
-            /user/имя/ к запущенному серверу.
+            Для Jupyter на другой машине укажите HTTPS. На самом SSH-хосте
+            доступен также HTTP по адресу 127.0.0.1 или [::1]. Для JupyterHub
+            включите путь /user/имя/ к запущенному серверу.
           </small>
         </label>
         <label>

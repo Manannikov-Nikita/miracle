@@ -456,7 +456,7 @@ export async function buildApp(
     projectStore.documents = new ProjectDocuments(projectStore, operations);
     projectStore.documents.initialize();
     registerProjectRoutes(app, projectStore, need);
-    registerQueryExportSettings(app, db);
+    registerQueryExportSettings(app, projectStore);
     registerBoardImageRoutes(app, projectStore, need);
     const jupyterRuntime = new JupyterService(projectStore);
     const jupyter = registerJupyterRoutes(app, need, jupyterRuntime);
@@ -547,6 +547,7 @@ export async function buildApp(
       if (id === localDuckDBConnection.id)
         return {
           ...localDuckDBConnection,
+          exportFolder: getQueryExportSettings(db).exportFolder,
           projectRoot,
           dataDir,
           password: "",
@@ -566,7 +567,7 @@ export async function buildApp(
     app.get("/api/connections", async (req) => {
       need(req);
       const saved = db.query("SELECT * FROM connections ORDER BY created_at").rows.map(connectionDto);
-      return [...saved, localDuckDBConnection];
+      return [...saved, { ...localDuckDBConnection, exportFolder: getQueryExportSettings(db).exportFolder }];
     });
     function validateConnection(input: unknown): EngineConnection {
       const b = connectionSchema.parse(input);
@@ -751,8 +752,9 @@ export async function buildApp(
       const { path } = z
         .object({ path: z.string().min(1).max(4096) })
         .parse(req.query);
-      const table = await localTableForPath(projectStore.context, path);
-      if (!table) throw err(404, "Таблица не найдена в папке exports");
+      const { exportFolder } = getQueryExportSettings(db);
+      const table = await localTableForPath({ ...projectStore.context, exportFolder }, path);
+      if (!table) throw err(404, "Таблица не найдена в папке экспорта DuckDB");
       return table;
     });
     registerMetadataRoutes(app, { need, connection });
@@ -1083,7 +1085,7 @@ export async function buildApp(
       const signal = AbortSignal.any([controller.signal, cancellation]);
       activeExports++;
       const promise = exportQueryFile(
-        projectStore.context,
+        { ...projectStore.context, exportFolder: exportLimits.exportFolder },
         engine,
         source,
         path,
@@ -1096,7 +1098,7 @@ export async function buildApp(
           assertProjectGitIdle(projectStore.context);
           projectStore.work.checkProjectFileEntries([filePath], false);
           const targets = [{ kind: "file" as const, id: filePath }];
-          if (filePath === "exports/" + path)
+          if (filePath === exportLimits.exportFolder + "/" + path)
             projectStore.atomic(() => projectStore.work.write(targets));
         },
       );
@@ -1631,29 +1633,25 @@ export async function buildApp(
       operations,
       {
         jupyter,
-        connections: () =>
-          db
-            .query(
-              "SELECT id,name,engine,database_name,catalog,schema_name FROM connections",
-            )
-            .rows.map((r) => ({
-              id: r.id,
-              name: r.name,
-              engine: r.engine,
-              database: r.database_name || undefined,
-              catalog: r.catalog || undefined,
-              schema: r.schema_name || undefined,
-            }))
-            .concat([
-              {
-                id: localDuckDBConnection.id,
-                name: localDuckDBConnection.name,
-                engine: "duckdb",
-                database: undefined,
-                catalog: undefined,
-                schema: "main",
-              },
-            ]),
+        connections: () => [
+          ...db.query(
+            "SELECT id,name,engine,database_name,catalog,schema_name FROM connections",
+          ).rows.map((r) => ({
+            id: r.id,
+            name: r.name,
+            engine: r.engine,
+            database: r.database_name || undefined,
+            catalog: r.catalog || undefined,
+            schema: r.schema_name || undefined,
+          })),
+          {
+            id: localDuckDBConnection.id,
+            name: localDuckDBConnection.name,
+            engine: "duckdb",
+            schema: "main",
+            exportFolder: getQueryExportSettings(db).exportFolder,
+          },
+        ],
         schema: async (id, input) => {
           const query = z
             .object({

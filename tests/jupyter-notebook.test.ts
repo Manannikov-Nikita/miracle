@@ -323,6 +323,9 @@ describe("remote notebook lifecycle", () => {
       base + "/kernels/old",
       { method: "DELETE" },
     ]);
+    expect(
+      await state.complete("imp", 3, false, new AbortController().signal),
+    ).toBeNull();
     expect(state.document).toBe(snapshot);
     expect(state.dirty).toBe(true);
     expect(state.hasKernel).toBe(false);
@@ -564,13 +567,13 @@ describe("remote notebook lifecycle", () => {
       cursorEnd: code.length,
     };
     const signal = new AbortController().signal;
-    expect(await state.complete(code, code.length, false, signal)).toBeNull();
+    expect(state.hasKernel).toBe(false);
     call
       .mockResolvedValueOnce({ id: "completer" })
       .mockResolvedValueOnce(reply);
     let response: unknown;
     await act(async () => {
-      response = await state.complete(code, code.length, true, signal);
+      response = await state.complete(code, code.length, false, signal);
     });
     expect(response).toEqual(reply);
     expect(call.mock.lastCall).toEqual([
@@ -590,6 +593,23 @@ describe("remote notebook lifecycle", () => {
       call.mock.calls.filter(([url]) => url.endsWith("/kernels")),
     ).toHaveLength(1);
     expect(call.mock.lastCall?.[0]).toBe(base + "/kernels/completer/execute");
+  });
+  it("keeps local editing available after a failed automatic start and retries on explicit completion", async () => {
+    await open();
+    const signal = new AbortController().signal;
+    call.mockRejectedValueOnce(new Error("Kernel unavailable"));
+    await expect(state.complete("pri", 3, false, signal)).rejects.toThrow(
+      "unavailable",
+    );
+    expect(await state.complete("prin", 4, false, signal)).toBeNull();
+    expect(
+      call.mock.calls.filter(([url]) => url.endsWith("/kernels")),
+    ).toHaveLength(1);
+    const reply = { matches: ["print_report"], cursorStart: 0, cursorEnd: 4 };
+    call.mockResolvedValueOnce({ id: "online" }).mockResolvedValueOnce(reply);
+    await act(async () => {
+      expect(await state.complete("prin", 4, true, signal)).toEqual(reply);
+    });
   });
   it("reflects agent saves in clean notebooks, preserves dirty code until explicit refresh, and invalidates the directory on creation", async () => {
     await open();

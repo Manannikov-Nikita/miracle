@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { Agent, request, WebSocket } from "undici";
 import { z } from "zod";
 import { problem } from "./project-store.js";
+import { connectionTlsOptions, isLoopbackHostname } from "./tlsTrust.js";
 
 export const JUPYTER_MAX_BYTES = 16 * 1024 * 1024;
 export interface JupyterReadOptions {
@@ -63,6 +64,13 @@ export function jupyterBaseUrl(value: string) {
       !isIP(url.hostname.replace(/^\[|\]$/g, "")))
   )
     throw invalidUrl();
+  // SSH protects traffic up to its server. The forwarded connection from
+  // there to a separate Jupyter host must have its own authenticated TLS.
+  if (url.protocol === "http:" && !isLoopbackHostname(url.hostname))
+    throw problem(
+      400,
+      "Для Jupyter на другом узле укажите HTTPS. HTTP доступен через SSH только для loopback-адреса на SSH-хосте.",
+    );
   // JupyterLab's landing page and the Hub single-user server share one API prefix.
   const parts = url.pathname.split("/").filter(Boolean);
   if (parts.at(-1) === "lab" && parts.at(-2) !== "user") parts.pop();
@@ -95,6 +103,10 @@ export function sshForwardArgs(
   socketPath: string,
 ) {
   const port = url.port || (url.protocol === "https:" ? "443" : "80");
+  const host =
+    url.protocol === "http:" && url.hostname === "localhost"
+      ? "127.0.0.1"
+      : url.hostname;
   return [
     "-N",
     "-T",
@@ -120,7 +132,7 @@ export function sshForwardArgs(
     "ServerAliveCountMax=2",
     ...(input.sshPort ? ["-p", String(input.sshPort)] : []),
     "-L",
-    socketPath + ":" + url.hostname + ":" + port,
+    socketPath + ":" + host + ":" + port,
     "--",
     input.sshHost,
   ];
@@ -142,7 +154,10 @@ export async function openJupyterTunnel(input: ConnectionInput) {
     windowsHide: true,
   });
   const dispatcher = new Agent({
-    connect: { socketPath },
+    connect: {
+      socketPath,
+      ...(base.protocol === "https:" && connectionTlsOptions()),
+    },
     allowH2: false,
     webSocket: { maxPayloadSize: JUPYTER_MAX_BYTES },
   });
@@ -175,6 +190,17 @@ export async function openJupyterTunnel(input: ConnectionInput) {
       422,
       "Не удалось прочитать ответ Jupyter через SSH. Проверьте URL, порт и доступность сервера.",
     );
+  function target(path: string) {
+    const url = new URL(path, base);
+    if (
+      url.origin !== base.origin ||
+      url.username ||
+      url.password ||
+      !url.pathname.startsWith(base.pathname)
+    )
+      throw problem(400, "Путь находится вне выбранного сервера Jupyter.");
+    return url;
+  }
   async function send(
     path: string,
     method: "GET" | "POST" | "DELETE" | "PUT",
@@ -182,7 +208,7 @@ export async function openJupyterTunnel(input: ConnectionInput) {
     signal: AbortSignal,
   ) {
     if (stopped) throw sshFailed();
-    const response = await request(new URL(path, base), {
+    const response = await request(target(path), {
       method,
       dispatcher,
       signal,
@@ -261,7 +287,7 @@ export async function openJupyterTunnel(input: ConnectionInput) {
     },
     channels(path: string) {
       if (stopped) throw sshFailed();
-      const url = new URL(path, base);
+      const url = target(path);
       url.protocol = base.protocol === "https:" ? "wss:" : "ws:";
       return new WebSocket(url, {
         dispatcher,

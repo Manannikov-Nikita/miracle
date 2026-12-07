@@ -45,6 +45,14 @@ export function registerJupyterRoutes(
     const { path } = z.object({ path: filePath }).parse(req.query);
     return runtime.openFile(id, path);
   });
+  app.delete(base + "/files", async (req) => {
+    const { id } = params(req);
+    const { path, expectedLastModified } = z.object({
+      path: filePath, expectedLastModified: z.string().min(1).max(128),
+    }).parse(req.query);
+    await runtime.deleteFile(id, path, expectedLastModified);
+    return { ok: true };
+  });
   app.post(base + "/files", async (req) => {
     const { id } = params(req);
     const { path } = z.object({ path: filePath }).parse(req.body);

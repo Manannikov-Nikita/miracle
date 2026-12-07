@@ -332,6 +332,7 @@ export function completeRemoteCell(
   cursorPos: number,
   session: string,
   signal: AbortSignal,
+  waitForReady = false,
 ): Promise<JupyterCompletion> {
   // CodeMirror uses UTF-16 offsets; Jupyter 5.2+ uses Unicode code points.
   if (
@@ -347,9 +348,10 @@ export function completeRemoteCell(
   return requestKernel(tunnel, kernelId, session + "-completion", {
     id: randomUUID(),
     type: "complete_request",
+    waitForReady,
     content: { code, cursor_pos: position },
     signal,
-    timeoutMs: 8_000,
+    timeoutMs: waitForReady ? 23_000 : 8_000,
     timeoutMessage: "Ядро не успело подготовить подсказки.",
     maxBytes: 2 * 1024 * 1024,
     receive(message) {

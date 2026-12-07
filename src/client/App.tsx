@@ -16,6 +16,7 @@ import type {
   ResultSet,
 } from "../shared/types";
 import { catalogDragType, readCatalogDrag, type CatalogFile } from "./catalog-drag";
+import { duckDBExportFolder } from "../shared/query-exports";
 import { LOCAL_DUCKDB_ID, localTableSql } from "../shared/local-duckdb";
 import type { ProjectDocumentRef, ProjectTextFile } from "../shared/project-files";
 import type {
@@ -29,7 +30,7 @@ import {
   type ApiRequestError,
 } from "./api";
 import { createMetadataStore } from "./metadata-store";
-import { Brand, ErrorBox, Modal, Spinner, Toasts } from "./components/UI";
+import { Brand, ErrorBox, Spinner, Toasts } from "./components/UI";
 import Connections from "./components/Connections";
 import Explorer, {
   type ExplorerKind,
@@ -60,6 +61,7 @@ import WorkspaceSearch, {
   type SearchNavigation,
 } from "./components/WorkspaceSearch";
 import SettingsDialog from "./components/SettingsDialog";
+import ShortcutHelp from "./components/ShortcutHelp";
 import ProjectGitButton, {
   type ProjectGitEditorState,
 } from "./git/ProjectGitButton";
@@ -818,7 +820,7 @@ export default function App() {
           await openManagedDocument(document, target, true, signal, placement);
           if (document.kind !== "query") return;
         } else if (
-          file.path.startsWith("exports/") &&
+          file.path.startsWith(duckDBExportFolder(connections) + "/") &&
           /\.parquet$/i.test(file.path)
         ) {
           const table = await api<{ schema: string; name: string }>(
@@ -1201,6 +1203,7 @@ export default function App() {
         );
       })}
       <JupyterProjectSync
+        onDeleted={remote.markDeleted}
         workspace={jupyter}
         otherWorkspaces={[...notebooks.editors.entries()]
           .filter(([path]) => path !== selectedNotebook[lastEditor])
@@ -1210,7 +1213,15 @@ export default function App() {
           visiblePanes.includes(editorPanes[lastEditor])
         }
       />
-      <QueryEvents onChanged={() => setQueryRevision((r) => r + 1)} />
+      <QueryEvents
+        onChanged={() => setQueryRevision((r) => r + 1)}
+        onDuckDBChanged={() => {
+          void loadConnections();
+          metadata.refresh(LOCAL_DUCKDB_ID);
+          sourceViews.delete(LOCAL_DUCKDB_ID);
+          projectFilesChanged();
+        }}
+      />
       <div className="app-shell">
         {workspaceError && (
           <ErrorBox error={workspaceError} actions={reloadAction} />
@@ -1347,6 +1358,10 @@ export default function App() {
                     onOpenFileBeside={(file) =>
                       openRemoteFile(file, otherGroup(lastEditor), true)
                     }
+                    onDeleted={({ connectionId, path }) => {
+                      remote.markDeleted(connectionId, path);
+                      notebooks.editors.get(path)?.onRemoteChange(connectionId, { path, deleted: true });
+                    }}
                     onListed={setNotebookDirectory}
                   />
                 )}
@@ -1705,62 +1720,7 @@ export default function App() {
           onNotify={notify}
         />
         <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
-        <Modal
-          open={helpOpen}
-          onOpenChange={setHelpOpen}
-          title="Сочетания клавиш"
-        >
-          <p className="muted">
-            Чтобы вставить изображение из буфера, щёлкните по доске или слайду и
-            нажмите ⌘ / Ctrl + V.
-          </p>
-          <div className="shortcut-list">
-            {[
-              ["Поиск по проекту", "⌘ / Ctrl + K"],
-              [
-                "Справка по управлению ячейками Jupyter",
-                "Esc, затем H в ноутбуке",
-              ],
-              [
-                "Выполнить запрос под курсором или выделение",
-                "⌘ / Ctrl + Enter",
-              ],
-              ["Найти в SQL-запросе", "⌘F / Ctrl+F"],
-              ["Форматировать SQL", "⌥⌘L / Ctrl+Alt+L"],
-              ["Подсказки SQL", "⌘I / Ctrl+Space"],
-              ["Перейти по словам", "⌥ / Ctrl + ← / →"],
-              ["Начало / конец строки", "⌘← / ⌘→ · Home / End"],
-              ["Начало / конец файла", "⌘↑ / ⌘↓ · Ctrl+Home / End"],
-              ["Сохранить SQL-файл", "⌘ / Ctrl + S"],
-              ["Найти в редакторе", "⌘ / Ctrl + F"],
-              ["Отменить действие", "⌘ / Ctrl + Z"],
-              ["Перемещать доску", "Пробел + перетаскивание"],
-              ["Выбрать несколько блоков", "Shift + клик или рамка"],
-              ["Копировать выбранные блоки", "⌘ / Ctrl + C"],
-              ["Вставить блоки или изображение из буфера", "⌘ / Ctrl + V"],
-              ["Скопировать перетаскиванием", "Option / Alt + перетаскивание"],
-              ["Менять размер без прилипания", "Option / Alt + край блока"],
-              ["Сохранять пропорции графика", "Shift + угол графика"],
-              ["Удалить выбранный объект", "Delete / Backspace"],
-              ["Настроить объект или редактировать текст слайда", "Enter"],
-              ["Меню выбранного элемента", "Shift + F10"],
-              ["Новый слайд", "⌘ / Ctrl + M"],
-              [
-                "Предыдущий / следующий слайд в редакторе",
-                "Page Up / Page Down",
-              ],
-              ["Показ с выбранного слайда", "Shift + F5"],
-              ["Листать во время показа", "← / → · Пробел"],
-              ["Завершить показ", "Esc"],
-              ["Изменить размеры панелей", "Стрелки на разделителе"],
-            ].map(([label, key]) => (
-              <div key={label}>
-                <span>{label}</span>
-                <kbd>{key}</kbd>
-              </div>
-            ))}
-          </div>
-        </Modal>
+        <ShortcutHelp open={helpOpen} onOpenChange={setHelpOpen} />
         <Toasts
           items={toasts}
           onDismiss={(id) => setToasts((s) => s.filter((t) => t.id !== id))}
@@ -1785,14 +1745,15 @@ export default function App() {
   );
 }
 
-function QueryEvents({ onChanged }: { onChanged: () => void }) {
+function QueryEvents({ onChanged, onDuckDBChanged }: { onChanged: () => void; onDuckDBChanged: () => void }) {
   const sync = useProjectSync();
-  const callback = useRef(onChanged);
-  callback.current = onChanged;
+  const callbacks = useRef({ onChanged, onDuckDBChanged });
+  callbacks.current = { onChanged, onDuckDBChanged };
   useEffect(
     () =>
       sync?.subscribe((event) => {
-        if (["queries.changed", "board.updated", "board.deleted", "project.folders.changed"].includes(event.type)) callback.current();
+        if (event.type === "duckdb.exports.changed") callbacks.current.onDuckDBChanged();
+        if (["queries.changed", "board.updated", "board.deleted", "project.folders.changed"].includes(event.type)) callbacks.current.onChanged();
       }),
     [sync],
   );

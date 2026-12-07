@@ -280,7 +280,7 @@ export const miracleTools = [
   ),
   tool(
     "export_query_file",
-    "Run one read-only SQL query and save a new Parquet file under exports. Supply a path relative to exports, such as sales/orders.parquet. Existing files are never overwritten. Use list_connections to select a source, including the built-in project DuckDB for querying existing exports. Returns the project-relative path and rowCount.",
+    "Run one read-only SQL query and save a new Parquet file in the project DuckDB export folder. Supply a path relative to that folder, such as sales/orders.parquet. Existing files are never overwritten. Use list_connections to select a source, including the built-in project DuckDB and its exportFolder for querying existing exports. Returns the project-relative path and rowCount.",
     {
       sql: string,
       connectionId: id,

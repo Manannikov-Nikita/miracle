@@ -6,9 +6,11 @@ import type { NotebookWorkspace } from "./useJupyterNotebook";
 export function JupyterProjectSync({
   workspace,
   otherWorkspaces = [],
+  onDeleted,
   visible,
 }: {
   workspace: NotebookWorkspace;
+  onDeleted?: (connectionId: string, path: string) => void;
   otherWorkspaces?: Pick<
     NotebookWorkspace,
     "connection" | "document" | "onRemoteChange" | "busy" | "dirty" | "save"
@@ -16,8 +18,8 @@ export function JupyterProjectSync({
   visible: boolean;
 }) {
   const sync = useProjectSync();
-  const latest = useRef({ workspace, otherWorkspaces });
-  latest.current = { workspace, otherWorkspaces };
+  const latest = useRef({ workspace, otherWorkspaces, onDeleted });
+  latest.current = { workspace, otherWorkspaces, onDeleted };
   const connectionId = workspace.connection?.id;
   const path = visible ? workspace.document?.path : undefined;
 
@@ -25,6 +27,8 @@ export function JupyterProjectSync({
     if (!sync || !connectionId) return;
     function update(change?: JupyterNotebookChange) {
       const { workspace, otherWorkspaces } = latest.current;
+      if (change?.deleted)
+        latest.current.onDeleted?.(connectionId!, change.path);
       workspace.onRemoteChange(connectionId!, change);
       for (const other of otherWorkspaces)
         other.onRemoteChange(connectionId!, change);
@@ -37,6 +41,7 @@ export function JupyterProjectSync({
         update({
           path: change.path,
           created: change.created,
+          deleted: change.deleted,
           lastModified: change.lastModified,
         });
     });

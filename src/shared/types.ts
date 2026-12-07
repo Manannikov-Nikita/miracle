@@ -58,6 +58,7 @@ export interface Connection {
   catalog?: string;
   schema?: string;
   hasPassword: boolean;
+  exportFolder?: string;
   clickhouse?: ClickHousePublicOptions;
   trino?: TrinoPublicOptions;
   createdAt?: string;

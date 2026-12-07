@@ -24,6 +24,7 @@ type FileTab = {
   draft?: string;
   error?: string;
   saving?: boolean;
+  deleted?: boolean;
 };
 
 const isDirty = (tab: FileTab) =>
@@ -127,9 +128,10 @@ export function useJupyterFileTabs(
     const existing = latest.current.find((tab) => tab.id === id);
     if (existing) {
       const reconnect = existing.target.connectionId !== target.connectionId;
-      if (reconnect && !isDirty(existing)) {
+      if ((reconnect || existing.deleted) && !isDirty(existing)) {
         const tab = {
           ...existing,
+          deleted: false,
           target,
           column,
           document: undefined,
@@ -155,6 +157,7 @@ export function useJupyterFileTabs(
     const tab = latest.current.find((entry) => entry.id === id);
     if (
       !tab ||
+      tab.deleted ||
       saves.current.has(id) ||
       disconnectLock.current === tab.target.connectionId ||
       tab.target.connectionId !== connectionId
@@ -240,6 +243,18 @@ export function useJupyterFileTabs(
     open,
     move: (id: string, column: Column) => patch(id, { column }),
     close,
+    markDeleted(id: string, path: string) {
+      const tab = latest.current.find(
+        (entry) =>
+          entry.workspaceId === workspaceId &&
+          entry.target.connectionId === id &&
+          entry.target.path === path,
+      );
+      if (tab && !tab.deleted) {
+        loading.current.get(tab.id)?.abort();
+        patch(tab.id, { deleted: true });
+      }
+    },
     disconnect,
     render(id: string, active = true) {
       const tab = currentFiles.find((entry) => entry.id === id);
@@ -283,7 +298,8 @@ function JupyterFilePane({
   const save = useRef(onSave);
   save.current = onSave;
   const [highlight, setHighlight] = useState(false);
-  const editable = connected && document?.kind === "text" && document.writable;
+  const editable =
+    connected && !tab.deleted && document?.kind === "text" && document.writable;
   useEffect(() => {
     if (document?.kind !== "text") return;
     let mounted = true;
@@ -317,7 +333,7 @@ function JupyterFilePane({
             {tab.saving ? <Spinner /> : <FloppyDisk size={16} />}
           </IconButton>
         )}
-        {connected && (
+        {connected && !tab.deleted && (
           <a
             className="icon-button"
             href={jupyterFileUrl(target, "/download")}
@@ -329,6 +345,12 @@ function JupyterFilePane({
           </a>
         )}
       </div>
+      {tab.deleted && (
+        <p className="jupyter-error" role="status">
+          Файл удалён на сервере. Вы можете скопировать текст из открытой
+          вкладки.
+        </p>
+      )}
       {!connected && (
         <p className="jupyter-error" role="status">
           Подключение к этому серверу Jupyter закрыто.
@@ -339,7 +361,7 @@ function JupyterFilePane({
           {tab.error}
         </p>
       )}
-      {!document && connected && (
+      {!document && connected && !tab.deleted && (
         <div className="jupyter-file-state">
           {tab.error ? (
             <button type="button" className="button ghost" onClick={onRetry}>
@@ -419,7 +441,7 @@ function JupyterFilePane({
               {new Intl.NumberFormat("ru-RU").format(document.size)} байт
             </small>
           )}
-          {connected && (
+          {connected && !tab.deleted && (
             <a
               className="button ghost"
               href={jupyterFileUrl(target, "/download")}

@@ -313,6 +313,27 @@ export class JupyterService {
       return { type, path, name: path.split("/").at(-1)! };
     });
   }
+  async deleteFile(connectionId: string, path: string, expectedLastModified: string) {
+    const item = this.connection(connectionId);
+    const target = contentsPath(path);
+    await this.updateContents(item, path, async () => {
+      const metadata = contentMetadata.extend({
+        type: z.enum(["file", "notebook"]), writable: z.boolean(),
+      }).safeParse(await item.tunnel.json(target + "?content=0"));
+      if (!metadata.success || metadata.data.path !== path)
+        throw problem(400, "Выберите файл или ноутбук Jupyter.");
+      if (!metadata.data.writable)
+        throw problem(403, "Файл Jupyter доступен только для чтения.");
+      if (metadata.data.last_modified !== expectedLastModified)
+        throw problem(409, "Файл изменён на сервере. Обновите каталог перед удалением.");
+      this.connection(connectionId);
+      if (metadata.data.type === "notebook")
+        this.store?.work.check([{ kind: "notebook", connectionId, id: path }]);
+      await item.tunnel.json(target, "DELETE");
+      for (const id of this.store?.work.notebookConnections(connectionId) ?? [])
+        this.store?.publish("jupyter.changed", id, { path, deleted: true });
+    });
+  }
   async saveFile(
     connectionId: string,
     path: string,
@@ -584,7 +605,7 @@ export class JupyterService {
     const completion = new AbortController();
     kernel.completion = completion;
     try {
-      return await completeRemoteCell(
+      const reply = await completeRemoteCell(
         item.tunnel,
         id,
         code,
@@ -593,7 +614,10 @@ export class JupyterService {
         signal
           ? AbortSignal.any([completion.signal, signal])
           : completion.signal,
+        kernel.needsReady,
       );
+      if (!completion.signal.aborted) kernel.needsReady = false;
+      return reply;
     } finally {
       if (kernel.completion === completion) kernel.completion = undefined;
     }

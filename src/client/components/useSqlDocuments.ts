@@ -15,6 +15,7 @@ import {
   type ProjectTextFile,
 } from "../../shared/project-files";
 import type { TextSearchNavigationRequest } from "../../shared/workspace-search";
+import { duckDBExportFolder } from "../../shared/query-exports";
 import { LOCAL_DUCKDB_ID } from "../../shared/local-duckdb";
 import { api, ApiRequestError, json } from "../api";
 import {
@@ -73,6 +74,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     setEditorOverlays(host);
     return () => host.remove();
   }, []);
+  const exportFolder = duckDBExportFolder(p.connections);
   const storage = `miracle:sql-tabs:${p.workspaceId}`;
   const [files, setFiles] = useState<ProjectFileDraft[]>(() =>
     loadProjectFileDrafts(p.workspaceId),
@@ -1045,14 +1047,14 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
           setFiles(filesRef.current);
         }
         if (
-          projectPathContains("exports", moved.from) ||
-          projectPathContains("exports", moved.path)
+          projectPathsOverlap(exportFolder, moved.from) ||
+          projectPathsOverlap(exportFolder, moved.path)
         )
           p.metadata.refresh(LOCAL_DUCKDB_ID);
         return moved;
       });
     },
-    [documentSync.sync, mutateProjectFiles, p.activeConnectionId, p.metadata],
+    [documentSync.sync, exportFolder, mutateProjectFiles, p.activeConnectionId, p.metadata],
   );
   const deleteProjectFile = useCallback<ProjectFileDeleter>(
     (input) =>
@@ -1071,11 +1073,11 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
             : file,
         );
         setFiles(filesRef.current);
-        if (projectPathContains("exports", deleted.path))
+        if (projectPathsOverlap(exportFolder, deleted.path))
           p.metadata.refresh(LOCAL_DUCKDB_ID);
         return deleted;
       }),
-    [mutateProjectFiles, p.metadata],
+    [exportFolder, mutateProjectFiles, p.metadata],
   );
   useEffect(() => {
     p.onFileMoverChange?.(moveProjectFile);
