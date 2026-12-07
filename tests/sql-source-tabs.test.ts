@@ -944,6 +944,97 @@ describe("chart source SQL tabs", () => {
       drop: (id: string, column: SqlColumnId) => drop!(id, column),
     };
   }
+  it("binds a fresh browser to the existing shared SQL document without duplicating its unsaved text", async () => {
+    const id = crypto.randomUUID();
+    vi.mocked(fetch).mockImplementationOnce(
+      async () =>
+        new Response(
+          JSON.stringify([
+            {
+              id,
+              name: "sales.sql",
+              sql: "select unsaved_edit",
+              connectionId: "trino",
+              revision: 2,
+              updatedAt: "now",
+            },
+          ]),
+        ),
+    );
+    props.fileToOpen = {
+      ...projectFile("reports/sales.sql", "select disk_value"),
+      editorId: id,
+    };
+    await renderPane();
+    await readyEditor();
+    expect(tabs()).toHaveLength(1);
+    expect(editorValue()).toBe("select unsaved_edit");
+    expect(tabs()[0].title).toBe("reports/sales.sql");
+    props.fileToOpen = { ...props.fileToOpen };
+    await renderPane();
+    expect(tabs()).toHaveLength(1);
+    expect(editorValue()).toBe("select unsaved_edit");
+  });
+  it("follows a shared file identity after a move and preserves the draft when the same path is replaced", async () => {
+    const first = crypto.randomUUID();
+    const open = async (path: string, editorId: string) => {
+      props.fileToOpen = { ...projectFile(path, "select original"), editorId };
+      await renderPane();
+      await readyEditor();
+    };
+    await open("draft.sql", first);
+    await editSql("select unsaved_edit");
+    await open("archive/draft.sql", first);
+    expect(tabs()).toHaveLength(1);
+    expect(tabs()[0].title).toBe("archive/draft.sql");
+    expect(editorValue()).toBe("select unsaved_edit");
+    await open("archive/draft.sql", crypto.randomUUID());
+    expect(tabs()).toHaveLength(2);
+    expect(editorValue()).toBe("select original");
+    const previous = tabs().find((tab) =>
+      tab.textContent?.includes("(черновик)"),
+    )!;
+    await act(async () => previous.click());
+    expect(editorValue()).toBe("select unsaved_edit");
+  });
+  it("places each SQL and Markdown tab in its column header and activates files from beside a notebook", async () => {
+    const { right, active, move } = twoColumns();
+    const leftHeader = document.createElement("div");
+    const rightHeader = document.createElement("div");
+    container.before(leftHeader, rightHeader);
+    const selectFile = vi.fn<(column: SqlColumnId) => void>();
+    props.columns = {
+      ...props.columns!,
+      tabHosts: [leftHeader, rightHeader],
+      notebookActive: [false, false],
+      onSelectFile: selectFile,
+    };
+    try {
+      await openProjectFile("query.sql", "select 7");
+      await openProjectFile("notes.md", "# Notes");
+      expect(active(leftHeader)).toBe("notes.md");
+      expect(leftHeader.querySelectorAll('[role="tab"]')).toHaveLength(2);
+      expect(container.querySelector(".sql-tabs-bar")).toBeNull();
+      await move(leftHeader, "notes.md");
+      expect(active(leftHeader)).toBe("query.sql");
+      expect(active(rightHeader)).toBe("notes.md");
+      props.columns = { ...props.columns!, notebookActive: [false, true] };
+      await renderPane();
+      expect(active(rightHeader)).toBeUndefined();
+      selectFile.mockClear();
+      await act(async () =>
+        rightHeader.querySelector<HTMLButtonElement>('[role="tab"]')!.click(),
+      );
+      expect(selectFile).toHaveBeenLastCalledWith(1);
+      expect(
+        document.querySelectorAll('[role="tab"][title="notes.md"]'),
+      ).toHaveLength(1);
+    } finally {
+      leftHeader.remove();
+      rightHeader.remove();
+      right.remove();
+    }
+  });
   it("keeps separate SQL and Markdown editors, routes native tab drops and restores the group and draft after remount", async () => {
     const { right, active, move, drop } = twoColumns();
     try {

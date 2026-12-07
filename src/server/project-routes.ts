@@ -12,6 +12,7 @@ import {
   searchProjectFiles,
 } from "./project-files.js";
 import { MAX_PROJECT_FILE_BYTES } from "../shared/project-files.js";
+import { ProjectFileEditors } from "./project-file-editors.js";
 import { assertProjectGitIdle } from "./project-git.js";
 
 export function registerProjectRoutes(
@@ -19,6 +20,8 @@ export function registerProjectRoutes(
   store: ProjectStore,
   need: (req: FastifyRequest) => void,
 ) {
+  const fileEditors = new ProjectFileEditors(store.db);
+  const bindFileEditor = fileEditors.open.bind(fileEditors);
   const modelRequests = new Set<AbortController>();
   app.addHook("onClose", async () => {
     for (const controller of modelRequests) controller.abort();
@@ -48,7 +51,7 @@ export function registerProjectRoutes(
     const { path } = z
       .object({ path: z.string().min(1).max(4096) })
       .parse(req.query);
-    return readProjectFile(store.context, path);
+    return readProjectFile(store.context, path, bindFileEditor);
   });
   app.post("/api/project/file", async (req, reply) => {
     need(req);
@@ -56,8 +59,11 @@ export function registerProjectRoutes(
     const input = z
       .object({ directory: z.string().max(4096), name: z.string().max(255) })
       .parse(req.body);
-    const file = createProjectFile(store.context, input, (path) =>
-      store.work.check([{ kind: "file", id: path }]),
+    const file = createProjectFile(
+      store.context,
+      input,
+      (path) => store.work.check([{ kind: "file", id: path }]),
+      bindFileEditor,
     );
     reply.code(201);
     return file;
@@ -84,9 +90,14 @@ export function registerProjectRoutes(
         name: z.string().max(255).optional(),
       })
       .parse(req.body);
-    return moveProjectFile(store.context, input, (from, to, descendants) =>
-      store.work.checkProjectFileEntries([from, to], descendants),
+    const moved = moveProjectFile(
+      store.context,
+      input,
+      (from, to, descendants) =>
+        store.work.checkProjectFileEntries([from, to], descendants),
     );
+    fileEditors.move(moved.from, moved.path);
+    return moved;
   });
   app.delete("/api/project/entry", async (req) => {
     need(req);
@@ -94,9 +105,14 @@ export function registerProjectRoutes(
     const input = z
       .object({ path: z.string().min(1).max(4096) })
       .parse(req.query);
-    return deleteProjectEntry(store.context, input, (path, descendants) =>
-      store.work.checkProjectFileEntries([path], descendants),
+    const removed = deleteProjectEntry(
+      store.context,
+      input,
+      (path, descendants) =>
+        store.work.checkProjectFileEntries([path], descendants),
     );
+    fileEditors.move(removed.path);
+    return removed;
   });
   app.put(
     "/api/project/file",
@@ -114,7 +130,7 @@ export function registerProjectRoutes(
         })
         .parse(req.body);
       store.work.check([{ kind: "file", id: path }]);
-      return saveProjectFile(store.context, path, input);
+      return saveProjectFile(store.context, path, input, bindFileEditor);
     },
   );
   app.get("/api/editor-documents", async (req) => {

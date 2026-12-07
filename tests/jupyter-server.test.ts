@@ -108,6 +108,17 @@ describe("remote Jupyter transport", () => {
     ])
       expect(() => jupyterBaseUrl(url)).toThrow();
   });
+  it("encodes names reserved by Jupyter's checkpoint and trust API routes", () => {
+    expect(contentsPath("reports/checkpoints")).toBe(
+      "api/contents/reports/%63heckpoints",
+    );
+    expect(contentsPath("reports/checkpoints/latest/trust")).toBe(
+      "api/contents/reports/%63heckpoints/latest/%74rust",
+    );
+    expect(contentsPath("reports/%63heckpoints")).toBe(
+      "api/contents/reports/%2563heckpoints",
+    );
+  });
 });
 describe("Jupyter execution replies", () => {
   it("keeps rich outputs, handles display updates, and requires both shell reply and IOPub idle", () => {

@@ -80,6 +80,24 @@ export interface JupyterEntry {
   type: "directory" | "notebook" | "file";
 }
 
+export interface JupyterFileTarget {
+  connectionId: string;
+  path: string;
+}
+
+export type JupyterFileDocument = {
+  path: string;
+  name: string;
+  size: number | null;
+  lastModified: string;
+} & (
+  | { kind: "text"; content: string; writable: boolean }
+  | { kind: "binary"; imagePreview?: string }
+  | { kind: "large" }
+);
+
+export const MAX_JUPYTER_TEXT_FILE_BYTES = 2 * 1024 * 1024;
+
 export interface JupyterNotebookModel extends JupyterEntry {
   type: "notebook";
   content: JupyterNotebook;

@@ -1,0 +1,37 @@
+.jupyter-remote-file {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.jupyter-remote-file .project-file-path {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.jupyter-file-editor,
+.jupyter-file-state {
+  flex: 1;
+  min-height: 0;
+}
+
+.jupyter-file-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px;
+  color: var(--muted);
+  overflow: auto;
+}
+
+.jupyter-file-preview {
+  max-width: 100%;
+  max-height: 75%;
+  object-fit: contain;
+}

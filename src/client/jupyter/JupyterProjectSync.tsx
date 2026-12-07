@@ -5,25 +5,29 @@ import type { NotebookWorkspace } from "./useJupyterNotebook";
 
 export function JupyterProjectSync({
   workspace,
-  otherWorkspace,
+  otherWorkspaces = [],
   visible,
 }: {
   workspace: NotebookWorkspace;
-  otherWorkspace?: NotebookWorkspace;
+  otherWorkspaces?: Pick<
+    NotebookWorkspace,
+    "connection" | "document" | "onRemoteChange" | "busy" | "dirty" | "save"
+  >[];
   visible: boolean;
 }) {
   const sync = useProjectSync();
-  const latest = useRef({ workspace, otherWorkspace });
-  latest.current = { workspace, otherWorkspace };
+  const latest = useRef({ workspace, otherWorkspaces });
+  latest.current = { workspace, otherWorkspaces };
   const connectionId = workspace.connection?.id;
   const path = visible ? workspace.document?.path : undefined;
 
   useEffect(() => {
     if (!sync || !connectionId) return;
     function update(change?: JupyterNotebookChange) {
-      const { workspace, otherWorkspace } = latest.current;
+      const { workspace, otherWorkspaces } = latest.current;
       workspace.onRemoteChange(connectionId!, change);
-      otherWorkspace?.onRemoteChange(connectionId!, change);
+      for (const other of otherWorkspaces)
+        other.onRemoteChange(connectionId!, change);
     }
     const unsubscribe = sync.subscribe((event) => {
       if (event.type !== "jupyter.changed" || event.entityId !== connectionId)
@@ -55,7 +59,7 @@ export function JupyterProjectSync({
           return;
         const current = [
           latest.current.workspace,
-          latest.current.otherWorkspace,
+          ...latest.current.otherWorkspaces,
         ].find(
           (slot) =>
             slot?.connection?.id === connectionId &&

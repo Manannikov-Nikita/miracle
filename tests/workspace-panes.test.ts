@@ -34,8 +34,19 @@ vi.mock("../src/client/components/Connections", () => ({
 vi.mock("../src/client/components/Explorer", async () => {
   const { createElement } = await import("react");
   return {
-    default: ({ kind }: { kind: string }) =>
-      createElement("aside", { "aria-label": "Test explorer" }, kind),
+    default: ({
+      kind,
+      remoteFiles,
+    }: {
+      kind: string;
+      remoteFiles?: (filter: string) => ReactNode;
+    }) =>
+      createElement(
+        "aside",
+        { "aria-label": "Test explorer" },
+        kind,
+        kind === "queries" && remoteFiles?.(""),
+      ),
   };
 });
 vi.mock("../src/client/components/SqlWorkspace", async () => {
@@ -75,19 +86,36 @@ vi.mock("../src/client/components/SqlWorkspace", async () => {
   };
 });
 vi.mock("../src/client/board/BoardWorkspace", async () => {
-  const { createElement } = await import("react");
+  const { createElement, useEffect } = await import("react");
   return {
     default: ({
       kind = "board",
       active,
+      documentId,
+      onDocumentChange,
     }: {
-      kind?: string;
+      kind?: "board" | "presentation";
       active?: boolean;
-    }) =>
-      createElement("section", {
-        "data-testid": `${kind}-content`,
+      documentId?: string;
+      onDocumentChange?: (doc: {
+        id: string;
+        kind: string;
+        name: string;
+      }) => void;
+    }) => {
+      useEffect(() => {
+        if (!documentId)
+          onDocumentChange?.({
+            id: kind + "-example",
+            kind,
+            name: kind === "board" ? "Расходы" : "План запуска",
+          });
+      }, [documentId, kind]);
+      return createElement("section", {
+        "data-testid": kind + "-content",
         "data-active": active,
-      }),
+      });
+    },
   };
 });
 
@@ -318,6 +346,221 @@ describe("independent workspace panes on desktop", () => {
     expect(pane("sql")).toBe(sql);
     expect(pane("board")).toBe(board);
     expect(pane("presentation")).toBe(presentation);
+  });
+
+  async function dragTo(
+    source: HTMLElement,
+    target: HTMLElement,
+    clientX?: number,
+  ) {
+    const entries = new Map<string, string>();
+    const dataTransfer = {
+      get types() {
+        return [...entries.keys()];
+      },
+      setData(type: string, value: string) {
+        entries.set(type, value);
+      },
+      getData(type: string) {
+        return entries.get(type) ?? "";
+      },
+    };
+    await act(async () => {
+      for (const [type, element] of [
+        ["dragstart", source],
+        ["drop", target],
+      ] as const) {
+        const event = new MouseEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          clientX,
+        });
+        Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
+        element.dispatchEvent(event);
+      }
+    });
+  }
+
+  it("opens a window in an empty workspace and splits a single column from its edge", async () => {
+    await render("board");
+    await click("Доска");
+    await dragTo(
+      button("Доска"),
+      host.querySelector<HTMLElement>(".workbench-empty")!,
+    );
+    expectPanes(false, true);
+    const column = pane("board").closest<HTMLElement>(".pane-host")!;
+    vi.spyOn(column, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(100, 0, 800, 700),
+    );
+    await dragTo(button("Презентация"), column, 870);
+    expect(
+      [...host.querySelectorAll<HTMLElement>(".pane-host:not([inert])")].map(
+        (node) => node.dataset.pane,
+      ),
+    ).toEqual(["board", "presentation"]);
+  });
+
+  it("drags a hidden workspace window from its icon, switches peer tabs and restores the group", async () => {
+    await render("split");
+    const trigger = button("Презентация");
+    expect(trigger.draggable).toBe(true);
+    const board = pane("board");
+    await dragTo(trigger, board);
+    const visibleTabs = () => [
+      ...host.querySelectorAll<HTMLButtonElement>(
+        ".pane-host:not([inert]) [role=tab]",
+      ),
+    ];
+    expect(visibleTabs().map((tab) => tab.textContent)).toEqual([
+      "Расходы",
+      "План запуска",
+    ]);
+    expect(
+      visibleTabs().map((tab) => tab.getAttribute("aria-selected")),
+    ).toEqual(["false", "true"]);
+    await act(async () => visibleTabs()[0].click());
+    expect(pane("board")).toBe(board);
+    expect(board.closest(".pane-host")!.hasAttribute("inert")).toBe(false);
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(createElement(App)));
+    await settle();
+    expect(
+      visibleTabs().map((tab) => tab.getAttribute("aria-selected")),
+    ).toEqual(["true", "false"]);
+  });
+  it("moves one of two open notebooks into the board column while keeping both documents and the board tab", async () => {
+    vi.stubGlobal("innerWidth", 1440);
+    const paths = ["first.ipynb", "second.ipynb"];
+    vi.mocked(api).mockImplementation(async (url, init) => {
+      if (url === "/api/jupyter/connections" && init?.method === "POST")
+        return { id: "qa", kernels: [] };
+      if (url.includes("/contents?")) {
+        const path = new URL(url, "http://example.test").searchParams.get(
+          "path",
+        );
+        if (!path)
+          return {
+            type: "directory",
+            content: paths.map((name) => ({
+              name,
+              path: name,
+              type: "notebook",
+            })),
+          };
+        return {
+          type: "notebook",
+          name: path,
+          path,
+          last_modified: "initial",
+          writable: true,
+          content: {
+            nbformat: 4,
+            nbformat_minor: 5,
+            metadata: {},
+            cells: [
+              {
+                id: "one",
+                cell_type: "markdown",
+                metadata: {},
+                source:
+                  path === paths[0] ? "[Open second](second.ipynb)" : "content",
+              },
+              {
+                id: "two",
+                cell_type: "markdown",
+                metadata: {},
+                source: "second cell",
+              },
+            ],
+          },
+        };
+      }
+      return [];
+    });
+    await render("split");
+    await click("Проводник проекта");
+    await click("Подключить Jupyter по SSH");
+    await act(async () =>
+      document
+        .querySelector("form")!
+        .dispatchEvent(
+          new Event("submit", { bubbles: true, cancelable: true }),
+        ),
+    );
+    await settle();
+    await act(async () =>
+      host
+        .querySelector<HTMLButtonElement>(
+          `.project-file-row[title="${paths[0]}"]`,
+        )!
+        .click(),
+    );
+    await settle();
+    await act(async () =>
+      host.querySelector<HTMLButtonElement>(".jupyter-markdown-link")!.click(),
+    );
+    await settle();
+    function tab(path: string) {
+      return host.querySelector<HTMLButtonElement>(
+        `.workspace-tabs [role=tab][title="${path}"]`,
+      )!;
+    }
+    expect(tab(paths[0]).closest(".pane-host")?.getAttribute("data-pane")).toBe(
+      "sql",
+    );
+    expect(tab(paths[1]).getAttribute("aria-selected")).toBe("true");
+    const notebookBeforeMove = host.querySelector<HTMLElement>(
+      '.jupyter-notebook[aria-label="second.ipynb"]',
+    )!;
+    const cellBeforeMove = notebookBeforeMove.querySelector<HTMLElement>(
+      '[data-cell-index="1"]',
+    )!;
+    await act(async () => cellBeforeMove.focus());
+    expect(cellBeforeMove.dataset.selected).toBe("true");
+    const docReads = vi
+      .mocked(api)
+      .mock.calls.filter(([url]) => url.includes("path=second.ipynb")).length;
+    await dragTo(tab(paths[1]), pane("board"));
+    await settle();
+    expect(tab(paths[0]).closest(".pane-host")?.getAttribute("data-pane")).toBe(
+      "sql",
+    );
+    expect(tab(paths[0]).getAttribute("aria-selected")).toBe("true");
+    expect(
+      host.querySelector('.jupyter-notebook[aria-label="second.ipynb"]'),
+    ).toBe(notebookBeforeMove);
+    expect(notebookBeforeMove.querySelector('[data-cell-index="1"]')).toBe(
+      cellBeforeMove,
+    );
+    expect(cellBeforeMove.dataset.selected).toBe("true");
+    expect(tab(paths[1]).closest(".pane-host")?.getAttribute("data-pane")).toBe(
+      "secondary",
+    );
+    expect(tab(paths[1]).getAttribute("aria-selected")).toBe("true");
+    expect(tab(paths[1]).closest("[role=tablist]")?.textContent).toContain(
+      "Расходы",
+    );
+    expect(
+      host.querySelectorAll(".jupyter-document-tabs,.sql-tabs-bar"),
+    ).toHaveLength(0);
+    expect(
+      vi
+        .mocked(api)
+        .mock.calls.filter(([url]) => url.includes("path=second.ipynb")),
+    ).toHaveLength(docReads);
+    await dragTo(button("Презентация"), cellBeforeMove);
+    expect(notebookBeforeMove.closest("[hidden]")).not.toBeNull();
+    await act(async () => tab(paths[1]).click());
+    expect(notebookBeforeMove.closest("[hidden]")).toBeNull();
+    expect(cellBeforeMove.dataset.selected).toBe("true");
+    await click("Закрыть вкладку second.ipynb");
+    expect(tab(paths[1])).toBeNull();
+    expect(pane("board").closest(".pane-host")!.hasAttribute("inert")).toBe(
+      false,
+    );
+    expect(tab(paths[0]).getAttribute("aria-selected")).toBe("true");
   });
 
   it("swaps columns by dragging their headers and restores the order without losing the mounted draft", async () => {

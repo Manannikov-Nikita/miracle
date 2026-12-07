@@ -44,8 +44,8 @@ describe("personal board drafts and revisions", () => {
   let emitSavedBoard: boolean;
   let afterSaveEcho: (() => void) | undefined;
   const notify = vi.fn();
-  function Workspace({ id }: { id: string }) {
-    store = useBoard(id, notify);
+  function Workspace({ id, pinnedId }: { id: string; pinnedId?: string }) {
+    store = useBoard(id, notify, "board", true, pinnedId);
     return createElement(
       "div",
       null,
@@ -82,10 +82,21 @@ describe("personal board drafts and revisions", () => {
     emitSavedBoard = false;
     afterSaveEcho = undefined;
     vi.stubGlobal("fetch", async (path: string, options: RequestInit = {}) => {
+      if (path === "/api/boards" && options.method === "POST") {
+        const input = JSON.parse(String(options.body));
+        const created = {
+          ...boards[0],
+          id: "created",
+          name: input.name,
+          document: input.document,
+        };
+        boards.push(created);
+        return response(created, 201);
+      }
       if (path === "/api/boards")
         return response(boards.map(({ document, ...summary }) => summary));
       const board = boards.find((b) => path === `/api/boards/${b.id}`)!;
-      if (!board) throw new Error(`Unexpected path ${path}`);
+      if (!board) return response({ error: "Документ не найден" }, 404);
       if (options.method === "DELETE") {
         const deletion = JSON.parse(options.body as string);
         changes.push(deletion);
@@ -127,17 +138,72 @@ describe("personal board drafts and revisions", () => {
     host.remove();
     vi.unstubAllGlobals();
   });
-  async function open(id = "workspace-a") {
+  async function open(id = "workspace-a", pinnedId?: string) {
     await act(async () =>
       root.render(
         createElement(
           ProjectSyncContext.Provider,
           { value: project },
-          createElement(Workspace, { key: id, id }),
+          createElement(Workspace, {
+            key: JSON.stringify([id, pinnedId]),
+            id,
+            pinnedId,
+          }),
         ),
       ),
     );
   }
+
+  it("keeps a named tab bound to its board when a sibling is opened, created or deleted", async () => {
+    localStorage.setItem("miracle:selected-board:workspace-a", "first");
+    await open("workspace-a", "second");
+    expect(store.board?.id).toBe("second");
+    await act(async () => {
+      await store.select("first");
+    });
+    expect(store.board?.id).toBe("second");
+    await act(async () => {
+      const created = await store.create("Copy", store.board!.document);
+      expect(created.id).toBe("created");
+    });
+    expect(store.board?.id).toBe("second");
+    expect(localStorage.getItem("miracle:selected-board:workspace-a")).toBe(
+      "first",
+    );
+    await act(async () => {
+      await store.remove();
+    });
+    expect(store.removed).toBe(true);
+    expect(store.board).toBeNull();
+    expect(boards.map((b) => b.id)).toEqual(["first", "created"]);
+  });
+
+  it("retains a pinned board's local edits when it disappears", async () => {
+    await open("workspace-a", "second");
+    await act(async () => {
+      store.change(documentWith("draft before deletion"));
+    });
+    await act(async () => {
+      project.emit({
+        id: 8,
+        type: "board.deleted",
+        entityId: "second",
+        data: { id: "second" },
+      });
+    });
+    expect(store.removed).toBe(false);
+    expect(store.conflict).toBe(true);
+    expect(store.board?.document.nodes[0].data.text).toBe(
+      "draft before deletion",
+    );
+    boards = boards.filter((board) => board.id !== "second");
+    await open("detour", "first");
+    await open("workspace-a", "second");
+    expect(store.conflict).toBe(true);
+    expect(store.board?.document.nodes[0].data.text).toBe(
+      "draft before deletion",
+    );
+  });
 
   it("restores the workspace's selected board and stale local draft without overwriting a newer revision", async () => {
     localStorage.setItem("miracle:selected-board:workspace-a", "second");

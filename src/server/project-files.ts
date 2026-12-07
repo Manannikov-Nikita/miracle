@@ -501,18 +501,31 @@ function readText(context: FileContext, path: string) {
       size: length,
       updatedAt: info.mtime.toISOString(),
     };
-    return { document, absolute, mode: info.mode };
+    return {
+      document,
+      absolute,
+      mode: info.mode,
+      identity: [info.dev, info.ino, info.birthtimeMs].join(":"),
+    };
   } finally {
     closeSync(fd);
   }
 }
 
+type BindFileEditor = (
+  file: ProjectTextFile,
+  identity: string,
+  previousIdentity?: string,
+) => ProjectTextFile;
+
 export function readProjectFile(
   context: FileContext,
   path: string,
+  bind?: BindFileEditor,
 ): ProjectTextFile {
   try {
-    return readText(context, path).document;
+    const { document, identity } = readText(context, path);
+    return bind ? bind(document, identity) : document;
   } catch (error) {
     fileError(error);
   }
@@ -945,6 +958,7 @@ export function createProjectFile(
   context: FileContext,
   input: CreateProjectFile,
   beforeWrite?: (path: string) => void,
+  bind?: BindFileEditor,
 ): ProjectTextFile {
   try {
     const { path, absolute } = createEntryPath(context, input);
@@ -963,7 +977,7 @@ export function createProjectFile(
     } finally {
       closeSync(fd);
     }
-    return readProjectFile(context, path);
+    return readProjectFile(context, path, bind);
   } catch (error) {
     return mutationFileError(error);
   }
@@ -973,6 +987,7 @@ export function saveProjectFile(
   context: FileContext,
   path: string,
   input: SaveProjectFile,
+  bind?: BindFileEditor,
 ): ProjectTextFile {
   let temporary: string | undefined;
   try {
@@ -1009,7 +1024,10 @@ export function saveProjectFile(
       throw conflict();
     renameSync(temporary, current.absolute);
     temporary = undefined;
-    return readProjectFile(context, path);
+    const saved = readText(context, path);
+    return bind
+      ? bind(saved.document, saved.identity, current.identity)
+      : saved.document;
   } catch (error) {
     return fileError(error);
   } finally {

@@ -94,7 +94,7 @@ function withKernel(
   };
 }
 
-function useNotebookEditor(session: NotebookConnection) {
+export function useNotebookEditor(session: NotebookConnection) {
   const { scope: transport } = session;
   const connection = transport.connection;
   const connectionId = connection?.id ?? "";
@@ -105,7 +105,6 @@ function useNotebookEditor(session: NotebookConnection) {
       savedContent: null as JupyterNotebook | null,
       version: 0,
       keys: [] as string[],
-      clipboard: null as JupyterCell | null,
       deleted: [] as {
         cell: JupyterCell;
         key: string;
@@ -434,17 +433,21 @@ function useNotebookEditor(session: NotebookConnection) {
     });
   }
 
-  async function loadNotebook(path: string, create = false) {
+  async function loadNotebook(
+    path: string,
+    create = false,
+    initial?: JupyterNotebookModel,
+  ) {
     if (!connection || operation.current) return false;
     if (!create && document?.path === path) return true;
     if (!mayReplace()) return false;
     return perform(create ? "create" : "open", async () => {
       const model = create
         ? await api<JupyterNotebookModel>(base + "/contents", post({ path }))
-        : await readNotebook(base, path);
+        : (initial ?? (await readNotebook(base, path)));
 
       if (create && scope.active) setRevision((value) => value + 1);
-      if (create) validateNotebook(model);
+      if (create || initial) validateNotebook(model);
       if (!scope.active) return;
       await releaseKernel();
       if (!scope.active) return;
@@ -580,14 +583,14 @@ function useNotebookEditor(session: NotebookConnection) {
   function copyCell(index: number) {
     const cell = currentDocument(false)?.content.cells[index];
     if (!cell) return false;
-    scope.clipboard = structuredClone(cell);
+    transport.clipboard = structuredClone(cell);
     return true;
   }
   function cutCell(index: number) {
     return !!currentDocument() && copyCell(index) && deleteCell(index);
   }
   function pasteCell(index: number, clipboardText?: string) {
-    const cell = scope.clipboard;
+    const cell = transport.clipboard;
     if (
       !cell ||
       (clipboardText !== undefined && clipboardText !== sourceText(cell.source))
@@ -830,7 +833,8 @@ function useNotebookEditor(session: NotebookConnection) {
           : undefined,
     }),
     closeNotebook,
-    openNotebook: (path: string) => loadNotebook(path),
+    openNotebook: (path: string, initial?: JupyterNotebookModel) =>
+      loadNotebook(path, false, initial),
     createNotebook: (directory: string) => loadNotebook(directory, true),
     chooseKernel,
     complete,
@@ -857,7 +861,7 @@ function useNotebookEditor(session: NotebookConnection) {
   };
 }
 
-function withConnection(
+export function withConnection(
   editor: ReturnType<typeof useNotebookEditor>,
   session: NotebookConnection,
   editors: ReturnType<typeof useNotebookEditor>[],
@@ -870,9 +874,12 @@ function withConnection(
       !editors.some((slot) => slot.connectionStatus().busy),
     revision: editors.reduce((revision, slot) => revision + slot.revision, 0),
     connect: session.connect,
-    disconnect: () =>
+    disconnect: (dirtyFiles?: readonly string[]) =>
       workspace.connection?.id === session.scope.connection?.id
-        ? session.disconnect(editors.map((slot) => slot.connectionStatus()))
+        ? session.disconnect(
+            editors.map((slot) => slot.connectionStatus()),
+            dirtyFiles,
+          )
         : Promise.resolve(false),
   };
 }
@@ -881,17 +888,6 @@ export function useJupyterNotebook(workspaceId: string) {
   const session = useJupyterConnection(workspaceId);
   const editor = useNotebookEditor(session);
   return withConnection(editor, session, [editor]);
-}
-
-export function useJupyterNotebooks(workspaceId: string) {
-  const session = useJupyterConnection(workspaceId);
-  const left = useNotebookEditor(session);
-  const right = useNotebookEditor(session);
-  const editors = [left, right];
-  return [
-    withConnection(left, session, editors),
-    withConnection(right, session, editors),
-  ] as const;
 }
 
 export type NotebookWorkspace = ReturnType<typeof useJupyterNotebook>;

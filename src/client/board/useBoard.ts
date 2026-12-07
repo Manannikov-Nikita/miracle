@@ -116,6 +116,7 @@ export function useBoard(
   notify: (text: string, tone?: "error" | "success" | "info") => void,
   kind: BoardKind = "board",
   registerContext = true,
+  pinnedId?: string,
 ) {
   const projectSync = useProjectSync();
   const selectedKey =
@@ -133,6 +134,7 @@ export function useBoard(
   const [state, setState] = useState("Загрузка…");
   const [conflict, setConflict] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [removed, setRemoved] = useState(false);
   const [collectionLoaded, setCollectionLoaded] = useState(false);
   const [retry, setRetry] = useState(0);
   const current = useRef<Board | null>(null);
@@ -301,9 +303,50 @@ export function useBoard(
       setRetry((n) => n + 1);
     });
   }, [projectSync, parkProtectedDraft]);
+  const handleMissingPinned = useCallback(() => {
+    if (!pinnedId) return;
+    const previous = current.current;
+    flushDraft();
+    setPersisted(null);
+    if (!previous) {
+      // A file can disappear while the app is closed. Keep a recoverable local draft.
+      try {
+        const draft = JSON.parse(
+          localStorage.getItem(draftKey(workspaceId, pinnedId)) ?? "null",
+        );
+        if (
+          draft?.document?.schemaVersion === 1 &&
+          boardKind(draft.document) === kind &&
+          Array.isArray(draft.document.nodes) &&
+          Array.isArray(draft.document.edges)
+        ) {
+          assign({
+            id: pinnedId,
+            name:
+              kind === "board"
+                ? "Восстановленная доска"
+                : "Восстановленная презентация",
+            revision: draft.baseRevision,
+            document: draft.document,
+            updatedAt: "",
+          });
+        }
+      } catch {}
+    }
+    const local = current.current;
+    if (local && dirty(local.document)) {
+      conflictRef.current = true;
+      setConflict(true);
+      setState("Документ удалён. Локальный черновик сохранён");
+    } else {
+      assign(null);
+      setRemoved(true);
+    }
+    setLoading(false);
+  }, [assign, dirty, flushDraft, kind, pinnedId, workspaceId]);
   const select = useCallback(
     async (id: string, options: { signal?: AbortSignal } = {}) => {
-      if (options.signal?.aborted) return;
+      if (options.signal?.aborted || (pinnedId && pinnedId !== id)) return;
       flushDraft();
       if (saving.current) {
         notify("Дождитесь сохранения доски.", "info");
@@ -395,13 +438,17 @@ export function useBoard(
         assign(local);
         parkProtectedDraft();
         try {
-          localStorage.setItem(selectedKey, id);
+          if (!pinnedId) localStorage.setItem(selectedKey, id);
         } catch {}
         setState(restored ? "Восстановлен локальный черновик" : "Сохранено");
       } catch (e) {
         if (sequence === loadSequence.current && !options.signal?.aborted) {
-          notify((e as Error).message, "error");
-          setState("Не удалось загрузить");
+          if (pinnedId && (e as { status?: number }).status === 404) {
+            handleMissingPinned();
+          } else {
+            notify((e as Error).message, "error");
+            setState("Не удалось загрузить");
+          }
         }
       } finally {
         if (sequence === loadSequence.current) setLoading(false);
@@ -415,18 +462,25 @@ export function useBoard(
       persistDraft,
       parkProtectedDraft,
       selectedKey,
+      pinnedId,
+      handleMissingPinned,
       kind,
     ],
   );
   useEffect(() => {
     mounted.current = true;
     let live = true;
+    setRemoved(false);
     api<BoardSummary[]>(collection)
       .then((data) => {
         if (!live) return;
         const items = data.filter((item) => (item.kind ?? "board") === kind);
         setList(items);
         setCollectionLoaded(true);
+        if (pinnedId) {
+          void select(pinnedId);
+          return;
+        }
         let preferred: string | null = null;
         try {
           preferred = localStorage.getItem(selectedKey);
@@ -449,7 +503,7 @@ export function useBoard(
       live = false;
       mounted.current = false;
     };
-  }, [workspaceId, kind]);
+  }, [workspaceId, kind, pinnedId]);
   const change = useCallback(
     (
       document: BoardDocument,
@@ -678,6 +732,11 @@ export function useBoard(
     if (!projectSync) return;
     const removeRemote = (id: string) => {
       setList((items) => items.filter((b) => b.id !== id));
+      if (pinnedId === id) {
+        ++loadSequence.current;
+        handleMissingPinned();
+        return;
+      }
       const old = current.current;
       if (old?.id !== id) return;
       setPersisted(null);
@@ -733,6 +792,8 @@ export function useBoard(
     persistDraft,
     collection,
     kind,
+    pinnedId,
+    handleMissingPinned,
   ]);
   const flush = useCallback(async () => {
     const id = current.current?.id;
@@ -754,11 +815,11 @@ export function useBoard(
   }, [save, flushDraft, dirty, noun]);
   useEffect(() => {
     if (!projectSync) return;
-    return projectSync.register(`canvas-save:${kind}`, {
+    return projectSync.register(`canvas-save:${kind}:${pinnedId ?? ""}`, {
       context: () => (registerContext ? { boardId: current.current?.id } : {}),
       flush,
     });
-  }, [projectSync, flush, kind, registerContext]);
+  }, [projectSync, flush, kind, registerContext, pinnedId]);
   useEffect(() => {
     if (!board || conflict) return;
     const timer = setTimeout(() => void save(), 650);
@@ -842,7 +903,10 @@ export function useBoard(
           )
         : [value, ...items],
     );
-    if (preserveSelection && selectionSequence !== loadSequence.current)
+    if (
+      pinnedId ||
+      (preserveSelection && selectionSequence !== loadSequence.current)
+    )
       return value;
     ++loadSequence.current;
     setLoading(false);
@@ -924,7 +988,8 @@ export function useBoard(
     setPersisted(null);
     saved.current = "";
     setConflict(false);
-    if (remaining[0]) await select(remaining[0].id);
+    if (pinnedId) setRemoved(true);
+    else if (remaining[0]) await select(remaining[0].id);
   };
   const applyTo = (
     targetId: string | null,
@@ -1165,6 +1230,7 @@ export function useBoard(
   const redo = () => travel(false);
   return {
     list,
+    removed,
     board,
     persisted,
     current,

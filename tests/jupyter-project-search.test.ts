@@ -3,13 +3,10 @@ import { act, createElement, Fragment, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { openNotebookSearchResult } from "../src/client/jupyter/notebook-search";
+import { useNotebookTabs } from "../src/client/jupyter/useNotebookTabs";
 import WorkspaceSearch from "../src/client/components/WorkspaceSearch";
 import { NotebookPane } from "../src/client/jupyter/NotebookPane";
-import {
-  useJupyterNotebook,
-  type NotebookWorkspace,
-} from "../src/client/jupyter/useJupyterNotebook";
+import { type NotebookWorkspace } from "../src/client/jupyter/useJupyterNotebook";
 import { api } from "../src/client/api";
 import type { NotebookSearchNavigation } from "../src/shared/workspace-search";
 
@@ -18,22 +15,24 @@ vi.mock("../src/client/canvas-workspace", () => ({
   useCanvasWorkspace: () => null,
 }));
 const path = "reports/sales.ipynb";
+let tabs: ReturnType<typeof useNotebookTabs>;
 let workspace: NotebookWorkspace;
 let host: HTMLElement;
 let root: Root;
 const openTarget = vi.fn();
 function Harness() {
-  workspace = useJupyterNotebook("test");
+  tabs = useNotebookTabs("test");
+  workspace = tabs.workspace(tabs.selected[0]);
   const [open, setOpen] = useState(false);
   const [navigation, setNavigation] = useState<NotebookSearchNavigation>();
   return createElement(
     Fragment,
     null,
+    tabs.controllers,
     createElement(NotebookPane, {
+      key: workspace.document?.path,
       workspace,
       active: true,
-      onSelect: () => {},
-      children: null,
       searchNavigation: navigation,
       onSearchHandled: () => setNavigation(undefined),
     }),
@@ -47,6 +46,7 @@ function Harness() {
         ? {
             connectionId: workspace.connection.id,
             host: "science",
+            otherDocuments: [...tabs.editors.values()],
             document: workspace.document,
             cellKeys: workspace.cellKeys,
             dirty: workspace.dirty,
@@ -60,7 +60,7 @@ function Harness() {
           }
         : undefined,
       onOpenNotebook: async (target) => {
-        await openNotebookSearchResult(workspace, target.target);
+        tabs.open(target.target.path, 0, false);
         openTarget(target);
         setNavigation(target);
       },
@@ -198,7 +198,7 @@ beforeEach(async () => {
     });
   });
   await act(async () => {
-    await workspace.openNotebook(path);
+    tabs.open(path, 0, false);
   });
 });
 afterEach(async () => {
@@ -307,11 +307,12 @@ it("finds remote names once, skips cell outputs and preserves drafts when select
     item.textContent?.includes("archive.ipynb"),
   )!;
   await act(async () => archived.click());
-  expect(openTarget).not.toHaveBeenCalled();
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain(
-    "Сохраните изменения",
+  await vi.waitFor(() => expect(openTarget).toHaveBeenCalledOnce());
+  expect(workspace.document?.path).toBe("reports/archive.ipynb");
+  expect(tabs.workspace(path).document?.content.cells[0].source).toBe(
+    "local draft",
   );
-  expect(workspace.document?.content.cells[0].source).toBe("local draft");
+  await key("k", { metaKey: true, code: "KeyK" });
   await act(async () => {
     Object.getOwnPropertyDescriptor(
       HTMLInputElement.prototype,

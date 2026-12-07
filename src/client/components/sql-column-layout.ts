@@ -1,8 +1,12 @@
 export type SqlColumnId = 0 | 1;
 export const SQL_TAB_DRAG_TYPE = "application/x-miracle-editor-tab";
-export type SqlDocumentDrop = (id: string, column: SqlColumnId) => void;
+export type SqlDocumentDrop = (id: string, column: SqlColumnId) => boolean;
 export interface SqlWorkspaceColumns {
   hosts: readonly [HTMLElement | null, HTMLElement | null];
+  tabHosts?: readonly [HTMLElement | null, HTMLElement | null];
+  notebookActive?: readonly [boolean, boolean];
+  onDocumentCountChange?: (column: SqlColumnId, count: number) => void;
+  onSelectFile?: (column: SqlColumnId) => void;
   visible: readonly [boolean, boolean];
   focused: SqlColumnId;
   onFocus: (column: SqlColumnId) => void;

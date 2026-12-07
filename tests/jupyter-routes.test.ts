@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { Readable } from "node:stream";
 import Fastify from "fastify";
 import { afterEach, expect, it, vi } from "vitest";
 import { registerJupyterRoutes } from "../src/server/jupyter-routes.js";
@@ -25,6 +26,7 @@ function setup() {
   const tunnel = {
     serverKey: connection.baseUrl,
     json: remote,
+    download: vi.fn<ssh.JupyterTunnel["download"]>(),
     close: vi.fn(async () => {}),
     channels: vi.fn<ssh.JupyterTunnel["channels"]>(),
   };
@@ -42,6 +44,166 @@ function setup() {
   return { app, remote, tunnel, connect };
 }
 afterEach(() => vi.restoreAllMocks());
+
+it("creates a named Jupyter file without overwriting an existing file", async () => {
+  const { app, connect, remote } = setup();
+  try {
+    const { id } = await connect();
+    const url = `${endpoint}/${id}/files`;
+    const path = "reports/read me.#config";
+    const target = "api/contents/reports/read%20me.%23config";
+    const created = {
+      path,
+      name: "read me.#config",
+      type: "file",
+      last_modified: "t1",
+    };
+    remote.mockImplementation(async (resource, method, data) => {
+      if (resource === target + "?content=0" && method === undefined)
+        return Promise.reject(
+          Object.assign(Error("missing"), { statusCode: 404 }),
+        );
+      if (resource === target && method === "PUT") {
+        expect(data).toEqual({ type: "file", format: "text", content: "" });
+        return created;
+      }
+      throw Error("Unexpected request " + resource);
+    });
+    const add = () => app.inject({ method: "POST", url, payload: { path } });
+    const response = await add();
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({
+      path,
+      name: "read me.#config",
+      type: "file",
+    });
+    remote.mockResolvedValueOnce(created);
+    expect((await add()).statusCode).toBe(409);
+    expect(
+      remote.mock.calls.filter(([, method]) => method === "PUT"),
+    ).toHaveLength(1);
+    const invalid = await app.inject({
+      method: "POST",
+      url,
+      payload: { path: "../outside" },
+    });
+    expect(invalid.statusCode).toBe(400);
+  } finally {
+    await app.close();
+  }
+});
+
+it("opens extensionless UTF-8 files and saves only a current writable text document", async () => {
+  const { app, connect, remote } = setup();
+  try {
+    const { id } = await connect();
+    const url = `${endpoint}/${id}/files`;
+    const path = "reports/README";
+    const stored = {
+      path,
+      name: "README",
+      type: "file",
+      writable: true,
+      last_modified: "t1",
+      format: "text",
+      content: "\ufeffПривет\r\n",
+      size: 17,
+    };
+    remote.mockImplementation(async (resource, method, data) => {
+      if (
+        resource.startsWith("api/contents/reports/README?") &&
+        method !== "PUT"
+      )
+        return stored;
+      if (resource === "api/contents/reports/README" && method === "PUT") {
+        expect(data).toEqual({
+          type: "file",
+          format: "text",
+          content: "\ufeffПока\r\n",
+        });
+        return { ...stored, last_modified: "t2" };
+      }
+      throw Error("Unexpected request " + resource);
+    });
+    const view = await app.inject({ method: "GET", url, query: { path } });
+    expect(view.json()).toMatchObject({
+      kind: "text",
+      content: "\ufeffПривет\r\n",
+      lastModified: "t1",
+      writable: true,
+    });
+    const save = (expectedLastModified: string) =>
+      app.inject({
+        method: "PUT",
+        url,
+        payload: { path, content: "\ufeffПока\r\n", expectedLastModified },
+      });
+    expect((await save("older")).statusCode).toBe(409);
+    expect((await save("t1")).json()).toEqual({ ok: true, lastModified: "t2" });
+    stored.writable = false;
+    expect((await save("t1")).statusCode).toBe(403);
+    expect(
+      remote.mock.calls.filter(([, method]) => method === "PUT"),
+    ).toHaveLength(1);
+  } finally {
+    await app.close();
+  }
+});
+
+it.each([
+  { format: "base64", content: "/wABXg==" },
+  { format: "text", content: "\u0000binary" },
+])(
+  "protects binary Jupyter data advertised as $format and downloads the original bytes",
+  async ({ format, content }) => {
+    const { app, connect, remote, tunnel } = setup();
+    try {
+      const { id } = await connect();
+      const url = `${endpoint}/${id}/files`;
+      const path = "reports/données.bin";
+      remote.mockImplementation(async () => ({
+        path,
+        name: "données.bin",
+        type: "file",
+        writable: true,
+        last_modified: "t1",
+        size: 4,
+        format,
+        content,
+      }));
+      const view = await app.inject({ method: "GET", url, query: { path } });
+      expect(view.json()).toMatchObject({ kind: "binary", path, size: 4 });
+      expect(view.json()).not.toHaveProperty("content");
+      const save = await app.inject({
+        method: "PUT",
+        url,
+        payload: { path, content: "replace", expectedLastModified: "t1" },
+      });
+      expect(save.statusCode).toBe(415);
+      expect(remote.mock.calls.some(([, method]) => method === "PUT")).toBe(
+        false,
+      );
+      const bytes = Buffer.from([255, 0, 1, 94]);
+      tunnel.download.mockImplementation(async (resource) => {
+        if (resource !== "files/reports/donn%C3%A9es.bin")
+          throw Error("Unexpected download " + resource);
+        return Readable.from([bytes]);
+      });
+      const download = await app.inject({
+        method: "GET",
+        url: url + "/download",
+        query: { path },
+      });
+      expect(download.headers["content-type"]).toBe("application/octet-stream");
+      expect(download.headers["content-disposition"]).toContain(
+        "UTF-8''donn%C3%A9es.bin",
+      );
+      expect(download.rawPayload).toEqual(bytes);
+    } finally {
+      await app.close();
+    }
+  },
+);
 
 it("retains the in-flight cell result when the remote service refuses a restart", async () => {
   const { app, remote, connect } = setup();

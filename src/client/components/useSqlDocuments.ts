@@ -211,6 +211,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     ];
     placementRef.current = next;
     setPlacement(next);
+    columns.current?.onSelectFile?.(column);
   };
   function openDocument(id: string, existing: boolean) {
     const layout = columns.current;
@@ -694,11 +695,41 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       return;
     }
     let file = fileAtPath(document.path);
-    const existing = Boolean(file);
+    if (
+      file?.editorId &&
+      document.editorId &&
+      file.editorId !== document.editorId
+    ) {
+      // A replacement may have the same name (and even the same bytes) as the deleted entry.
+      const replaced = file;
+      filesRef.current = filesRef.current.map((draft) =>
+        draft === replaced ? { ...draft, deleted: true } : draft,
+      );
+      file = undefined;
+    }
+    if (!file && document.editorId) {
+      // A move in another window keeps the backing editor and its unsaved text.
+      const moved = filesRef.current.find(
+        (draft) => !draft.deleted && draft.editorId === document.editorId,
+      );
+      if (moved) {
+        file = { ...moved, path: document.path, name: document.name };
+        const rebound = file;
+        filesRef.current = filesRef.current.map((draft) =>
+          draft === moved ? rebound : draft,
+        );
+        setFiles(filesRef.current);
+      }
+    }
+    const existing = Boolean(
+      file ||
+      (document.editorId &&
+        tabsRef.current.some((tab) => tab.id === document.editorId)),
+    );
     if (!file) {
       file = {
         ...document,
-        id: crypto.randomUUID(),
+        id: document.editorId ?? crypto.randomUUID(),
         savedContent: document.content,
       };
       filesRef.current = [...filesRef.current, file];
@@ -1428,10 +1459,11 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       (!tabsRef.current.some((t) => t.id === id) &&
         !filesRef.current.some((f) => f.id === id))
     )
-      return;
+      return false;
     selectDocument(id, target);
     setFocusRequest({ id, column: target });
     columns.current.onOpenBeside(target);
+    return true;
   }, []);
   const registerDrop = p.columns?.onRegisterDocumentDrop;
   useEffect(() => {

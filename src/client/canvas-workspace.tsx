@@ -25,6 +25,7 @@ export type CanvasDestination = {
 };
 type Point = { x: number; y: number };
 export interface CanvasHandle {
+  flush?(): Promise<void>;
   acceptsToolPoint?(point: Point): boolean;
   toolAppearance?(tool: CanvasTool): {
     zoom: number;
@@ -42,6 +43,7 @@ export interface CanvasHandle {
     options?: { signal?: AbortSignal },
   ): Promise<void>;
   ready?(): boolean;
+  active?(): boolean;
   visible?(): boolean;
   destination(): CanvasDestination | null;
   insertResult(
@@ -61,33 +63,115 @@ export interface CanvasHandle {
 
 /** Routes one user action to the document captured before layout/focus changes. */
 export class CanvasWorkspace {
-  private canvases = new Map<BoardKind, CanvasHandle>();
+  private canvases = new Map<
+    string,
+    { kind: BoardKind; handle: CanvasHandle }
+  >();
+  private preferred = new Map<BoardKind, CanvasHandle>();
+  private listeners = new Set<() => void>();
   private searchNavigation?: AbortController;
   private attempts = new Map<string, { id: string; pending?: Promise<void> }>();
   constructor(
     private callbacks: {
-      onOpen(kind: BoardKind): void;
+      onOpen(
+        kind: BoardKind,
+        boardId?: string,
+        signal?: AbortSignal,
+      ): void | Promise<void>;
+      documentTabs?: boolean;
       onTransfer(fragment: BoardFragment): void;
     },
   ) {}
-  register(kind: BoardKind, handle: CanvasHandle) {
-    this.canvases.set(kind, handle);
+  register(kind: BoardKind, handle: CanvasHandle, documentId?: string) {
+    const key = documentId ?? kind;
+    this.canvases.set(key, { kind, handle });
+    this.changed();
     return () => {
-      if (this.canvases.get(kind) === handle) this.canvases.delete(kind);
+      if (this.canvases.get(key)?.handle !== handle) return;
+      this.canvases.delete(key);
+      if (this.preferred.get(kind) === handle) this.preferred.delete(kind);
+      this.changed();
     };
   }
-  getCanvas(kind: BoardKind) {
-    return this.canvases.get(kind);
+  changed() {
+    for (const { kind, handle } of this.canvases.values())
+      if (handle.active?.()) this.preferred.set(kind, handle);
+    for (const notify of this.listeners) notify();
+  }
+  getCanvas(kind: BoardKind, boardId?: string) {
+    if (boardId) {
+      const match = this.canvases.get(boardId);
+      if (match?.kind === kind) return match.handle;
+      const bootstrap = this.canvases.get(kind)?.handle;
+      return this.callbacks.documentTabs ? undefined : bootstrap;
+    }
+    const canvases = [...this.canvases.values()]
+      .filter((item) => item.kind === kind)
+      .map((item) => item.handle);
+    return (
+      canvases.find((handle) => handle.active?.()) ??
+      canvases.find(
+        (handle) =>
+          handle.visible?.() !== false && this.preferred.get(kind) === handle,
+      ) ??
+      canvases.find((handle) => handle.visible?.() !== false) ??
+      this.preferred.get(kind) ??
+      canvases[0]
+    );
+  }
+  private waitForCanvas(
+    kind: BoardKind,
+    boardId?: string,
+    signal?: AbortSignal,
+  ) {
+    const ready = () => {
+      const handle = this.getCanvas(kind, boardId);
+      return handle && handle.ready?.() !== false ? handle : undefined;
+    };
+    signal?.throwIfAborted();
+    const available = ready();
+    if (available) return Promise.resolve(available);
+    return new Promise<CanvasHandle>((resolve, reject) => {
+      const cleanup = () => {
+        clearTimeout(timer);
+        this.listeners.delete(check);
+        signal?.removeEventListener("abort", cancel);
+      };
+      const check = () => {
+        const handle = ready();
+        if (handle) {
+          cleanup();
+          resolve(handle);
+        }
+      };
+      const cancel = () => {
+        cleanup();
+        reject(signal?.reason);
+      };
+      const timer = setTimeout(() => {
+        cleanup();
+        reject(new Error("Не удалось открыть выбранный документ."));
+      }, 15000);
+      this.listeners.add(check);
+      signal?.addEventListener("abort", cancel, { once: true });
+    });
+  }
+  async flushDocument(kind: BoardKind, boardId: string) {
+    const handle = await this.waitForCanvas(kind, boardId);
+    if (!handle.flush) throw new Error("Сохранение документа недоступно.");
+    await handle.flush();
   }
   toolTarget(point: Point) {
-    return [...this.canvases.values()].find(
-      (handle) =>
-        handle.createTool &&
-        handle.ready?.() !== false &&
-        handle.visible?.() !== false &&
-        handle.containsPoint(point) &&
-        handle.acceptsToolPoint?.(point) !== false,
-    );
+    return [...this.canvases.values()]
+      .map((item) => item.handle)
+      .find(
+        (handle) =>
+          handle.createTool &&
+          handle.ready?.() !== false &&
+          handle.visible?.() !== false &&
+          handle.containsPoint(point) &&
+          handle.acceptsToolPoint?.(point) !== false,
+      );
   }
   createToolAt(tool: CanvasTool, point: Point): boolean {
     const handle = this.toolTarget(point);
@@ -101,8 +185,8 @@ export class CanvasWorkspace {
     );
     return true;
   }
-  open(kind: BoardKind) {
-    this.callbacks.onOpen(kind);
+  open(kind: BoardKind, boardId?: string, signal?: AbortSignal) {
+    return this.callbacks.onOpen(kind, boardId, signal);
   }
   cancelSearchNavigation() {
     this.searchNavigation?.abort();
@@ -119,17 +203,34 @@ export class CanvasWorkspace {
       ? AbortSignal.any([controller.signal, options.signal])
       : controller.signal;
     signal.throwIfAborted();
-    const handle = this.canvases.get(target.kind);
+    await this.open(target.kind, target.id, signal);
+    signal.throwIfAborted();
+    const handle = this.callbacks.documentTabs
+      ? await this.waitForCanvas(target.kind, target.id, signal)
+      : this.getCanvas(target.kind);
+    signal.throwIfAborted();
     if (!handle?.openSearchResult)
       throw new Error("Переход к документу ещё недоступен. Попробуйте снова.");
-    this.open(target.kind);
     await handle.openSearchResult(structuredClone(target), { signal });
     signal.throwIfAborted();
   }
   async addResult(kind: BoardKind, result: ResultSet) {
-    const handle = this.requireCanvas(kind);
-    const destination = structuredClone(handle.destination());
-    this.open(kind);
+    const previous = this.getCanvas(kind);
+    let handle: CanvasHandle;
+    let destination: CanvasDestination | null;
+    if (this.callbacks.documentTabs) {
+      // Capture the active slide before opening the tab changes focus. A newly
+      // opened document must be loaded by its own controller before insertion.
+      const captured = previous?.destination();
+      destination = captured ? structuredClone(captured) : null;
+      await this.open(kind, destination?.boardId);
+      handle = await this.waitForCanvas(kind, destination?.boardId);
+      destination ??= structuredClone(handle.destination());
+    } else {
+      handle = this.requireCanvas(kind);
+      destination = structuredClone(handle.destination());
+      this.open(kind);
+    }
     await this.attempt(
       JSON.stringify(["result", kind, result.id, destination]),
       (actionId) => handle.insertResult(result, destination, actionId),
@@ -139,9 +240,16 @@ export class CanvasWorkspace {
     this.callbacks.onTransfer(structuredClone(fragment));
   }
   async drop(fragment: BoardFragment, point: Point): Promise<boolean> {
-    const handle = this.canvases.get("presentation");
-    if (!handle?.containsPoint(point)) return false;
-    this.requireCanvas("presentation");
+    const target = [...this.canvases.values()].find(
+      ({ kind, handle }) =>
+        kind === "presentation" &&
+        handle.visible?.() !== false &&
+        handle.containsPoint(point),
+    );
+    if (!target) return false;
+    const { handle } = target;
+    if (handle.ready?.() === false)
+      throw new Error("Презентация ещё загружается.");
     const destination = structuredClone(handle.destination());
     const position = handle.screenToCanvas(point);
     await this.attempt(
@@ -160,7 +268,11 @@ export class CanvasWorkspace {
     fragment: BoardFragment,
     destination: CanvasDestination,
   ) {
-    const handle = this.requireCanvas(destination.kind);
+    let handle: CanvasHandle;
+    if (this.callbacks.documentTabs) {
+      await this.open(destination.kind, destination.boardId);
+      handle = await this.waitForCanvas(destination.kind, destination.boardId);
+    } else handle = this.requireCanvas(destination.kind);
     await this.attempt(
       JSON.stringify(["fragment", fragment.copyId, destination]),
       (actionId) =>
@@ -194,7 +306,7 @@ export class CanvasWorkspace {
     return entry.pending;
   }
   private requireCanvas(kind: BoardKind) {
-    const handle = this.canvases.get(kind);
+    const handle = this.getCanvas(kind);
     if (!handle || handle.ready?.() === false)
       throw new Error(
         "Область ещё загружается. Повторите добавление через несколько секунд.",
@@ -210,12 +322,18 @@ export function CanvasWorkspaceProvider({
   children,
   workspaceId,
   onOpen,
+  documentTabs,
   onTransferOpen,
   onNotify,
 }: {
   children: ReactNode;
   workspaceId: string;
-  onOpen(kind: BoardKind): void;
+  onOpen(
+    kind: BoardKind,
+    boardId?: string,
+    signal?: AbortSignal,
+  ): void | Promise<void>;
+  documentTabs?: boolean;
   onTransferOpen(): void;
   onNotify(message: string, tone?: "error" | "success" | "info"): void;
 }) {
@@ -226,7 +344,9 @@ export function CanvasWorkspaceProvider({
   const [registry] = useState(
     () =>
       new CanvasWorkspace({
-        onOpen: (kind) => callbacks.current.onOpen(kind),
+        documentTabs,
+        onOpen: (kind, boardId, signal) =>
+          callbacks.current.onOpen(kind, boardId, signal),
         onTransfer: (value) => {
           transferTrigger.current =
             document.activeElement instanceof HTMLElement

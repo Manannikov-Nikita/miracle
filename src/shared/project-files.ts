@@ -12,6 +12,8 @@ export interface ProjectTree {
 }
 
 export interface ProjectTextFile {
+  /** Shared SQL editor identity assigned by the project server. */
+  editorId?: string;
   path: string;
   name: string;
   content: string;

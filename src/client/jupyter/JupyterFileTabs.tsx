@@ -1,0 +1,420 @@
+import { useEffect, useRef, useState } from "react";
+import Editor from "@monaco-editor/react";
+import * as monaco from "monaco-editor/editor/editor.api.js";
+import { DownloadSimple, File, FloppyDisk } from "@phosphor-icons/react";
+import type {
+  JupyterFileDocument,
+  JupyterFileTarget,
+} from "../../shared/jupyter";
+import { api } from "../api";
+import { IconButton, Spinner } from "../components/UI";
+import { ensureFileLanguage } from "../file-highlighting";
+import { fileLanguage } from "../project-file-drafts";
+import { jupyterFileUrl } from "./jupyter-files";
+import "./jupyter-file.css";
+
+type Column = 0 | 1;
+type FileTab = {
+  id: string;
+  workspaceId: string;
+  target: JupyterFileTarget;
+  column: Column;
+  document?: JupyterFileDocument;
+  draft?: string;
+  error?: string;
+  saving?: boolean;
+};
+
+const isDirty = (tab: FileTab) =>
+  tab.document?.kind === "text" && tab.draft !== tab.document.content;
+
+const errorMessage = (error: unknown) =>
+  error instanceof Error ? error.message : String(error);
+
+const editorPath = (id: string) =>
+  "miracle-jupyter-file://editor/" + encodeURIComponent(id);
+
+function releaseEditor(id: string) {
+  monaco.editor.getModel(monaco.Uri.parse(editorPath(id)))?.dispose();
+}
+
+export function useJupyterFileTabs(workspaceId: string, connectionId?: string) {
+  const [files, setFiles] = useState<FileTab[]>([]);
+  const latest = useRef<FileTab[]>([]);
+  const loading = useRef(new Map<string, AbortController>());
+  const saves = useRef(new Map<string, Promise<void>>());
+  const disconnectLock = useRef<string | undefined>(undefined);
+  const [disconnecting, setDisconnecting] = useState<string>();
+  const dirty = files.some(
+    (tab) => tab.workspaceId === workspaceId && isDirty(tab),
+  );
+
+  useEffect(() => {
+    const requests = loading.current;
+    const scoped = latest.current.filter(
+      (tab) => tab.workspaceId === workspaceId,
+    );
+    if (scoped.length !== latest.current.length) {
+      latest.current = scoped;
+      setFiles(scoped);
+    }
+    return () => {
+      for (const controller of requests.values()) controller.abort();
+      requests.clear();
+      latest.current
+        .filter((tab) => tab.workspaceId === workspaceId)
+        .forEach((tab) => releaseEditor(tab.id));
+    };
+  }, [workspaceId]);
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+
+  function write(updated: FileTab[]) {
+    latest.current = updated;
+    setFiles(updated);
+  }
+  function patch(id: string, changes: Partial<FileTab>) {
+    const previous = latest.current;
+    if (!previous.some((tab) => tab.id === id)) return;
+    write(
+      previous.map((tab) => (tab.id === id ? { ...tab, ...changes } : tab)),
+    );
+  }
+  function load(tab: FileTab) {
+    loading.current.get(tab.id)?.abort();
+    const controller = new AbortController();
+    loading.current.set(tab.id, controller);
+    patch(tab.id, { error: undefined });
+    void api<JupyterFileDocument>(jupyterFileUrl(tab.target), {
+      signal: controller.signal,
+    })
+      .then((document) => {
+        if (controller.signal.aborted) return;
+        patch(tab.id, {
+          document,
+          draft: document.kind === "text" ? document.content : undefined,
+        });
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted)
+          patch(tab.id, { error: errorMessage(error) });
+      })
+      .finally(() => {
+        if (loading.current.get(tab.id) === controller)
+          loading.current.delete(tab.id);
+      });
+  }
+  function open(target: JupyterFileTarget, column: Column) {
+    const id = JSON.stringify([workspaceId, target.connectionId, target.path]);
+    if (latest.current.some((tab) => tab.id === id)) patch(id, { column });
+    else {
+      const tab = { id, workspaceId, target, column };
+      write([
+        ...latest.current.filter((entry) => entry.workspaceId === workspaceId),
+        tab,
+      ]);
+      load(tab);
+    }
+    return id;
+  }
+  function save(id: string) {
+    const tab = latest.current.find((entry) => entry.id === id);
+    if (
+      !tab ||
+      saves.current.has(id) ||
+      disconnectLock.current === tab.target.connectionId ||
+      tab.target.connectionId !== connectionId
+    )
+      return;
+    const { document, draft } = tab;
+    if (
+      document?.kind !== "text" ||
+      !document.writable ||
+      draft === undefined ||
+      !isDirty(tab)
+    )
+      return;
+    patch(id, { saving: true, error: undefined });
+    const pending = api<{ lastModified: string }>(jupyterFileUrl(tab.target), {
+      method: "PUT",
+      body: JSON.stringify({
+        path: tab.target.path,
+        content: draft,
+        expectedLastModified: document.lastModified,
+      }),
+    })
+      .then(({ lastModified }) =>
+        patch(id, {
+          document: { ...document, lastModified, content: draft },
+        }),
+      )
+      .catch((error) => patch(id, { error: errorMessage(error) }))
+      .finally(() => {
+        saves.current.delete(id);
+        patch(id, { saving: false });
+      });
+    saves.current.set(id, pending);
+  }
+  async function close(id: string) {
+    await saves.current.get(id);
+    const tab = latest.current.find((entry) => entry.id === id);
+    if (!tab) return true;
+    if (
+      isDirty(tab) &&
+      !window.confirm(`Закрыть «${tab.target.path}» без сохранения?`)
+    )
+      return false;
+    loading.current.get(id)?.abort();
+    write(latest.current.filter((entry) => entry.id !== id));
+    releaseEditor(id);
+    return true;
+  }
+  async function disconnect(
+    action: (dirtyPaths: readonly string[]) => Promise<boolean>,
+  ) {
+    if (!connectionId || disconnectLock.current) return false;
+    disconnectLock.current = connectionId;
+    setDisconnecting(connectionId);
+    const connectedFiles = () =>
+      latest.current.filter(
+        (tab) =>
+          tab.workspaceId === workspaceId &&
+          tab.target.connectionId === connectionId,
+      );
+    try {
+      await Promise.all(
+        connectedFiles().map((tab) => saves.current.get(tab.id)),
+      );
+      return await action(
+        connectedFiles()
+          .filter(isDirty)
+          .map((tab) => tab.target.path),
+      );
+    } finally {
+      disconnectLock.current = undefined;
+      setDisconnecting(undefined);
+    }
+  }
+  const currentFiles = files.filter((tab) => tab.workspaceId === workspaceId);
+  return {
+    tabs: currentFiles.map((tab) => ({
+      id: tab.id,
+      path: tab.target.path,
+      column: tab.column,
+      dirty: isDirty(tab),
+    })),
+    open,
+    move: (id: string, column: Column) => patch(id, { column }),
+    close,
+    disconnect,
+    render(id: string, active = true) {
+      const tab = currentFiles.find((entry) => entry.id === id);
+      return (
+        tab && (
+          <JupyterFilePane
+            key={id}
+            tab={tab}
+            active={active}
+            connected={tab.target.connectionId === connectionId}
+            disconnecting={tab.target.connectionId === disconnecting}
+            onRetry={() => load(tab)}
+            onChange={(draft) => patch(id, { draft })}
+            onSave={() => save(id)}
+          />
+        )
+      );
+    },
+  };
+}
+
+function JupyterFilePane({
+  tab,
+  active,
+  connected,
+  disconnecting,
+  onChange,
+  onRetry,
+  onSave,
+}: {
+  tab: FileTab;
+  active: boolean;
+  connected: boolean;
+  disconnecting: boolean;
+  onChange: (content: string) => void;
+  onRetry: () => void;
+  onSave: () => void;
+}) {
+  const { document, target } = tab;
+  const editor = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
+  const save = useRef(onSave);
+  save.current = onSave;
+  const [highlight, setHighlight] = useState(false);
+  const editable = connected && document?.kind === "text" && document.writable;
+  useEffect(() => {
+    if (document?.kind !== "text") return;
+    let mounted = true;
+    void ensureFileLanguage().then(
+      () => {
+        if (mounted) setHighlight(true);
+      },
+      () => {},
+    );
+    return () => {
+      mounted = false;
+    };
+  }, [document?.kind]);
+  useEffect(() => {
+    if (active) editor.current?.focus();
+  }, [active]);
+  return (
+    <div className="jupyter-remote-file">
+      <div className="sql-toolbar">
+        <div className="sql-toolbar-context">
+          <span className="project-file-path" title={target.path}>
+            {target.path}
+          </span>
+        </div>
+        {editable && (
+          <IconButton
+            label="Сохранить файл (⌘S / Ctrl+S)"
+            disabled={disconnecting || tab.saving || !isDirty(tab)}
+            onClick={onSave}
+          >
+            {tab.saving ? <Spinner /> : <FloppyDisk size={16} />}
+          </IconButton>
+        )}
+        {connected && (
+          <a
+            className="icon-button"
+            href={jupyterFileUrl(target, "/download")}
+            title="Скачать файл Jupyter"
+            aria-label="Скачать файл Jupyter"
+            download
+          >
+            <DownloadSimple size={16} />
+          </a>
+        )}
+      </div>
+      {!connected && (
+        <p className="jupyter-error" role="status">
+          Подключение к этому серверу Jupyter закрыто.
+        </p>
+      )}
+      {tab.error && (
+        <p className="jupyter-error" role="alert">
+          {tab.error}
+        </p>
+      )}
+      {!document && connected && (
+        <div className="jupyter-file-state">
+          {tab.error ? (
+            <button type="button" className="button ghost" onClick={onRetry}>
+              Повторить
+            </button>
+          ) : (
+            <>
+              <Spinner /> Открываем файл…
+            </>
+          )}
+        </div>
+      )}
+      {document?.kind === "text" && (
+        <div className="jupyter-file-editor">
+          <Editor
+            path={editorPath(tab.id)}
+            defaultValue={tab.draft}
+            language={highlight ? fileLanguage(target.path) : "plaintext"}
+            theme="miracle-dark"
+            saveViewState
+            keepCurrentModel
+            onMount={(instance) => {
+              editor.current = instance;
+              if (active) instance.focus();
+              const action = instance.addAction({
+                id: "miracle.saveJupyterFile",
+                label: "Сохранить файл Jupyter",
+                keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS],
+                run: () => save.current(),
+              });
+              instance.onDidDispose(() => {
+                action.dispose();
+                editor.current = null;
+              });
+            }}
+            onChange={(value) =>
+              onChange(
+                editor.current?.getModel()?.getValue(undefined, true) ??
+                  value ??
+                  "",
+              )
+            }
+            options={{
+              ariaLabel: `Редактор файла ${target.path}`,
+              readOnly: !editable || disconnecting,
+              automaticLayout: true,
+              fontSize: 13,
+              fontFamily:
+                '"JetBrains Mono", "SFMono-Regular", Consolas, monospace',
+              lineHeight: 23,
+              minimap: { enabled: false },
+              padding: { top: 16, bottom: 12 },
+              scrollBeyondLastLine: false,
+              stickyScroll: { enabled: false },
+            }}
+          />
+        </div>
+      )}
+      {document && document.kind !== "text" && (
+        <div className="jupyter-file-state">
+          {document.kind === "binary" && document.imagePreview ? (
+            <img
+              className="jupyter-file-preview"
+              src={document.imagePreview}
+              alt={document.name}
+            />
+          ) : (
+            <File size={36} aria-hidden="true" />
+          )}
+          <span>
+            {document.kind === "large"
+              ? "Файл доступен для скачивания"
+              : "Двоичный файл"}
+          </span>
+          {document.size !== null && (
+            <small>
+              {new Intl.NumberFormat("ru-RU").format(document.size)} байт
+            </small>
+          )}
+          {connected && (
+            <a
+              className="button ghost"
+              href={jupyterFileUrl(target, "/download")}
+              download
+            >
+              <DownloadSimple size={16} /> Скачать
+            </a>
+          )}
+        </div>
+      )}
+      {document?.kind === "text" && (
+        <div className="editor-status">
+          <span>UTF-8</span>
+          <span>
+            {!editable
+              ? "Только чтение"
+              : isDirty(tab)
+                ? "Есть изменения"
+                : "Сохранён"}
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
