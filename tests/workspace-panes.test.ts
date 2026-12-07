@@ -830,6 +830,107 @@ describe("independent workspace panes on desktop", () => {
     expectPanes(false, true);
   });
 
+  async function menuItems(label: string) {
+    const trigger = button(label);
+    await act(async () => {
+      trigger.focus();
+      trigger.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+  }
+
+  it("keeps the editor and board hidden when the user closes the last chat column after reload", async () => {
+    await render("split");
+    async function choose(menu: string, label: string) {
+      const item = (await menuItems(menu)).find(
+        (item) => item.textContent === label,
+      );
+      expect(item).toBeDefined();
+      await act(async () => item!.click());
+    }
+    const dock = () => choose("Вид и раскладка", "Открыть чат в колонке");
+    const undock = () =>
+      choose("Действия колонки: Чат с агентом", "Скрыть колонку");
+    const savedMode = () => JSON.parse(localStorage.getItem(viewKey)!).paneMode;
+    await dock();
+    expect(savedMode()).toBe("sql-chat");
+    await undock();
+    expect(savedMode()).toBe("split");
+    await dock();
+    await click("Редактор");
+    expect(savedMode()).toBe("chat");
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(createElement(App)));
+    await settle();
+    await undock();
+    expect(savedMode()).toBe("none");
+  });
+
+  it("drops empty canvas slots left in a previously saved tab group", async () => {
+    localStorage.setItem(
+      viewKey,
+      JSON.stringify({
+        paneMode: "sql",
+        focusedPane: "sql",
+        tabGroups: [["board", "sql"]],
+      }),
+    );
+    localStorage.setItem(
+      "miracle:canvas-tabs:pane-workspace",
+      JSON.stringify({
+        version: 1,
+        tabs: [],
+        selected: { board: null, presentation: null },
+        library: {},
+      }),
+    );
+    await act(async () => root.render(createElement(App)));
+    await settle();
+    expect(
+      JSON.parse(localStorage.getItem(viewKey)!).tabGroups,
+    ).toBeUndefined();
+    await click("Редактор");
+    expect(JSON.parse(localStorage.getItem(viewKey)!).paneMode).toBe("none");
+  });
+
+  it("restores only a deliberately maximized editor, even after a later close and reload", async () => {
+    await render("split");
+    const editorMenu = () => menuItems("Действия колонки: Редактор");
+    const expand = (await editorMenu()).find(
+      (item) => item.textContent === "Развернуть редактор",
+    );
+    expect(expand).toBeDefined();
+    await act(async () => expand!.click());
+    expectPanes(true, false);
+    const restore = (await editorMenu()).find(
+      (item) => item.textContent === "Вернуть колонки",
+    );
+    expect(restore).toBeDefined();
+    await act(async () => restore!.click());
+    expectPanes(true, true);
+
+    await click("Доска");
+    expectPanes(true, false);
+    for (const reload of [false, true]) {
+      if (reload) {
+        await act(async () => root.unmount());
+        root = createRoot(host);
+        await act(async () => root.render(createElement(App)));
+        await settle();
+      }
+      const labels = (await editorMenu()).map((item) => item.textContent);
+      expect(labels).not.toContain("Развернуть редактор");
+      expect(labels).not.toContain("Вернуть колонки");
+    }
+  });
+
   it("preserves the explorer when toggling panes and collapses only SQL from its header", async () => {
     await render("sql");
     await click("Источники данных");

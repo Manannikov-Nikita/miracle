@@ -124,6 +124,9 @@ function compactResult(result: unknown, name: string, oversized = false) {
     "updatedAt",
     "status",
     "resultSetId",
+    "projectPath",
+    "queryId",
+    "queryRevision",
     "rowCount",
     "startedAt",
     "finishedAt",
@@ -232,7 +235,7 @@ export const miracleTools = [
   ),
   tool(
     "create_editor",
-    "Open a SQL document, also available when browser reconnects. Required id UUID identifies this creation and deduplicates retries. Returns an id/revision receipt; use read_editor for SQL.",
+    "Create a SQL file in the project query folder and open its editor. Later edits persist to the same file. Required id UUID identifies this creation and deduplicates retries. Returns an id/revision receipt; use read_editor for SQL.",
     { id, ...documentFields, response: mutationResponse },
     ["id", "name", "sql", "connectionId"],
     false,
@@ -620,12 +623,15 @@ async function executeMiracleTool(
       );
       break;
     case "read_editor":
-      result = sqlPage(store.editor(key()), args);
+      result = sqlPage(store.readEditor(key()), args);
       break;
-    case "create_editor":
+    case "create_editor": {
       key();
-      result = store.createEditor(args);
+      const { response: _, ...fields } = args;
+      if ("queryId" in fields) throw problem(400, "Для существующего запроса используйте read_query или save_query.");
+      result = ops.createQueryEditor(fields);
       break;
+    }
     case "edit_editor":
       result = store.updateEditor(key(), args);
       break;

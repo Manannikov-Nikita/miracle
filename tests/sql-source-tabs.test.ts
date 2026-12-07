@@ -135,6 +135,7 @@ describe("chart source SQL tabs", () => {
         editorApi(
           async () => new Response("[]", { status: 200 }),
           () => props.workspaceId,
+          () => props.savedToOpen,
         ),
       ),
     );
@@ -200,8 +201,38 @@ describe("chart source SQL tabs", () => {
     });
   }
   async function render(request?: SqlSourceRequest) {
+    const consumeCalls = vi.mocked(props.onSourceConsumed).mock.calls.length;
     props = { ...props, sourceToOpen: request ?? null };
     await renderPane();
+    if (request) {
+      await vi.waitFor(
+        async () => {
+          await act(async () => {
+            await yieldIO();
+          });
+          expect(props.onSourceConsumed).toHaveBeenCalledTimes(
+            consumeCalls + 1,
+          );
+        },
+        { timeout: 5000 },
+      );
+    }
+    if (!request && !tabs().length) {
+      await vi.waitFor(async () => {
+        await act(async () => {
+          await yieldIO();
+        });
+        expect(
+          container.querySelector('[aria-label="Новый SQL-файл"]'),
+        ).toBeTruthy();
+      });
+      if (!tabs().length) {
+        const add = container.querySelector<HTMLButtonElement>(
+          '[aria-label="Новый SQL-файл"]',
+        )!;
+        await act(async () => add.click());
+      }
+    }
     await readyEditor();
   }
   function closeButton(name: string) {
@@ -274,26 +305,140 @@ describe("chart source SQL tabs", () => {
     expect(container.textContent).toContain("exports/sales.parquet");
   });
 
-  it("collapses after closing the only tab and opens a fresh blank SQL tab", async () => {
-    await render();
-    await editSql("select old_draft");
-    const oldModel = editor().dataset.modelPath;
-    await act(async () => closeButton("query_1.sql").click());
-    expect(props.onCollapse).toHaveBeenCalledOnce();
-    expect(tabs()).toHaveLength(0);
-    expect(editor()).toBeNull();
-    expect(
-      JSON.parse(localStorage.getItem("miracle:sql-recovery:source-tab-test")!),
-    ).toEqual([]);
-    props.visible = false;
+  it("keeps a fresh pane empty and leaves it empty after closing, changing visibility and reloading", async () => {
     await renderPane();
     expect(tabs()).toHaveLength(0);
-    props.visible = true;
-    await render();
-    expect(tabs()).toHaveLength(1);
+    expect(editor()).toBeNull();
+    const add = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Новый SQL-файл"]',
+    );
+    expect(add).toBeTruthy();
+    await act(async () => add!.click());
+    await readyEditor();
     expect(activeTab()).toBe("query_1.sql");
-    expect(editorValue()).toBe("");
-    expect(editor().dataset.modelPath).not.toBe(oldModel);
+    await editSql("select new_query");
+    await act(async () => closeButton("query_1.sql").click());
+    expect(tabs()).toHaveLength(0);
+    expect(props.onCollapse).not.toHaveBeenCalled();
+    props.visible = false;
+    await renderPane();
+    props.visible = true;
+    await renderPane();
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await renderPane();
+    expect(editor()).toBeNull();
+    expect(tabs()).toHaveLength(0);
+    expect(
+      vi
+        .mocked(fetch)
+        .mock.calls.filter(([url]) => url === "/api/editor-documents/query"),
+    ).toHaveLength(1);
+  });
+
+  it("retries a lost creation response with the same id and saves directly to that file", async () => {
+    const backend = vi.mocked(fetch).getMockImplementation()!;
+    const createdIds: string[] = [];
+    vi.mocked(fetch).mockImplementation(async (path, options) => {
+      const result = await backend(path, options);
+      if (path === "/api/editor-documents/query") {
+        createdIds.push(JSON.parse(String(options?.body)).id);
+        if (createdIds.length === 1) throw new TypeError("Connection lost");
+      }
+      return result;
+    });
+    await renderPane();
+    const add = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Новый SQL-файл"]',
+    )!;
+    await act(async () => add.click());
+    expect(tabs()).toHaveLength(0);
+    expect(props.onNotify).toHaveBeenCalledWith(expect.any(String), "error");
+    await act(async () => add.click());
+    expect(createdIds).toHaveLength(2);
+    expect(createdIds[0]).toBe(createdIds[1]);
+    await readyEditor();
+    expect(tabs()[0].title).toBe("queries/query_1.sql");
+    await editSql("select 42");
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[aria-label="Сохранить SQL-файл (⌘S / Ctrl+S)"]',
+        )!
+        .click(),
+    );
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    const saved = await (await backend("/api/editor-documents")).json();
+    expect(saved).toEqual([
+      expect.objectContaining({
+        id: createdIds[0],
+        projectPath: "queries/query_1.sql",
+        sql: "select 42",
+      }),
+    ]);
+  });
+
+  it.each(["EDITOR_CLOSED", "MUTATION_CONFLICT"])(
+    "starts a new creation after a terminal %s response",
+    async (code) => {
+      const backend = vi.mocked(fetch).getMockImplementation()!;
+      const ids: string[] = [];
+      vi.mocked(fetch).mockImplementation(async (path, options) => {
+        if (path === "/api/editor-documents/query") {
+          ids.push(JSON.parse(String(options?.body)).id);
+          if (ids.length === 1)
+            return Response.json({ code, error: "Closed" }, { status: 409 });
+        }
+        return backend(path, options);
+      });
+      await renderPane();
+      const add = container.querySelector<HTMLButtonElement>(
+        '[aria-label="Новый SQL-файл"]',
+      )!;
+      await act(async () => add.click());
+      expect(tabs()).toHaveLength(0);
+      await act(async () => add.click());
+      await readyEditor();
+      expect(ids).toHaveLength(2);
+      expect(ids[0]).not.toBe(ids[1]);
+    },
+  );
+
+  it("imports selected SQL files into the query folder from the actions menu", async () => {
+    await render();
+    const input =
+      container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const pick = vi.spyOn(input, "click").mockImplementation(() => {});
+    const actions = container.querySelector('[aria-label="Действия SQL"]')!;
+    await act(async () =>
+      actions.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+      ),
+    );
+    const menu = [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ];
+    await act(async () =>
+      menu.find((item) => item.textContent?.includes("Открыть .sql"))!.click(),
+    );
+    expect(pick).toHaveBeenCalledOnce();
+    Object.defineProperty(input, "files", {
+      value: [
+        {
+          name: "report.sql",
+          size: 8,
+          text: async () => "select 3",
+        },
+      ],
+    });
+    await act(async () =>
+      input.dispatchEvent(new Event("change", { bubbles: true })),
+    );
+    expect(activeTab()).toBe("report.sql");
+    expect(editorValue()).toBe("select 3");
+    expect(tabs().find((tab) => tab.textContent === "report.sql")?.title).toBe(
+      "queries/report.sql",
+    );
   });
 
   it("keeps documents and their drafts when the pane is collapsed manually", async () => {
@@ -335,7 +480,7 @@ describe("chart source SQL tabs", () => {
     ].find((button) => button.textContent === "Закрыть без сохранения");
     await act(async () => discard!.click());
     expect(tabs()).toHaveLength(0);
-    expect(props.onCollapse).toHaveBeenCalledOnce();
+    expect(props.onCollapse).not.toHaveBeenCalled();
   });
 
   it.each(["source", "saved query", "file", "search hit"])(
@@ -370,6 +515,16 @@ describe("chart source SQL tabs", () => {
       await renderPane(sync);
       await readyEditor();
       expect(tabs().map((tab) => tab.textContent)).toEqual([name]);
+      if (kind === "source" || kind === "saved query") {
+        expect(tabs()[0].title).toBe("queries/" + name);
+        const writes = vi
+          .mocked(fetch)
+          .mock.calls.filter(([url]) => url === "/api/editor-documents/query");
+        expect(writes).toHaveLength(1);
+        expect(JSON.parse(String(writes[0][1]?.body))).toMatchObject(
+          kind === "source" ? { ...source, name } : { queryId: "saved-query" },
+        );
+      }
       expect(editorValue()).toBe(source.sql);
       expect(props.onCollapse).not.toHaveBeenCalled();
     },
@@ -457,10 +612,10 @@ describe("chart source SQL tabs", () => {
     await act(async () => discard!.click());
     expect(tabs()).toHaveLength(0);
     expect(projectDrafts()).toEqual([]);
-    expect(props.onCollapse).toHaveBeenCalledOnce();
+    expect(props.onCollapse).not.toHaveBeenCalled();
   });
 
-  it("collapses an empty pane when the requested file cannot be opened", async () => {
+  it("leaves the pane empty when the requested file cannot be opened", async () => {
     props.visible = false;
     await renderPane();
     props.visible = true;
@@ -472,7 +627,7 @@ describe("chart source SQL tabs", () => {
       expect.stringContaining("превышает лимит"),
       "error",
     );
-    expect(props.onCollapse).toHaveBeenCalledOnce();
+    expect(props.onCollapse).not.toHaveBeenCalled();
     expect(tabs()).toHaveLength(0);
   });
 
@@ -1125,6 +1280,14 @@ describe("chart source SQL tabs", () => {
         (button) => button.textContent === "Повторить загрузку SQL",
       );
       await act(async () => retry!.click());
+      expect(right.querySelector('[aria-label="Test SQL editor"]')).toBeNull();
+      const create = right.querySelector<HTMLButtonElement>(
+        '[aria-label="Новый SQL-файл"]',
+      )!;
+      await act(async () => create.click());
+      expect(
+        container.querySelector('[aria-label="Test SQL editor"]'),
+      ).toBeNull();
       expect(
         right.querySelector('[aria-label="Test SQL editor"]'),
       ).not.toBeNull();
@@ -2624,6 +2787,55 @@ describe("chart source SQL tabs", () => {
       { content: "newer draft", baseRevision: "disk-v2" },
     ]);
   });
+  it.each([false, true])(
+    "reconciles native SQL closed in another window and after remount (disk draft %s)",
+    async (dirty) => {
+      const sync = new ProjectSync();
+      await openProjectFile("standalone.sql", "select 1", sync);
+      if (dirty) await editSql("select unsaved");
+      await act(async () => {
+        await sync.prepare();
+      });
+      const stale = projectDrafts();
+      const [editor] = await (await fetch("/api/editor-documents")).json();
+      const closed = await fetch("/api/editor-documents/" + editor.id, {
+        method: "DELETE",
+        body: JSON.stringify({ baseRevision: editor.revision }),
+      });
+      expect(closed.ok).toBe(true);
+      await act(async () =>
+        sync.emit({
+          id: 2,
+          type: "editor.deleted",
+          entityId: editor.id,
+          data: { id: editor.id },
+        }),
+      );
+      expect(tabs()).toHaveLength(dirty ? 1 : 0);
+      expect(projectDrafts()).toHaveLength(dirty ? 1 : 0);
+      if (dirty) {
+        expect(editorValue()).toBe("select unsaved");
+        expect(projectDrafts()[0].id).not.toBe(editor.id);
+      }
+      await act(async () => root.unmount());
+      // A disconnected window may retain only its original disk backup.
+      localStorage.setItem(
+        "miracle:project-files:source-tab-test",
+        JSON.stringify(stale),
+      );
+      localStorage.setItem("miracle:sql-recovery:source-tab-test", "[]");
+      props.fileToOpen = null;
+      root = createRoot(container);
+      await renderPane();
+      expect(tabs()).toHaveLength(dirty ? 1 : 0);
+      expect(projectDrafts()).toHaveLength(dirty ? 1 : 0);
+      if (dirty) {
+        expect(editorValue()).toBe("select unsaved");
+        expect(projectDrafts()[0].id).not.toBe(editor.id);
+      }
+    },
+  );
+
   it("restores a SQL disk binding and dirty draft across a workspace remount", async () => {
     let saved: Record<string, unknown> | undefined;
     vi.stubGlobal(
@@ -2975,7 +3187,7 @@ describe("chart source SQL tabs", () => {
     localStorage.setItem(`${storage}:active`, "other");
   }
 
-  it("starts with an empty editable SQL file and a source action when no connections exist", async () => {
+  it("opens a new SQL file on request and offers a source action when no connections exist", async () => {
     props.connections = [];
     props.activeConnectionId = "";
     await render();
@@ -3001,7 +3213,7 @@ describe("chart source SQL tabs", () => {
     const add = container.querySelector<HTMLButtonElement>(
       '[aria-label="Новый SQL-файл"]',
     );
-    expect(add).toBeNull();
+    expect(add).toBeTruthy();
   });
 
   it("recovers SQL edits after reopening and does not import another workspace's drafts", async () => {
@@ -3017,9 +3229,9 @@ describe("chart source SQL tabs", () => {
     await act(async () => root.unmount());
     root = createRoot(container);
     props.workspaceId = "different-workspace";
-    await render();
-    expect(editorValue()).toBe("");
-    expect(tabs()).toHaveLength(1);
+    await renderPane();
+    expect(editor()).toBeNull();
+    expect(tabs()).toHaveLength(0);
     expect(
       localStorage.getItem("miracle:sql-recovery:source-tab-test"),
     ).toContain("select preserved_local_edit");
@@ -3130,7 +3342,7 @@ describe("chart source SQL tabs", () => {
     expect(editorValue()).toBe(source.sql);
   });
 
-  it("still reuses saved documents by queryId and preserves their drafts", async () => {
+  it("opens the saved file alongside an older linked editor with unsaved text", async () => {
     seed("renamed.sql");
     const savedTabs = JSON.parse(localStorage.getItem(storage)!);
     savedTabs[0].queryId = "saved-query";
@@ -3143,8 +3355,10 @@ describe("chart source SQL tabs", () => {
       updatedAt: "2026-10-23T00:00:00Z",
     };
     await render();
-    expect(activeTab()).toBe("renamed.sql");
-    expect(tabs()).toHaveLength(2);
+    expect(activeTab()).toBe("server-name.sql");
+    expect(editorValue()).toBe(source.sql);
+    expect(tabs()).toHaveLength(3);
+    await clickTab("renamed.sql");
     expect(editorValue()).toBe("select unsaved_draft");
     expect(props.onSavedConsumed).toHaveBeenCalledOnce();
   });

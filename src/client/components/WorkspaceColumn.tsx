@@ -211,7 +211,9 @@ export default function WorkspaceColumn({
                 Поменять колонки местами
               </Menu.Item>
               {onMaximize && (
-                <Menu.Item onSelect={onMaximize}>Развернуть редактор</Menu.Item>
+                <Menu.Item onSelect={onMaximize}>
+                  {paired ? "Развернуть редактор" : "Вернуть колонки"}
+                </Menu.Item>
               )}
               <Menu.Item onSelect={onClose}>
                 <Minus size={15} />

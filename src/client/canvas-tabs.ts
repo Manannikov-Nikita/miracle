@@ -2,6 +2,7 @@ import type { BoardKind, BoardSummary } from "../shared/types";
 import {
   orderedPanes,
   panesInTabGroup,
+  setPaneVisible,
   type Pane,
   type PaneView,
 } from "./workspace-panes";
@@ -84,6 +85,17 @@ export function saveCanvasTabs(workspaceId: string, layout: CanvasTabs) {
     storageKey(workspaceId),
     JSON.stringify({ version: 1, ...layout }),
   );
+}
+/** Older saved views can retain empty canvas slots as background tabs. */
+export function removeEmptyCanvasSlots(
+  view: PaneView,
+  layout: CanvasTabs,
+): PaneView {
+  for (const slot of canvasSlots) {
+    if (!layout.library[slot] && !layout.tabs.some((tab) => tab.slot === slot))
+      view = setPaneVisible(view, slot, false);
+  }
+  return view;
 }
 export function putCanvasTab(
   layout: CanvasTabs,

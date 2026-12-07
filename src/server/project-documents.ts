@@ -33,6 +33,7 @@ import {
 } from "./project-files.js";
 import { assertProjectGitIdle } from "./project-git.js";
 import { hash, problem, type ProjectStore } from "./project-store.js";
+import type { EditorDocument } from "../shared/agents.js";
 import type { WorkspaceOperations } from "./workspace-operations.js";
 
 const defaults: ProjectDocumentFolders = {
@@ -164,6 +165,24 @@ export class ProjectDocuments {
       )
     )
       this.storeFolders(folders);
+  }
+
+  defaultQueryName() {
+    const directory = this.directory(this.folders().query);
+    for (let n = 1; ; n++) {
+      const name = `query_${n}.sql`;
+      const target = createEntryPath(this.context, { directory, name });
+      if (!this.lookup(target.path) && !lstatSync(target.absolute, { throwIfNoEntry: false }))
+        return name;
+    }
+  }
+
+  updateQueryEditor(current: EditorDocument, next: Omit<EditorDocument, "id" | "revision" | "updatedAt">) {
+    return this.operations.updateQueryFromEditor(current, next);
+  }
+
+  queryPath(id: string) {
+    return this.db.query("SELECT path FROM project_documents WHERE id=?1 AND kind='query'", [id]).rows[0]?.path as string | undefined;
   }
 
   private rows(): Binding[] {
@@ -473,7 +492,12 @@ export class ProjectDocuments {
         renameSync(tmp, target.absolute);
       } else {
         this.entry(row.path);
-        linkSync(tmp, target.absolute);
+        try {
+          linkSync(tmp, target.absolute);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "EEXIST") throw changed(row.path);
+          throw error;
+        }
       }
     } finally {
       if (lstatSync(tmp, { throwIfNoEntry: false })) unlinkSync(tmp);
@@ -633,6 +657,7 @@ export class ProjectDocuments {
           ],
         );
       else this.db.query("DELETE FROM project_documents WHERE id=?1", [row.id]);
+      if (doc?.kind === "query") this.store.relocateQueryEditors(row.id, row.path);
       if (row.pending === 2 && this.hasRestoreFiles()) {
         this.db.query("DELETE FROM project_document_restore WHERE id=?1", [
           row.id,
@@ -776,6 +801,7 @@ export class ProjectDocuments {
         "UPDATE project_documents SET path=?2,pending=0,previous_path=NULL WHERE id=?1",
         [row.id, path],
       );
+      if (row.kind === "query") this.store.relocateQueryEditors(row.id, path);
     }
     const dirs = this.folders();
     let changed = false;

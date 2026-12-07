@@ -11,6 +11,8 @@ export interface EditorTab {
   catalog?: string;
   schema?: string;
   queryId?: string;
+  projectPath?: string;
+  createQueryFile?: boolean;
   revision?: number;
   documentRevision?: number;
   externalSqlRevision?: number;
@@ -67,6 +69,26 @@ export function tabFields(tab: EditorTab) {
       : undefined,
   };
 }
+// A managed query owns its path, name allocation and query revision on the server.
+// A reply may arrive after the next keystroke; accept its binding independently.
+function applyFileBinding(
+  tab: EditorTab,
+  remote: EditorDocument,
+  submitted?: EditorTab,
+): EditorTab {
+  if (!remote.projectPath) return tab;
+  return {
+    ...tab,
+    name:
+      submitted?.createQueryFile && tab.name === submitted.name
+        ? remote.name
+        : tab.name,
+    projectPath: remote.projectPath,
+    createQueryFile: undefined,
+    queryId: remote.queryId,
+    revision: remote.queryRevision,
+  };
+}
 const fingerprint = (tab: EditorTab) => JSON.stringify(tabFields(tab));
 const same = (a: unknown, b: unknown) =>
   JSON.stringify(a) === JSON.stringify(b);
@@ -115,7 +137,9 @@ function mergeRemote(
   remote: EditorDocument,
   submitted?: EditorTab,
 ): EditorTab | null {
-  const sent = submitted && tabFields(submitted);
+  local = applyFileBinding(local, remote, submitted);
+  const sent =
+    submitted && tabFields(applyFileBinding(submitted, remote, submitted));
   // A new document returned at revision > 1 has already been created and
   // subsequently edited. Rebase newer local typing on its original POST.
   const before = base
@@ -176,6 +200,7 @@ export class EditorSync {
   private writes = new Map<string, Promise<void>>();
   private deleting = new Set<string>();
   private base = new Map<string, EditorDocument>();
+  private pendingDeletionSets = new Set<Set<string>>();
   private retries = new Map<
     string,
     {
@@ -193,6 +218,7 @@ export class EditorSync {
     private locked: (tab: EditorTab) => boolean = () => false,
     private forked?: (originalId: string, draftId: string) => void,
     private waitForRefresh?: () => Promise<void> | undefined,
+    private keepFileDraft?: (tab: EditorTab) => boolean,
   ) {
     this.tabs = documents.map(documentToTab);
     for (const doc of documents) this.base.set(doc.id, doc);
@@ -305,6 +331,8 @@ export class EditorSync {
         externalSqlRevision: undefined,
         queryId: undefined,
         revision: undefined,
+        createQueryFile: Boolean(local.projectPath || local.createQueryFile),
+        projectPath: undefined,
       };
       // Another window may already be saving this ID. Keep the original POST
       // even if the user types again before autosave or reloads in the meantime.
@@ -351,11 +379,15 @@ export class EditorSync {
     const submitted =
       attempt?.baseRevision === base?.revision ? attempt?.snapshot : undefined;
     const acknowledged =
-      attempt?.fingerprint === mark && attempt.baseRevision === base?.revision;
+      submitted &&
+      fingerprint(applyFileBinding(submitted, doc, submitted)) === mark;
     const next = !local
       ? replacement
       : acknowledged
-        ? { ...local, documentRevision: doc.revision }
+        ? {
+            ...applyFileBinding(local, doc, submitted),
+            documentRevision: doc.revision,
+          }
         : base || submitted
           ? mergeRemote(base, local, doc, submitted)
           : fingerprint(local) === mark
@@ -377,8 +409,14 @@ export class EditorSync {
     this.publish();
   }
   deleted(id: string) {
+    for (const deleted of this.pendingDeletionSets) deleted.add(id);
     const tab = this.tabs.find((t) => t.id === id);
-    if (tab && this.dirty(tab) && !this.deleting.has(id)) {
+    const closingHere = this.deleting.has(id);
+    if (
+      tab &&
+      ((this.dirty(tab) && (!closingHere || tab.projectPath)) ||
+        (!closingHere && this.keepFileDraft?.(tab)))
+    ) {
       this.fork(tab);
       this.publish();
       return;
@@ -387,18 +425,40 @@ export class EditorSync {
     this.base.delete(id);
     this.publish();
   }
-  revisions() {
-    return new Map([...this.base].map(([id, doc]) => [id, doc.revision]));
-  }
-  reconcile(documents: EditorDocument[], expected?: Map<string, number>) {
-    for (const doc of documents) {
-      // A deletion received after this list was requested is newer than the list.
-      if (!expected?.has(doc.id) || this.base.has(doc.id)) this.receive(doc);
+  private async trackDeletions<T>(
+    read: (deleted: ReadonlySet<string>) => Promise<T>,
+  ) {
+    const deleted = new Set<string>();
+    this.pendingDeletionSets.add(deleted);
+    try {
+      return await read(deleted);
+    } finally {
+      this.pendingDeletionSets.delete(deleted);
     }
-    const ids = new Set(documents.map((d) => d.id));
-    for (const [id, doc] of this.base)
-      if (!ids.has(id) && (!expected || expected.get(id) === doc.revision))
-        this.deleted(id);
+  }
+  acceptCreated(request: Promise<EditorDocument>) {
+    return this.trackDeletions(async (deleted) => {
+      const doc = await request;
+      if (deleted.has(doc.id)) return;
+      this.receive(doc);
+      return doc;
+    });
+  }
+  refresh() {
+    const before = new Map(this.base);
+    return this.trackDeletions(async (deleted) => {
+      const documents = await this.request<EditorDocument[]>(
+        "/api/editor-documents",
+      );
+      for (const doc of documents) {
+        // Even a tab first discovered during this request may already be closed.
+        if (!deleted.has(doc.id)) this.receive(doc);
+      }
+      const ids = new Set(documents.map((doc) => doc.id));
+      for (const [id, doc] of before) {
+        if (!ids.has(id) && this.base.get(id) === doc) this.deleted(id);
+      }
+    });
   }
   flush(): Promise<void> {
     if (this.pending) return this.pending;
@@ -472,7 +532,11 @@ export class EditorSync {
     this.retries.set(snapshot.id, attempt);
     try {
       const saved = await this.request<EditorDocument>(
-        base ? `/api/editor-documents/${snapshot.id}` : "/api/editor-documents",
+        base
+          ? `/api/editor-documents/${snapshot.id}`
+          : snapshot.createQueryFile
+            ? "/api/editor-documents/query"
+            : "/api/editor-documents",
         {
           method: base ? "PATCH" : "POST",
           body: JSON.stringify({
@@ -497,7 +561,11 @@ export class EditorSync {
         this.tabs = this.tabs.map((t) =>
           t.id === saved.id
             ? {
-                ...acknowledgeEditor(t, snapshot, { name: saved.name }, []),
+                ...applyFileBinding(
+                  acknowledgeEditor(t, snapshot, { name: saved.name }, []),
+                  saved,
+                  snapshot,
+                ),
                 documentRevision: saved.revision,
               }
             : t,
@@ -545,6 +613,10 @@ export class EditorSync {
     try {
       const initial = this.tabs.find((tab) => tab.id === target.id);
       if (initial) this.assertUnlocked(initial);
+      if (initial?.projectPath || initial?.createQueryFile) {
+        // Closing the tab must persist edits made during the autosave delay.
+        await this.flushEditor(target.id);
+      }
       while (this.writes.has(target.id)) await this.writes.get(target.id);
       const tab = this.tabs.find((tab) => tab.id === target.id);
       if (!tab) return target.id;
@@ -561,10 +633,8 @@ export class EditorSync {
               mutationId: crypto.randomUUID(),
             }),
           });
-        this.base.delete(closingId);
+        this.deleted(closingId);
         this.retries.delete(closingId);
-        this.tabs = this.tabs.filter((t) => t.id !== closingId);
-        this.publish();
         return closingId;
       } finally {
         this.deleting.delete(closingId);

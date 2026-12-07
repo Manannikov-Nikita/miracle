@@ -14,6 +14,7 @@ import {
   putCanvasTab,
   readCanvasTabs,
   removeCanvasTab,
+  removeEmptyCanvasSlots,
   saveCanvasTabs,
   targetCanvasSlot,
   type CanvasSlot,
@@ -186,21 +187,11 @@ export function useCanvasTabs(
       setView((current) => setPaneVisible(current, slot, true));
     }
   }
-  function hideEmptySlot(current: PaneView, slot: CanvasSlot) {
-    if (
-      scope.layout.tabs.some((item) => item.slot === slot) ||
-      scope.layout.library[slot]
-    )
-      return current;
-    if (orderedPanes(current).includes(slot))
-      return setPaneVisible(current, slot, false);
-    return current;
-  }
   function close(id: string) {
     const old = scope.layout.tabs.find((tab) => tab.id === id);
     if (!old) return;
     persist(removeCanvasTab(scope.layout, id));
-    setView((current) => hideEmptySlot(current, old.slot));
+    setView((current) => removeEmptyCanvasSlots(current, scope.layout));
   }
   function drop(
     kind: BoardKind,
@@ -215,7 +206,7 @@ export function useCanvasTabs(
     else requestLibrary(kind, slot);
     setView((current) => {
       const next = placePaneTab(current, slot, target, edge);
-      return slot === source ? next : hideEmptySlot(next, source);
+      return slot === source ? next : removeEmptyCanvasSlots(next, scope.layout);
     });
   }
   function beside(tab: CanvasTab) {

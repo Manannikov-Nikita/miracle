@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Database, migrate } from "../src/server/db";
+import { ProjectDocuments } from "../src/server/project-documents";
 import { ProjectStore } from "../src/server/project-store";
 import { SecretBox } from "../src/server/secrets";
 import { WorkspaceOperations } from "../src/server/workspace-operations";
@@ -45,9 +46,11 @@ beforeEach(async () => {
     result: vi.fn(),
     rows: vi.fn(),
   };
+  const operations = new WorkspaceOperations(store, async () => {});
+  store.documents = new ProjectDocuments(store, operations);
   manager = new AgentManager(
     store,
-    new WorkspaceOperations(store, async () => {}),
+    operations,
     services,
     () => "http://127.0.0.1:3001",
   );

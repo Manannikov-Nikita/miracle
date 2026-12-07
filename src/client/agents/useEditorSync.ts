@@ -97,12 +97,15 @@ export function useEditorSync(
   notify: (message: string, tone?: "error" | "success" | "info") => void,
   filePathForTab: (id: string) => string | undefined,
   onDraftMoved: (from: string, to: string) => void,
+  keepFileDraft: (tab: EditorTab) => boolean,
 ) {
   const project = useProjectSync();
   const draftMoved = useRef(onDraftMoved);
   draftMoved.current = onDraftMoved;
   const filePath = useRef(filePathForTab);
   filePath.current = filePathForTab;
+  const keepDraft = useRef(keepFileDraft);
+  keepDraft.current = keepFileDraft;
   const lockCheck = useRef<(tab: EditorTab) => boolean>(() => false);
   const refreshPending = useRef<Promise<void> | undefined>(undefined);
   lockCheck.current = (tab) =>
@@ -121,6 +124,7 @@ export function useEditorSync(
       (tab) => lockCheck.current(tab),
       (from, to) => draftMoved.current(from, to),
       () => refreshPending.current,
+      (tab) => keepDraft.current(tab),
     );
     syncRef.current.restore(tabs);
     if (syncRef.current.tabs !== tabs) setTabs(syncRef.current.tabs);
@@ -170,9 +174,7 @@ export function useEditorSync(
       const refresh = async () => {
         while (needsRefresh) {
           needsRefresh = false;
-          const revisions = sync.revisions();
-          const docs = await api<EditorDocument[]>("/api/editor-documents");
-          sync.reconcile(docs, revisions);
+          await sync.refresh();
         }
       };
       const pending = refresh().finally(() => {
@@ -185,6 +187,8 @@ export function useEditorSync(
       );
     };
     const reconnect = project.onReconnect(refreshAndSave);
+    // Include events that arrived between the initial document read and subscription.
+    refreshAndSave();
     let previous = currentAgentWork(project);
     const workChanged = project.subscribeWork?.((snapshot) => {
       const released = previous.some(

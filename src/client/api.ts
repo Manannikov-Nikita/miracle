@@ -20,6 +20,7 @@ export class ApiRequestError extends Error {
   }
 }
 export interface LocalSession {
+  eventCursor: number;
   workspaceId: string;
   csrfToken: string;
   instanceId?: string;

@@ -380,6 +380,35 @@ it.each([
       expect(tab(renamed).getAttribute("aria-selected")).toBe("true");
       expect(tab(first.name)).toBeDefined();
       expect(canvas(second.id)).toBeDefined();
+
+      // Closing every background document removes the empty canvas from the column.
+      await dragTab(named(host, "button", "Редактор"), column(renamed));
+      expect(tab(renamed).getAttribute("aria-selected")).toBe("false");
+      const peers = visibleColumns()
+        .map((element) => element.dataset.pane)
+        .filter((pane) => pane !== "sql");
+      await click(
+        named(column(renamed), "button", `Закрыть вкладку ${renamed}`),
+      );
+      await click(
+        named(column(first.name), "button", `Закрыть вкладку ${first.name}`),
+      );
+      await click(named(host, "button", "Редактор"));
+      expect(visibleColumns().map((element) => element.dataset.pane)).toEqual(
+        peers,
+      );
+      await act(async () => root.unmount());
+      root = createRoot(host);
+      await act(async () => root.render(createElement(App)));
+      expect(visibleColumns().map((element) => element.dataset.pane)).toEqual(
+        peers,
+      );
+      for (const name of [renamed, first.name])
+        expect(
+          [...host.querySelectorAll(tabSelector)].map(
+            (item) => item.textContent,
+          ),
+        ).not.toContain(name);
     } finally {
       await act(async () => root.unmount());
       host.remove();

@@ -456,6 +456,11 @@ export async function buildApp(
     projectStore.documents = new ProjectDocuments(projectStore, operations);
     projectStore.documents.initialize();
     registerProjectRoutes(app, projectStore, need);
+    app.post("/api/editor-documents/query", async (req, reply) => {
+      need(req);
+      const editor = await operations.createQueryEditor(req.body);
+      return reply.code(201).send(editor);
+    });
     registerQueryExportSettings(app, projectStore);
     registerBoardImageRoutes(app, projectStore, need);
     const jupyterRuntime = new JupyterService(projectStore);
@@ -489,6 +494,7 @@ export async function buildApp(
         instanceId,
         projectRoot,
         csrfToken: browserSession.csrf,
+        eventCursor: projectStore.eventCursor(),
       };
     });
     app.post("/api/local/control", async (req, reply) => {

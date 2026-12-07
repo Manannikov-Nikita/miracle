@@ -242,7 +242,7 @@ function SqlColumn({
     acknowledge,
     completionMetadata,
     fileQueryActive,
-    appendTabs,
+    createQuery,
     track,
     removeEditorTab,
     closeProjectFile,
@@ -901,13 +901,19 @@ function SqlColumn({
       void saveProjectFile(activeFile.id);
       return;
     }
+    if (activeRef.current.projectPath) {
+      void documentSync.sync
+        .flushEditor(id)
+        .catch((error) => p.onNotify(describeError(error).details, "error"));
+      return;
+    }
     setSaveName(activeRef.current.name);
     setSaveError("");
     setSaveOpen(true);
   };
   async function importFiles(files: FileList | null) {
     if (!visible || !activeRef.current.id || !files) return;
-    const added: Tab[] = [];
+    const added: string[] = [];
     for (const file of Array.from(files)) {
       if (!/\.sql$/i.test(file.name)) {
         p.onNotify(`Файл ${file.name}: нужен формат .sql`, "error");
@@ -917,18 +923,14 @@ function SqlColumn({
         p.onNotify(`Файл ${file.name} превышает 256 KiB`, "error");
         continue;
       }
-      added.push({
-        id: crypto.randomUUID(),
+      const id = await createQuery(column, {
         name: sqlFileName(file.name),
         sql: await file.text(),
         connectionId: p.activeConnectionId,
       });
+      if (id) added.push(id);
     }
-    if (added.length) {
-      appendTabs(added);
-      for (const tab of added) selectDocument(tab.id, column);
-      setActiveId(added[0].id);
-    }
+    if (added.length) setActiveId(added[0]);
     if (importInput.current) importInput.current.value = "";
   }
   function downloadFile() {
@@ -1112,7 +1114,8 @@ function SqlColumn({
       </IconButton>
     );
   }
-  if (!hasOpenDocuments && !exportRequest && !p.columns) return null;
+  if (!visible && !hasOpenDocuments && !exportRequest && !p.columns)
+    return null;
   const tabHost = p.columns?.tabHosts?.[column];
   const selectedTabId = p.columns?.notebookActive?.[column]
     ? undefined
@@ -1131,7 +1134,7 @@ function SqlColumn({
             <button
               role="tab"
               aria-selected={t.id === selectedTabId}
-              title={file?.path ?? name}
+              title={file?.path ?? t.projectPath ?? name}
               draggable={Boolean(p.columns)}
               onDragStart={(event) => dragTab(event, t.id)}
               onClick={() => activateTab(t.id)}
@@ -1195,6 +1198,12 @@ function SqlColumn({
           </IconButton>
         </div>
       ))}
+      <IconButton
+        label="Новый SQL-файл"
+        onClick={() => void createQuery(column)}
+      >
+        <Plus size={14} />
+      </IconButton>
     </>
   );
   return (

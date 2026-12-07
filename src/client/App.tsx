@@ -38,7 +38,13 @@ import Explorer, {
 } from "./components/Explorer";
 import SqlWorkspace, { type SqlSourceRequest } from "./components/SqlWorkspace";
 import { useCanvasTabs } from "./useCanvasTabs";
-import { isCanvasSlot, canvasSlots, type CanvasSlot } from "./canvas-tabs";
+import {
+  isCanvasSlot,
+  canvasSlots,
+  readCanvasTabs,
+  removeEmptyCanvasSlots,
+  type CanvasSlot,
+} from "./canvas-tabs";
 import BoardWorkspace from "./board/BoardWorkspace";
 import { ProjectSyncProvider, useProjectSync } from "./agents/ProjectSync";
 import AgentAssistant from "./agents/AgentAssistant";
@@ -89,6 +95,7 @@ import {
   resetPaneLayout,
   savePaneLayout,
   setPaneVisible,
+  selectPaneMode,
   type PairMode,
   type Pane,
   type PaneMode,
@@ -111,6 +118,7 @@ const isCanvasPane = (pane: Pane) =>
 export default function App() {
   const agentComposer = useRef<{ open: () => void }>(null);
   const [workspaceId, setWorkspaceId] = useState("");
+  const [initialEventCursor, setInitialEventCursor] = useState(0);
   const jupyterProfiles = useJupyterProfiles(workspaceId);
   const notebooks = useNotebookTabs(workspaceId, jupyterProfiles.ready ? jupyterProfiles.profiles : undefined);
   const [lastEditor, setLastEditor] = useState<EditorGroup>(0);
@@ -409,10 +417,9 @@ export default function App() {
               : pane,
         )
       : PANE_ORDER;
-  const lastEditorPair = useRef<[PaneView, PaneView]>([
-    { mode: "split", focusedPane: "sql" },
-    { mode: "editors", focusedPane: "secondary" },
-  ]);
+  const maximizedEditor = useRef<{ view: PaneView; previous: PaneView } | null>(
+    null,
+  );
   const [toasts, setToasts] = useState<
     { id: number; message: string; tone: string }[]
   >([]);
@@ -441,14 +448,20 @@ export default function App() {
         );
         const savedMode: unknown = saved.paneMode;
         const mode = isPaneMode(savedMode) ? savedMode : "split";
-        setPaneView({
-          mode,
-          reversed: saved.reversed === true && isPairMode(mode),
-          tabGroups: readTabGroups(saved.tabGroups, PANES_BY_MODE[mode]),
-          focusedPane: PANES_BY_MODE[mode].includes(saved.focusedPane)
-            ? saved.focusedPane
-            : null,
-        });
+        const canvasLayout = readCanvasTabs(next);
+        setPaneView(
+          removeEmptyCanvasSlots(
+            {
+              mode,
+              reversed: saved.reversed === true && isPairMode(mode),
+              tabGroups: readTabGroups(saved.tabGroups, PANES_BY_MODE[mode]),
+              focusedPane: PANES_BY_MODE[mode].includes(saved.focusedPane)
+                ? saved.focusedPane
+                : null,
+            },
+            canvasLayout,
+          ),
+        );
         setLastEditor(
           saved.lastEditor === 1 || saved.focusedPane === "secondary" ? 1 : 0,
         );
@@ -511,6 +524,7 @@ export default function App() {
     setLoadError(undefined);
     try {
       const session = await openLocalSession();
+      setInitialEventCursor(session.eventCursor);
       acceptWorkspace(session.workspaceId);
     } catch (e) {
       setLoadError(e instanceof Error ? e : new Error(String(e)));
@@ -566,19 +580,6 @@ export default function App() {
     return () => media.removeEventListener("change", handler);
   }, []);
   useLayoutEffect(() => {
-    if (isPairMode(paneMode)) {
-      for (const index of [0, 1] as const) {
-        const pane = editorPanes[index];
-        if (PANES_BY_MODE[paneMode].includes(pane)) {
-          lastEditorPair.current[index] = {
-            mode: paneMode,
-            reversed: paneView.reversed,
-            tabGroups: paneView.tabGroups,
-            focusedPane: pane,
-          };
-        }
-      }
-    }
     if (!workspaceId || paneMode === "none") return;
     const handle = requestAnimationFrame(() => {
       group.current?.setLayout(readPaneLayout(workspaceId, paneMode));
@@ -587,6 +588,25 @@ export default function App() {
   }, [group, paneMode, paneView.reversed, paneView.tabGroups, workspaceId]);
   function changePaneMode(mode: PaneMode) {
     canvases.preset(mode);
+  }
+  function toggleEditorMaximized(index: EditorGroup = 0) {
+    const target = editorPanes[index];
+    if (isPairMode(paneView.mode) && visiblePanes.includes(target)) {
+      const view = selectPaneMode(paneView, target);
+      maximizedEditor.current = { view, previous: paneView };
+      setPaneView(view);
+    } else if (
+      maximizedEditor.current?.view === paneView &&
+      paneMode === target
+    ) {
+      setPaneView(
+        removeEmptyCanvasSlots(
+          maximizedEditor.current.previous,
+          canvases.layout,
+        ),
+      );
+      maximizedEditor.current = null;
+    }
   }
   function setPaneVisibility(pane: Pane, visible?: boolean) {
     setPaneView((view) => setPaneVisible(view, pane, visible));
@@ -712,16 +732,7 @@ export default function App() {
   function dockChat(show: boolean) {
     if (show === docked) return;
     if (!show && paneView.tabGroups?.some((tabs) => tabs.includes("chat"))) {
-      setPaneView((view) => {
-        if (orderedPanes(view).includes("chat"))
-          return setPaneVisible(view, "chat", false);
-        return {
-          ...view,
-          tabGroups: readTabGroups(
-            view.tabGroups?.map((tabs) => tabs.filter((tab) => tab !== "chat")),
-          ),
-        };
-      });
+      setPaneVisibility("chat", false);
       lastWithoutChat.current = null;
       return;
     }
@@ -736,17 +747,21 @@ export default function App() {
     } else {
       const anchor = visiblePanes.find((pane) => pane !== "chat");
       const prior = lastWithoutChat.current;
-      if (prior && (!anchor || orderedPanes(prior).includes(anchor))) {
+      if (prior && anchor && orderedPanes(prior).includes(anchor)) {
         const original = orderedPanes(prior);
         const reverse =
-          !!anchor &&
           original.length === 2 &&
           original.indexOf(anchor) !== visiblePanes.indexOf(anchor);
-        setPaneView({
-          ...prior,
-          reversed: reverse ? !prior.reversed : prior.reversed,
-          focusedPane: anchor ?? prior.focusedPane,
-        });
+        setPaneView(
+          removeEmptyCanvasSlots(
+            {
+              ...prior,
+              reversed: reverse ? !prior.reversed : prior.reversed,
+              focusedPane: anchor,
+            },
+            canvases.layout,
+          ),
+        );
       } else setPaneVisibility("chat", false);
       lastWithoutChat.current = null;
     }
@@ -1170,6 +1185,7 @@ export default function App() {
   return (
     <ProjectSyncProvider
       workspaceId={workspaceId}
+      initialEventCursor={initialEventCursor}
       reloadRequired={!!workspaceError}
     >
       {notebooks.controllers}
@@ -1518,14 +1534,10 @@ export default function App() {
                             }
                             tabs={visible ? columnTabs(pane) : null}
                             onMaximize={
-                              isEditorPane(pane)
-                                ? () => {
-                                    if (paneMode === pane)
-                                      setPaneView(
-                                        lastEditorPair.current[editor],
-                                      );
-                                    else changePaneMode(pane);
-                                  }
+                              isEditorPane(pane) &&
+                              (isPairMode(paneMode) ||
+                                maximizedEditor.current?.view === paneView)
+                                ? () => toggleEditorMaximized(editor)
                                 : undefined
                             }
                             visible={visible}
@@ -1646,14 +1658,7 @@ export default function App() {
                                       onOpenConnections={() =>
                                         setConnectionsOpen(true)
                                       }
-                                      onMaximize={(index = 0) => {
-                                        const target = editorPanes[index];
-                                        if (paneMode === target)
-                                          setPaneView(
-                                            lastEditorPair.current[index],
-                                          );
-                                        else changePaneMode(target);
-                                      }}
+                                      onMaximize={toggleEditorMaximized}
                                       onCollapse={(index = 0) =>
                                         setPaneVisibility(
                                           editorPanes[index],

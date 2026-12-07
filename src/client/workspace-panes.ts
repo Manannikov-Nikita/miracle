@@ -206,8 +206,15 @@ export function setPaneVisible(
 ): PaneView {
   const panes = orderedPanes(view);
   const shown = panes.includes(pane);
-  if (shown === (visible ?? !shown)) return view;
   const tabs = panesInTabGroup(view, pane);
+  if (!shown && visible === false && tabs.length > 1)
+    return {
+      ...view,
+      tabGroups: readTabGroups(
+        view.tabGroups?.map((group) => group.filter((p) => p !== pane)),
+      ),
+    };
+  if (shown === (visible ?? !shown)) return view;
   const activeSibling = panes.find((p) => p !== pane && tabs.includes(p));
   if (!shown && activeSibling) return placePaneTab(view, pane, activeSibling);
   if (shown && tabs.length > 1) {

@@ -276,6 +276,16 @@ beforeEach(async () => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (path: string, options: RequestInit = {}) => {
+      if (path === "/api/editor-documents/query" && options.method === "POST") {
+        const input = JSON.parse(String(options.body));
+        return Response.json({
+          ...input,
+          revision: 1,
+          queryId: "other-query",
+          queryRevision: 1,
+          projectPath: "queries/other.sql",
+        });
+      }
       if (path === "/api/editor-documents" && !options.method)
         return new Response(JSON.stringify([document]));
       if (
@@ -357,6 +367,39 @@ afterEach(async () => {
   Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+it("reconciles an editor closed after the initial list was read but before the SQL workspace subscribed", async () => {
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  project = new ProjectSync();
+  const fetch = vi.mocked(globalThis.fetch);
+  fetch.mockClear();
+  fetch
+    .mockImplementationOnce(async () => {
+      project.emit({
+        id: 5,
+        type: "editor.deleted",
+        entityId: document.id,
+        data: { id: document.id },
+      });
+      return Response.json([document]);
+    })
+    .mockResolvedValueOnce(Response.json([]));
+  await act(async () =>
+    root.render(
+      createElement(
+        ProjectSyncContext.Provider,
+        { value: project },
+        createElement(SqlWorkspace, props),
+      ),
+    ),
+  );
+  expect(
+    fetch.mock.calls.filter(([url]) => url === "/api/editor-documents"),
+  ).toHaveLength(2);
+  expect(project.editorTabs()).toEqual([]);
+  expect(container.querySelector("textarea")).toBeNull();
 });
 
 async function claim() {

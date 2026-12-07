@@ -182,7 +182,7 @@ export function registerProjectRoutes(
   );
   app.get("/api/editor-documents/:id", async (req) => {
     need(req);
-    return store.editor(id(req));
+    return store.readEditor(id(req));
   });
   app.patch("/api/editor-documents/:id", async (req) => {
     need(req);

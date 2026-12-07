@@ -76,9 +76,19 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   }, []);
   const exportFolder = duckDBExportFolder(p.connections);
   const storage = `miracle:sql-tabs:${p.workspaceId}`;
-  const [files, setFiles] = useState<ProjectFileDraft[]>(() =>
-    loadProjectFileDrafts(p.workspaceId),
-  );
+  const [files, setFiles] = useState<ProjectFileDraft[]>(() => {
+    const open = new Set([
+      ...p.documents.map((doc) => doc.id),
+      ...loadTabs(recoveryKey(p.workspaceId)).map((tab) => tab.id),
+    ]);
+    return loadProjectFileDrafts(p.workspaceId).filter(
+      (file) =>
+        !isSqlProjectFile(file.path) ||
+        open.has(file.id) ||
+        file.deleted ||
+        file.content !== file.savedContent,
+    );
+  });
   const filesRef = useRef(files);
   filesRef.current = files;
   const modelIds = useRef(new Map<string, string>());
@@ -138,6 +148,9 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       const index = initial.findIndex((tab) => tab.id === file.id);
       if (index === -1) {
         initial.push({
+          // Only disk recovery remains. Revision zero asks restore() to fork
+          // this text into a new tab instead of recreating the closed editor.
+          documentRevision: 0,
           id: file.id,
           name: file.name,
           sql: file.content,
@@ -292,13 +305,20 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
         });
       }
     },
+    (tab) => {
+      const file = filesRef.current.find((entry) => entry.id === tab.id);
+      return Boolean(
+        file &&
+        isSqlProjectFile(file.path) &&
+        (file.deleted || tab.sql !== file.savedContent),
+      );
+    },
   );
   const projectSync = useProjectSync();
   useAgentWorkLocks();
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
   const closingEditorTabs = useRef(new Map<string, Promise<void>>());
-  const deferredOpens = useRef(new Set<symbol>());
   const workForId = useCallback(
     (id: string) =>
       editorAgentWork(
@@ -312,7 +332,6 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   const sqlTabs = tabs.filter(
     (tab) => !textFiles.some((file) => file.id === tab.id),
   );
-  const hasOpenDocuments = sqlTabs.length > 0 || textFiles.length > 0;
   const [searchReveal, setSearchReveal] = useState<
     (TextSearchNavigationRequest & { documentId: string }) | null
   >(null);
@@ -417,6 +436,14 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
         // Native files are saved explicitly, so an @ reference must flush its
         // open draft before the agent reads the path. Other file drafts stay local.
         const paths = new Set(context?.filePaths || []);
+        for (const tab of documentSync.sync.tabs) {
+          if (
+            tab.projectPath &&
+            paths.has(tab.projectPath) &&
+            tab.id !== editorDocumentId
+          )
+            await documentSync.sync.flushEditor(tab.id);
+        }
         for (const file of filesRef.current.filter(
           (item) => !item.deleted && paths.has(item.path),
         )) {
@@ -437,11 +464,19 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     projectSync?.editorTabsChanged?.();
   }, [tabs, files, projectSync]);
   useEffect(() => {
-    const recovery = files.map((file) => ({
-      ...file,
-      content: projectDraftContent(file, tabs),
-    }));
-    if (recovery.some((file, index) => file.content !== files[index].content)) {
+    const open = new Map(tabs.map((tab) => [tab.id, tab]));
+    const recovery = files.flatMap((file) => {
+      if (!isSqlProjectFile(file.path)) return [file];
+      // The server owns native SQL tab membership. Remote deletion already
+      // forked any unsaved disk text and transferred its binding to the copy.
+      const tab = open.get(file.id);
+      if (!tab) return [];
+      return [tab.sql === file.content ? file : { ...file, content: tab.sql }];
+    });
+    if (
+      recovery.length !== files.length ||
+      recovery.some((file, index) => file !== files[index])
+    ) {
       filesRef.current = recovery;
       setFiles(recovery);
     }
@@ -616,14 +651,88 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       action();
       return;
     }
-    const request = Symbol();
-    deferredOpens.current.add(request);
+    let cancelled = false;
     void pending.then(() => {
-      if (deferredOpens.current.delete(request)) action();
+      if (!cancelled) action();
     });
     return () => {
-      deferredOpens.current.delete(request);
+      cancelled = true;
     };
+  }
+  // Keep the command id until the server confirms creation. A retry after a
+  // lost response reuses the same editor and file, including in StrictMode.
+  const creatingQueries = useRef(
+    new Map<
+      SqlColumnId,
+      {
+        input: string;
+        id: string;
+        pending?: Promise<EditorDocument | undefined>;
+      }
+    >(),
+  );
+  async function createProjectEditor(
+    input:
+      | { queryId: string }
+      | (QuerySource & { name?: string; runId?: string; resultSetId?: string }),
+    column: SqlColumnId,
+  ) {
+    const key = json(input);
+    let command = creatingQueries.current.get(column);
+    if (!command || command.input !== key) {
+      command = { input: key, id: crypto.randomUUID() };
+      creatingQueries.current.set(column, command);
+    }
+    if (command.pending) return command.pending;
+    const current = command;
+    const forget = () => {
+      if (creatingQueries.current.get(column) === current)
+        creatingQueries.current.delete(column);
+    };
+    const request = api<EditorDocument>("/api/editor-documents/query", {
+      method: "POST",
+      body: json({ ...input, id: current.id }),
+    });
+    const pending = documentSync.sync
+      .acceptCreated(request)
+      .then((doc) => {
+        forget();
+        if (mounted.current) {
+          tabsRef.current = documentSync.sync.tabs;
+          if (!("queryId" in input)) p.onQueriesChanged();
+        }
+        return doc;
+      })
+      .catch((error) => {
+        if (
+          error instanceof ApiRequestError &&
+          (error.code === "EDITOR_CLOSED" || error.code === "MUTATION_CONFLICT")
+        )
+          forget();
+        throw error;
+      })
+      .finally(() => {
+        current.pending = undefined;
+      });
+    current.pending = pending;
+    return pending;
+  }
+  async function createQuery(
+    column: SqlColumnId,
+    source: QuerySource & { name?: string } = {
+      sql: "",
+      connectionId: p.activeConnectionId,
+    },
+  ) {
+    try {
+      const doc = await createProjectEditor(source, column);
+      if (!doc || !mounted.current) return;
+      openDocument(doc.id, false, column);
+      setFocusRequest({ id: doc.id, column });
+      return doc.id;
+    } catch (error) {
+      if (mounted.current) p.onNotify(describeError(error).details, "error");
+    }
   }
   function open(
     source: QuerySource,
@@ -638,32 +747,47 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
         run
           ? t.runId === run.id
           : document
-            ? t.queryId === document.id
+            ? t.queryId === document.id && Boolean(t.projectPath)
             : name !== undefined &&
               t.name === tabName &&
               !filesRef.current.some((file) => file.id === t.id),
       );
-    return afterPendingClose(findExisting()?.id, () => {
-      const existing = findExisting();
-      if (existing) {
-        openDocument(existing.id, true, document ? p.savedTargetColumn : undefined);
-        p.onConnectionChange(existing.connectionId);
-        if (run) void track(existing.id, run.id);
-      } else {
-        const tab: Tab = {
-          id: crypto.randomUUID(),
-          ...source,
-          name: tabName,
-          queryId: document?.id,
-          revision: document?.revision,
-          ...(run ? { runId: run.id, resultSetId: run.resultSetId } : {}),
-        };
-        appendTabs([tab]);
-        openDocument(tab.id, false, document ? p.savedTargetColumn : undefined);
-        p.onConnectionChange(tab.connectionId);
+    let cancelled = false;
+    const requested = document ? p.savedTargetColumn : undefined;
+    const target = requested ?? columns.current?.focused ?? 0;
+    const stopWaiting = afterPendingClose(findExisting()?.id, async () => {
+      try {
+        const existing = findExisting();
+        if (existing) {
+          openDocument(existing.id, true, requested);
+          p.onConnectionChange(existing.connectionId);
+          if (run) void track(existing.id, run.id);
+        } else {
+          const doc = await createProjectEditor(
+            document
+              ? { queryId: document.id }
+              : {
+                  ...source,
+                  name: tabName,
+                  ...(run && { runId: run.id, resultSetId: run.resultSetId }),
+                },
+            target,
+          );
+          if (!doc || cancelled || !mounted.current) return;
+          openDocument(doc.id, false, target);
+          p.onConnectionChange(doc.connectionId);
+        }
+      } catch (error) {
+        if (!cancelled && mounted.current)
+          p.onNotify(describeError(error).details, "error");
+      } finally {
+        if (!cancelled && mounted.current) consumed();
       }
-      consumed();
     });
+    return () => {
+      cancelled = true;
+      stopWaiting?.();
+    };
   }
   useEffect(() => {
     if (p.sourceToOpen) {
@@ -801,10 +925,14 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     }
     if (searchRequestSeen.current === request.requestId) return;
     const target = request.target;
+    const queryTabs = target.kind === "query"
+      ? tabsRef.current.filter((tab) => tab.queryId === target.id)
+      : [];
     const documentId =
       target.kind === "file"
         ? fileAtPath(target.path)?.id
-        : tabsRef.current.find((tab) => tab.queryId === target.id)?.id;
+        : (queryTabs.find((tab) => tab.projectPath) ??
+          (p.savedToOpen?.id !== target.id ? queryTabs[0] : undefined))?.id;
     if (!documentId) {
       if (p.fileToOpen || p.savedToOpen) return;
       searchRequestSeen.current = request.requestId;
@@ -1240,11 +1368,17 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       p.onNotify(describeError(error).details, "error");
     }
   }
-  const hasUnsavedFiles = files.some(
-    (file) =>
-      !file.deleted && projectDraftContent(file, tabs) !== file.savedContent,
-  );
+  const hasUnsavedFiles =
+    tabs.some((tab) => tab.projectPath && documentSync.sync.dirty(tab)) ||
+    files.some(
+      (file) =>
+        !file.deleted && projectDraftContent(file, tabs) !== file.savedContent,
+    );
   const prepareGitMutation = useCallback(async () => {
+    for (const tab of documentSync.sync.tabs) {
+      if (tab.projectPath && documentSync.sync.dirty(tab))
+        await documentSync.sync.flushEditor(tab.id);
+    }
     if (fileSavingRef.current.size || fileMutationPaths.current.size)
       throw new Error("Дождитесь сохранения файлов перед действием Git.");
     if (
@@ -1255,7 +1389,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       )
     )
       throw new Error("Сначала сохраните изменения открытых файлов на диск.");
-  }, []);
+  }, [documentSync.sync]);
   const refreshGitFiles = useCallback(async () => {
     await Promise.all(
       filesRef.current.map((file) => refreshFile.current(file.id)),
@@ -1391,16 +1525,6 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
         setRunActions(Object.fromEntries(runActionsRef.current));
     }
   }
-  function addTab(column: SqlColumnId) {
-    const t = {
-      id: crypto.randomUUID(),
-      name: `query_${documentSync.sync.tabs.length + 1}.sql`,
-      sql: "",
-      connectionId: p.activeConnectionId,
-    };
-    appendTabs([t]);
-    selectDocument(t.id, column);
-  }
   function removeEditorTab(id: string, onRemoved?: (id: string) => void) {
     if (
       closingEditorTabs.current.has(id) ||
@@ -1422,45 +1546,6 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     closingEditorTabs.current.set(id, pending);
   }
 
-  const visible = p.columns
-    ? p.columns.visible.some(Boolean)
-    : p.visible !== false;
-  const paneWasVisible = useRef(false);
-  const collapseRequested = useRef(false);
-  useEffect(() => {
-    const opened = visible && !paneWasVisible.current;
-    paneWasVisible.current = visible;
-    // Explicit open effects run first and update the live document lists.
-    if (
-      !visible ||
-      documentSync.sync.tabs.length ||
-      filesRef.current.some((file) => !isSqlProjectFile(file.path))
-    ) {
-      collapseRequested.current = false;
-      return;
-    }
-    if (deferredOpens.current.size || collapseRequested.current) return;
-    setBatchRequest(null);
-    if (
-      opened &&
-      !p.sourceToOpen &&
-      !p.savedToOpen &&
-      !p.fileToOpen &&
-      !p.searchNavigation
-    )
-      addTab(p.columns?.focused ?? 0);
-    else {
-      collapseRequested.current = true;
-      p.onCollapse(p.columns?.focused ?? 0);
-    }
-  }, [
-    visible,
-    hasOpenDocuments,
-    p.sourceToOpen,
-    p.savedToOpen,
-    p.fileToOpen,
-    p.searchNavigation,
-  ]);
   const moveDocument = useCallback<SqlDocumentDrop>((id, target) => {
     if (
       !columns.current ||
@@ -1516,11 +1601,10 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     acknowledge,
     completionMetadata,
     fileQueryActive,
-    appendTabs,
     track,
     startRun,
     actOnRun,
-    addTab,
+    createQuery,
     removeEditorTab,
     closeProjectFile,
     saveProjectFile,
