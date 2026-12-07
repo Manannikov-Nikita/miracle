@@ -111,7 +111,7 @@ cd ~/projects/analysis
 
 Текущая папка становится проектом. Данные Miracle сохраняются в её `.miracle/`: подключения, сохранённые SQL, документы редактора, снимки, доски, профили агентов и чаты. Обычные файлы проекта остаются рядом с этой папкой. Добавьте `.miracle/` в `.gitignore`: в ней находятся база и ключ шифрования.
 
-`miracle` или `miracle open` запускает сервис в фоне и печатает адрес `http://127.0.0.1:PORT`; свободный порт выбирает ОС. На macOS/Linux команда также открывает браузер; в WSL перейдите по адресу вручную. Для ClickHouse или Trino добавьте источник в «Подключениях». Встроенное подключение «DuckDB · файлы проекта» доступно сразу. Например, к выгрузке `exports/sales/orders.parquet` можно обратиться запросом `SELECT COUNT(*) FROM sales.orders`. [Выгрузки и DuckDB](https://github.com/Manannikov-Nikita/miracle/blob/v0.18.2/docs/usage.md#файлы-результатов-и-duckdb).
+`miracle` или `miracle open` запускает сервис в фоне и печатает адрес `http://127.0.0.1:PORT`; свободный порт выбирает ОС. На macOS/Linux команда также открывает браузер; в WSL перейдите по адресу вручную. Для ClickHouse или Trino добавьте источник в «Подключениях». Встроенное подключение «DuckDB» доступно сразу. Например, к выгрузке `exports/sales/orders.parquet` можно обратиться запросом `SELECT COUNT(*) FROM sales.orders`. [Выгрузки и DuckDB](https://github.com/Manannikov-Nikita/miracle/blob/v0.18.2/docs/usage.md#файлы-результатов-и-duckdb).
 
 Для работы с Python выберите **Подключения → Новое подключение → Jupyter**, сохраните профиль и подключитесь к нему. Откройте ноутбук в каталоге Jupyter, затем выберите ядро своего Conda-окружения. [Подключение к JupyterLab и JupyterHub](jupyter.md).
 

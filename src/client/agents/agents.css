@@ -60,9 +60,7 @@
   border: 1px solid #ffffff16;
   border-radius: 20px;
   z-index: 81;
-  box-shadow:
-    0 24px 80px #0d11144d,
-    0 4px 16px #0d111433;
+  box-shadow: 0 6px 18px -4px rgb(0 0 0 / 32%);
   /* Only the transcript and sheet bodies scroll. Hidden would let browser
      focus restoration scroll this outer panel and displace absolute sheets. */
   overflow: clip;
@@ -726,7 +724,7 @@
 .agent-menu [role="group"] {
   display: grid;
 }
-.agent-menu [role="menuitemradio"] > span:last-child {
+.agent-menu [role="menuitemradio"] > [data-state="checked"] {
   margin-left: auto;
 }
 .agent-menu-hint {

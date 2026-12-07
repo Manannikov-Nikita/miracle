@@ -13,7 +13,7 @@ import { normalizeTrinoSql } from "./sql.js";
 
 export const localDuckDBConnection = {
   id: LOCAL_DUCKDB_ID,
-  name: "DuckDB · файлы проекта",
+  name: "DuckDB",
   engine: "duckdb" as const,
   url: "",
   username: "",

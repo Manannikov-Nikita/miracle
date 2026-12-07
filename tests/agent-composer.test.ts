@@ -2,6 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
 import AgentChatView from "../src/client/agents/AgentChatView";
 import AgentHistory from "../src/client/agents/AgentHistory";
 import type { ComposerProps } from "../src/client/agents/AgentComposer";
@@ -324,6 +325,31 @@ it("keeps images-only steering on the send arrow", async () => {
   await act(async () => button.click());
   expect(send).toHaveBeenCalledOnce();
   expect(value.stop).not.toHaveBeenCalled();
+});
+
+it("keeps both profile names left-aligned and the selected checkmark on the right", async () => {
+  host.id = "agent-panel";
+  const value = state();
+  value.profiles.push({
+    ...value.profiles[0], id: "claude", name: "Claude local", provider: "claude",
+  });
+  await render(value);
+  const trigger = host.querySelector<HTMLElement>('[aria-label="Выбрать профиль агента"]')!;
+  await act(async () => trigger.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+  ));
+  const style = document.createElement("style");
+  style.textContent = readFileSync("src/client/agents/agents.css", "utf8");
+  host.append(style);
+
+  const options = [...host.querySelectorAll<HTMLElement>('[role="menuitemradio"]')];
+  expect(options.map((item) => item.getAttribute("aria-checked"))).toEqual(["true", "false"]);
+  for (const option of options) {
+    const label = option.querySelector(".agent-profile-option")!;
+    expect(getComputedStyle(label).marginLeft).not.toBe("auto");
+  }
+  const indicator = options[0].querySelector("svg")!.parentElement!;
+  expect(getComputedStyle(indicator).marginLeft).toBe("auto");
 });
 
 it("keeps activity behind the chat menu and opens subagents from the keyboard", async () => {

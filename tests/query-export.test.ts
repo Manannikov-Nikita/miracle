@@ -351,9 +351,8 @@ it("authenticates export requests and applies project settings independently of 
       await app.inject({ url: "/api/connections", headers })
     ).json();
     expect(
-      connections.find((c: { id: string }) => c.id === LOCAL_DUCKDB_ID)
-        ?.exportFolder,
-    ).toBe("reports/warehouse");
+      connections.find((c: { id: string }) => c.id === LOCAL_DUCKDB_ID),
+    ).toMatchObject({ name: "DuckDB", exportFolder: "reports/warehouse" });
     const second = await app.inject({ method: "POST", url, headers, payload });
     expect(second.json()).toMatchObject({
       path: "reports/warehouse/nested/test.parquet",
