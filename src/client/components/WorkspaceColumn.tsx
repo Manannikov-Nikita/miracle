@@ -93,6 +93,22 @@ export default function WorkspaceColumn({
   useLayoutEffect(() => {
     const strip = tabList.current;
     if (!strip || !visible) return;
+    const scrollWithWheel = (event: WheelEvent) => {
+      if (
+        event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey ||
+        Math.abs(event.deltaX) >= Math.abs(event.deltaY)
+      ) return;
+      const max = strip.scrollWidth - strip.clientWidth;
+      if (max <= 0) return;
+      let distance = event.deltaY;
+      if (event.deltaMode === WheelEvent.DOM_DELTA_LINE) distance *= 16;
+      if (event.deltaMode === WheelEvent.DOM_DELTA_PAGE) distance *= strip.clientWidth;
+      const next = Math.max(0, Math.min(max, strip.scrollLeft + distance));
+      if (next === strip.scrollLeft) return;
+      event.preventDefault();
+      strip.scrollLeft = next;
+    };
+    strip.addEventListener("wheel", scrollWithWheel, { passive: false });
     function revealSelection() {
       if (!strip || !strip.clientWidth) return;
       const selected = strip.querySelector<HTMLElement>(
@@ -121,6 +137,7 @@ export default function WorkspaceColumn({
     resize.observe(strip);
     revealSelection();
     return () => {
+      strip.removeEventListener("wheel", scrollWithWheel);
       selection.disconnect();
       resize.disconnect();
     };

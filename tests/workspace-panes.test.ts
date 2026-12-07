@@ -195,6 +195,51 @@ describe("independent workspace panes on desktop", () => {
     await act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
   }
 
+  it("scrolls overflowing column tabs with the wheel and releases gestures it cannot use", async () => {
+    await render("split");
+    const strip = pane("board")
+      .closest(".pane-host")!
+      .querySelector<HTMLElement>('[role="tablist"]')!;
+    const tab = strip.querySelector<HTMLElement>('[role="tab"]')!;
+    let contentWidth = 500;
+    Object.defineProperties(strip, {
+      clientWidth: { value: 200 },
+      scrollWidth: { get: () => contentWidth },
+    });
+    function wheel(init: WheelEventInit) {
+      const event = new WheelEvent("wheel", {
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      });
+      tab.dispatchEvent(event);
+      return event.defaultPrevented;
+    }
+
+    expect(wheel({ deltaY: 72 })).toBe(true);
+    expect(strip.scrollLeft).toBe(72);
+    expect(wheel({ deltaY: -24 })).toBe(true);
+    expect(strip.scrollLeft).toBe(48);
+    expect(wheel({ deltaY: 40, ctrlKey: true })).toBe(false);
+    expect(wheel({ deltaY: 40, shiftKey: true })).toBe(false);
+    expect(wheel({ deltaX: 36, deltaY: 2 })).toBe(false);
+    expect(strip.scrollLeft).toBe(48);
+
+    expect(wheel({ deltaY: 2, deltaMode: WheelEvent.DOM_DELTA_LINE })).toBe(true);
+    expect(strip.scrollLeft).toBe(80);
+    expect(wheel({ deltaY: 1, deltaMode: WheelEvent.DOM_DELTA_PAGE })).toBe(true);
+    expect(strip.scrollLeft).toBe(280);
+    expect(wheel({ deltaY: 40 })).toBe(true);
+    expect(strip.scrollLeft).toBe(300);
+    expect(wheel({ deltaY: 10 })).toBe(false);
+    expect(strip.scrollLeft).toBe(300);
+    strip.scrollLeft = 0;
+    expect(wheel({ deltaY: -10 })).toBe(false);
+    contentWidth = strip.clientWidth;
+    expect(wheel({ deltaY: 10 })).toBe(false);
+    expect(strip.scrollLeft).toBe(0);
+  });
+
   it("opens saved color settings from the bottom navigation group without resetting panes", async () => {
     await render("split");
     const settings = button("Настройки");

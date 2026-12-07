@@ -2448,8 +2448,10 @@ kbd {
   height: 100%;
   align-items: center;
   overflow-x: auto;
-  scrollbar-width: thin;
+  overflow-y: hidden;
+  scrollbar-width: none;
 }
+.workspace-tabs::-webkit-scrollbar { display: none; }
 .workspace-tabs .query-tab { height: 100%; }
 .workspace-tabs .sql-tab-host { display: contents; }
 .column-heading { height: 36px; }
