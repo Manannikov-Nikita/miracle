@@ -261,8 +261,46 @@ describe("shape inspector", () => {
     await click("Жирный");
     await click("Курсив");
     await click("Подчёркнутый");
+    const groups = [
+      [
+        "Выравнивание текста по горизонтали",
+        ["Текст по левому краю", "Текст по центру", "Текст по правому краю"],
+      ],
+      [
+        "Выравнивание текста по вертикали",
+        ["Текст сверху", "Текст посередине", "Текст снизу"],
+      ],
+    ] as const;
+    const [horizontal, vertical] = groups.map(([name, labels]) => {
+      const group = host.querySelector<HTMLElement>(
+        `[role="group"][aria-label="${name}"]`,
+      )!;
+      const buttons = [...group.querySelectorAll("button")];
+      expect(
+        buttons.map((button) => button.getAttribute("aria-label")),
+      ).toEqual(labels);
+      for (const button of buttons) {
+        expect(button.title).toBe(button.getAttribute("aria-label"));
+        expect(["true", "false"]).toContain(
+          button.getAttribute("aria-pressed"),
+        );
+        expect(button.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+        expect(button.textContent?.trim()).toBe("");
+      }
+      return group;
+    });
+    expect(horizontal.parentElement).toBe(vertical.parentElement);
+    const pressed = () =>
+      [horizontal, vertical].map((group) =>
+        [...group.querySelectorAll('button[aria-pressed="true"]')].map(
+          (button) => button.getAttribute("aria-label"),
+        ),
+      );
+    expect(pressed()).toEqual([["Текст по правому краю"], ["Текст снизу"]]);
     await click("Текст по левому краю");
+    expect(pressed()).toEqual([["Текст по левому краю"], ["Текст снизу"]]);
     await click("Текст сверху");
+    expect(pressed()).toEqual([["Текст по левому краю"], ["Текст сверху"]]);
     expect(current.data.shape).toEqual({
       ...styledShape,
       fontFamily: "mono",

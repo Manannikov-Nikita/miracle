@@ -319,20 +319,20 @@ describe("standalone text content", () => {
         .querySelector<HTMLButtonElement>('button[aria-label="Жирный"]')!
         .click(),
     );
-    await act(async () =>
-      host
-        .querySelector<HTMLButtonElement>(
-          'button[aria-label="Текст по левому краю"]',
-        )!
-        .click(),
-    );
+    for (const label of ["Текст по центру", "Текст посередине"]) {
+      const button = host.querySelector<HTMLButtonElement>(
+        `button[aria-label="${label}"]`,
+      )!;
+      await act(async () => button.click());
+    }
     expect(current.text).toBe(originalText);
     expect(current.textStyle).toEqual({
       ...style,
       fontSize: 64,
       textColor: "#abcdef",
       bold: false,
-      textAlign: "left",
+      textAlign: "center",
+      verticalAlign: "middle",
     });
     expect(
       host.querySelector(

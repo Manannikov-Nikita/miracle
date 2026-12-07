@@ -46,14 +46,16 @@
   color: var(--board-text);
   background: var(--board-border);
 }
-.shape-settings-alignment,
+.shape-settings-alignment button {
+  display: grid;
+  place-items: center;
+}
 .shape-color-field {
   display: flex;
   flex-direction: column;
   gap: 6px;
   min-width: 0;
 }
-.shape-settings-alignment > span,
 .shape-color-row > span {
   color: var(--board-muted);
   font-size: 12px;
