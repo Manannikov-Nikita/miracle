@@ -317,6 +317,142 @@ it("leaves the previous document in place when the lookup fails or is superseded
   expect(canvases.layout.tabs).toEqual([oldTab]);
 });
 
+it("loads a replacement behind the selected canvas and commits its position only when ready", async () => {
+  const first = { ...oldTab, id: "first" },
+    last = { ...oldTab, id: "last" };
+  saveCanvasTabs("replace", {
+    tabs: [first, oldTab, last],
+    selected: { board: oldTab.id, presentation: null },
+    library: {},
+  });
+  await render("replace");
+  const next = {
+    id: "new",
+    name: "Новая",
+    kind: "presentation" as const,
+    updatedAt: "",
+    revision: 1,
+  };
+  canvases.setCatalog("presentation", [next]);
+  const ready = Promise.withResolvers<void>();
+  let opening!: Promise<void>;
+  await act(async () => {
+    opening = canvases.openInColumn(
+      "presentation",
+      next.id,
+      0,
+      undefined,
+      () => ready.promise,
+      oldTab.id,
+    );
+  });
+  expect(canvases.layout.selected.board).toBe(oldTab.id);
+  expect(canvases.layout.tabs.map((tab) => tab.id)).toEqual([
+    first.id,
+    oldTab.id,
+    last.id,
+  ]);
+  expect(canvases.documentBodies.map((tab) => tab.id)).toContain(next.id);
+  expect(readCanvasTabs("replace")).toEqual(canvases.layout);
+  await act(async () => {
+    ready.resolve();
+    await opening;
+  });
+  expect(canvases.layout.tabs.map((tab) => tab.id)).toEqual([
+    first.id,
+    next.id,
+    last.id,
+  ]);
+  expect(canvases.layout.selected.board).toBe(next.id);
+  expect(canvases.documentBodies).toEqual(canvases.layout.tabs);
+  expect(readCanvasTabs("replace")).toEqual(canvases.layout);
+});
+
+it("discards a failed or cancelled preparation and leaves the visible document mounted", async () => {
+  const next = { id: "new", name: "Новая", updatedAt: "", revision: 1 };
+  canvases.setCatalog("board", [next]);
+  const controller = new AbortController();
+  const ready = Promise.withResolvers<void>();
+  let opening!: Promise<void>;
+  await act(async () => {
+    opening = canvases.openInColumn(
+      "board",
+      next.id,
+      0,
+      controller.signal,
+      () => ready.promise,
+      oldTab.id,
+    );
+  });
+  expect(canvases.documentBodies).toHaveLength(2);
+  await act(async () => {
+    controller.abort();
+    ready.resolve();
+    await expect(opening).rejects.toMatchObject({ name: "AbortError" });
+    await expect(
+      canvases.openInColumn(
+        "board",
+        next.id,
+        0,
+        undefined,
+        async () => {
+          throw Error("load failed");
+        },
+        oldTab.id,
+      ),
+    ).rejects.toThrow("load failed");
+  });
+  expect(canvases.documentBodies).toEqual([oldTab]);
+  expect(readCanvasTabs("first").tabs).toEqual([oldTab]);
+  expect(view).toEqual(original);
+});
+
+it("reuses a document from another canvas group at the exact position of the replaced tab", async () => {
+  const first = { ...oldTab, id: "first" },
+    last = { ...oldTab, id: "last" };
+  const deck = {
+    ...oldTab,
+    id: "deck",
+    kind: "presentation",
+    slot: "presentation",
+  } as const;
+  const sibling = { ...deck, id: "other-deck" };
+  saveCanvasTabs("mixed", {
+    tabs: [first, oldTab, last, deck, sibling],
+    selected: { board: oldTab.id, presentation: sibling.id },
+    library: {},
+  });
+  await render("mixed");
+  await act(async () =>
+    navigate({
+      mode: "split",
+      focusedPane: "board",
+      tabGroups: [["board", "presentation"]],
+    }),
+  );
+  await act(async () =>
+    canvases.openInColumn(
+      "presentation",
+      deck.id,
+      1,
+      undefined,
+      async () => {},
+      oldTab.id,
+    ),
+  );
+  expect(canvases.layout.tabs.map(({ id, slot }) => [id, slot])).toEqual([
+    [first.id, "board"],
+    [deck.id, "board"],
+    [last.id, "board"],
+    [sibling.id, "presentation"],
+  ]);
+  expect(canvases.layout.selected).toEqual({
+    board: deck.id,
+    presentation: sibling.id,
+  });
+  expect(orderedPanes(view)).toEqual(["sql", "board"]);
+});
+
 it("ignores a late library selection that would reopen an explicitly placed and closed tab", async () => {
   const deck = {
     ...oldTab,

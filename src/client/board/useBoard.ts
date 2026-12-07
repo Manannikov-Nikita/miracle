@@ -464,15 +464,17 @@ export function useBoard(
   useEffect(() => {
     mounted.current = true;
     let live = true;
+    const controller = new AbortController();
+    const { signal } = controller;
     setRemoved(false);
-    api<BoardSummary[]>(collection)
+    api<BoardSummary[]>(collection, { signal })
       .then((data) => {
         if (!live) return;
         const items = data.filter((item) => (item.kind ?? "board") === kind);
         setList(items);
         setCollectionLoaded(true);
         if (pinnedId) {
-          void select(pinnedId);
+          void select(pinnedId, { signal });
           return;
         }
         let preferred: string | null = null;
@@ -480,7 +482,7 @@ export function useBoard(
           preferred = localStorage.getItem(selectedKey);
         } catch {}
         const initial = items.find((item) => item.id === preferred) || items[0];
-        if (initial) void select(initial.id);
+        if (initial) void select(initial.id, { signal });
         else {
           setLoading(false);
           setState(kind === "board" ? "Нет досок" : "Нет презентаций");
@@ -496,6 +498,7 @@ export function useBoard(
     return () => {
       live = false;
       mounted.current = false;
+      controller.abort();
     };
   }, [workspaceId, kind, pinnedId]);
   const change = useCallback(

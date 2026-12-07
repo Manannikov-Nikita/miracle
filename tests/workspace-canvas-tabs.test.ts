@@ -182,6 +182,7 @@ it.each([
     const changed: { id: string; name: string }[] = [];
     const deleted: string[] = [];
     let rejectDocumentSaves = false;
+    let pendingRead: Promise<void> | undefined;
     const summaries = (target: BoardKind) =>
       [...library.values()]
         .filter((entry) => entry.document.kind === target)
@@ -214,6 +215,7 @@ it.each([
         return Response.json(summaries("presentation"));
       const id = /^\/api\/boards\/([^/?]+)$/.exec(url)?.[1];
       if (!id) return Response.json([]);
+      if (id === second.id && !options.method && pendingRead) await pendingRead;
       const entry = library.get(id);
       if (!entry)
         return Response.json({ error: "Unknown board" }, { status: 404 });
@@ -304,7 +306,19 @@ it.each([
         "the current canvas exposes its saved documents by name",
       ).toBeDefined();
       await selectFromLibrary(chooser!.closest(".pane-host")!, first.name);
+      const read = Promise.withResolvers<void>();
+      pendingRead = read.promise;
       await selectFromLibrary(column(first.name), second.name);
+      expect(canvas(first.id)).toBeDefined();
+      expect(
+        [...host.querySelectorAll(tabSelector)].map((item) =>
+          item.textContent?.trim(),
+        ),
+      ).not.toContain(second.name);
+      await act(async () => {
+        read.resolve();
+      });
+      pendingRead = undefined;
       await vi.waitFor(() =>
         expect(
           [...host.querySelectorAll(tabSelector)].map((item) =>

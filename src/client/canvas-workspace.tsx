@@ -45,6 +45,7 @@ export interface CanvasHandle {
     options?: { signal?: AbortSignal },
   ): Promise<void>;
   ready?(): boolean;
+  loading?(): boolean;
   active?(): boolean;
   visible?(): boolean;
   destination(): CanvasDestination | null;
@@ -126,10 +127,15 @@ export class CanvasWorkspace {
     kind: BoardKind,
     boardId?: string,
     signal?: AbortSignal,
+    includeFailed = false,
   ) {
     const ready = () => {
       const handle = this.getCanvas(kind, boardId);
-      return handle && handle.ready?.() !== false ? handle : undefined;
+      return handle &&
+        (handle.ready?.() !== false ||
+          (includeFailed && handle.loading?.() === false))
+        ? handle
+        : undefined;
     };
     signal?.throwIfAborted();
     const available = ready();
@@ -160,7 +166,7 @@ export class CanvasWorkspace {
     });
   }
   async waitForCanvas(kind: BoardKind, boardId: string, signal?: AbortSignal) {
-    const handle = await this.waitForHandle(kind, boardId, signal);
+    const handle = await this.waitForHandle(kind, boardId, signal, true);
     signal?.throwIfAborted();
     if (handle.destination()?.boardId !== boardId)
       throw new Error("Не удалось открыть выбранный документ.");

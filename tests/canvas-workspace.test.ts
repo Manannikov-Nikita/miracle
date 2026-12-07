@@ -88,6 +88,30 @@ describe("canvas destination routing", () => {
     );
   });
 
+  it("reports a failed background read as soon as the document stops loading", async () => {
+    const { handle } = setup();
+    const registry = new CanvasWorkspace({
+      documentTabs: true,
+      onOpen() {},
+      onTransfer() {},
+    });
+    let loading = true;
+    registry.register(
+      "board",
+      {
+        ...handle,
+        ready: () => false,
+        loading: () => loading,
+        destination: () => null,
+      },
+      "unavailable",
+    );
+    const pending = registry.waitForCanvas("board", "unavailable");
+    loading = false;
+    registry.changed();
+    await expect(pending).rejects.toThrow("документ");
+  });
+
   it("opens the correct canvas before navigating to a search result", async () => {
     const calls: string[] = [];
     const { handle } = setup();

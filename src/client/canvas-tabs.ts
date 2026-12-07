@@ -143,11 +143,16 @@ export function placeCanvasDocument(
   kind: BoardKind,
   target?: Pane,
   keepSplit = false,
+  replaceId?: string,
 ) {
   const existing = layout.tabs.find((tab) => tab.id === doc.id)?.slot;
   const group = target && panesInTabGroup(view, target);
+  const replaced = layout.tabs.find(
+    (tab) => tab.id === replaceId && group?.includes(tab.slot),
+  );
   let slot = kind;
-  if (existing && (!group || group.includes(existing))) slot = existing;
+  if (replaced) slot = replaced.slot;
+  else if (existing && (!group || group.includes(existing))) slot = existing;
   else if (target)
     slot = isCanvasSlot(target) ? target : targetCanvasSlot(view, target, kind);
   const columns = orderedPanes(view);
@@ -187,7 +192,14 @@ export function placeCanvasDocument(
       },
     };
   }
-  const nextLayout = putCanvasTab(layout, doc, kind, slot);
+  let nextLayout = putCanvasTab(layout, doc, kind, slot);
+  if (replaced && replaced.id !== doc.id) {
+    const replacement = nextLayout.tabs.find((tab) => tab.id === doc.id)!;
+    const tabs = nextLayout.tabs
+      .filter((tab) => tab.id !== doc.id)
+      .map((tab) => (tab.id === replaced.id ? replacement : tab));
+    nextLayout = { ...removeCanvasTab(nextLayout, replaced.id), tabs };
+  }
   const nextView = target
     ? placePaneTab(view, slot, target)
     : { mode: slot, focusedPane: slot };

@@ -230,6 +230,16 @@
   min-height: 0;
   overflow: hidden;
 }
+/* Keep the canvas background and toolbars steady when a document is revealed. */
+@media (prefers-reduced-motion: no-preference) {
+  .workspace-document-body:not([hidden]) .board-canvas :is(.react-flow__nodes, .react-flow__edges) {
+    animation: board-content-appear 110ms ease-out;
+  }
+}
+@keyframes board-content-appear {
+  from { opacity: 0.86; }
+  to { opacity: 1; }
+}
 .board-alignment-guides {
   position: absolute;
   inset: 0;

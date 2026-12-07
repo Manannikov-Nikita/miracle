@@ -979,10 +979,27 @@ function Workspace({
     setEditingEdge(null);
     if (initialViewport) void flow.setViewport(initialViewport);
     else if (board && !presentation) {
-      const frame = requestAnimationFrame(
-        () => void flow.fitView(boardFitOptions),
-      );
-      return () => cancelAnimationFrame(frame);
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      let fitted = false;
+      let observer: ResizeObserver | undefined;
+      const fitWhenVisible = () => {
+        if (fitted || !canvas.clientWidth || !canvas.clientHeight) return;
+        fitted = true;
+        observer?.disconnect();
+        void flow.fitView(boardFitOptions);
+      };
+      const frame = requestAnimationFrame(() => {
+        fitWhenVisible();
+        if (!fitted && typeof ResizeObserver !== "undefined") {
+          observer = new ResizeObserver(fitWhenVisible);
+          observer.observe(canvas);
+        }
+      });
+      return () => {
+        cancelAnimationFrame(frame);
+        observer?.disconnect();
+      };
     }
   }, [workspaceId, cameraId]);
   useEffect(() => {
@@ -1647,6 +1664,7 @@ function Workspace({
         : null;
     },
     ready: () => store.ready,
+    loading: () => store.loading,
     visible: () => !!visibleCanvasBounds(),
     insertResult: (result, destination, actionId) =>
       insertCanvasResult(result, destination, undefined, actionId),
@@ -1678,6 +1696,7 @@ function Workspace({
           createTool: (...args) => registryHandle.current!.createTool!(...args),
           destination: () => registryHandle.current!.destination(),
           ready: () => registryHandle.current!.ready!(),
+          loading: () => registryHandle.current!.loading!(),
           active: () => activeRef.current,
           visible: () => registryHandle.current!.visible!(),
           insertResult: (...args) =>
@@ -1695,7 +1714,7 @@ function Workspace({
   );
   useEffect(() => {
     registry?.changed();
-  }, [registry, store.ready, active, board?.id]);
+  }, [registry, store.ready, store.loading, active, board?.id]);
   const addResult = useCallback(
     async (result: ResultSet, position?: { x: number; y: number }) => {
       if (!editable) return;

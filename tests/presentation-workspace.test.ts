@@ -232,6 +232,40 @@ describe("presentation workspace routing", () => {
       { type: "position", id: "source", position: { x, y }, dragging },
     ]);
   };
+  it("fits a newly loaded board once its previously hidden canvas has usable dimensions", async () => {
+    const observers = new Map<Element, () => void>();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private readonly callback: () => void) {}
+        observe(element: Element) {
+          observers.set(element, this.callback);
+        }
+        disconnect() {}
+      },
+    );
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await render("board");
+    const canvas = host.querySelector<HTMLElement>(
+      ".board-workspace:not(.presentation-workspace) .board-canvas",
+    )!;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(32);
+    });
+    expect(flow.fits).toEqual([]);
+    Object.defineProperties(canvas, {
+      clientWidth: { value: 800 },
+      clientHeight: { value: 600 },
+    });
+    const resized = observers.get(canvas);
+    expect(resized).toBeDefined();
+    await act(async () => {
+      resized!();
+      resized!();
+    });
+    expect(flow.fits).toEqual([[]]);
+  });
   const boardTool = (name: string) =>
     host.querySelector<HTMLButtonElement>(
       `.board-workspace:not(.presentation-workspace) button[aria-label="${name}"]`,

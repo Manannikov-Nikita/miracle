@@ -48,6 +48,7 @@ export function useCanvasTabs(
     () => ({
       layout: readCanvasTabs(workspaceId),
       catalog: new Map<BoardKind, BoardSummary[]>(),
+      preparing: new Set<CanvasTab>(),
     }),
     [workspaceId],
   );
@@ -126,6 +127,7 @@ export function useCanvasTabs(
     kind: BoardKind,
     target?: Pane,
     keepSplit = false,
+    replaceId?: string,
   ) {
     const next = placeCanvasDocument(
       latestView.current,
@@ -134,6 +136,7 @@ export function useCanvasTabs(
       kind,
       target,
       keepSplit,
+      replaceId,
     );
     persist(next.layout);
     latestView.current = next.view;
@@ -182,6 +185,11 @@ export function useCanvasTabs(
     const layout = scope.layout;
     if (pinned) {
       const tab = layout.tabs.find((item) => item.id === pinned);
+      if (!tab && doc.id === pinned) {
+        for (const pending of scope.preparing) {
+          if (pending.id === pinned) pending.name = doc.name;
+        }
+      }
       if (tab && doc.id === pinned && tab.name !== doc.name)
         persist({
           ...layout,
@@ -233,6 +241,12 @@ export function useCanvasTabs(
     id: string,
     column: 0 | 1,
     signal?: AbortSignal,
+    waitForCanvas?: (
+      kind: BoardKind,
+      id: string,
+      signal?: AbortSignal,
+    ) => Promise<void>,
+    replaceId?: string,
   ) {
     assertCurrent(signal);
     const tab = scope.layout.tabs.find(
@@ -240,8 +254,35 @@ export function useCanvasTabs(
     );
     const doc = tab ?? (await lookupDocument(kind, id, signal));
     assertCurrent(signal);
-    const panes = orderedPanes(latestView.current);
-    placeDocument(doc, kind, panes[column] ?? panes[0], true);
+    // Each pending open holds the background body until that request completes.
+    // The tab strip and persisted layout still contain only committed documents.
+    const pending =
+      !tab && waitForCanvas
+        ? { id, name: doc.name, kind, slot: kind }
+        : undefined;
+    if (pending) {
+      scope.preparing.add(pending);
+      refresh();
+    }
+    try {
+      if (waitForCanvas) {
+        await waitForCanvas(kind, id, signal);
+        assertCurrent(signal);
+      }
+      const panes = orderedPanes(latestView.current);
+      placeDocument(
+        pending ?? doc,
+        kind,
+        panes[column] ?? panes[0],
+        true,
+        replaceId,
+      );
+    } finally {
+      if (pending) {
+        scope.preparing.delete(pending);
+        if (scope === latestScope.current) refresh();
+      }
+    }
   }
   async function open(
     kind: BoardKind,
@@ -373,8 +414,14 @@ export function useCanvasTabs(
   const visibleMode = modeFor(
     visible.map((p) => (isCanvasSlot(p) ? activeKind(p) : p)),
   );
+  const documentBodies = [...scope.layout.tabs];
+  for (const tab of scope.preparing) {
+    if (!documentBodies.some((body) => body.id === tab.id))
+      documentBodies.push(tab);
+  }
   return {
     layout: scope.layout,
+    documentBodies,
     create,
     createDialog,
     showPair,

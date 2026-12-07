@@ -374,7 +374,10 @@ export default function App() {
   }, []);
   const canvasRegistry = useRef<CanvasWorkspace>(null);
   const fileOpenScope = useRef(new AbortController());
-  const pendingOpens = useRef<Array<Promise<boolean> | undefined>>([]);
+  const pendingOpens = useRef<Array<{
+    task: Promise<boolean>;
+    canvasReplacement?: AbortController;
+  } | undefined>>([]);
   const nextOpenRender = useRef(0);
   const [openRender, setOpenRender] = useState(0);
   const waitingForOpenRender = useRef(new Map<number, () => void>());
@@ -912,7 +915,18 @@ export default function App() {
     const group = editorGroupForColumn(pane, lastEditor);
     let next: OpenTab;
     if ("canvas" in target) {
-      await canvases.openInColumn(target.canvas, target.id, column, signal);
+      const outgoing =
+        previous?.kind === "canvas" && previous.id !== target.id ? previous : undefined;
+      await canvases.openInColumn(
+        target.canvas, target.id, column, signal,
+        async (kind, id, pendingSignal) => {
+          const registry = canvasRegistry.current;
+          if (!registry) throw new Error("Рабочая область ещё загружается.");
+          await registry.waitForCanvas(kind, id, pendingSignal);
+          if (outgoing) await registry.flushDocument(outgoing.canvas, outgoing.id);
+        },
+        outgoing?.id,
+      );
       next = { kind: "canvas", id: target.id, canvas: target.canvas };
     } else {
       if ("notebook" in target) {
@@ -934,9 +948,8 @@ export default function App() {
     setExplorerDrawer(false);
     if (!previous || (previous.kind === next.kind && previous.id === next.id))
       return true;
-    // Once the new tab is visible, finish this replacement before the next click.
-    if (next.kind === "canvas")
-      await canvasRegistry.current?.waitForCanvas(next.canvas, next.id, workspaceSignal);
+    // Canvas-to-canvas replacement commits the tab and its ready body together.
+    if (previous.kind === "canvas" && next.kind === "canvas") return true;
     workspaceSignal.throwIfAborted();
     switch (previous.kind) {
       case "canvas":
@@ -973,11 +986,16 @@ export default function App() {
   ) {
     const column = focusedPane && visiblePanes[1] === focusedPane ? 1 : 0;
     const scope = fileOpenScope.current.signal;
-    const signal = external ? AbortSignal.any([scope, external]) : scope;
+    const queued = pendingOpens.current[column];
+    if (!append) queued?.canvasReplacement?.abort();
+    const canvasReplacement = !append && "canvas" in target ? new AbortController() : undefined;
+    const signals = [scope];
+    if (external) signals.push(external);
+    if (canvasReplacement) signals.push(canvasReplacement.signal);
+    const signal = AbortSignal.any(signals);
     const open = () => latestColumnOpen.current(column, target, append, signal);
     // Finish replacing the active tab before choosing the next one to replace.
-    const queued = pendingOpens.current[column];
-    const task = (queued ? queued.then(async () => {
+    const task = (queued ? queued.task.then(async () => {
       signal.throwIfAborted();
       // The preceding promise can settle before React commits the new active notebook or canvas.
       await afterOpenRender();
@@ -992,9 +1010,9 @@ export default function App() {
         return false;
       },
     );
-    pendingOpens.current[column] = task;
+    pendingOpens.current[column] = { task, canvasReplacement };
     void task.finally(() => {
-      if (pendingOpens.current[column] === task)
+      if (pendingOpens.current[column]?.task === task)
         pendingOpens.current[column] = undefined;
     });
     return task;
@@ -1656,7 +1674,7 @@ export default function App() {
                 onNotify={notify}
               >
                 {canvases.createDialog}
-                {canvases.layout.tabs.map((doc) =>
+                {canvases.documentBodies.map((doc) =>
                   renderCanvas(doc.slot, doc.kind, doc.id),
                 )}
                 {canvasSlots.map((slot) => {

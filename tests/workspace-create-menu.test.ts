@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement, useLayoutEffect, type ComponentProps, type ReactNode } from "react";
+import { act, createElement, Profiler, useLayoutEffect, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import App from "../src/client/App";
@@ -17,6 +17,9 @@ import { editorApi } from "./helpers/editor-api";
 // Geometry, Monaco workers and canvas drawing are outside this interaction.
 let explorer: ComponentProps<typeof Explorer>;
 const flushCanvas = vi.fn(async () => {});
+let observeCommit: (() => void) | undefined;
+let delayedCanvas:
+  { id: string; ready: Promise<void>; mounted: () => void } | undefined;
 vi.mock("../src/client/components/Explorer", () => ({
   default: (props: ComponentProps<typeof Explorer>) => { explorer = props; return null; },
 }));
@@ -30,8 +33,17 @@ vi.mock("../src/client/board/BoardWorkspace", () => ({
     const registry = useCanvasWorkspace();
     useLayoutEffect(() => {
       if (!documentId) return;
+      const pending = delayedCanvas?.id === documentId ? delayedCanvas : undefined;
+      let ready = !pending;
+      if (pending) {
+        pending.mounted();
+        void pending.ready.then(() => {
+          ready = true;
+          registry?.changed();
+        });
+      }
       return registry?.register(kind, {
-        ready: () => true, active: () => false, flush: flushCanvas,
+        ready: () => ready, active: () => false, flush: flushCanvas,
         destination: () => ({ kind, boardId: documentId }),
       } as CanvasHandle, documentId);
     }, [registry, kind, documentId]);
@@ -74,6 +86,8 @@ const initialBoard = {
   kind: "board",
   slot: "board",
 } as const;
+const nextBoard = { id: "next-board", name: "Расчёты", kind: "board" } as const;
+const lastBoard = { id: "last-board", name: "Итоги", kind: "board" } as const;
 let host: HTMLDivElement;
 let root: Root;
 const created: string[] = [];
@@ -137,6 +151,7 @@ beforeEach(async () => {
               : { schemaVersion: 1, nodes: [], edges: [] },
         });
       }
+      if (url === "/api/boards") return Response.json([initialBoard, nextBoard, lastBoard]);
       if (url === "/api/boards?kind=presentation")
         return Response.json([{ id: "deck", kind: "presentation", name: "Доклад" }]);
       return Response.json([]);
@@ -161,11 +176,21 @@ beforeEach(async () => {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
-  await act(async () => root.render(createElement(App)));
+  await act(async () =>
+    root.render(
+      createElement(
+        Profiler,
+        { id: "workspace", onRender: () => observeCommit?.() },
+        createElement(App),
+      ),
+    ),
+  );
   await vi.waitFor(() => expect(tabNames(0)).toEqual(["исходный.sql"]));
   expect(tabNames(1)).toEqual([initialBoard.name]);
 });
 afterEach(async () => {
+  observeCommit = undefined;
+  delayedCanvas = undefined;
   await act(async () => root.unmount());
   host.remove();
   localStorage.clear();
@@ -180,6 +205,21 @@ function tabNames(column: number) {
   return [...columns()[column].querySelectorAll('[role="tab"]')].map((tab) =>
     tab.textContent?.trim(),
   );
+}
+function visibleCanvasIds(column: HTMLElement) {
+  return [...column.querySelectorAll<HTMLElement>("[data-canvas-id]")]
+    .filter((node) => !node.closest("[hidden],[inert]"))
+    .map((node) => node.dataset.canvasId);
+}
+async function openBoardFromTree(id: string, append = false) {
+  await act(async () => {
+    void explorer.onOpenDocument?.(
+      { kind: "board", id },
+      false,
+      new AbortController().signal,
+      append,
+    );
+  });
 }
 function named(root: ParentNode, selector: string, text: string) {
   const match = [...root.querySelectorAll<HTMLElement>(selector)].find(
@@ -483,4 +523,123 @@ it("replaces successive notebooks in one column when the first read is delayed",
   await act(async () => { middleRead.resolve(); });
   await vi.waitFor(() => expect(tabNames(0)).toEqual(["last.ipynb"]));
   expect(tabNames(1)).toEqual([initialBoard.name]);
+});
+
+it("replaces a board in one visible commit after loading its successor and saving the original", async () => {
+  const ready = Promise.withResolvers<void>();
+  const save = Promise.withResolvers<void>();
+  const mounted = vi.fn();
+  delayedCanvas = { id: nextBoard.id, ready: ready.promise, mounted };
+  flushCanvas.mockImplementationOnce(() => save.promise);
+  await act(async () =>
+    named(columns()[1], '[role="tab"]', initialBoard.name).focus(),
+  );
+  const neighbor = columns()[0].querySelector('[aria-label="SQL в редакторе"]');
+  expect(neighbor).not.toBeNull();
+
+  function frame() {
+    const [left, right] = columns();
+    return {
+      left: tabNames(0),
+      sameNeighbor:
+        left.contains(neighbor) && !neighbor!.closest("[hidden],[inert]"),
+      right: tabNames(1),
+      selected: right
+        .querySelector('[role="tab"][aria-selected="true"]')
+        ?.textContent?.trim(),
+      visibleCanvas: visibleCanvasIds(right),
+    };
+  }
+  const expected = (doc: { id: string; name: string }) => ({
+    left: ["исходный.sql"],
+    sameNeighbor: true,
+    right: [doc.name],
+    selected: doc.name,
+    visibleCanvas: [doc.id],
+  });
+  const oldFrame = expected(initialBoard);
+  const newFrame = expected(nextBoard);
+  expect(frame()).toEqual(oldFrame);
+  const frames: ReturnType<typeof frame>[] = [];
+  observeCommit = () => {
+    frames.push(frame());
+  };
+
+  await openBoardFromTree(nextBoard.id);
+  await vi.waitFor(() => expect(mounted).toHaveBeenCalled());
+  expect(frame()).toEqual(oldFrame);
+  await act(async () => {
+    ready.resolve();
+  });
+  await vi.waitFor(() => expect(flushCanvas).toHaveBeenCalledOnce());
+  expect(frame()).toEqual(oldFrame);
+  await act(async () => {
+    save.resolve();
+  });
+  await vi.waitFor(() => expect(frame()).toEqual(newFrame));
+
+  const distinct = frames.filter(
+    (entry, index) =>
+      index === 0 ||
+      JSON.stringify(entry) !== JSON.stringify(frames[index - 1]),
+  );
+  expect(distinct).toEqual([oldFrame, newFrame]);
+});
+
+it("keeps the active board after a lookup error and adds an Alt-opened board alongside it", async () => {
+  await act(async () =>
+    named(columns()[1], '[role="tab"]', initialBoard.name).focus(),
+  );
+  await openBoardFromTree("missing-board");
+  await vi.waitFor(() =>
+    expect(host.textContent).toContain("Документ больше не доступен"),
+  );
+  expect(tabNames(1)).toEqual([initialBoard.name]);
+  expect(
+    columns()[1]
+      .querySelector('[data-canvas-id="original-board"]')
+      ?.closest("[hidden],[inert]"),
+  ).toBeNull();
+
+  await openBoardFromTree(nextBoard.id, true);
+  await vi.waitFor(() =>
+    expect(tabNames(1)).toEqual([initialBoard.name, nextBoard.name]),
+  );
+  expect(
+    named(columns()[1], '[role="tab"]', nextBoard.name).getAttribute(
+      "aria-selected",
+    ),
+  ).toBe("true");
+  expect(tabNames(0)).toEqual(["исходный.sql"]);
+});
+
+it("shows the latest board without waiting for a superseded board to finish loading", async () => {
+  const slow = Promise.withResolvers<void>();
+  const mounted = vi.fn();
+  delayedCanvas = { id: nextBoard.id, mounted, ready: slow.promise };
+  await act(async () =>
+    named(columns()[1], '[role="tab"]', initialBoard.name).focus(),
+  );
+  const titles = new Set<string | undefined>();
+  const visible = new Set<string | undefined>();
+  observeCommit = () => {
+    for (const title of tabNames(1)) titles.add(title);
+    for (const id of visibleCanvasIds(columns()[1])) visible.add(id);
+  };
+  await openBoardFromTree(nextBoard.id);
+  await vi.waitFor(() => expect(mounted).toHaveBeenCalled());
+  try {
+    await openBoardFromTree(lastBoard.id);
+    await vi.waitFor(() => {
+      expect(tabNames(1)).toEqual([lastBoard.name]);
+      expect(visibleCanvasIds(columns()[1])).toEqual([lastBoard.id]);
+    });
+  } finally {
+    await act(async () => {
+      slow.resolve();
+    });
+  }
+  expect(titles).toEqual(new Set([initialBoard.name, lastBoard.name]));
+  expect(visible).toEqual(new Set([initialBoard.id, lastBoard.id]));
+  expect(tabNames(1)).toEqual([lastBoard.name]);
 });
