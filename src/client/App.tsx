@@ -372,7 +372,7 @@ export default function App() {
   });
   const { mode: paneMode, focusedPane } = paneView;
   const visiblePanes = orderedPanes(paneView);
-  const canvases = useCanvasTabs(workspaceId, paneView, setPaneView);
+  const canvases = useCanvasTabs(workspaceId, paneView, setPaneView, selectCreatedInColumn);
   const sqlExplorer = useRef<SqlExplorerEditor | null>(null);
   const registerSqlExplorer = useCallback((editor: SqlExplorerEditor | null) => {
     sqlExplorer.current = editor;
@@ -1018,21 +1018,44 @@ export default function App() {
   ) {
     const column = focusedPane && visiblePanes[1] === focusedPane ? 1 : 0;
     const scope = fileOpenScope.current.signal;
-    const queued = pendingOpens.current[column];
-    if (!append) queued?.canvasReplacement?.abort();
+    if (!append) pendingOpens.current[column]?.canvasReplacement?.abort();
     const canvasReplacement = !append && "canvas" in target ? new AbortController() : undefined;
     const signals = [scope];
     if (external) signals.push(external);
     if (canvasReplacement) signals.push(canvasReplacement.signal);
     const signal = AbortSignal.any(signals);
-    const open = () => latestColumnOpen.current(column, target, append, signal);
-    // Finish replacing the active tab before choosing the next one to replace.
-    const task = (queued ? queued.task.then(async () => {
+    return queueColumnAction(
+      column,
+      signal,
+      () => latestColumnOpen.current(column, target, append, signal),
+      canvasReplacement,
+    );
+  }
+  async function selectCreatedInColumn(column: EditorGroup, select: () => void) {
+    pendingOpens.current[column]?.canvasReplacement?.abort();
+    await queueColumnAction(column, fileOpenScope.current.signal, () => {
+      select();
+      return true;
+    });
+  }
+  function queueColumnAction(
+    column: EditorGroup,
+    signal: AbortSignal,
+    action: () => boolean | Promise<boolean>,
+    canvasReplacement?: AbortController,
+  ) {
+    const queued = pendingOpens.current[column];
+    async function run() {
+      if (queued) {
+        await queued.task;
+        signal.throwIfAborted();
+        // The preceding promise can settle before React commits the active tab.
+        await afterOpenRender();
+      }
       signal.throwIfAborted();
-      // The preceding promise can settle before React commits the new active notebook or canvas.
-      await afterOpenRender();
-      return open();
-    }) : open()).catch(
+      return action();
+    }
+    const task = run().catch(
       (error: unknown) => {
         if (!signal.aborted)
           notify(
@@ -1353,7 +1376,7 @@ export default function App() {
           onDocumentsChanged={(docs) => canvases.setCatalog(kind, docs, documentId ? undefined : slot)}
           onDocumentDeleted={(_, id) => canvases.close(id)}
           onOpenDocument={(doc, append) => {
-            if (append === undefined) canvases.openDocument(doc, kind, slot);
+            if (append === undefined) void canvases.openCreated(doc, kind, slot);
             else void openWorkspaceFile({ canvas: kind, id: doc.id }, append);
           }}
           active={

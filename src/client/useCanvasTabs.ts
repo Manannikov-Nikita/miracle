@@ -43,6 +43,7 @@ export function useCanvasTabs(
   workspaceId: string,
   view: PaneView,
   setView: Dispatch<SetStateAction<PaneView>>,
+  selectCreatedInColumn: (column: 0 | 1, select: () => void) => void | Promise<void>,
 ) {
   const scope = useMemo(
     () => ({
@@ -147,6 +148,24 @@ export function useCanvasTabs(
         : { scope, kind, pane, column: visible.indexOf(pane), trigger },
     );
   }
+  function openCreated(
+    doc: Pick<BoardSummary, "id" | "name">,
+    kind: BoardKind,
+    pane: Pane,
+    originalColumn = 0,
+  ) {
+    if (latestScope.current !== scope) return;
+    const view = latestView.current;
+    const panes = orderedPanes(view);
+    const target = panes.find((active) => panesInTabGroup(view, active).includes(pane))
+      ?? panes[originalColumn] ?? panes[0];
+    const column = target && panes.indexOf(target) === 1 ? 1 : 0;
+    return selectCreatedInColumn(column, () => {
+      if (latestScope.current !== scope) return;
+      const current = orderedPanes(latestView.current);
+      placeDocument(doc, kind, current[column] ?? current[0]);
+    });
+  }
   const createDialog =
     creating?.scope === scope &&
     createElement(BoardDocumentDialog, {
@@ -162,16 +181,7 @@ export function useCanvasTabs(
           initialDocument,
           mutationId,
         );
-        if (latestScope.current !== scope) return;
-        const current = latestView.current;
-        const panes = orderedPanes(current);
-        const target =
-          panes.find((pane) =>
-            panesInTabGroup(current, pane).includes(creating.pane),
-          ) ??
-          panes[creating.column] ??
-          panes[0];
-        placeDocument(doc, creating.kind, target);
+        await openCreated(doc, creating.kind, creating.pane, creating.column);
       },
     });
   function changed(
@@ -414,6 +424,7 @@ export function useCanvasTabs(
     open,
     openInColumn,
     openDocument,
+    openCreated,
     changed,
     close,
     drop,

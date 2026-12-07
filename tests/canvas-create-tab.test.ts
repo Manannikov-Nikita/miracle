@@ -38,7 +38,7 @@ function Workspace({ workspace }: { workspace: string }) {
   const [layout, setLayout] = useState(original);
   view = layout;
   navigate = setLayout;
-  canvases = useCanvasTabs(workspace, layout, setLayout);
+  canvases = useCanvasTabs(workspace, layout, setLayout, (_column, select) => select());
   return canvases.createDialog;
 }
 async function render(workspace = "first") {

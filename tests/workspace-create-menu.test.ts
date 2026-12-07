@@ -6,6 +6,8 @@ import App from "../src/client/App";
 import type { ReactElement } from "react";
 import type { JupyterDirectory } from "../src/client/jupyter/JupyterDirectory";
 import type Explorer from "../src/client/components/Explorer";
+import type BoardFlow from "../src/client/board/BoardFlow";
+import type { Board } from "../src/shared/types";
 import type BoardWorkspace from "../src/client/board/BoardWorkspace";
 import { useCanvasWorkspace, type CanvasHandle } from "../src/client/canvas-workspace";
 
@@ -18,6 +20,7 @@ import { editorApi } from "./helpers/editor-api";
 
 // Keep the real App, column menus, SQL editor lifecycle and document tabs.
 // Geometry, Monaco workers and canvas drawing are outside this interaction.
+let realCanvas = false;
 let explorer: ComponentProps<typeof Explorer>;
 const flushCanvas = vi.fn(async () => {});
 let observeCommit: (() => void) | undefined;
@@ -31,8 +34,14 @@ vi.mock("../src/client/agents/ProjectSync", async (original) => ({
   ...(await original<typeof import("../src/client/agents/ProjectSync")>()),
   ProjectSyncProvider: ({ children }: { children: ReactNode }) => children,
 }));
-vi.mock("../src/client/board/BoardWorkspace", () => ({
-  default: ({ documentId, kind = "board", onDocumentsChanged }: ComponentProps<typeof BoardWorkspace>) => {
+// Render the normalized canvas nodes without depending on browser geometry.
+vi.mock("../src/client/board/BoardFlow", () => ({
+  default: ({ nodes }: ComponentProps<typeof BoardFlow>) =>
+    createElement("output", { "data-flow-nodes": nodes?.map((node) => node.id).join(" ") }),
+}));
+vi.mock("../src/client/board/BoardWorkspace", async (original) => {
+  const { default: RealBoardWorkspace } = await original<typeof import("../src/client/board/BoardWorkspace")>();
+  function StubWorkspace({ documentId, kind = "board", onDocumentsChanged }: ComponentProps<typeof BoardWorkspace>) {
     const registry = useCanvasWorkspace();
     const reportCatalog = useRef(onDocumentsChanged);
     reportCatalog.current = onDocumentsChanged;
@@ -64,8 +73,12 @@ vi.mock("../src/client/board/BoardWorkspace", () => ({
       } as CanvasHandle, documentId);
     }, [registry, kind, documentId]);
     return createElement("output", { "data-canvas-id": documentId });
-  },
-}));
+  }
+  return {
+    default: (props: ComponentProps<typeof BoardWorkspace>) =>
+      createElement(realCanvas ? RealBoardWorkspace : StubWorkspace, props),
+  };
+});
 vi.mock("../src/client/file-highlighting", () => ({ ensureFileLanguage: async () => {} }));
 vi.mock("@monaco-editor/react", () => ({
   default: () => createElement("textarea", { "aria-label": "SQL в редакторе" }),
@@ -209,6 +222,7 @@ afterEach(async () => {
   delayedCanvas = undefined;
   await act(async () => root.unmount());
   host.remove();
+  realCanvas = false;
   localStorage.clear();
   Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
   vi.unstubAllGlobals();
@@ -675,6 +689,124 @@ it("replaces successive notebooks in one column when the first read is delayed",
   await act(async () => { middleRead.resolve(); });
   await vi.waitFor(() => expect(tabNames(0)).toEqual(["last.ipynb"]));
   expect(tabNames(1)).toEqual([initialBoard.name]);
+});
+
+const newBoard = { id: "new-empty-board", name: "Новая доска" };
+
+function renderedBoards() {
+  return [...host.querySelectorAll(".board-workspace")]
+    .filter((canvas) => !canvas.closest("[hidden],[inert]"))
+    .map((canvas) => ({
+      name: canvas.getAttribute("aria-label"),
+      nodes: canvas.querySelector("[data-flow-nodes]")?.getAttribute("data-flow-nodes"),
+    }));
+}
+
+async function mountBoardsWithDelayedRead(delayedId: string) {
+  await act(async () => root.unmount());
+  realCanvas = true;
+  const records = new Map<string, Board>();
+  for (const { id, name } of [initialBoard, nextBoard, lastBoard]) {
+    records.set(id, {
+      id, name, revision: 1, updatedAt: "2026-12-07T10:00:00Z",
+      document: {
+        schemaVersion: 1, edges: [],
+        nodes: [{
+          id: id + "-note", type: "artifact", position: { x: 10, y: 10 },
+          data: { kind: "note", title: name, text: name },
+        }],
+      },
+    });
+  }
+  const requested = vi.fn();
+  const read = Promise.withResolvers<void>();
+  const fallback = globalThis.fetch;
+  vi.stubGlobal("fetch", async (path: string, options: RequestInit = {}) => {
+    if (path === "/api/boards" && options.method === "POST") {
+      const { name, document } = JSON.parse(String(options.body));
+      const board: Board = {
+        id: newBoard.id, name, document, revision: 1, updatedAt: "2026-12-07T11:00:00Z",
+      };
+      records.set(board.id, board);
+      return Response.json(board);
+    }
+    if (path === "/api/boards") {
+      const summaries = [...records.values()].map(({ document, ...summary }) => summary);
+      return Response.json(summaries);
+    }
+    if (path === "/api/boards?kind=presentation") return Response.json([]);
+    if (path.startsWith("/api/boards/")) {
+      const id = path.slice("/api/boards/".length);
+      requested(id);
+      if (id === delayedId) await read.promise;
+      const board = records.get(id);
+      return board ? Response.json(board) : new Response(null, { status: 404 });
+    }
+    return fallback(path, options);
+  });
+  root = createRoot(host);
+  await act(async () => root.render(createElement(App)));
+  await vi.waitFor(() => expect(renderedBoards()).toEqual([{
+    name: initialBoard.name, nodes: initialBoard.id + "-note",
+  }]));
+  return { requested, read };
+}
+
+it.each(["empty tile", "column menu"] as const)(
+  "keeps the board created from the %s when an earlier explorer read finishes",
+  async (entry) => {
+    const { requested, read } = await mountBoardsWithDelayedRead(nextBoard.id);
+    if (entry === "empty tile") {
+      await key(named(host, "button", "Вид и раскладка"), "Enter");
+      await click(named(document, '[role="menuitemradio"]', "Скрыть все панели"));
+      expect(columns()).toHaveLength(0);
+    } else {
+      await act(async () => named(columns()[1], '[role="tab"]', initialBoard.name).focus());
+    }
+    let pending: Promise<void> | undefined;
+    const emptyBoard = [{ name: newBoard.name, nodes: "" }];
+    try {
+      await act(async () => {
+        pending = explorer.onOpenDocument?.(
+          { kind: "board", id: nextBoard.id }, false, new AbortController().signal, false,
+        );
+      });
+      await vi.waitFor(() => expect(requested).toHaveBeenCalledWith(nextBoard.id));
+      if (entry === "empty tile") {
+        const tiles = host.querySelector<HTMLElement>(".workbench-empty")!;
+        await click(named(tiles, "button", "Создать доску"));
+      } else {
+        await choose(1, "Доска");
+      }
+      await click(named(dialog(), "button", "Сохранить"));
+      await vi.waitFor(() => expect(renderedBoards()).toEqual(emptyBoard));
+    } finally {
+      await act(async () => read.resolve());
+      await act(async () => { await pending; });
+    }
+    expect(renderedBoards()).toEqual(emptyBoard);
+    const column = columns()[entry === "empty tile" ? 0 : 1];
+    expect(column.querySelector('[role="tab"][aria-selected="true"]')?.textContent?.trim())
+      .toBe(newBoard.name);
+  },
+);
+
+it("keeps a later explorer selection when a newly created board finishes loading", async () => {
+  const { requested, read } = await mountBoardsWithDelayedRead(newBoard.id);
+  const target = [{ name: lastBoard.name, nodes: lastBoard.id + "-note" }];
+  try {
+    await choose(1, "Доска");
+    await click(named(dialog(), "button", "Сохранить"));
+    await vi.waitFor(() => expect(requested).toHaveBeenCalledWith(newBoard.id));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await openBoardFromTree(lastBoard.id);
+    await vi.waitFor(() => expect(requested).toHaveBeenCalledWith(lastBoard.id));
+  } finally {
+    await act(async () => read.resolve());
+  }
+  await vi.waitFor(() => expect(renderedBoards()).toEqual(target));
+  expect(columns()[1].querySelector('[role="tab"][aria-selected="true"]')?.textContent?.trim())
+    .toBe(lastBoard.name);
 });
 
 it("replaces a board in one visible commit after loading its successor and saving the original", async () => {
