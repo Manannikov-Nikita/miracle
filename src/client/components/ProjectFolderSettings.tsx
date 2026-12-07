@@ -68,7 +68,7 @@ export default function ProjectFolderSettings() {
       </div>
       {folders ? (
         <form
-          className="query-export-settings"
+          className="project-folder-settings"
           onSubmit={save}
           aria-busy={saving}
         >
