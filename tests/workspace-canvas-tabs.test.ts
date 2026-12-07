@@ -429,18 +429,21 @@ it.each([
       expect(canvas(second.id)).toBeDefined();
 
       // Closing every background document removes the empty canvas from the column.
-      await dragTab(named(host, "button", "Редактор"), column(renamed));
+      await openMenu(named(host, "button", "Вид и раскладка"));
+      await click(named(document, '[role="menuitem"]', "Открыть чат в колонке"));
+      await dragTab(tab("Чат с агентом"), column(renamed));
       expect(tab(renamed).getAttribute("aria-selected")).toBe("false");
       const peers = visibleColumns()
         .map((element) => element.dataset.pane)
-        .filter((pane) => pane !== "sql");
+        .filter((pane) => pane !== "chat");
       await click(
         named(column(renamed), "button", `Закрыть вкладку ${renamed}`),
       );
       await click(
         named(column(first.name), "button", `Закрыть вкладку ${first.name}`),
       );
-      await click(named(host, "button", "Редактор"));
+      await openMenu(named(host, "button", "Действия колонки: Чат с агентом"));
+      await click(named(document, '[role="menuitem"]', "Скрыть колонку"));
       expect(visibleColumns().map((element) => element.dataset.pane)).toEqual(
         peers,
       );

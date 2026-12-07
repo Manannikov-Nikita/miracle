@@ -23,10 +23,10 @@ import type { Pane } from "../workspace-panes";
 import type { BoardKind } from "../../shared/types";
 
 export type NewDocumentKind = "sql" | BoardKind;
-const documentChoices = [
-  { kind: "sql", label: "SQL-файл", Icon: FileText },
-  { kind: "board", label: "Доска", Icon: SquaresFour },
-  { kind: "presentation", label: "Презентация", Icon: Presentation },
+export const documentChoices = [
+  { kind: "sql", label: "SQL-файл", action: "Создать SQL-запрос", Icon: FileText },
+  { kind: "board", label: "Доска", action: "Создать доску", Icon: SquaresFour },
+  { kind: "presentation", label: "Презентация", action: "Создать презентацию", Icon: Presentation },
 ] as const;
 
 export const columnDragType = "application/x-miracle-workspace-column";

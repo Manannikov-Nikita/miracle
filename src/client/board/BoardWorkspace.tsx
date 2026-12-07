@@ -277,11 +277,11 @@ function Workspace({
       tabCallbacks.current.onDocumentDeleted?.(kind, documentId);
   }, [store.removed, documentId, kind]);
   useEffect(() => {
-    if (!store.loading)
+    if (!store.loading && (store.list.length || store.ready))
       tabCallbacks.current.onDocumentsChanged?.(
         store.list.map((item) => summary(item, kind)),
       );
-  }, [store.list, store.loading, kind]);
+  }, [store.list, store.loading, store.ready, kind]);
   const openCreated = (created: Board) => {
     tabCallbacks.current.onOpenDocument?.(summary(created, kind));
     return created;

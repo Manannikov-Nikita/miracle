@@ -222,7 +222,7 @@ export function setPaneVisible(
     return withTabGroups(
       viewWithPanes(
         panes.map((p) => (p === pane ? sibling : p)),
-        sibling,
+        view.focusedPane === pane ? sibling : view.focusedPane,
       ),
       view.tabGroups?.map((group) => group.filter((p) => p !== pane)),
     );

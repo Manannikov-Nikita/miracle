@@ -263,6 +263,15 @@ function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
     () => () => p.onExplorerEditorChange?.(null),
     [p.onExplorerEditorChange],
   );
+  const documentCount = shared.sqlTabs.length + shared.textFiles.length;
+  const secondary = new Set(shared.placement.secondary);
+  const secondaryCount = shared.sqlTabs.filter((tab) => secondary.has(tab.id)).length +
+    shared.textFiles.filter((file) => secondary.has(file.id)).length;
+  const reportCount = p.columns?.onDocumentCountChange;
+  useLayoutEffect(() => {
+    reportCount?.(0, documentCount - secondaryCount);
+    reportCount?.(1, secondaryCount);
+  }, [reportCount, documentCount, secondaryCount]);
   const primary = <SqlColumn column={0} options={p} shared={shared} />;
   return (
     <>
@@ -338,10 +347,6 @@ function SqlColumn({
   const sqlTabs = shared.sqlTabs.filter((t) => owns(t.id));
   const documentCount = sqlTabs.length + textFiles.length;
   const hasOpenDocuments = documentCount > 0;
-  const reportCount = p.columns?.onDocumentCountChange;
-  useEffect(() => {
-    reportCount?.(column, documentCount);
-  }, [reportCount, column, documentCount]);
   const activeId = placement.selected[column];
   const setActiveId = (id: string) => selectDocument(id, column);
   const searchReveal =

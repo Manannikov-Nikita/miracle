@@ -126,7 +126,6 @@ export function useCanvasTabs(
     doc: Pick<BoardSummary, "id" | "name">,
     kind: BoardKind,
     target?: Pane,
-    keepSplit = false,
     replaceId?: string,
   ) {
     const next = placeCanvasDocument(
@@ -135,7 +134,6 @@ export function useCanvasTabs(
       doc,
       kind,
       target,
-      keepSplit,
       replaceId,
     );
     persist(next.layout);
@@ -275,7 +273,6 @@ export function useCanvasTabs(
         pending ?? doc,
         kind,
         panes[column] ?? panes[0],
-        true,
         replaceId,
       );
       onReveal?.();
@@ -314,19 +311,6 @@ export function useCanvasTabs(
     } else {
       requestLibrary(kind, slot);
       show(slot);
-    }
-  }
-  function toggle(kind: BoardKind) {
-    const active = visible.find(
-      (p) => isCanvasSlot(p) && activeKind(p) === kind,
-    );
-    if (active) setView((current) => setPaneVisible(current, active, false));
-    else {
-      const tab = preferred(kind);
-      const slot = tab?.slot ?? defaultSlot(kind);
-      if (tab) persist(putCanvasTab(scope.layout, tab, kind, slot));
-      else requestLibrary(kind, slot);
-      setView((current) => setPaneVisible(current, slot, true));
     }
   }
   function close(id: string) {
@@ -383,14 +367,16 @@ export function useCanvasTabs(
         PANES_BY_MODE[mode].every((p) => panes.includes(p)),
     );
   }
-  function preset(mode: PaneMode, reset = false) {
+  function preset(mode: PaneMode, reset = false, editorPane: "sql" | "secondary" = "sql") {
     if (mode === "board-presentation") {
       showPair();
       return;
     }
-    const panes = PANES_BY_MODE[mode];
+    const panes = PANES_BY_MODE[mode].map((pane) =>
+      pane === "sql" && mode !== "editors" ? editorPane : pane,
+    );
     const kind = panes.find(isCanvasSlot);
-    let nextMode: PaneMode = mode;
+    let nextMode: PaneMode = modeFor(panes) ?? mode;
     if (kind) {
       const doc = preferred(kind);
       const slot = doc?.slot ?? defaultSlot(kind);
@@ -405,7 +391,11 @@ export function useCanvasTabs(
     );
   }
   const visibleMode = modeFor(
-    visible.map((p) => (isCanvasSlot(p) ? activeKind(p) : p)),
+    visible.map((pane) => {
+      if (isCanvasSlot(pane)) return activeKind(pane);
+      if (pane === "secondary" && !visible.includes("sql")) return "sql";
+      return pane;
+    }),
   );
   const documentBodies = [...scope.layout.tabs];
   for (const tab of scope.preparing) {
@@ -420,7 +410,6 @@ export function useCanvasTabs(
     showPair,
     preset,
     visibleMode,
-    activeKind,
     preferred,
     open,
     openInColumn,
@@ -428,8 +417,17 @@ export function useCanvasTabs(
     changed,
     close,
     drop,
-    toggle,
-    setCatalog: (kind: BoardKind, entries: BoardSummary[]) =>
-      scope.catalog.set(kind, entries),
+    setCatalog(kind: BoardKind, entries: BoardSummary[], librarySlot?: CanvasSlot) {
+      if (latestScope.current !== scope) return;
+      scope.catalog.set(kind, entries);
+      if (!librarySlot || entries.length || scope.layout.library[librarySlot] !== kind) return;
+      // The bootstrap may still resolve to an existing document. Only retire
+      // it after its own successful collection read has returned no documents.
+      const library = { ...scope.layout.library };
+      delete library[librarySlot];
+      const selected = scope.layout.tabs.find((tab) => tab.slot === librarySlot)?.id ?? null;
+      persist({ ...scope.layout, library, selected: { ...scope.layout.selected, [librarySlot]: selected } });
+      setView((view) => removeEmptyCanvasSlots(view, scope.layout));
+    },
   };
 }

@@ -343,10 +343,6 @@ svg {
   flex-shrink: 0;
   gap: 4px;
 }
-.activity-group + .activity-group {
-  border-top: 1px solid var(--border-subtle);
-  padding-top: 8px;
-}
 .activity-bar .icon-button {
   width: 36px;
   height: 36px;
@@ -406,17 +402,39 @@ svg {
 .workbench-empty {
   display: flex;
   flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px;
+}
+.workbench-create-tiles {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  width: 100%;
+  margin: auto;
+}
+.workbench-create-tiles button {
+  display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  padding: 24px;
-  color: var(--muted);
-  text-align: center;
-}
-.workbench-empty p {
-  margin: 0;
+  gap: 12px;
+  width: 188px;
+  max-width: 100%;
+  min-height: 92px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
   color: var(--text);
+}
+.workbench-create-tiles button svg {
+  color: var(--accent);
+}
+.workbench-create-tiles button:hover {
+  background: var(--surface-raised);
+  border-color: var(--accent);
 }
 .pane-host {
   display: flex;

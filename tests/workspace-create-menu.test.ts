@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-import { act, createElement, Profiler, useLayoutEffect, type ComponentProps, type ReactNode } from "react";
+import { act, createElement, Profiler, useEffect, useLayoutEffect, useRef, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import App from "../src/client/App";
 import type { ReactElement } from "react";
 import type { JupyterDirectory } from "../src/client/jupyter/JupyterDirectory";
 import type Explorer from "../src/client/components/Explorer";
+import type BoardWorkspace from "../src/client/board/BoardWorkspace";
 import { useCanvasWorkspace, type CanvasHandle } from "../src/client/canvas-workspace";
 
 import { ProjectSync, ProjectSyncContext } from "../src/client/agents/ProjectSync";
@@ -31,8 +32,18 @@ vi.mock("../src/client/agents/ProjectSync", async (original) => ({
   ProjectSyncProvider: ({ children }: { children: ReactNode }) => children,
 }));
 vi.mock("../src/client/board/BoardWorkspace", () => ({
-  default: ({ documentId, kind = "board" }: { documentId?: string; kind?: "board" | "presentation" }) => {
+  default: ({ documentId, kind = "board", onDocumentsChanged }: ComponentProps<typeof BoardWorkspace>) => {
     const registry = useCanvasWorkspace();
+    const reportCatalog = useRef(onDocumentsChanged);
+    reportCatalog.current = onDocumentsChanged;
+    useEffect(() => {
+      if (documentId) return;
+      let active = true;
+      void fetch(kind === "board" ? "/api/boards" : "/api/boards?kind=presentation")
+        .then((response) => response.json())
+        .then((documents) => { if (active) reportCatalog.current?.(documents); });
+      return () => { active = false; };
+    }, [documentId, kind]);
     useLayoutEffect(() => {
       if (!documentId) return;
       const pending = delayedCanvas?.id === documentId ? delayedCanvas : undefined;
@@ -306,6 +317,125 @@ function dialog() {
   return element!;
 }
 
+it("keeps search, explorer and workspace controls on the rail after removing the pane shortcuts", async () => {
+  const rail = host.querySelector<HTMLElement>('nav[aria-label="Рабочая область"]')!;
+  const labels = [...rail.querySelectorAll<HTMLButtonElement>("button")].map(
+    (button) => button.getAttribute("aria-label") ?? button.textContent?.trim(),
+  );
+  for (const removed of ["Редактор", "Доска", "Презентация"])
+    expect(labels).not.toContain(removed);
+  expect(labels).toEqual(expect.arrayContaining([
+    "Вид и раскладка", "Источники данных", "Проводник проекта", "История запросов",
+    "Git проекта", "Подключения", "Настройки", "Сочетания клавиш",
+  ]));
+  await click(named(rail, "button", "Поиск по проекту (⌘K / Ctrl+K)"));
+  expect(dialog().querySelector('input[aria-label="Поиск по проекту"]')).not.toBeNull();
+});
+
+const emptyActions = [
+  { kind: "sql", label: "Создать SQL-запрос", name: "query_1.sql" },
+  { kind: "board", label: "Создать доску", name: "Новая доска" },
+  { kind: "presentation", label: "Создать презентацию", name: "Новая презентация" },
+] as const;
+it.each(["saved secondary editor", "new project"] as const)(
+  "restores the %s after the editor list arrives",
+  async (scenario) => {
+    const saved = scenario === "saved secondary editor";
+    const [existing] = await (await fetch("/api/editor-documents")).json();
+    await act(async () => root.unmount());
+    localStorage.clear();
+    if (saved) {
+      localStorage.setItem(
+        `miracle:view:${workspaceId}`,
+        JSON.stringify({ paneMode: "editors", focusedPane: "secondary" }),
+      );
+      localStorage.setItem(
+        recoveryKey(workspaceId) + ":active:columns",
+        JSON.stringify({ secondary: [existing.id], selected: ["", existing.id] }),
+      );
+    }
+
+    const requested = vi.fn();
+    const list = Promise.withResolvers<void>();
+    const previousFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, options: RequestInit = {}) => {
+      if (path === "/api/editor-documents" && !options.method) {
+        requested();
+        await list.promise;
+        return Response.json(saved ? [existing] : []);
+      }
+      if (!saved && path.startsWith("/api/boards")) return Response.json([]);
+      return previousFetch(path, options);
+    });
+    root = createRoot(host);
+    try {
+      await act(async () => root.render(createElement(App)));
+      await vi.waitFor(() => expect(requested).toHaveBeenCalled());
+      if (saved) expect(host.querySelector(".workbench-empty")).toBeNull();
+    } finally {
+      await act(async () => list.resolve());
+    }
+    if (saved) {
+      await vi.waitFor(() => expect(columns().map((el) => el.dataset.pane)).toEqual(["secondary"]));
+      expect(tabNames(0)).toEqual([existing.name]);
+      expect(named(columns()[0], '[role="tab"]', existing.name).getAttribute("aria-selected")).toBe("true");
+      expect(hasVisibleSql(columns()[0])).toBe(true);
+    } else {
+      await vi.waitFor(() => expect(columns()).toHaveLength(0));
+      const empty = host.querySelector<HTMLElement>(".workbench-empty")!;
+      for (const action of emptyActions) named(empty, "button", action.label);
+    }
+    expect(created).toEqual([]);
+  },
+);
+
+it.each(emptyActions)(
+  "opens a new $kind from the empty workspace",
+  async ({ kind, label, name }) => {
+    const closeSqlFirst = kind === "sql";
+    const first = closeSqlFirst ? "исходный.sql" : initialBoard.name;
+    const last = closeSqlFirst ? initialBoard.name : "исходный.sql";
+    await click(named(host, "button", `Закрыть вкладку ${first}`));
+    await vi.waitFor(() => expect(columns()).toHaveLength(1));
+    expect(tabNames(0)).toEqual([last]);
+    expect(named(columns()[0], '[role="tab"]', last).getAttribute("aria-selected")).toBe("true");
+    if (closeSqlFirst) expect(visibleCanvasIds(columns()[0])).toEqual([initialBoard.id]);
+    else expect(hasVisibleSql(columns()[0])).toBe(true);
+
+    await click(named(columns()[0], "button", `Закрыть вкладку ${last}`));
+    await vi.waitFor(() => expect(columns()).toHaveLength(0));
+    expect(await (await fetch("/api/editor-documents")).json()).toEqual([]);
+    expect(created).toEqual([]);
+    if (closeSqlFirst) {
+      await act(async () => root.unmount());
+      root = createRoot(host);
+      await act(async () => root.render(createElement(App)));
+      await vi.waitFor(() => expect(host.querySelector(".workbench-empty")).not.toBeNull());
+      expect(columns()).toHaveLength(0);
+      expect(created).toEqual([]);
+    }
+
+    const empty = host.querySelector<HTMLElement>(".workbench-empty")!;
+    expect(empty.querySelectorAll("button")).toHaveLength(emptyActions.length);
+    for (const action of emptyActions) {
+      const button = named(empty, "button", action.label);
+      expect(button.textContent?.trim()).toBe(action.label);
+      expect(button.closest('[hidden],[inert],:disabled,[aria-disabled="true"]')).toBeNull();
+      expect(button.tabIndex).toBeGreaterThanOrEqual(0);
+    }
+    await click(named(empty, "button", label));
+    if (kind !== "sql") await click(named(dialog(), "button", "Сохранить"));
+
+    await vi.waitFor(() => expect(columns()).toHaveLength(1));
+    const [column] = columns();
+    expect(tabNames(0)).toEqual([name]);
+    expect(named(column, '[role="tab"]', name).getAttribute("aria-selected")).toBe("true");
+    if (kind === "sql") expect(hasVisibleSql(column)).toBe(true);
+    else expect(visibleCanvasIds(column)).toEqual([`created-${kind}`]);
+    expect(created).toEqual([kind]);
+  },
+);
+
 it("leaves both columns untouched on opening, dismissing or cancelling document creation", async () => {
   const menu = await openMenu(0, true);
   expect(created).toEqual([]);
@@ -458,7 +588,7 @@ it("coalesces sequential replacements in one column and keeps every additional t
 });
 
 it.each([{ leftTabs: [] }, { leftTabs: ["заметки.md"] }])(
-  "keeps the board in the right column and the remaining tabs $leftTabs on the left after reload",
+  "restores the moved board and only occupied columns with remaining tabs $leftTabs",
   async ({ leftTabs }) => {
     async function reload() {
       await act(async () => root.unmount());
@@ -498,18 +628,18 @@ it.each([{ leftTabs: [] }, { leftTabs: ["заметки.md"] }])(
         false,
       );
     });
-    const expectRightBoard = () => {
-      expect(columns()).toHaveLength(2);
-      expect(tabNames(0)).toEqual(leftTabs);
-      expect(tabNames(1)).toEqual([initialBoard.name]);
-      expect(JSON.parse(localStorage.getItem(key)!).focusedPane).toBe(columns()[1].dataset.pane);
-      expect(
-        columns()[1].querySelector('[role="tab"][aria-selected="true"]'),
-      ).not.toBeNull();
+    const expectMovedBoard = () => {
+      const boardColumn = leftTabs.length ? 1 : 0;
+      expect(columns()).toHaveLength(boardColumn + 1);
+      if (leftTabs.length) expect(tabNames(0)).toEqual(leftTabs);
+      expect(tabNames(boardColumn)).toEqual([initialBoard.name]);
+      const board = columns()[boardColumn];
+      expect(JSON.parse(localStorage.getItem(key)!).focusedPane).toBe(board.dataset.pane);
+      expect(board.querySelector('[role="tab"][aria-selected="true"]')).not.toBeNull();
     };
-    await vi.waitFor(expectRightBoard);
+    await vi.waitFor(expectMovedBoard);
     await reload();
-    await vi.waitFor(expectRightBoard);
+    await vi.waitFor(expectMovedBoard);
   },
 );
 
@@ -700,6 +830,10 @@ async function rightSqlWorkspace(secondQuerySql = "") {
     () => workspaceId,
     () => requested,
   );
+  const leftEditor = await (await service("/api/editor-documents/query", {
+    method: "POST",
+    body: JSON.stringify({ id: crypto.randomUUID(), name: "left.sql", sql: "SELECT 1" }),
+  })).json();
   const firstId = crypto.randomUUID();
   await service("/api/editor-documents/query", {
     method: "POST",
@@ -745,7 +879,7 @@ async function rightSqlWorkspace(secondQuerySql = "") {
     recoveryKey(workspaceId) + ":active:columns",
     JSON.stringify({
       secondary: [firstId],
-      selected: ["", firstId],
+      selected: [leftEditor.id, firstId],
     }),
   );
   async function mountApp() {
@@ -778,8 +912,8 @@ async function rightSqlWorkspace(secondQuerySql = "") {
     };
   }
   const expected = (name: string) => ({
-    left: [],
-    leftHasSql: false,
+    left: [leftEditor.name],
+    leftHasSql: true,
     right: [name],
     selected: name,
   });
@@ -800,6 +934,7 @@ async function rightSqlWorkspace(secondQuerySql = "") {
   }
   return {
     queries,
+    leftQueryId: leftEditor.queryId,
     frames,
     frame,
     expected,
@@ -846,6 +981,7 @@ it("replaces saved SQL in the right column without a ghost editor on the left or
 it("keeps a cancelled saved query on disk without reopening its editor on the left or after reload", async () => {
   const {
     queries,
+    leftQueryId,
     frames,
     frame,
     expected,
@@ -875,7 +1011,7 @@ it("keeps a cancelled saved query on disk without reopening its editor on the le
   const editors = (await (await fetch("/api/editor-documents")).json()) as {
     queryId: string;
   }[];
-  expect(editors.map((editor) => editor.queryId)).toEqual([queries[2].id]);
+  expect(editors.map((editor) => editor.queryId)).toEqual([leftQueryId, queries[2].id]);
   const savedQuery = await fetch("/api/queries/" + queries[1].id);
   expect(savedQuery.status).toBe(200);
   expect(await savedQuery.json()).toEqual(queries[1]);

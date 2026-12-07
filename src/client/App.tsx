@@ -56,6 +56,7 @@ import type { JupyterFileTarget } from "../shared/jupyter";
 import WorkspaceRail from "./components/WorkspaceRail";
 import WorkspaceColumn, {
   columnDragType,
+  documentChoices,
   paneTabDragType,
   startPaneTabDrag,
   paneLabels,
@@ -157,19 +158,20 @@ export default function App() {
   const [secondaryHost, setSecondaryHost] = useState<HTMLDivElement | null>(
     null,
   );
-  const [sqlCounts, setSqlCounts] = useState<[number, number]>([0, 0]);
+  // Counts are unknown until the server editors and local file drafts have loaded.
+  const [sqlCounts, setSqlCounts] = useState<[number | null, number | null]>([null, null]);
+  const latestSqlCounts = useRef(sqlCounts);
   const [closingSqlHeaders, setClosingSqlHeaders] = useState<
     { workspaceId: string; group: EditorGroup; id: string }[]
   >([]);
   const [createQueryRequest, setCreateQueryRequest] =
     useState<SqlWorkspaceProps["createQueryRequest"]>();
   const reportSqlCount = useCallback((column: EditorGroup, count: number) => {
-    setSqlCounts((previous) => {
-      if (previous[column] === count) return previous;
-      const next: [number, number] = [...previous];
-      next[column] = count;
-      return next;
-    });
+    if (latestSqlCounts.current[column] === count) return;
+    const next: typeof sqlCounts = [...latestSqlCounts.current];
+    next[column] = count;
+    latestSqlCounts.current = next;
+    setSqlCounts(next);
   }, []);
   const [primaryDocuments, setPrimaryDocuments] = useState<HTMLElement | null>(
     null,
@@ -422,7 +424,7 @@ export default function App() {
       );
       const remainingFiles = remote.tabs.filter((tab) => tab.column === column);
       const count =
-        sqlCounts[column] + remainingNotebooks.length + remainingFiles.length;
+        (sqlCounts[column] ?? 0) + remainingNotebooks.length + remainingFiles.length;
       const lostFile = count < previousFileCounts.current[column];
       previousFileCounts.current[column] = count;
       if (
@@ -437,22 +439,25 @@ export default function App() {
         selectNotebook(column, true);
       } else if (remainingFiles.length) {
         selectRemote(column, remainingFiles[0].id);
-      } else {
-        const pane = editorPanes[column];
-        setPaneView((view) => {
-          if (!orderedPanes(view).includes(pane)) return view;
-          const sibling = panesInTabGroup(view, pane).find(
-            (tab) => tab !== pane,
-          );
-          if (!sibling) return view;
-          const next = placePaneTab(view, sibling, pane);
-          return {
-            ...next,
-            focusedPane: view.focusedPane === pane ? sibling : view.focusedPane,
-          };
-        });
       }
     }
+  });
+  useLayoutEffect(() => {
+    let next = paneView;
+    for (const column of [0, 1] as const) {
+      // The SQL child reports both memberships in its layout effect. A move
+      // can publish new counts in the same commit that changes the pane view.
+      if (
+        latestSqlCounts.current[column] !== 0 ||
+        notebookTabs.some((tab) => tab.column === column) ||
+        remote.tabs.some((tab) => tab.column === column) ||
+        (sourceToOpen && lastEditor === column) ||
+        (savedToOpen && (savedTargetColumn ?? lastEditor) === column) ||
+        (fileToOpen && (fileTargetColumn ?? lastEditor) === column)
+      ) continue;
+      next = setPaneVisible(next, editorPanes[column], false);
+    }
+    if (next !== paneView) setPaneView((current) => current === paneView ? next : current);
   });
   const activeCanvas =
     focusedPane && isCanvasPane(focusedPane)
@@ -546,7 +551,8 @@ export default function App() {
     }
     if (next !== workspaceId) {
       setActiveRemote([null, null]);
-      setSqlCounts([0, 0]);
+      latestSqlCounts.current = [null, null];
+      setSqlCounts(latestSqlCounts.current);
       setCreateQueryRequest(undefined);
     }
     setWorkspaceId(next);
@@ -642,8 +648,15 @@ export default function App() {
     });
     return () => cancelAnimationFrame(handle);
   }, [group, paneMode, paneView.reversed, paneView.tabGroups, workspaceId]);
+  function presetEditorGroup(): EditorGroup {
+    const hasFile = (column: EditorGroup) =>
+      (latestSqlCounts.current[column] ?? 0) > 0 ||
+      notebookTabs.some((tab) => tab.column === column) ||
+      remote.tabs.some((tab) => tab.column === column);
+    return latestSqlCounts.current[0] === 0 && !hasFile(0) && hasFile(1) ? 1 : 0;
+  }
   function changePaneMode(mode: PaneMode) {
-    canvases.preset(mode);
+    canvases.preset(mode, false, editorPanes[presetEditorGroup()]);
   }
   function toggleEditorMaximized(index: EditorGroup = 0) {
     const target = editorPanes[index];
@@ -1049,6 +1062,8 @@ export default function App() {
         selectNotebook(column, false);
         setLastEditor(column);
         setPaneView((view) => {
+          if (paneMode === "none" && view.mode === "none")
+            return setPaneVisible(view, editorPanes[column], true);
           const anchor = orderedPanes(view).find((active) =>
             panesInTabGroup(view, active).includes(pane),
           );
@@ -1335,7 +1350,7 @@ export default function App() {
           onDocumentChange={(doc) =>
             canvases.changed(doc, kind, slot, documentId)
           }
-          onDocumentsChanged={(docs) => canvases.setCatalog(kind, docs)}
+          onDocumentsChanged={(docs) => canvases.setCatalog(kind, docs, documentId ? undefined : slot)}
           onDocumentDeleted={(_, id) => canvases.close(id)}
           onOpenDocument={(doc, append) => {
             if (append === undefined) canvases.openDocument(doc, kind, slot);
@@ -1377,8 +1392,9 @@ export default function App() {
     }
     if (paneMode === "split")
       group.current?.setLayout(readPaneLayout(workspaceId, "split"));
-    canvases.preset("split", true);
-    setLastEditor(0);
+    const editor = presetEditorGroup();
+    canvases.preset("split", true, editorPanes[editor]);
+    setLastEditor(editor);
     window.dispatchEvent(new Event("miracle:reset-layout"));
   }
   if (loading)
@@ -1482,9 +1498,6 @@ export default function App() {
           <WorkspaceRail
             mode={paneMode}
             viewMode={canvases.visibleMode ?? ""}
-            visibleCanvasKinds={visiblePanes.flatMap((pane) =>
-              isCanvasSlot(pane) ? (canvases.activeKind(pane) ?? []) : [],
-            )}
             explorer={narrow && !explorerDrawer ? null : explorer}
             connectionCount={
               connections.length + jupyterProfiles.profiles.length
@@ -1511,17 +1524,6 @@ export default function App() {
               changePaneMode(mode);
               setExplorerDrawer(false);
             }}
-            onTogglePane={(pane) =>
-              isCanvasSlot(pane)
-                ? canvases.toggle(pane)
-                : setPaneVisibility(
-                    pane === "sql" &&
-                      !visiblePanes.includes("sql") &&
-                      visiblePanes.includes("secondary")
-                      ? "secondary"
-                      : pane,
-                  )
-            }
             onSwapColumns={swapColumns}
             onOpenChat={() => dockChat(true)}
             onToggleExplorer={(kind) => {
@@ -1636,7 +1638,6 @@ export default function App() {
             {paneMode === "none" && (
               <div
                 className="workbench-empty"
-                role="status"
                 onDragOver={(event) => {
                   if (
                     [paneTabDragType, catalogDragType].some((type) =>
@@ -1662,10 +1663,18 @@ export default function App() {
                   }
                 }}
               >
-                <p>Области скрыты</p>
-                <span>
-                  Включите редактор, доску или презентацию кнопками слева.
-                </span>
+                <div className="workbench-create-tiles" role="group" aria-label="Создать документ">
+                  {documentChoices.map(({ kind, action, Icon }) => (
+                    <button
+                      key={kind}
+                      type="button"
+                      onClick={(event) => createInColumn(kind, kind, event.currentTarget)}
+                    >
+                      <Icon size={24} aria-hidden="true" />
+                      {action}
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
             <div

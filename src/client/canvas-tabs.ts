@@ -142,7 +142,6 @@ export function placeCanvasDocument(
   doc: Pick<BoardSummary, "id" | "name">,
   kind: BoardKind,
   target?: Pane,
-  keepSplit = false,
   replaceId?: string,
 ) {
   const existing = layout.tabs.find((tab) => tab.id === doc.id)?.slot;
@@ -203,16 +202,7 @@ export function placeCanvasDocument(
   const nextView = target
     ? placePaneTab(view, slot, target)
     : { mode: slot, focusedPane: slot };
-  let visible = removeEmptyCanvasSlots(nextView, nextLayout);
-  if (keepSplit && columns.length === 2 && orderedPanes(visible).length === 1) {
-    // The source had no other tab to show. The unused editor group keeps the
-    // empty column available on the same side, including after a reload.
-    const spare = panesInTabGroup(visible, slot).includes("sql")
-      ? "secondary"
-      : "sql";
-    const edge = columns[0] === target ? "right" : "left";
-    visible = placePaneTab(visible, spare, slot, edge);
-  }
+  const visible = removeEmptyCanvasSlots(nextView, nextLayout);
   return {
     layout: nextLayout,
     view: { ...visible, focusedPane: slot },
