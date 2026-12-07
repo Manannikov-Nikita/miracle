@@ -247,6 +247,7 @@ export function useCanvasTabs(
       signal?: AbortSignal,
     ) => Promise<void>,
     replaceId?: string,
+    onReveal?: () => void,
   ) {
     assertCurrent(signal);
     const tab = scope.layout.tabs.find(
@@ -277,6 +278,7 @@ export function useCanvasTabs(
         true,
         replaceId,
       );
+      onReveal?.();
     } finally {
       if (pending) {
         scope.preparing.delete(pending);

@@ -178,7 +178,7 @@ export default function SqlWorkspace(p: Props) {
       active: (column) => explorer.current?.active(column),
       close: (...args) =>
         explorer.current?.close(...args) ?? Promise.resolve(false),
-      open: async (target, column, signal) => {
+      open: async (target, column, signal, replaceId) => {
         if (!registered) return;
         if (!explorer.current && !loadError.current && !signal?.aborted) {
           await new Promise<void>((resolve) => {
@@ -196,7 +196,7 @@ export default function SqlWorkspace(p: Props) {
           p.onNotify(loadError.current, "error");
           return;
         }
-        return explorer.current?.open(target, column, signal);
+        return explorer.current?.open(target, column, signal, replaceId);
       },
     });
     return () => {
@@ -1193,9 +1193,11 @@ function SqlColumn({
   const selectedTabId = p.columns?.notebookActive?.[column]
     ? undefined
     : visibleId;
+  const showHeader = (doc: { id: string }) =>
+    !p.columns?.hiddenTabHeaders?.some((tab) => tab.group === column && tab.id === doc.id);
   const documentTabs = (
     <>
-      {sqlTabs.map((t) => {
+      {sqlTabs.filter(showHeader).map((t) => {
         const file = files.find((file) => file.id === t.id);
         const name = file?.name ?? t.name;
         return (
@@ -1240,7 +1242,7 @@ function SqlColumn({
           </div>
         );
       })}
-      {textFiles.map((file) => (
+      {textFiles.filter(showHeader).map((file) => (
         <div
           className={`query-tab ${file.id === selectedTabId ? "active" : ""}${workForId(file.id) ? " agent-work-active" : ""}`}
           key={file.id}

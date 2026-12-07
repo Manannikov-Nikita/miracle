@@ -158,6 +158,9 @@ export default function App() {
     null,
   );
   const [sqlCounts, setSqlCounts] = useState<[number, number]>([0, 0]);
+  const [closingSqlHeaders, setClosingSqlHeaders] = useState<
+    { workspaceId: string; group: EditorGroup; id: string }[]
+  >([]);
   const [createQueryRequest, setCreateQueryRequest] =
     useState<SqlWorkspaceProps["createQueryRequest"]>();
   const reportSqlCount = useCallback((column: EditorGroup, count: number) => {
@@ -917,16 +920,28 @@ export default function App() {
     if ("canvas" in target) {
       const outgoing =
         previous?.kind === "canvas" && previous.id !== target.id ? previous : undefined;
-      await canvases.openInColumn(
-        target.canvas, target.id, column, signal,
-        async (kind, id, pendingSignal) => {
-          const registry = canvasRegistry.current;
-          if (!registry) throw new Error("Рабочая область ещё загружается.");
-          await registry.waitForCanvas(kind, id, pendingSignal);
-          if (outgoing) await registry.flushDocument(outgoing.canvas, outgoing.id);
-        },
-        outgoing?.id,
-      );
+      const sql = previous?.kind === "sql" ? { ...previous, workspaceId } : undefined;
+      try {
+        await canvases.openInColumn(
+          target.canvas, target.id, column, signal,
+          async (kind, id, pendingSignal) => {
+            const registry = canvasRegistry.current;
+            if (!registry) throw new Error("Рабочая область ещё загружается.");
+            await registry.waitForCanvas(kind, id, pendingSignal);
+            if (outgoing) await registry.flushDocument(outgoing.canvas, outgoing.id);
+          },
+          outgoing?.id,
+          sql && (() => setClosingSqlHeaders((current) => [...current, sql])),
+        );
+        if (sql) {
+          workspaceSignal.throwIfAborted();
+          setExplorerDrawer(false);
+          await sqlExplorer.current?.close(sql.id, sql.group, undefined, workspaceSignal);
+          return true;
+        }
+      } finally {
+        if (sql) setClosingSqlHeaders((current) => current.filter((entry) => entry !== sql));
+      }
       next = { kind: "canvas", id: target.id, canvas: target.canvas };
     } else {
       if ("notebook" in target) {
@@ -938,7 +953,10 @@ export default function App() {
         if (!id) return false;
         next = { kind: "remote", id, group };
       } else {
-        const id = await sqlExplorer.current?.open(target, group, signal);
+        const replaceId = previous?.kind === "sql" && previous.group === group
+          ? previous.id
+          : undefined;
+        const id = await sqlExplorer.current?.open(target, group, signal, replaceId);
         if (!id) return false;
         next = { kind: "sql", id, group };
       }
@@ -948,8 +966,9 @@ export default function App() {
     setExplorerDrawer(false);
     if (!previous || (previous.kind === next.kind && previous.id === next.id))
       return true;
-    // Canvas-to-canvas replacement commits the tab and its ready body together.
     if (previous.kind === "canvas" && next.kind === "canvas") return true;
+    if (previous.kind === "sql" && next.kind === "sql" && previous.group === next.group)
+      return true;
     workspaceSignal.throwIfAborted();
     switch (previous.kind) {
       case "canvas":
@@ -1803,6 +1822,7 @@ export default function App() {
                                       columns={{
                                         hosts: [null, secondaryHost],
                                         tabHosts,
+                                        hiddenTabHeaders: closingSqlHeaders.filter((entry) => entry.workspaceId === workspaceId),
                                         onDocumentCountChange: reportSqlCount,
                                         onSelectFile: (group) =>
                                           showEditor(group, false),

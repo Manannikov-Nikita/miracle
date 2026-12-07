@@ -28,6 +28,7 @@ export interface SqlExplorerEditor {
     target: SqlExplorerTarget,
     column: SqlColumnId,
     signal?: AbortSignal,
+    replaceId?: string,
   ): Promise<string | undefined>;
   close(
     id: string,

@@ -8,6 +8,8 @@ import type { JupyterDirectory } from "../src/client/jupyter/JupyterDirectory";
 import type Explorer from "../src/client/components/Explorer";
 import { useCanvasWorkspace, type CanvasHandle } from "../src/client/canvas-workspace";
 
+import { ProjectSync, ProjectSyncContext } from "../src/client/agents/ProjectSync";
+import { recoveryKey } from "../src/client/agents/editor-recovery";
 import { saveCanvasTabs } from "../src/client/canvas-tabs";
 import { LOCAL_DUCKDB_ID } from "../src/shared/local-duckdb";
 import { emptyPresentationDocument } from "../src/shared/presentation";
@@ -35,16 +37,19 @@ vi.mock("../src/client/board/BoardWorkspace", () => ({
       if (!documentId) return;
       const pending = delayedCanvas?.id === documentId ? delayedCanvas : undefined;
       let ready = !pending;
+      let loading = Boolean(pending);
       if (pending) {
         pending.mounted();
-        void pending.ready.then(() => {
-          ready = true;
+        const finish = (loaded: boolean) => {
+          ready = loaded;
+          loading = false;
           registry?.changed();
-        });
+        };
+        void pending.ready.then(() => finish(true), () => finish(false));
       }
       return registry?.register(kind, {
-        ready: () => ready, active: () => false, flush: flushCanvas,
-        destination: () => ({ kind, boardId: documentId }),
+        ready: () => ready, loading: () => loading, active: () => false, flush: flushCanvas,
+        destination: () => ready ? { kind, boardId: documentId } : null,
       } as CanvasHandle, documentId);
     }, [registry, kind, documentId]);
     return createElement("output", { "data-canvas-id": documentId });
@@ -210,6 +215,20 @@ function visibleCanvasIds(column: HTMLElement) {
   return [...column.querySelectorAll<HTMLElement>("[data-canvas-id]")]
     .filter((node) => !node.closest("[hidden],[inert]"))
     .map((node) => node.dataset.canvasId);
+}
+function hasVisibleSql(column: HTMLElement) {
+  return [...column.querySelectorAll(".sql-toolbar, .editor-results-group")].some(
+    (element) => !element.closest("[hidden],[inert]"),
+  );
+}
+function recordFrames<T>(read: () => T) {
+  const frames = [read()];
+  observeCommit = () => {
+    const current = read();
+    if (JSON.stringify(current) !== JSON.stringify(frames.at(-1)))
+      frames.push(current);
+  };
+  return frames;
 }
 async function openBoardFromTree(id: string, append = false) {
   await act(async () => {
@@ -642,4 +661,327 @@ it("shows the latest board without waiting for a superseded board to finish load
   expect(titles).toEqual(new Set([initialBoard.name, lastBoard.name]));
   expect(visible).toEqual(new Set([initialBoard.id, lastBoard.id]));
   expect(tabNames(1)).toEqual([lastBoard.name]);
+});
+
+async function rightSqlWorkspace(secondQuerySql = "") {
+  await act(async () => root.unmount());
+  localStorage.clear();
+  const events = new ProjectSync();
+  const queries = [1, 2, 3].map((n) => ({
+    id: "saved-" + n,
+    name: `query_${n}.sql`,
+    sql: ["SELECT 42 AS answer", secondQuerySql, ""][n - 1],
+    connectionId: LOCAL_DUCKDB_ID,
+    revision: 1,
+    updatedAt: "now",
+  }));
+  let requested = queries[0];
+  const savedQueries = new Map(
+    queries.map((query) => ["/api/queries/" + query.id, query]),
+  );
+  const fallback = globalThis.fetch;
+  const service = editorApi(
+    async (url, options) => {
+      if (url.startsWith("/api/queries/")) {
+        if (options.method === "DELETE") {
+          savedQueries.delete(url);
+          return new Response(null, { status: 204 });
+        }
+        const query = savedQueries.get(url);
+        return query
+          ? Response.json(query)
+          : Response.json({}, { status: 404 });
+      }
+      return fallback(url, options);
+    },
+    () => workspaceId,
+    () => requested,
+  );
+  const firstId = crypto.randomUUID();
+  await service("/api/editor-documents/query", {
+    method: "POST",
+    body: JSON.stringify({ id: firstId, queryId: queries[0].id }),
+  });
+  const published = Promise.withResolvers<void>();
+  const responseAllowed = Promise.withResolvers<void>();
+  const deleting = Promise.withResolvers<void>();
+  const deleteAllowed = Promise.withResolvers<void>();
+  let secondEditorId: string;
+  vi.stubGlobal("fetch", async (url: string, options: RequestInit = {}) => {
+    if (url === "/api/editor-documents/query" && options.method === "POST") {
+      const { id, queryId } = JSON.parse(String(options.body));
+      requested = queries.find((query) => query.id === queryId)!;
+      const response = await service(url, options);
+      if (queryId === queries[1].id) {
+        secondEditorId = id;
+        const editor = await response.clone().json();
+        events.emit({ id: 1, type: "editor.updated", data: editor });
+        published.resolve();
+        await responseAllowed.promise;
+      }
+      return response;
+    }
+    if (
+      options.method === "DELETE" &&
+      url === "/api/editor-documents/" + secondEditorId
+    ) {
+      deleting.resolve();
+      await deleteAllowed.promise;
+    }
+    return service(url, options);
+  });
+  localStorage.setItem(
+    `miracle:view:${workspaceId}`,
+    JSON.stringify({
+      paneMode: "editors",
+      focusedPane: "secondary",
+      explorer: "queries",
+    }),
+  );
+  localStorage.setItem(
+    recoveryKey(workspaceId) + ":active:columns",
+    JSON.stringify({
+      secondary: [firstId],
+      selected: ["", firstId],
+    }),
+  );
+  async function mountApp() {
+    root = createRoot(host);
+    await act(async () =>
+      root.render(
+        createElement(
+          ProjectSyncContext.Provider,
+          { value: events },
+          createElement(
+            Profiler,
+            { id: "workspace", onRender: () => observeCommit?.() },
+            createElement(App),
+          ),
+        ),
+      ),
+    );
+  }
+  await mountApp();
+  await vi.waitFor(() => expect(tabNames(1)).toEqual([queries[0].name]));
+  function frame() {
+    const [left, right] = columns();
+    return {
+      left: tabNames(0),
+      leftHasSql: hasVisibleSql(left),
+      right: tabNames(1),
+      selected: right
+        .querySelector('[role="tab"][aria-selected="true"]')
+        ?.textContent?.trim(),
+    };
+  }
+  const expected = (name: string) => ({
+    left: [],
+    leftHasSql: false,
+    right: [name],
+    selected: name,
+  });
+  expect(frame()).toEqual(expected(queries[0].name));
+  const frames = recordFrames(frame);
+  async function selectQuery(
+    index: number,
+    signal = new AbortController().signal,
+  ) {
+    await act(async () => {
+      void explorer.onOpenDocument?.(
+        { kind: "query", id: queries[index].id },
+        false,
+        signal,
+        false,
+      );
+    });
+  }
+  return {
+    queries,
+    frames,
+    frame,
+    expected,
+    selectQuery,
+    published,
+    responseAllowed,
+    deleting,
+    deleteAllowed,
+    mountApp,
+  };
+}
+
+it("replaces saved SQL in the right column without a ghost editor on the left or a duplicate tab on the right", async () => {
+  const {
+    queries,
+    frames,
+    frame,
+    expected,
+    selectQuery,
+    published,
+    responseAllowed,
+    deleting,
+    deleteAllowed,
+  } = await rightSqlWorkspace();
+  try {
+    await selectQuery(1);
+    await published.promise;
+    await act(async () => {
+      responseAllowed.resolve();
+    });
+    await vi.waitFor(() => expect(tabNames(1)).toEqual([queries[1].name]));
+    await selectQuery(2);
+    await deleting.promise;
+  } finally {
+    await act(async () => {
+      responseAllowed.resolve();
+      deleteAllowed.resolve();
+    });
+  }
+  await vi.waitFor(() => expect(frame()).toEqual(expected(queries[2].name)));
+  expect(frames).toEqual(queries.map((query) => expected(query.name)));
+});
+
+it("keeps a cancelled saved query on disk without reopening its editor on the left or after reload", async () => {
+  const {
+    queries,
+    frames,
+    frame,
+    expected,
+    selectQuery,
+    published,
+    responseAllowed,
+    deleteAllowed,
+    mountApp,
+  } = await rightSqlWorkspace("SELECT 'saved on disk'");
+  const controller = new AbortController();
+  await selectQuery(1, controller.signal);
+  await published.promise;
+  controller.abort();
+  await selectQuery(2);
+  await act(async () => {
+    responseAllowed.resolve();
+    deleteAllowed.resolve();
+  });
+  await vi.waitFor(() => expect(tabNames(1)).toEqual([queries[2].name]));
+
+  const visibleFrames = [...frames];
+  observeCommit = undefined;
+  await act(async () => root.unmount());
+  await mountApp();
+  await vi.waitFor(() => expect(tabNames(1)).toEqual([queries[2].name]));
+  expect(frame()).toEqual(expected(queries[2].name));
+  const editors = (await (await fetch("/api/editor-documents")).json()) as {
+    queryId: string;
+  }[];
+  expect(editors.map((editor) => editor.queryId)).toEqual([queries[2].id]);
+  const savedQuery = await fetch("/api/queries/" + queries[1].id);
+  expect(savedQuery.status).toBe(200);
+  expect(await savedQuery.json()).toEqual(queries[1]);
+  expect(visibleFrames).toEqual([
+    expected(queries[0].name),
+    expected(queries[2].name),
+  ]);
+});
+
+it("switches directly from SQL to a ready board while closing the SQL editor", async () => {
+  const ready = Promise.withResolvers<void>();
+  const mounted = vi.fn();
+  delayedCanvas = { id: nextBoard.id, mounted, ready: ready.promise };
+  const remove = Promise.withResolvers<void>();
+  const closing = vi.fn();
+  const fallback = globalThis.fetch;
+  vi.stubGlobal("fetch", async (url: string, options?: RequestInit) => {
+    if (
+      url.startsWith("/api/editor-documents/") &&
+      options?.method === "DELETE"
+    ) {
+      closing();
+      await remove.promise;
+    }
+    return fallback(url, options);
+  });
+  const neighbor = columns()[1].querySelector(
+    '[data-canvas-id="original-board"]',
+  );
+  expect(neighbor).not.toBeNull();
+  const frame = () => {
+    const [left, right] = columns();
+    return {
+      tabs: tabNames(0),
+      sql: hasVisibleSql(left),
+      boards: visibleCanvasIds(left),
+      neighbor:
+        right.contains(neighbor) && !neighbor!.closest("[hidden],[inert]"),
+    };
+  };
+  const sqlFrame = {
+    tabs: ["исходный.sql"],
+    sql: true,
+    boards: [],
+    neighbor: true,
+  };
+  const boardFrame = {
+    tabs: [nextBoard.name],
+    sql: false,
+    boards: [nextBoard.id],
+    neighbor: true,
+  };
+  const frames = recordFrames(frame);
+  try {
+    await openBoardFromTree(nextBoard.id);
+    await vi.waitFor(() => expect(mounted).toHaveBeenCalled());
+    expect(frame()).toEqual(sqlFrame);
+    await act(async () => {
+      ready.resolve();
+    });
+    await vi.waitFor(() => expect(closing).toHaveBeenCalledOnce());
+    expect(frame()).toEqual(boardFrame);
+  } finally {
+    await act(async () => {
+      remove.resolve();
+    });
+  }
+  expect(frames).toEqual([sqlFrame, boardFrame]);
+});
+
+it("retains the original SQL when a board cannot load or its SQL editor cannot close", async () => {
+  const [original] = await (await fetch("/api/editor-documents")).json();
+  const ready = Promise.withResolvers<void>();
+  const mounted = vi.fn();
+  delayedCanvas = { id: nextBoard.id, mounted, ready: ready.promise };
+  const cannotClose = vi.fn(() =>
+    Response.json({ error: "Не удалось закрыть SQL" }, { status: 500 }),
+  );
+  const fallback = globalThis.fetch;
+  vi.stubGlobal("fetch", (url: string, options?: RequestInit) =>
+    url === "/api/editor-documents/" + original.id &&
+    options?.method === "DELETE"
+      ? Promise.resolve(cannotClose())
+      : fallback(url, options),
+  );
+  const failedOpenFrames = recordFrames(() => ({
+    tabs: tabNames(0),
+    sql: hasVisibleSql(columns()[0]),
+  }));
+  await openBoardFromTree(nextBoard.id);
+  await vi.waitFor(() => expect(mounted).toHaveBeenCalled());
+  await act(async () => {
+    ready.reject(new Error("Board unavailable"));
+  });
+  await vi.waitFor(() =>
+    expect(host.textContent).toContain("Не удалось открыть выбранный документ"),
+  );
+  observeCommit = undefined;
+  expect(cannotClose).not.toHaveBeenCalled();
+  expect(failedOpenFrames).toEqual([{ tabs: ["исходный.sql"], sql: true }]);
+
+  delayedCanvas = undefined;
+  await openBoardFromTree(nextBoard.id);
+  await vi.waitFor(() => expect(cannotClose).toHaveBeenCalledOnce());
+  const tab = named(columns()[0], '[role="tab"]', "исходный.sql");
+  await click(tab);
+  expect(tab.getAttribute("aria-selected")).toBe("true");
+  expect(hasVisibleSql(columns()[0])).toBe(true);
+  expect(await (await fetch("/api/editor-documents")).json()).toEqual([
+    original,
+  ]);
 });

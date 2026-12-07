@@ -4,6 +4,7 @@ export type SqlDocumentDrop = (id: string, column: SqlColumnId) => boolean;
 export interface SqlWorkspaceColumns {
   hosts: readonly [HTMLElement | null, HTMLElement | null];
   tabHosts?: readonly [HTMLElement | null, HTMLElement | null];
+  hiddenTabHeaders?: readonly { group: SqlColumnId; id: string }[];
   notebookActive?: readonly [boolean, boolean];
   onDocumentCountChange?: (column: SqlColumnId, count: number) => void;
   onSelectFile?: (column: SqlColumnId) => void;
