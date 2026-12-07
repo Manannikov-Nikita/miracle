@@ -199,7 +199,7 @@ export { createResultNode } from "./model";
 export interface BoardWorkspaceProps {
   workspaceId: string;
   documentId?: string;
-  onOpenDocument?: (document: BoardSummary) => void;
+  onOpenDocument?: (document: BoardSummary, append?: boolean) => void;
   onDocumentChange?: (document: BoardSummary) => void;
   onDocumentsChanged?: (documents: BoardSummary[]) => void;
   onDocumentDeleted?: (kind: BoardKind, id: string) => void;
@@ -3550,7 +3550,11 @@ function Workspace({
                       {store.list.map((item) => (
                         <DropdownMenu.Item
                           key={item.id}
-                          onSelect={() => onOpenDocument(summary(item, kind))}
+                          onClick={(event) => {
+                            // Radix translates keyboard selection to a plain click.
+                            const append = event.altKey || (event.detail === 0 && altPressed.current);
+                            onOpenDocument(summary(item, kind), append);
+                          }}
                         >
                           {item.name}
                         </DropdownMenu.Item>

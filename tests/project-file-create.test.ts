@@ -173,7 +173,10 @@ describe("inline project file creation", () => {
     await click(button("Создать файл"));
     await name("draft.md");
     await submit();
-    expect(onOpenFile).toHaveBeenCalledWith(document("docs/Заметки/draft.md"));
+    expect(onOpenFile).toHaveBeenCalledWith(
+      document("docs/Заметки/draft.md"),
+      true,
+    );
   });
   afterEach(async () => {
     await act(async () => root.unmount());
@@ -195,7 +198,7 @@ describe("inline project file creation", () => {
       await name(filename);
       await submit();
       expect(create).toHaveBeenCalledWith({ directory: "", name: filename });
-      expect(onOpenFile).toHaveBeenCalledWith(document(filename));
+      expect(onOpenFile).toHaveBeenCalledWith(document(filename), true);
       expect(input()).toBeNull();
       expect(item(filename).getAttribute("aria-selected")).toBe("true");
     },
@@ -276,7 +279,7 @@ describe("inline project file creation", () => {
     await name("another.txt");
     expect(container.querySelector("[role=alert]")).toBeNull();
     await submit();
-    expect(onOpenFile).toHaveBeenCalledWith(document("another.txt"));
+    expect(onOpenFile).toHaveBeenCalledWith(document("another.txt"), true);
   });
 
   it("cancels on Escape without requests and leaves Enter available for native form submission", async () => {
@@ -364,7 +367,7 @@ describe("inline project file creation", () => {
     await submit();
     await click(item("docs"));
     await click(item("docs/guide.md"));
-    expect(onOpenFile).toHaveBeenCalledWith(document("docs/guide.md"));
+    expect(onOpenFile).toHaveBeenCalledWith(document("docs/guide.md"), false);
     await act(async () => resolve(document("later.txt")));
     expect(onOpenFile).toHaveBeenCalledTimes(1);
     expect(item("docs/guide.md").getAttribute("aria-selected")).toBe("true");

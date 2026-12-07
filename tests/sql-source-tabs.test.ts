@@ -12,6 +12,7 @@ import SqlWorkspace, {
   type SqlSourceRequest,
 } from "../src/client/components/SqlWorkspace";
 import { editorApi } from "./helpers/editor-api";
+import type { SqlExplorerEditor } from "../src/client/components/sql-workspace-types";
 import type {
   Connection,
   QueryRun,
@@ -1147,6 +1148,200 @@ describe("chart source SQL tabs", () => {
     )!;
     await act(async () => previous.click());
     expect(editorValue()).toBe("select unsaved_edit");
+  });
+  it("waits for the SQL workspace, cancels stale navigation and opens a file once", async () => {
+    let explorer!: SqlExplorerEditor;
+    props.onExplorerEditorChange = (value) => {
+      if (value) explorer = value;
+    };
+    let load!: (value: Response) => void;
+    vi.mocked(fetch).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          load = resolve;
+        }),
+    );
+    await renderPane();
+    expect(explorer.active(0)).toBeUndefined();
+    const aborted = new AbortController();
+    const obsolete = explorer.open(
+      { file: projectFile("stale.sql") },
+      0,
+      aborted.signal,
+    );
+    aborted.abort();
+    expect(await obsolete).toBeUndefined();
+    const open = explorer.open(
+      { file: projectFile("latest.sql", "select 1") },
+      0,
+    );
+    await act(async () => load(Response.json([])));
+    expect(await open).toBe(explorer.active(0));
+    expect(tabs().map((tab) => tab.title)).toEqual(["latest.sql"]);
+  });
+
+  it("reuses a saved query across groups and replaces a specific SQL tab at its original position", async () => {
+    const { right } = twoColumns();
+    const selected = vi.fn();
+    const beside = vi.fn();
+    props.columns = {
+      ...props.columns!,
+      onSelectFile: selected,
+      onOpenBeside: beside,
+    };
+    let explorer!: SqlExplorerEditor;
+    props.onExplorerEditorChange = (value) => {
+      if (value) explorer = value;
+    };
+    const saved = {
+      ...source,
+      name: "saved.sql",
+      id: "saved-query",
+      revision: 1,
+      updatedAt: "now",
+    };
+    const writes: string[] = [];
+    vi.mocked(fetch).mockImplementation(
+      editorApi(
+        async (path, options) => {
+          if (
+            path === "/api/project/file?path=old.sql" &&
+            options.method === "PUT"
+          ) {
+            const { content } = JSON.parse(String(options.body));
+            writes.push(content);
+            return Response.json({
+              ...projectFile("old.sql", content),
+              revision: "saved",
+            });
+          }
+          return Response.json([]);
+        },
+        () => props.workspaceId,
+        () => saved,
+      ),
+    );
+    try {
+      await renderPane();
+      const open = async (...args: Parameters<SqlExplorerEditor["open"]>) => {
+        let id: string | undefined;
+        await act(async () => {
+          id = await explorer.open(...args);
+        });
+        return id!;
+      };
+      const old = await open(
+        { file: projectFile("old.sql", "select original") },
+        0,
+      );
+      await editSql("select final_edit");
+      const next = await open(
+        { file: projectFile("keep.sql", "select keep") },
+        0,
+      );
+      const query = await open({ queryId: saved.id }, 1);
+      expect(explorer.active(0)).toBe(next);
+      expect(explorer.active(1)).toBe(query);
+      expect(await open({ queryId: saved.id }, 0)).toBe(query);
+      expect(explorer.active(1)).toBeUndefined();
+      expect(selected).not.toHaveBeenCalled();
+      expect(beside).not.toHaveBeenCalled();
+      await act(async () => {
+        expect(await explorer.close(old, 1, query)).toBe(false);
+      });
+      await act(async () => {
+        expect(await explorer.close(old, 0, query)).toBe(true);
+      });
+      expect(writes).toEqual(["select final_edit"]);
+      expect(tabs().map((tab) => tab.title)).toEqual([
+        "queries/saved.sql",
+        "keep.sql",
+      ]);
+      expect(explorer.active(0)).toBe(query);
+      const sourceId = await open({ source }, 1);
+      expect(sourceId).toBe(explorer.active(1));
+      expect(right.querySelector('[role="tab"]')?.getAttribute("title")).toBe(
+        "queries/source.sql",
+      );
+      props.columns = { ...props.columns!, visible: [true, false] };
+      await renderPane();
+      expect(explorer.active(1)).toBeUndefined();
+    } finally {
+      right.remove();
+    }
+  });
+
+  it("keeps the active editor after a failed open and flushes its last SQL edit before successful replacement", async () => {
+    let explorer!: SqlExplorerEditor;
+    props.onExplorerEditorChange = (value) => {
+      if (value) explorer = value;
+    };
+    await renderPane();
+    const open = async (...args: Parameters<SqlExplorerEditor["open"]>) => {
+      let id: string | undefined;
+      await act(async () => {
+        id = await explorer.open(...args);
+      });
+      return id;
+    };
+    const id = (await open({ source }, 0))!;
+    await editSql("select just_typed");
+    const missing = await open({ queryId: "missing-query" }, 0);
+    expect(missing).toBeUndefined();
+    expect(explorer.active(0)).toBe(id);
+    const replacement = await open(
+      { file: projectFile("readme.md", "notes") },
+      0,
+    );
+    await act(async () => {
+      expect(await explorer.close(id, 0, replacement)).toBe(true);
+    });
+    const mutations = vi
+      .mocked(fetch)
+      .mock.calls.filter(([url]) => url === "/api/editor-documents/" + id);
+    expect(mutations.map(([, options]) => options?.method)).toEqual([
+      "PATCH",
+      "DELETE",
+    ]);
+    expect(JSON.parse(String(mutations[0][1]?.body)).sql).toBe(
+      "select just_typed",
+    );
+    expect(explorer.active(0)).toBe(replacement);
+  });
+
+  it("keeps a native text draft after a conflicting save during replacement", async () => {
+    let explorer!: SqlExplorerEditor;
+    props.onExplorerEditorChange = (value) => {
+      if (value) explorer = value;
+    };
+    vi.mocked(fetch).mockImplementation(
+      editorApi(
+        async (path, options) => {
+          if (path.includes("keep.md") && options.method === "PUT")
+            return Response.json({ error: "conflict" }, { status: 409 });
+          return Response.json([]);
+        },
+        () => props.workspaceId,
+      ),
+    );
+    await openProjectFile("keep.md", "old");
+    const id = explorer.active(0)!;
+    await editSql("my last typing");
+    let newId: string | undefined;
+    await act(async () => {
+      newId = await explorer.open(
+        { file: projectFile("other.md", "untouched") },
+        0,
+      );
+    });
+    await act(async () => {
+      expect(await explorer.close(id, 0, newId)).toBe(false);
+    });
+    expect(explorer.active(0)).toBe(newId);
+    expect(projectDrafts().find((file) => file.id === id)?.content).toBe(
+      "my last typing",
+    );
+    expect(tabs()).toHaveLength(2);
   });
   it("creates a SQL file in the requested hidden column from the shared tab menu after loading", async () => {
     const { right } = twoColumns();

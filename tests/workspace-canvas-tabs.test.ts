@@ -265,9 +265,29 @@ it.each([
           `[data-flow-nodes~="${id}-note"]`,
         ),
       ].find((element) => !element.closest("[hidden], [inert]"));
-    const selectFromLibrary = async (position: ParentNode, name: string) => {
+    const selectFromLibrary = async (
+      position: ParentNode,
+      name: string,
+      action: "click" | "Alt+click" | "Alt+Enter" = "click",
+    ) => {
       await openMenu(named(position, "button", openLabel));
-      await click(named(document, '[role="menuitem"]', name));
+      const item = named(document, '[role="menuitem"]', name);
+      if (action === "click") return click(item);
+      await act(async () => {
+        const options = { altKey: true, bubbles: true, cancelable: true };
+        if (action === "Alt+Enter") {
+          item.focus();
+          item.dispatchEvent(
+            new KeyboardEvent("keydown", { ...options, key: "Enter" }),
+          );
+          item.dispatchEvent(
+            new KeyboardEvent("keyup", { key: "Alt", bubbles: true }),
+          );
+        } else
+          item.dispatchEvent(
+            new MouseEvent("click", { ...options, detail: 1 }),
+          );
+      });
     };
 
     try {
@@ -285,6 +305,19 @@ it.each([
       ).toBeDefined();
       await selectFromLibrary(chooser!.closest(".pane-host")!, first.name);
       await selectFromLibrary(column(first.name), second.name);
+      await vi.waitFor(() =>
+        expect(
+          [...host.querySelectorAll(tabSelector)].map((item) =>
+            item.textContent?.trim(),
+          ),
+        ).not.toContain(first.name),
+      );
+      await selectFromLibrary(
+        column(second.name),
+        first.name,
+        kind === "board" ? "Alt+click" : "Alt+Enter",
+      );
+      await click(tab(second.name));
       expect(column(first.name)).toBe(column(second.name));
       expect(tab(second.name).getAttribute("aria-selected")).toBe("true");
       expect(canvas(second.id)).toBeDefined();
@@ -356,7 +389,7 @@ it.each([
       expect(position()).toEqual({ x: 318, y: 404 });
       expect(canvas(first.id)).toBeDefined();
       expect(deleted).toEqual([]);
-      await selectFromLibrary(column(first.name), second.name);
+      await selectFromLibrary(column(first.name), second.name, "Alt+click");
       expect(canvas(second.id)).toBeDefined();
 
       const renamed = second.name + " — новая редакция";

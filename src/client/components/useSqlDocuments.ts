@@ -52,7 +52,10 @@ import {
   type SqlDocumentDrop,
   type SqlColumnId,
 } from "./sql-column-layout";
-import type { SqlWorkspaceProps as Props } from "./sql-workspace-types";
+import type {
+  SqlExplorerEditor,
+  SqlWorkspaceProps as Props,
+} from "./sql-workspace-types";
 function loadTabs(key: string): Tab[] {
   try {
     const stored = JSON.parse(localStorage.getItem(key) || "[]");
@@ -119,8 +122,8 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   const recoveryFailed = useRef(false);
   const [fileSaving, setFileSaving] = useState(new Set<string>());
   const fileSavingRef = useRef(new Map<string, { id: string }>());
-  const [sqlRenameFiles, setSqlRenameFiles] = useState(new Set<string>());
-  const sqlRenameFilesRef = useRef(new Set<string>());
+  const [readOnlyFiles, setReadOnlyFiles] = useState(new Set<string>());
+  const readOnlyFilesRef = useRef(new Set<string>());
   const fileMutationPaths = useRef(new Set<string>());
   const pathMutating = useCallback(
     (path: string) =>
@@ -204,7 +207,8 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   const selectDocument = (
     id: string,
     column: SqlColumnId,
-    activate = columns.current?.onSelectFile,
+    activate: ((column: SqlColumnId) => void) | null | undefined = columns
+      .current?.onSelectFile,
   ) => {
     const current = placementRef.current;
     const other = column === 0 ? 1 : 0;
@@ -232,6 +236,11 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     setPlacement(next);
     activate?.(column);
   };
+  function selectExplorerDocument(id: string, column: SqlColumnId) {
+    selectDocument(id, column, null);
+    setFocusRequest({ id, column });
+    return id;
+  }
   function openDocument(
     id: string,
     existing: boolean,
@@ -322,7 +331,9 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   useAgentWorkLocks();
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
-  const closingEditorTabs = useRef(new Map<string, Promise<void>>());
+  const closingEditorTabs = useRef(
+    new Map<string, Promise<string | undefined>>(),
+  );
   const workForId = useCallback(
     (id: string) =>
       editorAgentWork(
@@ -375,6 +386,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   const pollers = useRef(new Map<string, AbortController>());
   const patch = useCallback(
     (id: string, values: Partial<Tab>) => {
+      if ("sql" in values && readOnlyFilesRef.current.has(id)) return;
       if (
         Object.keys(values).some(
           (key) => !["cursor", "scrollTop"].includes(key),
@@ -830,7 +842,10 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   function fileAtPath(path: string) {
     return filesRef.current.find((file) => !file.deleted && file.path === path);
   }
-  function openProjectFile(document: ProjectTextFile) {
+  function openProjectFile(
+    document: ProjectTextFile,
+    explorerColumn?: SqlColumnId,
+  ) {
     if (pathMutating(document.path)) return;
     if (
       isSqlProjectFile(document.path) &&
@@ -919,11 +934,14 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       };
       appendTabs([tab]);
     }
+    if (explorerColumn !== undefined)
+      return selectExplorerDocument(file.id, explorerColumn);
     if (p.columns && p.fileTargetColumn !== undefined) {
       selectDocument(file.id, p.fileTargetColumn);
       setFocusRequest({ id: file.id, column: p.fileTargetColumn });
       p.columns.onOpenBeside(p.fileTargetColumn);
     } else openDocument(file.id, existing);
+    return file.id;
   }
   useEffect(() => {
     const document = p.fileToOpen;
@@ -1139,8 +1157,8 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
           !isSqlProjectFile(sourceFile.path) &&
           isSqlProjectFile(destination);
         if (changingMode) {
-          sqlRenameFilesRef.current.add(sourceFile.id);
-          setSqlRenameFiles(new Set(sqlRenameFilesRef.current));
+          readOnlyFilesRef.current.add(sourceFile.id);
+          setReadOnlyFiles(new Set(readOnlyFilesRef.current));
         }
         let moved: ProjectFileMove;
         try {
@@ -1150,8 +1168,8 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
           });
         } finally {
           if (changingMode) {
-            sqlRenameFilesRef.current.delete(sourceFile.id);
-            setSqlRenameFiles(new Set(sqlRenameFilesRef.current));
+            readOnlyFilesRef.current.delete(sourceFile.id);
+            setReadOnlyFiles(new Set(readOnlyFilesRef.current));
           }
         }
         const rebound = new Map<string, ProjectFileDraft>();
@@ -1262,7 +1280,10 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       gitChanged();
     };
   }, [projectSync, workForId]);
-  async function saveProjectFile(id: string): Promise<boolean> {
+  async function saveProjectFile(
+    id: string,
+    notifyFailure = false,
+  ): Promise<boolean> {
     if (closingEditorTabs.current.has(id) || workForId(id)) return false;
     const file = filesRef.current.find((file) => file.id === id);
     if (
@@ -1315,6 +1336,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
           ? "Файл изменён на диске. Ваш черновик сохранён в браузере. Загрузите версию с диска или скачайте свой черновик."
           : describeError(error).details;
       setFileErrors((errors) => ({ ...errors, [write.id]: message }));
+      if (notifyFailure) p.onNotify(message, "error");
       return false;
     } finally {
       fileSavingRef.current.delete(write.id);
@@ -1441,7 +1463,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   }
   function removeProjectFile(id: string) {
     if (fileSavingRef.current.has(id)) return;
-    removeEditorTab(id, (removed) => {
+    return removeEditorTab(id, (removed) => {
       filesRef.current = filesRef.current.filter((file) => file.id !== removed);
       setFiles(filesRef.current);
       fileRefreshVersions.current.delete(removed);
@@ -1555,12 +1577,140 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       tabsRef.current = documentSync.sync.tabs;
       setPlacement((current) => remapSqlDocument(current, removed, ""));
       onRemoved?.(removed);
+      return removed;
     };
     const pending = close()
-      .catch((error) => p.onNotify(describeError(error).details, "error"))
+      .catch((error) => {
+        p.onNotify(describeError(error).details, "error");
+        return undefined;
+      })
       .finally(() => closingEditorTabs.current.delete(id));
     closingEditorTabs.current.set(id, pending);
+    return pending;
   }
+
+  const explorerEditor: SqlExplorerEditor = {
+    active(column) {
+      const layout = columns.current;
+      if (
+        layout
+          ? !layout.visible[column] || layout.notebookActive?.[column]
+          : column !== 0 || p.visible === false
+      )
+        return;
+      const placement = placementRef.current;
+      const text = filesRef.current.filter(
+        (file) => !isSqlProjectFile(file.path),
+      );
+      const sql = documentSync.sync.tabs.filter(
+        (tab) => !text.some((file) => file.id === tab.id),
+      );
+      const available = [...sql, ...text].filter(
+        (tab) => placement.secondary.includes(tab.id) === (column === 1),
+      );
+      return (
+        available.find((tab) => tab.id === placement.selected[column])?.id ??
+        available[0]?.id
+      );
+    },
+    async open(target, column, signal) {
+      if (signal?.aborted || !mounted.current) return;
+      try {
+        if ("file" in target) {
+          const id = fileAtPath(target.file.path)?.id ?? target.file.editorId;
+          if (id) await closingEditorTabs.current.get(id);
+          if (signal?.aborted || !mounted.current) return;
+          return openProjectFile(target.file, column);
+        }
+        const existing = () =>
+          "queryId" in target
+            ? documentSync.sync.tabs.find(
+                (tab) => tab.projectPath && tab.queryId === target.queryId,
+              )
+            : undefined;
+        const id = existing()?.id;
+        if (id) await closingEditorTabs.current.get(id);
+        if (signal?.aborted || !mounted.current) return;
+        const doc =
+          existing() ??
+          (await createProjectEditor(
+            "queryId" in target
+              ? target
+              : { ...target.source, name: "source.sql" },
+            column,
+          ));
+        if (!doc || signal?.aborted || !mounted.current) return;
+        p.onConnectionChange(doc.connectionId);
+        return selectExplorerDocument(doc.id, column);
+      } catch (error) {
+        if (!signal?.aborted && mounted.current)
+          p.onNotify(describeError(error).details, "error");
+      }
+    },
+    async close(id, column, replacementId, signal) {
+      const inGroup = () =>
+        placementRef.current.secondary.includes(id) === (column === 1);
+      if (id === replacementId || !inGroup() || signal?.aborted) return false;
+      const file = filesRef.current.find((entry) => entry.id === id);
+      const before = documentSync.sync.tabs;
+      const tab = before.find((entry) => entry.id === id);
+      if (!file && !tab) return false;
+      if (file) {
+        if (
+          file.deleted ||
+          readOnlyFilesRef.current.has(id) ||
+          fileSavingRef.current.has(id) ||
+          workForId(id) ||
+          fileQueryActive(id)
+        )
+          return false;
+        if (
+          projectDraftContent(file, before) !== file.savedContent &&
+          !(await saveProjectFile(id, true))
+        )
+          return false;
+      } else if (tab?.sql && !tab.projectPath && !tab.createQueryFile) {
+        // A legacy personal editor can be its only durable copy.
+        return false;
+      }
+      if (!mounted.current || !inGroup() || signal?.aborted) return false;
+      let removed: string | undefined;
+      if (file) {
+        // Once the disk write has succeeded, prevent new edits to the closing
+        // native editor while its separate editor-document DELETE is in flight.
+        readOnlyFilesRef.current.add(id);
+        setReadOnlyFiles(new Set(readOnlyFilesRef.current));
+        try {
+          removed = await removeProjectFile(id);
+        } finally {
+          readOnlyFilesRef.current.delete(id);
+          if (mounted.current)
+            setReadOnlyFiles(new Set(readOnlyFilesRef.current));
+        }
+      } else {
+        removed = await removeEditorTab(id);
+      }
+      if (!removed) return false;
+      if (replacementId) {
+        const previous = before.filter((entry) => entry.id !== replacementId);
+        const index = previous.findIndex((entry) => entry.id === id);
+        const current = documentSync.sync.tabs;
+        const replacement = current.find((entry) => entry.id === replacementId);
+        if (replacement && index >= 0) {
+          const next = current.filter((entry) => entry.id !== replacementId);
+          const following = new Set(
+            previous.slice(index + 1).map((entry) => entry.id),
+          );
+          const position = next.findIndex((entry) => following.has(entry.id));
+          next.splice(position < 0 ? next.length : position, 0, replacement);
+          documentSync.sync.local(next);
+          tabsRef.current = next;
+          setTabs(next);
+        }
+      }
+      return true;
+    },
+  };
 
   const moveDocument = useCallback<SqlDocumentDrop>((id, target) => {
     if (
@@ -1580,19 +1730,20 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     return () => registerDrop?.(null);
   }, [registerDrop, moveDocument]);
   function editTextFile(id: string, content: string) {
-    if (sqlRenameFilesRef.current.has(id) || workForId(id)) return;
+    if (readOnlyFilesRef.current.has(id) || workForId(id)) return;
     filesRef.current = filesRef.current.map((file) =>
       file.id === id ? { ...file, content } : file,
     );
     setFiles(filesRef.current);
   }
   return {
+    explorerEditor,
     editTextFile,
     editorOverlays,
     modelPath,
     markdownSnapshots,
     files,
-    sqlRenameFiles,
+    readOnlyFiles,
     pathMutating,
     fileSaving,
     fileErrors,

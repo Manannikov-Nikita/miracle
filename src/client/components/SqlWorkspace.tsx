@@ -1,8 +1,17 @@
 import { useSqlDocuments } from "./useSqlDocuments";
-import type { SqlWorkspaceProps as Props } from "./sql-workspace-types";
+import type {
+  SqlExplorerEditor,
+  SqlWorkspaceProps as Props,
+} from "./sql-workspace-types";
 import { createPortal } from "react-dom";
 import { SQL_TAB_DRAG_TYPE, type SqlColumnId } from "./sql-column-layout";
-import { useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import Editor, { loader, type OnMount } from "@monaco-editor/react";
 import * as monaco from "monaco-editor/editor/editor.api.js";
 import "monaco-editor/languages/definitions/sql/register.js";
@@ -150,11 +159,62 @@ function isEditorLayout(
 export default function SqlWorkspace(p: Props) {
   const [documents, setDocuments] = useState<EditorDocument[] | null>(null);
   const [error, setError] = useState("");
+  const explorer = useRef<SqlExplorerEditor | null>(null);
+  const waiting = useRef(new Set<() => void>());
+  const loadError = useRef("");
+  const wakeExplorer = useCallback(() => {
+    for (const ready of waiting.current) ready();
+  }, []);
+  const bindExplorer = useCallback(
+    (editor: SqlExplorerEditor | null) => {
+      explorer.current = editor;
+      if (editor) wakeExplorer();
+    },
+    [wakeExplorer],
+  );
+  useLayoutEffect(() => {
+    let registered = true;
+    p.onExplorerEditorChange?.({
+      active: (column) => explorer.current?.active(column),
+      close: (...args) =>
+        explorer.current?.close(...args) ?? Promise.resolve(false),
+      open: async (target, column, signal) => {
+        if (!registered) return;
+        if (!explorer.current && !loadError.current && !signal?.aborted) {
+          await new Promise<void>((resolve) => {
+            const ready = () => {
+              waiting.current.delete(ready);
+              signal?.removeEventListener("abort", ready);
+              resolve();
+            };
+            waiting.current.add(ready);
+            signal?.addEventListener("abort", ready, { once: true });
+          });
+        }
+        if (!registered || signal?.aborted) return;
+        if (loadError.current) {
+          p.onNotify(loadError.current, "error");
+          return;
+        }
+        return explorer.current?.open(target, column, signal);
+      },
+    });
+    return () => {
+      registered = false;
+      p.onExplorerEditorChange?.(null);
+      wakeExplorer();
+    };
+  }, [p.onExplorerEditorChange, p.onNotify, wakeExplorer]);
   const load = () => {
+    loadError.current = "";
     setError("");
     void loadEditorDocuments(p.workspaceId)
       .then(setDocuments)
-      .catch((e) => setError(describeError(e).details));
+      .catch((e) => {
+        loadError.current = describeError(e).details;
+        setError(loadError.current);
+        wakeExplorer();
+      });
   };
   useEffect(load, [p.workspaceId]);
   if (!documents) {
@@ -187,10 +247,23 @@ export default function SqlWorkspace(p: Props) {
       </>
     );
   }
-  return <LoadedSqlWorkspace {...p} documents={documents} />;
+  return (
+    <LoadedSqlWorkspace
+      {...p}
+      onExplorerEditorChange={bindExplorer}
+      documents={documents}
+    />
+  );
 }
 function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
   const shared = useSqlDocuments(p);
+  useLayoutEffect(() => {
+    p.onExplorerEditorChange?.(shared.explorerEditor);
+  });
+  useLayoutEffect(
+    () => () => p.onExplorerEditorChange?.(null),
+    [p.onExplorerEditorChange],
+  );
   const primary = <SqlColumn column={0} options={p} shared={shared} />;
   return (
     <>
@@ -220,7 +293,7 @@ function SqlColumn({
     modelPath,
     markdownSnapshots,
     files,
-    sqlRenameFiles,
+    readOnlyFiles,
     pathMutating,
     fileSaving,
     fileErrors,
@@ -1338,7 +1411,7 @@ function SqlColumn({
           file={activeTextFile}
           markdownSnapshots={markdownSnapshots.current}
           saving={fileSaving.has(activeTextFile.id)}
-          readOnly={sqlRenameFiles.has(activeTextFile.id)}
+          readOnly={readOnlyFiles.has(activeTextFile.id)}
           onChange={(content) =>
             shared.editTextFile(activeTextFile.id, content)
           }
@@ -1609,7 +1682,8 @@ function SqlColumn({
                       </div>
                     }
                     options={{
-                      readOnly: Boolean(activeWork),
+                      readOnly:
+                        Boolean(activeWork) || readOnlyFiles.has(active.id),
                       overflowWidgetsDomNode: editorOverlays,
                       fixedOverflowWidgets: true,
                       fontSize: 13,

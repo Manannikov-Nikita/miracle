@@ -335,6 +335,7 @@ it("keeps the Jupyter directory when column focus changes and offers both open t
   const host = document.createElement("div"),
     root = createRoot(host),
     current = vi.fn(),
+    file = vi.fn(),
     beside = vi.fn();
   const call = vi
     .mocked(api)
@@ -350,6 +351,7 @@ it("keeps the Jupyter directory when column focus changes and offers both open t
                 path: "reports/work.ipynb",
                 name: "work.ipynb",
               },
+              { type: "file", path: "reports/query.sql", name: "query.sql" },
             ]
           : [{ type: "directory", path: "reports", name: "reports" }],
       };
@@ -363,7 +365,7 @@ it("keeps the Jupyter directory when column focus changes and offers both open t
       workspace: slots[focused],
       onConnect: () => {},
       onOpened: () => {},
-      onOpenFile: vi.fn(),
+      onOpenFile: file,
       onOpenNotebook: current,
       onOpenBeside: beside,
       filter: "",
@@ -399,8 +401,100 @@ it("keeps the Jupyter directory when column focus changes and offers both open t
         )!
         .click(),
     );
-    expect(current).toHaveBeenCalledWith("reports/work.ipynb");
+    expect(current).toHaveBeenCalledWith("reports/work.ipynb", false);
+    await act(async () =>
+      host
+        .querySelector<HTMLElement>('[title="reports/work.ipynb"]')!
+        .dispatchEvent(
+          new MouseEvent("click", { bubbles: true, altKey: true }),
+        ),
+    );
+    expect(current).toHaveBeenLastCalledWith("reports/work.ipynb", true);
+    await act(async () =>
+      host
+        .querySelector<HTMLElement>('[title="reports/query.sql"]')!
+        .dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Enter",
+            bubbles: true,
+            cancelable: true,
+            altKey: true,
+          }),
+        ),
+    );
+    expect(file).toHaveBeenCalledExactlyOnceWith(
+      { connectionId: "c", path: "reports/query.sql" },
+      true,
+    );
     expect(beside).toHaveBeenCalledWith("reports/work.ipynb");
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("retries an already-open failed notebook before replacing the selected tab", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(document.createElement("div"));
+  let unavailable = true;
+  let failedReads = 0;
+  vi.mocked(api).mockImplementation(async (url) => {
+    if (url === "/api/jupyter/connections")
+      return { id: "qa", kernels: [{ name: "python", displayName: "Python" }] };
+    if (url.includes("/contents?")) {
+      const path = new URL(url, "http://example.test").searchParams.get(
+        "path",
+      )!;
+      if (path === "retry.ipynb" && unavailable) {
+        failedReads++;
+        throw new Error("Notebook temporarily unavailable");
+      }
+      return {
+        type: "notebook",
+        name: path,
+        path,
+        last_modified: "initial",
+        content: { nbformat: 4, nbformat_minor: 5, metadata: {}, cells: [] },
+      };
+    }
+    return { ok: true };
+  });
+  let tabs!: ReturnType<typeof useNotebookTabs>;
+  function Probe() {
+    tabs = useNotebookTabs("project");
+    return tabs.controllers;
+  }
+  try {
+    await act(async () => root.render(createElement(Probe)));
+    await act(async () => {
+      await tabs
+        .workspace(null)
+        .connect({ sshHost: "qa", baseUrl: "http://localhost:8888/" });
+    });
+    await act(async () => {
+      tabs.open("retry.ipynb", 1, true);
+    });
+    await act(async () => {
+      tabs.open("selected.ipynb", 0, false);
+    });
+    expect(tabs.selected).toEqual(["selected.ipynb", "retry.ipynb"]);
+    expect(tabs.workspace("selected.ipynb").document?.path).toBe(
+      "selected.ipynb",
+    );
+    expect(tabs.workspace("retry.ipynb").document).toBeFalsy();
+
+    const signal = new AbortController().signal;
+    await act(async () => {
+      expect(await tabs.openFromExplorer("retry.ipynb", 0, signal)).toBe(false);
+    });
+    expect(failedReads).toBe(2);
+    expect(tabs.selected).toEqual(["selected.ipynb", "retry.ipynb"]);
+
+    unavailable = false;
+    await act(async () => {
+      expect(await tabs.openFromExplorer("retry.ipynb", 0, signal)).toBe(true);
+    });
+    expect(tabs.workspace("retry.ipynb").document?.path).toBe("retry.ipynb");
+    expect(tabs.selected).toEqual(["retry.ipynb", null]);
   } finally {
     await act(async () => root.unmount());
   }

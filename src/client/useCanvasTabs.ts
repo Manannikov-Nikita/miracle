@@ -16,7 +16,7 @@ import {
   canvasSlots,
   isCanvasSlot,
   otherCanvasSlot,
-  placeCreatedCanvasTab,
+  placeCanvasDocument,
   putCanvasTab,
   readCanvasTabs,
   removeCanvasTab,
@@ -121,6 +121,24 @@ export function useCanvasTabs(
     persist(putCanvasTab(scope.layout, doc, kind, slot));
     show(slot);
   }
+  function placeDocument(
+    doc: Pick<BoardSummary, "id" | "name">,
+    kind: BoardKind,
+    target?: Pane,
+    keepSplit = false,
+  ) {
+    const next = placeCanvasDocument(
+      latestView.current,
+      scope.layout,
+      doc,
+      kind,
+      target,
+      keepSplit,
+    );
+    persist(next.layout);
+    latestView.current = next.view;
+    setView(next.view);
+  }
   function create(kind: BoardKind, pane: Pane, trigger?: HTMLElement | null) {
     setCreating((pending) =>
       pending?.scope === scope
@@ -152,15 +170,7 @@ export function useCanvasTabs(
           ) ??
           panes[creating.column] ??
           panes[0];
-        const next = placeCreatedCanvasTab(
-          current,
-          scope.layout,
-          doc,
-          creating.kind,
-          target,
-        );
-        persist(next.layout);
-        setView(next.view);
+        placeDocument(doc, creating.kind, target);
       },
     });
   function changed(
@@ -197,6 +207,42 @@ export function useCanvasTabs(
       selected: { ...layout.selected, [slot]: null },
     });
   }
+  async function lookupDocument(
+    kind: BoardKind,
+    id: string,
+    signal?: AbortSignal,
+  ) {
+    const cached = scope.catalog.get(kind)?.find((item) => item.id === id);
+    if (cached) return cached;
+    const list = await api<BoardSummary[]>(
+      kind === "board" ? "/api/boards" : "/api/boards?kind=presentation",
+      { signal },
+    );
+    assertCurrent(signal);
+    const doc = list.find((item) => item.id === id);
+    if (!doc) throw new Error("Документ больше не доступен.");
+    return doc;
+  }
+  function assertCurrent(signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    if (scope !== latestScope.current)
+      throw new DOMException("Рабочая область изменилась.", "AbortError");
+  }
+  async function openInColumn(
+    kind: BoardKind,
+    id: string,
+    column: 0 | 1,
+    signal?: AbortSignal,
+  ) {
+    assertCurrent(signal);
+    const tab = scope.layout.tabs.find(
+      (item) => item.id === id && item.kind === kind,
+    );
+    const doc = tab ?? (await lookupDocument(kind, id, signal));
+    assertCurrent(signal);
+    const panes = orderedPanes(latestView.current);
+    placeDocument(doc, kind, panes[column] ?? panes[0], true);
+  }
   async function open(
     kind: BoardKind,
     id?: string,
@@ -212,18 +258,8 @@ export function useCanvasTabs(
       if (placement) drop(kind, placement.pane, placement.edge, tab);
       else openDocument(tab, kind, tab.slot);
     } else if (id) {
-      let doc = scope.catalog.get(kind)?.find((item) => item.id === id);
-      if (!doc) {
-        const list = await api<BoardSummary[]>(
-          kind === "board" ? "/api/boards" : "/api/boards?kind=presentation",
-          { signal },
-        );
-        signal?.throwIfAborted();
-        if (scope !== latestScope.current)
-          throw new DOMException("Рабочая область изменилась.", "AbortError");
-        doc = list.find((item) => item.id === id);
-      }
-      if (!doc) throw new Error("Документ больше не доступен.");
+      const doc = await lookupDocument(kind, id, signal);
+      assertCurrent(signal);
       if (placement)
         drop(kind, placement.pane, placement.edge, {
           id: doc.id,
@@ -251,9 +287,10 @@ export function useCanvasTabs(
     }
   }
   function close(id: string) {
-    const old = scope.layout.tabs.find((tab) => tab.id === id);
-    if (!old) return;
-    persist(removeCanvasTab(scope.layout, id));
+    if (scope !== latestScope.current) return;
+    const next = removeCanvasTab(scope.layout, id);
+    if (next === scope.layout) return;
+    persist(next);
     setView((current) => removeEmptyCanvasSlots(current, scope.layout));
   }
   function drop(
@@ -346,6 +383,7 @@ export function useCanvasTabs(
     activeKind,
     preferred,
     open,
+    openInColumn,
     openDocument,
     changed,
     close,

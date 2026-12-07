@@ -37,7 +37,7 @@ import Explorer, {
   type ExplorerSourceView,
 } from "./components/Explorer";
 import SqlWorkspace, { type SqlSourceRequest } from "./components/SqlWorkspace";
-import type { SqlWorkspaceProps } from "./components/sql-workspace-types";
+import type { SqlExplorerEditor, SqlExplorerTarget, SqlWorkspaceProps } from "./components/sql-workspace-types";
 import { useCanvasTabs } from "./useCanvasTabs";
 import {
   isCanvasSlot,
@@ -81,7 +81,7 @@ import { useNotebookTabs } from "./jupyter/useNotebookTabs";
 import { JupyterProjectSync } from "./jupyter/JupyterProjectSync";
 import { JupyterDirectory } from "./jupyter/JupyterDirectory";
 import { NotebookPane } from "./jupyter/NotebookPane";
-import { CanvasWorkspaceProvider } from "./canvas-workspace";
+import { CanvasWorkspaceProvider, type CanvasWorkspace } from "./canvas-workspace";
 import {
   PANE_MIN_WIDTH,
   PANE_ORDER,
@@ -116,6 +116,16 @@ const otherGroup = (group: EditorGroup): EditorGroup => (group === 0 ? 1 : 0);
 const isEditorPane = (pane: Pane) => pane === "sql" || pane === "secondary";
 const isCanvasPane = (pane: Pane) =>
   pane === "board" || pane === "presentation";
+
+type WorkspaceFileTarget =
+  | SqlExplorerTarget
+  | { canvas: BoardKind; id: string }
+  | { notebook: string }
+  | { remote: JupyterFileTarget };
+
+type OpenTab =
+  | { kind: "sql" | "notebook" | "remote"; id: string; group: EditorGroup }
+  | { kind: "canvas"; id: string; canvas: BoardKind };
 
 export default function App() {
   const agentComposer = useRef<{ open: () => void }>(null);
@@ -358,6 +368,41 @@ export default function App() {
   const { mode: paneMode, focusedPane } = paneView;
   const visiblePanes = orderedPanes(paneView);
   const canvases = useCanvasTabs(workspaceId, paneView, setPaneView);
+  const sqlExplorer = useRef<SqlExplorerEditor | null>(null);
+  const registerSqlExplorer = useCallback((editor: SqlExplorerEditor | null) => {
+    sqlExplorer.current = editor;
+  }, []);
+  const canvasRegistry = useRef<CanvasWorkspace>(null);
+  const fileOpenScope = useRef(new AbortController());
+  const pendingOpens = useRef<Array<Promise<boolean> | undefined>>([]);
+  const nextOpenRender = useRef(0);
+  const [openRender, setOpenRender] = useState(0);
+  const waitingForOpenRender = useRef(new Map<number, () => void>());
+  useLayoutEffect(() => {
+    for (const [id, resolve] of waitingForOpenRender.current) {
+      if (id <= openRender) {
+        waitingForOpenRender.current.delete(id);
+        resolve();
+      }
+    }
+  }, [openRender]);
+  function afterOpenRender() {
+    return new Promise<void>((resolve) => {
+      const id = ++nextOpenRender.current;
+      waitingForOpenRender.current.set(id, resolve);
+      setOpenRender(id);
+    });
+  }
+  useEffect(() => {
+    const scope = new AbortController();
+    fileOpenScope.current = scope;
+    pendingOpens.current = [];
+    return () => {
+      scope.abort();
+      for (const resolve of waitingForOpenRender.current.values()) resolve();
+      waitingForOpenRender.current.clear();
+    };
+  }, [workspaceId, jupyter.connection?.id]);
   const previousFileCounts = useRef<[number, number]>([0, 0]);
   const countsWorkspace = useRef(workspaceId);
   useEffect(() => {
@@ -672,8 +717,10 @@ export default function App() {
     try {
       const model = await notebooks.create(directory);
       if (model) {
-        notebooks.open(model.path, lastEditor, false, model);
-        showEditor(lastEditor, true);
+        const column = focusedPane && visiblePanes[1] === focusedPane ? 1 : 0;
+        const group = editorGroupForColumn(visiblePanes[column], lastEditor);
+        notebooks.open(model.path, group, true, model);
+        showFileInColumn(column, { kind: "notebook", id: model.path, group });
       }
     } catch (error) {
       notify((error as Error).message, "error");
@@ -713,7 +760,7 @@ export default function App() {
         workspace={workspace}
         active
         focusOnOpen={active && focusedPane === editorPanes[column]}
-        onOpenNotebook={(linkedPath) => openNotebook(linkedPath, column, false)}
+        onOpenNotebook={(path, append) => { void openWorkspaceFile({ notebook: path }, append); }}
         searchNavigation={
           active && notebookNavigation?.target.path === path
             ? notebookNavigation
@@ -817,6 +864,140 @@ export default function App() {
       opposite && panesInTabGroup(paneView, opposite).find(isEditorPane);
     if (otherEditor) return otherEditor === "sql" ? 1 : 0;
     return fallback;
+  }
+  function selectedFile(pane?: Pane): OpenTab | undefined {
+    if (!pane) return;
+    if (isCanvasSlot(pane)) {
+      const tab = canvases.layout.tabs.find(
+        (item) => item.id === canvases.layout.selected[pane],
+      );
+      if (tab) return { kind: "canvas", id: tab.id, canvas: tab.kind };
+    }
+    if (!isEditorPane(pane)) return;
+    const group = pane === "sql" ? 0 : 1;
+    const remoteTab = remoteActive(group);
+    if (remoteTab) return { kind: "remote", id: remoteTab.id, group };
+    const notebook = selectedNotebook[group];
+    if (notebookActive(group) && notebook)
+      return { kind: "notebook", id: notebook, group };
+    const sql = sqlExplorer.current?.active(group);
+    if (sql) return { kind: "sql", id: sql, group };
+  }
+  function showFileInColumn(
+    column: EditorGroup,
+    tab: Exclude<OpenTab, { kind: "canvas" }>,
+  ) {
+    setLastEditor(tab.group);
+    selectNotebook(tab.group, tab.kind === "notebook");
+    if (tab.kind === "remote") selectRemote(tab.group, tab.id);
+    setPaneView((current) => {
+      const panes = orderedPanes(current);
+      const anchor = panes[column] ?? panes[0];
+      const editor = editorPanes[tab.group];
+      return anchor
+        ? placePaneTab(current, editor, anchor)
+        : { mode: editor, focusedPane: editor };
+    });
+  }
+  async function openColumnFile(
+    column: EditorGroup,
+    target: WorkspaceFileTarget,
+    append: boolean,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    signal.throwIfAborted();
+    const workspaceSignal = fileOpenScope.current.signal;
+    const pane = visiblePanes[column] ?? visiblePanes[0];
+    const previous = append ? undefined : selectedFile(pane);
+    const group = editorGroupForColumn(pane, lastEditor);
+    let next: OpenTab;
+    if ("canvas" in target) {
+      await canvases.openInColumn(target.canvas, target.id, column, signal);
+      next = { kind: "canvas", id: target.id, canvas: target.canvas };
+    } else {
+      if ("notebook" in target) {
+        if (!(await notebooks.openFromExplorer(target.notebook, group, signal)))
+          return false;
+        next = { kind: "notebook", id: target.notebook, group };
+      } else if ("remote" in target) {
+        const id = await remote.openFromExplorer(target.remote, group, signal);
+        if (!id) return false;
+        next = { kind: "remote", id, group };
+      } else {
+        const id = await sqlExplorer.current?.open(target, group, signal);
+        if (!id) return false;
+        next = { kind: "sql", id, group };
+      }
+      workspaceSignal.throwIfAborted();
+      showFileInColumn(column, next);
+    }
+    setExplorerDrawer(false);
+    if (!previous || (previous.kind === next.kind && previous.id === next.id))
+      return true;
+    // Once the new tab is visible, finish this replacement before the next click.
+    if (next.kind === "canvas")
+      await canvasRegistry.current?.waitForCanvas(next.canvas, next.id, workspaceSignal);
+    workspaceSignal.throwIfAborted();
+    switch (previous.kind) {
+      case "canvas":
+        await canvasRegistry.current?.flushDocument(
+          previous.canvas,
+          previous.id,
+        );
+        workspaceSignal.throwIfAborted();
+        canvases.close(previous.id);
+        break;
+      case "sql":
+        await sqlExplorer.current?.close(
+          previous.id,
+          previous.group,
+          next.kind === "sql" ? next.id : undefined,
+          workspaceSignal,
+        );
+        break;
+      case "notebook":
+        await notebooks.close(previous.id);
+        break;
+      case "remote":
+        await closeRemoteFile(previous.id, previous.group);
+        break;
+    }
+    return true;
+  }
+  const latestColumnOpen = useRef(openColumnFile);
+  latestColumnOpen.current = openColumnFile;
+  function openWorkspaceFile(
+    target: WorkspaceFileTarget,
+    append = false,
+    external?: AbortSignal,
+  ) {
+    const column = focusedPane && visiblePanes[1] === focusedPane ? 1 : 0;
+    const scope = fileOpenScope.current.signal;
+    const signal = external ? AbortSignal.any([scope, external]) : scope;
+    const open = () => latestColumnOpen.current(column, target, append, signal);
+    // Finish replacing the active tab before choosing the next one to replace.
+    const queued = pendingOpens.current[column];
+    const task = (queued ? queued.then(async () => {
+      signal.throwIfAborted();
+      // The preceding promise can settle before React commits the new active notebook or canvas.
+      await afterOpenRender();
+      return open();
+    }) : open()).catch(
+      (error: unknown) => {
+        if (!signal.aborted)
+          notify(
+            error instanceof Error ? error.message : String(error),
+            "error",
+          );
+        return false;
+      },
+    );
+    pendingOpens.current[column] = task;
+    void task.finally(() => {
+      if (pendingOpens.current[column] === task)
+        pendingOpens.current[column] = undefined;
+    });
+    return task;
   }
   function createInColumn(kind: NewDocumentKind, pane: Pane, trigger?: HTMLButtonElement) {
     if (kind !== "sql") {
@@ -1122,7 +1303,10 @@ export default function App() {
           }
           onDocumentsChanged={(docs) => canvases.setCatalog(kind, docs)}
           onDocumentDeleted={(_, id) => canvases.close(id)}
-          onOpenDocument={(doc) => canvases.openDocument(doc, kind, slot)}
+          onOpenDocument={(doc, append) => {
+            if (append === undefined) canvases.openDocument(doc, kind, slot);
+            else void openWorkspaceFile({ canvas: kind, id: doc.id }, append);
+          }}
           active={
             selected && visiblePanes.includes(slot) && activeCanvas === slot
           }
@@ -1345,26 +1529,26 @@ export default function App() {
                 sourceViews={sourceViews}
                 onOpenConnections={() => setConnectionsOpen(true)}
                 revealNotebookMount={revealNotebookMount}
-                onOpenDocument={(document, beside, signal) =>
-                  openManagedDocument(
+                onOpenDocument={async (document, beside, signal, append) => {
+                  if (!beside) {
+                    await openWorkspaceFile(document.kind === "query"
+                      ? { queryId: document.id } : { canvas: document.kind, id: document.id }, append, signal);
+                    return;
+                  }
+                  await openManagedDocument(
                     document,
-                    beside ? otherGroup(lastEditor) : lastEditor,
-                    beside,
+                    otherGroup(lastEditor),
+                    true,
                     signal,
-                    beside && document.kind !== "query" && visiblePanes.length
+                    document.kind !== "query" && visiblePanes.length
                       ? {
                           pane: visiblePanes[1] ?? visiblePanes[0],
                           edge: visiblePanes[1] ? undefined : "right",
                         }
                       : undefined,
-                  )
-                }
-                onOpenFile={(file) => {
-                  setExplorerDrawer(false);
-                  setFileTargetColumn(undefined);
-                  setFileToOpen(file);
-                  showSql();
+                  );
                 }}
+                onOpenFile={(file, append) => { void openWorkspaceFile({ file }, append); }}
                 onOpenFileBeside={(file) => {
                   const target = otherGroup(lastEditor);
                   setFileTargetColumn(target);
@@ -1382,13 +1566,11 @@ export default function App() {
                     onDisconnect={() => remote.disconnect(jupyter.disconnect)}
                     onOpened={showNotebook}
                     onCreateNotebook={createNotebook}
-                    onOpenNotebook={(path) =>
-                      void openNotebook(path, lastEditor, false)
-                    }
+                    onOpenNotebook={(path, append) => { void openWorkspaceFile({ notebook: path }, append); }}
                     onOpenBeside={(path) =>
                       void openNotebook(path, otherGroup(lastEditor), true)
                     }
-                    onOpenFile={(file) => openRemoteFile(file, lastEditor)}
+                    onOpenFile={(file, append) => { void openWorkspaceFile({ remote: file }, append); }}
                     onOpenFileBeside={(file) =>
                       openRemoteFile(file, otherGroup(lastEditor), true)
                     }
@@ -1402,7 +1584,11 @@ export default function App() {
                 fileRevision={fileRevision}
                 onMoveFile={moveProjectFile}
                 onDeleteFile={deleteProjectFile}
-                onOpenSource={(q, run) => {
+                onOpenSource={(q, run, append) => {
+                  if (append !== undefined) {
+                    void openWorkspaceFile({ source: q }, append);
+                    return;
+                  }
                   setExplorerDrawer(false);
                   setSourceToOpen({ source: q, run });
                   showSql();
@@ -1457,7 +1643,15 @@ export default function App() {
                 key={workspaceId}
                 workspaceId={workspaceId}
                 documentTabs
-                onOpen={canvases.open}
+                registryRef={canvasRegistry}
+                onOpen={async (kind, id, signal, append) => {
+                  if (id && append !== undefined) {
+                    if (!(await openWorkspaceFile({ canvas: kind, id }, append, signal)))
+                      throw new Error("Не удалось открыть документ.");
+                  } else {
+                    await canvases.open(kind, id, signal);
+                  }
+                }}
                 onTransferOpen={canvases.showPair}
                 onNotify={notify}
               >
@@ -1476,7 +1670,7 @@ export default function App() {
                   onOpenChange={setSearchOpen}
                   onNavigate={() => setExplorerDrawer(false)}
                   notebookContext={notebookContext}
-                  onOpenNotebook={async (navigation) => {
+                  onOpenNotebook={async (navigation, append) => {
                     if (
                       jupyter.connection?.id !== navigation.target.connectionId
                     ) {
@@ -1486,23 +1680,14 @@ export default function App() {
                       );
                       return;
                     }
-                    setNotebookNavigation(navigation);
-                    openNotebook(navigation.target.path, lastEditor, false);
+                    if (await openWorkspaceFile({ notebook: navigation.target.path }, append))
+                      setNotebookNavigation(navigation);
                   }}
-                  onOpenFile={(file, navigation) => {
-                    setSavedToOpen(null);
-                    setSourceToOpen(null);
-                    setFileTargetColumn(undefined);
-                    setFileToOpen(file);
-                    setSearchNavigation(navigation);
-                    showSql();
+                  onOpenFile={async (file, navigation, append) => {
+                    if (await openWorkspaceFile({ file }, append)) setSearchNavigation(navigation);
                   }}
-                  onOpenQuery={(query, navigation) => {
-                    setFileToOpen(null);
-                    setSourceToOpen(null);
-                    setSavedToOpen(query);
-                    setSearchNavigation(navigation);
-                    showSql();
+                  onOpenQuery={async (query, navigation, append) => {
+                    if (await openWorkspaceFile({ queryId: query.id }, append)) setSearchNavigation(navigation);
                   }}
                 />
                 <Group
@@ -1638,6 +1823,7 @@ export default function App() {
                                       onConnectionChange={setConnectionId}
                                       metadata={metadata}
                                       sourceToOpen={sourceToOpen}
+                                      onExplorerEditorChange={registerSqlExplorer}
                                       createQueryRequest={createQueryRequest}
                                       onCreateQueryConsumed={(id) =>
                                         setCreateQueryRequest((current) =>

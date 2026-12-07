@@ -49,6 +49,7 @@ import { ErrorBox, IconButton } from "./UI";
 import { useAgentWorkLocks } from "../agents/useAgentWork";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
 import { projectDocumentFileKind } from "../../shared/project-files";
+import { fileOpenEvents } from "../file-open-events";
 import { startCatalogDrag } from "../catalog-drag";
 import "./project-files.css";
 
@@ -69,6 +70,7 @@ export type ProjectDocumentOpener = (
   document: ProjectDocumentRef,
   beside: boolean,
   signal: AbortSignal,
+  append?: boolean,
 ) => Promise<void>;
 
 type DirectoryState = { tree?: ProjectTree; loading?: boolean; error?: Error };
@@ -101,12 +103,12 @@ export default function ProjectFileTree({
   exportFolder?: string;
   filter: string;
   revision: number;
-  onOpenFile: (file: ProjectTextFile) => void;
+  onOpenFile: (file: ProjectTextFile, append?: boolean) => void;
   onOpenFileBeside?: (file: ProjectTextFile) => void;
   onOpenDocument?: ProjectDocumentOpener;
   revealNotebookMount?: number;
   remoteFiles?: (filter: string, level: number) => ReactNode;
-  onOpenSource?: (source: QuerySource) => void;
+  onOpenSource?: (source: QuerySource, append?: boolean) => void;
   onMoveFile?: ProjectFileMover;
   onDeleteFile?: ProjectFileDeleter;
   onNotify: (message: string, tone?: "error" | "success" | "info") => void;
@@ -161,7 +163,7 @@ export default function ProjectFileTree({
     skipMenuFocus.current = true;
     if (action === "open-beside") {
       if (menuEntry?.kind === "file" && onOpenFileBeside)
-        void open(menuEntry.path, onOpenFileBeside);
+        void open(menuEntry.path, "beside");
     } else if (action === "new-file" || action === "new-directory") {
       startCreate(
         action === "new-file" ? "file" : "directory",
@@ -215,6 +217,7 @@ export default function ProjectFileTree({
   });
   const requests = useRef(new Map<string, AbortController>());
   const openRequest = useRef<AbortController | null>(null);
+  const addedOpens = useRef(new Set<AbortController>());
   const generation = useRef(0);
   const selectionRevision = useRef(0);
   const search = filter.trim();
@@ -344,8 +347,8 @@ export default function ProjectFileTree({
         );
         if (createKind === "file") {
           if (projectDocumentFileKind(file.path) && onOpenDocument)
-            await open(file.path);
-          else onOpenFile(file as ProjectTextFile);
+            await open(file.path, "append");
+          else onOpenFile(file as ProjectTextFile, true);
         } else {
           setExpanded((current) => new Set([...current, file.path]));
           void load(file.path);
@@ -641,7 +644,14 @@ export default function ProjectFileTree({
       localStorage.setItem(storageKey, JSON.stringify([...expanded]));
     } catch {}
   }, [storageKey, expanded]);
-  useEffect(() => () => openRequest.current?.abort(), []);
+  useEffect(
+    () => () => {
+      openRequest.current?.abort();
+      for (const controller of addedOpens.current) controller.abort();
+      addedOpens.current.clear();
+    },
+    [workspaceId],
+  );
 
   useEffect(() => {
     if (!search) return;
@@ -690,12 +700,16 @@ export default function ProjectFileTree({
     );
   }
 
-  async function open(path: string, show = onOpenFile) {
+  async function open(path: string, mode: "replace" | "append" | "beside") {
     if (renaming && !movingRef.current) setRenaming(null);
-    selectionRevision.current++;
-    openRequest.current?.abort();
+    const selectedAt = ++selectionRevision.current;
     const controller = new AbortController();
-    openRequest.current = controller;
+    if (mode === "replace") {
+      openRequest.current?.abort();
+      openRequest.current = controller;
+    } else {
+      addedOpens.current.add(controller);
+    }
     setSelected(path);
     setSelectedDirectory(path.slice(0, Math.max(0, path.lastIndexOf("/"))));
     setOpening(path);
@@ -710,13 +724,15 @@ export default function ProjectFileTree({
             signal: controller.signal,
           },
         );
+        if (controller.signal.aborted) return;
         document = resolved.document ?? undefined;
       }
       if (document && onOpenDocument) {
         await onOpenDocument(
           document,
-          show === onOpenFileBeside,
+          mode === "beside",
           controller.signal,
+          mode !== "replace",
         );
         return;
       }
@@ -730,22 +746,27 @@ export default function ProjectFileTree({
           { signal: controller.signal },
         );
         if (!controller.signal.aborted)
-          onOpenSource({
-            connectionId: LOCAL_DUCKDB_ID,
-            sql: localTableSql(table),
-          });
+          onOpenSource(
+            { connectionId: LOCAL_DUCKDB_ID, sql: localTableSql(table) },
+            mode !== "replace",
+          );
         return;
       }
       const file = await api<ProjectTextFile>(
         `/api/project/file?path=${encodeURIComponent(path)}`,
         { signal: controller.signal },
       );
-      if (!controller.signal.aborted) show(file);
+      if (controller.signal.aborted) return;
+      if (mode === "beside") onOpenFileBeside?.(file);
+      else onOpenFile(file, mode === "append");
     } catch (error) {
       if (!controller.signal.aborted)
         onNotify((error as Error).message, "error");
     } finally {
-      if (!controller.signal.aborted) setOpening("");
+      addedOpens.current.delete(controller);
+      if (openRequest.current === controller) openRequest.current = null;
+      if (!controller.signal.aborted && selectedAt === selectionRevision.current)
+        setOpening("");
     }
   }
 
@@ -1089,7 +1110,9 @@ export default function ProjectFileTree({
         onContextMenu={(event) =>
           contextTarget({ path, name, kind: "file" }, event.currentTarget)
         }
-        onClick={() => void open(path)}
+        {...fileOpenEvents((append) =>
+          void open(path, append ? "append" : "replace"),
+        )}
         onFocus={() => select(path, false)}
       >
         <Icon

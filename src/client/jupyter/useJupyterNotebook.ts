@@ -73,7 +73,7 @@ function validateNotebook(model: JupyterNotebookModel) {
   }
 }
 
-async function readNotebook(base: string, path: string, signal?: AbortSignal) {
+export async function readNotebook(base: string, path: string, signal?: AbortSignal) {
   const model = await api<JupyterNotebookModel>(
     base + "/contents?path=" + encodeURIComponent(path),
     { signal },

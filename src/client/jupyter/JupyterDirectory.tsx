@@ -20,6 +20,7 @@ import type { JupyterEntry, JupyterFileTarget } from "../../shared/jupyter";
 import { api } from "../api";
 import { IconButton, Modal, Spinner } from "../components/UI";
 import { connectionPath, type NotebookWorkspace } from "./useJupyterNotebook";
+import { fileOpenEvents } from "../file-open-events";
 import { startCatalogDrag } from "../catalog-drag";
 import { jupyterFileUrl } from "./jupyter-files";
 
@@ -31,10 +32,10 @@ interface DirectoryProps {
   onConnect: () => void;
   onDisconnect?: () => Promise<boolean>;
   onOpened: () => void;
-  onOpenNotebook?: (path: string) => void;
+  onOpenNotebook?: (path: string, append?: boolean) => void;
   onCreateNotebook?: (path: string) => void | Promise<void>;
   onOpenBeside?: (path: string) => void;
-  onOpenFile: (target: JupyterFileTarget) => void;
+  onOpenFile: (target: JupyterFileTarget, append?: boolean) => void;
   onDeleted?: (target: JupyterFileTarget) => void;
   onOpenFileBeside?: (target: JupyterFileTarget) => void;
   onListed?: (directory: NotebookDirectoryListing) => void;
@@ -153,7 +154,7 @@ export function JupyterDirectory(props: DirectoryProps) {
     else if (await workspace.createNotebook(directory)) onOpened();
     refresh();
   }
-  async function openEntry(entry: JupyterEntry) {
+  async function openEntry(entry: JupyterEntry, append = false) {
     if (entry.type === "directory")
       setExpandedFolders((previous) => {
         const next = new Set(previous);
@@ -162,8 +163,8 @@ export function JupyterDirectory(props: DirectoryProps) {
         return next;
       });
     else if (entry.type === "file" && id)
-      onOpenFile({ connectionId: id, path: entry.path });
-    else if (onOpenNotebook) onOpenNotebook(entry.path);
+      onOpenFile({ connectionId: id, path: entry.path }, append);
+    else if (onOpenNotebook) onOpenNotebook(entry.path, append);
     else if (await workspace.openNotebook(entry.path)) onOpened();
   }
   return (
@@ -305,7 +306,11 @@ export function JupyterDirectory(props: DirectoryProps) {
                             : "")
                         }
                         disabled={notebook && !!busy}
-                        onClick={() => void openEntry(entry)}
+                        {...(directory
+                          ? { onClick: () => void openEntry(entry) }
+                          : fileOpenEvents(
+                              (append) => void openEntry(entry, append),
+                            ))}
                       >
                         {directory && (
                           <CaretRight
@@ -475,7 +480,7 @@ export function JupyterDirectory(props: DirectoryProps) {
                 (previous) => new Set([...previous, createIn]),
               );
             refresh();
-            void openEntry(entry);
+            void openEntry(entry, true);
           }}
         />
       )}

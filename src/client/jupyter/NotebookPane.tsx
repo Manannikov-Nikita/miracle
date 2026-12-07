@@ -42,7 +42,7 @@ export function NotebookPane({
   workspace: NotebookWorkspace;
   active: boolean;
   focusOnOpen?: boolean;
-  onOpenNotebook?: (path: string) => void;
+  onOpenNotebook?: (path: string, append?: boolean) => void;
   searchNavigation?: NotebookSearchNavigation;
   onSearchHandled?: (requestId: string, missing: boolean) => void;
 }) {
@@ -157,7 +157,7 @@ interface NotebookCellsProps {
   workspace: NotebookWorkspace;
   onHelp: () => void;
   focusOnOpen: boolean;
-  onOpenNotebook?: (path: string) => void;
+  onOpenNotebook?: (path: string, append?: boolean) => void;
   searchNavigation?: NotebookSearchNavigation;
   onSearchHandled?: (requestId: string, missing: boolean) => void;
 }
@@ -217,8 +217,8 @@ function NotebookCells({
   const latest = useRef(workspace);
   latest.current = workspace;
   const openLinkedNotebook = useCallback(
-    (path: string) => {
-      if (onOpenNotebook) onOpenNotebook(path);
+    (path: string, append?: boolean) => {
+      if (onOpenNotebook) onOpenNotebook(path, append);
       else void latest.current.openNotebook(path);
     },
     [onOpenNotebook],

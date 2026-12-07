@@ -1,8 +1,13 @@
 // @vitest-environment jsdom
-import { act, createElement, type ReactNode } from "react";
+import { act, createElement, useLayoutEffect, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import App from "../src/client/App";
+import type { ReactElement } from "react";
+import type { JupyterDirectory } from "../src/client/jupyter/JupyterDirectory";
+import type Explorer from "../src/client/components/Explorer";
+import { useCanvasWorkspace, type CanvasHandle } from "../src/client/canvas-workspace";
+
 import { saveCanvasTabs } from "../src/client/canvas-tabs";
 import { LOCAL_DUCKDB_ID } from "../src/shared/local-duckdb";
 import { emptyPresentationDocument } from "../src/shared/presentation";
@@ -10,16 +15,30 @@ import { editorApi } from "./helpers/editor-api";
 
 // Keep the real App, column menus, SQL editor lifecycle and document tabs.
 // Geometry, Monaco workers and canvas drawing are outside this interaction.
-vi.mock("../src/client/components/Explorer", () => ({ default: () => null }));
+let explorer: ComponentProps<typeof Explorer>;
+const flushCanvas = vi.fn(async () => {});
+vi.mock("../src/client/components/Explorer", () => ({
+  default: (props: ComponentProps<typeof Explorer>) => { explorer = props; return null; },
+}));
 vi.mock("../src/client/agents/AgentAssistant", () => ({ default: () => null }));
 vi.mock("../src/client/agents/ProjectSync", async (original) => ({
   ...(await original<typeof import("../src/client/agents/ProjectSync")>()),
   ProjectSyncProvider: ({ children }: { children: ReactNode }) => children,
 }));
 vi.mock("../src/client/board/BoardWorkspace", () => ({
-  default: ({ documentId }: { documentId?: string }) =>
-    createElement("output", { "data-canvas-id": documentId }),
+  default: ({ documentId, kind = "board" }: { documentId?: string; kind?: "board" | "presentation" }) => {
+    const registry = useCanvasWorkspace();
+    useLayoutEffect(() => {
+      if (!documentId) return;
+      return registry?.register(kind, {
+        ready: () => true, active: () => false, flush: flushCanvas,
+        destination: () => ({ kind, boardId: documentId }),
+      } as CanvasHandle, documentId);
+    }, [registry, kind, documentId]);
+    return createElement("output", { "data-canvas-id": documentId });
+  },
 }));
+vi.mock("../src/client/file-highlighting", () => ({ ensureFileLanguage: async () => {} }));
 vi.mock("@monaco-editor/react", () => ({
   default: () => createElement("textarea", { "aria-label": "SQL в редакторе" }),
   loader: { config() {} },
@@ -60,6 +79,7 @@ let root: Root;
 const created: string[] = [];
 
 beforeEach(async () => {
+  flushCanvas.mockReset();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("innerWidth", 1600);
   vi.stubGlobal("matchMedia", (media: string) => ({
@@ -86,7 +106,7 @@ beforeEach(async () => {
     JSON.stringify({
       paneMode: "split",
       focusedPane: "sql",
-      explorer: null,
+      explorer: "queries",
     }),
   );
   saveCanvasTabs(workspaceId, {
@@ -117,6 +137,8 @@ beforeEach(async () => {
               : { schemaVersion: 1, nodes: [], edges: [] },
         });
       }
+      if (url === "/api/boards?kind=presentation")
+        return Response.json([{ id: "deck", kind: "presentation", name: "Доклад" }]);
       return Response.json([]);
     },
     () => workspaceId,
@@ -290,4 +312,175 @@ it("creates SQL, board and presentation tabs in the invoking column across mixed
   expect(tabNames(0)).toEqual(
     expect.arrayContaining(["исходный.sql", "Новая доска"]),
   );
+});
+
+
+const localFile = (name: string) => ({
+  path: name,
+  name,
+  content: "sample",
+  revision: "v1",
+  size: 6,
+  updatedAt: "now",
+});
+it("replaces only the selected document in the last physical column across file types", async () => {
+  async function openText(name: string, append = false) {
+    await act(async () => {
+      explorer.onOpenFile!(localFile(name), append);
+    });
+    await vi.waitFor(() =>
+      expect(
+        host.querySelector(
+          `[role="tab"][title="${name}"][aria-selected="true"]`,
+        ),
+      ).not.toBeNull(),
+    );
+  }
+  await openText("план.md");
+  expect(tabNames(0)).toEqual(["план.md"]);
+  expect(tabNames(1)).toEqual(["План"]);
+
+  await openText("данные.json", true);
+  expect(tabNames(0)).toEqual(["план.md", "данные.json"]);
+  await act(async () => {
+    void explorer.onOpenDocument?.(
+      { kind: "presentation", id: "deck" },
+      false,
+      new AbortController().signal,
+      false,
+    );
+  });
+  await vi.waitFor(() => expect(tabNames(0)).toEqual(["план.md", "Доклад"]));
+  expect(tabNames(1)).toEqual(["План"]);
+
+  await act(async () => {
+    columns()[1].querySelector<HTMLButtonElement>('[role="tab"]')!.focus();
+  });
+  await openText("справа.py");
+  await vi.waitFor(() => expect(tabNames(1)).toEqual(["справа.py"]));
+  expect(tabNames(0)).toEqual(["план.md", "Доклад"]);
+  await openText("справа.py");
+  expect(tabNames(1)).toEqual(["справа.py"]);
+});
+
+it("finishes saving the replaced tab when another file is clicked during its save", async () => {
+  const saved = Promise.withResolvers<void>();
+  flushCanvas.mockImplementationOnce(() => saved.promise);
+  const controller = new AbortController();
+  await act(async () => {
+    columns()[1].querySelector<HTMLButtonElement>('[role="tab"]')!.focus();
+  });
+  await act(async () => {
+    void explorer.onOpenDocument?.({ kind: "presentation", id: "deck" }, false, controller.signal, false);
+  });
+  await vi.waitFor(() => expect(flushCanvas).toHaveBeenCalledOnce());
+  await act(async () => {
+    controller.abort();
+    explorer.onOpenFile!(localFile("последний.txt"), false);
+    saved.resolve();
+  });
+  await vi.waitFor(() => expect(tabNames(1)).toEqual(["последний.txt"]));
+  expect(tabNames(0)).toEqual(["исходный.sql"]);
+});
+
+it("coalesces sequential replacements in one column and keeps every additional tab", async () => {
+  await act(async () => {
+    explorer.onOpenFile!(localFile("первый.txt"), false);
+    explorer.onOpenFile!(localFile("второй.txt"), false);
+    explorer.onOpenFile!(localFile("третий.txt"), true);
+  });
+  await vi.waitFor(() =>
+    expect(tabNames(0)).toEqual(["второй.txt", "третий.txt"]),
+  );
+  expect(tabNames(1)).toEqual(["План"]);
+});
+
+it.each([{ leftTabs: [] }, { leftTabs: ["заметки.md"] }])(
+  "keeps the board in the right column and the remaining tabs $leftTabs on the left after reload",
+  async ({ leftTabs }) => {
+    async function reload() {
+      await act(async () => root.unmount());
+      root = createRoot(host);
+      await act(async () => root.render(createElement(App)));
+    }
+    const key = `miracle:view:${workspaceId}`;
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        ...JSON.parse(localStorage.getItem(key)!),
+        reversed: true,
+        focusedPane: "sql",
+      }),
+    );
+    await reload();
+    await vi.waitFor(() => expect(tabNames(1)).toEqual(["исходный.sql"]));
+    expect(tabNames(0)).toEqual([initialBoard.name]);
+    if (leftTabs.length) {
+      await act(async () =>
+        named(columns()[0], '[role="tab"]', initialBoard.name).focus(),
+      );
+      await act(async () => {
+        explorer.onOpenFile!(localFile(leftTabs[0]), true);
+      });
+      await vi.waitFor(() => expect(tabNames(0)).toContain(leftTabs[0]));
+      await click(named(columns()[0], '[role="tab"]', initialBoard.name));
+      await act(async () =>
+        named(columns()[1], '[role="tab"]', "исходный.sql").focus(),
+      );
+    }
+    await act(async () => {
+      void explorer.onOpenDocument?.(
+        { kind: "board", id: initialBoard.id },
+        false,
+        new AbortController().signal,
+        false,
+      );
+    });
+    const expectRightBoard = () => {
+      expect(columns()).toHaveLength(2);
+      expect(tabNames(0)).toEqual(leftTabs);
+      expect(tabNames(1)).toEqual([initialBoard.name]);
+      expect(JSON.parse(localStorage.getItem(key)!).focusedPane).toBe(columns()[1].dataset.pane);
+      expect(
+        columns()[1].querySelector('[role="tab"][aria-selected="true"]'),
+      ).not.toBeNull();
+    };
+    await vi.waitFor(expectRightBoard);
+    await reload();
+    await vi.waitFor(expectRightBoard);
+  },
+);
+
+it("replaces successive notebooks in one column when the first read is delayed", async () => {
+  const fallback = globalThis.fetch;
+  const middleRead = Promise.withResolvers<void>();
+  vi.stubGlobal("fetch", async (url: string, options?: RequestInit) => {
+    if (url === "/api/jupyter/connections" && options?.method === "POST") {
+      return Response.json({ id: "qa", kernels: [{ name: "python", displayName: "Python" }] });
+    }
+    if (url.startsWith("/api/jupyter/connections/qa/contents?")) {
+      const path = new URL(url, "http://example.test").searchParams.get("path")!;
+      if (path === "middle.ipynb") await middleRead.promise;
+      return Response.json({
+        type: "notebook", name: path, path, last_modified: "now",
+        content: { nbformat: 4, nbformat_minor: 5, metadata: {}, cells: [] },
+      });
+    }
+    return fallback(url, options);
+  });
+  const directory = () => (
+    explorer.remoteFiles!("", 0) as ReactElement<ComponentProps<typeof JupyterDirectory>>
+  ).props;
+  await act(async () => {
+    await directory().workspace.connect({ sshHost: "qa", baseUrl: "http://localhost:8888/" });
+  });
+  await act(async () => { directory().onOpenNotebook!("first.ipynb", false); });
+  await vi.waitFor(() => expect(tabNames(0)).toEqual(["first.ipynb"]));
+  await act(async () => {
+    directory().onOpenNotebook!("middle.ipynb", false);
+    directory().onOpenNotebook!("last.ipynb", false);
+  });
+  await act(async () => { middleRead.resolve(); });
+  await vi.waitFor(() => expect(tabNames(0)).toEqual(["last.ipynb"]));
+  expect(tabNames(1)).toEqual([initialBoard.name]);
 });

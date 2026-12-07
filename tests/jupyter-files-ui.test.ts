@@ -284,3 +284,79 @@ it("retains a deleted remote file's unsaved text for copying and blocks further 
     vi.mocked(api).mockReset();
   }
 });
+
+it("moves an open remote file with its draft intact and keeps it when opening another file fails", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const target = { connectionId, path };
+  const connection = {
+    id: connectionId,
+    kernels: [],
+    fileScope: "test-server",
+  };
+  const signal = new AbortController().signal;
+  vi.mocked(api).mockImplementation(async (url) => {
+    const requested = new URL(url, "http://local").searchParams.get("path");
+    if (requested === "missing.md") throw new Error("File not found");
+    if (requested !== path) throw new Error("Unexpected request " + url);
+    return {
+      kind: "text",
+      path,
+      name: "README",
+      content: "saved",
+      lastModified: "t1",
+      writable: true,
+    };
+  });
+
+  let remote!: ReturnType<typeof useJupyterFileTabs>;
+  function ExplorerWorkspace() {
+    remote = useJupyterFileTabs("test-workspace", connection);
+    return createElement(
+      Fragment,
+      null,
+      ...remote.tabs.map((tab) => remote.render(tab.id)),
+    );
+  }
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(ExplorerWorkspace)));
+    await act(async () => {
+      await remote.openFromExplorer(target, 0, signal);
+    });
+    const [opened] = remote.tabs;
+    expect(opened).toMatchObject({ column: 0, path, dirty: false });
+    expect(vi.mocked(api)).toHaveBeenCalledTimes(1);
+
+    const editor = host.querySelector("textarea")!;
+    await act(async () => {
+      editor.value = "unsaved draft";
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      expect(await remote.openFromExplorer(target, 1, signal)).toBe(opened.id);
+    });
+    const moved = { ...opened, column: 1, dirty: true };
+    expect(remote.tabs).toEqual([moved]);
+    expect(vi.mocked(api)).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await expect(
+        remote.openFromExplorer(
+          { connectionId, path: "missing.md" },
+          1,
+          signal,
+        ),
+      ).rejects.toThrow("File not found");
+    });
+    expect(vi.mocked(api)).toHaveBeenCalledTimes(2);
+    expect(remote.tabs).toEqual([moved]);
+    expect(host.querySelector("textarea")).toBe(editor);
+    expect(editor.value).toBe("unsaved draft");
+    expect(editor.readOnly).toBe(false);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+    vi.mocked(api).mockReset();
+  }
+});

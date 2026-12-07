@@ -617,7 +617,11 @@ describe("independent workspace panes on desktop", () => {
     );
     await settle();
     await act(async () =>
-      host.querySelector<HTMLButtonElement>(".jupyter-markdown-link")!.click(),
+      host
+        .querySelector<HTMLButtonElement>(".jupyter-markdown-link")!
+        .dispatchEvent(
+          new MouseEvent("click", { bubbles: true, altKey: true }),
+        ),
     );
     await settle();
     function tab(path: string) {

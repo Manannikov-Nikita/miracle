@@ -68,12 +68,12 @@ export default function Explorer({
   sourceViews?: Map<string, ExplorerSourceView>;
   onOpenConnections: () => void;
   onOpenDocument?: ProjectDocumentOpener;
-  onOpenSource: (q: QuerySource, run?: QueryRun) => void;
+  onOpenSource: (q: QuerySource, run?: QueryRun, append?: boolean) => void;
   queryRevision: number;
   onNotify: (m: string, t?: "error" | "success" | "info") => void;
   onClose?: () => void;
   workspaceId?: string;
-  onOpenFile?: (file: ProjectTextFile) => void;
+  onOpenFile?: (file: ProjectTextFile, append?: boolean) => void;
   onOpenFileBeside?: (file: ProjectTextFile) => void;
   revealNotebookMount?: number;
   remoteFiles?: (filter: string, level: number) => ReactNode;
@@ -319,7 +319,9 @@ export default function Explorer({
             onOpenDocument={onOpenDocument}
             remoteFiles={remoteFiles}
             revealNotebookMount={revealNotebookMount}
-            onOpenSource={onOpenSource}
+            onOpenSource={(source, append) =>
+              onOpenSource(source, undefined, append)
+            }
             onMoveFile={onMoveFile}
             onDeleteFile={onDeleteFile}
             onNotify={onNotify}

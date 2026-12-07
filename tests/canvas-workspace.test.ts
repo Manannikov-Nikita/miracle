@@ -51,6 +51,43 @@ function setup() {
 }
 
 describe("canvas destination routing", () => {
+  it("passes explicit search tab behavior without changing command navigation", async () => {
+    const calls: (boolean | undefined)[] = [];
+    const { handle } = setup();
+    const registry = new CanvasWorkspace({
+      onOpen: (_kind, _id, _signal, append) => {
+        calls.push(append);
+      },
+      onTransfer() {},
+    });
+    registry.register("board", { ...handle, openSearchResult: async () => {} });
+    for (const append of [false, true]) {
+      await registry.openSearchResult(
+        { kind: "board", id: "board", revision: 1 },
+        { append },
+      );
+    }
+    await registry.open("board", "board");
+    expect(calls).toEqual([false, true, undefined]);
+  });
+
+  it("requires a loaded document for replacement even if its empty panel is ready", async () => {
+    const { handle } = setup();
+    const registry = new CanvasWorkspace({
+      documentTabs: true,
+      onOpen() {},
+      onTransfer() {},
+    });
+    registry.register(
+      "board",
+      { ...handle, ready: () => true, destination: () => null },
+      "missing",
+    );
+    await expect(registry.waitForCanvas("board", "missing")).rejects.toThrow(
+      "документ",
+    );
+  });
+
   it("opens the correct canvas before navigating to a search result", async () => {
     const calls: string[] = [];
     const { handle } = setup();

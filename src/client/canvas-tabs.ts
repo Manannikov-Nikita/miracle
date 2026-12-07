@@ -136,15 +136,22 @@ export function removeCanvasTab(layout: CanvasTabs, id: string): CanvasTabs {
       tabs.filter((tab) => tab.slot === prior.slot).at(-1)?.id ?? null;
   return { ...layout, tabs, selected };
 }
-export function placeCreatedCanvasTab(
+export function placeCanvasDocument(
   view: PaneView,
   layout: CanvasTabs,
   doc: Pick<BoardSummary, "id" | "name">,
   kind: BoardKind,
   target?: Pane,
+  keepSplit = false,
 ) {
-  let slot = target ? targetCanvasSlot(view, target, kind) : kind;
-  const peer = orderedPanes(view).find((pane) => pane !== target);
+  const existing = layout.tabs.find((tab) => tab.id === doc.id)?.slot;
+  const group = target && panesInTabGroup(view, target);
+  let slot = kind;
+  if (existing && (!group || group.includes(existing))) slot = existing;
+  else if (target)
+    slot = isCanvasSlot(target) ? target : targetCanvasSlot(view, target, kind);
+  const columns = orderedPanes(view);
+  const peer = columns.find((pane) => pane !== target);
   if (
     peer &&
     canvasSlots.every((item) => panesInTabGroup(view, peer).includes(item))
@@ -162,11 +169,41 @@ export function placeCreatedCanvasTab(
       ),
     };
   }
+  const other = otherCanvasSlot(slot);
+  if (layout.library[other] === kind) {
+    // A pending library picks its last-used document on mount. An explicit
+    // choice in this column supersedes that pending selection.
+    const library = { ...layout.library };
+    delete library[other];
+    layout = {
+      ...layout,
+      library,
+      selected: {
+        ...layout.selected,
+        [other]:
+          layout.selected[other] ??
+          layout.tabs.find((tab) => tab.slot === other)?.id ??
+          null,
+      },
+    };
+  }
+  const nextLayout = putCanvasTab(layout, doc, kind, slot);
+  const nextView = target
+    ? placePaneTab(view, slot, target)
+    : { mode: slot, focusedPane: slot };
+  let visible = removeEmptyCanvasSlots(nextView, nextLayout);
+  if (keepSplit && columns.length === 2 && orderedPanes(visible).length === 1) {
+    // The source had no other tab to show. The unused editor group keeps the
+    // empty column available on the same side, including after a reload.
+    const spare = panesInTabGroup(visible, slot).includes("sql")
+      ? "secondary"
+      : "sql";
+    const edge = columns[0] === target ? "right" : "left";
+    visible = placePaneTab(visible, spare, slot, edge);
+  }
   return {
-    layout: putCanvasTab(layout, doc, kind, slot),
-    view: target
-      ? placePaneTab(view, slot, target)
-      : { mode: slot, focusedPane: slot },
+    layout: nextLayout,
+    view: { ...visible, focusedPane: slot },
   };
 }
 
