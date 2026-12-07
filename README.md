@@ -12,7 +12,9 @@ Miracle работает на вашем компьютере и открыва�
 
 **English:** Miracle is a personal local SQL workspace for ClickHouse and Trino. Run queries and turn result snapshots into charts, tables, and notes on boards and presentation slides. It serves a Russian-language browser interface on loopback, stores its workspace in SQLite, and ships with its own runtime.
 
-**В версии 0.18.3** новый SQL-запрос сразу сохраняется в файл проекта. Option/Alt + клик открывает дополнительную вкладку. Автодополнение Python использует выбранное ядро Jupyter, а вывод ячейки остаётся видимым при правке. [Что нового](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.18.3) · [Проверки 0.18.3](docs/release-validation.md).
+**В версии 0.18.4** Jupyter снова открывается по HTTP через SSH, если он слушает внутренний IP самого SSH-сервера. Работают прежние профили с IP или внутренним именем. [Что нового](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.18.4) · [Проверки 0.18.4](docs/release-validation.md).
+
+**В версии 0.18.3** новый SQL-запрос сразу сохраняется в файл проекта. Option/Alt + клик открывает дополнительную вкладку. Автодополнение Python использует выбранное ядро Jupyter, а вывод ячейки остаётся видимым при правке. [Что нового](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.18.3) · [Проверки 0.18.3](docs/release-validation-0.18.3-public.md).
 
 **В версии 0.18.2** сохранённые SQL-запросы, доски, презентации и каталог Jupyter открываются в одном дереве проекта. Пути к папкам можно менять в настройках. Перетащите файл в колонку, чтобы открыть его. Когда агент сохраняет изменения в ноутбуке, они появляются в открытой вкладке. [Что нового](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.18.2) · [Проверки 0.18.2](docs/release-validation-0.18.2-public.md).
 
@@ -60,7 +62,7 @@ Miracle работает на вашем компьютере и открыва�
 
 ## Установка
 
-Готовый установщик и архивы доступны в [стабильном выпуске 0.18.3](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.18.3). Команда ниже устанавливает последний стабильный выпуск.
+Готовый установщик и архивы доступны в [стабильном выпуске 0.18.4](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.18.4). Команда ниже устанавливает последний стабильный выпуск.
 
 macOS на Apple Silicon, GNU/Linux x64/ARM64 и Windows через терминал WSL 2:
 
@@ -113,7 +115,7 @@ miracle update --beta --check
 miracle update --beta
 ```
 
-Начиная с 0.18.2 стабильные выпуски используют схему SQLite 10. При обновлении с 0.18.2 до 0.18.3 схема сохраняется. Для предыдущих выпусков до 0.18.1 включительно храните отдельную резервную копию схемы 8. В 0.17.0 встроенный DuckDB выполняет вычисления в таблицах и SQL-запросы к выгрузкам Parquet в папке `exports`. Экспериментальные датасеты из беты 0.12.0-beta.1 используют схему 9. Таким проектам нужна отдельная beta-установка. Для работы в стабильной версии используйте копию проекта, сделанную до запуска беты. [Бета 0.12.0-beta.1](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.12.0-beta.1) · [Совместимость](docs/local-installation.md).
+Начиная с 0.18.2 стабильные выпуски используют схему SQLite 10. При обновлении с 0.18.3 до 0.18.4 схема сохраняется. Для предыдущих выпусков до 0.18.1 включительно храните отдельную резервную копию схемы 8. В 0.17.0 встроенный DuckDB выполняет вычисления в таблицах и SQL-запросы к выгрузкам Parquet в папке `exports`. Экспериментальные датасеты из беты 0.12.0-beta.1 используют схему 9. Таким проектам нужна отдельная beta-установка. Для работы в стабильной версии используйте копию проекта, сделанную до запуска беты. [Бета 0.12.0-beta.1](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.12.0-beta.1) · [Совместимость](docs/local-installation.md).
 
 ## Сохранность данных
 
