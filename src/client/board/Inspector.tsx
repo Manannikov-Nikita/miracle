@@ -76,6 +76,8 @@ export default function Inspector({
   const firstField = useRef<HTMLInputElement>(null);
   const panel = useRef<HTMLElement>(null);
   const showCardHeadings = !presentation && hasBoardCardHeading(node.data);
+  const showNameField =
+    !showCardHeadings && node.data.kind !== "shape" && node.data.kind !== "text";
   const tableView = isBoardTableCard(node.data);
   const source = node.data.kind === "result" ? result : undefined;
   const savedGrid = gridForBoardView(node, source, presentation);
@@ -212,7 +214,7 @@ export default function Inspector({
             ))}
           </div>
         )}
-        {!showCardHeadings && node.data.kind !== "shape" && (
+        {showNameField && (
           <label>
             Название
             <input

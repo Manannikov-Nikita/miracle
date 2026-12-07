@@ -3,6 +3,8 @@ import { act, createElement, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ProjectFileTree from "../src/client/components/ProjectFileTree";
+import { JupyterDirectory } from "../src/client/jupyter/JupyterDirectory";
+import type { NotebookWorkspace } from "../src/client/jupyter/useJupyterNotebook";
 import { api } from "../src/client/api";
 import type { ProjectTreeEntry } from "../src/shared/project-files";
 
@@ -385,4 +387,84 @@ it("moves a dragged folder but rejects a drop into its own subtree", async () =>
   await dispatch(row("archive"), "drop");
   expect(moved).toHaveBeenCalledWith({ path: "docs", directory: "archive" });
   expect(row("archive/docs/guide.md")).toBeTruthy();
+});
+
+it("confirms a remote file deletion in the mounted Jupyter tree and refreshes the listing", async () => {
+  const path = "remote note.txt";
+  let exists = true;
+  const remove = vi.fn(() => {
+    exists = false;
+  });
+  vi.mocked(api).mockImplementation(async (url, options) => {
+    const target = new URL(url, "http://localhost");
+    if (target.pathname === "/api/project/tree")
+      return {
+        path: "",
+        entries: target.searchParams.get("path")
+          ? []
+          : [
+              {
+                path: "notebooks",
+                name: "notebooks",
+                kind: "directory",
+                folderKinds: ["notebook"],
+              },
+            ],
+        truncated: false,
+      };
+    if (target.pathname.endsWith("/contents"))
+      return {
+        type: "directory",
+        content: exists
+          ? [
+              {
+                path,
+                name: path,
+                type: "file",
+                writable: true,
+                last_modified: "t1",
+              },
+            ]
+          : [],
+      };
+    expect(options?.method).toBe("DELETE");
+    expect(target.searchParams.get("path")).toBe(path);
+    expect(target.searchParams.get("expectedLastModified")).toBe("t1");
+    remove();
+    return { ok: true };
+  });
+  const workspace = {
+    connection: { id: "c", host: "lab" },
+    revision: 1,
+  } as NotebookWorkspace;
+  const onDeleted = vi.fn();
+  props = {
+    ...props,
+    revision: 1,
+    remoteFiles: (filter, level) =>
+      createElement(JupyterDirectory, {
+        workspace,
+        filter,
+        level,
+        onOpened: vi.fn(),
+        onOpenFile: vi.fn(),
+        onConnect: vi.fn(),
+        onDeleted,
+      }),
+  };
+  await render();
+  await click(row("notebooks"));
+  await context(row(path));
+  await click(menuItem("Удалить"));
+  expect(dialog().textContent).toContain(path);
+  expect(remove).not.toHaveBeenCalled();
+  await click(button("Отмена"));
+  expect(row(path)).toBeTruthy();
+  await context(row(path));
+  await click(menuItem("Удалить"));
+  await click(button("Удалить"));
+  expect(remove).toHaveBeenCalledOnce();
+  expect(onDeleted).toHaveBeenCalledWith({ connectionId: "c", path });
+  expect(container.querySelector('[title="remote note.txt"]')).toBeNull();
+  expect(deleted).not.toHaveBeenCalled();
 });

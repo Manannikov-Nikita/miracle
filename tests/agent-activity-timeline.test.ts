@@ -60,8 +60,11 @@ const render = async (status: AgentTurn["status"] = "running", id = "turn") => {
 const trigger = () =>
   host.querySelector<HTMLButtonElement>(".agent-activity-trigger")!;
 
-it("opens live steps inline and collapses when the turn finishes, allowing history to reopen", async () => {
+it("keeps live actions collapsed until requested, then collapses completed history", async () => {
   await render();
+  expect(trigger().getAttribute("aria-expanded")).toBe("false");
+  expect(host.querySelector("ol")).toBeNull();
+  await act(async () => trigger().click());
   expect(trigger().getAttribute("aria-expanded")).toBe("true");
   expect(host.querySelector("ol")).not.toBeNull();
   expect(host.querySelector('[role="dialog"]')).toBeNull();
@@ -76,20 +79,20 @@ it("opens live steps inline and collapses when the turn finishes, allowing histo
   expect(trigger().getAttribute("aria-expanded")).toBe("true");
 });
 
-it("preserves a manual collapse while work or waiting updates arrive and resets for another turn", async () => {
+it("preserves manual expansion while work or waiting updates arrive and collapses each new turn", async () => {
   await render();
   await act(async () => trigger().click());
   await render("waiting");
-  expect(trigger().getAttribute("aria-expanded")).toBe("false");
-  await render("running");
-  expect(trigger().getAttribute("aria-expanded")).toBe("false");
-  await render("running", "another");
   expect(trigger().getAttribute("aria-expanded")).toBe("true");
+  await render("running");
+  expect(trigger().getAttribute("aria-expanded")).toBe("true");
+  await render("running", "another");
+  expect(trigger().getAttribute("aria-expanded")).toBe("false");
 });
 
-it("starts waiting turns expanded and saved completed turns collapsed", async () => {
+it("starts waiting and saved completed turns collapsed", async () => {
   await render("waiting");
-  expect(trigger().getAttribute("aria-expanded")).toBe("true");
+  expect(trigger().getAttribute("aria-expanded")).toBe("false");
   await render("completed", "saved");
   expect(trigger().getAttribute("aria-expanded")).toBe("false");
 });
@@ -101,6 +104,8 @@ it("mounts raw event content only after opening one step's details", async () =>
     >,
   );
   await render();
+  expect(host.querySelectorAll(".agent-activity-step")).toHaveLength(0);
+  await act(async () => trigger().click());
   expect(host.querySelectorAll(".agent-activity-step")).toHaveLength(200);
   expect(host.querySelectorAll(".agent-activity-raw")).toHaveLength(0);
   expect(host.textContent).not.toContain("technical payload");
@@ -135,6 +140,7 @@ it("only links explicit HTTP sources and preserves text-only source chips", asyn
     },
   ] as ReturnType<typeof activityItems>);
   await render();
+  await act(async () => trigger().click());
   const links = host.querySelectorAll("a");
   expect(links).toHaveLength(1);
   expect(links[0].getAttribute("href")).toBe("https://example.com/docs");
@@ -150,6 +156,7 @@ it("explicitly labels failed, cancelled and unknown outcomes without claiming su
     step("unknown", "unknown"),
   ] as ReturnType<typeof activityItems>);
   await render();
+  await act(async () => trigger().click());
   expect(
     host.querySelector('[data-state="failed"] .agent-activity-step-state')!
       .textContent,
@@ -169,6 +176,7 @@ it("shows a non-counted ongoing status when completed actions are followed by mo
     step("done", "completed"),
   ] as ReturnType<typeof activityItems>);
   await render();
+  await act(async () => trigger().click());
   expect(trigger().textContent).toContain("1 действие");
   expect(host.querySelectorAll(".agent-activity-step")).toHaveLength(1);
   expect(host.querySelector(".agent-activity-current")!.textContent).toContain(

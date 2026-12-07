@@ -2,6 +2,8 @@ import type { BoardKind, BoardSummary } from "../shared/types";
 import {
   orderedPanes,
   panesInTabGroup,
+  placePaneTab,
+  setPaneVisible,
   type Pane,
   type PaneView,
 } from "./workspace-panes";
@@ -85,6 +87,17 @@ export function saveCanvasTabs(workspaceId: string, layout: CanvasTabs) {
     JSON.stringify({ version: 1, ...layout }),
   );
 }
+/** Older saved views can retain empty canvas slots as background tabs. */
+export function removeEmptyCanvasSlots(
+  view: PaneView,
+  layout: CanvasTabs,
+): PaneView {
+  for (const slot of canvasSlots) {
+    if (!layout.library[slot] && !layout.tabs.some((tab) => tab.slot === slot))
+      view = setPaneVisible(view, slot, false);
+  }
+  return view;
+}
 export function putCanvasTab(
   layout: CanvasTabs,
   document: Pick<BoardSummary, "id" | "name">,
@@ -123,6 +136,79 @@ export function removeCanvasTab(layout: CanvasTabs, id: string): CanvasTabs {
       tabs.filter((tab) => tab.slot === prior.slot).at(-1)?.id ?? null;
   return { ...layout, tabs, selected };
 }
+export function placeCanvasDocument(
+  view: PaneView,
+  layout: CanvasTabs,
+  doc: Pick<BoardSummary, "id" | "name">,
+  kind: BoardKind,
+  target?: Pane,
+  replaceId?: string,
+) {
+  const existing = layout.tabs.find((tab) => tab.id === doc.id)?.slot;
+  const group = target && panesInTabGroup(view, target);
+  const replaced = layout.tabs.find(
+    (tab) => tab.id === replaceId && group?.includes(tab.slot),
+  );
+  let slot = kind;
+  if (replaced) slot = replaced.slot;
+  else if (existing && (!group || group.includes(existing))) slot = existing;
+  else if (target)
+    slot = isCanvasSlot(target) ? target : targetCanvasSlot(view, target, kind);
+  const columns = orderedPanes(view);
+  const peer = columns.find((pane) => pane !== target);
+  if (
+    peer &&
+    canvasSlots.every((item) => panesInTabGroup(view, peer).includes(item))
+  ) {
+    // Older layouts can stack both canvas slots in the peer column. Keep its
+    // documents together when freeing the slot required by this column.
+    const retained = isCanvasSlot(peer)
+      ? peer
+      : panesInTabGroup(view, peer).find(isCanvasSlot)!;
+    slot = otherCanvasSlot(retained);
+    layout = {
+      ...layout,
+      tabs: layout.tabs.map((tab) =>
+        tab.slot === slot ? { ...tab, slot: retained } : tab,
+      ),
+    };
+  }
+  const other = otherCanvasSlot(slot);
+  if (layout.library[other] === kind) {
+    // A pending library picks its last-used document on mount. An explicit
+    // choice in this column supersedes that pending selection.
+    const library = { ...layout.library };
+    delete library[other];
+    layout = {
+      ...layout,
+      library,
+      selected: {
+        ...layout.selected,
+        [other]:
+          layout.selected[other] ??
+          layout.tabs.find((tab) => tab.slot === other)?.id ??
+          null,
+      },
+    };
+  }
+  let nextLayout = putCanvasTab(layout, doc, kind, slot);
+  if (replaced && replaced.id !== doc.id) {
+    const replacement = nextLayout.tabs.find((tab) => tab.id === doc.id)!;
+    const tabs = nextLayout.tabs
+      .filter((tab) => tab.id !== doc.id)
+      .map((tab) => (tab.id === replaced.id ? replacement : tab));
+    nextLayout = { ...removeCanvasTab(nextLayout, replaced.id), tabs };
+  }
+  const nextView = target
+    ? placePaneTab(view, slot, target)
+    : { mode: slot, focusedPane: slot };
+  const visible = removeEmptyCanvasSlots(nextView, nextLayout);
+  return {
+    layout: nextLayout,
+    view: { ...visible, focusedPane: slot },
+  };
+}
+
 export function targetCanvasSlot(
   view: PaneView,
   target: Pane,

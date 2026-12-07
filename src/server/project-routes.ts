@@ -45,8 +45,8 @@ export function registerProjectRoutes(
     const { path } = z
       .object({ path: z.string().max(4096).default("") })
       .parse(req.query);
-    store.documents?.ensureFolders();
-    const tree = await listProjectTree(store.context, path);
+    const pinnedDirectory = store.documents?.ensureFolders();
+    const tree = await listProjectTree(store.context, path, { pinnedDirectory });
     return store.documents?.describe(tree) ?? tree;
   });
   app.get("/api/project/document", async (req) => {
@@ -182,7 +182,7 @@ export function registerProjectRoutes(
   );
   app.get("/api/editor-documents/:id", async (req) => {
     need(req);
-    return store.editor(id(req));
+    return store.readEditor(id(req));
   });
   app.patch("/api/editor-documents/:id", async (req) => {
     need(req);

@@ -45,7 +45,7 @@ import {
   type Connection as FlowConnection,
   type ResizeParams,
 } from "@xyflow/react";
-import * as Dialog from "@radix-ui/react-dialog";
+import { BoardDocumentDialog, type BoardDialogAction } from "./BoardDocumentDialog";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
   ArrowCounterClockwise,
@@ -126,7 +126,6 @@ import {
   slideWork,
 } from "./agent-work";
 import { Select } from "../components/Select";
-import { ErrorBox } from "../components/UI";
 import { normalizeRotation } from "./shape-rotation";
 import type { ShapeTransformPatch } from "./ShapeTransformControls";
 import ArtifactNode, {
@@ -200,7 +199,7 @@ export { createResultNode } from "./model";
 export interface BoardWorkspaceProps {
   workspaceId: string;
   documentId?: string;
-  onOpenDocument?: (document: BoardSummary) => void;
+  onOpenDocument?: (document: BoardSummary, append?: boolean) => void;
   onDocumentChange?: (document: BoardSummary) => void;
   onDocumentsChanged?: (documents: BoardSummary[]) => void;
   onDocumentDeleted?: (kind: BoardKind, id: string) => void;
@@ -278,11 +277,11 @@ function Workspace({
       tabCallbacks.current.onDocumentDeleted?.(kind, documentId);
   }, [store.removed, documentId, kind]);
   useEffect(() => {
-    if (!store.loading)
+    if (!store.loading && (store.list.length || store.ready))
       tabCallbacks.current.onDocumentsChanged?.(
         store.list.map((item) => summary(item, kind)),
       );
-  }, [store.list, store.loading, kind]);
+  }, [store.list, store.loading, store.ready, kind]);
   const openCreated = (created: Board) => {
     tabCallbacks.current.onOpenDocument?.(summary(created, kind));
     return created;
@@ -576,12 +575,7 @@ function Workspace({
   );
   const conflictRef = useRef(store.conflict);
   conflictRef.current = store.conflict;
-  const [dialog, setDialog] = useState<
-    "new" | "rename" | "delete" | "copy" | null
-  >(null);
-  const [name, setName] = useState("");
-  const [dialogBusy, setDialogBusy] = useState(false);
-  const [dialogError, setDialogError] = useState<Error | null>(null);
+  const [dialog, setDialog] = useState<BoardDialogAction | null>(null);
   const boardMenuTrigger = useRef<HTMLButtonElement>(null);
   const dialogTrigger = useRef<HTMLElement | null>(null);
   const gesture = useRef<BoardDocument | null>(null);
@@ -985,10 +979,27 @@ function Workspace({
     setEditingEdge(null);
     if (initialViewport) void flow.setViewport(initialViewport);
     else if (board && !presentation) {
-      const frame = requestAnimationFrame(
-        () => void flow.fitView(boardFitOptions),
-      );
-      return () => cancelAnimationFrame(frame);
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      let fitted = false;
+      let observer: ResizeObserver | undefined;
+      const fitWhenVisible = () => {
+        if (fitted || !canvas.clientWidth || !canvas.clientHeight) return;
+        fitted = true;
+        observer?.disconnect();
+        void flow.fitView(boardFitOptions);
+      };
+      const frame = requestAnimationFrame(() => {
+        fitWhenVisible();
+        if (!fitted && typeof ResizeObserver !== "undefined") {
+          observer = new ResizeObserver(fitWhenVisible);
+          observer.observe(canvas);
+        }
+      });
+      return () => {
+        cancelAnimationFrame(frame);
+        observer?.disconnect();
+      };
     }
   }, [workspaceId, cameraId]);
   useEffect(() => {
@@ -1292,12 +1303,11 @@ function Workspace({
       slides.splice(b, 0, slide);
       return { document: { ...document, slides } };
     });
-  const createSlide = (duplicate = false, layout?: PresentationLayout) =>
+  const createSlide = (layout?: PresentationLayout, sourceId?: string) =>
     slideMutation((document) => {
-      const result =
-        duplicate && slideRef.current
-          ? duplicatePresentationSlide(document, slideRef.current)
-          : addPresentationSlide(document, layout);
+      const result = sourceId
+        ? duplicatePresentationSlide(document, sourceId)
+        : addPresentationSlide(document, layout);
       return { document: result.document, selection: result.slide.id };
     });
   const deleteSlide = (id: string) =>
@@ -1654,6 +1664,7 @@ function Workspace({
         : null;
     },
     ready: () => store.ready,
+    loading: () => store.loading,
     visible: () => !!visibleCanvasBounds(),
     insertResult: (result, destination, actionId) =>
       insertCanvasResult(result, destination, undefined, actionId),
@@ -1685,6 +1696,7 @@ function Workspace({
           createTool: (...args) => registryHandle.current!.createTool!(...args),
           destination: () => registryHandle.current!.destination(),
           ready: () => registryHandle.current!.ready!(),
+          loading: () => registryHandle.current!.loading!(),
           active: () => activeRef.current,
           visible: () => registryHandle.current!.visible!(),
           insertResult: (...args) =>
@@ -1702,7 +1714,7 @@ function Workspace({
   );
   useEffect(() => {
     registry?.changed();
-  }, [registry, store.ready, active, board?.id]);
+  }, [registry, store.ready, store.loading, active, board?.id]);
   const addResult = useCallback(
     async (result: ResultSet, position?: { x: number; y: number }) => {
       if (!editable) return;
@@ -2577,34 +2589,7 @@ function Workspace({
     trigger = document.activeElement as HTMLElement | null,
   ) => {
     dialogTrigger.current = trigger;
-    setName(
-      kind === "rename"
-        ? (board?.name ?? "")
-        : kind === "copy"
-          ? `${board?.name ?? canvasName} — копия`
-          : presentation
-            ? "Новая презентация"
-            : "Новая доска",
-    );
-    setDialogError(null);
     setDialog(kind);
-  };
-  const submit = async () => {
-    setDialogBusy(true);
-    setDialogError(null);
-    try {
-      if (dialog === "delete") await store.remove();
-      else if (!name.trim()) throw new Error("Введите название.");
-      else if (dialog === "rename") await store.rename(name.trim());
-      else if (dialog === "copy") {
-        openCreated(await store.create(name.trim(), board!.document));
-      } else openCreated(await store.create(name.trim()));
-      setDialog(null);
-    } catch (e) {
-      setDialogError(e instanceof Error ? e : new Error(String(e)));
-    } finally {
-      setDialogBusy(false);
-    }
   };
   const openNodeSource = useCallback(
     (id: string) => {
@@ -3106,8 +3091,8 @@ function Workspace({
             }
             work={slideWork(agentLocks, board.id, slide.id)}
             onSelect={selectSlide}
-            onAdd={(layout) => createSlide(false, layout)}
-            onDuplicate={() => createSlide(true)}
+            onAdd={(layout) => createSlide(layout)}
+            onDuplicate={(id) => createSlide(undefined, id)}
             onUpdate={updateSlide}
             onRemove={deleteSlide}
             onReorder={reorderSlide}
@@ -3584,7 +3569,11 @@ function Workspace({
                       {store.list.map((item) => (
                         <DropdownMenu.Item
                           key={item.id}
-                          onSelect={() => onOpenDocument(summary(item, kind))}
+                          onClick={(event) => {
+                            // Radix translates keyboard selection to a plain click.
+                            const append = event.altKey || (event.detail === 0 && altPressed.current);
+                            onOpenDocument(summary(item, kind), append);
+                          }}
                         >
                           {item.name}
                         </DropdownMenu.Item>
@@ -3735,7 +3724,7 @@ function Workspace({
                         </DropdownMenu.Item>
                         {presentation && (
                           <DropdownMenu.Item
-                            disabled={!store.ready || dialogBusy}
+                            disabled={!store.ready || !!dialog}
                             onSelect={() =>
                               openDialog("copy", boardMenuTrigger.current)
                             }
@@ -4059,115 +4048,28 @@ function Workspace({
           presenterWindow={show.presenterWindow}
         />
       )}
-      <Dialog.Root
-        open={!!dialog}
-        onOpenChange={(open) => {
-          if (!open && !dialogBusy) setDialog(null);
-        }}
-      >
-        <Dialog.Portal>
-          <Dialog.Overlay className="board-dialog-overlay" />
-          <Dialog.Content
-            className="board-dialog"
-            onCloseAutoFocus={(event) => {
-              if (dialogTrigger.current?.isConnected) {
-                event.preventDefault();
-                dialogTrigger.current.focus();
-              }
-            }}
-          >
-            <Dialog.Title>
-              {dialog === "delete"
-                ? presentation
-                  ? "Удалить презентацию?"
-                  : "Удалить доску?"
-                : dialog === "rename"
-                  ? presentation
-                    ? "Название презентации"
-                    : "Название доски"
-                  : dialog === "copy"
-                    ? "Копия вашего черновика"
-                    : presentation
-                      ? "Новая презентация"
-                      : "Новая доска"}
-            </Dialog.Title>
-            <Dialog.Description>
-              {dialog === "delete"
-                ? `${canvasName} «${board?.name}» будет удалена.`
-                : dialog === "copy"
-                  ? "Копия сохранит ваши блоки и закреплённые снимки."
-                  : `${canvasName} сохранится в вашей рабочей области.`}
-            </Dialog.Description>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void submit();
-              }}
-            >
-              {dialog !== "delete" && (
-                <label>
-                  Название
-                  <input
-                    autoFocus
-                    value={name}
-                    maxLength={200}
-                    onChange={(e) => setName(e.target.value)}
-                  />
-                </label>
-              )}
-              {dialogError && (
-                <ErrorBox
-                  error={dialogError}
-                  title={
-                    dialog === "delete"
-                      ? presentation
-                        ? "Не удалось удалить презентацию."
-                        : "Не удалось удалить доску."
-                      : dialog === "rename"
-                        ? presentation
-                          ? "Не удалось переименовать презентацию."
-                          : "Не удалось переименовать доску."
-                        : dialog === "copy"
-                          ? "Не удалось сохранить копию."
-                          : presentation
-                            ? "Не удалось создать презентацию."
-                            : "Не удалось создать доску."
-                  }
-                  hint={
-                    dialogError.message === "Введите название."
-                      ? "Введите название и сохраните документ."
-                      : dialog === "delete"
-                        ? "Повторите удаление. Если доска изменилась, закройте диалог и загрузите актуальную версию."
-                        : "Проверьте название и повторите сохранение."
-                  }
-                />
-              )}
-              <div className="board-dialog-actions">
-                <button
-                  type="button"
-                  disabled={dialogBusy}
-                  onClick={() => setDialog(null)}
-                >
-                  Отмена
-                </button>
-                <button
-                  type="submit"
-                  disabled={dialogBusy}
-                  className={
-                    dialog === "delete" ? "board-danger" : "board-primary"
-                  }
-                >
-                  {dialogBusy
-                    ? "Сохранение…"
-                    : dialog === "delete"
-                      ? "Удалить"
-                      : "Сохранить"}
-                </button>
-              </div>
-            </form>
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
+      {dialog && (
+        <BoardDocumentDialog
+          kind={kind}
+          dialog={dialog}
+          boardName={board?.name}
+          trigger={dialogTrigger.current}
+          onClose={() => setDialog(null)}
+          onSubmit={async (name, mutationId, initialDocument) => {
+            if (dialog === "delete") await store.remove();
+            else if (dialog === "rename") await store.rename(name);
+            else
+              openCreated(
+                await store.create(
+                  name,
+                  dialog === "copy" ? board!.document : initialDocument,
+                  false,
+                  mutationId,
+                ),
+              );
+          }}
+        />
+      )}
     </section>
   );
 }

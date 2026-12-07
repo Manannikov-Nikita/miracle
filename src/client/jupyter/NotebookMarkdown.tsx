@@ -2,6 +2,7 @@ import { memo, useEffect, useState } from "react";
 import Markdown, { defaultUrlTransform } from "react-markdown";
 import { BOARD_IMAGE_MIME_TYPES } from "../../shared/board-images";
 import { api } from "../api";
+import { fileOpenEvents } from "../file-open-events";
 import { markdownRehypePlugins, markdownRemarkPlugins } from "../markdown-math";
 import { NotebookTable } from "./NotebookTable";
 import { connectionPath } from "./useJupyterNotebook";
@@ -78,7 +79,7 @@ function RemoteImage({ endpoint, alt }: { endpoint: string; alt: string }) {
 export interface NotebookMarkdownLocation {
   path: string;
   connectionId: string;
-  onOpen: (path: string) => void;
+  onOpen: (path: string, append?: boolean) => void;
 }
 
 export const NotebookMarkdown = memo(function NotebookMarkdown({
@@ -142,7 +143,7 @@ export const NotebookMarkdown = memo(function NotebookMarkdown({
                   <button
                     type="button"
                     className="jupyter-markdown-link"
-                    onClick={() => onOpen(file)}
+                    {...fileOpenEvents((append) => onOpen(file, append))}
                   >
                     {children}
                   </button>

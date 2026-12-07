@@ -11,6 +11,7 @@ import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { JupyterService } from "../src/server/jupyter-service.js";
 import { buildApp } from "../src/server/app.js";
+import { loadKey, SecretBox } from "../src/server/secrets.js";
 
 const dirs: string[] = [];
 const apps: Awaited<ReturnType<typeof buildApp>>[] = [];
@@ -806,3 +807,45 @@ it("reopens a saved Jupyter profile after restart using only its ID and protects
     connect.mockRestore();
   }
 });
+
+it.each([
+  { decision: "clear", token: "", hasToken: false },
+  { decision: "replace", token: "replacement-test-token", hasToken: true },
+])(
+  "requires an explicit decision to $decision a legacy HTTP Jupyter token on upgrade",
+  async ({ token, hasToken }) => {
+    const s = await open();
+    const id = randomUUID();
+    const legacy = {
+      name: "Analysis",
+      sshHost: "analysis",
+      baseUrl: "http://legacy.example/user/me/",
+      token: "old-test-token",
+    };
+    const box = new SecretBox(loadKey(join(s.root, ".miracle"), false));
+    const key = "jupyter-profile:" + id;
+    const stored = box.encrypt(JSON.stringify(legacy));
+    s.app.miracle.db.query(
+      "INSERT INTO app_settings(key,value) VALUES(?1,?2)",
+      [key, stored],
+    );
+    const url = "/api/jupyter/profiles/" + id;
+    const updated = {
+      name: legacy.name,
+      sshHost: legacy.sshHost,
+      baseUrl: "https://legacy.example/user/me/",
+    };
+    const rejected = await s.request("PUT", url, updated);
+    expect(rejected.statusCode).toBe(400);
+    expect(rejected.json().error).toBe(
+      "Для нового адреса введите токен или удалите сохранённый.",
+    );
+    expect(
+      s.app.miracle.db.query("SELECT value FROM app_settings WHERE key=?1", [
+        key,
+      ]).rows[0].value,
+    ).toBe(stored);
+    const saved = await s.request("PUT", url, { ...updated, token });
+    expect(saved.json()).toEqual({ id, ...updated, hasToken });
+  },
+);

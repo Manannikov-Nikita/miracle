@@ -61,6 +61,10 @@ export const profileFields = z.object({
   command: z.string().trim().min(1).max(16384),
 });
 
+const editorRows = `SELECT e.*, p.path AS project_path FROM editor_documents e
+  LEFT JOIN project_documents p ON p.id=json_extract(e.document,'$.queryId')
+  AND json_type(e.document,'$.projectPath')='text'`;
+
 export class ProjectStore {
   documents?: import("./project-documents.js").ProjectDocuments;
   readonly events = new EventEmitter();
@@ -154,6 +158,9 @@ export class ProjectStore {
     });
     return withBoardTableTitles({ ...document, nodes });
   }
+  eventCursor(): number {
+    return Number(this.db.query("SELECT COALESCE(MAX(id),0) AS id FROM project_events").rows[0].id);
+  }
   since(after: number, limit = 500): ProjectEvent[] {
     return this.db
       .query("SELECT * FROM project_events WHERE id>?1 ORDER BY id LIMIT ?2", [
@@ -193,6 +200,7 @@ export class ProjectStore {
           const entityId = result?.id ?? scope.split(":")[1];
           if (entityId) this.documents?.retry(entityId);
         }
+        if (result?.projectPath && result.queryId) this.documents?.retry(result.queryId);
         return result as T;
       }
       const value = run();
@@ -203,28 +211,55 @@ export class ProjectStore {
       return value;
     });
   }
-  editors(): EditorDocument[] {
-    return this.db
-      .query("SELECT * FROM editor_documents ORDER BY rowid")
-      .rows.map((r) => ({
-        ...r.document,
-        id: r.id,
-        revision: r.revision,
-        updatedAt: r.updated_at,
-      }));
-  }
-  editor(id: string): EditorDocument {
-    const r = this.db.query("SELECT * FROM editor_documents WHERE id=?1", [id])
-      .rows[0];
-    if (!r) throw problem(404, "Документ редактора не найден");
+  private editorDocument(row: { document: EditorDocument; id: string; revision: number; updated_at: string; project_path?: string }): EditorDocument {
+    const doc = row.document;
     return {
-      ...r.document,
-      id: r.id,
-      revision: r.revision,
-      updatedAt: r.updated_at,
+      ...doc,
+      ...(row.project_path ? { projectPath: row.project_path } : {}),
+      id: row.id,
+      revision: row.revision,
+      updatedAt: row.updated_at,
     };
   }
-  createEditor(input: unknown): EditorDocument {
+  editors(): EditorDocument[] {
+    return this.db.query(editorRows + " ORDER BY e.rowid").rows.map((row) => this.editorDocument(row));
+  }
+  queryEditors(queryId: string): EditorDocument[] {
+    return this.db.query(editorRows + " WHERE json_extract(e.document,'$.queryId')=?1 ORDER BY e.rowid", [queryId])
+      .rows.map((row) => this.editorDocument(row));
+  }
+  bindQueryEditor(editorId: string, projectPath: string): EditorDocument {
+    this.work.write([{ kind: "editor", id: editorId }]);
+    const row = this.db.query(
+      "UPDATE editor_documents SET document=json_set(document,'$.projectPath',?2),revision=revision+1,updated_at=?3 WHERE id=?1 RETURNING *",
+      [editorId, projectPath, now()],
+    ).rows[0];
+    const editor = this.editorDocument(row);
+    this.publish("editor.updated", editorId, editor);
+    return editor;
+  }
+  editor(id: string): EditorDocument {
+    const row = this.db.query(editorRows + " WHERE e.id=?1", [id]).rows[0];
+    if (!row) throw problem(404, "Документ редактора не найден");
+    return this.editorDocument(row);
+  }
+  readEditor(id: string): EditorDocument {
+    const current = this.editor(id);
+    if (!current.projectPath || !current.queryId || !this.documents) return current;
+    this.documents.refresh(current.queryId);
+    return this.editor(id);
+  }
+  relocateQueryEditors(queryId: string, path: string) {
+    const moved = this.db.query(
+      `UPDATE editor_documents SET document=json_set(document,'$.projectPath',?2),
+        revision=revision+1,updated_at=?3 WHERE json_extract(document,'$.queryId')=?1
+        AND json_extract(document,'$.projectPath')<>?2 RETURNING *`,
+      [queryId, path, now()],
+    ).rows;
+    for (const row of moved)
+      this.publish("editor.updated", row.id, this.editorDocument(row));
+  }
+  createEditor(input: unknown, projectPath?: string): EditorDocument {
     const b = editorFields.extend({ id: z.uuid().optional() }).parse(input);
     const id = b.id || randomUUID();
     const { id: _, ...document } = b;
@@ -252,14 +287,14 @@ export class ProjectStore {
       }
       this.db.query(
         "INSERT INTO editor_documents(id,document,updated_at) VALUES(?1,?2,?3)",
-        [id, document, now()],
+        [id, { ...document, projectPath }, now()],
       );
       const result = this.editor(id);
       this.publish("editor.updated", id, result);
       return result;
     });
   }
-  updateEditor(id: string, input: unknown): EditorDocument {
+  updateEditor(id: string, input: unknown, fromQuery = false): EditorDocument {
     const b = editorFields
       .partial()
       .extend({
@@ -292,9 +327,19 @@ export class ProjectStore {
       for (const key of Object.keys(merged))
         if (merged[key] === null) delete merged[key];
       const document = editorFields.parse(merged);
+      if (current.projectPath && this.documents && !fromQuery) {
+        if (document.queryId !== current.queryId || document.queryRevision !== current.queryRevision)
+          throw problem(409, "Нельзя изменить привязку файла запроса.", "REVISION_CONFLICT");
+        document.queryRevision = this.documents.updateQueryEditor(current, document);
+      }
       this.db.query(
         "UPDATE editor_documents SET document=?2,revision=revision+1,updated_at=?3 WHERE id=?1",
-        [id, document, now()],
+        [id, {
+          ...document,
+          projectPath: current.projectPath && document.queryId
+            ? this.documents?.queryPath(document.queryId) ?? current.projectPath
+            : undefined,
+        }, now()],
       );
       const result = this.editor(id);
       this.publish("editor.updated", id, result);

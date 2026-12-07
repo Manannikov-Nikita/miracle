@@ -60,15 +60,15 @@ export default function ProjectFolderSettings() {
         <div>
           <h3>Папки проекта</h3>
           <p>
-            Пути отсчитываются от корня проекта. При смене папки Miracle
-            перенесёт в неё свои документы. В папке Jupyter отображаются файлы
-            подключённого сервера.
+            Пути задаются относительно корня проекта. Выбранные папки используются
+            для новых документов. Существующие файлы остаются на своих местах.
+            В папке Jupyter отображаются файлы подключённого сервера.
           </p>
         </div>
       </div>
       {folders ? (
         <form
-          className="query-export-settings"
+          className="project-folder-settings"
           onSubmit={save}
           aria-busy={saving}
         >

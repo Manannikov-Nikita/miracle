@@ -2,6 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
 import AgentChatView from "../src/client/agents/AgentChatView";
 import AgentHistory from "../src/client/agents/AgentHistory";
 import type { ComposerProps } from "../src/client/agents/AgentComposer";
@@ -324,4 +325,110 @@ it("keeps images-only steering on the send arrow", async () => {
   await act(async () => button.click());
   expect(send).toHaveBeenCalledOnce();
   expect(value.stop).not.toHaveBeenCalled();
+});
+
+it("keeps both profile names left-aligned and the selected checkmark on the right", async () => {
+  host.id = "agent-panel";
+  const value = state();
+  value.profiles.push({
+    ...value.profiles[0], id: "claude", name: "Claude local", provider: "claude",
+  });
+  await render(value);
+  const trigger = host.querySelector<HTMLElement>('[aria-label="Выбрать профиль агента"]')!;
+  await act(async () => trigger.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+  ));
+  const style = document.createElement("style");
+  style.textContent = readFileSync("src/client/agents/agents.css", "utf8");
+  host.append(style);
+
+  const options = [...host.querySelectorAll<HTMLElement>('[role="menuitemradio"]')];
+  expect(options.map((item) => item.getAttribute("aria-checked"))).toEqual(["true", "false"]);
+  for (const option of options) {
+    const label = option.querySelector(".agent-profile-option")!;
+    expect(getComputedStyle(label).marginLeft).not.toBe("auto");
+  }
+  const indicator = options[0].querySelector("svg")!.parentElement!;
+  expect(getComputedStyle(indicator).marginLeft).toBe("auto");
+});
+
+it("keeps activity behind the chat menu and opens subagents from the keyboard", async () => {
+  host.id = "agent-panel";
+  await render(state());
+  expect(host.querySelector('button[aria-label^="Саб-агенты"]')).toBeNull();
+  expect(host.querySelector('button[aria-label^="SQL:"]')).toBeNull();
+  const trigger = host.querySelector<HTMLButtonElement>(
+    '[aria-label="Действия чата"]',
+  )!;
+  await act(async () =>
+    trigger.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "ArrowDown",
+        bubbles: true,
+        cancelable: true,
+      }),
+    ),
+  );
+  const items = [...host.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+  expect(items.map((item) => item.textContent)).toEqual([
+    "Новый разговор",
+    "История чатов",
+    "Саб-агенты",
+    "SQL-запросы",
+  ]);
+  const agents = items.find((item) => item.textContent === "Саб-агенты")!;
+  await act(async () =>
+    agents.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        bubbles: true,
+        cancelable: true,
+      }),
+    ),
+  );
+  expect(host.querySelector('[role="dialog"]')?.textContent).toContain(
+    "В этой задаче нет сведений",
+  );
+  await act(async () =>
+    document.activeElement!.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      }),
+    ),
+  );
+  expect(host.querySelector('[role="dialog"]')).toBeNull();
+  await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
+});
+
+it("refits the same draft when the chat column narrows or widens", async () => {
+  const observers = new Map<Element, () => void>();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private callback: () => void) {}
+      observe(element: Element) {
+        observers.set(element, this.callback);
+      }
+      disconnect() {}
+    },
+  );
+  await render(state());
+  const form = host.querySelector("form")!;
+  const field = host.querySelector("textarea")!;
+  expect(field.rows).toBe(2);
+  let width = 300;
+  vi.spyOn(form, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(0, 0, width, 130),
+  );
+  Object.defineProperty(field, "scrollHeight", {
+    get: () => (width < 400 ? 140 : 72),
+  });
+  const resize = observers.get(form)!;
+  await act(async () => resize());
+  expect(field.style.height).toBe("140px");
+  width = 500;
+  await act(async () => resize());
+  expect(field.style.height).toBe("72px");
 });

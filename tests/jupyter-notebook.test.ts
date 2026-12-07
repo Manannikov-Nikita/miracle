@@ -323,6 +323,9 @@ describe("remote notebook lifecycle", () => {
       base + "/kernels/old",
       { method: "DELETE" },
     ]);
+    expect(
+      await state.complete("imp", 3, false, new AbortController().signal),
+    ).toBeNull();
     expect(state.document).toBe(snapshot);
     expect(state.dirty).toBe(true);
     expect(state.hasKernel).toBe(false);
@@ -503,13 +506,18 @@ describe("remote notebook lifecycle", () => {
     expect(saved.content.cells[1]).toMatchObject({
       source: "x = 2",
       execution_count: 2,
+      outputs: [],
     });
     expect(state.dirty).toBe(false);
   });
-  it("invalidates only changed code and removes its drag handle and saved pin source until re-execution", async () => {
+  it("keeps the previous run visible when source is edited, saved, and reloaded", async () => {
     await connect();
     const code = notebook.cells[1];
-    const executed = { ...code, execution_count: 7, outputs: png };
+    const outputs = [
+      { output_type: "stream", name: "stdout", text: "42 rows" },
+      ...png,
+    ];
+    const executed = { ...code, execution_count: 7, outputs };
     call.mockResolvedValueOnce({
       ...model,
       content: { ...notebook, cells: [notebook.cells[0], executed] },
@@ -517,14 +525,18 @@ describe("remote notebook lifecycle", () => {
     await act(async () => {
       await state.openNotebook(model.path);
     });
-    const output = () =>
-      renderToStaticMarkup(
+    function expectLastOutput() {
+      const rendered = renderToStaticMarkup(
         createElement(NotebookOutputs, {
           title: model.name,
           outputs: state.document!.content.cells[1].outputs ?? [],
         }),
       );
-    expect(output()).toContain('draggable="true"');
+      expect(rendered).toContain("42 rows");
+      expect(rendered).toContain("data:image/png;base64,cG5n");
+      expect(rendered).toContain('draggable="true"');
+    }
+    expectLastOutput();
     const originalText = Array.isArray(code.source)
       ? code.source.join("")
       : code.source;
@@ -541,18 +553,29 @@ describe("remote notebook lifecycle", () => {
     await act(async () => {
       state.editCell(1, "print(123)");
     });
-    expect(output()).not.toContain("draggable");
+    const edited = { source: "print(123)", execution_count: 7, outputs };
+    expect(state.document?.content.cells[1]).toMatchObject(edited);
+    expectLastOutput();
     call.mockResolvedValueOnce({ lastModified: "after-edit" });
     await act(async () => {
       await state.save();
     });
     const saved = JSON.parse(String(call.mock.lastCall?.[1]?.body));
-    expect(saved.content.cells[1]).toEqual({
-      ...executed,
-      source: "print(123)",
-      execution_count: null,
-      outputs: [],
+    expect(saved.content.cells[1]).toMatchObject(edited);
+    call.mockResolvedValueOnce({
+      ...model,
+      last_modified: "after-edit",
+      content: saved.content,
     });
+    await act(async () => {
+      await state.reloadRemote();
+    });
+    expect(call.mock.lastCall?.[0]).toBe(
+      base + "/contents?path=" + encodeURIComponent(model.path),
+    );
+    expect(state.document?.content.cells[1]).toMatchObject(edited);
+    expectLastOutput();
+    expect(state.dirty).toBe(false);
   });
 
   it("completes against the same selected kernel used to execute, without executing the edited text", async () => {
@@ -564,13 +587,13 @@ describe("remote notebook lifecycle", () => {
       cursorEnd: code.length,
     };
     const signal = new AbortController().signal;
-    expect(await state.complete(code, code.length, false, signal)).toBeNull();
+    expect(state.hasKernel).toBe(false);
     call
       .mockResolvedValueOnce({ id: "completer" })
       .mockResolvedValueOnce(reply);
     let response: unknown;
     await act(async () => {
-      response = await state.complete(code, code.length, true, signal);
+      response = await state.complete(code, code.length, false, signal);
     });
     expect(response).toEqual(reply);
     expect(call.mock.lastCall).toEqual([
@@ -590,6 +613,23 @@ describe("remote notebook lifecycle", () => {
       call.mock.calls.filter(([url]) => url.endsWith("/kernels")),
     ).toHaveLength(1);
     expect(call.mock.lastCall?.[0]).toBe(base + "/kernels/completer/execute");
+  });
+  it("keeps local editing available after a failed automatic start and retries on explicit completion", async () => {
+    await open();
+    const signal = new AbortController().signal;
+    call.mockRejectedValueOnce(new Error("Kernel unavailable"));
+    await expect(state.complete("pri", 3, false, signal)).rejects.toThrow(
+      "unavailable",
+    );
+    expect(await state.complete("prin", 4, false, signal)).toBeNull();
+    expect(
+      call.mock.calls.filter(([url]) => url.endsWith("/kernels")),
+    ).toHaveLength(1);
+    const reply = { matches: ["print_report"], cursorStart: 0, cursorEnd: 4 };
+    call.mockResolvedValueOnce({ id: "online" }).mockResolvedValueOnce(reply);
+    await act(async () => {
+      expect(await state.complete("prin", 4, true, signal)).toEqual(reply);
+    });
   });
   it("reflects agent saves in clean notebooks, preserves dirty code until explicit refresh, and invalidates the directory on creation", async () => {
     await open();

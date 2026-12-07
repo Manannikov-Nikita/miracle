@@ -5,6 +5,7 @@ import { lstat, open, readdir, type FileHandle } from "node:fs/promises";
 import { explorerPath } from "./project-files.js";
 import { join } from "node:path";
 import type { Cell, Column, QuerySource } from "../shared/types.js";
+import { DEFAULT_EXPORT_FOLDER } from "../shared/query-exports.js";
 import { LOCAL_DUCKDB_ID } from "../shared/local-duckdb.js";
 import type { EngineConnection, QueryLimits } from "./connectors.js";
 import { quoteIdentifier, quoteLiteral } from "./connectors.js";
@@ -12,7 +13,7 @@ import { normalizeTrinoSql } from "./sql.js";
 
 export const localDuckDBConnection = {
   id: LOCAL_DUCKDB_ID,
-  name: "DuckDB · файлы проекта",
+  name: "DuckDB",
   engine: "duckdb" as const,
   url: "",
   username: "",
@@ -33,7 +34,7 @@ function uniqueName(preferred: string, used: Set<string>) {
   used.add(name.toLowerCase());
   return name;
 }
-type FileContext = { projectRoot: string; dataDir: string };
+type FileContext = { projectRoot: string; dataDir: string; exportFolder?: string };
 type ProjectTable = {
   path: string;
   schema: string | null;
@@ -54,7 +55,8 @@ async function projectCatalog(context: FileContext, signal: AbortSignal) {
   ]);
   async function visit(relative: string) {
     signal.throwIfAborted();
-    const relativeDir = relative ? "exports/" + relative : "exports";
+    const root = context.exportFolder ?? DEFAULT_EXPORT_FOLDER;
+    const relativeDir = relative ? root + "/" + relative : root;
     let dir;
     try {
       dir = explorerPath(context, relativeDir, true);
@@ -148,6 +150,7 @@ export async function streamLocalDuckDB(
   ]);
   const context = {
     projectRoot: engine.projectRoot,
+    exportFolder: engine.exportFolder,
     dataDir: engine.dataDir ?? join(engine.projectRoot, ".miracle"),
   };
   const { files, schemas } = await projectCatalog(context, deadline);

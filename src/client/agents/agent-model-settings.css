@@ -5,12 +5,6 @@
   width: 280px;
   max-height: min(600px, var(--radix-dropdown-menu-content-available-height));
 }
-.agent-menu.agent-model-menu [role="menuitemradio"] > span:first-child {
-  margin-left: 0;
-}
-.agent-menu.agent-model-menu [role="menuitemradio"] > span + span:last-child {
-  margin-left: auto;
-}
 .agent-model-name {
   min-width: 0;
   overflow-wrap: anywhere;

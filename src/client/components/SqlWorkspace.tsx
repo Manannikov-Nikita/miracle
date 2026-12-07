@@ -1,8 +1,17 @@
 import { useSqlDocuments } from "./useSqlDocuments";
-import type { SqlWorkspaceProps as Props } from "./sql-workspace-types";
+import type {
+  SqlExplorerEditor,
+  SqlWorkspaceProps as Props,
+} from "./sql-workspace-types";
 import { createPortal } from "react-dom";
 import { SQL_TAB_DRAG_TYPE, type SqlColumnId } from "./sql-column-layout";
-import { useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import Editor, { loader, type OnMount } from "@monaco-editor/react";
 import * as monaco from "monaco-editor/editor/editor.api.js";
 import "monaco-editor/languages/definitions/sql/register.js";
@@ -14,7 +23,6 @@ import EditorWorker from "monaco-editor/editor/editor.worker.js?worker";
 import { Group, Panel, Separator, useGroupRef } from "react-resizable-panels";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
-  Columns,
   Rows,
   ArrowsOutSimple,
   ArrowsInSimple,
@@ -72,6 +80,7 @@ import { sqlStatementAt } from "../sql-statements";
 import SqlRelationColors from "./SqlRelationColors";
 import { attachSqlDiagnostics } from "../sql-diagnostics-controller";
 import { sqlCompletionInput, sqlSuggestions } from "../sql-completion";
+import { duckDBExportFolder } from "../../shared/query-exports";
 import { LOCAL_DUCKDB_ID } from "../../shared/local-duckdb";
 import {
   clickhouseSqlConfiguration,
@@ -149,11 +158,62 @@ function isEditorLayout(
 export default function SqlWorkspace(p: Props) {
   const [documents, setDocuments] = useState<EditorDocument[] | null>(null);
   const [error, setError] = useState("");
+  const explorer = useRef<SqlExplorerEditor | null>(null);
+  const waiting = useRef(new Set<() => void>());
+  const loadError = useRef("");
+  const wakeExplorer = useCallback(() => {
+    for (const ready of waiting.current) ready();
+  }, []);
+  const bindExplorer = useCallback(
+    (editor: SqlExplorerEditor | null) => {
+      explorer.current = editor;
+      if (editor) wakeExplorer();
+    },
+    [wakeExplorer],
+  );
+  useLayoutEffect(() => {
+    let registered = true;
+    p.onExplorerEditorChange?.({
+      active: (column) => explorer.current?.active(column),
+      close: (...args) =>
+        explorer.current?.close(...args) ?? Promise.resolve(false),
+      open: async (target, column, signal, replaceId) => {
+        if (!registered) return;
+        if (!explorer.current && !loadError.current && !signal?.aborted) {
+          await new Promise<void>((resolve) => {
+            const ready = () => {
+              waiting.current.delete(ready);
+              signal?.removeEventListener("abort", ready);
+              resolve();
+            };
+            waiting.current.add(ready);
+            signal?.addEventListener("abort", ready, { once: true });
+          });
+        }
+        if (!registered || signal?.aborted) return;
+        if (loadError.current) {
+          p.onNotify(loadError.current, "error");
+          return;
+        }
+        return explorer.current?.open(target, column, signal, replaceId);
+      },
+    });
+    return () => {
+      registered = false;
+      p.onExplorerEditorChange?.(null);
+      wakeExplorer();
+    };
+  }, [p.onExplorerEditorChange, p.onNotify, wakeExplorer]);
   const load = () => {
+    loadError.current = "";
     setError("");
     void loadEditorDocuments(p.workspaceId)
       .then(setDocuments)
-      .catch((e) => setError(describeError(e).details));
+      .catch((e) => {
+        loadError.current = describeError(e).details;
+        setError(loadError.current);
+        wakeExplorer();
+      });
   };
   useEffect(load, [p.workspaceId]);
   if (!documents) {
@@ -186,10 +246,32 @@ export default function SqlWorkspace(p: Props) {
       </>
     );
   }
-  return <LoadedSqlWorkspace {...p} documents={documents} />;
+  return (
+    <LoadedSqlWorkspace
+      {...p}
+      onExplorerEditorChange={bindExplorer}
+      documents={documents}
+    />
+  );
 }
 function LoadedSqlWorkspace(p: Props & { documents: EditorDocument[] }) {
   const shared = useSqlDocuments(p);
+  useLayoutEffect(() => {
+    p.onExplorerEditorChange?.(shared.explorerEditor);
+  });
+  useLayoutEffect(
+    () => () => p.onExplorerEditorChange?.(null),
+    [p.onExplorerEditorChange],
+  );
+  const documentCount = shared.sqlTabs.length + shared.textFiles.length;
+  const secondary = new Set(shared.placement.secondary);
+  const secondaryCount = shared.sqlTabs.filter((tab) => secondary.has(tab.id)).length +
+    shared.textFiles.filter((file) => secondary.has(file.id)).length;
+  const reportCount = p.columns?.onDocumentCountChange;
+  useLayoutEffect(() => {
+    reportCount?.(0, documentCount - secondaryCount);
+    reportCount?.(1, secondaryCount);
+  }, [reportCount, documentCount, secondaryCount]);
   const primary = <SqlColumn column={0} options={p} shared={shared} />;
   return (
     <>
@@ -219,7 +301,7 @@ function SqlColumn({
     modelPath,
     markdownSnapshots,
     files,
-    sqlRenameFiles,
+    readOnlyFiles,
     pathMutating,
     fileSaving,
     fileErrors,
@@ -241,7 +323,7 @@ function SqlColumn({
     acknowledge,
     completionMetadata,
     fileQueryActive,
-    appendTabs,
+    createQuery,
     track,
     removeEditorTab,
     closeProjectFile,
@@ -254,7 +336,6 @@ function SqlColumn({
     selectDocument,
     finishSearchReveal,
     focusRequest,
-    moveDocument,
     activeStorage,
   } = shared;
 
@@ -266,10 +347,6 @@ function SqlColumn({
   const sqlTabs = shared.sqlTabs.filter((t) => owns(t.id));
   const documentCount = sqlTabs.length + textFiles.length;
   const hasOpenDocuments = documentCount > 0;
-  const reportCount = p.columns?.onDocumentCountChange;
-  useEffect(() => {
-    reportCount?.(column, documentCount);
-  }, [reportCount, column, documentCount]);
   const activeId = placement.selected[column];
   const setActiveId = (id: string) => selectDocument(id, column);
   const searchReveal =
@@ -473,6 +550,7 @@ function SqlColumn({
     window.addEventListener("miracle:reset-layout", reset);
     return () => window.removeEventListener("miracle:reset-layout", reset);
   }, [group]);
+  const [resultActionsTarget, setResultActionsTarget] = useState<HTMLSpanElement | null>(null);
   const [resultExpanded, setResultExpanded] = useState(true);
   const [resultMaximized, setResultMaximized] = useState(false);
   const [cursor, setCursor] = useState({ lineNumber: 1, column: 1 });
@@ -899,13 +977,19 @@ function SqlColumn({
       void saveProjectFile(activeFile.id);
       return;
     }
+    if (activeRef.current.projectPath) {
+      void documentSync.sync
+        .flushEditor(id)
+        .catch((error) => p.onNotify(describeError(error).details, "error"));
+      return;
+    }
     setSaveName(activeRef.current.name);
     setSaveError("");
     setSaveOpen(true);
   };
   async function importFiles(files: FileList | null) {
     if (!visible || !activeRef.current.id || !files) return;
-    const added: Tab[] = [];
+    const added: string[] = [];
     for (const file of Array.from(files)) {
       if (!/\.sql$/i.test(file.name)) {
         p.onNotify(`Файл ${file.name}: нужен формат .sql`, "error");
@@ -915,18 +999,14 @@ function SqlColumn({
         p.onNotify(`Файл ${file.name} превышает 256 KiB`, "error");
         continue;
       }
-      added.push({
-        id: crypto.randomUUID(),
+      const id = await createQuery(column, {
         name: sqlFileName(file.name),
         sql: await file.text(),
         connectionId: p.activeConnectionId,
       });
+      if (id) added.push(id);
     }
-    if (added.length) {
-      appendTabs(added);
-      for (const tab of added) selectDocument(tab.id, column);
-      setActiveId(added[0].id);
-    }
+    if (added.length) setActiveId(added[0]);
     if (importInput.current) importInput.current.value = "";
   }
   function downloadFile() {
@@ -1099,25 +1179,17 @@ function SqlColumn({
     );
     event.dataTransfer.effectAllowed = "move";
   }
-  function adjacentAction(id: string, name: string) {
-    if (!p.columns) return null;
-    return (
-      <IconButton
-        label={`Открыть в соседней колонке: ${name}`}
-        onClick={() => moveDocument(id, column === 0 ? 1 : 0)}
-      >
-        <Columns size={13} />
-      </IconButton>
-    );
-  }
-  if (!hasOpenDocuments && !exportRequest && !p.columns) return null;
+  if (!visible && !hasOpenDocuments && !exportRequest && !p.columns)
+    return null;
   const tabHost = p.columns?.tabHosts?.[column];
   const selectedTabId = p.columns?.notebookActive?.[column]
     ? undefined
     : visibleId;
+  const showHeader = (doc: { id: string }) =>
+    !p.columns?.hiddenTabHeaders?.some((tab) => tab.group === column && tab.id === doc.id);
   const documentTabs = (
     <>
-      {sqlTabs.map((t) => {
+      {sqlTabs.filter(showHeader).map((t) => {
         const file = files.find((file) => file.id === t.id);
         const name = file?.name ?? t.name;
         return (
@@ -1129,7 +1201,7 @@ function SqlColumn({
             <button
               role="tab"
               aria-selected={t.id === selectedTabId}
-              title={file?.path ?? name}
+              title={file?.path ?? t.projectPath ?? name}
               draggable={Boolean(p.columns)}
               onDragStart={(event) => dragTab(event, t.id)}
               onClick={() => activateTab(t.id)}
@@ -1142,8 +1214,8 @@ function SqlColumn({
                 <i className="unsaved-dot" title="Личный черновик" />
               )}
             </button>
-            {adjacentAction(t.id, name)}
             <IconButton
+              data-close-tab
               label={`Закрыть вкладку ${name}`}
               disabled={
                 ["running", "cancelling", "paused"].includes(
@@ -1162,7 +1234,7 @@ function SqlColumn({
           </div>
         );
       })}
-      {textFiles.map((file) => (
+      {textFiles.filter(showHeader).map((file) => (
         <div
           className={`query-tab ${file.id === selectedTabId ? "active" : ""}${workForId(file.id) ? " agent-work-active" : ""}`}
           key={file.id}
@@ -1183,8 +1255,8 @@ function SqlColumn({
               <i className="unsaved-dot" title="Есть несохранённые изменения" />
             )}
           </button>
-          {adjacentAction(file.id, file.name)}
           <IconButton
+            data-close-tab
             label={`Закрыть вкладку ${file.name}`}
             disabled={fileSaving.has(file.id) || Boolean(workForId(file.id))}
             onClick={() => closeProjectFile(file)}
@@ -1245,6 +1317,12 @@ function SqlColumn({
             aria-label="Файлы и запросы"
           >
             {documentTabs}
+            <IconButton
+              label="Новый SQL-файл"
+              onClick={() => void createQuery(column)}
+            >
+              <Plus size={14} />
+            </IconButton>
           </div>
           <div className="sql-pane-controls">
             <IconButton
@@ -1304,6 +1382,7 @@ function SqlColumn({
       )}
       {exportRequest && (
         <SqlQueryExport
+          exportFolder={duckDBExportFolder(p.connections)}
           {...exportRequest}
           onClose={() => {
             setExportRequest(undefined);
@@ -1326,7 +1405,7 @@ function SqlColumn({
           file={activeTextFile}
           markdownSnapshots={markdownSnapshots.current}
           saving={fileSaving.has(activeTextFile.id)}
-          readOnly={sqlRenameFiles.has(activeTextFile.id)}
+          readOnly={readOnlyFiles.has(activeTextFile.id)}
           onChange={(content) =>
             shared.editTextFile(activeTextFile.id, content)
           }
@@ -1597,7 +1676,8 @@ function SqlColumn({
                       </div>
                     }
                     options={{
-                      readOnly: Boolean(activeWork),
+                      readOnly:
+                        Boolean(activeWork) || readOnlyFiles.has(active.id),
                       overflowWidgetsDomNode: editorOverlays,
                       fixedOverflowWidgets: true,
                       fontSize: 13,
@@ -1665,12 +1745,12 @@ function SqlColumn({
                     <Table size={15} />
                     <strong>Результат</strong>
                     {result && (
-                      <span className="count-badge">
-                        {result.rowCount.toLocaleString("ru-RU")}
+                      <span className="result-dimensions" title="Строки × столбцы">
+                        {result.rowCount.toLocaleString("ru-RU")}×{result.columns.length.toLocaleString("ru-RU")}
                       </span>
                     )}
                   </span>
-                  <div>
+                  <div className="result-table-actions">
                     {activeRun && (
                       <span className={`run-status ${activeRun.status}`}>
                         {running ? (
@@ -1698,6 +1778,7 @@ function SqlColumn({
                         {!activeRun.batch && <QueryDuration run={activeRun} />}
                       </span>
                     )}
+                    <span className="result-table-actions-slot" ref={setResultActionsTarget} />
                     {result && (
                       <IconButton
                         label={
@@ -1793,6 +1874,7 @@ function SqlColumn({
                   <ResultTable
                     key={result.id}
                     result={result}
+                    actionsTarget={resultActionsTarget}
                     onNotify={p.onNotify}
                   />
                 ) : !p.connections.length ? (

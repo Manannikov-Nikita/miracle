@@ -1,3 +1,4 @@
+import { requireSecureSqlTransport } from "./tlsTrust.js";
 import type { SnapshotFile } from "./snapshot-tables.js";
 import { clickhouseRequest } from "./clickhouseTransport.js";
 import { createTrinoTransport, type TrinoResponse } from "./trinoTransport.js";
@@ -24,6 +25,7 @@ import type {
 export interface EngineConnection extends Omit<ConnectionInput, "engine"> {
   engine: Engine;
   projectRoot?: string;
+  exportFolder?: string;
   dataDir?: string;
   snapshotFiles?: () => SnapshotFile[];
   password: string;
@@ -96,6 +98,7 @@ export function validateConnectionUrl(value: string) {
       "VALIDATION_ERROR",
       "url: URL должен быть http(s), без пароля и параметров",
     );
+  requireSecureSqlTransport(u);
   return u.href.replace(/\/$/, "");
 }
 async function checked(res: TrinoResponse, connection: EngineConnection) {

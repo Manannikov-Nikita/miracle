@@ -164,17 +164,17 @@ export default function AgentActivity({
   const key = turn
     ? turn.chatId + ":" + turn.id
     : messages[0]?.turnId || "history";
-  const [disclosure, setDisclosure] = useState({ key, active, open: active });
+  const [disclosure, setDisclosure] = useState({ key, active, open: false });
   const open =
     disclosure.key === key && disclosure.active === active
       ? disclosure.open
-      : active;
+      : false;
   const id = useId();
   useEffect(() => {
     setDisclosure((current) =>
       current.key === key && current.active === active
         ? current
-        : { key, active, open: active },
+        : { key, active, open: false },
     );
   }, [key, active]);
   const hasFailedAction = items.some((item) => item.state === "failed");

@@ -42,7 +42,7 @@ export function NotebookPane({
   workspace: NotebookWorkspace;
   active: boolean;
   focusOnOpen?: boolean;
-  onOpenNotebook?: (path: string) => void;
+  onOpenNotebook?: (path: string, append?: boolean) => void;
   searchNavigation?: NotebookSearchNavigation;
   onSearchHandled?: (requestId: string, missing: boolean) => void;
 }) {
@@ -157,7 +157,7 @@ interface NotebookCellsProps {
   workspace: NotebookWorkspace;
   onHelp: () => void;
   focusOnOpen: boolean;
-  onOpenNotebook?: (path: string) => void;
+  onOpenNotebook?: (path: string, append?: boolean) => void;
   searchNavigation?: NotebookSearchNavigation;
   onSearchHandled?: (requestId: string, missing: boolean) => void;
 }
@@ -216,12 +216,14 @@ function NotebookCells({
   const pendingDelete = useRef<{ key: string; time: number } | null>(null);
   const latest = useRef(workspace);
   latest.current = workspace;
+  const openNotebookHandler = useRef(onOpenNotebook);
+  openNotebookHandler.current = onOpenNotebook;
   const openLinkedNotebook = useCallback(
-    (path: string) => {
-      if (onOpenNotebook) onOpenNotebook(path);
+    (path: string, append?: boolean) => {
+      if (openNotebookHandler.current) openNotebookHandler.current(path, append);
       else void latest.current.openNotebook(path);
     },
-    [onOpenNotebook],
+    [],
   );
   const markdownLocation = {
     path: notebook.path,
@@ -654,6 +656,7 @@ function NotebookCells({
                 onRun={(mode) => void run(index, mode)}
                 onCommandMode={() => focus(index)}
                 onSplit={(position) => split(index, position)}
+                kernelGeneration={workspace.kernelGeneration}
                 onComplete={workspace.complete}
               />
             ) : showMarkdown ? (

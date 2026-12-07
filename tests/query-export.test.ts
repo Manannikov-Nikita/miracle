@@ -321,6 +321,67 @@ it("authenticates export requests and applies project settings independently of 
       payload,
     });
     expect(exported.statusCode, exported.body).toBe(201);
+    const settings = "/api/settings/query-exports";
+    const configure = (exportFolder: string) =>
+      app.inject({
+        method: "PUT",
+        url: settings,
+        headers,
+        payload: { maxRows: 10, maxBytes: 4096, exportFolder },
+      });
+    for (const unsafe of [
+      "../outside",
+      "/tmp",
+      ".miracle",
+      "node_modules/private",
+    ]) {
+      expect((await configure(unsafe)).statusCode).toBeGreaterThanOrEqual(400);
+    }
+    const configured = await configure("reports/warehouse");
+    expect(configured.statusCode, configured.body).toBe(200);
+    // Older clients update only the limits. They must keep the configured directory.
+    const limitsOnly = await app.inject({
+      method: "PUT",
+      url: settings,
+      headers,
+      payload: { maxRows: 10, maxBytes: 4096 },
+    });
+    expect(limitsOnly.json().exportFolder).toBe("reports/warehouse");
+    const connections = (
+      await app.inject({ url: "/api/connections", headers })
+    ).json();
+    expect(
+      connections.find((c: { id: string }) => c.id === LOCAL_DUCKDB_ID),
+    ).toMatchObject({ name: "DuckDB", exportFolder: "reports/warehouse" });
+    const second = await app.inject({ method: "POST", url, headers, payload });
+    expect(second.json()).toMatchObject({
+      path: "reports/warehouse/nested/test.parquet",
+    });
+    const table = await app.inject({
+      url: "/api/connections/" + LOCAL_DUCKDB_ID + "/local-table",
+      headers,
+      query: { path: second.json().path },
+    });
+    expect(table.json()).toEqual({ schema: "nested", name: "test" });
+    expect(
+      existsSync(join(ctx.projectRoot, "exports/nested/test.parquet")),
+    ).toBe(true);
+    const query = await app.inject({
+      method: "POST",
+      url,
+      headers,
+      payload: {
+        path: "next.parquet",
+        source: {
+          connectionId: LOCAL_DUCKDB_ID,
+          sql: "select * from nested.test",
+        },
+      },
+    });
+    expect(query.json()).toMatchObject({
+      path: "reports/warehouse/next.parquet",
+      rowCount: 3,
+    });
     expect(exported.json()).toEqual({
       path: "exports/nested/test.parquet",
       rowCount: 3,

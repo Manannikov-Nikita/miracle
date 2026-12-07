@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import AgentActivityRail from "../src/client/agents/AgentActivityRail";
+import AgentChatMenu from "../src/client/agents/AgentChatMenu";
 import { useAgentSqlActivity } from "../src/client/agents/useAgentSqlActivity";
 import { agentSubagents } from "../src/client/agents/agent-subagents";
 import {
@@ -44,6 +44,7 @@ const state = (extra: Partial<AgentChatState> = {}) =>
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   host = document.createElement("div");
+  host.id = "agent-panel";
   document.body.append(host);
   root = createRoot(host);
 });
@@ -54,6 +55,24 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+const trigger = () =>
+  host.querySelector<HTMLButtonElement>('[aria-label="Действия чата"]')!;
+async function openSection(label: "SQL-запросы" | "Саб-агенты") {
+  await act(async () =>
+    trigger().dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "ArrowDown",
+        bubbles: true,
+        cancelable: true,
+      }),
+    ),
+  );
+  const item = [
+    ...host.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  ].find((entry) => entry.textContent === label);
+  expect(item).toBeTruthy();
+  await act(async () => item!.click());
+}
 it("shows real date completion, keeps paused work separate, and opens details with keyboard dismissal", async () => {
   vi.stubGlobal(
     "fetch",
@@ -86,12 +105,14 @@ it("shows real date completion, keeps paused work separate, and opens details wi
     ),
   );
   await act(async () =>
-    root.render(createElement(AgentActivityRail, { state: state() })),
+    root.render(
+      createElement(AgentChatMenu, { onHistory: vi.fn(), state: state() }),
+    ),
   );
-  const trigger = host.querySelector<HTMLButtonElement>(
-    'button[aria-label="SQL: 2 активных, 1 на паузе"]',
-  )!;
-  expect(trigger).not.toBeNull();
+  expect(host.querySelector('[role="progressbar"]')).toBeNull();
+  expect(fetch).not.toHaveBeenCalled();
+  await openSection("SQL-запросы");
+  expect(host.textContent).toContain("Активных запросов: 2 · На паузе: 1");
   const progress = host.querySelector(
     '[role="progressbar"][aria-valuemax="10"]',
   );
@@ -99,12 +120,6 @@ it("shows real date completion, keeps paused work separate, and opens details wi
   expect(
     host.querySelectorAll(".agent-run-ring.is-indeterminate"),
   ).toHaveLength(1);
-  expect(
-    host.querySelectorAll(".agent-rail-rings .agent-rail-run"),
-  ).toHaveLength(2);
-  expect(host.querySelector(".agent-rail-rings .is-paused")).toBeNull();
-  expect(host.querySelector('[role="dialog"]')).toBeNull();
-  await act(async () => trigger.click());
   expect(host.querySelector('[role="dialog"]')?.textContent).toContain(
     "SELECT 'batch'",
   );
@@ -128,7 +143,7 @@ it("shows real date completion, keeps paused work separate, and opens details wi
     ),
   );
   expect(host.querySelector('[role="dialog"]')).toBeNull();
-  expect(document.activeElement).toBe(trigger);
+  await vi.waitFor(() => expect(document.activeElement).toBe(trigger()));
 });
 
 it("opens the chosen SQL run and closes details only after the editor accepts it", async () => {
@@ -145,16 +160,14 @@ it("opens the chosen SQL run and closes details only after the editor accepts it
   );
   await act(async () =>
     root.render(
-      createElement(AgentActivityRail, { state: state(), onOpenRun }),
+      createElement(AgentChatMenu, {
+        onHistory: vi.fn(),
+        state: state(),
+        onOpenRun,
+      }),
     ),
   );
-  await act(async () =>
-    host
-      .querySelector<HTMLButtonElement>(
-        'button[aria-label="SQL: 2 активных, 0 на паузе"]',
-      )!
-      .click(),
-  );
+  await openSection("SQL-запросы");
   const articles = host.querySelectorAll(".agent-rail-item");
   expect(articles[1].querySelector("code")?.textContent).toBe(
     "SELECT 'chosen'",
@@ -183,21 +196,14 @@ it("preserves active SQL after a poll fails and reports stale data instead of ze
     }),
   );
   await act(async () =>
-    root.render(createElement(AgentActivityRail, { state: state() })),
+    root.render(
+      createElement(AgentChatMenu, { onHistory: vi.fn(), state: state() }),
+    ),
   );
+  await openSection("SQL-запросы");
   fail = true;
   await act(async () => vi.advanceTimersByTimeAsync(1600));
-  expect(
-    host.querySelector('button[aria-label="SQL: 1 активных, 0 на паузе"]'),
-  ).not.toBeNull();
-  expect(
-    host.querySelector('[role="status"][aria-label="Нет связи"]'),
-  ).not.toBeNull();
-  await act(async () =>
-    host
-      .querySelector<HTMLButtonElement>('button[aria-label^="SQL:"]')!
-      .click(),
-  );
+  expect(host.textContent).toContain("Активных запросов: 1 · На паузе: 0");
   expect(host.textContent).toContain("Последние известные данные");
   expect(host.textContent).toContain("SELECT 'running'");
 });
@@ -211,15 +217,15 @@ it("does not claim zero activity when the server response is unavailable or malf
     ),
   );
   await act(async () =>
-    root.render(createElement(AgentActivityRail, { state: state() })),
+    root.render(
+      createElement(AgentChatMenu, { onHistory: vi.fn(), state: state() }),
+    ),
   );
-  expect(
-    host.querySelector('button[aria-label="SQL: данные недоступны"]'),
-  ).not.toBeNull();
-  expect(
-    host.querySelector('[role="status"][aria-label="Нет связи"]'),
-  ).not.toBeNull();
-  expect(host.textContent).not.toContain("Нет активных");
+  await openSection("SQL-запросы");
+  expect(host.querySelector('[role="status"]')?.textContent).toContain(
+    "Данные недоступны",
+  );
+  expect(host.textContent).not.toContain("Активных запросов: 0");
 });
 
 it("shows an empty state and only latest-turn child statuses without completing running children with their parent", async () => {
@@ -249,7 +255,8 @@ it("shows an empty state and only latest-turn child statuses without completing 
   });
   await act(async () =>
     root.render(
-      createElement(AgentActivityRail, {
+      createElement(AgentChatMenu, {
+        onHistory: vi.fn(),
         state: state({
           conversation: {
             chat: {
@@ -271,16 +278,9 @@ it("shows an empty state and only latest-turn child statuses without completing 
       }),
     ),
   );
-  expect(
-    host.querySelector('button[aria-label="SQL: 0 активных, 0 на паузе"]'),
-  ).not.toBeNull();
-  const trigger = host.querySelector<HTMLButtonElement>(
-    'button[aria-label="Саб-агенты: текущий статус неизвестен, 2 в последней задаче"]',
-  )!;
-  expect(trigger).not.toBeNull();
-  expect(trigger.textContent).toContain("—");
-  expect(host.textContent).not.toContain("Нет активных");
-  await act(async () => trigger.click());
+  await openSection("Саб-агенты");
+  expect(host.textContent).toContain("В последней задаче: 2");
+  expect(host.textContent).not.toContain("Активных:");
   expect(host.textContent).toContain("running-child");
   expect(host.textContent).toContain("Работает");
   expect(host.textContent).toContain("Завершён");
@@ -319,7 +319,8 @@ it("shows the board owner color beside managed workers in activity", async () =>
   }));
   await act(async () =>
     root.render(
-      createElement(AgentActivityRail, {
+      createElement(AgentChatMenu, {
+        onHistory: vi.fn(),
         state: state({
           active: turn,
           conversation: {
@@ -338,9 +339,7 @@ it("shows the board owner color beside managed workers in activity", async () =>
       }),
     ),
   );
-  await act(async () =>
-    host.querySelector<HTMLButtonElement>(".agent-rail-agents")!.click(),
-  );
+  await openSection("Саб-агенты");
   const names = [
     ...host.querySelectorAll<HTMLElement>(".agent-rail-child-name"),
   ];
@@ -361,15 +360,12 @@ it("does not report no subagents before the selected conversation has loaded", a
     vi.fn(async () => response([])),
   );
   await act(async () =>
-    root.render(createElement(AgentActivityRail, { state: state() })),
+    root.render(
+      createElement(AgentChatMenu, { onHistory: vi.fn(), state: state() }),
+    ),
   );
-  const trigger = host.querySelector<HTMLButtonElement>(
-    'button[aria-label="Саб-агенты: данные загружаются"]',
-  )!;
-  expect(trigger).not.toBeNull();
-  expect(trigger.textContent).toContain("—");
-  expect(host.textContent).not.toContain("Нет активных");
-  await act(async () => trigger.click());
+  await openSection("Саб-агенты");
+  expect(host.textContent).toContain("Загружаем сведения о саб-агентах");
   expect(host.textContent).not.toContain("В этой задаче нет сведений");
 });
 
@@ -393,21 +389,24 @@ it("ignores a delayed response from the previous chat and hydrates after reconne
         createElement(
           ProjectSyncContext.Provider,
           { value: project },
-          createElement(AgentActivityRail, { state: state({ selected }) }),
+          createElement(AgentChatMenu, {
+            onHistory: vi.fn(),
+            key: selected,
+            state: state({ selected }),
+          }),
         ),
       ),
     );
   await render("chat-a");
+  await openSection("SQL-запросы");
   await render("chat-b");
+  expect(host.querySelector('[role="dialog"]')).toBeNull();
+  await openSection("SQL-запросы");
   await act(async () => finishA(response([run("a")])));
-  expect(
-    host.querySelector('button[aria-label="SQL: 0 активных, 1 на паузе"]'),
-  ).not.toBeNull();
+  expect(host.textContent).toContain("Активных запросов: 0 · На паузе: 1");
   runsB = [];
   await act(async () => project.rehydrate());
-  expect(
-    host.querySelector('button[aria-label="SQL: 0 активных, 0 на паузе"]'),
-  ).not.toBeNull();
+  expect(host.textContent).toContain("Активных запросов: 0 · На паузе: 0");
 });
 
 it("polls owned work after the turn ends, stops once terminal, and never polls while closed", async () => {
@@ -437,7 +436,7 @@ it("polls owned work after the turn ends, stops once terminal, and never polls w
   expect(fetch).toHaveBeenCalledTimes(calls);
 });
 
-it("keeps paused batches in details while showing rings only during execution, including an external resume", async () => {
+it("keeps paused batches in details and reflects their execution status, including an external resume", async () => {
   vi.useFakeTimers();
   let serverRuns = [run("paused", "paused")];
   vi.stubGlobal(
@@ -445,26 +444,25 @@ it("keeps paused batches in details while showing rings only during execution, i
     vi.fn(async () => response(serverRuns)),
   );
   await act(async () =>
-    root.render(createElement(AgentActivityRail, { state: state() })),
+    root.render(
+      createElement(AgentChatMenu, { onHistory: vi.fn(), state: state() }),
+    ),
   );
+  await openSection("SQL-запросы");
+  expect(host.textContent).toContain("Активных запросов: 0 · На паузе: 1");
   expect(
-    host.querySelector('button[aria-label="SQL: 0 активных, 1 на паузе"]'),
-  ).not.toBeNull();
-  expect(
-    host.querySelectorAll(".agent-rail-rings .agent-rail-run"),
+    host.querySelectorAll(".agent-run-ring.is-indeterminate"),
   ).toHaveLength(0);
   serverRuns = [run("paused", "running")];
   await act(async () => vi.advanceTimersByTimeAsync(1600));
+  expect(host.textContent).toContain("Активных запросов: 1 · На паузе: 0");
   expect(
-    host.querySelector('button[aria-label="SQL: 1 активных, 0 на паузе"]'),
-  ).not.toBeNull();
-  expect(
-    host.querySelectorAll(".agent-rail-rings .agent-rail-run"),
+    host.querySelectorAll(".agent-run-ring.is-indeterminate"),
   ).toHaveLength(1);
   serverRuns = [run("paused", "completed")];
   await act(async () => vi.advanceTimersByTimeAsync(1600));
   expect(
-    host.querySelectorAll(".agent-rail-rings .agent-rail-run"),
+    host.querySelectorAll(".agent-run-ring.is-indeterminate"),
   ).toHaveLength(0);
 });
 
@@ -474,7 +472,8 @@ it("does not poll an idle selected chat just because another chat has an active 
   vi.stubGlobal("fetch", fetch);
   await act(async () =>
     root.render(
-      createElement(AgentActivityRail, {
+      createElement(AgentChatMenu, {
+        onHistory: vi.fn(),
         state: state({
           active: {
             id: "other-turn",
@@ -487,12 +486,11 @@ it("does not poll an idle selected chat just because another chat has an active 
       }),
     ),
   );
+  await openSection("SQL-запросы");
   const calls = fetch.mock.calls.length;
   await act(async () => vi.advanceTimersByTimeAsync(10000));
   expect(fetch).toHaveBeenCalledTimes(calls);
-  expect(
-    host.querySelector('button[aria-label="SQL: 0 активных, 0 на паузе"]'),
-  ).not.toBeNull();
+  expect(host.textContent).toContain("Активных запросов: 0 · На паузе: 0");
 });
 
 it("uses only the latest subagent snapshot for the selected turn and preserves actual child status", () => {

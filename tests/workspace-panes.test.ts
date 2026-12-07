@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import App from "../src/client/App";
 import { api } from "../src/client/api";
 import type { SqlSourceRequest } from "../src/client/components/SqlWorkspace";
+import type { SqlWorkspaceColumns } from "../src/client/components/sql-column-layout";
 import type { QueryRun } from "../src/shared/types";
 
 const captured = vi.hoisted(() => ({
@@ -48,14 +49,16 @@ vi.mock("../src/client/components/Explorer", async () => {
   };
 });
 vi.mock("../src/client/components/SqlWorkspace", async () => {
-  const { createElement, useState } = await import("react");
+  const { createElement, useEffect, useState } = await import("react");
   return {
     default: ({
+      columns,
       onCollapse,
       sourceToOpen,
       workspaceId,
       visible,
     }: {
+      columns: SqlWorkspaceColumns;
       onCollapse: () => void;
       sourceToOpen: SqlSourceRequest | null;
       workspaceId: string;
@@ -65,6 +68,11 @@ vi.mock("../src/client/components/SqlWorkspace", async () => {
       captured.workspaceId = workspaceId;
       captured.editorVisible = visible;
       const [sql, setSql] = useState("select 1");
+      const reportCount = columns.onDocumentCountChange;
+      useEffect(() => {
+        reportCount?.(0, 1);
+        reportCount?.(1, 0);
+      }, [workspaceId, reportCount]);
       return createElement(
         "section",
         { "data-testid": "sql-content" },
@@ -182,8 +190,6 @@ describe("independent workspace panes on desktop", () => {
   }
   function expectPanes(sql: boolean, board: boolean) {
     expect(captured.editorVisible).toBe(sql);
-    expect(button("Редактор").getAttribute("aria-pressed")).toBe(String(sql));
-    expect(button("Доска").getAttribute("aria-pressed")).toBe(String(board));
     expect(pane("sql").closest(".pane-host")?.hasAttribute("inert")).toBe(!sql);
     expect(pane("board").closest(".pane-host")?.hasAttribute("inert")).toBe(
       !board,
@@ -194,6 +200,51 @@ describe("independent workspace panes on desktop", () => {
   async function settle() {
     await act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
   }
+
+  it("scrolls overflowing column tabs with the wheel and releases gestures it cannot use", async () => {
+    await render("split");
+    const strip = pane("board")
+      .closest(".pane-host")!
+      .querySelector<HTMLElement>('[role="tablist"]')!;
+    const tab = strip.querySelector<HTMLElement>('[role="tab"]')!;
+    let contentWidth = 500;
+    Object.defineProperties(strip, {
+      clientWidth: { value: 200 },
+      scrollWidth: { get: () => contentWidth },
+    });
+    function wheel(init: WheelEventInit) {
+      const event = new WheelEvent("wheel", {
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      });
+      tab.dispatchEvent(event);
+      return event.defaultPrevented;
+    }
+
+    expect(wheel({ deltaY: 72 })).toBe(true);
+    expect(strip.scrollLeft).toBe(72);
+    expect(wheel({ deltaY: -24 })).toBe(true);
+    expect(strip.scrollLeft).toBe(48);
+    expect(wheel({ deltaY: 40, ctrlKey: true })).toBe(false);
+    expect(wheel({ deltaY: 40, shiftKey: true })).toBe(false);
+    expect(wheel({ deltaX: 36, deltaY: 2 })).toBe(false);
+    expect(strip.scrollLeft).toBe(48);
+
+    expect(wheel({ deltaY: 2, deltaMode: WheelEvent.DOM_DELTA_LINE })).toBe(true);
+    expect(strip.scrollLeft).toBe(80);
+    expect(wheel({ deltaY: 1, deltaMode: WheelEvent.DOM_DELTA_PAGE })).toBe(true);
+    expect(strip.scrollLeft).toBe(280);
+    expect(wheel({ deltaY: 40 })).toBe(true);
+    expect(strip.scrollLeft).toBe(300);
+    expect(wheel({ deltaY: 10 })).toBe(false);
+    expect(strip.scrollLeft).toBe(300);
+    strip.scrollLeft = 0;
+    expect(wheel({ deltaY: -10 })).toBe(false);
+    contentWidth = strip.clientWidth;
+    expect(wheel({ deltaY: 10 })).toBe(false);
+    expect(strip.scrollLeft).toBe(0);
+  });
 
   it("opens saved color settings from the bottom navigation group without resetting panes", async () => {
     await render("split");
@@ -229,6 +280,33 @@ describe("independent workspace panes on desktop", () => {
       }),
     );
     await act(async () => root.render(createElement(App)));
+    await settle();
+  }
+  function documentTab(name: string) {
+    const tab = [
+      ...host.querySelectorAll<HTMLElement>('.pane-host:not([inert]) [role="tab"]'),
+    ].find((button) => button.textContent?.trim() === name);
+    expect(tab, name).toBeDefined();
+    return tab!;
+  }
+  async function preset(name: string) {
+    await menuItems("Вид и раскладка");
+    const option = [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+    ].find((item) => item.textContent?.trim() === name);
+    expect(option, name).toBeDefined();
+    await act(async () => option!.click());
+    await settle();
+  }
+  async function hideColumn(name: "sql" | "board" | "presentation") {
+    const trigger = pane(name)
+      .closest(".pane-host")!
+      .querySelector<HTMLElement>('[aria-label^="Действия колонки"]')!;
+    const option = (await menuItems(trigger)).find(
+      (item) => item.textContent === "Скрыть колонку",
+    );
+    expect(option).toBeDefined();
+    await act(async () => option!.click());
     await settle();
   }
   async function click(label: string) {
@@ -277,7 +355,7 @@ describe("independent workspace panes on desktop", () => {
       ["/api/query-runs/agent%2Frun"],
     ]);
 
-    await click("Редактор");
+    await hideColumn("sql");
     const previousSource = captured.sourceToOpen;
     const failure = new Error("Запрос больше не доступен");
     vi.mocked(api).mockClear().mockRejectedValueOnce(failure);
@@ -295,52 +373,31 @@ describe("independent workspace panes on desktop", () => {
     ]);
   });
 
-  it("replaces the unfocused pane when opening a third and preserves all mounted workspaces", async () => {
+  it("switches between pane presets and preserves the mounted workspaces and focus", async () => {
     await render("split");
-    expect(button("Презентация").getAttribute("aria-pressed")).toBe("false");
     const sql = pane("sql");
     const board = pane("board");
     const presentation = pane("presentation");
-
+    await preset("Доска и презентация");
+    expectPanes(false, true);
     await act(async () => {
       board.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
     });
-    await click("Презентация");
-    expectPanes(false, true);
-    expect(button("Презентация").getAttribute("aria-pressed")).toBe("true");
     expect(board.dataset.active).toBe("true");
     expect(presentation.dataset.active).toBe("false");
-
     await act(async () => {
-      presentation.dispatchEvent(
-        new MouseEvent("pointerdown", { bubbles: true }),
-      );
+      presentation.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
     });
-    await click("Редактор");
-    expectPanes(true, false);
     expect(presentation.dataset.active).toBe("true");
     expect(board.dataset.active).toBe("false");
-    expect(presentation.closest(".pane-host")?.hasAttribute("inert")).toBe(
-      false,
-    );
-    expect(
-      sql.compareDocumentPosition(board) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(
-      board.compareDocumentPosition(presentation) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-
-    await click("Редактор");
-    expect(button("Доска").getAttribute("aria-pressed")).toBe("false");
-    expect(button("Презентация").getAttribute("aria-pressed")).toBe("true");
+    await preset("Редактор и презентация");
+    expectPanes(true, false);
+    expect(presentation.closest(".pane-host")!.hasAttribute("inert")).toBe(false);
+    await hideColumn("sql");
     expect(presentation.closest("[hidden]")).toBeNull();
-    await click("Презентация");
-    expect(presentation.closest(".pane-host")?.hasAttribute("inert")).toBe(
-      true,
-    );
+    await hideColumn("presentation");
     expect(presentation.closest("[hidden]")).not.toBeNull();
-    await click("Доска");
+    await preset("Только доска");
     expect(pane("sql")).toBe(sql);
     expect(pane("board")).toBe(board);
     expect(pane("presentation")).toBe(presentation);
@@ -379,29 +436,28 @@ describe("independent workspace panes on desktop", () => {
     });
   }
 
-  it("opens a window in an empty workspace and splits a single column from its edge", async () => {
+  it("restores canvases from the empty workspace and splits their grouped tabs at a column edge", async () => {
     await render("board");
-    await click("Доска");
-    await dragTo(
-      button("Доска"),
-      host.querySelector<HTMLElement>(".workbench-empty")!,
-    );
-    expectPanes(false, true);
+    await preset("Скрыть все панели");
+    expect(host.querySelector(".workbench-empty")).not.toBeNull();
+    await preset("Доска и презентация");
+    await dragTo(documentTab("План запуска"), pane("board"));
+    await act(async () => documentTab("Расходы").click());
     const column = pane("board").closest<HTMLElement>(".pane-host")!;
     vi.spyOn(column, "getBoundingClientRect").mockReturnValue(
       new DOMRect(100, 0, 800, 700),
     );
-    await dragTo(button("Презентация"), column, 870);
-    expect(
-      [...host.querySelectorAll<HTMLElement>(".pane-host:not([inert])")].map(
-        (node) => node.dataset.pane,
-      ),
-    ).toEqual(["board", "presentation"]);
+    await dragTo(documentTab("План запуска"), column, 870);
+    expect(documentTab("Расходы").closest(".pane-host")).not.toBe(
+      documentTab("План запуска").closest(".pane-host"),
+    );
+    expect(host.querySelectorAll(".pane-host:not([inert])")).toHaveLength(2);
   });
 
-  it("drags a hidden workspace window from its icon, switches peer tabs and restores the group", async () => {
+  it("groups open documents by dragging a tab, switches peers and restores the group", async () => {
     await render("split");
-    const trigger = button("Презентация");
+    await preset("Доска и презентация");
+    const trigger = documentTab("План запуска");
     expect(trigger.draggable).toBe(true);
     const board = pane("board");
     await dragTo(trigger, board);
@@ -617,7 +673,11 @@ describe("independent workspace panes on desktop", () => {
     );
     await settle();
     await act(async () =>
-      host.querySelector<HTMLButtonElement>(".jupyter-markdown-link")!.click(),
+      host
+        .querySelector<HTMLButtonElement>(".jupyter-markdown-link")!
+        .dispatchEvent(
+          new MouseEvent("click", { bubbles: true, altKey: true }),
+        ),
     );
     await settle();
     function tab(path: string) {
@@ -668,7 +728,7 @@ describe("independent workspace panes on desktop", () => {
         .mocked(api)
         .mock.calls.filter(([url]) => url.includes("path=second.ipynb")),
     ).toHaveLength(docReads);
-    await dragTo(button("Презентация"), cellBeforeMove);
+    await act(async () => documentTab("Расходы").click());
     expect(notebookBeforeMove.closest("[hidden]")).not.toBeNull();
     await act(async () => tab(paths[1]).click());
     expect(notebookBeforeMove.closest("[hidden]")).toBeNull();
@@ -690,14 +750,10 @@ describe("independent workspace panes on desktop", () => {
         (el) => el.dataset.pane,
       );
     expect(readOrder()).toEqual(["sql", "board"]);
-    const drag = new Event("drop", { bubbles: true, cancelable: true });
-    Object.defineProperty(drag, "dataTransfer", {
-      value: {
-        types: ["application/x-miracle-workspace-column"],
-        getData: () => "sql",
-      },
-    });
-    await act(async () => board.dispatchEvent(drag));
+    const grip = editor
+      .closest(".pane-host")!
+      .querySelector<HTMLElement>(".column-grip")!;
+    await dragTo(grip, board);
     expect(readOrder()).toEqual(["board", "sql"]);
     expect(pane("sql")).toBe(editor);
     expect(pane("board")).toBe(board);
@@ -739,33 +795,18 @@ describe("independent workspace panes on desktop", () => {
 
     await render("split");
     expect(size()).toBe(42);
-    await act(async () => {
-      pane("sql").dispatchEvent(
-        new MouseEvent("pointerdown", { bubbles: true }),
-      );
-    });
-    await click("Презентация");
+    await preset("Редактор и презентация");
     expect(size()).toBe(45);
     await resize();
     expect(size()).toBe(50);
-    await act(async () => {
-      pane("presentation").dispatchEvent(
-        new MouseEvent("pointerdown", { bubbles: true }),
-      );
-    });
-    await click("Доска");
+    await preset("Доска и презентация");
     expect(size()).toBe(50);
     await resize();
     expect(size()).toBe(55);
 
-    await click("Редактор");
+    await preset("Редактор и презентация");
     expect(size()).toBe(50);
-    await act(async () => {
-      pane("sql").dispatchEvent(
-        new MouseEvent("pointerdown", { bubbles: true }),
-      );
-    });
-    await click("Доска");
+    await preset("Редактор и доска");
     expect(size()).toBe(42);
     expect(JSON.parse(localStorage.getItem(layoutKey)!)).toEqual({
       sql: 42,
@@ -776,21 +817,16 @@ describe("independent workspace panes on desktop", () => {
     root = createRoot(host);
     await act(async () => root.render(createElement(App)));
     await settle();
-    await act(async () => {
-      pane("board").dispatchEvent(
-        new MouseEvent("pointerdown", { bubbles: true }),
-      );
-    });
-    await click("Презентация");
+    await preset("Доска и презентация");
     expect(size()).toBe(55);
   });
 
-  it("toggles only the requested pane and retains mounted editor state", async () => {
+  it("hides individual columns and retains mounted editor state across layout presets", async () => {
     await render("board");
     expectPanes(false, true);
     const sqlContent = pane("sql");
     const boardContent = pane("board");
-    await click("Редактор");
+    await preset("Редактор и доска");
     expectPanes(true, true);
 
     const input = host.querySelector<HTMLInputElement>(
@@ -803,13 +839,13 @@ describe("independent workspace panes on desktop", () => {
       )!.set!.call(input, "select 42");
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await click("Редактор");
+    await hideColumn("sql");
     expectPanes(false, true);
-    await click("Доска");
+    await hideColumn("board");
     expectPanes(false, false);
-    await click("Редактор");
+    await preset("Только редактор");
     expectPanes(true, false);
-    await click("Доска");
+    await preset("Редактор и доска");
     expectPanes(true, true);
     expect(pane("sql")).toBe(sqlContent);
     expect(pane("board")).toBe(boardContent);
@@ -818,7 +854,7 @@ describe("independent workspace panes on desktop", () => {
 
   it("persists both panes hidden and restores that state on reload", async () => {
     await render("board");
-    await click("Доска");
+    await preset("Скрыть все панели");
     expectPanes(false, false);
     expect(JSON.parse(localStorage.getItem(viewKey)!).paneMode).toBe("none");
     await act(async () => root.unmount());
@@ -826,19 +862,120 @@ describe("independent workspace panes on desktop", () => {
     await act(async () => root.render(createElement(App)));
     await settle();
     expectPanes(false, false);
-    await click("Доска");
+    await preset("Только доска");
     expectPanes(false, true);
   });
 
-  it("preserves the explorer when toggling panes and collapses only SQL from its header", async () => {
+  async function menuItems(label: string | HTMLElement) {
+    const trigger = typeof label === "string" ? button(label) : label;
+    await act(async () => {
+      trigger.focus();
+      trigger.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+  }
+
+  it("keeps the editor and board hidden when the user closes the last chat column after reload", async () => {
+    await render("split");
+    async function choose(menu: string, label: string) {
+      const item = (await menuItems(menu)).find(
+        (item) => item.textContent === label,
+      );
+      expect(item).toBeDefined();
+      await act(async () => item!.click());
+    }
+    const dock = () => choose("Вид и раскладка", "Открыть чат в колонке");
+    const undock = () =>
+      choose("Действия колонки: Чат с агентом", "Скрыть колонку");
+    const savedMode = () => JSON.parse(localStorage.getItem(viewKey)!).paneMode;
+    await dock();
+    expect(savedMode()).toBe("sql-chat");
+    await undock();
+    expect(savedMode()).toBe("split");
+    await dock();
+    await hideColumn("sql");
+    expect(savedMode()).toBe("chat");
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(createElement(App)));
+    await settle();
+    await undock();
+    expect(savedMode()).toBe("none");
+  });
+
+  it("drops empty canvas slots left in a previously saved tab group", async () => {
+    localStorage.setItem(
+      viewKey,
+      JSON.stringify({
+        paneMode: "sql",
+        focusedPane: "sql",
+        tabGroups: [["board", "sql"]],
+      }),
+    );
+    localStorage.setItem(
+      "miracle:canvas-tabs:pane-workspace",
+      JSON.stringify({
+        version: 1,
+        tabs: [],
+        selected: { board: null, presentation: null },
+        library: {},
+      }),
+    );
+    await act(async () => root.render(createElement(App)));
+    await settle();
+    expect(
+      JSON.parse(localStorage.getItem(viewKey)!).tabGroups,
+    ).toBeUndefined();
+    await hideColumn("sql");
+    expect(JSON.parse(localStorage.getItem(viewKey)!).paneMode).toBe("none");
+  });
+
+  it("restores only a deliberately maximized editor, even after a later close and reload", async () => {
+    await render("split");
+    const editorMenu = () => menuItems("Действия колонки: Редактор");
+    const expand = (await editorMenu()).find(
+      (item) => item.textContent === "Развернуть редактор",
+    );
+    expect(expand).toBeDefined();
+    await act(async () => expand!.click());
+    expectPanes(true, false);
+    const restore = (await editorMenu()).find(
+      (item) => item.textContent === "Вернуть колонки",
+    );
+    expect(restore).toBeDefined();
+    await act(async () => restore!.click());
+    expectPanes(true, true);
+
+    await hideColumn("board");
+    expectPanes(true, false);
+    for (const reload of [false, true]) {
+      if (reload) {
+        await act(async () => root.unmount());
+        root = createRoot(host);
+        await act(async () => root.render(createElement(App)));
+        await settle();
+      }
+      const labels = (await editorMenu()).map((item) => item.textContent);
+      expect(labels).not.toContain("Развернуть редактор");
+      expect(labels).not.toContain("Вернуть колонки");
+    }
+  });
+
+  it("preserves the desktop explorer across pane presets and closes only SQL from its header", async () => {
+    vi.stubGlobal("innerWidth", 1440);
     await render("sql");
-    await click("Источники данных");
     const explorer = host.querySelector('[aria-label="Test explorer"]');
     expect(explorer).not.toBeNull();
-    await click("Доска");
+    await preset("Редактор и доска");
     expectPanes(true, true);
     expect(host.querySelector('[aria-label="Test explorer"]')).toBe(explorer);
-    await click("Доска");
+    await hideColumn("board");
     expectPanes(true, false);
     const collapse = [...host.querySelectorAll("button")].find(
       (item) => item.textContent === "Collapse SQL",
@@ -847,8 +984,7 @@ describe("independent workspace panes on desktop", () => {
     await settle();
     expectPanes(false, false);
     expect(host.querySelector('[aria-label="Test explorer"]')).toBe(explorer);
-    await click("Редактор");
-    await click("Доска");
+    await preset("Редактор и доска");
     await act(async () => collapse.click());
     await settle();
     expectPanes(false, true);
@@ -875,11 +1011,11 @@ describe("independent workspace panes on desktop", () => {
       );
     });
     const expandedWidth = Number(separator()!.getAttribute("aria-valuenow"));
-    await click("Доска");
+    await preset("Редактор и доска");
     expect(
       Number(separator()!.getAttribute("aria-valuenow")),
     ).toBeLessThanOrEqual(1440 - 340 - 400 - 5);
-    await click("Доска");
+    await hideColumn("board");
     expect(Number(separator()!.getAttribute("aria-valuenow"))).toBe(
       expandedWidth,
     );

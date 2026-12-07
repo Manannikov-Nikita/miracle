@@ -9,7 +9,6 @@ import {
 import { IconButton, Modal } from "./UI";
 import ColorPicker from "../colors/ColorPicker";
 import ProjectFolderSettings from "./ProjectFolderSettings";
-import QueryExportSettingsForm from "./QueryExportSettings";
 import {
   MAX_SAVED_COLORS,
   useSavedColors,
@@ -24,7 +23,6 @@ import "../colors/color-settings.css";
 const sections = [
   { id: "colors", label: "Палитра" },
   { id: "sql", label: "SQL-редактор" },
-  { id: "general", label: "Общие" },
   { id: "project", label: "Проект" },
 ] as const;
 
@@ -143,7 +141,6 @@ export default function SettingsDialog({
       open={open}
       onOpenChange={onOpenChange}
       title="Настройки"
-      description="Личные настройки Miracle"
       className="color-settings"
       onCloseAutoFocus={(event) => {
         if (opener.current?.isConnected) {
@@ -155,6 +152,7 @@ export default function SettingsDialog({
       <div
         className="settings-tabs"
         role="tablist"
+        aria-orientation="vertical"
         aria-label="Разделы настроек"
       >
         {sections.map((tab, index) => (
@@ -169,6 +167,8 @@ export default function SettingsDialog({
             onClick={() => setSection(tab.id)}
             onKeyDown={(event) => {
               const next = {
+                ArrowDown: (index + 1) % sections.length,
+                ArrowUp: (index + sections.length - 1) % sections.length,
                 ArrowRight: (index + 1) % sections.length,
                 ArrowLeft: (index + sections.length - 1) % sections.length,
                 Home: 0,
@@ -199,15 +199,6 @@ export default function SettingsDialog({
         hidden={section !== "project"}
       >
         {open && section === "project" && <ProjectFolderSettings />}
-      </section>
-      <section
-        className="color-settings-section"
-        role="tabpanel"
-        id={`${id}-panel-general`}
-        aria-labelledby={`${id}-tab-general`}
-        hidden={section !== "general"}
-      >
-        {open && section === "general" && <QueryExportSettingsForm />}
       </section>
       <section
         className="color-settings-section"

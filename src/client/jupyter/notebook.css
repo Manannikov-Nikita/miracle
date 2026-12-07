@@ -22,16 +22,6 @@
   flex: 1;
   min-width: 0;
 }
-.jupyter-directory-entry > .icon-button {
-  flex: none;
-  width: 24px;
-  height: 24px;
-  opacity: 0;
-}
-.jupyter-directory-entry:hover > .icon-button,
-.jupyter-directory-entry:focus-within > .icon-button {
-  opacity: 1;
-}
 .jupyter-directory-toggle span {
   white-space: nowrap;
   overflow: hidden;

@@ -5,30 +5,24 @@ import {
   ChatCircle,
   Check,
   ClockCounterClockwise,
-  Code,
   Database,
   FolderSimple,
   GearSix,
   MagnifyingGlass,
   PlugsConnected,
-  Presentation,
   Question,
-  SquaresFour,
 } from "@phosphor-icons/react";
-import { startPaneTabDrag } from "./WorkspaceColumn";
 import type { ExplorerKind } from "./Explorer";
 import { Brand, IconButton } from "./UI";
-import { PANES_BY_MODE, type Pane, type PaneMode } from "../workspace-panes";
+import { PANES_BY_MODE, type PaneMode } from "../workspace-panes";
 
 export default function WorkspaceRail({
   mode,
-  visibleCanvasKinds,
   viewMode,
   explorer,
   connectionCount,
   gitControl,
   onSelectMode,
-  onTogglePane,
   onToggleExplorer,
   onResetLayout,
   onSwapColumns,
@@ -40,12 +34,10 @@ export default function WorkspaceRail({
 }: {
   mode: PaneMode;
   viewMode?: PaneMode | "";
-  visibleCanvasKinds?: ("board" | "presentation")[];
   explorer: ExplorerKind | null;
   connectionCount: number;
   gitControl?: ReactNode;
   onSelectMode: (mode: PaneMode) => void;
-  onTogglePane: (pane: Pane) => void;
   onToggleExplorer: (kind: ExplorerKind) => void;
   onResetLayout: () => void;
   onSwapColumns?: () => void;
@@ -145,36 +137,6 @@ export default function WorkspaceRail({
           <MagnifyingGlass size={21} />
         </IconButton>
       )}
-
-      <div
-        className="activity-group"
-        role="group"
-        aria-label="Переключение панелей"
-      >
-        {(
-          [
-            ["sql", "Редактор", Code],
-            ["board", "Доска", SquaresFour],
-            ["presentation", "Презентация", Presentation],
-          ] as const
-        ).map(([pane, label, Icon]) => (
-          <IconButton
-            key={pane}
-            draggable
-            onDragStart={(event) => startPaneTabDrag(event.dataTransfer, pane)}
-            label={label}
-            aria-pressed={
-              pane !== "sql" && visibleCanvasKinds
-                ? visibleCanvasKinds.includes(pane)
-                : PANES_BY_MODE[mode].includes(pane) ||
-                  (pane === "sql" && PANES_BY_MODE[mode].includes("secondary"))
-            }
-            onClick={() => onTogglePane(pane)}
-          >
-            <Icon size={21} />
-          </IconButton>
-        ))}
-      </div>
 
       <div className="activity-group" role="group" aria-label="Обозреватель">
         {(

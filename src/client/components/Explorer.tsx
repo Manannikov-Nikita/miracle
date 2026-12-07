@@ -29,6 +29,7 @@ import type { MetadataStore } from "../metadata-store";
 import SourceSchemaTree, { type ExplorerSourceView } from "./SourceSchemaTree";
 import SearchHighlight from "./SearchHighlight";
 import ProjectFileTree, { type ProjectDocumentOpener } from "./ProjectFileTree";
+import { duckDBExportFolder } from "../../shared/query-exports";
 import { LOCAL_DUCKDB_ID } from "../../shared/local-duckdb";
 import type { ProjectTextFile } from "../../shared/project-files";
 import type {
@@ -67,12 +68,12 @@ export default function Explorer({
   sourceViews?: Map<string, ExplorerSourceView>;
   onOpenConnections: () => void;
   onOpenDocument?: ProjectDocumentOpener;
-  onOpenSource: (q: QuerySource, run?: QueryRun) => void;
+  onOpenSource: (q: QuerySource, run?: QueryRun, append?: boolean) => void;
   queryRevision: number;
   onNotify: (m: string, t?: "error" | "success" | "info") => void;
   onClose?: () => void;
   workspaceId?: string;
-  onOpenFile?: (file: ProjectTextFile) => void;
+  onOpenFile?: (file: ProjectTextFile, append?: boolean) => void;
   onOpenFileBeside?: (file: ProjectTextFile) => void;
   revealNotebookMount?: number;
   remoteFiles?: (filter: string, level: number) => ReactNode;
@@ -309,6 +310,7 @@ export default function Explorer({
         )}
         {kind === "queries" && onOpenFile && (
           <ProjectFileTree
+            exportFolder={duckDBExportFolder(connections)}
             workspaceId={workspaceId}
             filter={filter}
             revision={treeRevision + fileRevision + queryRevision}
@@ -317,7 +319,9 @@ export default function Explorer({
             onOpenDocument={onOpenDocument}
             remoteFiles={remoteFiles}
             revealNotebookMount={revealNotebookMount}
-            onOpenSource={onOpenSource}
+            onOpenSource={(source, append) =>
+              onOpenSource(source, undefined, append)
+            }
             onMoveFile={onMoveFile}
             onDeleteFile={onDeleteFile}
             onNotify={onNotify}

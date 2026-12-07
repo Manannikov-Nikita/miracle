@@ -59,6 +59,7 @@ it("opens directly, persists workspace and JSON content across restart, and reje
   const s = await session(app);
   expect(s.body.workspaceId).toMatch(/^[a-f0-9-]{36}$/);
   expect(s.body.csrfToken).toHaveLength(43);
+  expect(s.body.eventCursor).toBe(0);
   expect(s.cookie).toContain("HttpOnly");
   expect(s.cookie).toContain("SameSite=Strict");
   const r = await app.inject({
@@ -73,6 +74,7 @@ it("opens directly, persists workspace and JSON content across restart, and reje
   app = await open(dataDir);
   const next = await session(app);
   expect(next.body.workspaceId).toBe(s.body.workspaceId);
+  expect(next.body.eventCursor).toBeGreaterThan(s.body.eventCursor);
   const got = await app.inject({
     url: `/api/boards/${board.id}`,
     headers: next.headers,

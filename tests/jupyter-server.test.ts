@@ -90,6 +90,30 @@ describe("remote Jupyter transport", () => {
     expect(args.slice(-2)).toEqual(["--", "alice@analytics"]);
     expect(args).not.toContain("TOKEN");
   });
+  it("keeps plaintext on the SSH server loopback and requires HTTPS for a separate Jupyter host", () => {
+    for (const host of [
+      "jupyter.example",
+      "10.1.1.1",
+      "127.0.0.1.example",
+      "[fd00::1]",
+    ])
+      expect(() => jupyterBaseUrl("http://" + host + ":8888/")).toThrow(
+        /HTTPS/,
+      );
+    for (const [host, target] of [
+      ["localhost", "127.0.0.1"],
+      ["127.0.0.2", "127.0.0.2"],
+      ["[::1]", "[::1]"],
+    ]) {
+      const input = {
+        sshHost: "jumphost",
+        baseUrl: "http://" + host + ":8888/",
+      };
+      expect(
+        sshForwardArgs(input, jupyterBaseUrl(input.baseUrl), "/tmp/tunnel"),
+      ).toContain("/tmp/tunnel:" + target + ":8888");
+    }
+  });
   it("treats file names as URL segments and rejects paths outside the Contents API", () => {
     expect(contentsPath("данные/a?b#c.ipynb")).toBe(
       "api/contents/%D0%B4%D0%B0%D0%BD%D0%BD%D1%8B%D0%B5/a%3Fb%23c.ipynb",
@@ -253,8 +277,25 @@ describe("remote kernel completion", () => {
       source.length,
       "session",
       new AbortController().signal,
+      Boolean(extra.items),
     );
     incoming.emit("open");
+    if (extra.items) {
+      expect(payload.header.msg_type).toBe("kernel_info_request");
+      const parent_header = { msg_id: payload.header.msg_id };
+      for (const [channelName, msg_type, content] of [
+        ["shell", "kernel_info_reply", {}],
+        ["iopub", "status", { execution_state: "idle" }],
+      ])
+        incoming.emit("message", {
+          data: JSON.stringify({
+            channel: channelName,
+            header: { msg_type },
+            parent_header,
+            content,
+          }),
+        });
+    }
     expect(payload.header.msg_type).toBe("complete_request");
     expect(payload.content).toEqual({
       code: source,

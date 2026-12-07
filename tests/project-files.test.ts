@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import {
+  listProjectTree,
   searchProjectFiles,
   validateProjectFiles,
 } from "../src/server/project-files";
@@ -129,5 +130,24 @@ it("keeps independent project roots separate and rejects references removed afte
   rmSync(selected);
   expect(() => validateProjectFiles(context(), ["first.txt"])).toThrow(
     /не найден|недоступен/,
+  );
+});
+
+it("includes the Jupyter mount in truncated listings and tolerates a disappeared or inaccessible mount", async () => {
+  for (const name of ["first", "other"]) file(name + "/data");
+  const first = (await listProjectTree(context(), "", { maxEntries: 1 }))
+    .entries[0]?.path;
+  const mount = first === "first" ? "other" : "first";
+  const read = () =>
+    listProjectTree(context(), "", {
+      maxEntries: 1,
+      pinnedDirectory: mount + "/lab",
+    });
+  expect((await read()).entries.map((entry) => entry.path)).toEqual([mount]);
+  rmSync(join(project, mount), { recursive: true });
+  expect(await read()).toMatchObject({ truncated: true });
+  symlinkSync(dataDir, join(project, mount));
+  expect((await read()).entries.map((entry) => entry.path)).not.toContain(
+    mount,
   );
 });

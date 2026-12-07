@@ -1,5 +1,8 @@
 import {
+  createElement,
+  useEffect,
   useMemo,
+  useState,
   useRef,
   useReducer,
   type Dispatch,
@@ -7,13 +10,17 @@ import {
 } from "react";
 import type { BoardKind, BoardSummary } from "../shared/types";
 import { api } from "./api";
+import { BoardDocumentDialog } from "./board/BoardDocumentDialog";
+import { createCanvasDocument } from "./board/create-canvas-document";
 import {
   canvasSlots,
   isCanvasSlot,
   otherCanvasSlot,
+  placeCanvasDocument,
   putCanvasTab,
   readCanvasTabs,
   removeCanvasTab,
+  removeEmptyCanvasSlots,
   saveCanvasTabs,
   targetCanvasSlot,
   type CanvasSlot,
@@ -36,16 +43,33 @@ export function useCanvasTabs(
   workspaceId: string,
   view: PaneView,
   setView: Dispatch<SetStateAction<PaneView>>,
+  selectCreatedInColumn: (column: 0 | 1, select: () => void) => void | Promise<void>,
 ) {
   const scope = useMemo(
     () => ({
       layout: readCanvasTabs(workspaceId),
       catalog: new Map<BoardKind, BoardSummary[]>(),
+      preparing: new Set<CanvasTab>(),
     }),
     [workspaceId],
   );
-  const latestScope = useRef(scope);
+  const latestScope = useRef<typeof scope | null>(scope);
   latestScope.current = scope;
+  useEffect(() => {
+    latestScope.current = scope;
+    return () => {
+      if (latestScope.current === scope) latestScope.current = null;
+    };
+  }, [scope]);
+  const latestView = useRef(view);
+  latestView.current = view;
+  const [creating, setCreating] = useState<{
+    scope: typeof scope;
+    kind: BoardKind;
+    pane: Pane;
+    column: number;
+    trigger?: HTMLElement | null;
+  } | null>(null);
   const [, refresh] = useReducer((n: number) => n + 1, 0);
   const persist = (layout: CanvasTabs) => {
     if (layout === scope.layout || latestScope.current !== scope) return;
@@ -99,6 +123,67 @@ export function useCanvasTabs(
     persist(putCanvasTab(scope.layout, doc, kind, slot));
     show(slot);
   }
+  function placeDocument(
+    doc: Pick<BoardSummary, "id" | "name">,
+    kind: BoardKind,
+    target?: Pane,
+    replaceId?: string,
+  ) {
+    const next = placeCanvasDocument(
+      latestView.current,
+      scope.layout,
+      doc,
+      kind,
+      target,
+      replaceId,
+    );
+    persist(next.layout);
+    latestView.current = next.view;
+    setView(next.view);
+  }
+  function create(kind: BoardKind, pane: Pane, trigger?: HTMLElement | null) {
+    setCreating((pending) =>
+      pending?.scope === scope
+        ? pending
+        : { scope, kind, pane, column: visible.indexOf(pane), trigger },
+    );
+  }
+  function openCreated(
+    doc: Pick<BoardSummary, "id" | "name">,
+    kind: BoardKind,
+    pane: Pane,
+    originalColumn = 0,
+  ) {
+    if (latestScope.current !== scope) return;
+    const view = latestView.current;
+    const panes = orderedPanes(view);
+    const target = panes.find((active) => panesInTabGroup(view, active).includes(pane))
+      ?? panes[originalColumn] ?? panes[0];
+    const column = target && panes.indexOf(target) === 1 ? 1 : 0;
+    return selectCreatedInColumn(column, () => {
+      if (latestScope.current !== scope) return;
+      const current = orderedPanes(latestView.current);
+      placeDocument(doc, kind, current[column] ?? current[0]);
+    });
+  }
+  const createDialog =
+    creating?.scope === scope &&
+    createElement(BoardDocumentDialog, {
+      kind: creating.kind,
+      dialog: "new",
+      trigger: creating.trigger,
+      onClose: () =>
+        setCreating((current) => (current === creating ? null : current)),
+      onSubmit: async (name, mutationId, initialDocument) => {
+        const doc = await createCanvasDocument(
+          creating.kind,
+          name,
+          initialDocument,
+          mutationId,
+        );
+        await openCreated(doc, creating.kind, creating.pane, creating.column);
+      },
+    });
   function changed(
     doc: BoardSummary,
     kind: BoardKind,
@@ -108,6 +193,11 @@ export function useCanvasTabs(
     const layout = scope.layout;
     if (pinned) {
       const tab = layout.tabs.find((item) => item.id === pinned);
+      if (!tab && doc.id === pinned) {
+        for (const pending of scope.preparing) {
+          if (pending.id === pinned) pending.name = doc.name;
+        }
+      }
       if (tab && doc.id === pinned && tab.name !== doc.name)
         persist({
           ...layout,
@@ -133,6 +223,76 @@ export function useCanvasTabs(
       selected: { ...layout.selected, [slot]: null },
     });
   }
+  async function lookupDocument(
+    kind: BoardKind,
+    id: string,
+    signal?: AbortSignal,
+  ) {
+    const cached = scope.catalog.get(kind)?.find((item) => item.id === id);
+    if (cached) return cached;
+    const list = await api<BoardSummary[]>(
+      kind === "board" ? "/api/boards" : "/api/boards?kind=presentation",
+      { signal },
+    );
+    assertCurrent(signal);
+    const doc = list.find((item) => item.id === id);
+    if (!doc) throw new Error("Документ больше не доступен.");
+    return doc;
+  }
+  function assertCurrent(signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    if (scope !== latestScope.current)
+      throw new DOMException("Рабочая область изменилась.", "AbortError");
+  }
+  async function openInColumn(
+    kind: BoardKind,
+    id: string,
+    column: 0 | 1,
+    signal?: AbortSignal,
+    waitForCanvas?: (
+      kind: BoardKind,
+      id: string,
+      signal?: AbortSignal,
+    ) => Promise<void>,
+    replaceId?: string,
+    onReveal?: () => void,
+  ) {
+    assertCurrent(signal);
+    const tab = scope.layout.tabs.find(
+      (item) => item.id === id && item.kind === kind,
+    );
+    const doc = tab ?? (await lookupDocument(kind, id, signal));
+    assertCurrent(signal);
+    // Each pending open holds the background body until that request completes.
+    // The tab strip and persisted layout still contain only committed documents.
+    const pending =
+      !tab && waitForCanvas
+        ? { id, name: doc.name, kind, slot: kind }
+        : undefined;
+    if (pending) {
+      scope.preparing.add(pending);
+      refresh();
+    }
+    try {
+      if (waitForCanvas) {
+        await waitForCanvas(kind, id, signal);
+        assertCurrent(signal);
+      }
+      const panes = orderedPanes(latestView.current);
+      placeDocument(
+        pending ?? doc,
+        kind,
+        panes[column] ?? panes[0],
+        replaceId,
+      );
+      onReveal?.();
+    } finally {
+      if (pending) {
+        scope.preparing.delete(pending);
+        if (scope === latestScope.current) refresh();
+      }
+    }
+  }
   async function open(
     kind: BoardKind,
     id?: string,
@@ -148,18 +308,8 @@ export function useCanvasTabs(
       if (placement) drop(kind, placement.pane, placement.edge, tab);
       else openDocument(tab, kind, tab.slot);
     } else if (id) {
-      let doc = scope.catalog.get(kind)?.find((item) => item.id === id);
-      if (!doc) {
-        const list = await api<BoardSummary[]>(
-          kind === "board" ? "/api/boards" : "/api/boards?kind=presentation",
-          { signal },
-        );
-        signal?.throwIfAborted();
-        if (scope !== latestScope.current)
-          throw new DOMException("Рабочая область изменилась.", "AbortError");
-        doc = list.find((item) => item.id === id);
-      }
-      if (!doc) throw new Error("Документ больше не доступен.");
+      const doc = await lookupDocument(kind, id, signal);
+      assertCurrent(signal);
       if (placement)
         drop(kind, placement.pane, placement.edge, {
           id: doc.id,
@@ -173,34 +323,12 @@ export function useCanvasTabs(
       show(slot);
     }
   }
-  function toggle(kind: BoardKind) {
-    const active = visible.find(
-      (p) => isCanvasSlot(p) && activeKind(p) === kind,
-    );
-    if (active) setView((current) => setPaneVisible(current, active, false));
-    else {
-      const tab = preferred(kind);
-      const slot = tab?.slot ?? defaultSlot(kind);
-      if (tab) persist(putCanvasTab(scope.layout, tab, kind, slot));
-      else requestLibrary(kind, slot);
-      setView((current) => setPaneVisible(current, slot, true));
-    }
-  }
-  function hideEmptySlot(current: PaneView, slot: CanvasSlot) {
-    if (
-      scope.layout.tabs.some((item) => item.slot === slot) ||
-      scope.layout.library[slot]
-    )
-      return current;
-    if (orderedPanes(current).includes(slot))
-      return setPaneVisible(current, slot, false);
-    return current;
-  }
   function close(id: string) {
-    const old = scope.layout.tabs.find((tab) => tab.id === id);
-    if (!old) return;
-    persist(removeCanvasTab(scope.layout, id));
-    setView((current) => hideEmptySlot(current, old.slot));
+    if (scope !== latestScope.current) return;
+    const next = removeCanvasTab(scope.layout, id);
+    if (next === scope.layout) return;
+    persist(next);
+    setView((current) => removeEmptyCanvasSlots(current, scope.layout));
   }
   function drop(
     kind: BoardKind,
@@ -215,17 +343,10 @@ export function useCanvasTabs(
     else requestLibrary(kind, slot);
     setView((current) => {
       const next = placePaneTab(current, slot, target, edge);
-      return slot === source ? next : hideEmptySlot(next, source);
+      return slot === source
+        ? next
+        : removeEmptyCanvasSlots(next, scope.layout);
     });
-  }
-  function beside(tab: CanvasTab) {
-    const source = visible.find((p) =>
-      panesInTabGroup(view, p).includes(tab.slot),
-    );
-    const sibling = visible.find((p) => p !== source);
-    if (sibling) drop(tab.kind, sibling, undefined, tab);
-    else if (source) drop(tab.kind, source, "right", tab);
-    else openDocument(tab, tab.kind, tab.slot);
   }
   function showPair() {
     const board = preferred("board"),
@@ -256,14 +377,16 @@ export function useCanvasTabs(
         PANES_BY_MODE[mode].every((p) => panes.includes(p)),
     );
   }
-  function preset(mode: PaneMode, reset = false) {
+  function preset(mode: PaneMode, reset = false, editorPane: "sql" | "secondary" = "sql") {
     if (mode === "board-presentation") {
       showPair();
       return;
     }
-    const panes = PANES_BY_MODE[mode];
+    const panes = PANES_BY_MODE[mode].map((pane) =>
+      pane === "sql" && mode !== "editors" ? editorPane : pane,
+    );
     const kind = panes.find(isCanvasSlot);
-    let nextMode: PaneMode = mode;
+    let nextMode: PaneMode = modeFor(panes) ?? mode;
     if (kind) {
       const doc = preferred(kind);
       const slot = doc?.slot ?? defaultSlot(kind);
@@ -278,23 +401,44 @@ export function useCanvasTabs(
     );
   }
   const visibleMode = modeFor(
-    visible.map((p) => (isCanvasSlot(p) ? activeKind(p) : p)),
+    visible.map((pane) => {
+      if (isCanvasSlot(pane)) return activeKind(pane);
+      if (pane === "secondary" && !visible.includes("sql")) return "sql";
+      return pane;
+    }),
   );
+  const documentBodies = [...scope.layout.tabs];
+  for (const tab of scope.preparing) {
+    if (!documentBodies.some((body) => body.id === tab.id))
+      documentBodies.push(tab);
+  }
   return {
     layout: scope.layout,
+    documentBodies,
+    create,
+    createDialog,
     showPair,
     preset,
     visibleMode,
-    activeKind,
     preferred,
     open,
+    openInColumn,
     openDocument,
+    openCreated,
     changed,
     close,
     drop,
-    beside,
-    toggle,
-    setCatalog: (kind: BoardKind, entries: BoardSummary[]) =>
-      scope.catalog.set(kind, entries),
+    setCatalog(kind: BoardKind, entries: BoardSummary[], librarySlot?: CanvasSlot) {
+      if (latestScope.current !== scope) return;
+      scope.catalog.set(kind, entries);
+      if (!librarySlot || entries.length || scope.layout.library[librarySlot] !== kind) return;
+      // The bootstrap may still resolve to an existing document. Only retire
+      // it after its own successful collection read has returned no documents.
+      const library = { ...scope.layout.library };
+      delete library[librarySlot];
+      const selected = scope.layout.tabs.find((tab) => tab.slot === librarySlot)?.id ?? null;
+      persist({ ...scope.layout, library, selected: { ...scope.layout.selected, [librarySlot]: selected } });
+      setView((view) => removeEmptyCanvasSlots(view, scope.layout));
+    },
   };
 }

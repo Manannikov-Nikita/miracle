@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { act, createElement, useState, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import PresentationSlides from "../src/client/board/PresentationSlides";
+import { PRESENTATION_LAYOUT_LABELS } from "../src/shared/presentation-layouts";
+import { PRESENTATION_MAX_SLIDES } from "../src/shared/presentation";
 import PresentationScene from "../src/client/board/PresentationScene";
 import type { BoardDocument, PresentationSlide } from "../src/shared/types";
 
@@ -77,23 +79,39 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function render(document = initialDocument, onUpdate = vi.fn()) {
+type SlideProps = ComponentProps<typeof PresentationSlides>;
+function SlideList(props: Omit<SlideProps, "selected" | "onSelect">) {
+  const slides = props.document.slides!;
+  const [id, setId] = useState(slides[0].id);
+  return createElement(PresentationSlides, {
+    ...props,
+    selected: slides.find((slide) => slide.id === id) ?? slides[0],
+    onSelect: (target) => {
+      onSelect(target);
+      setId(target);
+    },
+  });
+}
+async function render(
+  document = initialDocument,
+  onUpdate = vi.fn(),
+  overrides: Partial<SlideProps> = {},
+) {
   const noop = () => {};
   await act(async () =>
     root.render(
-      createElement(PresentationSlides, {
+      createElement(SlideList, {
         boardId: "deck",
         document,
-        selected: document.slides![0],
         structureEditable: true,
         metadataEditable: true,
         deletionEditable: true,
-        onSelect,
         onAdd: noop,
         onDuplicate: noop,
         onUpdate,
         onRemove: noop,
         onReorder: noop,
+        ...overrides,
       }),
     ),
   );
@@ -167,26 +185,195 @@ it("renders slide content only while its thumbnail is visible, including live ed
   expect(previewTexts()).toEqual([]);
 });
 
+function thumbnail(title: string) {
+  const button = [
+    ...host.querySelectorAll<HTMLButtonElement>(
+      ".presentation-slide-thumbnail",
+    ),
+  ].find(
+    (item) =>
+      item.title === title || item.title === title + " · Пропущен при показе",
+  );
+  expect(button, title).toBeDefined();
+  return button!;
+}
+async function openSlideMenu(
+  title: string,
+  method: "mouse" | "Shift+F10" | "ContextMenu" = "mouse",
+) {
+  const trigger = thumbnail(title);
+  await act(async () => {
+    if (method === "mouse") {
+      trigger.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          button: 2,
+          clientX: 48,
+          clientY: 72,
+        }),
+      );
+    } else {
+      trigger.focus();
+      trigger.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: method === "Shift+F10" ? "F10" : method,
+          shiftKey: method === "Shift+F10",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    }
+  });
+  const menu = document.querySelector<HTMLElement>('[role="menu"]');
+  expect(menu).not.toBeNull();
+  return menu!;
+}
+function slideCommand(text: string) {
+  const item = [
+    ...document.querySelectorAll<HTMLElement>(
+      '[role="menu"] [role="menuitem"]',
+    ),
+  ].find((command) => command.textContent?.trim() === text);
+  expect(item, text).toBeDefined();
+  return item!;
+}
+async function clickSlideCommand(text: string) {
+  await act(async () => slideCommand(text).click());
+}
 async function openSlideSettings() {
-  const trigger = host.querySelector<HTMLButtonElement>(
-    'button[aria-label="Действия со слайдом"]',
-  )!;
+  await openSlideMenu("Итоги");
+  await clickSlideCommand("Название и фон");
+  return document.querySelector<HTMLElement>('[role="dialog"]')!;
+}
+
+it("offers the slide actions on each thumbnail and returns keyboard focus on Escape", async () => {
+  const onUpdate = vi.fn();
+  await render(initialDocument, onUpdate);
+  expect(
+    host.querySelector('button[aria-label="Действия со слайдом"]'),
+  ).toBeNull();
+  const menu = await openSlideMenu("План", "Shift+F10");
+  expect(
+    [...menu.querySelectorAll('[role="menuitem"]')]
+      .map((item) => item.textContent?.trim())
+      .sort(),
+  ).toEqual(
+    [
+      ...Object.values(PRESENTATION_LAYOUT_LABELS),
+      "Название и фон",
+      "Заметки докладчика",
+      "Пропустить при показе",
+      "Дублировать слайд",
+      "Переместить раньше",
+      "Переместить позже",
+      "Удалить слайд",
+    ].sort(),
+  );
+  expect(thumbnail("План").getAttribute("aria-current")).toBe("true");
   await act(async () =>
-    trigger.dispatchEvent(
+    menu.dispatchEvent(
       new KeyboardEvent("keydown", {
-        key: "ArrowDown",
+        key: "Escape",
         bubbles: true,
         cancelable: true,
       }),
     ),
   );
-  const edit = [
-    ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
-  ].find((item) => item.textContent?.trim() === "Название и фон")!;
-  await act(async () => edit.click());
+  expect(document.querySelector('[role="menu"]')).toBeNull();
+  await vi.waitFor(() =>
+    expect(document.activeElement).toBe(thumbnail("План")),
+  );
+  expect(onUpdate).not.toHaveBeenCalled();
+  await openSlideMenu("Итоги", "ContextMenu");
+  expect(slideCommand("Переместить раньше").getAttribute("aria-disabled")).toBe(
+    "true",
+  );
+  expect(slideCommand("Переместить позже").hasAttribute("aria-disabled")).toBe(
+    false,
+  );
+});
 
-  return document.querySelector<HTMLElement>('[role="dialog"]')!;
-}
+it("targets the thumbnail under the pointer for duplicate, visibility, reorder and confirmed deletion", async () => {
+  const onDuplicate = vi.fn(),
+    onUpdate = vi.fn(),
+    onReorder = vi.fn(),
+    onRemove = vi.fn();
+  const doc = {
+    ...initialDocument,
+    slides: [slides[0], { ...slides[1], skipped: true }],
+  };
+  await render(doc, onUpdate, { onDuplicate, onReorder, onRemove });
+  await openSlideMenu("План");
+  await clickSlideCommand("Дублировать слайд");
+  expect(onDuplicate).toHaveBeenCalledExactlyOnceWith("second");
+  await openSlideMenu("План");
+  await clickSlideCommand("Включить в показ");
+  expect(onUpdate).toHaveBeenCalledExactlyOnceWith("second", {
+    skipped: false,
+  });
+  await openSlideMenu("План");
+  expect(slideCommand("Переместить позже").getAttribute("aria-disabled")).toBe(
+    "true",
+  );
+  await clickSlideCommand("Переместить раньше");
+  expect(onReorder).toHaveBeenCalledExactlyOnceWith("second", "first");
+  await openSlideMenu("План");
+  await clickSlideCommand("Удалить слайд");
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  expect(dialog.textContent).toContain("План");
+  expect(onRemove).not.toHaveBeenCalled();
+  await act(async () =>
+    dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.click(),
+  );
+  expect(onRemove).toHaveBeenCalledExactlyOnceWith("second");
+});
+
+it("enforces the one-slide and slide-count limits and keeps protected slides' notes readable", async () => {
+  await render({ ...initialDocument, slides: [slides[0]] });
+  await openSlideMenu("Итоги");
+  for (const command of [
+    "Удалить слайд",
+    "Переместить раньше",
+    "Переместить позже",
+  ])
+    expect(slideCommand(command).getAttribute("aria-disabled")).toBe("true");
+  const full = {
+    ...initialDocument,
+    slides: Array.from({ length: PRESENTATION_MAX_SLIDES }, (_, index) => ({
+      ...slides[0],
+      id: String(index),
+      title: String(index + 1),
+    })),
+  };
+  await render(full);
+  await openSlideMenu("2");
+  for (const command of [
+    ...Object.values(PRESENTATION_LAYOUT_LABELS),
+    "Дублировать слайд",
+  ])
+    expect(slideCommand(command).getAttribute("aria-disabled")).toBe("true");
+  await render(initialDocument, vi.fn(), {
+    structureEditable: false,
+    metadataEditable: false,
+    deletionEditable: false,
+  });
+  await openSlideMenu("План");
+  for (const command of [
+    "Название и фон",
+    "Пропустить при показе",
+    "Удалить слайд",
+    "Переместить раньше",
+    "Дублировать слайд",
+    ...Object.values(PRESENTATION_LAYOUT_LABELS),
+  ])
+    expect(slideCommand(command).getAttribute("aria-disabled")).toBe("true");
+  await clickSlideCommand("Заметки докладчика");
+  const notes = host.querySelector<HTMLTextAreaElement>(
+    'textarea[aria-label="Заметки докладчика"]',
+  );
+  expect(notes?.readOnly).toBe(true);
+});
 
 it("validates the typed background color before saving slide settings", async () => {
   const onUpdate = vi.fn();

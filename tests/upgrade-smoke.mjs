@@ -1,5 +1,5 @@
 // Published supported installation -> candidate via the actual miracle update CLI.
-// Usage: node tests/upgrade-smoke.mjs CANDIDATE.tar.gz PUBLISHED-0.18.1.tar.gz
+// Usage: node tests/upgrade-smoke.mjs CANDIDATE.tar.gz PUBLISHED-0.18.2.tar.gz
 // The accepted archive versions below also allow historical upgrade rehearsals.
 // Every archive needs its adjacent .sha256 and rendered install.sh. No live user
 // installation or workspace is read, stopped, or modified by this test.
@@ -25,19 +25,19 @@ const [candidateArgument, previousArgument, ...extraArguments] =
   process.argv.slice(2);
 if (!candidateArgument || !previousArgument || extraArguments.length)
   throw new Error(
-    "Usage: node tests/upgrade-smoke.mjs candidate.tar.gz previous-0.18.1.tar.gz (also supports 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.13.0, 0.13.1, 0.14.0, 0.15.0, 0.16.0, 0.17.0, 0.17.1, 0.17.2, 0.17.3, and 0.18.0)",
+    "Usage: node tests/upgrade-smoke.mjs candidate.tar.gz previous-0.18.2.tar.gz (also supports 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.13.0, 0.13.1, 0.14.0, 0.15.0, 0.16.0, 0.17.0, 0.17.1, 0.17.2, 0.17.3, 0.18.0, and 0.18.1)",
   );
 const candidate = resolve(candidateArgument);
 const previousArchive = resolve(previousArgument);
 const target = `${process.platform}-${process.arch}`;
 const oldVersion = new RegExp(
-  `^miracle-(0\\.10\\.0|0\\.11\\.[01]|0\\.12\\.0|0\\.13\\.[01]|0\\.1[456]\\.0|0\\.17\\.[0-3]|0\\.18\\.[01])-${target}\\.tar\\.gz$`,
+  `^miracle-(0\\.10\\.0|0\\.11\\.[01]|0\\.12\\.0|0\\.13\\.[01]|0\\.1[456]\\.0|0\\.17\\.[0-3]|0\\.18\\.[0-2])-${target}\\.tar\\.gz$`,
 ).exec(basename(previousArchive))?.[1];
 assert(
   oldVersion,
-  "Previous release must be 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.13.0, 0.13.1, 0.14.0, 0.15.0, 0.16.0, 0.17.0, 0.17.1, 0.17.2, 0.17.3, 0.18.0, or 0.18.1 for this architecture",
+  "Previous release must be 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.13.0, 0.13.1, 0.14.0, 0.15.0, 0.16.0, 0.17.0, 0.17.1, 0.17.2, 0.17.3, 0.18.0, 0.18.1, or 0.18.2 for this architecture",
 );
-const oldSchema = oldVersion === "0.10.0" ? 7 : 8;
+const oldSchema = { "0.10.0": 7, "0.18.2": 10 }[oldVersion] ?? 8;
 const candidateVersion = new RegExp(
   `^miracle-(\\d+\\.\\d+\\.\\d+)-${target}\\.tar\\.gz$`,
 ).exec(basename(candidate))?.[1];
@@ -482,7 +482,7 @@ try {
     );
     assert(before.chatColumns.includes("model_settings_json"));
     assert(before.chatColumns.includes("native_session_reset"));
-    assert.equal(before.tables.includes("board_images"), oldSchema === 8);
+    assert.equal(before.tables.includes("board_images"), oldSchema >= 8);
     assert.notEqual(before.connection.password_encrypted, password);
     const oldBackup = join(project, "backup before upgrade");
     await run("backup", oldBackup, ...storageArgs);

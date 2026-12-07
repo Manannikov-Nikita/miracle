@@ -31,7 +31,7 @@ const entries = [
   [
     "jupyter_edit_cell",
     "edit",
-    "Replace a saved cell's source or append a Python cell at cellIndex equal to cell count. Read the current lastModified first.",
+    "Edit a saved cell's source, preserving its last execution count and outputs, or append a Python cell at cellIndex equal to cell count. Read the current lastModified first.",
     false,
   ],
   [
@@ -119,7 +119,7 @@ export const jupyterTools = [
   ),
   tool(
     "jupyter_pin_output",
-    "Copy one saved notebook cell's outputs to a board at (x,y). Pass the current notebook timestamp and board revision. Tables become native editable board tables. Mixed output returns nodeIds in display order; mutationId identifies the first card.",
+    "Copy one saved notebook cell's outputs to a board at (x,y). Run the cell first if the snapshot must reflect edited code. Pass the current notebook timestamp and board revision. Tables become native editable board tables. Mixed output returns nodeIds in display order; mutationId identifies the first card.",
     pin,
     false,
   ),

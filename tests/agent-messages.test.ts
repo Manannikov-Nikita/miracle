@@ -262,7 +262,8 @@ describe("agent transcript", () => {
     const trigger = host.querySelector<HTMLButtonElement>(
       ".agent-activity-trigger",
     )!;
-    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => trigger.click());
     const timeline = host.querySelector(".agent-activity-timeline")!;
     expect(timeline.closest(".agent-turn")).not.toBeNull();
     expect(timeline.querySelectorAll(".agent-activity-step")).toHaveLength(2);
@@ -471,6 +472,9 @@ describe("agent transcript", () => {
       message("audit-1", "action", "read_board", { tool: "read_board" }),
       message("audit-2", "action", "read_board", { tool: "read_board" }),
     ]);
+    await act(async () =>
+      host.querySelector<HTMLButtonElement>(".agent-activity-trigger")!.click(),
+    );
     const items = host.querySelectorAll(".agent-activity-step");
     expect(items).toHaveLength(2);
     expect(

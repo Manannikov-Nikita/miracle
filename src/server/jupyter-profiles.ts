@@ -40,10 +40,16 @@ export function registerJupyterProfiles(
   function save(profile: SavedProfile, id: string, previous?: SavedProfile) {
     const url = jupyterBaseUrl(profile.baseUrl).href;
     if (previous?.token && profile.token === undefined) {
+      let previousUrl: string | undefined;
+      try {
+        previousUrl = jupyterBaseUrl(previous.baseUrl).href;
+      } catch {
+        // A legacy remote HTTP address cannot be reused with its saved token.
+      }
       if (
         profile.sshHost !== previous.sshHost ||
         profile.sshPort !== previous.sshPort ||
-        url !== jupyterBaseUrl(previous.baseUrl).href
+        url !== previousUrl
       )
         throw problem(
           400,

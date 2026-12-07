@@ -18,6 +18,11 @@ function mentionAt(value: string, start: number, end: number): Mention | null {
   if (!match || match[1].length > 200) return null;
   return { start: end - match[1].length - 1, end, query: match[1] };
 }
+function fitDraft(field: HTMLTextAreaElement) {
+  field.style.height = "auto";
+  field.style.height = `${field.scrollHeight}px`;
+}
+
 interface Props {
   draft: string;
   draftKey: string;
@@ -89,9 +94,22 @@ export default function AgentFileMentions({
 
   useLayoutEffect(() => {
     const field = textarea.current;
+    const form = field?.form;
+    if (!field || !form || typeof ResizeObserver === "undefined") return;
+    let width = form.getBoundingClientRect().width;
+    const observer = new ResizeObserver(() => {
+      const nextWidth = form.getBoundingClientRect().width;
+      if (nextWidth === width) return;
+      width = nextWidth;
+      fitDraft(field);
+    });
+    observer.observe(form);
+    return () => observer.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    const field = textarea.current;
     if (!field) return;
-    field.style.height = "0px";
-    field.style.height = `${field.scrollHeight}px`;
+    fitDraft(field);
     if (restoreCaret.current !== null) {
       const position = restoreCaret.current;
       restoreCaret.current = null;
@@ -239,7 +257,7 @@ export default function AgentFileMentions({
       <textarea
         ref={textarea}
         id="agent-message"
-        rows={1}
+        rows={2}
         value={draft}
         placeholder="Что нужно сделать?"
         aria-autocomplete="list"

@@ -1,13 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import {
-  DotsThree,
   ArrowUp,
   Stop,
   CaretDown,
-  ClockCounterClockwise,
   Gear,
-  ChatCircle,
   Check,
   ImageSquare,
   Plus,
@@ -24,8 +21,7 @@ import type { OpenEditorTab } from "./ProjectSync";
 import { waitingForAnswer } from "./AgentQuestion";
 import AgentModelSettings from "./AgentModelSettings";
 import AgentContextUsage from "./AgentContextUsage";
-
-import AgentActivityRail from "./AgentActivityRail";
+import AgentChatMenu from "./AgentChatMenu";
 
 export interface ComposerProps {
   onOpenRun?: (id: string) => Promise<void>;
@@ -121,14 +117,11 @@ export default function AgentComposer({
   };
   return (
     <div className="agent-composer-zone">
-      <div className="agent-composer-activity">
-        <AgentContextUsage
-          usage={contextUsage}
-          chatKey={state.selected || `new:${profileId}`}
-          updating={steering}
-        />
-        <AgentActivityRail state={state} onOpenRun={onOpenRun} />
-      </div>
+      <AgentContextUsage
+        usage={contextUsage}
+        chatKey={state.selected || `new:${profileId}`}
+        updating={steering}
+      />
       <form
         className={`agent-composer${dragging ? " dragging" : ""}`}
         onPaste={(event) => {
@@ -263,6 +256,8 @@ export default function AgentComposer({
               </Menu.Trigger>
               <Menu.Portal container={portalContainer}>
                 <Menu.Content
+                  collisionBoundary={portalContainer}
+                  collisionPadding={4}
                   className="agent-menu"
                   side="top"
                   align="start"
@@ -279,41 +274,12 @@ export default function AgentComposer({
                 </Menu.Content>
               </Menu.Portal>
             </Menu.Root>
-            <Menu.Root modal={false}>
-              <Menu.Trigger asChild>
-                <button
-                  type="button"
-                  className="agent-icon-button agent-composer-control"
-                  aria-label="Действия чата"
-                  title="Действия чата"
-                >
-                  <DotsThree size={18} weight="bold" />
-                </button>
-              </Menu.Trigger>
-              <Menu.Portal container={portalContainer}>
-                <Menu.Content
-                  className="agent-menu"
-                  side="top"
-                  align="start"
-                  sideOffset={12}
-                >
-                  <Menu.Item
-                    disabled={state.busy}
-                    onSelect={() => state.setSelected("")}
-                  >
-                    <ChatCircle size={17} />
-                    Новый разговор
-                  </Menu.Item>
-                  <Menu.Item
-                    disabled={state.busy}
-                    onSelect={() => setHistory(true)}
-                  >
-                    <ClockCounterClockwise size={17} />
-                    История чатов
-                  </Menu.Item>
-                </Menu.Content>
-              </Menu.Portal>
-            </Menu.Root>
+            <AgentChatMenu
+              key={state.selected}
+              state={state}
+              onOpenRun={onOpenRun}
+              onHistory={() => setHistory(true)}
+            />
             <button
               type="button"
               role="switch"
@@ -376,6 +342,8 @@ export default function AgentComposer({
               </Menu.Trigger>
               <Menu.Portal container={portalContainer}>
                 <Menu.Content
+                  collisionBoundary={portalContainer}
+                  collisionPadding={4}
                   className="agent-menu agent-profile-menu"
                   side="top"
                   align="start"

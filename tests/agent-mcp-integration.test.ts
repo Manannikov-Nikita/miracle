@@ -1187,7 +1187,8 @@ it("executes a subprocess MCP workflow against persisted SQL, query results and 
   expect(board.revision).toBe(result.repeatedBoard.revision + 1);
   expect(
     (await s.request("GET", "/api/queries")).map((q: any) => q.id),
-  ).toEqual([result.saved.id]);
+  ).toEqual(expect.arrayContaining([result.saved.id, result.editor.queryId]));
+  expect(readFileSync(join(s.project, result.editor.projectPath), "utf8")).toBe(result.editor.sql);
   expect(await s.request("GET", "/api/editor-documents")).toEqual([
     result.editor,
   ]);
@@ -1708,6 +1709,7 @@ it("acknowledges large committed mutations and rereads exact documents through b
   });
   expect(edited).toMatchObject({ id: input.id, revision: 2, compact: true });
   expect(await readSql("read_editor", input.id)).toBe(changedSql);
+  expect(readFileSync(join(s.project, created.projectPath), "utf8")).toBe(changedSql);
   const saved = await agent.mcp("save_query", {
     name: "Large query",
     sql,
@@ -1716,8 +1718,8 @@ it("acknowledges large committed mutations and rereads exact documents through b
   });
   expect(saved).toMatchObject({ revision: 1, compact: true });
   const listed = await agent.mcp("list_queries");
-  expect(listed).toHaveLength(1);
-  expect(listed[0]).toMatchObject({
+  expect(listed).toHaveLength(2);
+  expect(listed.find((q: any) => q.id === saved.id)).toMatchObject({
     id: saved.id,
     name: "Large query",
     sqlLength: sql.length,

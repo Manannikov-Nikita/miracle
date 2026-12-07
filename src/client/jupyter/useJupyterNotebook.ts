@@ -19,7 +19,6 @@ import {
 import {
   sourceText,
   asCellType,
-  clearCellOutput,
   mergedCell,
   splitNotebookCell,
   refreshedCellKeys,
@@ -73,7 +72,7 @@ function validateNotebook(model: JupyterNotebookModel) {
   }
 }
 
-async function readNotebook(base: string, path: string, signal?: AbortSignal) {
+export async function readNotebook(base: string, path: string, signal?: AbortSignal) {
   const model = await api<JupyterNotebookModel>(
     base + "/contents?path=" + encodeURIComponent(path),
     { signal },
@@ -122,6 +121,7 @@ export function useNotebookEditor(session: NotebookConnection) {
       connectionId,
       kernelId: "",
       kernelGeneration: 0,
+      automaticStartAfter: 0,
       starting: null as Promise<string> | null,
       run: null as NotebookRun | null,
     }),
@@ -269,8 +269,14 @@ export function useNotebookEditor(session: NotebookConnection) {
 
   function onRemoteChange(id: string, change?: JupyterNotebookChange) {
     if (connection?.id !== id) return;
-    if (!change || change.created) setRevision((current) => current + 1);
+    if (!change || change.created || change.deleted) setRevision((current) => current + 1);
     const openPath = scope.openingPath ?? scope.document?.path;
+    if (change?.deleted && openPath === change.path) {
+      setCheckRemote(null);
+      if (scope.document?.path === openPath) setDocument({ ...scope.document, writable: false });
+      setRemoteNotice("Ноутбук удалён на сервере. Содержимое открытой вкладки сохранено в редакторе.");
+      return;
+    }
     if (openPath && (!change || change.path === openPath))
       setCheckRemote({ id, path: openPath });
   }
@@ -385,6 +391,11 @@ export function useNotebookEditor(session: NotebookConnection) {
           }
           return kernel.id;
         })
+        .catch((error) => {
+          // A failing environment must not launch another process on every key.
+          scope.automaticStartAfter = Date.now() + 15_000;
+          throw error;
+        })
         .finally(() => {
           scope.starting = null;
         });
@@ -416,7 +427,7 @@ export function useNotebookEditor(session: NotebookConnection) {
       !currentRuntime() ||
       operation.current ||
       signal.aborted ||
-      (!explicit && !scope.kernelId)
+      (!explicit && !scope.kernelId && Date.now() < scope.automaticStartAfter)
     )
       return null;
     const kernel = await ensureKernel(document.path, kernelName);
@@ -440,7 +451,7 @@ export function useNotebookEditor(session: NotebookConnection) {
   }
 
   async function releaseKernel() {
-    // An explicit completion may have requested the first kernel just before a
+    // A completion may have requested the first kernel just before a
     // notebook or kernel switch. Release that kernel before changing documents.
     if (scope.starting) await scope.starting.catch(() => {});
     if (!scope.kernelId) return;
@@ -487,6 +498,7 @@ export function useNotebookEditor(session: NotebookConnection) {
       replaceDocument(model);
       setSavedContent(model.content);
       setRemoteNotice("");
+      scope.automaticStartAfter = 0;
       const preferred = model.content.metadata.kernelspec?.name;
       setKernelName(
         connection.kernels.find((spec) => spec.name === preferred)?.name ??
@@ -512,6 +524,7 @@ export function useNotebookEditor(session: NotebookConnection) {
       scope.kernelGeneration++;
       await releaseKernel();
       if (!scope.active) return;
+      scope.automaticStartAfter = 0;
       setKernelName(name);
       if (document.writable !== false && !agentEditing()) {
         setDocument({
@@ -553,7 +566,7 @@ export function useNotebookEditor(session: NotebookConnection) {
       cell = doc?.content.cells[index];
     if (!doc || !cell || sourceText(cell.source) === source) return;
     const cells = [...doc.content.cells];
-    cells[index] = clearCellOutput({ ...cell, source });
+    cells[index] = { ...cell, source };
     setCells(doc, cells);
   }
   function insertCell(index: number, template?: JupyterCell) {
@@ -829,6 +842,8 @@ export function useNotebookEditor(session: NotebookConnection) {
     return perform("shutdown", async () => {
       scope.kernelGeneration++;
       await releaseKernel();
+      // Respect Stop until the user runs a cell or explicitly requests completion.
+      scope.automaticStartAfter = Infinity;
     });
   }
 
@@ -865,6 +880,7 @@ export function useNotebookEditor(session: NotebookConnection) {
     onRemoteChange,
     reloadRemote,
     kernelName,
+    kernelGeneration,
     hasKernel,
     runningCell,
     interrupting,

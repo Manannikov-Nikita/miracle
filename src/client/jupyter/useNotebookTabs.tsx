@@ -14,7 +14,7 @@ import {
   useJupyterConnection,
   type NotebookConnection,
 } from "./useJupyterConnection";
-import { useNotebookEditor, withConnection } from "./useJupyterNotebook";
+import { readNotebook, useNotebookEditor, withConnection } from "./useJupyterNotebook";
 
 type Column = 0 | 1;
 type Editor = ReturnType<typeof useNotebookEditor>;
@@ -59,6 +59,8 @@ export function useNotebookTabs(workspaceId: string, profiles?: readonly Jupyter
   const [layout, setLayout] = useState(emptyLayout);
   const { tabs, selected } = layout;
   const [editors, setEditors] = useState<Map<string, Editor>>(() => new Map());
+  const latestEditors = useRef(editors);
+  latestEditors.current = editors;
   const [revision, setRevision] = useState(0);
   const creating = useRef(false);
   const idle = useNotebookEditor(session);
@@ -107,6 +109,29 @@ export function useNotebookTabs(workspaceId: string, profiles?: readonly Jupyter
     });
     return target;
   }
+  async function openFromExplorer(
+    path: string,
+    column: Column,
+    signal: AbortSignal,
+  ) {
+    if (!connection) return false;
+    const existing = tabs.some((tab) => tab.path === path);
+    let model: JupyterNotebookModel | undefined;
+    if (existing) {
+      const editor = editors.get(path);
+      if (
+        editor?.document?.path !== path &&
+        !(await editor?.openNotebook(path))
+      )
+        return false;
+    } else {
+      model = await readNotebook(connectionPath(connection.id), path, signal);
+    }
+    signal.throwIfAborted();
+    if (!scope.active || scope.connection?.id !== connection.id) return false;
+    open(path, column, true, model);
+    return true;
+  }
   async function create(directory: string) {
     if (!connection || creating.current) return;
     creating.current = true;
@@ -127,8 +152,11 @@ export function useNotebookTabs(workspaceId: string, profiles?: readonly Jupyter
     }
   }
   async function close(path: string) {
-    const editor = editors.get(path);
-    if (editor?.busy || (editor?.document && !(await editor.closeNotebook())))
+    const editor = latestEditors.current.get(path);
+    // A just-mounted controller can still be opening its first model. There is
+    // no editable document or running cell yet, so a newer file can replace it.
+    if (editor?.busy && (editor.busy !== "open" || editor.document)) return false;
+    if (editor?.document && !(await editor.closeNotebook()))
       return false;
     setLayout((current) => {
       const remaining = current.tabs.filter((tab) => tab.path !== path);
@@ -166,6 +194,7 @@ export function useNotebookTabs(workspaceId: string, profiles?: readonly Jupyter
     controllers,
     selected,
     open,
+    openFromExplorer,
     create,
     close,
     tabs,

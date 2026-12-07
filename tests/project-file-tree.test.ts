@@ -143,6 +143,22 @@ describe("project file tree", () => {
       doc,
       false,
       expect.any(AbortSignal),
+      false,
+    );
+    await act(async () =>
+      item(path).dispatchEvent(
+        new MouseEvent("click", {
+          bubbles: true,
+          detail: 1,
+          altKey: true,
+        }),
+      ),
+    );
+    expect(onOpenDocument).toHaveBeenLastCalledWith(
+      doc,
+      false,
+      expect.any(AbortSignal),
+      true,
     );
     expect(onOpenFile).not.toHaveBeenCalled();
     const data = new Map<string, string>();
@@ -351,7 +367,7 @@ describe("project file tree", () => {
       JSON.parse(localStorage.getItem("miracle:project-tree:test-project")!),
     ).toEqual(["docs"]);
     await click("docs/guide.md");
-    expect(onOpenFile).toHaveBeenCalledWith(file("docs/guide.md"));
+    expect(onOpenFile).toHaveBeenCalledWith(file("docs/guide.md"), false);
     expect(item("docs/guide.md").getAttribute("aria-selected")).toBe("true");
     expect(item("docs/guide.md").getAttribute("aria-busy")).toBe("false");
     await click("docs");
@@ -364,27 +380,66 @@ describe("project file tree", () => {
     ).toHaveLength(1);
   });
 
-  it("opens a Parquet export in the local query editor with its catalog name", async () => {
-    const path = "exports/sales/Order File.parquet";
+  it.each(["exports", "reports"])("opens Parquet in the configured %s folder using its catalog name", async (exportFolder) => {
+    const path = exportFolder + "/sales/Order File.parquet";
     const table = { schema: "sales", name: "Order File" };
     vi.mocked(api)
       .mockResolvedValueOnce({
         path: "",
+        entries: [{ path: exportFolder, name: exportFolder, kind: "directory" }],
+        truncated: false,
+      })
+      .mockResolvedValueOnce({
+        path: exportFolder,
         entries: [{ path, name: "Order File.parquet", kind: "file" }],
         truncated: false,
       })
       .mockResolvedValueOnce(table);
     const onOpenSource = vi.fn();
-    await render({ onOpenSource });
-    await click(path);
+    await render({ onOpenSource, exportFolder });
+    expect(item(exportFolder).querySelector('[aria-label="Экспорт DuckDB"]')).not.toBeNull();
+    await click(exportFolder);
+    await act(async () =>
+      item(path).dispatchEvent(
+        new MouseEvent("click", {
+          bubbles: true,
+          altKey: true,
+        }),
+      ),
+    );
     expect(vi.mocked(api).mock.calls.at(-1)?.[0]).toBe(
       `/api/connections/${LOCAL_DUCKDB_ID}/local-table?path=${encodeURIComponent(path)}`,
     );
-    expect(onOpenSource).toHaveBeenCalledWith({
-      connectionId: LOCAL_DUCKDB_ID,
-      sql: localTableSql(table),
-    });
+    expect(onOpenSource).toHaveBeenCalledWith(
+      {
+        connectionId: LOCAL_DUCKDB_ID,
+        sql: localTableSql(table),
+      },
+      true,
+    );
     expect(onOpenFile).not.toHaveBeenCalled();
+  });
+  it("opens a file once on Alt+Enter or Alt+click, including a double click", async () => {
+    await render();
+    const row = item("README.md");
+    const enter = new KeyboardEvent("keydown", {
+      key: "Enter",
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => row.dispatchEvent(enter));
+    expect(enter.defaultPrevented).toBe(true);
+    expect(onOpenFile).toHaveBeenCalledExactlyOnceWith(file("README.md"), true);
+    onOpenFile.mockClear();
+    for (const detail of [1, 2]) {
+      await act(async () =>
+        row.dispatchEvent(
+          new MouseEvent("click", { bubbles: true, altKey: true, detail }),
+        ),
+      );
+    }
+    expect(onOpenFile).toHaveBeenCalledExactlyOnceWith(file("README.md"), true);
   });
   it("navigates visible folders and files with arrows, Home, and End", async () => {
     await render();
@@ -417,9 +472,36 @@ describe("project file tree", () => {
     expect(oldSignal?.aborted).toBe(true);
     await act(async () => older.resolve(file("README.md")));
     expect(onOpenFile).toHaveBeenCalledTimes(1);
-    expect(onOpenFile).toHaveBeenCalledWith(file("settings.json"));
+    expect(onOpenFile).toHaveBeenCalledWith(file("settings.json"), false);
     expect(item("settings.json").getAttribute("aria-selected")).toBe("true");
   });
+
+  it.each([false, true])(
+    "keeps a pending Alt-open when another file is opened (append %s)",
+    async (appendNext) => {
+      await render();
+      const first = deferred<ProjectTextFile>();
+      vi.mocked(api).mockImplementationOnce(() => first.promise);
+      const mouseOpen = async (path: string, altKey: boolean) => {
+        await act(async () => {
+          item(path).focus();
+          item(path).dispatchEvent(
+            new MouseEvent("click", { bubbles: true, altKey }),
+          );
+        });
+      };
+      await mouseOpen("README.md", true);
+      const signal = vi.mocked(api).mock.calls.at(-1)![1]?.signal;
+      await mouseOpen("settings.json", appendNext);
+      expect(signal?.aborted).toBe(false);
+      await act(async () => first.resolve(file("README.md")));
+      expect(onOpenFile.mock.calls).toEqual([
+        [file("settings.json"), appendNext],
+        [file("README.md"), true],
+      ]);
+      expect(item("settings.json").getAttribute("aria-selected")).toBe("true");
+    },
+  );
 
   it("discards stale search results and restores the folder tree on clearing search", async () => {
     await render();

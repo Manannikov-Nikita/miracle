@@ -1,0 +1,483 @@
+// @vitest-environment jsdom
+import { act, createElement, useState } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { api } from "../src/client/api";
+import { readCanvasTabs, saveCanvasTabs } from "../src/client/canvas-tabs";
+import { useCanvasTabs } from "../src/client/useCanvasTabs";
+import {
+  orderedPanes,
+  panesInTabGroup,
+  placePaneTab,
+  type PaneView,
+} from "../src/client/workspace-panes";
+import { emptyPresentationDocument } from "../src/shared/presentation";
+import type { Board, BoardKind } from "../src/shared/types";
+vi.mock("../src/client/api", () => ({ api: vi.fn() }));
+
+const original: PaneView = {
+  mode: "secondary-board",
+  reversed: true,
+  focusedPane: "board",
+  tabGroups: [
+    ["sql", "board"],
+    ["secondary", "chat"],
+  ],
+};
+const oldTab = {
+  id: "original",
+  name: "Открытая доска",
+  kind: "board",
+  slot: "board",
+} as const;
+let host: HTMLDivElement, root: Root;
+let canvases: ReturnType<typeof useCanvasTabs>, view: PaneView;
+let navigate: (next: PaneView) => void;
+
+function Workspace({ workspace }: { workspace: string }) {
+  const [layout, setLayout] = useState(original);
+  view = layout;
+  navigate = setLayout;
+  canvases = useCanvasTabs(workspace, layout, setLayout, (_column, select) => select());
+  return canvases.createDialog;
+}
+async function render(workspace = "first") {
+  await act(async () => root.render(createElement(Workspace, { workspace })));
+}
+function submit() {
+  document
+    .querySelector("form")!
+    .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+}
+
+beforeEach(async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  localStorage.clear();
+  saveCanvasTabs("first", {
+    tabs: [oldTab],
+    selected: { board: oldTab.id, presentation: null },
+    library: {},
+  });
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  await render();
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  vi.unstubAllGlobals();
+  vi.mocked(api).mockReset();
+});
+
+it.each<BoardKind>(["board", "presentation"])(
+  "creates one %s in the clicked group after its active tab changes",
+  async (kind) => {
+    await act(async () => canvases.create(kind, "secondary"));
+    expect(view).toEqual(original);
+    let finish!: (board: Board) => void;
+    vi.mocked(api).mockImplementation(
+      () =>
+        new Promise<Board>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await act(async () => {
+      submit();
+      submit();
+    });
+    expect(api).toHaveBeenCalledTimes(1);
+    await act(async () => navigate(placePaneTab(view, "chat", "secondary")));
+    const created: Board = {
+      id: "new",
+      name: "Новый документ",
+      revision: 1,
+      updatedAt: "now",
+      document:
+        kind === "presentation"
+          ? emptyPresentationDocument()
+          : { schemaVersion: 1, nodes: [], edges: [] },
+    };
+    await act(async () => finish(created));
+    expect(orderedPanes(view)).toEqual(["board", "presentation"]);
+    expect(panesInTabGroup(view, "board")).toEqual(["sql", "board"]);
+    expect(panesInTabGroup(view, "presentation")).toEqual([
+      "secondary",
+      "chat",
+      "presentation",
+    ]);
+    expect(canvases.layout.tabs).toEqual([
+      oldTab,
+      { id: "new", name: "Новый документ", kind, slot: "presentation" },
+    ]);
+    expect(canvases.layout.selected).toEqual({
+      board: "original",
+      presentation: "new",
+    });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  },
+);
+
+it("replays a failed creation with the same mutation and ignores its late success after switching projects", async () => {
+  await act(async () => canvases.create("presentation", "board"));
+  let finish!: (board: Board) => void;
+  vi.mocked(api)
+    .mockRejectedValueOnce(new Error("Ответ потерян"))
+    .mockImplementationOnce(
+      () =>
+        new Promise<Board>((resolve) => {
+          finish = resolve;
+        }),
+    );
+  await act(async () => submit());
+  expect(document.querySelector('[role="alert"]')).not.toBeNull();
+  await act(async () => submit());
+  const bodies = vi
+    .mocked(api)
+    .mock.calls.map(([, options]) => JSON.parse(String(options?.body)));
+  expect(bodies[0].mutationId).toBeTruthy();
+  expect(bodies[0].document.slides[0].id).toBeTruthy();
+  expect(bodies[1]).toEqual(bodies[0]);
+  await render("second");
+  await act(async () =>
+    finish({
+      id: "old-project",
+      name: "Old",
+      document: emptyPresentationDocument(),
+      revision: 1,
+      updatedAt: "now",
+    }),
+  );
+  expect(canvases.layout.tabs).toEqual([]);
+  expect(view).toEqual(original);
+});
+
+it("keeps all documents in a neighboring column that already groups both canvas slots", async () => {
+  const deck = {
+    id: "slides",
+    name: "План",
+    kind: "presentation",
+    slot: "presentation",
+  } as const;
+  saveCanvasTabs("grouped", {
+    tabs: [oldTab, deck],
+    selected: { board: oldTab.id, presentation: deck.id },
+    library: {},
+  });
+  await render("grouped");
+  await act(async () =>
+    navigate({
+      mode: "sql-presentation",
+      focusedPane: "sql",
+      tabGroups: [["board", "presentation"]],
+    }),
+  );
+  await act(async () => canvases.create("board", "sql"));
+  vi.mocked(api).mockResolvedValue({
+    id: "created",
+    name: "Новая доска",
+    revision: 1,
+    updatedAt: "now",
+    document: { schemaVersion: 1, nodes: [], edges: [] },
+  });
+  await act(async () => submit());
+  expect(orderedPanes(view)).toEqual(["board", "presentation"]);
+  expect(panesInTabGroup(view, "board")).toEqual(["sql", "board"]);
+  expect(
+    canvases.layout.tabs
+      .filter((tab) => tab.slot === "presentation")
+      .map((tab) => tab.id),
+  ).toEqual([oldTab.id, deck.id]);
+  expect(canvases.layout.selected).toEqual({
+    board: "created",
+    presentation: deck.id,
+  });
+});
+
+it("reuses a document in the clicked physical column while retaining both neighboring canvas groups", async () => {
+  const peer = {
+    id: "peer",
+    name: "План",
+    slot: "presentation",
+    kind: "presentation",
+  } as const;
+  const other = { ...oldTab, id: "other", name: "Эскиз" };
+  saveCanvasTabs("grouped", {
+    tabs: [oldTab, other, peer],
+    selected: { board: oldTab.id, presentation: peer.id },
+    library: {},
+  });
+  await render("grouped");
+  await act(async () =>
+    navigate({
+      mode: "sql-presentation",
+      reversed: true,
+      focusedPane: "sql",
+      tabGroups: [["board", "presentation"]],
+    }),
+  );
+  await act(async () => canvases.openInColumn("board", oldTab.id, 1));
+  expect(api).not.toHaveBeenCalled();
+  expect(orderedPanes(view)).toEqual(["presentation", "board"]);
+  expect(panesInTabGroup(view, "board")).toEqual(["sql", "board"]);
+  expect(canvases.layout.tabs).toEqual([
+    oldTab,
+    { ...other, slot: "presentation" },
+    peer,
+  ]);
+  expect(canvases.layout.selected).toEqual({
+    board: oldTab.id,
+    presentation: peer.id,
+  });
+  expect(readCanvasTabs("grouped")).toEqual(canvases.layout);
+});
+
+it("keeps the target focused when a moved document leaves its old column on another tab", async () => {
+  await act(async () => canvases.openInColumn("board", oldTab.id, 1));
+  expect(orderedPanes(view)).toEqual(["sql", "presentation"]);
+  expect(view.focusedPane).toBe("presentation");
+  expect(canvases.layout.tabs).toEqual([{ ...oldTab, slot: "presentation" }]);
+  expect(panesInTabGroup(view, "presentation")).toEqual([
+    "secondary",
+    "chat",
+    "presentation",
+  ]);
+});
+
+it("removes a replaced canvas tab after the target column activates a different document type", async () => {
+  await act(async () => {
+    navigate(placePaneTab(view, "sql", "board"));
+    canvases.close(oldTab.id);
+  });
+  expect(orderedPanes(view)).toEqual(["sql", "secondary"]);
+  expect(view.focusedPane).toBe("sql");
+  expect(panesInTabGroup(view, "sql")).toEqual(["sql"]);
+  expect(readCanvasTabs("first").tabs).toEqual([]);
+  await render("other");
+  await render();
+  canvases.changed(
+    { ...oldTab, revision: 1, updatedAt: "" },
+    "board",
+    "board",
+    oldTab.id,
+  );
+  expect(canvases.layout.tabs).toEqual([]);
+});
+
+it("places a fetched document in the remaining column when a split closes during lookup", async () => {
+  let resolve!: (docs: unknown[]) => void;
+  vi.mocked(api).mockImplementation(
+    () =>
+      new Promise<unknown[]>((done) => {
+        resolve = done;
+      }),
+  );
+  const opening = canvases.openInColumn("presentation", "deck", 1);
+  await act(async () =>
+    navigate({ mode: "secondary", focusedPane: "secondary" }),
+  );
+  await act(async () => {
+    resolve([{ id: "deck", kind: "presentation", name: "Отчёт" }]);
+    await opening;
+  });
+  expect(orderedPanes(view)).toEqual(["presentation"]);
+  expect(panesInTabGroup(view, "presentation")).toEqual([
+    "secondary",
+    "presentation",
+  ]);
+  expect(canvases.layout.tabs).toEqual([
+    oldTab,
+    { id: "deck", kind: "presentation", slot: "presentation", name: "Отчёт" },
+  ]);
+});
+
+it("leaves the previous document in place when the lookup fails or is superseded", async () => {
+  vi.mocked(api).mockResolvedValueOnce([]);
+  await expect(
+    canvases.openInColumn("presentation", "missing", 0),
+  ).rejects.toThrow("доступен");
+  const controller = new AbortController();
+  let resolve!: (docs: unknown[]) => void;
+  vi.mocked(api).mockImplementation(
+    () =>
+      new Promise<unknown[]>((done) => {
+        resolve = done;
+      }),
+  );
+  const opening = canvases.openInColumn(
+    "presentation",
+    "deck",
+    0,
+    controller.signal,
+  );
+  controller.abort();
+  resolve([{ id: "deck", name: "Отчёт" }]);
+  await expect(opening).rejects.toMatchObject({ name: "AbortError" });
+  expect(view).toEqual(original);
+  expect(canvases.layout.tabs).toEqual([oldTab]);
+});
+
+it("loads a replacement behind the selected canvas and commits its position only when ready", async () => {
+  const first = { ...oldTab, id: "first" },
+    last = { ...oldTab, id: "last" };
+  saveCanvasTabs("replace", {
+    tabs: [first, oldTab, last],
+    selected: { board: oldTab.id, presentation: null },
+    library: {},
+  });
+  await render("replace");
+  const next = {
+    id: "new",
+    name: "Новая",
+    kind: "presentation" as const,
+    updatedAt: "",
+    revision: 1,
+  };
+  canvases.setCatalog("presentation", [next]);
+  const ready = Promise.withResolvers<void>();
+  let opening!: Promise<void>;
+  await act(async () => {
+    opening = canvases.openInColumn(
+      "presentation",
+      next.id,
+      0,
+      undefined,
+      () => ready.promise,
+      oldTab.id,
+    );
+  });
+  expect(canvases.layout.selected.board).toBe(oldTab.id);
+  expect(canvases.layout.tabs.map((tab) => tab.id)).toEqual([
+    first.id,
+    oldTab.id,
+    last.id,
+  ]);
+  expect(canvases.documentBodies.map((tab) => tab.id)).toContain(next.id);
+  expect(readCanvasTabs("replace")).toEqual(canvases.layout);
+  await act(async () => {
+    ready.resolve();
+    await opening;
+  });
+  expect(canvases.layout.tabs.map((tab) => tab.id)).toEqual([
+    first.id,
+    next.id,
+    last.id,
+  ]);
+  expect(canvases.layout.selected.board).toBe(next.id);
+  expect(canvases.documentBodies).toEqual(canvases.layout.tabs);
+  expect(readCanvasTabs("replace")).toEqual(canvases.layout);
+});
+
+it("discards a failed or cancelled preparation and leaves the visible document mounted", async () => {
+  const next = { id: "new", name: "Новая", updatedAt: "", revision: 1 };
+  canvases.setCatalog("board", [next]);
+  const controller = new AbortController();
+  const ready = Promise.withResolvers<void>();
+  let opening!: Promise<void>;
+  await act(async () => {
+    opening = canvases.openInColumn(
+      "board",
+      next.id,
+      0,
+      controller.signal,
+      () => ready.promise,
+      oldTab.id,
+    );
+  });
+  expect(canvases.documentBodies).toHaveLength(2);
+  await act(async () => {
+    controller.abort();
+    ready.resolve();
+    await expect(opening).rejects.toMatchObject({ name: "AbortError" });
+    await expect(
+      canvases.openInColumn(
+        "board",
+        next.id,
+        0,
+        undefined,
+        async () => {
+          throw Error("load failed");
+        },
+        oldTab.id,
+      ),
+    ).rejects.toThrow("load failed");
+  });
+  expect(canvases.documentBodies).toEqual([oldTab]);
+  expect(readCanvasTabs("first").tabs).toEqual([oldTab]);
+  expect(view).toEqual(original);
+});
+
+it("reuses a document from another canvas group at the exact position of the replaced tab", async () => {
+  const first = { ...oldTab, id: "first" },
+    last = { ...oldTab, id: "last" };
+  const deck = {
+    ...oldTab,
+    id: "deck",
+    kind: "presentation",
+    slot: "presentation",
+  } as const;
+  const sibling = { ...deck, id: "other-deck" };
+  saveCanvasTabs("mixed", {
+    tabs: [first, oldTab, last, deck, sibling],
+    selected: { board: oldTab.id, presentation: sibling.id },
+    library: {},
+  });
+  await render("mixed");
+  await act(async () =>
+    navigate({
+      mode: "split",
+      focusedPane: "board",
+      tabGroups: [["board", "presentation"]],
+    }),
+  );
+  await act(async () =>
+    canvases.openInColumn(
+      "presentation",
+      deck.id,
+      1,
+      undefined,
+      async () => {},
+      oldTab.id,
+    ),
+  );
+  expect(canvases.layout.tabs.map(({ id, slot }) => [id, slot])).toEqual([
+    [first.id, "board"],
+    [deck.id, "board"],
+    [last.id, "board"],
+    [sibling.id, "presentation"],
+  ]);
+  expect(canvases.layout.selected).toEqual({
+    board: deck.id,
+    presentation: sibling.id,
+  });
+  expect(orderedPanes(view)).toEqual(["sql", "board"]);
+});
+
+it("ignores a late library selection that would reopen an explicitly placed and closed tab", async () => {
+  const deck = {
+    ...oldTab,
+    id: "deck",
+    kind: "presentation",
+    slot: "presentation",
+  } as const;
+  const doc = { ...oldTab, id: "file", revision: 1, updatedAt: "" };
+  saveCanvasTabs("bootstrap", {
+    tabs: [deck],
+    selected: { board: null, presentation: deck.id },
+    library: { board: "board" },
+  });
+  await render("bootstrap");
+  await act(async () =>
+    navigate({ mode: "sql-presentation", focusedPane: "presentation" }),
+  );
+  canvases.setCatalog("board", [doc]);
+  await act(async () => canvases.openInColumn("board", doc.id, 1));
+  await act(async () => canvases.changed(doc, "board", "board"));
+  expect(canvases.layout.tabs.find((tab) => tab.id === doc.id)?.slot).toBe(
+    "presentation",
+  );
+  await act(async () => canvases.close(doc.id));
+  await act(async () => canvases.changed(doc, "board", "board"));
+  expect(readCanvasTabs("bootstrap").tabs).toEqual([deck]);
+  expect(readCanvasTabs("bootstrap").library.board).toBeUndefined();
+});

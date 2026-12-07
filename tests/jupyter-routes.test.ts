@@ -93,6 +93,36 @@ it("creates a named Jupyter file without overwriting an existing file", async ()
   }
 });
 
+it.each(["file", "notebook"])("deletes only the selected writable %s at the confirmed revision", async (type) => {
+  const { app, connect, remote } = setup();
+  try {
+    const { id } = await connect();
+    const path = type === "file" ? "notes/test.txt" : "notes/test.ipynb";
+    const target = "api/contents/" + path;
+    const metadata = { type, path, writable: true, last_modified: "t1" };
+    remote.mockImplementation(async (resource, method) => {
+      if (resource === target + "?content=0") return metadata;
+      if (resource === target && method === "DELETE") return null;
+      throw Error("Unexpected request " + resource);
+    });
+    const remove = (expectedLastModified: string) => app.inject({
+      method: "DELETE", url: endpoint + "/" + id + "/files",
+      query: { path, expectedLastModified },
+    });
+    expect((await remove("old")).statusCode).toBe(409);
+    metadata.type = "directory";
+    expect((await remove("t1")).statusCode).toBe(400);
+    metadata.type = type;
+    metadata.writable = false;
+    expect((await remove("t1")).statusCode).toBe(403);
+    metadata.writable = true;
+    expect((await remove("t1")).statusCode).toBe(200);
+    expect(remote.mock.calls.filter(([, method]) => method === "DELETE")).toEqual([[target, "DELETE"]]);
+  } finally {
+    await app.close();
+  }
+});
+
 it("opens extensionless UTF-8 files and saves only a current writable text document", async () => {
   const { app, connect, remote } = setup();
   try {

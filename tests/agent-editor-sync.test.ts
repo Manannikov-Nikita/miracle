@@ -129,10 +129,14 @@ describe("revisioned editor synchronization", () => {
     expect(sync.tabs[0].sql).toBe("latest draft");
     expect(JSON.parse(request.mock.calls[1][1].body).baseRevision).toBe(2);
   });
-  it("rehydrates reconnect state without deleting a local dirty document", () => {
-    const sync = new EditorSync([doc()], vi.fn(), vi.fn());
+  it("rehydrates reconnect state without deleting a local dirty document", async () => {
+    const sync = new EditorSync(
+      [doc()],
+      vi.fn().mockResolvedValue([]),
+      vi.fn(),
+    );
     sync.local([{ ...sync.tabs[0], sql: "recover me" }]);
-    sync.reconcile([]);
+    await sync.refresh();
     expect(sync.tabs[0].sql).toBe("recover me");
     expect(sync.tabs[0].id).not.toBe("doc");
   });
@@ -154,11 +158,15 @@ describe("editor recovery and acknowledgement races", () => {
     ]);
     expect(sync.tabs[0].id).not.toBe("doc");
   });
-  it("does not delete a newly streamed document on a stale reconnect list", () => {
-    const sync = new EditorSync([doc()], vi.fn(), vi.fn());
-    const before = sync.revisions();
+  it("does not delete a newly streamed document on a stale reconnect list", async () => {
+    const sync = new EditorSync(
+      [doc()],
+      vi.fn().mockResolvedValue([doc()]),
+      vi.fn(),
+    );
+    const refresh = sync.refresh();
     sync.receive({ ...doc(), id: "new" });
-    sync.reconcile([doc()], before);
+    await refresh;
     expect(sync.tabs.map((t) => t.id)).toEqual(["doc", "new"]);
   });
   it("does not regress an accepted newer event when the previous save response arrives late", async () => {
@@ -516,12 +524,43 @@ it("closes the local draft that split during a pending save without deleting the
   ).toHaveLength(0);
 });
 
-it("retains a confirmed server deletion when the previous reconnect list resolves late", () => {
-  const sync = new EditorSync([doc()], vi.fn(), vi.fn());
-  const expected = sync.revisions();
+it("retains a confirmed server deletion when the previous reconnect list resolves late", async () => {
+  const sync = new EditorSync(
+    [doc()],
+    vi.fn().mockResolvedValue([doc()]),
+    vi.fn(),
+  );
+  const refresh = sync.refresh();
   sync.deleted("doc");
-  sync.reconcile([doc()], expected);
+  await refresh;
   expect(sync.tabs).toEqual([]);
+});
+
+it("keeps a document first seen and closed during reconnect out of the older list", async () => {
+  const other = { ...doc(), id: "still-open" };
+  const sync = new EditorSync(
+    [],
+    vi.fn().mockResolvedValue([doc(), other]),
+    vi.fn(),
+  );
+  const refresh = sync.refresh();
+  sync.receive(doc());
+  sync.deleted("doc");
+  await refresh;
+  expect(sync.tabs.map((tab) => tab.id)).toEqual(["still-open"]);
+});
+
+it("skips a late create response if another window closed that editor in flight", async () => {
+  const sync = new EditorSync([], vi.fn(), vi.fn());
+  const creating = sync.acceptCreated(Promise.resolve(doc()));
+  sync.receive(doc());
+  sync.deleted("doc");
+  expect(await creating).toBeUndefined();
+  expect(sync.tabs).toEqual([]);
+
+  const reopened = { ...doc(), id: "new-editor" };
+  expect(await sync.acceptCreated(Promise.resolve(reopened))).toEqual(reopened);
+  expect(sync.tabs.map((tab) => tab.id)).toEqual([reopened.id]);
 });
 
 it("recovers locally edited SQL deleted before the save request without resurrecting the original", async () => {
@@ -924,4 +963,117 @@ describe("replaying the same SQL draft recovery", () => {
       expect(sync.recoveryTabs()).toEqual([]);
     },
   );
+});
+
+describe("SQL project file autosave", () => {
+  function fileDoc(revision: number, sql: string): EditorDocument {
+    return {
+      ...doc(revision, sql),
+      projectPath: "queries/query.sql",
+      queryId: "saved",
+      queryRevision: revision + 3,
+    };
+  }
+  it.each([false, true])(
+    "accepts query revisions while typing during save (SSE %s)",
+    async (streamed) => {
+      let finish!: (value: EditorDocument) => void;
+      const request = vi
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise<EditorDocument>((res) => {
+              finish = res;
+            }),
+        )
+        .mockResolvedValueOnce(fileDoc(3, "new typing"));
+      const sync = new EditorSync([fileDoc(1, "")], request, vi.fn());
+      sync.local([{ ...sync.tabs[0], sql: "first edit" }]);
+      const saving = sync.flushEditor("doc");
+      sync.local([{ ...sync.tabs[0], sql: "new typing" }]);
+      if (streamed) sync.receive(fileDoc(2, "first edit"));
+      finish(fileDoc(2, "first edit"));
+      expect(await saving).toBe("doc");
+      expect(sync.tabs).toHaveLength(1);
+      expect(sync.tabs[0]).toMatchObject({
+        sql: "new typing",
+        revision: 6,
+        projectPath: "queries/query.sql",
+      });
+      expect(sync.recoveryTabs()).toEqual([]);
+      expect(request).toHaveBeenCalledTimes(2);
+    },
+  );
+  it("writes the last keystrokes to the file before closing the editor", async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(fileDoc(2, "last edit"))
+      .mockResolvedValueOnce({ ok: true });
+    const sync = new EditorSync([fileDoc(1, "")], request, vi.fn());
+    sync.local([{ ...sync.tabs[0], sql: "last edit" }]);
+    await sync.remove("doc");
+    expect(request.mock.calls.map(([, opts]) => opts.method)).toEqual([
+      "PATCH",
+      "DELETE",
+    ]);
+    expect(JSON.parse(request.mock.calls[0][1].body).sql).toBe("last edit");
+    expect(JSON.parse(request.mock.calls[1][1].body).baseRevision).toBe(2);
+    expect(sync.tabs).toEqual([]);
+  });
+  it("preserves typing that arrives while the file editor close is in flight", async () => {
+    let finish!: () => void;
+    let started!: () => void;
+    const deleting = new Promise<void>((done) => {
+      started = done;
+    });
+    const request = vi.fn().mockImplementationOnce(() => {
+      started();
+      return new Promise<void>((done) => {
+        finish = done;
+      });
+    });
+    const sync = new EditorSync([fileDoc(1, "saved")], request, vi.fn());
+    const closing = sync.remove("doc");
+    await deleting;
+    sync.local([{ ...sync.tabs[0], sql: "typed while closing" }]);
+    finish();
+    await closing;
+    expect(sync.tabs).toHaveLength(1);
+    expect(sync.tabs[0].id).not.toBe("doc");
+    expect(sync.recoveryTabs()[0]).toMatchObject({
+      sql: "typed while closing",
+      createQueryFile: true,
+    });
+  });
+  it("keeps the editor and draft available if saving to the file fails on close", async () => {
+    const request = vi.fn().mockRejectedValue(new Error("disk full"));
+    const sync = new EditorSync([fileDoc(1, "")], request, vi.fn());
+    sync.local([{ ...sync.tabs[0], sql: "recover me" }]);
+    await expect(sync.remove("doc")).rejects.toThrow("disk full");
+    expect(sync.recoveryTabs()[0].sql).toBe("recover me");
+    expect(request).toHaveBeenCalledOnce();
+  });
+  it("materializes an independent file for a concurrent edit and adopts its allocated path", async () => {
+    const request = vi.fn(async (_url: string, opts?: RequestInit) => {
+      const body = JSON.parse(String(opts?.body));
+      return {
+        ...fileDoc(1, body.sql),
+        id: body.id,
+        name: "query (копия).sql",
+        queryId: "copy",
+        projectPath: "queries/query (копия).sql",
+      };
+    });
+    const sync = new EditorSync([fileDoc(1, "")], request as never, vi.fn());
+    sync.local([{ ...sync.tabs[0], sql: "my edit" }]);
+    sync.receive(fileDoc(2, "another edit"));
+    await sync.flush();
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.calls[0][0]).toBe("/api/editor-documents/query");
+    expect(sync.tabs.map((tab) => [tab.projectPath, tab.sql])).toEqual([
+      ["queries/query (копия).sql", "my edit"],
+      ["queries/query.sql", "another edit"],
+    ]);
+    expect(sync.recoveryTabs()).toEqual([]);
+  });
 });

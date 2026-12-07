@@ -56,14 +56,16 @@ afterAll(async () => {
 it("shares export limits between sessions and rejects invalid replacements", async () => {
   const path = "/api/settings/query-exports";
   const initial = (await request("GET", path)).json();
-  expect(initial).toEqual({ maxRows: 1_000_000, maxBytes: 512 * 1024 ** 2 });
+  expect(initial).toEqual({ exportFolder: "exports", maxRows: 1_000_000, maxBytes: 512 * 1024 ** 2 });
   const settings = { maxRows: 123_456, maxBytes: 32 * 1024 ** 2 };
   try {
-    expect((await request("PUT", path, settings)).statusCode).toBe(200);
+    const folder = { exportFolder: "warehouse" };
+    expect((await request("PUT", path, { ...settings, ...folder })).statusCode).toBe(200);
+    expect((await request("PUT", path, settings)).json()).toEqual({ ...settings, ...folder });
     for (const invalid of [{ maxRows: 1.5 }, { maxRows: 0 }, { maxBytes: -1 }, { maxRows: 2 ** 53 }]) {
       expect((await request("PUT", path, { ...settings, ...invalid })).statusCode).toBe(400);
     }
-    expect((await request("GET", path, undefined, true)).json()).toEqual(settings);
+    expect((await request("GET", path, undefined, true)).json()).toEqual({ ...settings, ...folder });
   } finally {
     await request("PUT", path, initial);
   }

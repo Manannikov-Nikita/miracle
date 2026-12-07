@@ -6,7 +6,13 @@ import { ErrorBox, Spinner } from "./UI";
 const route = "/api/settings/query-exports";
 const mib = 1024 * 1024;
 
-export default function QueryExportSettingsForm() {
+export default function QueryExportSettingsForm({
+  onSaved,
+  onSaving,
+}: {
+  onSaved: () => void;
+  onSaving: (saving: boolean) => void;
+}) {
   const [settings, setSettings] = useState<QueryExportSettings>();
   const [error, setError] = useState<Error>();
   const [saved, setSaved] = useState(false);
@@ -32,6 +38,7 @@ export default function QueryExportSettingsForm() {
     event.preventDefault();
     if (submitting.current) return;
     const data = new FormData(event.currentTarget);
+    const exportFolder = String(data.get("exportFolder")).trim();
     const maxRows = Number(data.get("maxRows"));
     const maxSize = Number(data.get("maxSize"));
     const maxBytes = maxSize * mib;
@@ -51,20 +58,23 @@ export default function QueryExportSettingsForm() {
     }
     submitting.current = true;
     setSaving(true);
+    onSaving(true);
     setError(undefined);
     try {
       setSettings(
         await api<QueryExportSettings>(route, {
           method: "PUT",
-          body: json({ maxRows, maxBytes }),
+          body: json({ exportFolder, maxRows, maxBytes }),
         }),
       );
       setSaved(true);
+      onSaved();
     } catch (reason) {
       setError(reason instanceof Error ? reason : new Error(String(reason)));
     } finally {
       submitting.current = false;
       setSaving(false);
+      onSaving(false);
     }
   }
 
@@ -72,18 +82,33 @@ export default function QueryExportSettingsForm() {
     <>
       <div className="color-settings-heading">
         <div>
-          <h3>Экспорт результатов SQL</h3>
-          <p>Лимиты действуют для каждого файла Parquet.</p>
+          <h3>Parquet в DuckDB</h3>
+          <p>
+            DuckDB читает Parquet из выбранной папки проекта. Сюда сохраняются
+            новые экспорты SQL. При смене папки существующие файлы остаются на
+            месте.
+          </p>
         </div>
       </div>
       {settings ? (
         <form
-          key={`${settings.maxRows}:${settings.maxBytes}`}
+          key={JSON.stringify(settings)}
           className="query-export-settings"
           onSubmit={save}
           onChange={() => setSaved(false)}
           aria-busy={saving}
         >
+          <label>
+            Папка экспорта в проекте
+            <input
+              name="exportFolder"
+              defaultValue={settings.exportFolder}
+              maxLength={4096}
+              required
+              disabled={saving}
+              spellCheck={false}
+            />
+          </label>
           <label>
             Максимум строк
             <input
@@ -125,12 +150,12 @@ export default function QueryExportSettingsForm() {
         </button>
       ) : (
         <p className="color-settings-note" role="status">
-          Загружаем лимиты…
+          Загружаем настройки…
         </p>
       )}
       {saved && (
         <p className="color-settings-note" role="status">
-          Лимиты сохранены.
+          Настройки DuckDB сохранены.
         </p>
       )}
       {error && <ErrorBox error={error} />}

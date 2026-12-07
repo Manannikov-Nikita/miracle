@@ -2,7 +2,11 @@ import {
   ArrowsLeftRight,
   DotsSixVertical,
   DotsThree,
+  FileText,
   Minus,
+  Plus,
+  Presentation,
+  SquaresFour,
 } from "@phosphor-icons/react";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import {
@@ -16,6 +20,14 @@ import { catalogDragType } from "../catalog-drag";
 import { SQL_TAB_DRAG_TYPE } from "./sql-column-layout";
 import { IconButton } from "./UI";
 import type { Pane } from "../workspace-panes";
+import type { BoardKind } from "../../shared/types";
+
+export type NewDocumentKind = "sql" | BoardKind;
+export const documentChoices = [
+  { kind: "sql", label: "SQL-файл", action: "Создать SQL-запрос", Icon: FileText },
+  { kind: "board", label: "Доска", action: "Создать доску", Icon: SquaresFour },
+  { kind: "presentation", label: "Презентация", action: "Создать презентацию", Icon: Presentation },
+] as const;
 
 export const columnDragType = "application/x-miracle-workspace-column";
 export const paneTabDragType = "application/x-miracle-pane-tab";
@@ -54,7 +66,9 @@ export default function WorkspaceColumn({
   paired,
   onSwap,
   onClose,
+  onCreate,
   visible,
+  activeColumn,
   onFocus,
   onDrop,
   children,
@@ -66,7 +80,9 @@ export default function WorkspaceColumn({
   paired: boolean;
   onSwap: () => void;
   onClose: () => void;
+  onCreate: (kind: NewDocumentKind, trigger?: HTMLButtonElement) => void;
   visible: boolean;
+  activeColumn: boolean;
   onFocus: () => void;
   onDrop: (data: DataTransfer, edge?: "left" | "right") => void;
   children: ReactNode;
@@ -74,9 +90,64 @@ export default function WorkspaceColumn({
   const label = title ?? paneLabels[pane];
   const [over, setOver] = useState<"left" | "right" | "center" | null>(null);
   const tabList = useRef<HTMLDivElement>(null);
+  const createTrigger = useRef<HTMLButtonElement>(null);
+  const creatingDocument = useRef(false);
+  const hostRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!visible || !activeColumn) return;
+    function handleTabShortcut(event: KeyboardEvent) {
+      if (
+        event.metaKey === event.ctrlKey || event.shiftKey || event.altKey ||
+        event.isComposing || event.defaultPrevented || !event.cancelable
+      ) return;
+      const key = event.code || event.key.toLowerCase();
+      const closeTab = key === "KeyW" || key === "w";
+      const digit = /^(?:Digit)?([1-9])$/.exec(key);
+      if (!closeTab && !digit) return;
+      const openOverlay = document.querySelector(
+        '[role="dialog"]:not([data-state="closed"]), [role="alertdialog"], ' +
+        '[role="menu"][data-state="open"], [role="listbox"][data-state="open"]',
+      );
+      if (openOverlay) return;
+
+      // The strip includes the SQL portal, in the same order the user sees.
+      const strip = tabList.current;
+      const tabs = strip?.querySelectorAll<HTMLButtonElement>('button[role="tab"]');
+      if (!tabs?.length) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.repeat) return;
+      if (digit) {
+        tabs[Number(digit[1]) - 1]?.click();
+        return;
+      }
+      const close = pane === "chat"
+        ? hostRef.current?.querySelector<HTMLButtonElement>("[data-close-docked-chat]")
+        : strip?.querySelector<HTMLButtonElement>('.query-tab.active [data-close-tab]');
+      close?.click();
+    }
+    window.addEventListener("keydown", handleTabShortcut, true);
+    return () => window.removeEventListener("keydown", handleTabShortcut, true);
+  }, [visible, activeColumn, pane]);
   useLayoutEffect(() => {
     const strip = tabList.current;
     if (!strip || !visible) return;
+    const scrollWithWheel = (event: WheelEvent) => {
+      if (
+        event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey ||
+        Math.abs(event.deltaX) >= Math.abs(event.deltaY)
+      ) return;
+      const max = strip.scrollWidth - strip.clientWidth;
+      if (max <= 0) return;
+      let distance = event.deltaY;
+      if (event.deltaMode === WheelEvent.DOM_DELTA_LINE) distance *= 16;
+      if (event.deltaMode === WheelEvent.DOM_DELTA_PAGE) distance *= strip.clientWidth;
+      const next = Math.max(0, Math.min(max, strip.scrollLeft + distance));
+      if (next === strip.scrollLeft) return;
+      event.preventDefault();
+      strip.scrollLeft = next;
+    };
+    strip.addEventListener("wheel", scrollWithWheel, { passive: false });
     function revealSelection() {
       if (!strip || !strip.clientWidth) return;
       const selected = strip.querySelector<HTMLElement>(
@@ -105,12 +176,12 @@ export default function WorkspaceColumn({
     resize.observe(strip);
     revealSelection();
     return () => {
+      strip.removeEventListener("wheel", scrollWithWheel);
       selection.disconnect();
       resize.disconnect();
     };
   }, [visible]);
 
-  const hostRef = useRef<HTMLDivElement>(null);
   const focusColumn = useEffectEvent(onFocus);
   const dropTab = useEffectEvent(onDrop);
   useLayoutEffect(() => {
@@ -194,6 +265,44 @@ export default function WorkspaceColumn({
         >
           {tabs}
         </div>
+        {visible && (
+          <Menu.Root
+            onOpenChange={(open) => {
+              if (open) creatingDocument.current = false;
+            }}
+          >
+            <Menu.Trigger ref={createTrigger} asChild>
+              <IconButton label="Создать документ" className="column-create-document">
+                <Plus size={15} aria-hidden="true" />
+              </IconButton>
+            </Menu.Trigger>
+            <Menu.Portal>
+              <Menu.Content
+                className="dropdown-menu"
+                aria-label="Создать документ"
+                align="start"
+                sideOffset={4}
+                collisionPadding={8}
+                onCloseAutoFocus={(event) => {
+                  if (creatingDocument.current) event.preventDefault();
+                }}
+              >
+                {documentChoices.map(({ kind, label, Icon }) => (
+                  <Menu.Item
+                    key={kind}
+                    onSelect={() => {
+                      creatingDocument.current = true;
+                      onCreate(kind, createTrigger.current ?? undefined);
+                    }}
+                  >
+                    <Icon size={16} aria-hidden="true" />
+                    {label}
+                  </Menu.Item>
+                ))}
+              </Menu.Content>
+            </Menu.Portal>
+          </Menu.Root>
+        )}
         <Menu.Root>
           <Menu.Trigger asChild>
             <IconButton label={`Действия колонки: ${label}`}>
@@ -211,7 +320,9 @@ export default function WorkspaceColumn({
                 Поменять колонки местами
               </Menu.Item>
               {onMaximize && (
-                <Menu.Item onSelect={onMaximize}>Развернуть редактор</Menu.Item>
+                <Menu.Item onSelect={onMaximize}>
+                  {paired ? "Развернуть редактор" : "Вернуть колонки"}
+                </Menu.Item>
               )}
               <Menu.Item onSelect={onClose}>
                 <Minus size={15} />

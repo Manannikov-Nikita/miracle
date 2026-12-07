@@ -180,10 +180,12 @@ export function useProjectTargetContext() {
 }
 export function ProjectSyncProvider({
   workspaceId,
+  initialEventCursor,
   reloadRequired = false,
   children,
 }: {
   workspaceId: string;
+  initialEventCursor: number;
   reloadRequired?: boolean;
   children: ReactNode;
 }) {
@@ -192,7 +194,9 @@ export function ProjectSyncProvider({
   useEffect(() => {
     if (reloadRequired) return;
     const controller = new AbortController();
-    let cursor = 0,
+    // The initial UI reads current state after opening the session. Replaying
+    // older editor updates here would briefly reopen already closed documents.
+    let cursor = initialEventCursor,
       timer: ReturnType<typeof setTimeout> | undefined;
     void sync.hydrateWork().catch(() => {});
     const reconnect = async () => {
@@ -236,7 +240,7 @@ export function ProjectSyncProvider({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [sync, reloadRequired]);
+  }, [sync, reloadRequired, initialEventCursor]);
   return (
     <Context.Provider value={sync}>
       {!connected && !reloadRequired && (

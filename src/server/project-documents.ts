@@ -33,6 +33,7 @@ import {
 } from "./project-files.js";
 import { assertProjectGitIdle } from "./project-git.js";
 import { hash, problem, type ProjectStore } from "./project-store.js";
+import type { EditorDocument } from "../shared/agents.js";
 import type { WorkspaceOperations } from "./workspace-operations.js";
 
 const defaults: ProjectDocumentFolders = {
@@ -123,8 +124,21 @@ export class ProjectDocuments {
   }
 
   ensureFolders() {
-    for (const directory of new Set(Object.values(this.folders())))
-      this.directory(directory);
+    const folders = this.folders();
+    let notebookMount: string | undefined;
+    for (const directory of new Set(Object.values(folders))) {
+      try {
+        const path = this.directory(directory);
+        if (directory === folders.notebook) notebookMount = path;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        // A missing or replaced mount does not prevent browsing the rest of the project.
+        if (directory !== folders.notebook ||
+          !["INVALID_FILE_PATH", "ENOENT", "ENOTDIR", "EACCES", "EPERM"].includes(code ?? ""))
+          throw error;
+      }
+    }
+    return notebookMount;
   }
 
   private chooseDefaultFolders() {
@@ -151,6 +165,24 @@ export class ProjectDocuments {
       )
     )
       this.storeFolders(folders);
+  }
+
+  defaultQueryName() {
+    const directory = this.directory(this.folders().query);
+    for (let n = 1; ; n++) {
+      const name = `query_${n}.sql`;
+      const target = createEntryPath(this.context, { directory, name });
+      if (!this.lookup(target.path) && !lstatSync(target.absolute, { throwIfNoEntry: false }))
+        return name;
+    }
+  }
+
+  updateQueryEditor(current: EditorDocument, next: Omit<EditorDocument, "id" | "revision" | "updatedAt">) {
+    return this.operations.updateQueryFromEditor(current, next);
+  }
+
+  queryPath(id: string) {
+    return this.db.query("SELECT path FROM project_documents WHERE id=?1 AND kind='query'", [id]).rows[0]?.path as string | undefined;
   }
 
   private rows(): Binding[] {
@@ -460,7 +492,12 @@ export class ProjectDocuments {
         renameSync(tmp, target.absolute);
       } else {
         this.entry(row.path);
-        linkSync(tmp, target.absolute);
+        try {
+          linkSync(tmp, target.absolute);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "EEXIST") throw changed(row.path);
+          throw error;
+        }
       }
     } finally {
       if (lstatSync(tmp, { throwIfNoEntry: false })) unlinkSync(tmp);
@@ -620,6 +657,7 @@ export class ProjectDocuments {
           ],
         );
       else this.db.query("DELETE FROM project_documents WHERE id=?1", [row.id]);
+      if (doc?.kind === "query") this.store.relocateQueryEditors(row.id, row.path);
       if (row.pending === 2 && this.hasRestoreFiles()) {
         this.db.query("DELETE FROM project_document_restore WHERE id=?1", [
           row.id,
@@ -763,6 +801,7 @@ export class ProjectDocuments {
         "UPDATE project_documents SET path=?2,pending=0,previous_path=NULL WHERE id=?1",
         [row.id, path],
       );
+      if (row.kind === "query") this.store.relocateQueryEditors(row.id, path);
     }
     const dirs = this.folders();
     let changed = false;
@@ -803,28 +842,9 @@ export class ProjectDocuments {
   setFolders(input: unknown) {
     assertProjectGitIdle(this.context);
     const next = folderSchema.parse(input);
-    const old = this.folders();
     for (const kind of Object.keys(next) as ProjectFolderKind[])
       next[kind] = this.directory(next[kind]);
     return this.store.atomic(() => {
-      for (const row of this.rows()) {
-        const before = old[row.kind],
-          after = next[row.kind];
-        if (before === after || !contains(before, row.path)) continue;
-        this.refresh(row.id);
-        const dir = after + parent(row.path).slice(before.length);
-        const path = this.allocate(dir, basename(row.path), suffixes[row.kind]);
-        this.store.work.check([
-          { kind: row.kind === "query" ? "query" : "board", id: row.id },
-          { kind: "file", id: row.path },
-          { kind: "file", id: path },
-        ]);
-        this.db.query(
-          "UPDATE project_documents SET previous_path=path,path=?2,pending=1 WHERE id=?1",
-          [row.id, path],
-        );
-        this.retry(row.id);
-      }
       this.storeFolders(next);
       return next;
     });

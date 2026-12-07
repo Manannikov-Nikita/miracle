@@ -182,6 +182,7 @@ it.each([
     const changed: { id: string; name: string }[] = [];
     const deleted: string[] = [];
     let rejectDocumentSaves = false;
+    let pendingRead: Promise<void> | undefined;
     const summaries = (target: BoardKind) =>
       [...library.values()]
         .filter((entry) => entry.document.kind === target)
@@ -214,6 +215,7 @@ it.each([
         return Response.json(summaries("presentation"));
       const id = /^\/api\/boards\/([^/?]+)$/.exec(url)?.[1];
       if (!id) return Response.json([]);
+      if (id === second.id && !options.method && pendingRead) await pendingRead;
       const entry = library.get(id);
       if (!entry)
         return Response.json({ error: "Unknown board" }, { status: 404 });
@@ -265,9 +267,29 @@ it.each([
           `[data-flow-nodes~="${id}-note"]`,
         ),
       ].find((element) => !element.closest("[hidden], [inert]"));
-    const selectFromLibrary = async (position: ParentNode, name: string) => {
+    const selectFromLibrary = async (
+      position: ParentNode,
+      name: string,
+      action: "click" | "Alt+click" | "Alt+Enter" = "click",
+    ) => {
       await openMenu(named(position, "button", openLabel));
-      await click(named(document, '[role="menuitem"]', name));
+      const item = named(document, '[role="menuitem"]', name);
+      if (action === "click") return click(item);
+      await act(async () => {
+        const options = { altKey: true, bubbles: true, cancelable: true };
+        if (action === "Alt+Enter") {
+          item.focus();
+          item.dispatchEvent(
+            new KeyboardEvent("keydown", { ...options, key: "Enter" }),
+          );
+          item.dispatchEvent(
+            new KeyboardEvent("keyup", { key: "Alt", bubbles: true }),
+          );
+        } else
+          item.dispatchEvent(
+            new MouseEvent("click", { ...options, detail: 1 }),
+          );
+      });
     };
 
     try {
@@ -284,7 +306,32 @@ it.each([
         "the current canvas exposes its saved documents by name",
       ).toBeDefined();
       await selectFromLibrary(chooser!.closest(".pane-host")!, first.name);
+      const read = Promise.withResolvers<void>();
+      pendingRead = read.promise;
       await selectFromLibrary(column(first.name), second.name);
+      expect(canvas(first.id)).toBeDefined();
+      expect(
+        [...host.querySelectorAll(tabSelector)].map((item) =>
+          item.textContent?.trim(),
+        ),
+      ).not.toContain(second.name);
+      await act(async () => {
+        read.resolve();
+      });
+      pendingRead = undefined;
+      await vi.waitFor(() =>
+        expect(
+          [...host.querySelectorAll(tabSelector)].map((item) =>
+            item.textContent?.trim(),
+          ),
+        ).not.toContain(first.name),
+      );
+      await selectFromLibrary(
+        column(second.name),
+        first.name,
+        kind === "board" ? "Alt+click" : "Alt+Enter",
+      );
+      await click(tab(second.name));
       expect(column(first.name)).toBe(column(second.name));
       expect(tab(second.name).getAttribute("aria-selected")).toBe("true");
       expect(canvas(second.id)).toBeDefined();
@@ -356,7 +403,7 @@ it.each([
       expect(position()).toEqual({ x: 318, y: 404 });
       expect(canvas(first.id)).toBeDefined();
       expect(deleted).toEqual([]);
-      await selectFromLibrary(column(first.name), second.name);
+      await selectFromLibrary(column(first.name), second.name, "Alt+click");
       expect(canvas(second.id)).toBeDefined();
 
       const renamed = second.name + " — новая редакция";
@@ -380,6 +427,38 @@ it.each([
       expect(tab(renamed).getAttribute("aria-selected")).toBe("true");
       expect(tab(first.name)).toBeDefined();
       expect(canvas(second.id)).toBeDefined();
+
+      // Closing every background document removes the empty canvas from the column.
+      await openMenu(named(host, "button", "Вид и раскладка"));
+      await click(named(document, '[role="menuitem"]', "Открыть чат в колонке"));
+      await dragTab(tab("Чат с агентом"), column(renamed));
+      expect(tab(renamed).getAttribute("aria-selected")).toBe("false");
+      const peers = visibleColumns()
+        .map((element) => element.dataset.pane)
+        .filter((pane) => pane !== "chat");
+      await click(
+        named(column(renamed), "button", `Закрыть вкладку ${renamed}`),
+      );
+      await click(
+        named(column(first.name), "button", `Закрыть вкладку ${first.name}`),
+      );
+      await openMenu(named(host, "button", "Действия колонки: Чат с агентом"));
+      await click(named(document, '[role="menuitem"]', "Скрыть колонку"));
+      expect(visibleColumns().map((element) => element.dataset.pane)).toEqual(
+        peers,
+      );
+      await act(async () => root.unmount());
+      root = createRoot(host);
+      await act(async () => root.render(createElement(App)));
+      expect(visibleColumns().map((element) => element.dataset.pane)).toEqual(
+        peers,
+      );
+      for (const name of [renamed, first.name])
+        expect(
+          [...host.querySelectorAll(tabSelector)].map(
+            (item) => item.textContent,
+          ),
+        ).not.toContain(name);
     } finally {
       await act(async () => root.unmount());
       host.remove();

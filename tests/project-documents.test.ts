@@ -2,45 +2,52 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
+  symlinkSync,
+  renameSync,
   existsSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildApp } from "../src/server/app";
 
 let root: string;
 let app: Awaited<ReturnType<typeof buildApp>>;
-let headers: Record<string, string>;
+let request: Awaited<ReturnType<typeof startProject>>["request"];
 const host = "127.0.0.1:5182";
-async function open() {
-  app = await buildApp({
-    projectRoot: root,
-    dataDir: join(root, ".miracle"),
+async function startProject(projectRoot: string) {
+  const app = await buildApp({
+    projectRoot,
+    dataDir: join(projectRoot, ".miracle"),
     serveStatic: false,
     appOrigin: "http://" + host,
   });
   const session = await app.inject({ url: "/api/session", headers: { host } });
-  headers = {
+  const headers = {
     host,
     origin: "http://" + host,
     cookie: String(session.headers["set-cookie"]).split(";")[0],
     "x-csrf-token": session.json().csrfToken,
   };
+  async function request(
+    method: "GET" | "PUT" | "POST" | "PATCH" | "DELETE",
+    url: string,
+    payload?: Record<string, unknown>,
+    code?: number,
+  ) {
+    const response = await app.inject({ method, url, payload, headers });
+    if (code || response.statusCode >= 300)
+      expect(response.statusCode, response.body).toBe(code ?? 200);
+    return response.json();
+  }
+  return { app, request };
 }
-async function request(
-  method: "GET" | "PUT" | "POST" | "PATCH" | "DELETE",
-  url: string,
-  payload?: Record<string, unknown>,
-  code?: number,
-) {
-  const response = await app.inject({ method, url, payload, headers });
-  if (code || response.statusCode >= 300)
-    expect(response.statusCode, response.body).toBe(code ?? 200);
-  return response.json();
+async function open() {
+  ({ app, request } = await startProject(root));
 }
 beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), "miracle-project-documents-"));
@@ -71,6 +78,9 @@ it("creates editable board and slide files directly from the project tree", asyn
       (await request("POST", "/api/project/document/open", { path: file.path }))
         .document.id,
     ).toBe(opened.document.id);
+    await request("DELETE", "/api/project/entry?path=" + encodeURIComponent(file.path));
+    expect(existsSync(join(root, file.path))).toBe(false);
+    await request("GET", "/api/boards/" + opened.document.id, undefined, 404);
   }
 });
 
@@ -107,15 +117,16 @@ it("preserves ordinary files, imports native SQL edits, and follows folder chang
     baseRevision: read.revision,
   });
   expect(readFileSync(join(root, path), "utf8")).toBe("select 90");
+  expect((await request("GET", "/api/project/tree")).entries[0].path).toBe("notebooks");
   const folders = await request("GET", "/api/project/document-folders");
   await request("PUT", "/api/project/document-folders", {
     ...folders,
     query: "analytics/queries",
     notebook: "remote/lab",
   });
-  expect(existsSync(join(root, path))).toBe(false);
-  const moved = "analytics/" + path;
-  expect(readFileSync(join(root, moved), "utf8")).toBe("select 90");
+  expect((await request("GET", "/api/project/tree")).entries[0].path).toBe("remote");
+  expect(readFileSync(join(root, path), "utf8")).toBe("select 90");
+  expect(readdirSync(join(root, "analytics/queries"))).toEqual([]);
   expect(readFileSync(join(root, "queries/Costs.sql"), "utf8")).toBe(
     "existing file",
   );
@@ -124,7 +135,7 @@ it("preserves ordinary files, imports native SQL edits, and follows folder chang
       .folderKinds,
   ).toEqual(["notebook"]);
   await request("POST", "/api/project/file/move", {
-    path: moved,
+    path,
     directory: "",
     name: "Net.sql",
   });
@@ -142,6 +153,132 @@ it("preserves ordinary files, imports native SQL edits, and follows folder chang
   );
   await request("DELETE", "/api/project/entry?path=Net.sql");
   await request("GET", "/api/queries/" + saved.id, undefined, 404);
+});
+
+it.each([
+  ["query", "queries", ".sql"],
+  ["board", "boards", ".board.json"],
+  ["presentation", "presentations", ".presentation.json"],
+] as const)(
+  "applies the %s folder only to new files, including after restart",
+  async (kind, original, suffix) => {
+    const foldersUrl = "/api/project/document-folders";
+    const editorUrl = "/api/editor-documents/query";
+    const create = (name: string) =>
+      kind === "query"
+        ? request("POST", editorUrl, {
+            id: randomUUID(),
+            name,
+            sql: "select 1",
+            connectionId: "",
+          })
+        : request("POST", "/api/boards", { name, kind });
+    const doc = await create("Plan");
+    const file = "Plan" + suffix;
+    const path = original + "/" + file;
+    const destination = "new/" + original;
+    const expectedRef = { kind, id: doc.queryId ?? doc.id };
+    const lookup = (path: string) =>
+      request("GET", "/api/project/document?path=" + encodeURIComponent(path));
+    const readFile = (path: string) => readFileSync(join(root, path), "utf8");
+    const before = readFile(path);
+    const marker = "Existing user file";
+    mkdirSync(join(root, destination), { recursive: true });
+    writeFileSync(join(root, destination, file), marker);
+
+    const settings = {
+      ...(await request("GET", foldersUrl)),
+      [kind]: destination,
+    };
+    await request("PUT", foldersUrl, settings);
+    expect(readFile(path)).toBe(before);
+    expect(readdirSync(join(root, destination))).toEqual([file]);
+    await app.close();
+    await open();
+    expect(await request("GET", foldersUrl)).toEqual(settings);
+    expect((await lookup(path)).document).toEqual(expectedRef);
+    expect((await lookup(destination + "/" + file)).document).toBeNull();
+
+    if (kind === "query") {
+      const updated = await request(
+        "PATCH",
+        "/api/editor-documents/" + doc.id,
+        {
+          sql: "select 2",
+          baseRevision: doc.revision,
+          mutationId: randomUUID(),
+        },
+      );
+      expect(updated.projectPath).toBe(path);
+      expect(readFile(path)).toBe("select 2");
+    } else {
+      const node = {
+        id: "annotation",
+        type: "artifact",
+        position: { x: 10, y: 20 },
+        data: { kind: "note", title: "Edited" },
+        ...(kind === "presentation"
+          ? { slideId: doc.document.slides[0].id }
+          : {}),
+      };
+      await request("PATCH", "/api/boards/" + doc.id, {
+        baseRevision: doc.revision,
+        document: { ...doc.document, nodes: [node] },
+      });
+      expect(JSON.parse(readFile(path)).nodes[0].data.title).toBe("Edited");
+    }
+    expect((await lookup(path)).document).toEqual(expectedRef);
+    const fresh = await create("Next");
+    const freshPath = destination + "/Next" + suffix;
+    expect((await lookup(freshPath)).document).toEqual({
+      kind,
+      id: fresh.queryId ?? fresh.id,
+    });
+    if (kind === "query") expect(readFile(freshPath)).toBe("select 1");
+    else expect(JSON.parse(readFile(freshPath))).toEqual(fresh.document);
+    expect(readdirSync(join(root, destination)).sort()).toEqual([
+      "Next" + suffix,
+      file,
+    ]);
+    expect(readFile(destination + "/" + file)).toBe(marker);
+  },
+);
+
+it("keeps folder settings and native files local to each project", async () => {
+  const otherRoot = mkdtempSync(
+    join(tmpdir(), "miracle-other-project-documents-"),
+  );
+  const other = await startProject(otherRoot);
+  try {
+    const url = "/api/project/document-folders";
+    const original = await other.request("GET", url);
+    const board = await other.request("POST", "/api/boards", {
+      name: "Shared",
+    });
+    const relative = original.board + "/Shared.board.json";
+    const bytes = readFileSync(join(otherRoot, relative));
+    await request("POST", "/api/boards", { name: "Shared" });
+    await request("PUT", url, {
+      ...(await request("GET", url)),
+      board: "new-boards",
+    });
+    await request("POST", "/api/boards", { name: "Next" });
+
+    expect(await other.request("GET", url)).toEqual(original);
+    expect(
+      await other.request("GET", "/api/project/document?path=" + relative),
+    ).toEqual({
+      document: { kind: "board", id: board.id },
+    });
+    expect(readFileSync(join(otherRoot, relative))).toEqual(bytes);
+    expect(readdirSync(join(otherRoot, original.board))).toEqual([
+      "Shared.board.json",
+    ]);
+    expect(existsSync(join(otherRoot, "new-boards"))).toBe(false);
+  } finally {
+    await other.app.close();
+    rmSync(otherRoot, { recursive: true, force: true });
+  }
 });
 
 it("materializes legacy boards after upgrade, restores missing document files and validates disk edits", async () => {
@@ -303,7 +440,7 @@ it("replays an interrupted write independently and protects an externally change
   ).toBe(0);
 });
 
-it("retains the exact imported bytes through folder relocation, crash replay and missing-file recovery", async () => {
+it("retains the exact imported bytes through folder changes, an explicit move, crash replay and missing-file recovery", async () => {
   await request("GET", "/api/project/tree");
   const path = "boards/Extension.board.json";
   const raw =
@@ -317,11 +454,10 @@ it("retains the exact imported bytes through folder relocation, crash replay and
     ...folders,
     board: "analysis",
   });
-  const moved = "analysis/Extension.board.json";
-  expect(readFileSync(join(root, moved), "utf8")).toBe(raw);
-  expect(existsSync(join(root, path))).toBe(false);
+  expect(readFileSync(join(root, path), "utf8")).toBe(raw);
+  expect(readdirSync(join(root, "analysis"))).toEqual([]);
   await request("POST", "/api/project/file/move", {
-    path: moved,
+    path,
     directory: "analysis",
     name: "Other.board.json",
   });
@@ -380,4 +516,144 @@ it("restores case-distinct source names as separate files even when their bytes 
   expect((await request("GET", "/api/queries/" + files[0].id)).sql).toBe(
     "select 2",
   );
+});
+
+
+it("keeps the explorer available when the configured Jupyter folder is replaced with an inaccessible link", async () => {
+  await request("GET", "/api/project/tree");
+  rmSync(join(root, "notebooks"), { recursive: true });
+  symlinkSync(join(root, ".miracle"), join(root, "notebooks"));
+  const tree = await request("GET", "/api/project/tree");
+  const paths = tree.entries.map((entry: { path: string }) => entry.path);
+  expect(paths).toContain("queries");
+  expect(paths).not.toContain("notebooks");
+});
+
+
+it("creates each new editor and its SQL file atomically in the configured folder, preserving existing files and deduplicating retries", async () => {
+  const folders = await request("GET", "/api/project/document-folders");
+  await request("PUT", "/api/project/document-folders", { ...folders, query: "reports/sql" });
+  writeFileSync(join(root, "reports/sql/query_1.sql"), "ordinary");
+  const connectionId = (await request("GET", "/api/connections"))[0].id;
+  const endpoint = "/api/editor-documents/query";
+  const first = { id: randomUUID(), connectionId, sql: "" };
+  const second = { ...first, id: randomUUID() };
+  const [a, b, retry] = await Promise.all([first, second, first].map((body) => request("POST", endpoint, body, 201)));
+  expect(retry).toEqual(a);
+  expect([a.name, b.name].sort()).toEqual(["query_2.sql", "query_3.sql"]);
+  expect(a.projectPath).toBe("reports/sql/" + a.name);
+  expect(readFileSync(join(root, a.projectPath), "utf8")).toBe("");
+  expect(readFileSync(join(root, "reports/sql/query_1.sql"), "utf8")).toBe("ordinary");
+  expect(await request("GET", "/api/project/document?path=" + a.projectPath)).toEqual({ document: { kind: "query", id: a.queryId } });
+  expect(await request("GET", "/api/editor-documents")).toHaveLength(2);
+  expect(await request("GET", "/api/queries")).toHaveLength(2);
+  await request("DELETE", "/api/editor-documents/" + a.id, { baseRevision: a.revision, mutationId: randomUUID() });
+  await request("POST", endpoint, first, 409);
+  expect(await request("GET", "/api/queries")).toHaveLength(2);
+  expect(await request("GET", "/api/editor-documents")).toHaveLength(1);
+});
+
+it("keeps disk SQL, query and editor in sync on edits, reopen, native edits and rejected stale writes", async () => {
+  const endpoint = "/api/editor-documents/query";
+  const connectionId = (await request("GET", "/api/connections"))[0].id;
+  const doc = await request("POST", endpoint, { id: randomUUID(), name: "Cost.sql", sql: "select 1", connectionId }, 201);
+  const route = "/api/editor-documents/" + doc.id;
+  const file = join(root, "queries/Cost.sql");
+  const patch = { sql: "select 2", baseRevision: doc.revision, mutationId: randomUUID() };
+  const edited = await request("PATCH", route, patch);
+  expect(readFileSync(file, "utf8")).toBe("select 2");
+  expect(edited.queryRevision).toBe(doc.queryRevision + 1);
+  expect(await request("PATCH", route, patch)).toEqual(edited);
+  expect((await request("GET", "/api/queries/" + doc.queryId)).sql).toBe("select 2");
+  await request("PATCH", route, { queryId: null, baseRevision: edited.revision, mutationId: randomUUID() }, 409);
+  writeFileSync(file, "select 3");
+  await request("PATCH", route, { sql: "overwritten", baseRevision: edited.revision, mutationId: randomUUID() }, 409);
+  expect(readFileSync(file, "utf8")).toBe("select 3");
+  const latest = await request("GET", route);
+  expect(latest.sql).toBe("select 3");
+  expect((await request("GET", "/api/queries/" + doc.queryId)).sql).toBe("select 3");
+  await request("DELETE", route, { baseRevision: latest.revision, mutationId: randomUUID() });
+  const a = await request("POST", endpoint, { id: randomUUID(), queryId: doc.queryId }, 201);
+  const b = await request("POST", endpoint, { id: randomUUID(), queryId: doc.queryId }, 201);
+  expect(a.id).toBe(b.id);
+  expect(a.sql).toBe("select 3");
+  await request("PATCH", "/api/editor-documents/" + b.id, { sql: "", baseRevision: b.revision, mutationId: randomUUID() });
+  expect(readFileSync(file, "utf8")).toBe("");
+});
+
+
+it("reuses a clean legacy editor on file open and preserves divergent legacy drafts", async () => {
+  const editors = "/api/editor-documents";
+  const files = editors + "/query";
+  const connectionId = (await request("GET", "/api/connections"))[0].id;
+  const source = { name: "Old.sql", connectionId, sql: "select 1" };
+  const query = await request("POST", "/api/queries", source);
+  const linked = { ...source, queryId: query.id, queryRevision: query.revision };
+  const draft = await request("POST", editors, { ...linked, sql: "my older draft" }, 201);
+  const clean = await request("POST", editors, linked, 201);
+  await request("POST", files, { id: randomUUID(), queryId: query.id, sql: "other SQL" }, 400);
+  const open = await request("POST", files, { id: randomUUID(), queryId: query.id }, 201);
+  expect(open).toMatchObject({ id: clean.id, projectPath: "queries/Old.sql", sql: "select 1" });
+  expect(await request("GET", editors)).toHaveLength(2);
+  expect((await request("GET", editors + "/" + draft.id)).projectPath).toBeUndefined();
+  await request("PATCH", editors + "/" + open.id, { sql: "select 2", baseRevision: open.revision, mutationId: randomUUID() });
+  expect(readFileSync(join(root, open.projectPath), "utf8")).toBe("select 2");
+  expect((await request("GET", editors + "/" + draft.id)).sql).toBe("my older draft");
+});
+
+it.each(["tree", "query"])("keeps an open editor as a working draft after a %s deletion", async (via) => {
+  const open = await request("POST", "/api/editor-documents/query", { id: randomUUID(), connectionId: "", sql: "select 20" }, 201);
+  const old = open.projectPath;
+  await request("POST", "/api/project/file/move", { path: old, directory: "", name: "renamed.sql" });
+  const route = "/api/editor-documents/" + open.id;
+  const moved = await request("GET", route);
+  expect(moved.projectPath).toBe("renamed.sql");
+  const latestEvent = app.miracle.db.query("SELECT payload FROM project_events WHERE type='editor.updated' AND entity_id=?1 ORDER BY id DESC LIMIT 1", [open.id]).rows[0];
+  expect(JSON.parse(latestEvent.payload).projectPath).toBe("renamed.sql");
+  if (via === "tree") await request("DELETE", "/api/project/entry?path=renamed.sql");
+  else await request("DELETE", "/api/queries/" + open.queryId, { baseRevision: moved.queryRevision, mutationId: randomUUID() });
+  const draft = await request("GET", route);
+  expect(draft).not.toHaveProperty("projectPath");
+  expect(draft).not.toHaveProperty("queryId");
+  expect(draft).not.toHaveProperty("queryRevision");
+  expect(draft.sql).toBe("select 20");
+  await request("PATCH", route, { sql: "my safe copy", baseRevision: draft.revision, mutationId: randomUUID() });
+  expect(existsSync(join(root, "renamed.sql"))).toBe(false);
+  expect((await request("GET", route)).sql).toBe("my safe copy");
+});
+
+it("replays a committed query creation after a projection conflict without replacing a competing file", async () => {
+  const dir = join(root, "queries");
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, "Race.sql");
+  const db = app.miracle.db;
+  const afterCommit = db.afterCommit.bind(db);
+  vi.spyOn(db, "afterCommit").mockImplementationOnce((effect) => afterCommit(() => {
+    writeFileSync(file, "external file");
+    effect();
+  }));
+  const body = { id: randomUUID(), connectionId: "", sql: "select 1", name: "Race.sql" };
+  try {
+    await request("POST", "/api/editor-documents/query", body, 409);
+    expect(readFileSync(file, "utf8")).toBe("external file");
+    expect(await request("GET", "/api/queries")).toHaveLength(1);
+    renameSync(file, join(dir, "external.sql"));
+    const editor = await request("POST", "/api/editor-documents/query", body, 201);
+    expect(editor.projectPath).toBe("queries/Race.sql");
+    expect(readFileSync(file, "utf8")).toBe("select 1");
+    const patch = { sql: "select 2", mutationId: randomUUID(), baseRevision: editor.revision };
+    const route = "/api/editor-documents/" + editor.id;
+    vi.mocked(db.afterCommit).mockImplementationOnce((effect) => afterCommit(() => {
+      writeFileSync(file, "external edit");
+      effect();
+    }));
+    await request("PATCH", route, patch, 409);
+    expect(readFileSync(file, "utf8")).toBe("external edit");
+    writeFileSync(file, "select 1");
+    const updated = await request("PATCH", route, patch);
+    expect(updated).toMatchObject({ sql: "select 2", queryRevision: editor.queryRevision + 1, revision: editor.revision + 1 });
+    expect(readFileSync(file, "utf8")).toBe("select 2");
+    expect(await request("GET", "/api/editor-documents")).toHaveLength(1);
+    expect(await request("GET", "/api/queries")).toHaveLength(1);
+  } finally { vi.restoreAllMocks(); }
 });

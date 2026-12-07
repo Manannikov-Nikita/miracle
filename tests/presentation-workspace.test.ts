@@ -232,6 +232,40 @@ describe("presentation workspace routing", () => {
       { type: "position", id: "source", position: { x, y }, dragging },
     ]);
   };
+  it("fits a newly loaded board once its previously hidden canvas has usable dimensions", async () => {
+    const observers = new Map<Element, () => void>();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private readonly callback: () => void) {}
+        observe(element: Element) {
+          observers.set(element, this.callback);
+        }
+        disconnect() {}
+      },
+    );
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await render("board");
+    const canvas = host.querySelector<HTMLElement>(
+      ".board-workspace:not(.presentation-workspace) .board-canvas",
+    )!;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(32);
+    });
+    expect(flow.fits).toEqual([]);
+    Object.defineProperties(canvas, {
+      clientWidth: { value: 800 },
+      clientHeight: { value: 600 },
+    });
+    const resized = observers.get(canvas);
+    expect(resized).toBeDefined();
+    await act(async () => {
+      resized!();
+      resized!();
+    });
+    expect(flow.fits).toEqual([[]]);
+  });
   const boardTool = (name: string) =>
     host.querySelector<HTMLButtonElement>(
       `.board-workspace:not(.presentation-workspace) button[aria-label="${name}"]`,
@@ -1424,20 +1458,91 @@ describe("presentation workspace routing", () => {
     expect(board.document.nodes[0].position).toEqual({ x: 0, y: 0 });
   });
 
+  async function thumbnailContext(title: string) {
+    const trigger = host.querySelector<HTMLButtonElement>(
+      `.presentation-slide-thumbnail[title="${title}"]`,
+    )!;
+    await act(async () =>
+      trigger.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          button: 2,
+          clientX: 48,
+          clientY: 72,
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
+    const menu = document.querySelector<HTMLElement>('[role="menu"]')!;
+    expect(menu).not.toBeNull();
+    return menu;
+  }
+  function slideMenuItem(menu: HTMLElement, label: string) {
+    const item = [
+      ...menu.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ].find((entry) => entry.textContent?.trim() === label);
+    expect(item, label).toBeDefined();
+    return item!;
+  }
+
+  it("uses the targeted slide's locks and copies its own blocks from the thumbnail menu", async () => {
+    await render("presentation");
+    await act(async () =>
+      project.emit({
+        id: 20,
+        type: "agent.work",
+        data: {
+          locks: [
+            {
+              target: {
+                kind: "board-node",
+                boardId: deck.id,
+                id: "second-note",
+              },
+              turnId: "turn",
+              chatId: "chat",
+              startedAt: "now",
+            },
+          ],
+        },
+      }),
+    );
+    expect(
+      host.querySelector('button[title="First"]')?.getAttribute("aria-current"),
+    ).toBe("true");
+    const menu = await thumbnailContext("Second");
+    expect(
+      slideMenuItem(menu, "Удалить слайд").getAttribute("aria-disabled"),
+    ).toBe("true");
+    expect(
+      slideMenuItem(menu, "Название и фон").hasAttribute("aria-disabled"),
+    ).toBe(false);
+    await act(async () => {
+      slideMenuItem(menu, "Дублировать слайд").click();
+      await vi.advanceTimersByTimeAsync(1200);
+    });
+    const copy = deck.document.slides!.at(-1)!;
+    expect(copy).toMatchObject({
+      title: "Second — копия",
+      background: "#ebddad",
+    });
+    expect(
+      deck.document.nodes
+        .filter((node) => node.slideId === copy.id)
+        .map((node) => node.data.title),
+    ).toEqual(["second-note"]);
+    expect(deck.document.slides!.slice(0, 2).map((slide) => slide.id)).toEqual([
+      "first",
+      "second",
+    ]);
+    expect(writes).toEqual(["/api/boards/deck"]);
+  });
+
   it("adds a layout from the slide menu and keeps the plus button for a blank slide", async () => {
     await render("presentation");
-    const trigger = host.querySelector<HTMLButtonElement>(
-      'button[aria-label="Действия со слайдом"]',
-    )!;
-    await act(async () => trigger.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
-    ));
-    const cover = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
-      (item) => item.textContent?.trim() === "Обложка",
-    );
-    expect(cover).toBeDefined();
+    const menu = await thumbnailContext("Second");
     await act(async () => {
-      cover!.click();
+      slideMenuItem(menu, "Обложка").click();
       await vi.advanceTimersByTimeAsync(1200);
     });
     const newSlide = deck.document.slides!.at(-1)!;

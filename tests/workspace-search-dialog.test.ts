@@ -16,6 +16,7 @@ vi.mock("../src/client/canvas-workspace", () => ({
 let root: Root;
 let host: HTMLDivElement;
 const onOpenFile = vi.fn();
+const onNavigate = vi.fn();
 const onOpenQuery = vi.fn();
 const item = (name: string): SearchResult => ({
   key: name,
@@ -77,6 +78,7 @@ function Harness() {
       onOpenChange: setOpen,
       onOpenFile,
       onOpenQuery,
+      onNavigate,
     }),
   );
 }
@@ -90,6 +92,7 @@ beforeEach(async () => {
   mocks.api.mockReset();
   mocks.openCanvas.mockReset();
   onOpenFile.mockReset();
+  onNavigate.mockReset();
   onOpenQuery.mockReset();
   mocks.api.mockImplementation(async (url: string) =>
     response(new URL(url, "http://local").searchParams.get("q") || "", [
@@ -122,9 +125,11 @@ async function type(value: string) {
     input().dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
-async function key(key: string) {
+async function key(key: string, altKey = false) {
   await act(async () =>
-    input().dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })),
+    input().dispatchEvent(
+      new KeyboardEvent("keydown", { key, bubbles: true, altKey }),
+    ),
   );
 }
 async function tick(ms = 250) {
@@ -189,8 +194,45 @@ it("opens the keyboard-selected file after closing the dialog", async () => {
       requestId: expect.any(String),
       target: expect.objectContaining({ path: "sql/second.sql" }),
     }),
+    false,
   );
 });
+it.each(["click", "Enter"])(
+  "appends the search result on Alt+%s",
+  async (gesture) => {
+    const file = {
+      path: "sql/first.sql",
+      content: "",
+      name: "first.sql",
+      revision: "v1",
+    };
+    mocks.api
+      .mockResolvedValueOnce(response("rev", ["first"]))
+      .mockResolvedValueOnce(file);
+    await open();
+    await type("rev");
+    await tick();
+    if (gesture === "Enter") await key("Enter", true);
+    else
+      await act(async () =>
+        document
+          .querySelector('[role="option"]')!
+          .dispatchEvent(
+            new MouseEvent("click", { bubbles: true, altKey: true }),
+          ),
+      );
+    await tick(50);
+    expect(onOpenFile).toHaveBeenCalledExactlyOnceWith(
+      file,
+      expect.objectContaining({
+        target: expect.objectContaining({ path: file.path }),
+      }),
+      true,
+    );
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith(true);
+  },
+);
+
 it("opens globally before editor propagation stops, ignores other modals, and returns focus", async () => {
   const editor = document.createElement("textarea");
   host.append(editor);
@@ -339,8 +381,23 @@ it("ranks All across document types and still filters to the selected type", asy
     expect.objectContaining({
       target: expect.objectContaining({ path: "sql/Выручка за год.sql" }),
     }),
+    false,
   );
   expect(mocks.openCanvas).not.toHaveBeenCalled();
+});
+
+it("appends the selected board when Enter is pressed with Alt", async () => {
+  mocks.api.mockResolvedValueOnce(groupedResponse("rev"));
+  await open();
+  await type("rev");
+  await tick();
+  await act(async () => tab("Доски").click());
+  await key("Enter", true);
+  expect(mocks.openCanvas).toHaveBeenCalledExactlyOnceWith(
+    { kind: "board", id: "board", revision: 1 },
+    { signal: expect.any(AbortSignal), append: true },
+  );
+  expect(onNavigate).toHaveBeenCalledExactlyOnceWith(true);
 });
 
 it("offers only found types after All, filters locally, and resets the type for a new search", async () => {
@@ -434,6 +491,7 @@ it("cycles types from the input and opens only the keyboard-selected result in t
     expect.objectContaining({
       target: expect.objectContaining({ path: "sql/second.sql" }),
     }),
+    false,
   );
   expect(mocks.openCanvas).not.toHaveBeenCalled();
 });

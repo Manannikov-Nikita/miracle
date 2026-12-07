@@ -110,11 +110,7 @@ export class EntityWork {
   }
   snapshot(): AgentWorkSnapshot {
     return {
-      revision: Number(
-        this.store.db.query(
-          "SELECT COALESCE(MAX(id),0) AS id FROM project_events",
-        ).rows[0].id,
-      ),
+      revision: this.store.eventCursor(),
       locks: this.held().map(({ roots: _, ...lock }) => lock),
     };
   }

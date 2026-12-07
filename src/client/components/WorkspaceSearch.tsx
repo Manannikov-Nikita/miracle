@@ -69,11 +69,22 @@ export default function WorkspaceSearch({
   workspaceId: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onOpenFile: (file: ProjectTextFile, navigation: SearchNavigation) => void;
-  onOpenQuery: (query: QueryDocument, navigation: SearchNavigation) => void;
+  onOpenFile: (
+    file: ProjectTextFile,
+    navigation: SearchNavigation,
+    append?: boolean,
+  ) => void;
+  onOpenQuery: (
+    query: QueryDocument,
+    navigation: SearchNavigation,
+    append?: boolean,
+  ) => void;
   notebookContext?: NotebookSearchContext;
-  onOpenNotebook?: (navigation: NotebookSearchNavigation) => void;
-  onNavigate?: () => void;
+  onOpenNotebook?: (
+    navigation: NotebookSearchNavigation,
+    append?: boolean,
+  ) => void;
+  onNavigate?: (append?: boolean) => void;
 }) {
   const canvas = useCanvasWorkspace();
   const id = useId();
@@ -278,7 +289,7 @@ export default function WorkspaceSearch({
     }
   }, [open]);
 
-  async function select(result: SearchResult) {
+  async function select(result: SearchResult, append: boolean) {
     if (!currentItems || opening) return;
     navigation.current?.abort();
     const controller = new AbortController();
@@ -295,7 +306,8 @@ export default function WorkspaceSearch({
         )
           throw new Error("Подключение Jupyter изменилось. Повторите поиск.");
         pendingOpen.current = () => {
-          if (!controller.signal.aborted) onOpenNotebook({ requestId, target });
+          if (!controller.signal.aborted)
+            onOpenNotebook({ requestId, target }, append);
         };
       } else if (
         target.kind === "file" &&
@@ -311,7 +323,12 @@ export default function WorkspaceSearch({
         );
         if (!canvas || !document || document.kind === "query")
           throw new Error("Не удалось открыть документ в рабочей области.");
-        await canvas.open(document.kind, document.id, controller.signal);
+        await canvas.open(
+          document.kind,
+          document.id,
+          controller.signal,
+          append,
+        );
       } else if (target.kind === "file") {
         const file = await api<ProjectTextFile>(
           `/api/project/file?path=${encodeURIComponent(target.path)}`,
@@ -327,7 +344,7 @@ export default function WorkspaceSearch({
         }
         pendingOpen.current = () => {
           if (!controller.signal.aborted)
-            onOpenFile(file, { requestId, target });
+            onOpenFile(file, { requestId, target }, append);
         };
       } else if (target.kind === "query") {
         const document = await api<QueryDocument>(
@@ -336,15 +353,18 @@ export default function WorkspaceSearch({
         );
         pendingOpen.current = () => {
           if (!controller.signal.aborted)
-            onOpenQuery(document, { requestId, target });
+            onOpenQuery(document, { requestId, target }, append);
         };
       } else {
         if (!canvas)
           throw new Error("Дождитесь загрузки рабочего пространства");
-        await canvas.openSearchResult(target, { signal: controller.signal });
+        await canvas.openSearchResult(target, {
+          signal: controller.signal,
+          append,
+        });
       }
       if (controller.signal.aborted) return;
-      onNavigate?.();
+      onNavigate?.(append);
       successfulClose.current = true;
       changeOpen(false);
     } catch (reason) {
@@ -441,7 +461,7 @@ export default function WorkspaceSearch({
                   );
                 } else if (event.key === "Enter") {
                   event.preventDefault();
-                  void select(items[active]);
+                  void select(items[active], event.altKey);
                 }
               }}
             />
@@ -605,7 +625,7 @@ export default function WorkspaceSearch({
                         if (!opening) setActive(index);
                       }}
                       onMouseDown={(event) => event.preventDefault()}
-                      onClick={() => void select(result)}
+                      onClick={(event) => void select(result, event.altKey)}
                     >
                       <Icon size={21} aria-hidden="true" />
                       <div className="workspace-search-result-copy">

@@ -1,4 +1,12 @@
 import { useEffect, useState, type ReactNode } from "react";
+import {
+  AlignBottom,
+  AlignCenterHorizontal,
+  AlignTop,
+  TextAlignCenter,
+  TextAlignLeft,
+  TextAlignRight,
+} from "@phosphor-icons/react";
 import { resolveShape, type ShapeSpec } from "../../shared/shapes";
 import { Select } from "../components/Select";
 import type { TextStyleSpec } from "../../shared/text-style";
@@ -237,8 +245,7 @@ export function TextSettings({
         disabled={disabled}
         onChange={(textColor) => update({ textColor })}
       />
-      <div className="shape-settings-alignment">
-        <span>По горизонтали</span>
+      <div className="shape-settings-grid shape-settings-alignment">
         <div
           className="shape-settings-segments"
           role="group"
@@ -250,7 +257,7 @@ export function TextSettings({
             disabled={disabled}
             onClick={() => update({ textAlign: "left" })}
           >
-            Слева
+            <TextAlignLeft size={16} aria-hidden="true" />
           </Toggle>
           <Toggle
             label="Текст по центру"
@@ -258,7 +265,7 @@ export function TextSettings({
             disabled={disabled}
             onClick={() => update({ textAlign: "center" })}
           >
-            По центру
+            <TextAlignCenter size={16} aria-hidden="true" />
           </Toggle>
           <Toggle
             label="Текст по правому краю"
@@ -266,12 +273,9 @@ export function TextSettings({
             disabled={disabled}
             onClick={() => update({ textAlign: "right" })}
           >
-            Справа
+            <TextAlignRight size={16} aria-hidden="true" />
           </Toggle>
         </div>
-      </div>
-      <div className="shape-settings-alignment">
-        <span>По вертикали</span>
         <div
           className="shape-settings-segments"
           role="group"
@@ -283,7 +287,7 @@ export function TextSettings({
             disabled={disabled}
             onClick={() => update({ verticalAlign: "top" })}
           >
-            Сверху
+            <AlignTop size={16} aria-hidden="true" />
           </Toggle>
           <Toggle
             label="Текст посередине"
@@ -291,7 +295,7 @@ export function TextSettings({
             disabled={disabled}
             onClick={() => update({ verticalAlign: "middle" })}
           >
-            Посередине
+            <AlignCenterHorizontal size={16} aria-hidden="true" />
           </Toggle>
           <Toggle
             label="Текст снизу"
@@ -299,7 +303,7 @@ export function TextSettings({
             disabled={disabled}
             onClick={() => update({ verticalAlign: "bottom" })}
           >
-            Снизу
+            <AlignBottom size={16} aria-hidden="true" />
           </Toggle>
         </div>
       </div>

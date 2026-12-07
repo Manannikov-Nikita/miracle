@@ -1,5 +1,6 @@
 import { useId, useRef, useState, type FormEvent } from "react";
 import { X } from "@phosphor-icons/react";
+import { DEFAULT_EXPORT_FOLDER } from "../../shared/query-exports";
 import type { QuerySource } from "../../shared/types";
 import { api, json } from "../api";
 import { ErrorBox, IconButton, Spinner } from "./UI";
@@ -14,12 +15,14 @@ export default function SqlQueryExport({
   source,
   name,
   fromResult,
+  exportFolder = DEFAULT_EXPORT_FOLDER,
   onClose,
   onComplete,
 }: {
   source: QuerySource;
   name: string;
   fromResult?: boolean;
+  exportFolder?: string;
   onClose: () => void;
   onComplete: (receipt: QueryExportReceipt) => void;
 }) {
@@ -95,10 +98,10 @@ export default function SqlQueryExport({
       ) : (
         <form onSubmit={submit} aria-busy={busy}>
           <label>
-            Подпапка внутри exports/
+            Подпапка внутри {exportFolder}/
             <input
               name="folder"
-              placeholder="Корень exports/"
+              placeholder={`Корень ${exportFolder}/`}
               spellCheck={false}
               disabled={busy}
             />

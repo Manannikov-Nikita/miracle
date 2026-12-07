@@ -3,7 +3,7 @@ import { request as httpsRequest } from "node:https";
 import { createGunzip, gzipSync } from "node:zlib";
 import type { Readable } from "node:stream";
 import type { EngineConnection } from "./connectors.js";
-import { connectionTlsOptions } from "./tlsTrust.js";
+import { sqlSocketOptions } from "./tlsTrust.js";
 import {
   CONNECTION_ERROR_MAX_BYTES,
   CONNECTION_ERROR_TOO_LARGE,
@@ -19,6 +19,7 @@ export async function clickhouseRequest(
   signal: AbortSignal,
 ): Promise<{ response: IncomingMessage; body: Readable }> {
   const tls = c.clickhouse?.tls;
+  const connect = sqlSocketOptions(url, tls?.caCert);
   const compression = c.clickhouse?.compression === true;
   const body = compression ? gzipSync(Buffer.from(sql)) : Buffer.from(sql);
   const request = url.protocol === "https:" ? httpsRequest : httpRequest;
@@ -29,9 +30,9 @@ export async function clickhouseRequest(
         method: "POST",
         agent: false,
         signal,
+        ...connect,
         ...(url.protocol === "https:"
           ? {
-              ...connectionTlsOptions(tls?.caCert),
               ...(tls?.clientCert ? { cert: tls.clientCert } : {}),
               ...(tls?.clientKey ? { key: tls.clientKey } : {}),
             }

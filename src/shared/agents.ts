@@ -113,6 +113,8 @@ export interface ProjectEvent {
   data: unknown;
 }
 export interface EditorDocument {
+  /** Project-relative SQL file for an editor that writes through to its saved query. */
+  projectPath?: string;
   id: string;
   name: string;
   sql: string;

@@ -231,7 +231,9 @@ describe("standalone text content", () => {
           ),
         ),
       );
-      expect(host.querySelector(".board-artifact-text")).not.toBeNull();
+      expect(
+        host.querySelector(".board-artifact-text")?.getAttribute("aria-label"),
+      ).toBe("Заголовок");
       expect(host.querySelector(".board-node-header")).toBeNull();
       expect(
         host.querySelector(".board-node-body")?.classList.contains("nodrag"),
@@ -317,20 +319,20 @@ describe("standalone text content", () => {
         .querySelector<HTMLButtonElement>('button[aria-label="Жирный"]')!
         .click(),
     );
-    await act(async () =>
-      host
-        .querySelector<HTMLButtonElement>(
-          'button[aria-label="Текст по левому краю"]',
-        )!
-        .click(),
-    );
+    for (const label of ["Текст по центру", "Текст посередине"]) {
+      const button = host.querySelector<HTMLButtonElement>(
+        `button[aria-label="${label}"]`,
+      )!;
+      await act(async () => button.click());
+    }
     expect(current.text).toBe(originalText);
     expect(current.textStyle).toEqual({
       ...style,
       fontSize: 64,
       textColor: "#abcdef",
       bold: false,
-      textAlign: "left",
+      textAlign: "center",
+      verticalAlign: "middle",
     });
     expect(
       host.querySelector(
@@ -345,11 +347,36 @@ describe("standalone text content", () => {
     expect(keys).not.toHaveBeenCalled();
   });
 
-  it("applies a title preset and supports a separate font change", async () => {
+  it("shows abbreviated text roles and applies each preset without changing the text or other styles", async () => {
+    await render(true);
+    const buttons = [
+      ...host.querySelectorAll<HTMLButtonElement>(
+        ".text-block-settings fieldset:first-child .shape-settings-segments button",
+      ),
+    ];
+    expect(buttons.map((button) => button.textContent)).toEqual(["H1", "H2", "P", "Cap"]);
+    const originalText = current.text;
+    for (const [index, [name, fontFamily, fontSize, bold]] of [
+      ["Заголовок первого уровня", "display", 64, true],
+      ["Заголовок второго уровня", "display", 48, true],
+      ["Основной текст", "humanist", 32, false],
+      ["Подпись", "humanist", 20, false],
+    ].entries()) {
+      const button = buttons[index];
+      expect(button.title).toBe(name);
+      expect(button.getAttribute("aria-label")).toBe(`${button.textContent} — ${name}`);
+      await act(async () => button.click());
+      expect(buttons.filter((other) => other.getAttribute("aria-pressed") === "true")).toEqual([button]);
+      expect(current.textStyle).toEqual({ ...style, fontFamily, fontSize, bold });
+      expect(current.text).toBe(originalText);
+    }
+  });
+
+  it("supports changing a preset's font separately", async () => {
     await render(true);
     await act(async () =>
       host
-        .querySelector<HTMLButtonElement>('button[aria-label="Заголовок"]')!
+        .querySelector<HTMLButtonElement>('button[aria-label="H1 — Заголовок первого уровня"]')!
         .click(),
     );
     expect(current.textStyle).toEqual({

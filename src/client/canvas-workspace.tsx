@@ -2,9 +2,11 @@ import {
   createContext,
   useContext,
   useEffect,
+  useImperativeHandle,
   useRef,
   useState,
   type ReactNode,
+  type Ref,
 } from "react";
 import type {
   Board,
@@ -43,6 +45,7 @@ export interface CanvasHandle {
     options?: { signal?: AbortSignal },
   ): Promise<void>;
   ready?(): boolean;
+  loading?(): boolean;
   active?(): boolean;
   visible?(): boolean;
   destination(): CanvasDestination | null;
@@ -77,6 +80,7 @@ export class CanvasWorkspace {
         kind: BoardKind,
         boardId?: string,
         signal?: AbortSignal,
+        append?: boolean,
       ): void | Promise<void>;
       documentTabs?: boolean;
       onTransfer(fragment: BoardFragment): void;
@@ -119,14 +123,19 @@ export class CanvasWorkspace {
       canvases[0]
     );
   }
-  private waitForCanvas(
+  private waitForHandle(
     kind: BoardKind,
     boardId?: string,
     signal?: AbortSignal,
+    includeFailed = false,
   ) {
     const ready = () => {
       const handle = this.getCanvas(kind, boardId);
-      return handle && handle.ready?.() !== false ? handle : undefined;
+      return handle &&
+        (handle.ready?.() !== false ||
+          (includeFailed && handle.loading?.() === false))
+        ? handle
+        : undefined;
     };
     signal?.throwIfAborted();
     const available = ready();
@@ -156,8 +165,14 @@ export class CanvasWorkspace {
       signal?.addEventListener("abort", cancel, { once: true });
     });
   }
+  async waitForCanvas(kind: BoardKind, boardId: string, signal?: AbortSignal) {
+    const handle = await this.waitForHandle(kind, boardId, signal, true);
+    signal?.throwIfAborted();
+    if (handle.destination()?.boardId !== boardId)
+      throw new Error("Не удалось открыть выбранный документ.");
+  }
   async flushDocument(kind: BoardKind, boardId: string) {
-    const handle = await this.waitForCanvas(kind, boardId);
+    const handle = await this.waitForHandle(kind, boardId);
     if (!handle.flush) throw new Error("Сохранение документа недоступно.");
     await handle.flush();
   }
@@ -185,8 +200,13 @@ export class CanvasWorkspace {
     );
     return true;
   }
-  open(kind: BoardKind, boardId?: string, signal?: AbortSignal) {
-    return this.callbacks.onOpen(kind, boardId, signal);
+  open(
+    kind: BoardKind,
+    boardId?: string,
+    signal?: AbortSignal,
+    append?: boolean,
+  ) {
+    return this.callbacks.onOpen(kind, boardId, signal, append);
   }
   cancelSearchNavigation() {
     this.searchNavigation?.abort();
@@ -194,7 +214,7 @@ export class CanvasWorkspace {
   }
   async openSearchResult(
     target: CanvasSearchTarget,
-    options: { signal?: AbortSignal } = {},
+    options: { signal?: AbortSignal; append?: boolean } = {},
   ) {
     this.cancelSearchNavigation();
     const controller = new AbortController();
@@ -203,10 +223,10 @@ export class CanvasWorkspace {
       ? AbortSignal.any([controller.signal, options.signal])
       : controller.signal;
     signal.throwIfAborted();
-    await this.open(target.kind, target.id, signal);
+    await this.open(target.kind, target.id, signal, options.append);
     signal.throwIfAborted();
     const handle = this.callbacks.documentTabs
-      ? await this.waitForCanvas(target.kind, target.id, signal)
+      ? await this.waitForHandle(target.kind, target.id, signal)
       : this.getCanvas(target.kind);
     signal.throwIfAborted();
     if (!handle?.openSearchResult)
@@ -224,7 +244,7 @@ export class CanvasWorkspace {
       const captured = previous?.destination();
       destination = captured ? structuredClone(captured) : null;
       await this.open(kind, destination?.boardId);
-      handle = await this.waitForCanvas(kind, destination?.boardId);
+      handle = await this.waitForHandle(kind, destination?.boardId);
       destination ??= structuredClone(handle.destination());
     } else {
       handle = this.requireCanvas(kind);
@@ -271,7 +291,7 @@ export class CanvasWorkspace {
     let handle: CanvasHandle;
     if (this.callbacks.documentTabs) {
       await this.open(destination.kind, destination.boardId);
-      handle = await this.waitForCanvas(destination.kind, destination.boardId);
+      handle = await this.waitForHandle(destination.kind, destination.boardId);
     } else handle = this.requireCanvas(destination.kind);
     await this.attempt(
       JSON.stringify(["fragment", fragment.copyId, destination]),
@@ -322,6 +342,7 @@ export function CanvasWorkspaceProvider({
   children,
   workspaceId,
   onOpen,
+  registryRef,
   documentTabs,
   onTransferOpen,
   onNotify,
@@ -332,7 +353,9 @@ export function CanvasWorkspaceProvider({
     kind: BoardKind,
     boardId?: string,
     signal?: AbortSignal,
+    append?: boolean,
   ): void | Promise<void>;
+  registryRef?: Ref<CanvasWorkspace>;
   documentTabs?: boolean;
   onTransferOpen(): void;
   onNotify(message: string, tone?: "error" | "success" | "info"): void;
@@ -345,8 +368,8 @@ export function CanvasWorkspaceProvider({
     () =>
       new CanvasWorkspace({
         documentTabs,
-        onOpen: (kind, boardId, signal) =>
-          callbacks.current.onOpen(kind, boardId, signal),
+        onOpen: (kind, boardId, signal, append) =>
+          callbacks.current.onOpen(kind, boardId, signal, append),
         onTransfer: (value) => {
           transferTrigger.current =
             document.activeElement instanceof HTMLElement
@@ -357,6 +380,7 @@ export function CanvasWorkspaceProvider({
         },
       }),
   );
+  useImperativeHandle(registryRef, () => registry, [registry]);
   useEffect(() => () => registry.cancelSearchNavigation(), [registry]);
   return (
     <CanvasContext.Provider value={registry}>

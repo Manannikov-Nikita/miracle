@@ -14,7 +14,7 @@ import {
   edgePatchSchema,
   slidePatchSchema,
 } from "./board-patch-schema.js";
-import { ProjectStore, problem, hash } from "./project-store.js";
+import { editorFields, ProjectStore, problem, hash } from "./project-store.js";
 import {
   boardChangedEntities,
   boardValuesEqual,
@@ -65,6 +65,15 @@ import type {
   QuerySource,
 } from "../shared/types.js";
 
+import type { EditorDocument } from "../shared/agents.js";
+import { LOCAL_DUCKDB_ID } from "../shared/local-duckdb.js";
+
+const querySource = sourceSchema.extend({ sql: editorFields.shape.sql });
+const openQueryEditor = z.strictObject({ id: z.uuid(), queryId: z.uuid() });
+const newQueryEditor = editorFields.omit({ queryId: true, queryRevision: true }).extend({
+  id: z.uuid(),
+  name: editorFields.shape.name.optional(),
+}).strict();
 const name = z.string().trim().min(1).max(200);
 const slideId = presentationSlideSchema.shape.id;
 // Nodes and edges may be completed by later operations in the atomic batch.
@@ -179,8 +188,68 @@ export class WorkspaceOperations {
     if (!row) throw problem(404, "Запрос не найден");
     return queryDto(row);
   }
+  private requireEditorConnection(id: string) {
+    if (id !== LOCAL_DUCKDB_ID && !this.db.query("SELECT 1 FROM connections WHERE id=?1", [id]).rowCount)
+      throw problem(404, "Подключение не найдено");
+  }
+  createQueryEditor(input: unknown): EditorDocument {
+    const request = z.union([openQueryEditor, newQueryEditor]).parse(input);
+    const documents = this.store.documents;
+    if (!documents) throw problem(503, "Файлы проекта недоступны.");
+    const target = this.store.once("project-editor-open", request.id, request, () => {
+      if (this.db.query("SELECT 1 FROM editor_documents WHERE id=?1", [request.id]).rowCount)
+        throw problem(409, "Идентификатор редактора уже используется.", "MUTATION_CONFLICT");
+      if (!("queryId" in request)) this.requireEditorConnection(request.connectionId || LOCAL_DUCKDB_ID);
+      const query = "queryId" in request
+        ? this.query(request.queryId)
+        : this.persistQuery({
+            ...querySource.parse({ ...request, connectionId: request.connectionId || LOCAL_DUCKDB_ID }),
+            name: request.name ?? documents.defaultQueryName(),
+          }, undefined, request.id);
+      const projectPath = documents.queryPath(query.id);
+      if (!projectPath) throw problem(409, "Файл запроса недоступен.");
+      if ("queryId" in request) {
+        const editors = this.store.queryEditors(query.id);
+        const open = editors.find((editor) => editor.projectPath);
+        if (open) return { editorId: open.id, queryId: query.id };
+        // Reuse a clean pre-file editor on explicit open. A divergent legacy
+        // draft keeps its identity and contents alongside the authoritative file.
+        const source = JSON.stringify(querySource.parse(query));
+        const legacy = editors.find((editor) => {
+          if (editor.queryRevision !== query.revision || editor.name !== query.name) return false;
+          const previous = querySource.safeParse(editor);
+          return previous.success && JSON.stringify(previous.data) === source;
+        });
+        if (legacy) {
+          this.store.bindQueryEditor(legacy.id, projectPath);
+          return { editorId: legacy.id, queryId: query.id };
+        }
+      }
+      const editor = this.store.createEditor({
+        ...query,
+        id: request.id,
+        queryId: query.id,
+        queryRevision: query.revision,
+        ...("queryId" in request ? {} : { runId: request.runId, resultSetId: request.resultSetId }),
+      }, projectPath);
+      return { editorId: editor.id, queryId: query.id };
+    });
+    documents.retry(target.queryId);
+    if (!this.db.query("SELECT 1 FROM editor_documents WHERE id=?1", [target.editorId]).rowCount)
+      throw problem(409, "Эта вкладка уже закрыта.", "EDITOR_CLOSED");
+    return this.store.editor(target.editorId);
+  }
+  updateQueryFromEditor(current: EditorDocument, next: Pick<EditorDocument, "sql" | "name" | "connectionId">) {
+    const source = querySource.parse(next);
+    if (JSON.stringify(querySource.parse(current)) === JSON.stringify(source) && current.name === next.name)
+      return current.queryRevision;
+    const id = current.queryId!;
+    this.store.documents?.refresh(id);
+    if (source.connectionId !== current.connectionId) this.requireEditorConnection(source.connectionId);
+    return this.persistQuery({ ...source, name: next.name, baseRevision: current.queryRevision }, id, current.id).revision;
+  }
   async saveQuery(input: unknown, id?: string) {
-    const b = sourceSchema
+    const b = (id ? querySource : sourceSchema)
       .extend({
         name,
         baseRevision: z.number().int().nonnegative().optional(),
@@ -191,47 +260,44 @@ export class WorkspaceOperations {
     if (id) this.store.documents?.refresh(id);
     return this.persistQuery(b, id);
   }
-  private persistQuery(b: QuerySource & { name: string; baseRevision?: number; mutationId?: string }, id?: string) {
-    return this.store.once(
-      `query:${id || "new"}`,
-      b.mutationId || randomUUID(),
-      b,
-      () => {
-        const { name: label, baseRevision, mutationId, ...source } = b;
-        const key = id || randomUUID();
-        this.store.work.write([{ kind: "query", id: key }]);
-        if (id && baseRevision === undefined)
-          throw problem(400, "Нужна версия запроса");
-        const previous = id
-          ? this.db.query("SELECT * FROM queries WHERE id=?1", [id]).rows[0]
-          : undefined;
-        const row = id
-          ? this.db.query(
-              "UPDATE queries SET name=?2,source=?3,revision=revision+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1 AND revision=?4 RETURNING *",
-              [key, label, source, baseRevision],
-            ).rows[0]
-          : this.db.query(
-              "INSERT INTO queries(id,name,source) VALUES(?1,?2,?3) RETURNING *",
-              [key, label, source],
-            ).rows[0];
-        if (!row)
-          throw problem(
-            409,
-            "Запрос изменён в другой вкладке. Перезагрузите или сохраните копию",
-            "REVISION_CONFLICT",
-          );
-        const value = queryDto(row);
-        this.store.publish("queries.changed", key, value);
-        if (previous) this.syncQueryEditors(queryDto(previous), value);
-        return value;
-      },
-    );
+  private persistQuery(b: QuerySource & { name: string; baseRevision?: number; mutationId?: string }, id?: string, originEditor?: string) {
+    const commit = () => {
+      const { name: label, baseRevision, mutationId, ...source } = b;
+      const key = id || randomUUID();
+      this.store.work.write([{ kind: "query", id: key }]);
+      if (id && baseRevision === undefined)
+        throw problem(400, "Нужна версия запроса");
+      const previous = id
+        ? this.db.query("SELECT * FROM queries WHERE id=?1", [id]).rows[0]
+        : undefined;
+      const row = id
+        ? this.db.query(
+            "UPDATE queries SET name=?2,source=?3,revision=revision+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1 AND revision=?4 RETURNING *",
+            [key, label, source, baseRevision],
+          ).rows[0]
+        : this.db.query(
+            "INSERT INTO queries(id,name,source) VALUES(?1,?2,?3) RETURNING *",
+            [key, label, source],
+          ).rows[0];
+      if (!row)
+        throw problem(
+          409,
+          "Запрос изменён в другой вкладке. Перезагрузите или сохраните копию",
+          "REVISION_CONFLICT",
+        );
+      const value = queryDto(row);
+      this.store.publish("queries.changed", key, value);
+      if (previous) this.syncQueryEditors(queryDto(previous), value, originEditor);
+      return value;
+    };
+    // Editor operations already store their own idempotency receipt and SQL.
+    return originEditor ? commit() : this.store.once(`query:${id || "new"}`, b.mutationId || randomUUID(), b, commit);
   }
   editProjectDocument(id: string, kind: "query" | "board" | "presentation", patch: { name?: string; text?: string }) {
     if (kind === "query") {
       const current = this.query(id);
       return this.persistQuery({
-        ...sourceSchema.parse({ ...current, sql: patch.text ?? current.sql }),
+        ...querySource.parse({ ...current, sql: patch.text ?? current.sql }),
         name: name.parse(patch.name ?? current.name),
         baseRevision: current.revision,
       }, id);
@@ -253,7 +319,7 @@ export class WorkspaceOperations {
     catch { throw problem(400, "Файл документа должен содержать JSON", "INVALID_PROJECT_DOCUMENT"); }
     return this.updateBoard(id, { name: current.name, document, baseRevision: current.revision }, true);
   }
-  private syncQueryEditors(previous: QueryDocument, next: QueryDocument) {
+  private syncQueryEditors(previous: QueryDocument, next: QueryDocument, originEditor?: string) {
     const connection = this.db.query(
       "SELECT database_name,catalog,schema_name FROM connections WHERE id=?1",
       [previous.connectionId],
@@ -262,7 +328,7 @@ export class WorkspaceOperations {
     // effective context so an otherwise clean editor still follows that query.
     const sourceKey = (source: QuerySource) =>
       JSON.stringify(
-        sourceSchema.parse({
+        querySource.parse({
           ...source,
           database: source.database ?? (connection?.database_name || undefined),
           catalog: source.catalog ?? (connection?.catalog || undefined),
@@ -270,14 +336,14 @@ export class WorkspaceOperations {
         }),
       );
     const before = sourceKey(previous);
-    const source = sourceSchema.parse(next);
-    for (const editor of this.store.editors()) {
+    const source = querySource.parse(next);
+    for (const editor of this.store.queryEditors(previous.id)) {
       if (
-        editor.queryId !== previous.id ||
+        editor.id === originEditor ||
         editor.queryRevision !== previous.revision
       )
         continue;
-      const currentSource = sourceSchema.safeParse(editor);
+      const currentSource = querySource.safeParse(editor);
       if (!currentSource.success || sourceKey(currentSource.data) !== before)
         continue;
       // Linked clean documents follow their saved query atomically. Divergent
@@ -292,7 +358,7 @@ export class WorkspaceOperations {
         queryRevision: next.revision,
         baseRevision: editor.revision,
         mutationId: randomUUID(),
-      });
+      }, true);
     }
   }
   deleteQuery(id: string, input: unknown) {
@@ -316,6 +382,12 @@ export class WorkspaceOperations {
           "Запрос изменён. Обновите список перед удалением",
           "REVISION_CONFLICT",
         );
+      for (const editor of this.store.queryEditors(id)) {
+        if (editor.projectPath)
+          this.store.updateEditor(editor.id, {
+            queryId: null, queryRevision: null, baseRevision: editor.revision, mutationId: randomUUID(),
+          }, true);
+      }
       this.store.publish("queries.changed", id, { id });
       return { ok: true };
     });

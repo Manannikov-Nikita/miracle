@@ -20,7 +20,25 @@ export interface SqlSourceRequest {
   name?: string;
   run?: QueryRun;
 }
+export type SqlExplorerTarget =
+  { file: ProjectTextFile } | { queryId: string } | { source: QuerySource };
+export interface SqlExplorerEditor {
+  active(column: SqlColumnId): string | undefined;
+  open(
+    target: SqlExplorerTarget,
+    column: SqlColumnId,
+    signal?: AbortSignal,
+    replaceId?: string,
+  ): Promise<string | undefined>;
+  close(
+    id: string,
+    column: SqlColumnId,
+    replacementId?: string,
+    signal?: AbortSignal,
+  ): Promise<boolean>;
+}
 export interface SqlWorkspaceProps {
+  onExplorerEditorChange?: (editor: SqlExplorerEditor | null) => void;
   columns?: SqlWorkspaceColumns;
   workspaceId: string;
   visible?: boolean;
@@ -28,6 +46,8 @@ export interface SqlWorkspaceProps {
   activeConnectionId: string;
   onConnectionChange: (id: string) => void;
   metadata: MetadataStore;
+  createQueryRequest?: { id: string; column: SqlColumnId; onOpen?: () => void };
+  onCreateQueryConsumed?: (requestId: string) => void;
   sourceToOpen?: SqlSourceRequest | null;
   savedToOpen?: QueryDocument | null;
   fileToOpen?: ProjectTextFile | null;

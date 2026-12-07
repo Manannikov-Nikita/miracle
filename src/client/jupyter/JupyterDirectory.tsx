@@ -12,6 +12,7 @@ import {
   Notebook,
   PencilSimple,
   Plugs,
+  Trash,
   Plus,
 } from "@phosphor-icons/react";
 import type { NotebookDirectoryListing } from "./notebook-search";
@@ -19,6 +20,7 @@ import type { JupyterEntry, JupyterFileTarget } from "../../shared/jupyter";
 import { api } from "../api";
 import { IconButton, Modal, Spinner } from "../components/UI";
 import { connectionPath, type NotebookWorkspace } from "./useJupyterNotebook";
+import { fileOpenEvents } from "../file-open-events";
 import { startCatalogDrag } from "../catalog-drag";
 import { jupyterFileUrl } from "./jupyter-files";
 
@@ -30,10 +32,11 @@ interface DirectoryProps {
   onConnect: () => void;
   onDisconnect?: () => Promise<boolean>;
   onOpened: () => void;
-  onOpenNotebook?: (path: string) => void;
+  onOpenNotebook?: (path: string, append?: boolean) => void;
   onCreateNotebook?: (path: string) => void | Promise<void>;
   onOpenBeside?: (path: string) => void;
-  onOpenFile: (target: JupyterFileTarget) => void;
+  onOpenFile: (target: JupyterFileTarget, append?: boolean) => void;
+  onDeleted?: (target: JupyterFileTarget) => void;
   onOpenFileBeside?: (target: JupyterFileTarget) => void;
   onListed?: (directory: NotebookDirectoryListing) => void;
   filter: string;
@@ -64,6 +67,9 @@ export function JupyterDirectory(props: DirectoryProps) {
   );
   const [error, setError] = useState("");
   const [createIn, setCreateIn] = useState<string>();
+  const [deleteEntry, setDeleteEntry] = useState<JupyterEntry>();
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
   const [disconnecting, setDisconnecting] = useState(false);
   const { connection, busy } = workspace;
   const id = connection?.id;
@@ -121,12 +127,34 @@ export function JupyterDirectory(props: DirectoryProps) {
   const refresh = () => {
     setRevision((value) => value + 1);
   };
+  async function remove() {
+    if (!id || !deleteEntry?.last_modified || deleting) return;
+    const target = { connectionId: id, path: deleteEntry.path };
+    setDeleting(true);
+    setDeleteError("");
+    try {
+      const url =
+        jupyterFileUrl(target) +
+        "&" +
+        new URLSearchParams({
+          expectedLastModified: deleteEntry.last_modified,
+        });
+      await api(url, { method: "DELETE" });
+      setDeleteEntry(undefined);
+      props.onDeleted?.(target);
+      refresh();
+    } catch (reason) {
+      setDeleteError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setDeleting(false);
+    }
+  }
   async function createNotebook(directory: string) {
     if (onCreateNotebook) await onCreateNotebook(directory);
     else if (await workspace.createNotebook(directory)) onOpened();
     refresh();
   }
-  async function openEntry(entry: JupyterEntry) {
+  async function openEntry(entry: JupyterEntry, append = false) {
     if (entry.type === "directory")
       setExpandedFolders((previous) => {
         const next = new Set(previous);
@@ -135,8 +163,8 @@ export function JupyterDirectory(props: DirectoryProps) {
         return next;
       });
     else if (entry.type === "file" && id)
-      onOpenFile({ connectionId: id, path: entry.path });
-    else if (onOpenNotebook) onOpenNotebook(entry.path);
+      onOpenFile({ connectionId: id, path: entry.path }, append);
+    else if (onOpenNotebook) onOpenNotebook(entry.path, append);
     else if (await workspace.openNotebook(entry.path)) onOpened();
   }
   return (
@@ -278,7 +306,11 @@ export function JupyterDirectory(props: DirectoryProps) {
                             : "")
                         }
                         disabled={notebook && !!busy}
-                        onClick={() => void openEntry(entry)}
+                        {...(directory
+                          ? { onClick: () => void openEntry(entry) }
+                          : fileOpenEvents(
+                              (append) => void openEntry(entry, append),
+                            ))}
                       >
                         {directory && (
                           <CaretRight
@@ -347,17 +379,26 @@ export function JupyterDirectory(props: DirectoryProps) {
                             </a>
                           </ContextMenu.Item>
                         )}
+                        {!directory && (
+                          <>
+                            <ContextMenu.Separator className="project-menu-separator" />
+                            <ContextMenu.Item
+                              className="project-menu-delete"
+                              disabled={
+                                entry.writable === false || !entry.last_modified
+                              }
+                              onSelect={() => {
+                                setDeleteError("");
+                                setDeleteEntry(entry);
+                              }}
+                            >
+                              <Trash size={16} /> Удалить…
+                            </ContextMenu.Item>
+                          </>
+                        )}
                       </ContextMenu.Content>
                     </ContextMenu.Portal>
                   </ContextMenu.Root>
-                  {openBeside && (
-                    <IconButton
-                      label={`Открыть ${entry.name} в соседней колонке`}
-                      onClick={openBeside}
-                    >
-                      <Columns size={14} />
-                    </IconButton>
-                  )}
                 </div>
                 {directory && expandedFolders.has(entry.path) && (
                   <div role="group">
@@ -373,6 +414,53 @@ export function JupyterDirectory(props: DirectoryProps) {
           })}
         </>
       )}
+      {connection && deleteEntry && (
+        <Modal
+          open
+          dismissible={!deleting}
+          title={
+            deleteEntry.type === "notebook"
+              ? "Удалить ноутбук Jupyter?"
+              : "Удалить файл Jupyter?"
+          }
+          onOpenChange={(open) => {
+            if (!open) setDeleteEntry(undefined);
+          }}
+        >
+          <p>
+            Файл <strong>{deleteEntry.path}</strong> будет удалён с сервера{" "}
+            {connection.host}.
+          </p>
+          <p className="muted">
+            Если файл открыт, его содержимое и несохранённые правки останутся во
+            вкладке.
+          </p>
+          {deleteError && (
+            <p className="jupyter-error" role="alert">
+              {deleteError}
+            </p>
+          )}
+          <div className="modal-actions">
+            <button
+              type="button"
+              className="button"
+              autoFocus
+              disabled={deleting}
+              onClick={() => setDeleteEntry(undefined)}
+            >
+              Отмена
+            </button>
+            <button
+              type="button"
+              className="button danger"
+              disabled={deleting}
+              onClick={() => void remove()}
+            >
+              {deleting && <Spinner />}Удалить
+            </button>
+          </div>
+        </Modal>
+      )}
       {connection && createIn !== undefined && (
         <JupyterNameDialog
           connectionId={connection.id}
@@ -384,7 +472,7 @@ export function JupyterDirectory(props: DirectoryProps) {
                 (previous) => new Set([...previous, createIn]),
               );
             refresh();
-            void openEntry(entry);
+            void openEntry(entry, true);
           }}
         />
       )}
