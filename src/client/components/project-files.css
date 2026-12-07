@@ -98,15 +98,11 @@
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
-.project-saved-heading {
-  width: 100%;
-  text-align: left;
-  gap: 6px;
-  justify-content: flex-start;
-}
-.project-saved-heading > span {
-  margin-left: auto;
-}
+/* Shape and color identify the configured directories even when renamed. */
+.project-file-row > [data-document-kind="query"] { color: #479276; }
+.project-file-row > [data-document-kind="notebook"] { color: #cb834d; }
+.project-file-row > [data-document-kind="board"] { color: #738fc9; }
+.project-file-row > [data-document-kind="presentation"] { color: #a37cbe; }
 .project-tree-actions {
   display: flex;
   align-items: center;

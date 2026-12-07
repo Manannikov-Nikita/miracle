@@ -12,6 +12,7 @@ import {
   useEffectEvent,
   type ReactNode,
 } from "react";
+import { catalogDragType } from "../catalog-drag";
 import { SQL_TAB_DRAG_TYPE } from "./sql-column-layout";
 import { IconButton } from "./UI";
 import type { Pane } from "../workspace-panes";
@@ -118,16 +119,23 @@ export default function WorkspaceColumn({
     function accepts(data: DataTransfer | null): data is DataTransfer {
       return (
         !!data &&
-        [columnDragType, paneTabDragType, SQL_TAB_DRAG_TYPE].some((type) =>
-          data.types.includes(type),
-        )
+        [
+          columnDragType,
+          paneTabDragType,
+          SQL_TAB_DRAG_TYPE,
+          catalogDragType,
+        ].some((type) => data.types.includes(type))
       );
     }
     function dragOver(event: DragEvent) {
       if (!accepts(event.dataTransfer)) return;
       event.preventDefault();
       event.stopPropagation();
-      event.dataTransfer.dropEffect = "move";
+      event.dataTransfer.dropEffect = event.dataTransfer.types.includes(
+        catalogDragType,
+      )
+        ? "copy"
+        : "move";
       setOver(columnDropEdge(host!, event.clientX, paired) ?? "center");
     }
     function leave(event: DragEvent) {

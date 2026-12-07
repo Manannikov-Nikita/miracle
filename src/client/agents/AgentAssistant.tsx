@@ -25,7 +25,6 @@ import { useAgentPortalContainer } from "./useAgentPortalContainer";
 import "./agents.css";
 import "./agent-images.css";
 import { waitingForAnswer } from "./AgentQuestion";
-import AgentActivityRail from "./AgentActivityRail";
 import { ThinkingOrb } from "thinking-orbs";
 export default function AgentAssistant({
   onOpenRun,
@@ -326,7 +325,6 @@ export default function AgentAssistant({
               }
             }}
           >
-            <AgentActivityRail state={state} onOpenRun={onOpenRun} />
             <div className="agent-main-pane">
               {onDockChange && (
                 <header className="agent-placement-bar">
@@ -389,6 +387,7 @@ export default function AgentAssistant({
                 </div>
               ) : (
                 <AgentChatView
+                  onOpenRun={onOpenRun}
                   state={state}
                   selectedProfile={selectedProfile}
                   onProfileChange={setProfileId}

@@ -11,6 +11,8 @@ import {
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { parseEventFrames } from "../src/client/agents/events";
+import * as ssh from "../src/server/jupyter-ssh.js";
 import { buildApp } from "../src/server/app.js";
 import { LOCAL_DUCKDB_ID } from "../src/shared/local-duckdb.js";
 import { createServer, type ServerResponse } from "node:http";
@@ -251,6 +253,128 @@ it("discovers authorized notebook actions while keeping SSH setup in the browser
     expect(list.connections).toEqual([]);
   } finally {
     s.release();
+  }
+});
+
+it("locks a notebook for MCP changes, protects browser saves and releases it on disconnect", async () => {
+  const s = await open();
+  const path = "reports/book.ipynb";
+  const model = {
+    type: "notebook",
+    path,
+    name: "book.ipynb",
+    last_modified: "t1",
+    content: { nbformat: 4, nbformat_minor: 5, metadata: {}, cells: [] },
+  };
+  const tunnel = vi.spyOn(ssh, "openJupyterTunnel").mockResolvedValue({
+    serverKey: "test-server",
+    close: async () => {},
+    channels: vi.fn(),
+    download: vi.fn(),
+    json: async (target, method, body) => {
+      if (target === "api/kernelspecs") return { kernelspecs: {} };
+      if (!target.startsWith("api/contents/" + path)) throw Error(target);
+      if (method === "PUT") {
+        model.content = (body as typeof model).content;
+        model.last_modified = "t2";
+      }
+      return structuredClone(model);
+    },
+  });
+  try {
+    const profile = await s.request("POST", "/api/jupyter/profiles", {
+      name: "Team notebook",
+      sshHost: "test",
+      baseUrl: "https://jupyter.example",
+    });
+    const connect = () =>
+      s.request("POST", "/api/jupyter/profiles/" + profile.id + "/connect", {});
+    const { id, fileScope } = await connect();
+    const peer = await connect();
+    expect(fileScope).toMatch(/^[a-f0-9]{64}$/);
+    expect(peer.fileScope).toBe(fileScope);
+    // The test transport has the same physical endpoint but a separate Jupyter identity.
+    const other = await s.request("POST", "/api/jupyter/connections", {
+      sshHost: "test",
+      baseUrl: "https://jupyter.example",
+      token: "second-user",
+    });
+    expect(other.fileScope).not.toBe(fileScope);
+    const target = { kind: "notebook", connectionId: id, id: path };
+    const agent = await s.start();
+    const receipt = await agent.mcp("jupyter_edit_cell", {
+      connectionId: id,
+      path,
+      source: "print(2)",
+      cellIndex: 0,
+      expectedLastModified: "t1",
+      mutationId: randomUUID(),
+    });
+    expect(receipt).toMatchObject({ lastModified: "t2" });
+    expect((await s.request("GET", "/api/agent-work")).locks).toContainEqual(
+      expect.objectContaining({ target, turnId: agent.turn.id }),
+    );
+    const changes = new Set<string>();
+    const controller = new AbortController();
+    try {
+      const events = await fetch(s.origin + "/api/events", {
+        headers: s.headers,
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(3000)]),
+      });
+      const decoder = new TextDecoder();
+      const reader = events.body!.getReader();
+      let buffer = "",
+        cursor = 0;
+      while (changes.size < 2) {
+        const part = await reader.read();
+        if (part.done)
+          throw Error("Event stream ended before both notebook updates");
+        const frames = parseEventFrames(
+          buffer + decoder.decode(part.value, { stream: true }),
+          cursor,
+        );
+        buffer = frames.rest;
+        cursor = frames.cursor;
+        for (const event of frames.events)
+          if (event.type === "jupyter.changed" && event.entityId)
+            changes.add(event.entityId);
+      }
+    } finally {
+      controller.abort();
+    }
+    expect(changes).toEqual(new Set([id, peer.id]));
+    const late = await connect();
+    const snapshot = await s.request("GET", "/api/agent-work");
+    for (const connectionId of [peer.id, late.id])
+      expect(snapshot.locks).toContainEqual(
+        expect.objectContaining({ target: { ...target, connectionId } }),
+      );
+    const save = (connectionId = id) =>
+      fetch(
+        s.origin + "/api/jupyter/connections/" + connectionId + "/contents",
+        {
+          method: "PUT",
+          headers: s.headers,
+          body: JSON.stringify({
+            path,
+            content: model.content,
+            expectedLastModified: "t1",
+          }),
+        },
+      );
+    expect((await save()).status).toBe(423);
+    expect((await save(peer.id)).status).toBe(423);
+    expect((await save(other.id)).status).toBe(409);
+    await s.request("DELETE", "/api/jupyter/connections/" + late.id, {});
+    expect((await save(peer.id)).status).toBe(423);
+    await agent.mcp("end_entity_work", { entities: [target] });
+    expect((await save()).status).toBe(409);
+    await agent.mcp("begin_entity_work", { entities: [target] });
+    await s.request("DELETE", "/api/jupyter/connections/" + id, {});
+    expect((await s.request("GET", "/api/agent-work")).locks).toEqual([]);
+  } finally {
+    s.release();
+    tunnel.mockRestore();
   }
 });
 

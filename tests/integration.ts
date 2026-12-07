@@ -43,6 +43,7 @@ let checks = 0;
 const encryptionKey = randomBytes(32);
 try {
   app = await buildApp({
+    projectRoot: root,
     dataDir,
     encryptionKey,
     appOrigin,
@@ -571,6 +572,7 @@ try {
   // A restart retains snapshots/boards/credentials and renews in-memory sessions.
   await app.close();
   app = await buildApp({
+    projectRoot: root,
     dataDir,
     encryptionKey,
     appOrigin,
@@ -642,6 +644,7 @@ try {
   );
   await app.close();
   app = await buildApp({
+    projectRoot: root,
     dataDir,
     encryptionKey,
     appOrigin,
@@ -669,6 +672,7 @@ try {
   await backupWorkspace(dataDir, backupPath);
   await restoreWorkspace(backupPath, join(root, "restored"));
   const restored = await buildApp({
+    projectRoot: root,
     dataDir: join(root, "restored"),
     serveStatic: false,
   });

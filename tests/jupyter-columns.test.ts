@@ -294,6 +294,35 @@ it("routes keyboard saves and agent context to the focused notebook while keepin
       await project.prepare();
     });
     expect(saved).toEqual(["right.ipynb", "left.ipynb"]);
+    await act(async () => {
+      project.emit({
+        id: 1,
+        type: "agent.work",
+        data: {
+          locks: [
+            {
+              target: {
+                kind: "notebook",
+                connectionId: slots[1].connection!.id,
+                id: "right.ipynb",
+              },
+              turnId: "agent",
+              chatId: "chat",
+              startedAt: "now",
+            },
+          ],
+        },
+      });
+    });
+    const [leftPane, rightPane] =
+      host.querySelectorAll<HTMLElement>(".jupyter-notebook");
+    expect(
+      leftPane.querySelector<HTMLButtonElement>(".jupyter-add-cell")?.disabled,
+    ).toBe(false);
+    expect(
+      rightPane.querySelector<HTMLButtonElement>(".jupyter-add-cell")?.disabled,
+    ).toBe(true);
+    expect(rightPane.textContent).toContain("Агент работает");
     expect(host.querySelector(".jupyter-document-tabs")).toBeNull();
   } finally {
     await act(async () => root.unmount());

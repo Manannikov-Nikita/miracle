@@ -5,12 +5,17 @@ import {
   Database,
   Eye,
   EyeSlash,
+  Notebook,
   PencilSimple,
   Plus,
   Trash,
   PlugsConnected,
   ShieldCheck,
 } from "@phosphor-icons/react";
+import { JupyterConnectionForm } from "../jupyter/JupyterConnectionForm";
+import type { useJupyterProfiles } from "../jupyter/useJupyterProfiles";
+import type { NotebookWorkspace } from "../jupyter/useJupyterNotebook";
+import type { JupyterProfile } from "../../shared/jupyter";
 import type { Connection, ConnectionInput } from "../../shared/types";
 import { LOCAL_DUCKDB_ID } from "../../shared/local-duckdb";
 import { parseTrinoJdbcUrl } from "../../shared/trino-url";
@@ -43,20 +48,32 @@ function operationErrorTitle(error: unknown, fallback: string) {
 export default function Connections({
   open,
   onClose,
-  onJupyter,
+  jupyter,
+  savedJupyter,
+  onJupyterOpened,
   connections,
   onChanged,
   onNotify,
 }: {
   open: boolean;
   onClose: () => void;
-  onJupyter?: () => void;
+  jupyter?: NotebookWorkspace;
+  savedJupyter?: ReturnType<typeof useJupyterProfiles>;
+  onJupyterOpened?: () => void;
   connections: Connection[];
   onChanged: (id?: string) => void;
   onNotify: (m: string, t?: "error" | "success" | "info") => void;
 }) {
   const [editing, setEditing] = useState<Connection | null | undefined>();
   const [form, setForm] = useState<ConnectionInput>(blank);
+  const profiles = savedJupyter?.profiles ?? [];
+  const refreshProfiles = savedJupyter?.refresh;
+  const [jupyterForm, setJupyterForm] = useState(false);
+  const [editedProfile, setEditedProfile] = useState<JupyterProfile>();
+  const [openingId, setOpeningId] = useState("");
+  useEffect(() => {
+    if (open) refreshProfiles?.();
+  }, [open, refreshProfiles]);
   const passwordId = useId();
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [jdbcUrl, setJdbcUrl] = useState("");
@@ -78,7 +95,10 @@ export default function Connections({
   const [status, setStatus] = useState<Record<string, TestStatus | undefined>>(
     {},
   );
-  const [deleteId, setDeleteId] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<{
+    id: string;
+    profileName?: string;
+  }>();
   const [deleteError, setDeleteError] = useState<unknown>();
   const [readingCertificate, setReadingCertificate] = useState(false);
   const [draftTesting, setDraftTesting] = useState(false);
@@ -88,6 +108,9 @@ export default function Connections({
   useEffect(() => {
     if (!open) {
       setEditing(undefined);
+      setJupyterForm(false);
+      setEditedProfile(undefined);
+      setOpeningId("");
       setSaveError(undefined);
       setPasswordVisible(false);
       setJdbcUrl("");
@@ -96,6 +119,8 @@ export default function Connections({
   }, [open]);
   function edit(c?: Connection) {
     if (c?.engine === "duckdb") return;
+    setJupyterForm(false);
+    setEditedProfile(undefined);
     setEditing(c ?? null);
     setForm(
       c
@@ -255,11 +280,19 @@ export default function Connections({
     }
   }
   async function remove() {
+    if (!deleteTarget) return;
+    const deleteId = deleteTarget.id;
     setBusy(true);
     setDeleteError(undefined);
     try {
+      if (deleteTarget.profileName) {
+        await savedJupyter!.remove(deleteId);
+        setDeleteTarget(undefined);
+        onNotify("Подключение удалено", "success");
+        return;
+      }
       await api(`/api/connections/${deleteId}`, { method: "DELETE" });
-      setDeleteId("");
+      setDeleteTarget(undefined);
       onChanged(deleteId);
       onNotify(
         "Подключение удалено. Сохранённые снимки остаются на досках.",
@@ -271,7 +304,7 @@ export default function Connections({
       setBusy(false);
     }
   }
-  const formPending = busy || draftTesting;
+  const formPending = busy || draftTesting || jupyter?.busy === "connect";
   return (
     <>
       <Modal
@@ -282,7 +315,7 @@ export default function Connections({
         }}
         title={
           editing !== undefined
-            ? editing
+            ? editing || editedProfile
               ? "Настройки подключения"
               : "Новое подключение"
             : "Подключения"
@@ -290,7 +323,73 @@ export default function Connections({
         description="Источники данных вашей рабочей области"
         wide
       >
-        {editing !== undefined ? (
+        {editing === null && !editedProfile && (
+          <div
+            className="engine-picker"
+            role="group"
+            aria-label="Тип подключения"
+          >
+            {(["clickhouse", "trino"] as const).map((engine) => (
+              <button
+                type="button"
+                key={engine}
+                aria-pressed={!jupyterForm && form.engine === engine}
+                className={`engine-option ${!jupyterForm && form.engine === engine ? "selected" : ""}`}
+                onClick={() => {
+                  setJupyterForm(false);
+                  if (engine !== form.engine)
+                    setForm((f) => ({
+                      ...f,
+                      engine,
+                      clickhouse: undefined,
+                      trino: undefined,
+                      url:
+                        engine === "clickhouse"
+                          ? "http://localhost:8123"
+                          : "http://localhost:8080",
+                    }));
+                }}
+                disabled={formPending || readingCertificate}
+              >
+                <span className={`engine-logo ${engine}`}>
+                  {engine === "clickhouse" ? "▥" : "T"}
+                </span>
+                <span>{engine === "clickhouse" ? "ClickHouse" : "Trino"}</span>
+                {!jupyterForm && form.engine === engine && (
+                  <CheckCircle size={16} />
+                )}
+              </button>
+            ))}
+            {jupyter && (
+              <button
+                type="button"
+                className={`engine-option ${jupyterForm ? "selected" : ""}`}
+                aria-pressed={jupyterForm}
+                disabled={formPending || readingCertificate}
+                onClick={() => setJupyterForm(true)}
+              >
+                <span className="engine-logo">
+                  <Notebook size={18} />
+                </span>
+                <span>Jupyter</span>
+                {jupyterForm && <CheckCircle size={16} />}
+              </button>
+            )}
+          </div>
+        )}
+        {editing !== undefined && jupyterForm ? (
+          <JupyterConnectionForm
+            profile={editedProfile}
+            busy={busy}
+            onBusy={setBusy}
+            onBack={() => setEditing(undefined)}
+            onSaved={() => {
+              refreshProfiles?.();
+              setEditing(undefined);
+              onNotify("Подключение сохранено", "success");
+            }}
+          />
+        ) : editing !== undefined ? (
           <form
             onSubmit={save}
             className="connection-form"
@@ -313,46 +412,7 @@ export default function Connections({
                     {form.engine === "clickhouse" ? "ClickHouse" : "Trino"}
                   </span>
                 </div>
-              ) : (
-                <div
-                  className="engine-picker"
-                  role="group"
-                  aria-label="Движок базы данных"
-                >
-                  {(["clickhouse", "trino"] as const).map((engine) => (
-                    <button
-                      type="button"
-                      key={engine}
-                      aria-pressed={form.engine === engine}
-                      className={`engine-option ${form.engine === engine ? "selected" : ""}`}
-                      onClick={() => {
-                        if (!editing && engine !== form.engine)
-                          setForm((f) => ({
-                            ...f,
-                            engine,
-                            clickhouse: undefined,
-                            trino: undefined,
-                            url:
-                              engine === "clickhouse"
-                                ? "http://localhost:8123"
-                                : "http://localhost:8080",
-                          }));
-                      }}
-                      disabled={
-                        !!editing || busy || draftTesting || readingCertificate
-                      }
-                    >
-                      <span className={`engine-logo ${engine}`}>
-                        {engine === "clickhouse" ? "▥" : "T"}
-                      </span>
-                      <span>
-                        {engine === "clickhouse" ? "ClickHouse" : "Trino"}
-                      </span>
-                      {form.engine === engine && <CheckCircle size={16} />}
-                    </button>
-                  ))}
-                </div>
-              )}
+              ) : null}
               {form.engine === "trino" && (
                 <details className="connection-options">
                   <summary>Импорт JDBC URL</summary>
@@ -786,7 +846,7 @@ export default function Connections({
                         label={`Удалить ${c.name}`}
                         onClick={() => {
                           setDeleteError(undefined);
-                          setDeleteId(c.id);
+                          setDeleteTarget({ id: c.id });
                         }}
                       >
                         <Trash size={16} />
@@ -795,11 +855,98 @@ export default function Connections({
                   </div>
                 );
               })}
-              {!connections.length && (
+              {jupyter &&
+                profiles.map((profile) => {
+                  const active = jupyter.connection?.profileId === profile.id;
+                  const blocked = !!jupyter.connection && !active;
+                  return (
+                    <div className="connection-item" key={profile.id}>
+                      <span className="engine-logo">
+                        <Notebook size={18} />
+                      </span>
+                      <div className="connection-detail">
+                        <strong>{profile.name}</strong>
+                        <span title={profile.baseUrl}>
+                          Jupyter · {profile.sshHost}
+                          {profile.sshPort ? `:${profile.sshPort}` : ""}
+                        </span>
+                        {openingId === profile.id &&
+                          jupyter.errorKind === "connect" && (
+                            <ErrorBox error={jupyter.error} />
+                          )}
+                      </div>
+                      <div className="connection-item-actions">
+                        <IconButton
+                          label={
+                            active
+                              ? `Открыть ${profile.name}`
+                              : `Подключить ${profile.name}`
+                          }
+                          disabled={
+                            formPending || blocked || jupyter.busy === "restore"
+                          }
+                          title={
+                            blocked
+                              ? "Сначала отключите текущий Jupyter"
+                              : active
+                                ? `Открыть ${profile.name}`
+                                : `Подключить ${profile.name}`
+                          }
+                          onClick={async () => {
+                            setOpeningId(profile.id);
+                            if (active || (await jupyter.connect(profile)))
+                              onJupyterOpened?.();
+                          }}
+                        >
+                          {openingId === profile.id &&
+                          jupyter.busy === "connect" ? (
+                            <Spinner />
+                          ) : (
+                            <PlugsConnected size={16} />
+                          )}
+                        </IconButton>
+                        <IconButton
+                          label={`Настроить ${profile.name}`}
+                          disabled={formPending}
+                          onClick={() => {
+                            edit();
+                            setEditedProfile(profile);
+                            setJupyterForm(true);
+                          }}
+                        >
+                          <PencilSimple size={16} />
+                        </IconButton>
+                        <IconButton
+                          label={`Удалить ${profile.name}`}
+                          disabled={formPending || active}
+                          onClick={() => {
+                            setDeleteError(undefined);
+                            setDeleteTarget({
+                              id: profile.id,
+                              profileName: profile.name,
+                            });
+                          }}
+                        >
+                          <Trash size={16} />
+                        </IconButton>
+                      </div>
+                    </div>
+                  );
+                })}
+              {jupyter?.busy === "restore" && (
+                <p role="status">Восстанавливается подключение Jupyter…</p>
+              )}
+              {jupyter?.errorKind === "restore" && (
+                <ErrorBox error={jupyter.error} />
+              )}
+              {savedJupyter?.error !== undefined && (
+                <ErrorBox error={savedJupyter.error} />
+              )}
+              {!connections.length && !profiles.length && (
                 <EmptyState
                   icon={<Database size={30} />}
                   title="Подключите первый источник"
-                  description="Добавьте ClickHouse или Trino, чтобы исследовать данные в SQL-редакторе."
+                  description="Выберите источник в настройках нового подключения."
                   action={
                     <button className="button primary" onClick={() => edit()}>
                       <Plus size={16} />
@@ -809,38 +956,39 @@ export default function Connections({
                 />
               )}
             </div>
-            {(connections.length > 0 || onJupyter) && (
+            {(connections.length > 0 || profiles.length > 0) && (
               <div className="modal-actions">
-                {onJupyter && (
-                  <button className="button" onClick={onJupyter}>
-                    Jupyter по SSH
-                  </button>
-                )}
-                {connections.length > 0 && (
-                  <button className="button primary" onClick={() => edit()}>
-                    <Plus size={16} />
-                    Новое подключение
-                  </button>
-                )}
+                <button
+                  className="button primary"
+                  disabled={formPending}
+                  onClick={() => edit()}
+                >
+                  <Plus size={16} />
+                  Новое подключение
+                </button>
               </div>
             )}
           </>
         )}
       </Modal>
       <Modal
-        open={!!deleteId}
+        open={!!deleteTarget}
         dismissible={!busy}
         onOpenChange={(o) => {
-          if (!o) setDeleteId("");
+          if (!o) setDeleteTarget(undefined);
         }}
         title="Удалить подключение?"
-        description="Таблицы и графики сохранят свои данные и исходный SQL."
+        description={
+          deleteTarget?.profileName
+            ? `Настройки SSH и токен для «${deleteTarget.profileName}» будут удалены из проекта.`
+            : "Таблицы и графики сохранят свои данные и исходный SQL."
+        }
       >
         {deleteError !== undefined && (
           <ErrorBox
             error={deleteError}
             context="connection"
-            engine={connections.find((c) => c.id === deleteId)?.engine}
+            engine={connections.find((c) => c.id === deleteTarget?.id)?.engine}
             title={operationErrorTitle(
               deleteError,
               "Не удалось удалить подключение.",
@@ -850,7 +998,7 @@ export default function Connections({
         <div className="modal-actions">
           <button
             className="button"
-            onClick={() => setDeleteId("")}
+            onClick={() => setDeleteTarget(undefined)}
             disabled={busy}
           >
             Отмена

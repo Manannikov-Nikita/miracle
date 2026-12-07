@@ -1,0 +1,127 @@
+// @vitest-environment jsdom
+import { act, createElement, StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, expect, it, vi } from "vitest";
+import { api } from "../src/client/api";
+import {
+  useJupyterConnection,
+  type NotebookConnection,
+} from "../src/client/jupyter/useJupyterConnection";
+import {
+  rememberJupyterProfile,
+  lastJupyterProfile,
+  forgetJupyterProfile,
+} from "../src/client/jupyter/jupyter-profile-selection";
+import type { JupyterProfile } from "../src/shared/jupyter";
+
+vi.mock("../src/client/api", () => ({ api: vi.fn() }));
+const profile: JupyterProfile = {
+  id: "p",
+  name: "Lab",
+  sshHost: "lab",
+  baseUrl: "http://localhost:8888/",
+  hasToken: true,
+};
+const endpoint = "/api/jupyter/profiles/p/connect";
+const roots: ReturnType<typeof createRoot>[] = [];
+
+async function windowSession(id = "project", profiles = [profile]) {
+  const root = createRoot(document.createElement("div"));
+  roots.push(root);
+  let current: NotebookConnection;
+  function Window({ entries }: { entries: JupyterProfile[] }) {
+    current = useJupyterConnection(id, entries);
+    return null;
+  }
+  const render = async (entries: JupyterProfile[]) =>
+    act(async () => {
+      root.render(
+        createElement(StrictMode, {}, createElement(Window, { entries })),
+      );
+    });
+  await render(profiles);
+  return { session: () => current, render };
+}
+afterEach(async () => {
+  for (const root of roots.splice(0)) await act(async () => root.unmount());
+  localStorage.clear();
+  vi.resetAllMocks();
+});
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+it("restores one independent tunnel per window, and an explicit disconnect clears only the selected profile", async () => {
+  let opened = 0;
+  vi.mocked(api).mockImplementation(async (url) =>
+    url === endpoint ? { id: "live-" + ++opened, kernels: [] } : {},
+  );
+  rememberJupyterProfile("project", profile.id);
+  const a = await windowSession();
+  const b = await windowSession();
+  expect(a.session().scope.connection?.id).toBe("live-1");
+  expect(b.session().scope.connection?.id).toBe("live-2");
+  await a.render([profile]);
+  expect(opened).toBe(2);
+  await act(async () => {
+    await a.session().disconnect([]);
+  });
+  expect(b.session().scope.connection?.id).toBe("live-2");
+  expect(lastJupyterProfile("project")).toBeNull();
+  expect((await windowSession()).session().scope.connection).toBeNull();
+  rememberJupyterProfile("project", "another");
+  await act(async () => {
+    await b.session().disconnect([]);
+  });
+  expect(lastJupyterProfile("project")).toBe("another");
+  expect(opened).toBe(2);
+});
+
+it("tries an unavailable SSH server once without blocking mount or later manual reconnect", async () => {
+  let fail!: (error: Error) => void;
+  vi.mocked(api)
+    .mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+    )
+    .mockResolvedValue({ id: "manual", kernels: [] });
+  rememberJupyterProfile("project", profile.id);
+  const active = await windowSession();
+  expect(active.session().scope.busy).toBe("restore");
+  await act(async () => fail(new Error("SSH offline")));
+  await active.render([profile]);
+  expect(active.session().scope.failure).toMatchObject({
+    kind: "restore",
+    message: "SSH offline",
+  });
+  expect(vi.mocked(api)).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    await active.session().connect(profile);
+  });
+  expect(active.session().scope.connection?.id).toBe("manual");
+});
+
+it("skips a deleted profile and releases a pending tunnel if another window forgets the preference", async () => {
+  rememberJupyterProfile("project", profile.id);
+  await windowSession("project", []);
+  expect(lastJupyterProfile("project")).toBeNull();
+  expect(api).not.toHaveBeenCalled();
+  rememberJupyterProfile("project", profile.id);
+  let finish!: (value: unknown) => void;
+  vi.mocked(api)
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    )
+    .mockResolvedValue({});
+  const active = await windowSession();
+  forgetJupyterProfile("project", profile.id);
+  await act(async () => finish({ id: "late", kernels: [] }));
+  expect(active.session().scope.connection).toBeNull();
+  expect(api).toHaveBeenCalledWith("/api/jupyter/connections/late", {
+    method: "DELETE",
+    keepalive: true,
+  });
+});

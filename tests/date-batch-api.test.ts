@@ -87,11 +87,13 @@ async function setup(
   const address = server.address();
   if (!address || typeof address === "string")
     throw new Error("No fixture address");
-  const dataDir = mkdtempSync(join(tmpdir(), "miracle-date-batch-"));
+  const projectRoot = mkdtempSync(join(tmpdir(), "miracle-date-batch-"));
+  const dataDir = join(projectRoot, ".miracle");
   cleanup.push(async () => {
-    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(projectRoot, { recursive: true, force: true });
   });
   const app = await buildApp({
+    projectRoot,
     dataDir,
     serveStatic: false,
     appOrigin: "http://127.0.0.1:3001",
@@ -151,7 +153,7 @@ async function setup(
     }
     throw new Error("Batch did not reach expected state");
   }
-  return { app, request, start, wait, calls, kills, source, dataDir };
+  return { app, request, start, wait, calls, kills, source, dataDir, projectRoot };
 }
 
 it("runs dates sequentially, publishes an accumulating result and rejects pinning it while active", async () => {
@@ -549,6 +551,7 @@ it("retains a paused run across cleanup and restart, and cannot pin its mutable 
   expect(pin.statusCode).toBe(409);
   await fixture.app.close();
   const reopened = await buildApp({
+    projectRoot: fixture.projectRoot,
     dataDir: fixture.dataDir,
     serveStatic: false,
     appOrigin: "http://127.0.0.1:3001",
@@ -854,6 +857,7 @@ it("marks unfinished batch dates interrupted on restart and retains its result",
   );
   await fixture.app.close();
   const reopened = await buildApp({
+    projectRoot: fixture.projectRoot,
     dataDir: fixture.dataDir,
     serveStatic: false,
   });

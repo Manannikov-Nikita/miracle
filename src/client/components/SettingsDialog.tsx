@@ -8,6 +8,7 @@ import {
 } from "@phosphor-icons/react";
 import { IconButton, Modal } from "./UI";
 import ColorPicker from "../colors/ColorPicker";
+import ProjectFolderSettings from "./ProjectFolderSettings";
 import QueryExportSettingsForm from "./QueryExportSettings";
 import {
   MAX_SAVED_COLORS,
@@ -24,6 +25,7 @@ const sections = [
   { id: "colors", label: "Палитра" },
   { id: "sql", label: "SQL-редактор" },
   { id: "general", label: "Общие" },
+  { id: "project", label: "Проект" },
 ] as const;
 
 type PaletteActions = ReturnType<typeof useSavedColors>;
@@ -189,6 +191,15 @@ export default function SettingsDialog({
           </button>
         ))}
       </div>
+      <section
+        className="color-settings-section"
+        role="tabpanel"
+        id={`${id}-panel-project`}
+        aria-labelledby={`${id}-tab-project`}
+        hidden={section !== "project"}
+      >
+        {open && section === "project" && <ProjectFolderSettings />}
+      </section>
       <section
         className="color-settings-section"
         role="tabpanel"

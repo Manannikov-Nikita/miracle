@@ -16,6 +16,7 @@ const captured = vi.hoisted(() => ({
 
 vi.mock("../src/client/api", () => ({
   api: vi.fn(async () => []),
+  json: JSON.stringify,
   openLocalSession: vi.fn(async () => ({ workspaceId: "pane-workspace" })),
 }));
 vi.mock("../src/client/agents/ProjectSync", () => ({
@@ -28,9 +29,6 @@ vi.mock("../src/client/agents/AgentAssistant", () => ({
     return null;
   },
 }));
-vi.mock("../src/client/components/Connections", () => ({
-  default: () => null,
-}));
 vi.mock("../src/client/components/Explorer", async () => {
   const { createElement } = await import("react");
   return {
@@ -39,13 +37,13 @@ vi.mock("../src/client/components/Explorer", async () => {
       remoteFiles,
     }: {
       kind: string;
-      remoteFiles?: (filter: string) => ReactNode;
+      remoteFiles?: (filter: string, level: number) => ReactNode;
     }) =>
       createElement(
         "aside",
         { "aria-label": "Test explorer" },
         kind,
-        kind === "queries" && remoteFiles?.(""),
+        kind === "queries" && remoteFiles?.("", 2),
       ),
   };
 });
@@ -430,11 +428,132 @@ describe("independent workspace panes on desktop", () => {
       visibleTabs().map((tab) => tab.getAttribute("aria-selected")),
     ).toEqual(["true", "false"]);
   });
+  it("creates Jupyter from the shared connection picker and reopens its saved settings without exposing the token", async () => {
+    const saved: {
+      id: string;
+      name: string;
+      sshHost: string;
+      baseUrl: string;
+      hasToken: boolean;
+    }[] = [];
+    vi.mocked(api).mockImplementation(async (url, init) => {
+      if (url === "/api/jupyter/profiles/profile/connect")
+        return { id: "new-session", kernels: [] };
+      if (url.includes("/contents?")) return { type: "directory", content: [] };
+      if (url !== "/api/jupyter/profiles") return [];
+      if (init?.method !== "POST") return saved;
+      const { token, ...fields } = JSON.parse(String(init.body));
+      expect(token).toBe("example-token");
+      const profile = { id: "profile", ...fields, hasToken: true };
+      saved.push(profile);
+      return profile;
+    });
+    await render("split");
+    await click("Подключения");
+    const byText = (text: string) =>
+      [
+        ...document.querySelectorAll<HTMLButtonElement>(
+          '[role="dialog"] button',
+        ),
+      ].find((button) => button.textContent?.trim() === text)!;
+    await act(async () => byText("Добавить подключение").click());
+    const picker = document.querySelector<HTMLElement>(
+      '[role="group"][aria-label="Тип подключения"]',
+    )!;
+    expect(picker.querySelectorAll("button")).toHaveLength(3);
+    await act(async () => byText("Jupyter").click());
+    const form = document.querySelector<HTMLFormElement>(
+      "form.connection-form",
+    )!;
+    async function fill(selector: string, value: string) {
+      const field = form.querySelector<HTMLInputElement>(selector)!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          "value",
+        )!.set!.call(field, value);
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    }
+    await fill('input[maxlength="120"]', "Python");
+    await fill('input[placeholder*="user@host"]', "lab");
+    await fill('input[type="password"]', "example-token");
+    await act(async () => byText("Сохранить").click());
+    await settle();
+    expect(saved).toEqual([
+      {
+        id: "profile",
+        name: "Python",
+        sshHost: "lab",
+        baseUrl: "http://127.0.0.1:8888/",
+        hasToken: true,
+      },
+    ]);
+    expect(
+      document.querySelector('[aria-label="Подключить Python"]'),
+    ).not.toBeNull();
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>('[aria-label="Настроить Python"]')!
+        .click(),
+    );
+    expect(
+      document.querySelector<HTMLInputElement>('input[type="password"]')!.value,
+    ).toBe("");
+    expect(
+      document.querySelector<HTMLInputElement>(
+        'input[placeholder*="user@host"]',
+      )!.value,
+    ).toBe("lab");
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await render("split");
+    expect(button("Подключения").title).toContain("1");
+    await click("Подключения");
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>('[aria-label="Подключить Python"]')!
+        .click(),
+    );
+    await settle();
+    expect(api).toHaveBeenCalledWith("/api/jupyter/profiles/profile/connect", {
+      method: "POST",
+      body: undefined,
+    });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await render("split");
+    expect(
+      vi
+        .mocked(api)
+        .mock.calls.filter(
+          ([url]) => url === "/api/jupyter/profiles/profile/connect",
+        ),
+    ).toHaveLength(2);
+    await click("Подключения");
+    expect(
+      document.querySelector('[aria-label="Открыть Python"]'),
+    ).not.toBeNull();
+  });
   it("moves one of two open notebooks into the board column while keeping both documents and the board tab", async () => {
     vi.stubGlobal("innerWidth", 1440);
     const paths = ["first.ipynb", "second.ipynb"];
     vi.mocked(api).mockImplementation(async (url, init) => {
-      if (url === "/api/jupyter/connections" && init?.method === "POST")
+      if (url === "/api/jupyter/profiles")
+        return [
+          {
+            id: "saved-qa",
+            name: "QA Jupyter",
+            sshHost: "qa",
+            baseUrl: "http://localhost:8888/",
+            hasToken: true,
+          },
+        ];
+      if (
+        url === "/api/jupyter/profiles/saved-qa/connect" &&
+        init?.method === "POST"
+      )
         return { id: "qa", kernels: [] };
       if (url.includes("/contents?")) {
         const path = new URL(url, "http://example.test").searchParams.get(
@@ -480,14 +599,13 @@ describe("independent workspace panes on desktop", () => {
       return [];
     });
     await render("split");
-    await click("Проводник проекта");
-    await click("Подключить Jupyter по SSH");
+    await click("Подключения");
     await act(async () =>
       document
-        .querySelector("form")!
-        .dispatchEvent(
-          new Event("submit", { bubbles: true, cancelable: true }),
-        ),
+        .querySelector<HTMLButtonElement>(
+          '[aria-label="Подключить QA Jupyter"]',
+        )!
+        .click(),
     );
     await settle();
     await act(async () =>

@@ -3,8 +3,6 @@ import * as ContextMenu from "@radix-ui/react-context-menu";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
   ArrowClockwise,
-  ArrowUp,
-  CaretDown,
   CaretRight,
   Columns,
   DownloadSimple,
@@ -14,7 +12,6 @@ import {
   Notebook,
   PencilSimple,
   Plugs,
-  PlugsConnected,
   Plus,
 } from "@phosphor-icons/react";
 import type { NotebookDirectoryListing } from "./notebook-search";
@@ -22,21 +19,13 @@ import type { JupyterEntry, JupyterFileTarget } from "../../shared/jupyter";
 import { api } from "../api";
 import { IconButton, Modal, Spinner } from "../components/UI";
 import { connectionPath, type NotebookWorkspace } from "./useJupyterNotebook";
+import { startCatalogDrag } from "../catalog-drag";
 import { jupyterFileUrl } from "./jupyter-files";
 
-export function JupyterDirectory({
-  workspace,
-  onConnect,
-  onDisconnect,
-  onOpened,
-  onOpenNotebook,
-  onCreateNotebook,
-  onOpenBeside,
-  onOpenFile,
-  onOpenFileBeside,
-  onListed,
-  filter,
-}: {
+interface DirectoryProps {
+  workspaceId?: string;
+  level?: number;
+  directoryPath?: string;
   workspace: NotebookWorkspace;
   onConnect: () => void;
   onDisconnect?: () => Promise<boolean>;
@@ -48,9 +37,26 @@ export function JupyterDirectory({
   onOpenFileBeside?: (target: JupyterFileTarget) => void;
   onListed?: (directory: NotebookDirectoryListing) => void;
   filter: string;
-}) {
-  const [path, setPath] = useState("");
-  const [expanded, setExpanded] = useState(true);
+}
+
+export function JupyterDirectory(props: DirectoryProps) {
+  const {
+    workspaceId = "",
+    level = 1,
+    directoryPath: path = "",
+    workspace,
+    onConnect,
+    onDisconnect,
+    onOpened,
+    onOpenNotebook,
+    onCreateNotebook,
+    onOpenBeside,
+    onOpenFile,
+    onOpenFileBeside,
+    onListed,
+    filter,
+  } = props;
+  const [expandedFolders, setExpandedFolders] = useState(new Set<string>());
   const [entries, setEntries] = useState<JupyterEntry[]>([]);
   const [revision, setRevision] = useState(0);
   const [status, setStatus] = useState<"loading" | "ready" | "error">(
@@ -63,7 +69,7 @@ export function JupyterDirectory({
   const id = connection?.id;
 
   useEffect(() => {
-    if (!id || !expanded) return;
+    if (!id) return;
     const controller = new AbortController();
     const { signal } = controller;
     setStatus("loading");
@@ -107,13 +113,12 @@ export function JupyterDirectory({
         }
       });
     return () => controller.abort();
-  }, [id, expanded, path, revision, workspace.revision, onListed]);
+  }, [id, path, revision, workspace.revision, onListed]);
 
   const shown = entries.filter((entry) =>
     entry.name.toLowerCase().includes(filter.trim().toLowerCase()),
   );
   const refresh = () => {
-    setExpanded(true);
     setRevision((value) => value + 1);
   };
   async function createNotebook(directory: string) {
@@ -122,7 +127,13 @@ export function JupyterDirectory({
     refresh();
   }
   async function openEntry(entry: JupyterEntry) {
-    if (entry.type === "directory") setPath(entry.path);
+    if (entry.type === "directory")
+      setExpandedFolders((previous) => {
+        const next = new Set(previous);
+        if (next.has(entry.path)) next.delete(entry.path);
+        else next.add(entry.path);
+        return next;
+      });
     else if (entry.type === "file" && id)
       onOpenFile({ connectionId: id, path: entry.path });
     else if (onOpenNotebook) onOpenNotebook(entry.path);
@@ -130,85 +141,73 @@ export function JupyterDirectory({
   }
   return (
     <section className="jupyter-directory" aria-label="Каталог Jupyter">
-      <div className="jupyter-directory-heading">
-        <button
-          type="button"
-          className="jupyter-directory-toggle"
-          onClick={() =>
-            connection ? setExpanded((value) => !value) : onConnect()
-          }
-          aria-expanded={connection ? expanded : undefined}
+      {!path && !filter && (
+        <div
+          className="jupyter-directory-heading"
+          style={{ paddingLeft: 12 + (level - 1) * 14 }}
         >
-          {connection &&
-            (expanded ? <CaretDown size={12} /> : <CaretRight size={12} />)}
-          <Notebook size={16} />
-          <strong>Jupyter</strong>
-          {connection && <span title={connection.host}>{connection.host}</span>}
-        </button>
-        {connection ? (
-          <>
-            <DropdownMenu.Root>
-              <DropdownMenu.Trigger asChild>
-                <IconButton label="Создать в Jupyter" disabled={!!busy}>
-                  <Plus size={14} />
-                </IconButton>
-              </DropdownMenu.Trigger>
-              <DropdownMenu.Portal>
-                <DropdownMenu.Content
-                  className="dropdown-menu project-context-menu"
-                  align="end"
-                  sideOffset={4}
-                  collisionPadding={8}
-                >
-                  <DropdownMenu.Item onSelect={() => setCreateIn(path)}>
-                    <FilePlus size={16} /> Новый файл…
-                  </DropdownMenu.Item>
-                  <DropdownMenu.Item onSelect={() => void createNotebook(path)}>
-                    <Notebook size={16} /> Новый ноутбук
-                  </DropdownMenu.Item>
-                </DropdownMenu.Content>
-              </DropdownMenu.Portal>
-            </DropdownMenu.Root>
-            <IconButton
-              label="Обновить каталог Jupyter"
-              disabled={status === "loading" && expanded}
-              onClick={refresh}
-            >
-              <ArrowClockwise size={14} />
-            </IconButton>
-            <IconButton
-              label="Отключить Jupyter"
-              disabled={disconnecting || !workspace.canDisconnect}
-              onClick={async () => {
-                setDisconnecting(true);
-                try {
-                  await (onDisconnect ?? workspace.disconnect)();
-                } finally {
-                  setDisconnecting(false);
-                }
-              }}
-            >
-              {disconnecting ? <Spinner /> : <Plugs size={14} />}
-            </IconButton>
-          </>
-        ) : (
-          <IconButton label="Подключить Jupyter по SSH" onClick={onConnect}>
-            <PlugsConnected size={16} />
-          </IconButton>
-        )}
-      </div>
-      {connection && expanded && (
-        <>
-          {path && (
-            <button
-              className="project-file-row jupyter-parent"
-              title={path}
-              onClick={() => setPath(path.split("/").slice(0, -1).join("/"))}
-            >
-              <ArrowUp size={14} />
-              <span className="project-file-name">{path}/</span>
+          {connection ? (
+            <span className="jupyter-mount-host" title={connection.host}>
+              {connection.host}
+            </span>
+          ) : (
+            <button type="button" className="text-button" onClick={onConnect}>
+              Выбрать подключение
             </button>
           )}
+          {connection && (
+            <>
+              <DropdownMenu.Root>
+                <DropdownMenu.Trigger asChild>
+                  <IconButton label="Создать в Jupyter" disabled={!!busy}>
+                    <Plus size={14} />
+                  </IconButton>
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Portal>
+                  <DropdownMenu.Content
+                    className="dropdown-menu project-context-menu"
+                    align="end"
+                    sideOffset={4}
+                    collisionPadding={8}
+                  >
+                    <DropdownMenu.Item onSelect={() => setCreateIn(path)}>
+                      <FilePlus size={16} /> Новый файл…
+                    </DropdownMenu.Item>
+                    <DropdownMenu.Item
+                      onSelect={() => void createNotebook(path)}
+                    >
+                      <Notebook size={16} /> Новый ноутбук
+                    </DropdownMenu.Item>
+                  </DropdownMenu.Content>
+                </DropdownMenu.Portal>
+              </DropdownMenu.Root>
+              <IconButton
+                label="Обновить каталог Jupyter"
+                disabled={status === "loading"}
+                onClick={refresh}
+              >
+                <ArrowClockwise size={14} />
+              </IconButton>
+              <IconButton
+                label="Отключить Jupyter"
+                disabled={disconnecting || !workspace.canDisconnect}
+                onClick={async () => {
+                  setDisconnecting(true);
+                  try {
+                    await (onDisconnect ?? workspace.disconnect)();
+                  } finally {
+                    setDisconnecting(false);
+                  }
+                }}
+              >
+                {disconnecting ? <Spinner /> : <Plugs size={14} />}
+              </IconButton>
+            </>
+          )}
+        </div>
+      )}
+      {connection && (
+        <>
           {status === "loading" && (
             <div className="jupyter-tree-note" role="status">
               <Spinner /> Загрузка каталога…
@@ -243,83 +242,131 @@ export function JupyterDirectory({
                   ? () => onOpenFileBeside(target)
                   : undefined;
             return (
-              <div key={entry.path} className="jupyter-directory-entry">
-                <ContextMenu.Root>
-                  <ContextMenu.Trigger asChild>
-                    <button
-                      type="button"
-                      title={entry.path}
-                      className={
-                        "project-file-row" +
-                        (notebook && entry.path === workspace.document?.path
-                          ? " selected"
-                          : "")
-                      }
-                      disabled={notebook && !!busy}
-                      onClick={() => void openEntry(entry)}
-                    >
-                      <Icon size={15} />
-                      <span className="project-file-name">{entry.name}</span>
-                    </button>
-                  </ContextMenu.Trigger>
-                  <ContextMenu.Portal>
-                    <ContextMenu.Content
-                      aria-label={`Действия с ${entry.name}`}
-                      className="dropdown-menu project-context-menu"
-                      collisionPadding={8}
-                      onCloseAutoFocus={(event) => event.preventDefault()}
-                    >
-                      <ContextMenu.Label className="project-menu-label">
-                        {entry.name}
-                      </ContextMenu.Label>
-                      <ContextMenu.Item onSelect={() => void openEntry(entry)}>
-                        {directory ? (
-                          <Folder size={16} />
-                        ) : (
-                          <PencilSimple size={16} />
+              <div key={entry.path} role="none">
+                <div className="jupyter-directory-entry">
+                  <ContextMenu.Root>
+                    <ContextMenu.Trigger asChild>
+                      <button
+                        type="button"
+                        title={entry.path}
+                        role="treeitem"
+                        aria-level={level}
+                        aria-expanded={
+                          directory
+                            ? expandedFolders.has(entry.path)
+                            : undefined
+                        }
+                        aria-selected={
+                          notebook && entry.path === workspace.document?.path
+                        }
+                        style={{
+                          paddingLeft:
+                            12 + (level - 1) * 14 + (directory ? 0 : 18),
+                        }}
+                        draggable={!directory && !!workspaceId}
+                        onDragStart={(event) => {
+                          if (!directory)
+                            startCatalogDrag(event.dataTransfer, workspaceId, {
+                              kind: notebook ? "notebook" : "remote",
+                              ...target,
+                            });
+                        }}
+                        className={
+                          "project-file-row" +
+                          (notebook && entry.path === workspace.document?.path
+                            ? " selected"
+                            : "")
+                        }
+                        disabled={notebook && !!busy}
+                        onClick={() => void openEntry(entry)}
+                      >
+                        {directory && (
+                          <CaretRight
+                            size={12}
+                            style={{
+                              transform: expandedFolders.has(entry.path)
+                                ? "rotate(90deg)"
+                                : undefined,
+                            }}
+                          />
                         )}
-                        {directory ? "Открыть" : "Редактировать"}
-                      </ContextMenu.Item>
-                      {openBeside && (
-                        <ContextMenu.Item onSelect={openBeside}>
-                          <Columns size={16} /> Открыть в соседней колонке
+                        <Icon
+                          size={15}
+                          data-document-kind={notebook ? "notebook" : undefined}
+                        />
+                        <span className="project-file-name">{entry.name}</span>
+                      </button>
+                    </ContextMenu.Trigger>
+                    <ContextMenu.Portal>
+                      <ContextMenu.Content
+                        aria-label={`Действия с ${entry.name}`}
+                        className="dropdown-menu project-context-menu"
+                        collisionPadding={8}
+                        onCloseAutoFocus={(event) => event.preventDefault()}
+                      >
+                        <ContextMenu.Label className="project-menu-label">
+                          {entry.name}
+                        </ContextMenu.Label>
+                        <ContextMenu.Item
+                          onSelect={() => void openEntry(entry)}
+                        >
+                          {directory ? (
+                            <Folder size={16} />
+                          ) : (
+                            <PencilSimple size={16} />
+                          )}
+                          {directory ? "Открыть" : "Редактировать"}
                         </ContextMenu.Item>
-                      )}
-                      {directory ? (
-                        <>
-                          <ContextMenu.Item
-                            disabled={!!busy}
-                            onSelect={() => setCreateIn(entry.path)}
-                          >
-                            <FilePlus size={16} /> Новый файл…
+                        {openBeside && (
+                          <ContextMenu.Item onSelect={openBeside}>
+                            <Columns size={16} /> Открыть в соседней колонке
                           </ContextMenu.Item>
-                          <ContextMenu.Item
-                            disabled={!!busy}
-                            onSelect={() => void createNotebook(entry.path)}
-                          >
-                            <Notebook size={16} /> Новый ноутбук
+                        )}
+                        {directory ? (
+                          <>
+                            <ContextMenu.Item
+                              disabled={!!busy}
+                              onSelect={() => setCreateIn(entry.path)}
+                            >
+                              <FilePlus size={16} /> Новый файл…
+                            </ContextMenu.Item>
+                            <ContextMenu.Item
+                              disabled={!!busy}
+                              onSelect={() => void createNotebook(entry.path)}
+                            >
+                              <Notebook size={16} /> Новый ноутбук
+                            </ContextMenu.Item>
+                          </>
+                        ) : (
+                          <ContextMenu.Item asChild>
+                            <a
+                              href={jupyterFileUrl(target, "/download")}
+                              download
+                            >
+                              <DownloadSimple size={16} /> Скачать
+                            </a>
                           </ContextMenu.Item>
-                        </>
-                      ) : (
-                        <ContextMenu.Item asChild>
-                          <a
-                            href={jupyterFileUrl(target, "/download")}
-                            download
-                          >
-                            <DownloadSimple size={16} /> Скачать
-                          </a>
-                        </ContextMenu.Item>
-                      )}
-                    </ContextMenu.Content>
-                  </ContextMenu.Portal>
-                </ContextMenu.Root>
-                {openBeside && (
-                  <IconButton
-                    label={`Открыть ${entry.name} в соседней колонке`}
-                    onClick={openBeside}
-                  >
-                    <Columns size={14} />
-                  </IconButton>
+                        )}
+                      </ContextMenu.Content>
+                    </ContextMenu.Portal>
+                  </ContextMenu.Root>
+                  {openBeside && (
+                    <IconButton
+                      label={`Открыть ${entry.name} в соседней колонке`}
+                      onClick={openBeside}
+                    >
+                      <Columns size={14} />
+                    </IconButton>
+                  )}
+                </div>
+                {directory && expandedFolders.has(entry.path) && (
+                  <div role="group">
+                    <JupyterDirectory
+                      {...props}
+                      directoryPath={entry.path}
+                      level={level + 1}
+                    />
+                  </div>
                 )}
               </div>
             );
@@ -332,7 +379,10 @@ export function JupyterDirectory({
           directory={createIn}
           onClose={() => setCreateIn(undefined)}
           onCreated={(entry) => {
-            setPath(createIn);
+            if (createIn !== path)
+              setExpandedFolders(
+                (previous) => new Set([...previous, createIn]),
+              );
             refresh();
             void openEntry(entry);
           }}

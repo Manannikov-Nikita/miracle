@@ -5,6 +5,12 @@ export interface JupyterConnectionInput {
   token?: string;
 }
 
+export interface JupyterProfile extends Omit<JupyterConnectionInput, "token"> {
+  id: string;
+  name: string;
+  hasToken: boolean;
+}
+
 export interface JupyterKernelSpec {
   name: string;
   displayName: string;
@@ -12,6 +18,8 @@ export interface JupyterKernelSpec {
 
 export interface JupyterConnection {
   id: string;
+  /** Opaque project-runtime identity shared by connections to the same remote files. */
+  fileScope: string;
   kernels: JupyterKernelSpec[];
 }
 

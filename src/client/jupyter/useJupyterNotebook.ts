@@ -10,6 +10,12 @@ import type {
   JupyterNotebookChange,
 } from "../../shared/jupyter";
 import { api } from "../api";
+import { useProjectSync } from "../agents/ProjectSync";
+import {
+  currentAgentWork,
+  findAgentWork,
+  useAgentWork,
+} from "../agents/useAgentWork";
 import {
   sourceText,
   asCellType,
@@ -105,6 +111,7 @@ export function useNotebookEditor(session: NotebookConnection) {
       savedContent: null as JupyterNotebook | null,
       version: 0,
       keys: [] as string[],
+      openingPath: null as string | null,
       deleted: [] as {
         cell: JupyterCell;
         key: string;
@@ -190,6 +197,30 @@ export function useNotebookEditor(session: NotebookConnection) {
 
   const path = document?.path;
   const lastModified = document?.last_modified;
+  const project = useProjectSync();
+  const target =
+    path && connectionId
+      ? { kind: "notebook" as const, connectionId, id: path }
+      : undefined;
+  const agentWork = useAgentWork(target);
+  const previouslyLocked = useRef<typeof target>(undefined);
+  useEffect(() => {
+    const previous = previouslyLocked.current;
+    previouslyLocked.current = agentWork ? target : undefined;
+    if (
+      previous &&
+      !agentWork &&
+      path === previous.id &&
+      connectionId === previous.connectionId
+    )
+      setCheckRemote({ id: connectionId, path });
+  }, [agentWork, connectionId, path]);
+
+  // A command already captured by a shortcut or pending kernel request can run
+  // before React renders the lock received on the event stream.
+  function agentEditing() {
+    return !!findAgentWork(currentAgentWork(project), target);
+  }
   useEffect(() => {
     if (
       !checkRemote ||
@@ -204,7 +235,10 @@ export function useNotebookEditor(session: NotebookConnection) {
     void readNotebook(base, path, signal)
       .then((model) => {
         if (signal.aborted || version !== scope.version) return;
-        if (model.last_modified === lastModified) {
+        if (
+          model.last_modified === lastModified &&
+          JSON.stringify(model.content) === JSON.stringify(scope.savedContent)
+        ) {
           setRemoteNotice("");
         } else if (
           dirty ||
@@ -236,13 +270,9 @@ export function useNotebookEditor(session: NotebookConnection) {
   function onRemoteChange(id: string, change?: JupyterNotebookChange) {
     if (connection?.id !== id) return;
     if (!change || change.created) setRevision((current) => current + 1);
-    if (
-      path &&
-      (!change ||
-        (change.path === path && change.lastModified !== lastModified))
-    ) {
-      setCheckRemote({ id, path });
-    }
+    const openPath = scope.openingPath ?? scope.document?.path;
+    if (openPath && (!change || change.path === openPath))
+      setCheckRemote({ id, path: openPath });
   }
 
   async function reloadRemote() {
@@ -381,6 +411,7 @@ export function useNotebookEditor(session: NotebookConnection) {
   ) {
     if (
       !document ||
+      agentEditing() ||
       !kernelName ||
       !currentRuntime() ||
       operation.current ||
@@ -441,6 +472,8 @@ export function useNotebookEditor(session: NotebookConnection) {
     if (!connection || operation.current) return false;
     if (!create && document?.path === path) return true;
     if (!mayReplace()) return false;
+    scope.openingPath = create ? null : path;
+    setCheckRemote(null);
     return perform(create ? "create" : "open", async () => {
       const model = create
         ? await api<JupyterNotebookModel>(base + "/contents", post({ path }))
@@ -454,20 +487,21 @@ export function useNotebookEditor(session: NotebookConnection) {
       replaceDocument(model);
       setSavedContent(model.content);
       setRemoteNotice("");
-      setCheckRemote(null);
       const preferred = model.content.metadata.kernelspec?.name;
       setKernelName(
         connection.kernels.find((spec) => spec.name === preferred)?.name ??
           connection.kernels[0]?.name ??
           "",
       );
+    }).finally(() => {
+      scope.openingPath = null;
     });
   }
 
   async function chooseKernel(name: string) {
     const document = currentDocument(false);
     const spec = connection?.kernels.find((item) => item.name === name);
-    if (!document || !spec || !currentRuntime()) return false;
+    if (!document || !spec || !currentRuntime() || agentEditing()) return false;
     if (name === kernelName) return true;
     if (
       scope.kernelId &&
@@ -479,7 +513,7 @@ export function useNotebookEditor(session: NotebookConnection) {
       await releaseKernel();
       if (!scope.active) return;
       setKernelName(name);
-      if (document.writable !== false) {
+      if (document.writable !== false && !agentEditing()) {
         setDocument({
           ...document,
           content: withKernel(document.content, spec),
@@ -500,7 +534,7 @@ export function useNotebookEditor(session: NotebookConnection) {
       transport.connection?.id !== scope.connectionId ||
       scope.version !== version ||
       operation.current ||
-      (writable && doc.writable === false)
+      (writable && (doc.writable === false || agentEditing()))
     )
       return null;
     return doc;
@@ -656,7 +690,14 @@ export function useNotebookEditor(session: NotebookConnection) {
   }
   async function runCells(onlyIndex?: number) {
     const doc = currentDocument(false);
-    if (!doc || !kernelName || !connection || !currentRuntime()) return false;
+    if (
+      !doc ||
+      !kernelName ||
+      !connection ||
+      !currentRuntime() ||
+      agentEditing()
+    )
+      return false;
     const indices =
       onlyIndex === undefined
         ? doc.content.cells.flatMap((cell, index) =>
@@ -681,6 +722,7 @@ export function useNotebookEditor(session: NotebookConnection) {
         const kernel = await ensureKernel(doc.path, kernelName);
         const ownsKernel = () =>
           currentRuntime() &&
+          !agentEditing() &&
           kernel === scope.kernelId &&
           operation.current === ticket &&
           scope.run === run;
@@ -814,6 +856,7 @@ export function useNotebookEditor(session: NotebookConnection) {
     connection,
     document,
     busy: transport.busy || busy,
+    agentWork,
     error: transport.failure?.message ?? failure?.message ?? "",
     errorKind: transport.failure?.kind ?? failure?.kind,
     dirty,

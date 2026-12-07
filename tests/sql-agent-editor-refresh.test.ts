@@ -664,13 +664,27 @@ it("reveals SQL after restoring a maximized result to half the window", async ()
 });
 
 it("cancels a pending reveal when the user switches to another SQL tab", async () => {
+  props.sourceToOpen = {
+    source: { connectionId: "c", sql: "select 2" },
+    name: "other.sql",
+  };
+  await act(async () =>
+    root.render(
+      createElement(
+        ProjectSyncContext.Provider,
+        { value: project },
+        createElement(SqlWorkspace, { ...props }),
+      ),
+    ),
+  );
+  props.sourceToOpen = null;
   harness.modelAvailable = false;
   await revealSavedQuery("pending");
   expect(harness.reveals).toBe(0);
   expect(props.onSearchNavigationConsumed).not.toHaveBeenCalled();
   await act(async () =>
-    container
-      .querySelector<HTMLButtonElement>('[aria-label="Новый SQL-файл"]')!
+    [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+      .find((tab) => tab.textContent === "other.sql")!
       .click(),
   );
   expect(props.onSearchNavigationConsumed).toHaveBeenCalledWith("pending");

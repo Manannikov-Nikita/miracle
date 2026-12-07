@@ -1,5 +1,5 @@
 // Published supported installation -> candidate via the actual miracle update CLI.
-// Usage: node tests/upgrade-smoke.mjs CANDIDATE.tar.gz PUBLISHED-0.18.0.tar.gz
+// Usage: node tests/upgrade-smoke.mjs CANDIDATE.tar.gz PUBLISHED-0.18.1.tar.gz
 // The accepted archive versions below also allow historical upgrade rehearsals.
 // Every archive needs its adjacent .sha256 and rendered install.sh. No live user
 // installation or workspace is read, stopped, or modified by this test.
@@ -25,17 +25,17 @@ const [candidateArgument, previousArgument, ...extraArguments] =
   process.argv.slice(2);
 if (!candidateArgument || !previousArgument || extraArguments.length)
   throw new Error(
-    "Usage: node tests/upgrade-smoke.mjs candidate.tar.gz previous-0.18.0.tar.gz (also supports 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.13.0, 0.13.1, 0.14.0, 0.15.0, 0.16.0, 0.17.0, 0.17.1, 0.17.2, and 0.17.3)",
+    "Usage: node tests/upgrade-smoke.mjs candidate.tar.gz previous-0.18.1.tar.gz (also supports 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.13.0, 0.13.1, 0.14.0, 0.15.0, 0.16.0, 0.17.0, 0.17.1, 0.17.2, 0.17.3, and 0.18.0)",
   );
 const candidate = resolve(candidateArgument);
 const previousArchive = resolve(previousArgument);
 const target = `${process.platform}-${process.arch}`;
 const oldVersion = new RegExp(
-  `^miracle-(0\\.10\\.0|0\\.11\\.[01]|0\\.12\\.0|0\\.13\\.[01]|0\\.1[456]\\.0|0\\.17\\.[0-3]|0\\.18\\.0)-${target}\\.tar\\.gz$`,
+  `^miracle-(0\\.10\\.0|0\\.11\\.[01]|0\\.12\\.0|0\\.13\\.[01]|0\\.1[456]\\.0|0\\.17\\.[0-3]|0\\.18\\.[01])-${target}\\.tar\\.gz$`,
 ).exec(basename(previousArchive))?.[1];
 assert(
   oldVersion,
-  "Previous release must be 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.13.0, 0.13.1, 0.14.0, 0.15.0, 0.16.0, 0.17.0, 0.17.1, 0.17.2, 0.17.3, or 0.18.0 for this architecture",
+  "Previous release must be 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.13.0, 0.13.1, 0.14.0, 0.15.0, 0.16.0, 0.17.0, 0.17.1, 0.17.2, 0.17.3, 0.18.0, or 0.18.1 for this architecture",
 );
 const oldSchema = oldVersion === "0.10.0" ? 7 : 8;
 const candidateVersion = new RegExp(
@@ -626,7 +626,7 @@ try {
       ),
     );
     assert.equal((await session()).workspaceId, workspaceId);
-    async function verifyStored(trusted = true) {
+    async function verifyStored(trusted = true, projectPath = project) {
       const connections = await api("/api/connections");
       assert.equal(connections.length, 2);
       const saved = connections.find((item) => item.id === connection.id);
@@ -634,6 +634,26 @@ try {
       assert.ok(saved, "The saved connection survived the update");
       assert.equal(local?.id, "c3108a6e-3797-40ac-9845-b02e9777a85d");
       assert.equal(local.schema, "main");
+      const folders = await api("/api/project/document-folders");
+      for (const [kind, entity] of [
+        ["query", query],
+        ["board", board],
+      ]) {
+        const tree = await api(
+          "/api/project/tree?path=" + encodeURIComponent(folders[kind]),
+        );
+        const file = tree.entries.find(
+          (entry) => entry.document?.id === entity.id,
+        );
+        assert.equal(
+          file?.document.kind,
+          kind,
+          "Upgrade preserves the native file's identity",
+        );
+        const content = await readFile(join(projectPath, file.path), "utf8");
+        if (kind === "query") assert.equal(content, source.sql);
+        else assert.deepEqual(JSON.parse(content).nodes, board.document.nodes);
+      }
       assert.equal(saved.hasPassword, true);
       if (index === 1) assert.equal(saved.trino.tls.hasCaCert, true);
       assert(!JSON.stringify(connections).includes(password));
@@ -683,8 +703,8 @@ try {
     const after = await sqliteSnapshot(newNode);
     assert.equal(
       after.schema,
-      8,
-      "Updated stable release must use workspace schema 8",
+      10,
+      "Updated release uses the native project document schema",
     );
     assert(after.tables.includes("board_images"));
     for (const column of ["model_settings_json", "native_session_reset"])
@@ -742,7 +762,7 @@ try {
         (await session(restoredState.port)).workspaceId,
         workspaceId,
       );
-      await verifyStored(false);
+      await verifyStored(false, restored);
       const restoredChats = await api("/api/chats");
       assert.equal(restoredChats.length, label === "new backup" ? 2 : 1);
       if (label === "new backup") {

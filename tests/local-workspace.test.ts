@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import {
   mkdtempSync,
+  mkdirSync,
   readFileSync,
   readdirSync,
   existsSync,
@@ -9,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { buildApp } from "../src/server/app.js";
 const dirs: string[] = [];
 const apps: Awaited<ReturnType<typeof buildApp>>[] = [];
@@ -17,10 +18,13 @@ const origin = "http://127.0.0.1:3001";
 const dir = () => {
   const d = mkdtempSync(join(tmpdir(), "miracle-local-"));
   dirs.push(d);
-  return d;
+  const data = join(d, ".miracle");
+  mkdirSync(data);
+  return data;
 };
 async function open(dataDir = dir()) {
   const app = await buildApp({
+    projectRoot: dirname(dataDir),
     dataDir,
     appOrigin: origin,
     serveStatic: false,

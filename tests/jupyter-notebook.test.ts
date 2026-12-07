@@ -67,12 +67,21 @@ describe("remote notebook lifecycle", () => {
     visible?: boolean;
     workspaceId?: string;
   }) {
-    state = useJupyterNotebook(workspaceId);
     return createElement(
       ProjectSyncContext.Provider,
       { value: project },
-      createElement(JupyterProjectSync, { workspace: state, visible }),
+      createElement(EditorProbe, { visible, workspaceId }),
     );
+  }
+  function EditorProbe({
+    visible,
+    workspaceId,
+  }: {
+    visible: boolean;
+    workspaceId: string;
+  }) {
+    state = useJupyterNotebook(workspaceId);
+    return createElement(JupyterProjectSync, { workspace: state, visible });
   }
   beforeEach(async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -644,6 +653,56 @@ describe("remote notebook lifecycle", () => {
       state.onRemoteChange("c1", { path: "new.ipynb", created: true });
     });
     expect(state.revision).toBe(version + 1);
+  });
+  it("blocks notebook commands at claim time, preserves a pending draft, and enables editing after release", async () => {
+    await open();
+    await act(async () => state.editCell(0, "my draft"));
+    const old = state;
+    const target = { kind: "notebook", connectionId: "c1", id: model.path };
+    await act(async () => {
+      project.emit({
+        id: 1,
+        type: "agent.work",
+        data: {
+          locks: [{ target, chatId: "c", turnId: "t", startedAt: "now" }],
+        },
+      });
+      old.editCell(0, "should be ignored");
+      expect(await old.runAllCells()).toBe(false);
+      expect(await old.save()).toBe(false);
+    });
+    expect(state.agentWork?.target).toEqual(target);
+    expect(state.document?.content.cells[0].source).toBe("my draft");
+    call.mockResolvedValueOnce({ ...model, last_modified: "t2" });
+    await act(async () =>
+      project.emit({ id: 2, type: "agent.work", data: { locks: [] } }),
+    );
+    expect(state.agentWork).toBeUndefined();
+    expect(state.remoteNotice).toBeTruthy();
+    await act(async () => state.editCell(0, "draft after release"));
+    expect(state.document?.content.cells[0].source).toBe("draft after release");
+  });
+  it("applies a server change that arrives while the first notebook read is in flight", async () => {
+    await connect();
+    const initial = deferred<typeof model>();
+    call.mockReturnValueOnce(initial.promise);
+    let opened!: Promise<boolean>;
+    await act(async () => {
+      opened = state.openNotebook(model.path);
+    });
+    call.mockResolvedValueOnce({ ...model, last_modified: "new" });
+    await act(async () => {
+      project.emit({
+        id: 1,
+        type: "jupyter.changed",
+        entityId: "c1",
+        data: { path: model.path, lastModified: "new" },
+      });
+      initial.resolve(model);
+      await opened;
+    });
+    expect(state.document?.last_modified).toBe("new");
+    expect(state.dirty).toBe(false);
   });
   it("flushes only the referenced notebook and drops its agent target when the editor is hidden", async () => {
     await open();

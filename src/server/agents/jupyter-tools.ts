@@ -159,18 +159,13 @@ export async function callJupyterTool(
     if (!entry) throw new Error("Unknown Jupyter tool");
     const action = entry[1];
     const value = await call({ ...args, action });
-    if (
-      action === "create" ||
-      action === "edit" ||
-      action === "manage" ||
-      action === "run"
-    ) {
+    if (action === "create") {
       const receipt = z
         .object({ path: z.string(), lastModified: z.string().optional() })
         .parse(value);
       manager.store.publish("jupyter.changed", String(args.connectionId), {
         ...receipt,
-        created: action === "create",
+        created: true,
       });
     }
     return value;

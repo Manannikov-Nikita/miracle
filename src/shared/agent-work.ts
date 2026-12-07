@@ -1,4 +1,5 @@
 export type AgentWorkTarget =
+  | { kind: "notebook"; connectionId: string; id: string }
   | { kind: "editor" | "query" | "file" | "board"; id: string }
   | {
       kind: "board-node" | "board-edge" | "board-slide";
@@ -53,7 +54,11 @@ export interface AgentWorkSnapshot {
 export function agentWorkKey(target: AgentWorkTarget): string {
   return JSON.stringify([
     target.kind,
-    "boardId" in target ? target.boardId : "",
+    target.kind === "notebook"
+      ? target.connectionId
+      : "boardId" in target
+        ? target.boardId
+        : "",
     target.id,
   ]);
 }

@@ -13,15 +13,19 @@ vi.mock("../src/client/file-highlighting", () => ({
 vi.mock("@monaco-editor/react", () => ({
   default: ({
     defaultValue,
+    value,
     onChange,
     options,
   }: {
-    defaultValue: string;
+    defaultValue?: string;
+    value?: string;
     onChange: (value: string) => void;
     options: { readOnly: boolean; ariaLabel: string };
   }) =>
     createElement("textarea", {
       defaultValue,
+      value,
+      onChange: () => {},
       readOnly: options.readOnly,
       "aria-label": options.ariaLabel,
       onInput: (event: FormEvent<HTMLTextAreaElement>) =>
@@ -34,7 +38,7 @@ const connectionId = "test-jupyter";
 
 function Workspace() {
   const jupyter = useJupyterNotebook("test-workspace");
-  const remote = useJupyterFileTabs("test-workspace", jupyter.connection?.id);
+  const remote = useJupyterFileTabs("test-workspace", jupyter.connection);
   return createElement(
     Fragment,
     null,
@@ -52,7 +56,8 @@ function Workspace() {
     createElement(
       "button",
       {
-        onClick: () => remote.open({ connectionId, path }, 0),
+        onClick: () =>
+          remote.open({ connectionId: jupyter.connection!.id, path }, 0),
       },
       "Open",
     ),
@@ -145,6 +150,85 @@ it.each(["saved", "conflict"] as const)(
       await act(async () => root.unmount());
       container.remove();
       confirm.mockRestore();
+      vi.unstubAllGlobals();
+      vi.mocked(api).mockReset();
+    }
+  },
+);
+
+it.each([false, true])(
+  "reopens the same remote file in one tab and preserves its dirty state (%s)",
+  async (dirty) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    let generation = 0;
+    let latestSave:
+      { content: string; expectedLastModified: string } | undefined;
+    vi.mocked(api).mockImplementation(async (url, opts) => {
+      if (url === "/api/jupyter/connections")
+        return {
+          id: "c" + ++generation,
+          fileScope: "same-server",
+          kernels: [],
+        };
+      if (opts?.method === "DELETE") return {};
+      if (opts?.method === "PUT") {
+        latestSave = JSON.parse(String(opts.body));
+        throw new Error("Remote revision changed");
+      }
+      if (url.includes("/files?"))
+        return {
+          kind: "text",
+          path,
+          name: "README",
+          size: 6,
+          writable: true,
+          content: "saved " + generation,
+          lastModified: "t" + generation,
+        };
+      throw Error(url);
+    });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const host = document.createElement("div"),
+      root = createRoot(host);
+    const click = async (name: string) =>
+      act(async () =>
+        [...host.querySelectorAll("button")]
+          .find((el) => el.textContent === name)!
+          .click(),
+      );
+    try {
+      await act(async () => root.render(createElement(Workspace)));
+      await click("Connect");
+      await click("Open");
+      if (dirty)
+        await act(async () => {
+          const field = host.querySelector("textarea")!;
+          field.value = "local revision";
+          field.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+      await click("Disconnect");
+      await click("Connect");
+      await click("Open");
+      expect(host.querySelectorAll("textarea")).toHaveLength(1);
+      expect(host.querySelector("textarea")?.value).toBe(
+        dirty ? "local revision" : "saved 2",
+      );
+      expect(host.querySelector("textarea")?.readOnly).toBe(false);
+      if (dirty) {
+        await act(async () =>
+          host
+            .querySelector<HTMLButtonElement>('[aria-label^="Сохранить файл"]')!
+            .click(),
+        );
+        expect(latestSave).toMatchObject({
+          content: "local revision",
+          expectedLastModified: "t1",
+        });
+        expect(host.querySelector("textarea")?.value).toBe("local revision");
+      }
+    } finally {
+      await act(async () => root.unmount());
+      vi.restoreAllMocks();
       vi.unstubAllGlobals();
       vi.mocked(api).mockReset();
     }

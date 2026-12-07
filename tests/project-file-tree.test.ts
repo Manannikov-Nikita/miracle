@@ -3,6 +3,7 @@ import { act, createElement, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ProjectFileTree from "../src/client/components/ProjectFileTree";
+import { catalogDragType, readCatalogDrag } from "../src/client/catalog-drag";
 import { LOCAL_DUCKDB_ID, localTableSql } from "../src/shared/local-duckdb";
 import { api } from "../src/client/api";
 import type { ProjectTextFile, ProjectTree } from "../src/shared/project-files";
@@ -102,6 +103,63 @@ describe("project file tree", () => {
       dispatch(target(), "drop");
     });
   }
+
+  it("opens a managed file by document id and drags its project-scoped path", async () => {
+    const doc = { kind: "board", id: "board-1" } as const;
+    vi.mocked(api)
+      .mockResolvedValueOnce({
+        path: "",
+        entries: [
+          {
+            kind: "directory",
+            name: "planning",
+            path: "planning",
+            folderKinds: ["board"],
+          },
+        ],
+        truncated: false,
+      })
+      .mockResolvedValueOnce({
+        path: "planning",
+        entries: [
+          {
+            kind: "file",
+            name: "Q1.board.json",
+            path: "planning/Q1.board.json",
+            document: doc,
+          },
+        ],
+        truncated: false,
+      });
+    const onOpenDocument = vi.fn(async () => {});
+    await render({ onOpenDocument });
+    expect(
+      item("planning").querySelector('[data-document-kind="board"]'),
+    ).not.toBeNull();
+    await click("planning");
+    const path = "planning/Q1.board.json";
+    await click(path);
+    expect(onOpenDocument).toHaveBeenCalledWith(
+      doc,
+      false,
+      expect.any(AbortSignal),
+    );
+    expect(onOpenFile).not.toHaveBeenCalled();
+    const data = new Map<string, string>();
+    const transfer = {
+      setData: (k: string, v: string) => data.set(k, v),
+      getData: (k: string) => data.get(k),
+    } as DataTransfer;
+    const event = new Event("dragstart", { bubbles: true });
+    Object.defineProperty(event, "dataTransfer", { value: transfer });
+    await act(async () => item(path).dispatchEvent(event));
+    expect(data.has(catalogDragType)).toBe(true);
+    expect(readCatalogDrag(transfer, "test-project")).toEqual({
+      kind: "project",
+      path,
+    });
+    expect(readCatalogDrag(transfer, "different-project")).toBeUndefined();
+  });
 
   it("moves dragged files into folders and back to the root", async () => {
     const moved: { path: string; directory: string }[] = [];
@@ -307,18 +365,25 @@ describe("project file tree", () => {
   });
 
   it("opens a Parquet export in the local query editor with its catalog name", async () => {
-    const path = 'exports/sales/Order File.parquet';
+    const path = "exports/sales/Order File.parquet";
     const table = { schema: "sales", name: "Order File" };
-    vi.mocked(api).mockResolvedValueOnce({
-      path: "", entries: [{ path, name: "Order File.parquet", kind: "file" }], truncated: false,
-    }).mockResolvedValueOnce(table);
+    vi.mocked(api)
+      .mockResolvedValueOnce({
+        path: "",
+        entries: [{ path, name: "Order File.parquet", kind: "file" }],
+        truncated: false,
+      })
+      .mockResolvedValueOnce(table);
     const onOpenSource = vi.fn();
     await render({ onOpenSource });
     await click(path);
     expect(vi.mocked(api).mock.calls.at(-1)?.[0]).toBe(
       `/api/connections/${LOCAL_DUCKDB_ID}/local-table?path=${encodeURIComponent(path)}`,
     );
-    expect(onOpenSource).toHaveBeenCalledWith({ connectionId: LOCAL_DUCKDB_ID, sql: localTableSql(table) });
+    expect(onOpenSource).toHaveBeenCalledWith({
+      connectionId: LOCAL_DUCKDB_ID,
+      sql: localTableSql(table),
+    });
     expect(onOpenFile).not.toHaveBeenCalled();
   });
   it("navigates visible folders and files with arrows, Home, and End", async () => {

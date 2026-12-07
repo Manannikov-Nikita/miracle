@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="ru">
+  <meta charset="utf-8" />
+  <title>Jupyter cell layout regression</title>
+  <div id="notebook" style="height: 600px; max-width: 100%"></div>
+  <pre id="result">Проверка…</pre>
+  <script type="module">
+    // Open /tests/fixtures/jupyter-cell-layout.html on the local Vite server.
+    import React, { useState } from "react";
+    import { createRoot } from "react-dom/client";
+    import { NotebookPane } from "../../src/client/jupyter/NotebookPane.tsx";
+    import "../../src/client/styles.css";
+
+    const h = React.createElement;
+    const host = document.querySelector("#notebook");
+    const word = "abcdefghijklmnopqrstuvwxyz".repeat(25);
+    const lines = Array.from(
+      { length: 65 },
+      (_, i) => "value_" + i + " = 1",
+    ).join("\n");
+    const headings = Array.from(
+      { length: 80 },
+      (_, i) => "<th>field_" + i + "</th>",
+    ).join("");
+    const values = Array.from(
+      { length: 80 },
+      (_, i) => "<td>value_" + i + "</td>",
+    ).join("");
+    const image = document.createElement("canvas");
+    image.width = 1200;
+    image.height = 30;
+    const initial = [
+      {
+        cell_type: "code",
+        source: word + "\n" + lines,
+        outputs: [
+          { output_type: "stream", text: word + "\n" + lines },
+          {
+            output_type: "display_data",
+            data: {
+              "text/html":
+                "<table><tr>" +
+                headings +
+                "</tr><tr>" +
+                values +
+                "</tr></table>",
+            },
+          },
+          {
+            output_type: "display_data",
+            data: { "image/png": image.toDataURL().split(",")[1] },
+          },
+        ],
+      },
+      {
+        cell_type: "markdown",
+        source:
+          "# Markdown\n\n```\n" +
+          word +
+          "\n```\n\n| Result | Note |\n|---|---|\n| " +
+          word +
+          " | " +
+          word +
+          " |",
+      },
+      { cell_type: "raw", source: lines + "\n" + word },
+    ];
+    function Fixture() {
+      const [cells, setCells] = useState(initial);
+      const workspace = {
+        document: {
+          path: "layout.ipynb",
+          name: "layout.ipynb",
+          content: { cells },
+        },
+        connection: { id: "fixture", host: "local", kernels: [] },
+        cellKeys: ["code", "md", "raw"],
+        editCell: (index, source) =>
+          setCells((items) =>
+            items.map((cell, i) => (i === index ? { ...cell, source } : cell)),
+          ),
+      };
+      return h(NotebookPane, { workspace, active: true, focusOnOpen: false });
+    }
+    createRoot(host).render(h(Fixture));
+    const result = document.querySelector("#result");
+    const sizes = [];
+    const frame = () => new Promise(requestAnimationFrame);
+    async function waitFor(test) {
+      for (let i = 0; i < 180; i++) {
+        if (test()) return;
+        await frame();
+      }
+      throw new Error("Missing expected notebook content");
+    }
+    function check(condition, message) {
+      if (!condition) throw new Error(message);
+    }
+    async function layout(width, mode) {
+      host.style.width = width + "px";
+      await frame();
+      await frame();
+      await frame();
+      const pane = host.querySelector(".jupyter-cells");
+      pane.scrollTop = 0;
+      await frame();
+      await frame();
+
+      const fields = [...host.querySelectorAll(".jupyter-cell")];
+      check(
+        pane.scrollHeight > pane.clientHeight,
+        "Notebook must scroll vertically",
+      );
+      check(
+        pane.scrollWidth <= pane.clientWidth + 1,
+        "Notebook overflowed horizontally",
+      );
+      for (const element of host.querySelectorAll(
+        ".jupyter-cell, .cm-scroller, textarea, .jupyter-markdown, .jupyter-markdown pre, .notebook-output-list, .notebook-output-list pre, .notebook-output-table, .notebook-output-list img",
+      )) {
+        check(
+          element.scrollHeight <= element.clientHeight + 1 &&
+            element.scrollWidth <= element.clientWidth + 1,
+          element.className +
+            " clipped or scrollable: " +
+            [
+              element.scrollWidth,
+              element.clientWidth,
+              element.scrollHeight,
+              element.clientHeight,
+            ],
+        );
+      }
+      check(
+        host.querySelector(".cm-scroller").clientHeight > 900,
+        "Python source did not grow",
+      );
+      const wrapped = host.querySelector(".cm-line");
+      check(
+        wrapped.textContent === word && wrapped.clientHeight > 30,
+        "Python identifier did not wrap",
+      );
+      check(
+        fields[2].querySelector("textarea").clientHeight > 900,
+        "Raw source did not grow",
+      );
+      check(
+        host.querySelectorAll(".notebook-output-table td").length === 80 &&
+          host.querySelector(".notebook-output-table td:last-child")
+            .textContent === "value_79",
+        "Table lost columns",
+      );
+      check(
+        host.querySelector(".notebook-output-list img").width <=
+          fields[0].clientWidth,
+        "Image wider than cell",
+      );
+      sizes.push({
+        width: pane.clientWidth,
+        mode,
+        notebookHeight: pane.scrollHeight,
+        codeHeight: host.querySelector(".cm-scroller").clientHeight,
+        rawHeight: fields[2].querySelector("textarea").clientHeight,
+      });
+    }
+    try {
+      await waitFor(
+        () =>
+          host.querySelector(".notebook-output-list img")?.naturalWidth ===
+          1200,
+      );
+      for (const width of [840, 322]) await layout(width, "preview");
+      host.querySelector('[aria-label="Редактировать Markdown 2"]').click();
+      await waitFor(() => host.querySelector('[data-cell-index="1"] textarea'));
+      await layout(322, "edit");
+      const editor = host.querySelector('[data-cell-index="1"] textarea');
+      const before = editor.clientHeight;
+      Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        "value",
+      ).set.call(editor, lines.repeat(3) + word);
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+      await frame();
+      await frame();
+      check(
+        editor.clientHeight > before &&
+          editor.scrollHeight <= editor.clientHeight + 1,
+        "Textarea failed to grow after input",
+      );
+      await layout(840, "edit");
+      result.textContent = JSON.stringify(sizes);
+      result.dataset.status = "passed";
+    } catch (error) {
+      result.textContent = String(error.stack || error);
+      result.dataset.status = "failed";
+    }
+  </script>
+</html>

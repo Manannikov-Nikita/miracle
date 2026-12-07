@@ -4,12 +4,16 @@ import {
   useState,
   type DragEvent,
   type KeyboardEvent,
+  type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 import {
   CaretRight,
   Code,
   FileText,
+  Notebook,
+  PresentationChart,
+  SquaresFour,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -22,6 +26,8 @@ import type {
   ProjectTextFile,
   ProjectTree,
   ProjectTreeEntry,
+  ProjectDocumentRef,
+  ProjectFolderKind,
 } from "../../shared/project-files";
 import type {
   ProjectFileMover,
@@ -37,14 +43,36 @@ import ProjectFileActionDialog, {
 import { api } from "../api";
 import { LOCAL_DUCKDB_ID, localTableSql } from "../../shared/local-duckdb";
 import type { QuerySource } from "../../shared/types";
-import { IconButton } from "./UI";
+import { ErrorBox, IconButton } from "./UI";
 import { useAgentWorkLocks } from "../agents/useAgentWork";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
+import { projectDocumentFileKind } from "../../shared/project-files";
+import { startCatalogDrag } from "../catalog-drag";
 import "./project-files.css";
 
-type DirectoryState = { tree?: ProjectTree; loading?: boolean; error?: string };
+const documentIcons = {
+  query: Code,
+  board: SquaresFour,
+  presentation: PresentationChart,
+  notebook: Notebook,
+};
+const folderLabels: Record<ProjectFolderKind, string> = {
+  query: "Сохранённые SQL",
+  board: "Доски",
+  presentation: "Презентации",
+  notebook: "Jupyter",
+};
+
+export type ProjectDocumentOpener = (
+  document: ProjectDocumentRef,
+  beside: boolean,
+  signal: AbortSignal,
+) => Promise<void>;
+
+type DirectoryState = { tree?: ProjectTree; loading?: boolean; error?: Error };
 type SearchState = {
   files: string[];
+  documents?: Record<string, ProjectDocumentRef>;
   truncated: boolean;
   loading?: boolean;
   error?: string;
@@ -56,6 +84,9 @@ export default function ProjectFileTree({
   revision,
   onOpenFile,
   onOpenFileBeside,
+  onOpenDocument,
+  remoteFiles,
+  revealNotebookMount,
   onOpenSource,
   onMoveFile,
   onDeleteFile,
@@ -68,6 +99,9 @@ export default function ProjectFileTree({
   revision: number;
   onOpenFile: (file: ProjectTextFile) => void;
   onOpenFileBeside?: (file: ProjectTextFile) => void;
+  onOpenDocument?: ProjectDocumentOpener;
+  revealNotebookMount?: number;
+  remoteFiles?: (filter: string, level: number) => ReactNode;
   onOpenSource?: (source: QuerySource) => void;
   onMoveFile?: ProjectFileMover;
   onDeleteFile?: ProjectFileDeleter;
@@ -122,7 +156,8 @@ export default function ProjectFileTree({
   function menuAction(action: ProjectMenuAction) {
     skipMenuFocus.current = true;
     if (action === "open-beside") {
-      if (menuEntry?.kind === "file" && onOpenFileBeside) void open(menuEntry.path, onOpenFileBeside);
+      if (menuEntry?.kind === "file" && onOpenFileBeside)
+        void open(menuEntry.path, onOpenFileBeside);
     } else if (action === "new-file" || action === "new-directory") {
       startCreate(
         action === "new-file" ? "file" : "directory",
@@ -303,8 +338,11 @@ export default function ProjectFileTree({
         setSelectedDirectory(
           createKind === "directory" ? file.path : directory,
         );
-        if (createKind === "file") onOpenFile(file as ProjectTextFile);
-        else {
+        if (createKind === "file") {
+          if (projectDocumentFileKind(file.path) && onOpenDocument)
+            await open(file.path);
+          else onOpenFile(file as ProjectTextFile);
+        } else {
           setExpanded((current) => new Set([...current, file.path]));
           void load(file.path);
         }
@@ -551,13 +589,35 @@ export default function ProjectFileTree({
       if (!controller.signal.aborted && version === generation.current)
         setDirectories((state) => ({
           ...state,
-          [path]: { error: (error as Error).message },
+          [path]: {
+            error: error instanceof Error ? error : new Error(String(error)),
+          },
         }));
     } finally {
       if (requests.current.get(path) === controller)
         requests.current.delete(path);
     }
   }
+
+  useEffect(() => {
+    if (!revealNotebookMount) return;
+    const controller = new AbortController();
+    void api<{ notebook: string }>("/api/project/document-folders", {
+      signal: controller.signal,
+    })
+      .then(({ notebook }) => {
+        if (controller.signal.aborted || !notebook) return;
+        const parents = notebook
+          .split("/")
+          .map((_, index, parts) => parts.slice(0, index + 1).join("/"));
+        setExpanded((previous) => new Set([...previous, ...parents]));
+        parents.forEach((path) => void load(path));
+      })
+      .catch((error: Error) => {
+        if (!controller.signal.aborted) onNotify(error.message, "error");
+      });
+    return () => controller.abort();
+  }, [revealNotebookMount]);
 
   useEffect(() => {
     generation.current++;
@@ -618,6 +678,14 @@ export default function ProjectFileTree({
     setExpanded(next);
   }
 
+  function documentAt(path: string) {
+    const parent = path.slice(0, Math.max(0, path.lastIndexOf("/")));
+    return (
+      directories[parent]?.tree?.entries.find((entry) => entry.path === path)
+        ?.document ?? searchResult.documents?.[path]
+    );
+  }
+
   async function open(path: string, show = onOpenFile) {
     if (renaming && !movingRef.current) setRenaming(null);
     selectionRevision.current++;
@@ -628,13 +696,40 @@ export default function ProjectFileTree({
     setSelectedDirectory(path.slice(0, Math.max(0, path.lastIndexOf("/"))));
     setOpening(path);
     try {
-      if (onOpenSource && path.startsWith("exports/") && /\.parquet$/i.test(path)) {
+      let document = documentAt(path);
+      if (!document && onOpenDocument && projectDocumentFileKind(path)) {
+        const resolved = await api<{ document: ProjectDocumentRef | null }>(
+          "/api/project/document/open",
+          {
+            method: "POST",
+            body: JSON.stringify({ path }),
+            signal: controller.signal,
+          },
+        );
+        document = resolved.document ?? undefined;
+      }
+      if (document && onOpenDocument) {
+        await onOpenDocument(
+          document,
+          show === onOpenFileBeside,
+          controller.signal,
+        );
+        return;
+      }
+      if (
+        onOpenSource &&
+        path.startsWith("exports/") &&
+        /\.parquet$/i.test(path)
+      ) {
         const table = await api<{ schema: string; name: string }>(
           `/api/connections/${LOCAL_DUCKDB_ID}/local-table?path=${encodeURIComponent(path)}`,
           { signal: controller.signal },
         );
         if (!controller.signal.aborted)
-          onOpenSource({ connectionId: LOCAL_DUCKDB_ID, sql: localTableSql(table) });
+          onOpenSource({
+            connectionId: LOCAL_DUCKDB_ID,
+            sql: localTableSql(table),
+          });
         return;
       }
       const file = await api<ProjectTextFile>(
@@ -679,6 +774,11 @@ export default function ProjectFileTree({
       );
       return;
     }
+    if (
+      event.key === "F2" &&
+      (event.target as Element).closest(".jupyter-directory")
+    )
+      return;
     if (event.key === "F2") {
       const target = (event.target as HTMLElement).closest<HTMLElement>(
         '[role="treeitem"]',
@@ -936,9 +1036,19 @@ export default function ProjectFileTree({
     fullPath = false,
   ) {
     if (renaming?.path === path) return renameRow(renaming, level, fullPath);
-    const Icon = /\.sql$/i.test(name) ? Code : FileText;
+    const document = documentAt(path);
+    const Icon = document
+      ? documentIcons[document.kind]
+      : /\.sql$/i.test(name)
+        ? Code
+        : FileText;
     const work = workLocks.find(
-      (work) => work.target.kind === "file" && work.target.id === path,
+      (work) =>
+        (work.target.kind === "file" && work.target.id === path) ||
+        (document &&
+          work.target.kind ===
+            (document.kind === "presentation" ? "board" : document.kind) &&
+          work.target.id === document.id),
     );
     return (
       <button
@@ -948,25 +1058,24 @@ export default function ProjectFileTree({
         aria-selected={selected === path}
         aria-busy={opening === path}
         disabled={moving === path}
-        draggable={!!onMoveFile && !work && !moving && !creating && !renaming}
+        draggable={!moving && !creating && !renaming}
         onDragStart={(event) => {
-          if (
-            !onMoveFile ||
-            work ||
-            movingRef.current ||
-            creatingRef.current ||
-            renaming
-          ) {
+          if (movingRef.current || creatingRef.current || renaming) {
             event.preventDefault();
             return;
           }
-          draggedFileRef.current = path;
-          setDraggedFile(path);
-          event.dataTransfer.effectAllowed = "move";
-          event.dataTransfer.setData(
-            "application/x-miracle-project-file",
+          if (onMoveFile && !work) {
+            draggedFileRef.current = path;
+            setDraggedFile(path);
+            event.dataTransfer.setData(
+              "application/x-miracle-project-file",
+              path,
+            );
+          }
+          startCatalogDrag(event.dataTransfer, workspaceId, {
+            kind: "project",
             path,
-          );
+          });
         }}
         onDragEnd={clearDrag}
         key={path}
@@ -979,7 +1088,11 @@ export default function ProjectFileTree({
         onClick={() => void open(path)}
         onFocus={() => select(path, false)}
       >
-        <Icon size={15} aria-hidden="true" />
+        <Icon
+          size={15}
+          data-document-kind={document?.kind}
+          aria-hidden="true"
+        />
         <span className="project-file-name">
           {name}
           {fullPath && path.includes("/") && (
@@ -996,7 +1109,7 @@ export default function ProjectFileTree({
     );
   }
 
-  function directory(path: string, level: number) {
+  function directory(path: string, level: number, jupyterMount = false) {
     const state = directories[path];
     return (
       <>
@@ -1007,12 +1120,16 @@ export default function ProjectFileTree({
           </p>
         )}
         {state?.error && (
-          <div className="project-tree-note" role="alert">
-            {state.error}{" "}
-            <button className="text-button" onClick={() => void load(path)}>
-              Повторить
-            </button>
-          </div>
+          <ErrorBox
+            className="explorer-error"
+            title="Не удалось загрузить каталог."
+            error={state.error}
+            actions={
+              <button className="text-button" onClick={() => void load(path)}>
+                Повторить
+              </button>
+            }
+          />
         )}
         {state?.tree?.entries.map((entry) =>
           entry.kind === "file" ? (
@@ -1071,7 +1188,20 @@ export default function ProjectFileTree({
                     className={expanded.has(entry.path) ? "expanded" : ""}
                     aria-hidden="true"
                   />
-                  {expanded.has(entry.path) ? (
+                  {entry.folderKinds?.length ? (
+                    entry.folderKinds.map((kind) => {
+                      const Icon = documentIcons[kind];
+                      return (
+                        <Icon
+                          key={kind}
+                          size={16}
+                          weight="duotone"
+                          data-document-kind={kind}
+                          aria-label={folderLabels[kind]}
+                        />
+                      );
+                    })
+                  ) : expanded.has(entry.path) ? (
                     <FolderOpen size={15} aria-hidden="true" />
                   ) : (
                     <Folder size={15} aria-hidden="true" />
@@ -1080,16 +1210,26 @@ export default function ProjectFileTree({
                 </button>
               )}
               {expanded.has(entry.path) && (
-                <div role="group">{directory(entry.path, level + 1)}</div>
+                <div role="group">
+                  {directory(
+                    entry.path,
+                    level + 1,
+                    entry.folderKinds?.includes("notebook"),
+                  )}
+                </div>
               )}
             </div>
           ),
         )}
-        {state?.tree && !state.tree.entries.length && creatingIn !== path && (
-          <p className="project-tree-note">
-            {path ? "Папка пуста" : "В проекте пока нет файлов"}
-          </p>
-        )}
+        {jupyterMount && remoteFiles?.(filter, level)}
+        {state?.tree &&
+          !jupyterMount &&
+          !state.tree.entries.length &&
+          creatingIn !== path && (
+            <p className="project-tree-note">
+              {path ? "Папка пуста" : "В проекте пока нет файлов"}
+            </p>
+          )}
         {state?.tree?.truncated && (
           <p className="project-tree-note">
             Показана часть папки. Уточните имя в поиске.
@@ -1133,7 +1273,9 @@ export default function ProjectFileTree({
         locked={!!menuEntry && locked(menuEntry.path)}
         canMove={!!onMoveFile}
         canDelete={!!onDeleteFile}
-        canOpenBeside={!!onOpenFileBeside && !/\.parquet$/i.test(menuEntry?.path ?? "")}
+        canOpenBeside={
+          !!onOpenFileBeside && !/\.parquet$/i.test(menuEntry?.path ?? "")
+        }
         onAction={menuAction}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
@@ -1185,6 +1327,7 @@ export default function ProjectFileTree({
                     Файлы не найдены
                   </p>
                 )}
+              {remoteFiles?.(filter, 1)}
               {searchResult.truncated && (
                 <p className="project-tree-note">
                   Показана часть результатов. Уточните поиск.

@@ -8,6 +8,8 @@ import {
 } from "@phosphor-icons/react";
 import { useState, type ComponentProps, type DragEventHandler } from "react";
 import { useCanvasWorkspace } from "../canvas-workspace";
+import type { AgentEntityWork } from "../../shared/agent-work";
+import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
 import { IconButton } from "./UI";
 
 export function WorkspaceFileTab({
@@ -18,6 +20,7 @@ export function WorkspaceFileTab({
   canvasKind,
   dirty,
   busy,
+  work,
   onSelect,
   onClose,
   onMove,
@@ -30,6 +33,7 @@ export function WorkspaceFileTab({
   canvasKind?: "board" | "presentation";
   dirty: boolean;
   busy?: boolean;
+  work?: AgentEntityWork;
   onSelect: () => void;
   onClose: () => void;
   onMove: () => void;
@@ -55,6 +59,7 @@ export function WorkspaceFileTab({
       >
         <Icon size={14} />
         <span>{name}</span>
+        {work && <AgentWorkIndicator work={work} compact />}
         {dirty && (
           <i
             className="unsaved-dot"

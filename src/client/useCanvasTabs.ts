@@ -133,14 +133,20 @@ export function useCanvasTabs(
       selected: { ...layout.selected, [slot]: null },
     });
   }
-  async function open(kind: BoardKind, id?: string, signal?: AbortSignal) {
+  async function open(
+    kind: BoardKind,
+    id?: string,
+    signal?: AbortSignal,
+    placement?: { pane: Pane; edge?: "left" | "right" },
+  ) {
     signal?.throwIfAborted();
     const slot = defaultSlot(kind);
     const tab = id
       ? scope.layout.tabs.find((item) => item.id === id && item.kind === kind)
       : preferred(kind);
     if (tab) {
-      openDocument(tab, kind, tab.slot);
+      if (placement) drop(kind, placement.pane, placement.edge, tab);
+      else openDocument(tab, kind, tab.slot);
     } else if (id) {
       let doc = scope.catalog.get(kind)?.find((item) => item.id === id);
       if (!doc) {
@@ -154,7 +160,14 @@ export function useCanvasTabs(
         doc = list.find((item) => item.id === id);
       }
       if (!doc) throw new Error("Документ больше не доступен.");
-      openDocument(doc, kind, slot);
+      if (placement)
+        drop(kind, placement.pane, placement.edge, {
+          id: doc.id,
+          name: doc.name,
+          kind,
+          slot,
+        });
+      else openDocument(doc, kind, slot);
     } else {
       requestLibrary(kind, slot);
       show(slot);

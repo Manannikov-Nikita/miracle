@@ -272,7 +272,6 @@ function SqlColumn({
   }, [reportCount, column, documentCount]);
   const activeId = placement.selected[column];
   const setActiveId = (id: string) => selectDocument(id, column);
-  const addTab = () => shared.addTab(column);
   const searchReveal =
     shared.searchReveal && owns(shared.searchReveal.documentId)
       ? shared.searchReveal
@@ -1194,9 +1193,6 @@ function SqlColumn({
           </IconButton>
         </div>
       ))}
-      <IconButton label="Новый SQL-файл" onClick={addTab}>
-        <Plus size={15} />
-      </IconButton>
     </>
   );
   return (

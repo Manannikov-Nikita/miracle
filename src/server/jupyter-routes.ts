@@ -13,10 +13,10 @@ const notebookPath = pathInput.refine(
 export function registerJupyterRoutes(
   app: FastifyInstance,
   need: (req: FastifyRequest) => void,
+  runtime = new JupyterService(),
 ) {
   const root = "/api/jupyter/connections",
     base = root + "/:id";
-  const runtime = new JupyterService();
   const agent = createJupyterAgentService(runtime);
   const reap = setInterval(() => runtime.reapIdle(), 60_000).unref();
   app.addHook("onClose", async () => {

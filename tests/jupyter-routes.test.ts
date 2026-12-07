@@ -557,6 +557,7 @@ it("returns registered Python kernels without credentials and refuses other clie
     const first = await connect();
     expect(first).toEqual({
       id: expect.any(String),
+      fileScope: expect.stringMatching(/^[a-f0-9]{64}$/),
       kernels: [{ name: "analysis", displayName: "Python (analysis)" }],
     });
     const second = await connect();

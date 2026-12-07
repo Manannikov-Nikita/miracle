@@ -7,6 +7,7 @@ import {
   startOutputDrag,
   type DisplayOutput,
 } from "./output";
+import { NotebookTable } from "./NotebookTable";
 import { PlotlyOutput } from "./PlotlyOutput";
 import {
   NotebookMarkdown,
@@ -60,7 +61,7 @@ export function OutputList({
           case "table":
             return (
               <div className="notebook-output-table" key={index}>
-                <table>
+                <NotebookTable>
                   {item.caption && <caption>{item.caption}</caption>}
                   <tbody>
                     {item.rows.map((row, i) => (
@@ -80,7 +81,7 @@ export function OutputList({
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </NotebookTable>
               </div>
             );
         }

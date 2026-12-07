@@ -229,6 +229,7 @@ export async function searchWorkspace(
   const scan = await scanProjectTextFiles(
     store.context,
     (file) => {
+      if (store.documents?.lookup(file.path)) return;
       const extension = extname(file.path).toLowerCase();
       const group: SearchGroupKey =
         extension === ".sql"

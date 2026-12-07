@@ -25,7 +25,10 @@ import { waitingForAnswer } from "./AgentQuestion";
 import AgentModelSettings from "./AgentModelSettings";
 import AgentContextUsage from "./AgentContextUsage";
 
+import AgentActivityRail from "./AgentActivityRail";
+
 export interface ComposerProps {
+  onOpenRun?: (id: string) => Promise<void>;
   state: AgentChatState;
   selectedProfile: string;
   onProfileChange: (id: string) => void;
@@ -52,6 +55,7 @@ export interface ComposerProps {
 export default function AgentComposer({
   state,
   selectedProfile,
+  onOpenRun,
   onProfileChange,
   draft,
   onDraftChange,
@@ -117,11 +121,14 @@ export default function AgentComposer({
   };
   return (
     <div className="agent-composer-zone">
-      <AgentContextUsage
-        usage={contextUsage}
-        chatKey={state.selected || `new:${profileId}`}
-        updating={steering}
-      />
+      <div className="agent-composer-activity">
+        <AgentContextUsage
+          usage={contextUsage}
+          chatKey={state.selected || `new:${profileId}`}
+          updating={steering}
+        />
+        <AgentActivityRail state={state} onOpenRun={onOpenRun} />
+      </div>
       <form
         className={`agent-composer${dragging ? " dragging" : ""}`}
         onPaste={(event) => {

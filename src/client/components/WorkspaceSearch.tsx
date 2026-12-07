@@ -13,6 +13,8 @@ import {
 } from "@phosphor-icons/react";
 import {
   MAX_SQL_FILE_CHARACTERS,
+  projectDocumentFileKind,
+  type ProjectDocumentRef,
   type ProjectTextFile,
 } from "../../shared/project-files";
 import type { QueryDocument } from "../../shared/types";
@@ -295,6 +297,21 @@ export default function WorkspaceSearch({
         pendingOpen.current = () => {
           if (!controller.signal.aborted) onOpenNotebook({ requestId, target });
         };
+      } else if (
+        target.kind === "file" &&
+        projectDocumentFileKind(target.path)
+      ) {
+        const { document } = await api<{ document: ProjectDocumentRef | null }>(
+          "/api/project/document/open",
+          {
+            method: "POST",
+            body: JSON.stringify({ path: target.path }),
+            signal: controller.signal,
+          },
+        );
+        if (!canvas || !document || document.kind === "query")
+          throw new Error("Не удалось открыть документ в рабочей области.");
+        await canvas.open(document.kind, document.id, controller.signal);
       } else if (target.kind === "file") {
         const file = await api<ProjectTextFile>(
           `/api/project/file?path=${encodeURIComponent(target.path)}`,

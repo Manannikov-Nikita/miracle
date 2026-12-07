@@ -196,7 +196,7 @@ it("migrates v6 chats without changing their history or defaults", () => {
   const first = chat();
   store.message(first.id, undefined, "user", "Preserved");
   db.sqlite.exec(
-    "ALTER TABLE agent_chats DROP COLUMN model_settings_json; ALTER TABLE agent_chats DROP COLUMN native_session_reset; PRAGMA user_version=6;",
+    "DROP TABLE project_documents; ALTER TABLE agent_chats DROP COLUMN model_settings_json; ALTER TABLE agent_chats DROP COLUMN native_session_reset; PRAGMA user_version=6;",
   );
   migrate(db);
   migrate(db);

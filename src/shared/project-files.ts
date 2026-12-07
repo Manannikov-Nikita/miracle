@@ -1,8 +1,25 @@
+export type ProjectDocumentKind = "query" | "board" | "presentation";
+export function projectDocumentFileKind(
+  path: string,
+): "board" | "presentation" | undefined {
+  const lower = path.toLowerCase();
+  if (lower.endsWith(".board.json")) return "board";
+  if (lower.endsWith(".presentation.json")) return "presentation";
+}
+export type ProjectFolderKind = ProjectDocumentKind | "notebook";
+export type ProjectDocumentFolders = Record<ProjectFolderKind, string>;
+export interface ProjectDocumentRef {
+  kind: ProjectDocumentKind;
+  id: string;
+}
+
 export interface ProjectTreeEntry {
   path: string;
   name: string;
   kind: "directory" | "file";
   size?: number;
+  document?: ProjectDocumentRef;
+  folderKinds?: ProjectFolderKind[];
 }
 
 export interface ProjectTree {
