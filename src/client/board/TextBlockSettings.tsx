@@ -3,18 +3,26 @@ import { TextSettings } from "./ShapeSettings";
 
 const typographyPresets = [
   {
-    label: "Заголовок",
+    short: "H1",
+    label: "Заголовок первого уровня",
     style: { fontFamily: "display", fontSize: 64, bold: true },
   },
   {
+    short: "H2",
+    label: "Заголовок второго уровня",
+    style: { fontFamily: "display", fontSize: 48, bold: true },
+  },
+  {
+    short: "P",
     label: "Основной текст",
     style: { fontFamily: "humanist", fontSize: 32, bold: false },
   },
   {
+    short: "Cap",
     label: "Подпись",
     style: { fontFamily: "humanist", fontSize: 20, bold: false },
   },
-] as const satisfies readonly { label: string; style: TextStyleSpec }[];
+] as const satisfies readonly { short: string; label: string; style: TextStyleSpec }[];
 
 export default function TextBlockSettings({
   textStyle,
@@ -25,6 +33,7 @@ export default function TextBlockSettings({
   disabled: boolean;
   onChange: (style: TextStyleSpec) => void;
 }) {
+  const resolved = resolveTextStyle(textStyle);
   const updateStyle = (patch: TextStyleSpec) => {
     if (!disabled) onChange({ ...textStyle, ...patch });
   };
@@ -40,21 +49,27 @@ export default function TextBlockSettings({
       <fieldset className="shape-settings-section">
         <legend>Роль текста</legend>
         <div className="shape-settings-segments">
-          {typographyPresets.map(({ label, style }) => (
+          {typographyPresets.map(({ short, label, style }) => (
             <button
               type="button"
-              key={label}
-              aria-label={label}
+              key={short}
+              title={label}
+              aria-label={`${short} — ${label}`}
+              aria-pressed={
+                resolved.fontFamily === style.fontFamily &&
+                resolved.fontSize === style.fontSize &&
+                resolved.bold === style.bold
+              }
               disabled={disabled}
               onClick={() => updateStyle(style)}
             >
-              {label}
+              {short}
             </button>
           ))}
         </div>
       </fieldset>
       <TextSettings
-        value={resolveTextStyle(textStyle)}
+        value={resolved}
         disabled={disabled}
         update={updateStyle}
       />

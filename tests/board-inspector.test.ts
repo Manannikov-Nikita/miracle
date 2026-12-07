@@ -124,9 +124,36 @@ describe("board inspector settings integration", () => {
     await act(async () => root.render(createElement(Board)));
   }
   it.each([false, true])(
-    "keeps titles independently editable for inline content (presentation %s)",
+    "preserves a text block's saved name without a separate name field (presentation %s)",
     async (presentation) => {
-      for (const kind of ["text", "note", "markdown"] as const) {
+      const node: BoardNode = {
+        ...fixture(),
+        data: {
+          kind: "text",
+          title: "Имя прежнего блока",
+          text: "Текст на холсте",
+        },
+      };
+      await render(node, { presentation });
+      expect(
+        [...container.querySelectorAll("label")].some(
+          (label) => label.textContent?.trim() === "Название",
+        ),
+      ).toBe(false);
+      expect(changes).toEqual([]);
+      await click(
+        container.querySelector<HTMLButtonElement>('button[title="Заголовок второго уровня"]')!,
+      );
+      expect(current.data).toMatchObject({
+        ...node.data,
+        textStyle: { fontFamily: "display", fontSize: 48, bold: true },
+      });
+    },
+  );
+  it.each([false, true])(
+    "keeps note and markdown titles independently editable (presentation %s)",
+    async (presentation) => {
+      for (const kind of ["note", "markdown"] as const) {
         const node = {
           ...fixture(),
           data: { kind, title: "Заголовок", text: "Содержимое" },
