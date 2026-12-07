@@ -1,6 +1,5 @@
 import {
   asCellType,
-  clearCellOutput,
   mergedCell,
   newCell,
   sourceText,
@@ -463,11 +462,7 @@ export function createJupyterAgentService(
         return { ...receipt(doc), cell: cellSummary(doc, index, true) };
       if (index === doc.content.cells.length)
         doc.content.cells.push(newCell(doc.content.nbformat_minor));
-      const cell = getCell(doc, index);
-      doc.content.cells[index] = clearCellOutput({
-        ...cell,
-        source: action.source,
-      });
+      getCell(doc, index).source = action.source;
     } else {
       const cell = getCell(doc, index);
       if (cell.cell_type !== "code")

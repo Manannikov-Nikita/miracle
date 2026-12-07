@@ -506,13 +506,18 @@ describe("remote notebook lifecycle", () => {
     expect(saved.content.cells[1]).toMatchObject({
       source: "x = 2",
       execution_count: 2,
+      outputs: [],
     });
     expect(state.dirty).toBe(false);
   });
-  it("invalidates only changed code and removes its drag handle and saved pin source until re-execution", async () => {
+  it("keeps the previous run visible when source is edited, saved, and reloaded", async () => {
     await connect();
     const code = notebook.cells[1];
-    const executed = { ...code, execution_count: 7, outputs: png };
+    const outputs = [
+      { output_type: "stream", name: "stdout", text: "42 rows" },
+      ...png,
+    ];
+    const executed = { ...code, execution_count: 7, outputs };
     call.mockResolvedValueOnce({
       ...model,
       content: { ...notebook, cells: [notebook.cells[0], executed] },
@@ -520,14 +525,18 @@ describe("remote notebook lifecycle", () => {
     await act(async () => {
       await state.openNotebook(model.path);
     });
-    const output = () =>
-      renderToStaticMarkup(
+    function expectLastOutput() {
+      const rendered = renderToStaticMarkup(
         createElement(NotebookOutputs, {
           title: model.name,
           outputs: state.document!.content.cells[1].outputs ?? [],
         }),
       );
-    expect(output()).toContain('draggable="true"');
+      expect(rendered).toContain("42 rows");
+      expect(rendered).toContain("data:image/png;base64,cG5n");
+      expect(rendered).toContain('draggable="true"');
+    }
+    expectLastOutput();
     const originalText = Array.isArray(code.source)
       ? code.source.join("")
       : code.source;
@@ -544,18 +553,29 @@ describe("remote notebook lifecycle", () => {
     await act(async () => {
       state.editCell(1, "print(123)");
     });
-    expect(output()).not.toContain("draggable");
+    const edited = { source: "print(123)", execution_count: 7, outputs };
+    expect(state.document?.content.cells[1]).toMatchObject(edited);
+    expectLastOutput();
     call.mockResolvedValueOnce({ lastModified: "after-edit" });
     await act(async () => {
       await state.save();
     });
     const saved = JSON.parse(String(call.mock.lastCall?.[1]?.body));
-    expect(saved.content.cells[1]).toEqual({
-      ...executed,
-      source: "print(123)",
-      execution_count: null,
-      outputs: [],
+    expect(saved.content.cells[1]).toMatchObject(edited);
+    call.mockResolvedValueOnce({
+      ...model,
+      last_modified: "after-edit",
+      content: saved.content,
     });
+    await act(async () => {
+      await state.reloadRemote();
+    });
+    expect(call.mock.lastCall?.[0]).toBe(
+      base + "/contents?path=" + encodeURIComponent(model.path),
+    );
+    expect(state.document?.content.cells[1]).toMatchObject(edited);
+    expectLastOutput();
+    expect(state.dirty).toBe(false);
   });
 
   it("completes against the same selected kernel used to execute, without executing the edited text", async () => {

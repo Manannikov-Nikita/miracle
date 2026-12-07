@@ -127,12 +127,19 @@ it("requires a user-opened connection, conceals credentials, and replays success
   }
 });
 
-it("keeps executed output and the server revision on an identical edit, and refuses to pin an edited result before rerun", async () => {
+it("preserves the last execution on source edits and offers its saved output for pinning", async () => {
   const { runtime, agent, model, connectionId, remote } = await setup();
   const previous = {
     source: ["2+", "2"],
     execution_count: 7,
-    outputs: [{ output_type: "stream", text: "4" }],
+    outputs: [
+      { output_type: "stream", name: "stdout", text: "4" },
+      {
+        output_type: "display_data",
+        data: { "text/html": "<b>4</b>" },
+        metadata: {},
+      },
+    ],
   };
   Object.assign(model.content.cells[0], previous);
   const target = {
@@ -151,7 +158,7 @@ it("keeps executed output and the server revision on an identical edit, and refu
       }),
     ).toMatchObject({
       lastModified: "t1",
-      cell: { executionCount: 7, outputCount: 1 },
+      cell: { executionCount: 7, outputCount: 2 },
     });
     expect(
       remote.mock.calls.filter(([, method]) => method === "PUT"),
@@ -166,15 +173,25 @@ it("keeps executed output and the server revision on an identical edit, and refu
       }),
     ).toMatchObject({
       lastModified: "t2",
-      cell: { executionCount: null, outputCount: 0 },
+      cell: { source: "3+3", executionCount: 7, outputCount: 2 },
     });
-    await expect(
-      agent.agentAction("chat", {
+    expect(model.content.cells[0]).toMatchObject({
+      ...previous,
+      source: "3+3",
+    });
+    expect(
+      await agent.agentAction("chat", {
         ...target,
         action: "output",
         expectedLastModified: "t2",
       }),
-    ).rejects.toThrow("нет результата");
+    ).toEqual({
+      name: model.name,
+      path: model.path,
+      cellIndex: 0,
+      last_modified: "t2",
+      outputs: previous.outputs,
+    });
     const added = await agent.agentAction("chat", {
       ...target,
       action: "edit",
@@ -183,7 +200,11 @@ it("keeps executed output and the server revision on an identical edit, and refu
       cellIndex: 1,
       expectedLastModified: "t2",
     });
-    expect(added).toMatchObject({ lastModified: "t3", cellCount: 2 });
+    expect(added).toMatchObject({
+      lastModified: "t3",
+      cellCount: 2,
+      cell: { executionCount: null, outputCount: 0 },
+    });
   } finally {
     await runtime.close();
   }
@@ -372,11 +393,24 @@ it("manages saved cells using notebook indices, optimistic revisions and mutatio
     await expect(
       manage(0, { kind: "split", cursorPos: 3 }),
     ).rejects.toMatchObject({ statusCode: 400 });
+    const executed = {
+      outputs: [{ output_type: "stream", text: "prior run" }],
+      execution_count: 7,
+    };
+    Object.assign(model.content.cells[0], executed);
     await manage(0, { kind: "split", cursorPos: 4 });
-    expect(model.content.cells[0].source).toBe("# 🐍");
-    expect(model.content.cells[1].source).toBe("\nnext");
+    expect(model.content.cells.slice(0, 2)).toMatchObject([
+      { source: "# 🐍", outputs: [], execution_count: null },
+      { source: "\nnext", outputs: [], execution_count: null },
+    ]);
+    Object.assign(model.content.cells[0], executed);
+    Object.assign(model.content.cells[1], executed);
     await manage(0, { kind: "mergeBelow" });
-    expect(model.content.cells[0].source).toBe("# 🐍\nnext");
+    expect(model.content.cells[0]).toMatchObject({
+      source: "# 🐍\nnext",
+      outputs: [],
+      execution_count: null,
+    });
     await manage(0, { kind: "delete" });
     expect(model.content.cells.map((c) => c.cell_type)).toEqual([
       "markdown",

@@ -216,12 +216,14 @@ function NotebookCells({
   const pendingDelete = useRef<{ key: string; time: number } | null>(null);
   const latest = useRef(workspace);
   latest.current = workspace;
+  const openNotebookHandler = useRef(onOpenNotebook);
+  openNotebookHandler.current = onOpenNotebook;
   const openLinkedNotebook = useCallback(
     (path: string, append?: boolean) => {
-      if (onOpenNotebook) onOpenNotebook(path, append);
+      if (openNotebookHandler.current) openNotebookHandler.current(path, append);
       else void latest.current.openNotebook(path);
     },
-    [onOpenNotebook],
+    [],
   );
   const markdownLocation = {
     path: notebook.path,

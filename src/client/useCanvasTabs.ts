@@ -354,15 +354,6 @@ export function useCanvasTabs(
         : removeEmptyCanvasSlots(next, scope.layout);
     });
   }
-  function beside(tab: CanvasTab) {
-    const source = visible.find((p) =>
-      panesInTabGroup(view, p).includes(tab.slot),
-    );
-    const sibling = visible.find((p) => p !== source);
-    if (sibling) drop(tab.kind, sibling, undefined, tab);
-    else if (source) drop(tab.kind, source, "right", tab);
-    else openDocument(tab, tab.kind, tab.slot);
-  }
   function showPair() {
     const board = preferred("board"),
       deck = preferred("presentation");
@@ -437,7 +428,6 @@ export function useCanvasTabs(
     changed,
     close,
     drop,
-    beside,
     toggle,
     setCatalog: (kind: BoardKind, entries: BoardSummary[]) =>
       scope.catalog.set(kind, entries),

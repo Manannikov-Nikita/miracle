@@ -332,7 +332,7 @@ it("routes keyboard saves and agent context to the focused notebook while keepin
 
 it("keeps the Jupyter directory when column focus changes and offers both open targets", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const host = document.createElement("div"),
+  const host = document.body.appendChild(document.createElement("div")),
     root = createRoot(host),
     current = vi.fn(),
     file = vi.fn(),
@@ -394,13 +394,9 @@ it("keeps the Jupyter directory when column focus changes and offers both open t
         .querySelector<HTMLButtonElement>('button[title="reports/work.ipynb"]')!
         .click(),
     );
-    await act(async () =>
-      host
-        .querySelector<HTMLButtonElement>(
-          '[aria-label="Открыть work.ipynb в соседней колонке"]',
-        )!
-        .click(),
-    );
+    expect(
+      host.querySelector('button[aria-label*="в соседней колонке"]'),
+    ).toBeNull();
     expect(current).toHaveBeenCalledWith("reports/work.ipynb", false);
     await act(async () =>
       host
@@ -426,9 +422,25 @@ it("keeps the Jupyter directory when column focus changes and offers both open t
       { connectionId: "c", path: "reports/query.sql" },
       true,
     );
+    const notebook = host.querySelector<HTMLElement>(
+      '[title="reports/work.ipynb"]',
+    )!;
+    await act(async () =>
+      notebook.dispatchEvent(new MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        button: 2,
+      })),
+    );
+    const action = [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ].find((item) => item.textContent?.trim() === "Открыть в соседней колонке");
+    expect(action).toBeDefined();
+    await act(async () => action!.click());
     expect(beside).toHaveBeenCalledWith("reports/work.ipynb");
   } finally {
     await act(async () => root.unmount());
+    host.remove();
   }
 });
 

@@ -1082,19 +1082,25 @@ describe("chart source SQL tabs", () => {
     };
     const active = (node: HTMLElement) =>
       node.querySelector("[role=tab][aria-selected=true]")?.textContent;
-    const move = async (node: HTMLElement, name: string) => {
-      const button = node.querySelector<HTMLButtonElement>(
-        `[aria-label="Открыть в соседней колонке: ${name}"]`,
-      );
-      expect(button).not.toBeNull();
-      await act(async () => button!.click());
+    const move = async (node: HTMLElement, name: string, to: SqlColumnId) => {
+      const tab = [
+        ...node.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+      ].find((button) => button.textContent === name);
+      expect(tab?.draggable).toBe(true);
+      const data = new Map<string, string>();
+      const drag = new Event("dragstart", { bubbles: true });
+      Object.defineProperty(drag, "dataTransfer", {
+        value: { setData: (key: string, value: string) => data.set(key, value) },
+      });
+      tab!.dispatchEvent(drag);
+      const payload = JSON.parse(data.get(SQL_TAB_DRAG_TYPE)!);
+      expect(payload).toMatchObject({
+        workspaceId: props.workspaceId,
+        group: to === 1 ? 0 : 1,
+      });
+      await act(async () => expect(drop?.(payload.id, to)).toBe(true));
     };
-    return {
-      right,
-      active,
-      move,
-      drop: (id: string, column: SqlColumnId) => drop!(id, column),
-    };
+    return { right, active, move };
   }
   it("binds a fresh browser to the existing shared SQL document without duplicating its unsaved text", async () => {
     const id = crypto.randomUUID();
@@ -1645,7 +1651,10 @@ describe("chart source SQL tabs", () => {
       expect(active(leftHeader)).toBe("notes.md");
       expect(leftHeader.querySelectorAll('[role="tab"]')).toHaveLength(2);
       expect(container.querySelector(".sql-tabs-bar")).toBeNull();
-      await move(leftHeader, "notes.md");
+      expect(
+        leftHeader.querySelector('button[aria-label*="в соседней колонке"]'),
+      ).toBeNull();
+      await move(leftHeader, "notes.md", 1);
       expect(active(leftHeader)).toBe("query.sql");
       expect(active(rightHeader)).toBe("notes.md");
       props.columns = { ...props.columns!, notebookActive: [false, true] };
@@ -1666,13 +1675,13 @@ describe("chart source SQL tabs", () => {
     }
   });
   it("keeps separate SQL and Markdown editors, routes native tab drops and restores the group and draft after remount", async () => {
-    const { right, active, move, drop } = twoColumns();
+    const { right, active, move } = twoColumns();
     try {
       await openProjectFile("older.sql", "select 9");
       await openProjectFile("sales.sql", "select 40");
       await editSql("select 42");
       await openProjectFile("notes.md", "# Initial");
-      await move(container, "notes.md");
+      await move(container, "notes.md", 1);
       expect(active(container)).toBe("sales.sql");
       expect(active(right)).toBe("notes.md");
       expect(editorValue()).toBe("select 42");
@@ -1688,28 +1697,12 @@ describe("chart source SQL tabs", () => {
           },
         }),
       );
-      const tab = right.querySelector<HTMLElement>("[role=tab]")!;
-      const data = new Map<string, string>();
-      const drag = new Event("dragstart", { bubbles: true });
-      Object.defineProperty(drag, "dataTransfer", {
-        value: {
-          setData: (key: string, value: string) => data.set(key, value),
-        },
-      });
-      tab.dispatchEvent(drag);
-      const { id, group, workspaceId } = JSON.parse(
-        data.get(SQL_TAB_DRAG_TYPE)!,
-      );
-      expect({ group, workspaceId }).toEqual({
-        group: 1,
-        workspaceId: props.workspaceId,
-      });
       const sqlPath = editor().getAttribute("data-model-path");
-      await act(async () => drop(id, 0));
+      await move(right, "notes.md", 0);
       expect(active(container)).toBe("notes.md");
       expect(active(right)).toBeUndefined();
       expect(editorValue()).toBe("# Draft");
-      await move(container, "notes.md");
+      await move(container, "notes.md", 1);
       await act(async () => root.unmount());
       root = createRoot(container);
       props = { ...props, fileToOpen: null };
@@ -1823,7 +1816,7 @@ describe("chart source SQL tabs", () => {
       const second = project.context().editorDocumentId;
       expect(second).toBeTruthy();
       expect(second).not.toBe(left);
-      await move(container, "right.sql");
+      await move(container, "right.sql", 1);
       expect(active(container)).toBe("left.sql");
       expect(active(right)).toBe("right.sql");
       expect(project.context().editorDocumentId).toBe(second);
@@ -1867,7 +1860,7 @@ describe("chart source SQL tabs", () => {
     try {
       await openProjectFile("keep.sql", "select 1");
       await openProjectFile("search.md", "Find needle");
-      await move(container, "search.md");
+      await move(container, "search.md", 1);
       const markdown = EditorView.findFromDOM(
         right.querySelector(".cm-editor")!,
       )!;

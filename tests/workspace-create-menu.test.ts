@@ -371,6 +371,9 @@ it("creates SQL, board and presentation tabs in the invoking column across mixed
   expect(tabNames(0)).toEqual(
     expect.arrayContaining(["исходный.sql", "Новая доска"]),
   );
+  expect(
+    host.querySelector('.workspace-tabs button[aria-label*="в соседней колонке"]'),
+  ).toBeNull();
 });
 
 

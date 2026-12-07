@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { act, createElement, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { EditorView } from "@codemirror/view";
 import { completionStatus, currentCompletions } from "@codemirror/autocomplete";
@@ -35,12 +35,15 @@ let workspace: NotebookWorkspace;
 let saves: JupyterNotebook[];
 let executions: string[];
 let executionGate: Promise<void> | undefined;
-function Pane() {
+function Pane({
+  onOpenNotebook,
+}: Pick<ComponentProps<typeof NotebookPane>, "onOpenNotebook">) {
   workspace = useJupyterNotebook("shortcuts");
   return createElement(NotebookPane, {
     workspace,
     active: true,
     onSelect: () => {},
+    onOpenNotebook,
     children: null,
   });
 }
@@ -503,11 +506,34 @@ it("resolves notebook-relative images and links in Markdown cells and rich outpu
       cell.querySelector("button.jupyter-markdown-link")?.textContent,
     ).toBe("Other");
   }
+  const image = cells()[1].querySelector('img[alt="Plot"]')!;
+  const reads = () =>
+    vi
+      .mocked(api)
+      .mock.calls.filter(
+        ([url]) =>
+          url ===
+          base + "/contents?path=" + encodeURIComponent("images/plot 1.png"),
+      ).length;
+  const before = reads();
+  const onOpenNotebook = vi.fn((link: string) => {
+    void workspace.openNotebook(link);
+  });
+  await act(async () => {
+    workspace.editCell(1, "new source without running it");
+    root.render(createElement(Pane, { onOpenNotebook }));
+  });
+  expect(reads()).toBe(before);
+  expect(cells()[1].querySelector('img[alt="Plot"]')).toBe(image);
+  await act(async () => {
+    await workspace.save();
+  });
   await act(async () =>
     cells()[1]
       .querySelector<HTMLButtonElement>("button.jupyter-markdown-link")!
       .click(),
   );
+  expect(onOpenNotebook).toHaveBeenCalledWith(linkedPath, false);
   expect(workspace.document?.path).toBe(linkedPath);
 });
 

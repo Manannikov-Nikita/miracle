@@ -23,7 +23,6 @@ import EditorWorker from "monaco-editor/editor/editor.worker.js?worker";
 import { Group, Panel, Separator, useGroupRef } from "react-resizable-panels";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
-  Columns,
   Rows,
   ArrowsOutSimple,
   ArrowsInSimple,
@@ -328,7 +327,6 @@ function SqlColumn({
     selectDocument,
     finishSearchReveal,
     focusRequest,
-    moveDocument,
     activeStorage,
   } = shared;
 
@@ -1176,17 +1174,6 @@ function SqlColumn({
     );
     event.dataTransfer.effectAllowed = "move";
   }
-  function adjacentAction(id: string, name: string) {
-    if (!p.columns) return null;
-    return (
-      <IconButton
-        label={`Открыть в соседней колонке: ${name}`}
-        onClick={() => moveDocument(id, column === 0 ? 1 : 0)}
-      >
-        <Columns size={13} />
-      </IconButton>
-    );
-  }
   if (!visible && !hasOpenDocuments && !exportRequest && !p.columns)
     return null;
   const tabHost = p.columns?.tabHosts?.[column];
@@ -1222,7 +1209,6 @@ function SqlColumn({
                 <i className="unsaved-dot" title="Личный черновик" />
               )}
             </button>
-            {adjacentAction(t.id, name)}
             <IconButton
               label={`Закрыть вкладку ${name}`}
               disabled={
@@ -1263,7 +1249,6 @@ function SqlColumn({
               <i className="unsaved-dot" title="Есть несохранённые изменения" />
             )}
           </button>
-          {adjacentAction(file.id, file.name)}
           <IconButton
             label={`Закрыть вкладку ${file.name}`}
             disabled={fileSaving.has(file.id) || Boolean(workForId(file.id))}

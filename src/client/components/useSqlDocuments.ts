@@ -1934,7 +1934,6 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     searchReveal,
     finishSearchReveal,
     focusRequest,
-    moveDocument,
     activeStorage,
   };
 }

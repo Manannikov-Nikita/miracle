@@ -399,14 +399,6 @@ export function JupyterDirectory(props: DirectoryProps) {
                       </ContextMenu.Content>
                     </ContextMenu.Portal>
                   </ContextMenu.Root>
-                  {openBeside && (
-                    <IconButton
-                      label={`Открыть ${entry.name} в соседней колонке`}
-                      onClick={openBeside}
-                    >
-                      <Columns size={14} />
-                    </IconButton>
-                  )}
                 </div>
                 {directory && expandedFolders.has(entry.path) && (
                   <div role="group">

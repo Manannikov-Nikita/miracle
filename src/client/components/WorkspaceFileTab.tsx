@@ -1,5 +1,4 @@
 import {
-  Columns,
   FileText,
   Notebook,
   SquaresFour,
@@ -23,7 +22,6 @@ export function WorkspaceFileTab({
   work,
   onSelect,
   onClose,
-  onMove,
   onDragStart,
 }: {
   path: string;
@@ -36,7 +34,6 @@ export function WorkspaceFileTab({
   work?: AgentEntityWork;
   onSelect: () => void;
   onClose: () => void;
-  onMove: () => void;
   onDragStart: DragEventHandler<HTMLButtonElement>;
 }) {
   const Icon =
@@ -67,12 +64,6 @@ export function WorkspaceFileTab({
           />
         )}
       </button>
-      <IconButton
-        label={`Открыть в соседней колонке: ${name}`}
-        onClick={onMove}
-      >
-        <Columns size={13} />
-      </IconButton>
       <IconButton
         label={`Закрыть вкладку ${name}`}
         disabled={busy}

@@ -19,7 +19,6 @@ import {
 import {
   sourceText,
   asCellType,
-  clearCellOutput,
   mergedCell,
   splitNotebookCell,
   refreshedCellKeys,
@@ -567,7 +566,7 @@ export function useNotebookEditor(session: NotebookConnection) {
       cell = doc?.content.cells[index];
     if (!doc || !cell || sourceText(cell.source) === source) return;
     const cells = [...doc.content.cells];
-    cells[index] = clearCellOutput({ ...cell, source });
+    cells[index] = { ...cell, source };
     setCells(doc, cells);
   }
   function insertCell(index: number, template?: JupyterCell) {

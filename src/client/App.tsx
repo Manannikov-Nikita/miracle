@@ -218,9 +218,9 @@ export default function App() {
     showEditor(target, false, beside);
     selectRemote(target, id);
   }
-  function moveRemoteFile(id: string, target: EditorGroup, beside = false) {
+  function moveRemoteFile(id: string, target: EditorGroup) {
     remote.move(id, target);
-    showEditor(target, false, beside);
+    showEditor(target, false);
     selectRemote(target, id);
   }
   async function closeRemoteFile(id: string, group: EditorGroup) {
@@ -736,9 +736,9 @@ export default function App() {
     notebooks.open(id, group, false);
     showEditor(group, true);
   }
-  function moveNotebook(id: string, group: EditorGroup, beside = false) {
+  function moveNotebook(id: string, group: EditorGroup) {
     notebooks.open(id, group, true);
-    showEditor(group, true, beside);
+    showEditor(group, true);
   }
   async function closeNotebook(id: string) {
     await notebooks.close(id);
@@ -1216,7 +1216,6 @@ export default function App() {
               active={pane === tab && canvases.layout.selected[tab] === doc.id}
               onSelect={() => canvases.openDocument(doc, doc.kind, tab)}
               onClose={() => canvases.close(doc.id)}
-              onMove={() => canvases.beside(doc)}
               onDragStart={(event) => {
                 event.dataTransfer.setData(
                   editorTabDragType,
@@ -1289,7 +1288,6 @@ export default function App() {
                 }
                 onSelect={() => activateNotebook(item.id, column)}
                 onClose={() => void closeNotebook(item.id)}
-                onMove={() => moveNotebook(item.id, otherGroup(column), true)}
                 onDragStart={(event) => dragFile(event, item.id, "notebook")}
               />
             ))}
@@ -1304,7 +1302,6 @@ export default function App() {
                 active={pane === tab && remoteActive(column)?.id === item.id}
                 onSelect={() => moveRemoteFile(item.id, column)}
                 onClose={() => void closeRemoteFile(item.id, column)}
-                onMove={() => moveRemoteFile(item.id, otherGroup(column), true)}
                 onDragStart={(event) => dragFile(event, item.id, "remote")}
               />
             ))}
