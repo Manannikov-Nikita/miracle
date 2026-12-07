@@ -9,12 +9,11 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import * as Dialog from "@radix-ui/react-dialog";
-import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import * as ContextMenu from "@radix-ui/react-context-menu";
 import {
   ArrowLeft,
   ArrowRight,
   Copy,
-  DotsThree,
   Eye,
   EyeSlash,
   NotePencil,
@@ -110,7 +109,7 @@ interface Props {
   work?: AgentEntityWork;
   onSelect(id: string): void;
   onAdd(layout?: PresentationLayout): void;
-  onDuplicate(): void;
+  onDuplicate(id: string): void;
   onUpdate(
     id: string,
     patch: Partial<
@@ -145,7 +144,6 @@ export default function PresentationSlides({
   onReorder,
 }: Props) {
   const slides = document.slides ?? noSlides;
-  const index = slides.findIndex((slide) => slide.id === selected.id);
   const [dialog, setDialog] = useState<{
     slide: PresentationSlide;
     action: "edit" | "delete";
@@ -194,7 +192,11 @@ export default function PresentationSlides({
   };
   const previousPositions = useRef(new Map<string, DOMRect>());
   const animations = useRef(new Map<string, Animation>());
-  const menuTrigger = useRef<HTMLButtonElement>(null);
+  const [menuSlide, setMenuSlide] = useState<string | null>(null);
+  const openMenuRef = useRef<string | null>(null);
+  const menuFocus = useRef<"thumbnail" | "notes" | "dialog" | "outside">(
+    "thumbnail",
+  );
   const listRef = useRef<HTMLOListElement>(null);
   useEffect(() => {
     cancelDrag();
@@ -350,17 +352,40 @@ export default function PresentationSlides({
       observer?.disconnect();
     };
   }, [displayedSlides]);
-  const startDialog = (action: "edit" | "delete") => {
-    setTitle(selected.title);
-    setBackground(selected.background);
-    setGradientEnabled(Boolean(selected.backgroundGradient));
-    setGradientEnd(selected.backgroundGradient?.endColor ?? defaultEndColor);
+  function focusThumbnail(id?: string) {
+    const list = listRef.current;
+    const target =
+      id &&
+      Array.from(list?.children ?? []).find(
+        (item) => (item as HTMLElement).dataset.slideId === id,
+      );
+    const button =
+      (target &&
+        target.querySelector<HTMLButtonElement>(
+          ".presentation-slide-thumbnail",
+        )) ||
+      list?.querySelector<HTMLButtonElement>(
+        '.presentation-slide-thumbnail[aria-current="true"]',
+      );
+    button?.focus({ preventScroll: true });
+  }
+  const startDialog = (slide: PresentationSlide, action: "edit" | "delete") => {
+    menuFocus.current = "dialog";
+    setTitle(slide.title);
+    setBackground(slide.background);
+    setGradientEnabled(Boolean(slide.backgroundGradient));
+    setGradientEnd(slide.backgroundGradient?.endColor ?? defaultEndColor);
     setGradientAngle(
-      String(selected.backgroundGradient?.angle ?? PRESENTATION_GRADIENT_ANGLE),
+      String(slide.backgroundGradient?.angle ?? PRESENTATION_GRADIENT_ANGLE),
     );
-    setDialog({ slide: selected, action });
+    setDialog({ slide, action });
   };
   const canAdd = structureEditable && slides.length < PRESENTATION_MAX_SLIDES;
+  const canSubmitDialog =
+    dialog?.slide.id === selected.id &&
+    (dialog.action === "delete"
+      ? deletionEditable && slides.length > 1
+      : metadataEditable && !!title.trim() && validBackground);
 
   return (
     <nav className="presentation-slides" aria-label="Слайды презентации">
@@ -383,89 +408,6 @@ export default function PresentationSlides({
         >
           <Plus size={16} aria-hidden="true" />
         </button>
-        <DropdownMenu.Root>
-          <DropdownMenu.Trigger asChild>
-            <button
-              ref={menuTrigger}
-              className="board-header-icon"
-              aria-label="Действия со слайдом"
-              title="Действия со слайдом"
-            >
-              <DotsThree size={19} weight="bold" aria-hidden="true" />
-            </button>
-          </DropdownMenu.Trigger>
-          <DropdownMenu.Portal>
-            <DropdownMenu.Content
-              className="dropdown-menu"
-              sideOffset={6}
-              onKeyDown={(event) => event.stopPropagation()}
-            >
-              <DropdownMenu.Group>
-                <DropdownMenu.Label className="workspace-menu-heading">
-                  Добавить по макету
-                </DropdownMenu.Label>
-                {PRESENTATION_LAYOUTS.map((layout) => (
-                  <DropdownMenu.Item
-                    key={layout}
-                    disabled={!canAdd}
-                    onSelect={() => onAdd(layout)}
-                  >
-                    {PRESENTATION_LAYOUT_LABELS[layout]}
-                  </DropdownMenu.Item>
-                ))}
-              </DropdownMenu.Group>
-              <DropdownMenu.Separator />
-              <DropdownMenu.Item
-                disabled={!metadataEditable}
-                onSelect={() => startDialog("edit")}
-              >
-                <PencilSimple size={16} aria-hidden="true" /> Название и фон
-              </DropdownMenu.Item>
-              <DropdownMenu.Item
-                onSelect={() => {
-                  setNotesOpen(true);
-                  requestAnimationFrame(() => notesField.current?.focus());
-                }}
-              >
-                <NotePencil size={16} aria-hidden="true" /> Заметки докладчика
-              </DropdownMenu.Item>
-              <DropdownMenu.Item
-                disabled={!metadataEditable}
-                onSelect={() =>
-                  onUpdate(selected.id, { skipped: !selected.skipped })
-                }
-              >
-                {selected.skipped ? <Eye size={16} /> : <EyeSlash size={16} />}
-                {selected.skipped
-                  ? "Включить в показ"
-                  : "Пропустить при показе"}
-              </DropdownMenu.Item>
-              <DropdownMenu.Item disabled={!canAdd} onSelect={onDuplicate}>
-                <Copy size={16} aria-hidden="true" /> Дублировать слайд
-              </DropdownMenu.Item>
-              <DropdownMenu.Item
-                disabled={!structureEditable || index < 1}
-                onSelect={() => onReorder(selected.id, slides[index - 1].id)}
-              >
-                <ArrowLeft size={16} aria-hidden="true" /> Переместить раньше
-              </DropdownMenu.Item>
-              <DropdownMenu.Item
-                disabled={!structureEditable || index >= slides.length - 1}
-                onSelect={() => onReorder(selected.id, slides[index + 1].id)}
-              >
-                <ArrowRight size={16} aria-hidden="true" /> Переместить позже
-              </DropdownMenu.Item>
-              <DropdownMenu.Separator />
-              <DropdownMenu.Item
-                className="board-menu-danger"
-                disabled={!deletionEditable || slides.length < 2}
-                onSelect={() => startDialog("delete")}
-              >
-                <Trash size={16} aria-hidden="true" /> Удалить слайд
-              </DropdownMenu.Item>
-            </DropdownMenu.Content>
-          </DropdownMenu.Portal>
-        </DropdownMenu.Root>
       </div>
       <ol
         className="presentation-slide-list"
@@ -483,7 +425,7 @@ export default function PresentationSlides({
           if (target !== drag.id) onReorder(drag.id, target);
         }}
       >
-        {slides.map((slide) => (
+        {slides.map((slide, index) => (
           <li
             key={slide.id}
             data-slide-id={slide.id}
@@ -492,61 +434,208 @@ export default function PresentationSlides({
             }}
             className={`presentation-slide-item${currentDrag()?.id === slide.id ? " is-dragging" : ""}`}
           >
-            <button
-              type="button"
-              className="presentation-slide-thumbnail"
-              aria-current={slide.id === selected.id ? "true" : undefined}
-              title={
-                slide.skipped
-                  ? slide.title + " · Пропущен при показе"
-                  : slide.title
-              }
-              draggable={structureEditable}
-              onClick={() => onSelect(slide.id)}
-              onDragStart={(event) => {
-                if (!structureEditable) {
-                  event.preventDefault();
-                  return;
+            <ContextMenu.Root
+              open={menuSlide === slide.id}
+              modal={false}
+              onOpenChange={(open) => {
+                if (open) {
+                  openMenuRef.current = slide.id;
+                  onSelect(slide.id);
+                  focusThumbnail(slide.id);
+                  menuFocus.current = "thumbnail";
+                  setMenuSlide(slide.id);
+                } else {
+                  if (openMenuRef.current === slide.id)
+                    openMenuRef.current = null;
+                  setMenuSlide((id) => (id === slide.id ? null : id));
                 }
-                const order = slides.map(({ id }) => id);
-                dragSlide.current = {
-                  boardId,
-                  id: slide.id,
-                  initialOrder: order,
-                  order,
-                };
-                event.dataTransfer.effectAllowed = "move";
-                event.dataTransfer.setData(
-                  "application/x-miracle-slide",
-                  slide.id,
-                );
-                const card = event.currentTarget.parentElement;
-                if (card && event.dataTransfer.setDragImage) {
-                  const bounds = card.getBoundingClientRect();
-                  event.dataTransfer.setDragImage(
-                    card,
-                    event.clientX - bounds.left,
-                    event.clientY - bounds.top,
-                  );
-                }
-                setPreviewOrder(order);
               }}
-              onDragEnd={cancelDrag}
             >
-              <span
-                className="presentation-thumbnail-slot"
-                aria-hidden="true"
-              />
-              <span>
-                <small>
-                  {displayedSlides.findIndex(({ id }) => id === slide.id) + 1}
-                </small>{" "}
-                {slide.skipped && (
-                  <EyeSlash size={13} aria-label="Пропущен при показе" />
-                )}{" "}
-                {slide.title}
-              </span>
-            </button>
+              <ContextMenu.Trigger
+                asChild
+                aria-haspopup="menu"
+                aria-keyshortcuts="Shift+F10 ContextMenu"
+                onKeyDown={(event) => {
+                  if (
+                    event.key !== "ContextMenu" &&
+                    !(event.shiftKey && event.key === "F10")
+                  )
+                    return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  const bounds = event.currentTarget.getBoundingClientRect();
+                  event.currentTarget.dispatchEvent(
+                    new MouseEvent("contextmenu", {
+                      bubbles: true,
+                      cancelable: true,
+                      button: 2,
+                      clientX: bounds.left + 12,
+                      clientY: bounds.top + 12,
+                    }),
+                  );
+                }}
+              >
+                <button
+                  type="button"
+                  className="presentation-slide-thumbnail"
+                  aria-current={slide.id === selected.id ? "true" : undefined}
+                  title={
+                    slide.skipped
+                      ? slide.title + " · Пропущен при показе"
+                      : slide.title
+                  }
+                  draggable={structureEditable}
+                  onClick={() => onSelect(slide.id)}
+                  onDragStart={(event) => {
+                    if (!structureEditable) {
+                      event.preventDefault();
+                      return;
+                    }
+                    const order = slides.map(({ id }) => id);
+                    dragSlide.current = {
+                      boardId,
+                      id: slide.id,
+                      initialOrder: order,
+                      order,
+                    };
+                    event.dataTransfer.effectAllowed = "move";
+                    event.dataTransfer.setData(
+                      "application/x-miracle-slide",
+                      slide.id,
+                    );
+                    const card = event.currentTarget.parentElement;
+                    if (card && event.dataTransfer.setDragImage) {
+                      const bounds = card.getBoundingClientRect();
+                      event.dataTransfer.setDragImage(
+                        card,
+                        event.clientX - bounds.left,
+                        event.clientY - bounds.top,
+                      );
+                    }
+                    setPreviewOrder(order);
+                  }}
+                  onDragEnd={cancelDrag}
+                >
+                  <span
+                    className="presentation-thumbnail-slot"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    <small>
+                      {displayedSlides.findIndex(({ id }) => id === slide.id) +
+                        1}
+                    </small>{" "}
+                    {slide.skipped && (
+                      <EyeSlash size={13} aria-label="Пропущен при показе" />
+                    )}{" "}
+                    {slide.title}
+                  </span>
+                </button>
+              </ContextMenu.Trigger>
+              {menuSlide === slide.id && (
+                <ContextMenu.Portal>
+                  <ContextMenu.Content
+                    className="dropdown-menu"
+                    aria-label="Действия со слайдом"
+                    collisionPadding={8}
+                    onInteractOutside={() => {
+                      menuFocus.current = "outside";
+                    }}
+                    onCloseAutoFocus={(event) => {
+                      event.preventDefault();
+                      if (openMenuRef.current) return;
+                      if (menuFocus.current === "notes")
+                        notesField.current?.focus();
+                      else if (menuFocus.current === "thumbnail")
+                        focusThumbnail();
+                    }}
+                    onKeyDown={(event) => event.stopPropagation()}
+                  >
+                    <ContextMenu.Group>
+                      <ContextMenu.Label className="workspace-menu-heading">
+                        Добавить по макету
+                      </ContextMenu.Label>
+                      {PRESENTATION_LAYOUTS.map((layout) => (
+                        <ContextMenu.Item
+                          key={layout}
+                          disabled={!canAdd}
+                          onSelect={() => onAdd(layout)}
+                        >
+                          {PRESENTATION_LAYOUT_LABELS[layout]}
+                        </ContextMenu.Item>
+                      ))}
+                    </ContextMenu.Group>
+                    <ContextMenu.Separator />
+                    <ContextMenu.Item
+                      disabled={!metadataEditable || selected.id !== slide.id}
+                      onSelect={() => startDialog(slide, "edit")}
+                    >
+                      <PencilSimple size={16} aria-hidden="true" /> Название и
+                      фон
+                    </ContextMenu.Item>
+                    <ContextMenu.Item
+                      onSelect={() => {
+                        menuFocus.current = "notes";
+                        onSelect(slide.id);
+                        setNotesOpen(true);
+                      }}
+                    >
+                      <NotePencil size={16} aria-hidden="true" /> Заметки
+                      докладчика
+                    </ContextMenu.Item>
+                    <ContextMenu.Item
+                      disabled={!metadataEditable || selected.id !== slide.id}
+                      onSelect={() =>
+                        onUpdate(slide.id, { skipped: !slide.skipped })
+                      }
+                    >
+                      {slide.skipped ? (
+                        <Eye size={16} />
+                      ) : (
+                        <EyeSlash size={16} />
+                      )}
+                      {slide.skipped
+                        ? "Включить в показ"
+                        : "Пропустить при показе"}
+                    </ContextMenu.Item>
+                    <ContextMenu.Item
+                      disabled={!canAdd}
+                      onSelect={() => onDuplicate(slide.id)}
+                    >
+                      <Copy size={16} aria-hidden="true" /> Дублировать слайд
+                    </ContextMenu.Item>
+                    <ContextMenu.Item
+                      disabled={!structureEditable || index < 1}
+                      onSelect={() => onReorder(slide.id, slides[index - 1].id)}
+                    >
+                      <ArrowLeft size={16} aria-hidden="true" /> Переместить
+                      раньше
+                    </ContextMenu.Item>
+                    <ContextMenu.Item
+                      disabled={
+                        !structureEditable || index >= slides.length - 1
+                      }
+                      onSelect={() => onReorder(slide.id, slides[index + 1].id)}
+                    >
+                      <ArrowRight size={16} aria-hidden="true" /> Переместить
+                      позже
+                    </ContextMenu.Item>
+                    <ContextMenu.Separator />
+                    <ContextMenu.Item
+                      className="board-menu-danger"
+                      disabled={
+                        !deletionEditable ||
+                        selected.id !== slide.id ||
+                        slides.length < 2
+                      }
+                      onSelect={() => startDialog(slide, "delete")}
+                    >
+                      <Trash size={16} aria-hidden="true" /> Удалить слайд
+                    </ContextMenu.Item>
+                  </ContextMenu.Content>
+                </ContextMenu.Portal>
+              )}
+            </ContextMenu.Root>
             <PresentationThumbnail
               boardId={boardId}
               document={document}
@@ -565,7 +654,7 @@ export default function PresentationSlides({
             onKeyDown={(event) => {
               if (event.key === "Escape") {
                 setNotesOpen(false);
-                menuTrigger.current?.focus();
+                focusThumbnail();
               }
               event.stopPropagation();
             }}
@@ -590,7 +679,7 @@ export default function PresentationSlides({
               title="Закрыть заметки"
               onClick={() => {
                 setNotesOpen(false);
-                menuTrigger.current?.focus();
+                focusThumbnail();
               }}
             >
               <X size={16} />
@@ -610,7 +699,7 @@ export default function PresentationSlides({
             className="board-dialog"
             onCloseAutoFocus={(event) => {
               event.preventDefault();
-              menuTrigger.current?.focus({ preventScroll: true });
+              if (!openMenuRef.current) focusThumbnail();
             }}
           >
             <Dialog.Title>
@@ -626,8 +715,9 @@ export default function PresentationSlides({
             <form
               onSubmit={(event) => {
                 event.preventDefault();
-                if (dialog?.action === "delete") onRemove(dialog.slide.id);
-                else if (dialog && title.trim() && validBackground)
+                if (!dialog || !canSubmitDialog) return;
+                if (dialog.action === "delete") onRemove(dialog.slide.id);
+                else
                   onUpdate(dialog.slide.id, {
                     title: title.trim(),
                     background: backgroundColor,
@@ -635,7 +725,6 @@ export default function PresentationSlides({
                       ? { backgroundGradient: gradient }
                       : {}),
                   });
-                else return;
                 setDialog(null);
               }}
             >
@@ -725,10 +814,7 @@ export default function PresentationSlides({
                       ? "board-danger"
                       : "board-primary"
                   }
-                  disabled={
-                    dialog?.action === "edit" &&
-                    (!title.trim() || !validBackground)
-                  }
+                  disabled={!canSubmitDialog}
                 >
                   {dialog?.action === "delete" ? "Удалить" : "Сохранить"}
                 </button>

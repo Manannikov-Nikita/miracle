@@ -201,7 +201,11 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       >
     >
   >({});
-  const selectDocument = (id: string, column: SqlColumnId) => {
+  const selectDocument = (
+    id: string,
+    column: SqlColumnId,
+    activate = columns.current?.onSelectFile,
+  ) => {
     const current = placementRef.current;
     const other = column === 0 ? 1 : 0;
     const next = placeSqlDocument(current, id, column);
@@ -226,7 +230,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     ];
     placementRef.current = next;
     setPlacement(next);
-    columns.current?.onSelectFile?.(column);
+    activate?.(column);
   };
   function openDocument(
     id: string,
@@ -676,11 +680,12 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       | { queryId: string }
       | (QuerySource & { name?: string; runId?: string; resultSetId?: string }),
     column: SqlColumnId,
+    requestId?: string,
   ) {
     const key = json(input);
     let command = creatingQueries.current.get(column);
     if (!command || command.input !== key) {
-      command = { input: key, id: crypto.randomUUID() };
+      command = { input: key, id: requestId ?? crypto.randomUUID() };
       creatingQueries.current.set(column, command);
     }
     if (command.pending) return command.pending;
@@ -723,17 +728,28 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       sql: "",
       connectionId: p.activeConnectionId,
     },
+    request?: Props["createQueryRequest"],
   ) {
     try {
-      const doc = await createProjectEditor(source, column);
+      const doc = await createProjectEditor(source, column, request?.id);
       if (!doc || !mounted.current) return;
-      openDocument(doc.id, false, column);
+      if (request?.onOpen) selectDocument(doc.id, column, request.onOpen);
+      else openDocument(doc.id, false, column);
       setFocusRequest({ id: doc.id, column });
       return doc.id;
     } catch (error) {
       if (mounted.current) p.onNotify(describeError(error).details, "error");
     }
   }
+  const lastCreateRequest = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const request = p.createQueryRequest;
+    if (!request || request.id === lastCreateRequest.current) return;
+    lastCreateRequest.current = request.id;
+    void createQuery(request.column, undefined, request).then(() => {
+      if (mounted.current) p.onCreateQueryConsumed?.(request.id);
+    });
+  }, [p.createQueryRequest]);
   function open(
     source: QuerySource,
     document: QueryDocument | undefined,

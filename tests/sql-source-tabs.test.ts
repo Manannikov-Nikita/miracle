@@ -1148,6 +1148,93 @@ describe("chart source SQL tabs", () => {
     await act(async () => previous.click());
     expect(editorValue()).toBe("select unsaved_edit");
   });
+  it("creates a SQL file in the requested hidden column from the shared tab menu after loading", async () => {
+    const { right } = twoColumns();
+    const headers = [
+      document.createElement("div"),
+      document.createElement("div"),
+    ] as const;
+    const select = vi.fn();
+    const reveal = vi.fn();
+    const consumed = vi.fn();
+    props.visible = false;
+    props.columns = {
+      ...props.columns!,
+      tabHosts: headers,
+      focused: 0,
+      visible: [false, false],
+      onSelectFile: select,
+      onOpenBeside: reveal,
+    };
+    props.createQueryRequest = { id: crypto.randomUUID(), column: 1 };
+    props.onCreateQueryConsumed = consumed;
+    let loaded!: (response: Response) => void;
+    vi.mocked(fetch).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          loaded = resolve;
+        }),
+    );
+    try {
+      await renderPane();
+      expect(consumed).not.toHaveBeenCalled();
+      await act(async () => loaded(Response.json([])));
+      expect(
+        headers[1].querySelector('[role="tab"]')?.getAttribute("title"),
+      ).toBe("queries/query_1.sql");
+      expect(headers[0].querySelector('[role="tab"]')).toBeNull();
+      for (const header of headers)
+        expect(
+          header.querySelector('[aria-label="Новый SQL-файл"]'),
+        ).toBeNull();
+      expect(select).toHaveBeenCalledWith(1);
+      expect(reveal).toHaveBeenCalledWith(1);
+      expect(consumed).toHaveBeenCalledExactlyOnceWith(
+        props.createQueryRequest.id,
+      );
+      props.createQueryRequest = { ...props.createQueryRequest };
+      await renderPane();
+      expect(consumed).toHaveBeenCalledTimes(1);
+      const placeInWorkspace = vi.fn();
+      select.mockClear();
+      reveal.mockClear();
+      props.createQueryRequest = {
+        id: crypto.randomUUID(),
+        column: 0,
+        onOpen: placeInWorkspace,
+      };
+      await renderPane();
+      expect(
+        headers[0].querySelector('[role="tab"]')?.getAttribute("title"),
+      ).toBe("queries/query_2.sql");
+      expect(headers[1].querySelectorAll('[role="tab"]')).toHaveLength(1);
+      expect(placeInWorkspace).toHaveBeenCalledOnce();
+      expect(select).not.toHaveBeenCalled();
+      expect(reveal).not.toHaveBeenCalled();
+      expect(consumed).toHaveBeenLastCalledWith(props.createQueryRequest.id);
+      vi.mocked(fetch).mockResolvedValueOnce(
+        Response.json({ error: "Disk unavailable" }, { status: 503 }),
+      );
+      props.createQueryRequest = {
+        id: crypto.randomUUID(),
+        column: 1,
+        onOpen: placeInWorkspace,
+      };
+      await renderPane();
+      expect(placeInWorkspace).toHaveBeenCalledOnce();
+      expect(select).not.toHaveBeenCalled();
+      expect(reveal).not.toHaveBeenCalled();
+      expect(headers[1].querySelectorAll('[role="tab"]')).toHaveLength(1);
+      expect(consumed).toHaveBeenLastCalledWith(props.createQueryRequest.id);
+      expect(props.onNotify).toHaveBeenCalledWith(
+        expect.stringContaining("Disk unavailable"),
+        "error",
+      );
+    } finally {
+      right.remove();
+    }
+  });
+
   it("places each SQL and Markdown tab in its column header and activates files from beside a notebook", async () => {
     const { right, active, move } = twoColumns();
     const leftHeader = document.createElement("div");

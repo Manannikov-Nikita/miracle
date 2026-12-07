@@ -37,6 +37,7 @@ import Explorer, {
   type ExplorerSourceView,
 } from "./components/Explorer";
 import SqlWorkspace, { type SqlSourceRequest } from "./components/SqlWorkspace";
+import type { SqlWorkspaceProps } from "./components/sql-workspace-types";
 import { useCanvasTabs } from "./useCanvasTabs";
 import {
   isCanvasSlot,
@@ -58,6 +59,7 @@ import WorkspaceColumn, {
   paneTabDragType,
   startPaneTabDrag,
   paneLabels,
+  type NewDocumentKind,
 } from "./components/WorkspaceColumn";
 import {
   SQL_TAB_DRAG_TYPE as editorTabDragType,
@@ -146,6 +148,8 @@ export default function App() {
     null,
   );
   const [sqlCounts, setSqlCounts] = useState<[number, number]>([0, 0]);
+  const [createQueryRequest, setCreateQueryRequest] =
+    useState<SqlWorkspaceProps["createQueryRequest"]>();
   const reportSqlCount = useCallback((column: EditorGroup, count: number) => {
     setSqlCounts((previous) => {
       if (previous[column] === count) return previous;
@@ -492,6 +496,7 @@ export default function App() {
     if (next !== workspaceId) {
       setActiveRemote([null, null]);
       setSqlCounts([0, 0]);
+      setCreateQueryRequest(undefined);
     }
     setWorkspaceId(next);
   }
@@ -797,6 +802,44 @@ export default function App() {
     showEditor(target, false, explicit && !placement);
   }
 
+  function editorGroupForColumn(
+    pane: Pane | undefined,
+    fallback: EditorGroup,
+    edge?: "left" | "right",
+  ): EditorGroup {
+    const editor = pane && panesInTabGroup(paneView, pane).find(isEditorPane);
+    if (editor) {
+      const group = editor === "sql" ? 0 : 1;
+      return edge ? otherGroup(group) : group;
+    }
+    const opposite = visiblePanes.find((candidate) => candidate !== pane);
+    const otherEditor =
+      opposite && panesInTabGroup(paneView, opposite).find(isEditorPane);
+    if (otherEditor) return otherEditor === "sql" ? 1 : 0;
+    return fallback;
+  }
+  function createInColumn(kind: NewDocumentKind, pane: Pane, trigger?: HTMLButtonElement) {
+    if (kind !== "sql") {
+      canvases.create(kind, pane, trigger);
+      return;
+    }
+    const column = editorGroupForColumn(pane, lastEditor);
+    setCreateQueryRequest({
+      id: crypto.randomUUID(),
+      column,
+      onOpen: () => {
+        selectNotebook(column, false);
+        setLastEditor(column);
+        setPaneView((view) => {
+          const anchor = orderedPanes(view).find((active) =>
+            panesInTabGroup(view, active).includes(pane),
+          );
+          return anchor ? placePaneTab(view, editorPanes[column], anchor) : view;
+        });
+      },
+    });
+  }
+
   const catalogRequest = useRef<AbortController | null>(null);
   useEffect(() => () => catalogRequest.current?.abort(), [workspaceId]);
   async function dropCatalogFile(file: CatalogFile, placement?: DropPlacement) {
@@ -804,21 +847,7 @@ export default function App() {
     const controller = new AbortController();
     catalogRequest.current = controller;
     const { signal } = controller;
-    const pane = placement?.pane;
-    const editor = pane && panesInTabGroup(paneView, pane).find(isEditorPane);
-    const opposite = visiblePanes.find((candidate) => candidate !== pane);
-    const otherEditor =
-      opposite && panesInTabGroup(paneView, opposite).find(isEditorPane);
-    const group = editor
-      ? editor === "sql"
-        ? 0
-        : 1
-      : otherEditor === "sql"
-        ? 1
-        : otherEditor === "secondary"
-          ? 0
-          : lastEditor;
-    const target = editor && placement?.edge ? otherGroup(group) : group;
+    const target = editorGroupForColumn(placement?.pane, lastEditor, placement?.edge);
     try {
       if (file.kind === "project") {
         const path = encodeURIComponent(file.path);
@@ -927,24 +956,13 @@ export default function App() {
         (group !== 0 && group !== 1)
       )
         return;
-      const tabs = panesInTabGroup(paneView, pane);
       if (kind === "canvas") {
         const tab = canvases.layout.tabs.find((item) => item.id === id);
         if (tab && (tab.slot === "board" ? 0 : 1) === group)
           canvases.drop(tab.kind, pane, edge, tab);
         return;
       }
-      const editor = tabs.find(isEditorPane);
-      const other = visiblePanes.find((p) => p !== pane);
-      const oppositeEditor =
-        other && panesInTabGroup(paneView, other).find(isEditorPane);
-      let target: EditorGroup = group;
-      if (editor) {
-        target = editor === "sql" ? 0 : 1;
-        if (edge) target = otherGroup(target);
-      } else if (oppositeEditor) {
-        target = oppositeEditor === "sql" ? 1 : 0;
-      }
+      const target = editorGroupForColumn(pane, group, edge);
       if (kind === "notebook") {
         if (!notebookTabs.some((tab) => tab.id === id && tab.column === group))
           return;
@@ -1443,6 +1461,7 @@ export default function App() {
                 onTransferOpen={canvases.showPair}
                 onNotify={notify}
               >
+                {canvases.createDialog}
                 {canvases.layout.tabs.map((doc) =>
                   renderCanvas(doc.slot, doc.kind, doc.id),
                 )}
@@ -1545,6 +1564,9 @@ export default function App() {
                             onFocus={() => focusPane(pane)}
                             onSwap={swapColumns}
                             onClose={() => hideColumn(pane)}
+                            onCreate={(kind, trigger) =>
+                              createInColumn(kind, pane, trigger)
+                            }
                             onDrop={(data, edge) =>
                               onColumnDrop(data, pane, edge)
                             }
@@ -1616,6 +1638,12 @@ export default function App() {
                                       onConnectionChange={setConnectionId}
                                       metadata={metadata}
                                       sourceToOpen={sourceToOpen}
+                                      createQueryRequest={createQueryRequest}
+                                      onCreateQueryConsumed={(id) =>
+                                        setCreateQueryRequest((current) =>
+                                          current?.id === id ? undefined : current,
+                                        )
+                                      }
                                       savedToOpen={savedToOpen}
                                       savedTargetColumn={savedTargetColumn}
                                       fileToOpen={fileToOpen}

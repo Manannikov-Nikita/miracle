@@ -28,6 +28,8 @@ export interface SqlWorkspaceProps {
   activeConnectionId: string;
   onConnectionChange: (id: string) => void;
   metadata: MetadataStore;
+  createQueryRequest?: { id: string; column: SqlColumnId; onOpen?: () => void };
+  onCreateQueryConsumed?: (requestId: string) => void;
   sourceToOpen?: SqlSourceRequest | null;
   savedToOpen?: QueryDocument | null;
   fileToOpen?: ProjectTextFile | null;

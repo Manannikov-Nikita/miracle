@@ -1,5 +1,8 @@
 import {
+  createElement,
+  useEffect,
   useMemo,
+  useState,
   useRef,
   useReducer,
   type Dispatch,
@@ -7,10 +10,13 @@ import {
 } from "react";
 import type { BoardKind, BoardSummary } from "../shared/types";
 import { api } from "./api";
+import { BoardDocumentDialog } from "./board/BoardDocumentDialog";
+import { createCanvasDocument } from "./board/create-canvas-document";
 import {
   canvasSlots,
   isCanvasSlot,
   otherCanvasSlot,
+  placeCreatedCanvasTab,
   putCanvasTab,
   readCanvasTabs,
   removeCanvasTab,
@@ -45,8 +51,23 @@ export function useCanvasTabs(
     }),
     [workspaceId],
   );
-  const latestScope = useRef(scope);
+  const latestScope = useRef<typeof scope | null>(scope);
   latestScope.current = scope;
+  useEffect(() => {
+    latestScope.current = scope;
+    return () => {
+      if (latestScope.current === scope) latestScope.current = null;
+    };
+  }, [scope]);
+  const latestView = useRef(view);
+  latestView.current = view;
+  const [creating, setCreating] = useState<{
+    scope: typeof scope;
+    kind: BoardKind;
+    pane: Pane;
+    column: number;
+    trigger?: HTMLElement | null;
+  } | null>(null);
   const [, refresh] = useReducer((n: number) => n + 1, 0);
   const persist = (layout: CanvasTabs) => {
     if (layout === scope.layout || latestScope.current !== scope) return;
@@ -100,6 +121,48 @@ export function useCanvasTabs(
     persist(putCanvasTab(scope.layout, doc, kind, slot));
     show(slot);
   }
+  function create(kind: BoardKind, pane: Pane, trigger?: HTMLElement | null) {
+    setCreating((pending) =>
+      pending?.scope === scope
+        ? pending
+        : { scope, kind, pane, column: visible.indexOf(pane), trigger },
+    );
+  }
+  const createDialog =
+    creating?.scope === scope &&
+    createElement(BoardDocumentDialog, {
+      kind: creating.kind,
+      dialog: "new",
+      trigger: creating.trigger,
+      onClose: () =>
+        setCreating((current) => (current === creating ? null : current)),
+      onSubmit: async (name, mutationId, initialDocument) => {
+        const doc = await createCanvasDocument(
+          creating.kind,
+          name,
+          initialDocument,
+          mutationId,
+        );
+        if (latestScope.current !== scope) return;
+        const current = latestView.current;
+        const panes = orderedPanes(current);
+        const target =
+          panes.find((pane) =>
+            panesInTabGroup(current, pane).includes(creating.pane),
+          ) ??
+          panes[creating.column] ??
+          panes[0];
+        const next = placeCreatedCanvasTab(
+          current,
+          scope.layout,
+          doc,
+          creating.kind,
+          target,
+        );
+        persist(next.layout);
+        setView(next.view);
+      },
+    });
   function changed(
     doc: BoardSummary,
     kind: BoardKind,
@@ -206,7 +269,9 @@ export function useCanvasTabs(
     else requestLibrary(kind, slot);
     setView((current) => {
       const next = placePaneTab(current, slot, target, edge);
-      return slot === source ? next : removeEmptyCanvasSlots(next, scope.layout);
+      return slot === source
+        ? next
+        : removeEmptyCanvasSlots(next, scope.layout);
     });
   }
   function beside(tab: CanvasTab) {
@@ -273,6 +338,8 @@ export function useCanvasTabs(
   );
   return {
     layout: scope.layout,
+    create,
+    createDialog,
     showPair,
     preset,
     visibleMode,

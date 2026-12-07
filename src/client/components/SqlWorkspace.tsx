@@ -1198,12 +1198,6 @@ function SqlColumn({
           </IconButton>
         </div>
       ))}
-      <IconButton
-        label="Новый SQL-файл"
-        onClick={() => void createQuery(column)}
-      >
-        <Plus size={14} />
-      </IconButton>
     </>
   );
   return (
@@ -1256,6 +1250,12 @@ function SqlColumn({
             aria-label="Файлы и запросы"
           >
             {documentTabs}
+            <IconButton
+              label="Новый SQL-файл"
+              onClick={() => void createQuery(column)}
+            >
+              <Plus size={14} />
+            </IconButton>
           </div>
           <div className="sql-pane-controls">
             <IconButton

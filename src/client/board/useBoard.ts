@@ -1,8 +1,5 @@
 import { reconcileFrameNodes } from "../../shared/board-frames";
-import {
-  boardKind,
-  emptyPresentationDocument,
-} from "../../shared/presentation";
+import { boardKind } from "../../shared/presentation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   Board,
@@ -16,9 +13,8 @@ import {
   tableColumnWidths,
 } from "../../shared/tableTypes";
 import { api } from "../api";
-import { isBoardChartCard } from "../../shared/board-card-heading";
+import { createCanvasDocument, initialCanvasDocument } from "./create-canvas-document";
 import { useProjectSync } from "../agents/ProjectSync";
-import { emptyDocument } from "./model";
 import {
   boardValuesEqual,
   mergeBoardDocuments,
@@ -125,8 +121,6 @@ export function useBoard(
       : `miracle:selected-presentation:${workspaceId}`;
   const collection =
     kind === "board" ? "/api/boards" : "/api/boards?kind=presentation";
-  const initialDocument =
-    kind === "board" ? emptyDocument : emptyPresentationDocument;
   const noun = kind === "board" ? "доску" : "презентацию";
   const [list, setList] = useState<BoardSummary[]>([]);
   const [board, setBoard] = useState<Board | null>(null);
@@ -848,7 +842,7 @@ export function useBoard(
   }, [flushDraft]);
   const create = async (
     name: string,
-    document = initialDocument(),
+    document = initialCanvasDocument(kind),
     preserveSelection = false,
     mutationId?: string,
     selectionSequence = loadSequence.current,
@@ -860,30 +854,7 @@ export function useBoard(
     creationEvents.current.add(events);
     let value: Board;
     try {
-      const created = await api<Board>("/api/boards", {
-        method: "POST",
-        body: JSON.stringify({
-          name,
-          document: {
-            ...document,
-            // UI-created charts already have a frame. Preserve the displayed
-            // dimensions of legacy charts when saving a draft or pasting as a new board.
-            nodes: document.nodes.map((node) =>
-              isBoardChartCard(node.data)
-                ? {
-                    ...node,
-                    width: node.width ?? 480,
-                    height: node.height ?? 300,
-                  }
-                : node,
-            ),
-          },
-          ...(kind === "presentation" ? { kind } : {}),
-          mutationId,
-        }),
-      });
-      if (!created?.id || boardKind(created.document) !== kind)
-        throw new Error("Сервер вернул другой документ.");
+      const created = await createCanvasDocument(kind, name, document, mutationId);
       const observed = events.get(created.id);
       value =
         observed && observed.revision > created.revision ? observed : created;
@@ -1023,7 +994,7 @@ export function useBoard(
             : {
                 id: "",
                 name: kind === "board" ? "Новая доска" : "Новая презентация",
-                document: initialDocument(),
+                document: initialCanvasDocument(kind),
                 revision: 0,
                 updatedAt: "",
               };

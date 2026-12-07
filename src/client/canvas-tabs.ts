@@ -2,6 +2,7 @@ import type { BoardKind, BoardSummary } from "../shared/types";
 import {
   orderedPanes,
   panesInTabGroup,
+  placePaneTab,
   setPaneVisible,
   type Pane,
   type PaneView,
@@ -135,6 +136,40 @@ export function removeCanvasTab(layout: CanvasTabs, id: string): CanvasTabs {
       tabs.filter((tab) => tab.slot === prior.slot).at(-1)?.id ?? null;
   return { ...layout, tabs, selected };
 }
+export function placeCreatedCanvasTab(
+  view: PaneView,
+  layout: CanvasTabs,
+  doc: Pick<BoardSummary, "id" | "name">,
+  kind: BoardKind,
+  target?: Pane,
+) {
+  let slot = target ? targetCanvasSlot(view, target, kind) : kind;
+  const peer = orderedPanes(view).find((pane) => pane !== target);
+  if (
+    peer &&
+    canvasSlots.every((item) => panesInTabGroup(view, peer).includes(item))
+  ) {
+    // Older layouts can stack both canvas slots in the peer column. Keep its
+    // documents together when freeing the slot required by this column.
+    const retained = isCanvasSlot(peer)
+      ? peer
+      : panesInTabGroup(view, peer).find(isCanvasSlot)!;
+    slot = otherCanvasSlot(retained);
+    layout = {
+      ...layout,
+      tabs: layout.tabs.map((tab) =>
+        tab.slot === slot ? { ...tab, slot: retained } : tab,
+      ),
+    };
+  }
+  return {
+    layout: putCanvasTab(layout, doc, kind, slot),
+    view: target
+      ? placePaneTab(view, slot, target)
+      : { mode: slot, focusedPane: slot },
+  };
+}
+
 export function targetCanvasSlot(
   view: PaneView,
   target: Pane,

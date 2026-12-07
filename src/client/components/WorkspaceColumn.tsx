@@ -2,7 +2,11 @@ import {
   ArrowsLeftRight,
   DotsSixVertical,
   DotsThree,
+  FileText,
   Minus,
+  Plus,
+  Presentation,
+  SquaresFour,
 } from "@phosphor-icons/react";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import {
@@ -16,6 +20,14 @@ import { catalogDragType } from "../catalog-drag";
 import { SQL_TAB_DRAG_TYPE } from "./sql-column-layout";
 import { IconButton } from "./UI";
 import type { Pane } from "../workspace-panes";
+import type { BoardKind } from "../../shared/types";
+
+export type NewDocumentKind = "sql" | BoardKind;
+const documentChoices = [
+  { kind: "sql", label: "SQL-файл", Icon: FileText },
+  { kind: "board", label: "Доска", Icon: SquaresFour },
+  { kind: "presentation", label: "Презентация", Icon: Presentation },
+] as const;
 
 export const columnDragType = "application/x-miracle-workspace-column";
 export const paneTabDragType = "application/x-miracle-pane-tab";
@@ -54,6 +66,7 @@ export default function WorkspaceColumn({
   paired,
   onSwap,
   onClose,
+  onCreate,
   visible,
   onFocus,
   onDrop,
@@ -66,6 +79,7 @@ export default function WorkspaceColumn({
   paired: boolean;
   onSwap: () => void;
   onClose: () => void;
+  onCreate: (kind: NewDocumentKind, trigger?: HTMLButtonElement) => void;
   visible: boolean;
   onFocus: () => void;
   onDrop: (data: DataTransfer, edge?: "left" | "right") => void;
@@ -74,6 +88,8 @@ export default function WorkspaceColumn({
   const label = title ?? paneLabels[pane];
   const [over, setOver] = useState<"left" | "right" | "center" | null>(null);
   const tabList = useRef<HTMLDivElement>(null);
+  const createTrigger = useRef<HTMLButtonElement>(null);
+  const creatingDocument = useRef(false);
   useLayoutEffect(() => {
     const strip = tabList.current;
     if (!strip || !visible) return;
@@ -194,6 +210,44 @@ export default function WorkspaceColumn({
         >
           {tabs}
         </div>
+        {visible && (
+          <Menu.Root
+            onOpenChange={(open) => {
+              if (open) creatingDocument.current = false;
+            }}
+          >
+            <Menu.Trigger ref={createTrigger} asChild>
+              <IconButton label="Создать документ" className="column-create-document">
+                <Plus size={15} aria-hidden="true" />
+              </IconButton>
+            </Menu.Trigger>
+            <Menu.Portal>
+              <Menu.Content
+                className="dropdown-menu"
+                aria-label="Создать документ"
+                align="start"
+                sideOffset={4}
+                collisionPadding={8}
+                onCloseAutoFocus={(event) => {
+                  if (creatingDocument.current) event.preventDefault();
+                }}
+              >
+                {documentChoices.map(({ kind, label, Icon }) => (
+                  <Menu.Item
+                    key={kind}
+                    onSelect={() => {
+                      creatingDocument.current = true;
+                      onCreate(kind, createTrigger.current ?? undefined);
+                    }}
+                  >
+                    <Icon size={16} aria-hidden="true" />
+                    {label}
+                  </Menu.Item>
+                ))}
+              </Menu.Content>
+            </Menu.Portal>
+          </Menu.Root>
+        )}
         <Menu.Root>
           <Menu.Trigger asChild>
             <IconButton label={`Действия колонки: ${label}`}>

@@ -2442,7 +2442,7 @@ kbd {
 }
 
 .workspace-tabs {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   display: flex;
   height: 100%;
@@ -2454,6 +2454,7 @@ kbd {
 .workspace-tabs .sql-tab-host { display: contents; }
 .column-heading { height: 36px; }
 .column-grip { flex: none; }
+.column-create-document { flex: none; margin-inline-end: auto; }
 .workspace-tabs > .pane-tab { flex-shrink: 0; }
 .workspace-tabs .pane-tab > button[role="tab"] { padding-inline: 8px; }
 .pane-host[data-drop-target="left"]::after { right: 50%; }
