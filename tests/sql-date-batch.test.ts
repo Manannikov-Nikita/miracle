@@ -5,6 +5,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { editorApi } from "./helpers/editor-api";
 import SqlWorkspace from "../src/client/components/SqlWorkspace";
+import * as canvases from "../src/client/canvas-workspace";
 import { createMetadataStore } from "../src/client/metadata-store";
 import type { QueryRun, ResultSet } from "../src/shared/types";
 
@@ -218,9 +219,11 @@ beforeEach(() => {
             return new Response(
               JSON.stringify({
                 result: currentResult,
-                rows: Array.from({ length: currentResult.rowCount }, (_, i) => [
-                  `2026-10-0${i + 1}`,
-                ]),
+                rows: Array.from(
+                  { length: Math.min(500, currentResult.rowCount) },
+                  (_, i) =>
+                    currentResult.columns.map(() => `2026-10-0${i + 1}`),
+                ),
                 offset: 0,
                 total: currentResult.rowCount,
               }),
@@ -339,6 +342,73 @@ async function start() {
   await input("Конец диапазона", "2026-10-02");
   await act(async () => button("Запустить").click());
 }
+
+it.each([3, 0, 501])(
+  "shows the dimensions and actions for a %i-row result in one header",
+  async (rowCount) => {
+    vi.spyOn(canvases, "useCanvasWorkspace").mockReturnValue(
+      new canvases.CanvasWorkspace({ onOpen: vi.fn(), onTransfer: vi.fn() }),
+    );
+    const query = { ...source, sql: "SELECT a, b, c, d FROM report" };
+    currentResult = {
+      ...currentResult,
+      source: query,
+      rowCount,
+      byteCount: rowCount * 8,
+      columns: ["a", "b", "c", "d"].map((name) => ({
+        id: name,
+        name,
+        type: "String",
+      })),
+    };
+    currentRun = {
+      id: "run",
+      source: query,
+      status: "completed",
+      startedAt: currentRun.startedAt,
+      elapsedMs: 120,
+      resultSetId: currentResult.id,
+      rowCount,
+    };
+    await render(query.sql, currentRun);
+
+    const pane = container.querySelector(".query-results")!;
+    expect(pane.querySelectorAll(".results-heading")).toHaveLength(1);
+    const header = pane.querySelector(".results-heading")!;
+    const dimensions = `${rowCount}×4`;
+    expect(pane.textContent?.match(/Результат/g)).toHaveLength(1);
+    expect(header.textContent).toContain(dimensions);
+    expect(pane.textContent?.match(new RegExp(dimensions, "g"))).toHaveLength(1);
+    expect(
+      header.querySelector('[aria-label="Время выполнения"]'),
+    ).not.toBeNull();
+    for (const label of [
+      "Развернуть результат",
+      "Повторить запрос и сохранить результат в Parquet",
+      "Добавить результат на доску",
+      "Добавить результат в презентацию",
+      "Скопировать текущую страницу",
+      "Скопировать таблицу в Markdown",
+    ]) {
+      const selector = `button[aria-label="${label}"]`;
+      expect(header.querySelector(selector), label).not.toBeNull();
+      expect(pane.querySelectorAll(selector), label).toHaveLength(1);
+    }
+    expect(
+      header.querySelector<HTMLButtonElement>(
+        '[aria-label="Скопировать текущую страницу"]',
+      )!.disabled,
+    ).toBe(rowCount === 0);
+    for (const label of ["Предыдущая страница", "Следующая страница"]) {
+      expect(
+        header.querySelectorAll(`button[aria-label="${label}"]`),
+      ).toHaveLength(rowCount > 500 ? 1 : 0);
+    }
+    if (rowCount > 500) expect(header.textContent).toContain("1–500");
+    expect(pane.querySelector(".table-footer")).toBeNull();
+    expect(pane.textContent).not.toMatch(/\d+\s+строк|4\s+столбц/);
+  },
+);
 
 describe("SQL run error notifications", () => {
   const memoryError =

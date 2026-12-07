@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   flexRender,
   getCoreRowModel,
@@ -26,9 +27,11 @@ export function cellText(value: Cell | undefined): string {
 }
 export default function ResultTable({
   result,
+  actionsTarget,
   onNotify,
 }: {
   result: ResultSet;
+  actionsTarget?: HTMLElement | null;
   onNotify: (message: string, tone?: "error" | "success" | "info") => void;
 }) {
   const [page, setPage] = useState<{
@@ -170,8 +173,71 @@ export default function ResultTable({
       setCopyingMarkdown(false);
     }
   }
+  const actions = (
+    <>
+      {error && (
+        <button
+          type="button"
+          className="text-button"
+          onClick={() => setReload((value) => value + 1)}
+        >
+          Повторить загрузку
+        </button>
+      )}
+      {result.rowCount > limit && (
+        <span
+          className="result-pagination"
+          role="group"
+          aria-label="Страницы результата"
+        >
+          <IconButton
+            label="Предыдущая страница"
+            disabled={offset === 0 || busy}
+            onClick={() => {
+              setOffset(offset - limit);
+              parent.current?.scrollTo(0, 0);
+            }}
+          >
+            <CaretLeft size={14} />
+          </IconButton>
+          <span>
+            {offset + 1}–{Math.min(offset + limit, result.rowCount)}
+          </span>
+          <IconButton
+            label="Следующая страница"
+            disabled={offset + limit >= result.rowCount || busy}
+            onClick={() => {
+              setOffset(offset + limit);
+              parent.current?.scrollTo(0, 0);
+            }}
+          >
+            <CaretRight size={14} />
+          </IconButton>
+        </span>
+      )}
+      <IconButton
+        label="Скопировать текущую страницу"
+        disabled={!rows.length}
+        onClick={copy}
+      >
+        {busy ? <Spinner /> : <Copy size={15} />}
+      </IconButton>
+      <IconButton
+        label="Скопировать таблицу в Markdown"
+        disabled={busy || !!error || copyingMarkdown || !result.columns.length}
+        onClick={() => void copyMarkdown()}
+      >
+        {copyingMarkdown ? <Spinner /> : <MarkdownLogo size={15} />}
+      </IconButton>
+    </>
+  );
   return (
     <div className="result-table-shell">
+      {actionsTarget
+        ? createPortal(actions, actionsTarget)
+        : actionsTarget === undefined && (
+            <div className="result-table-actions">{actions}</div>
+          )}
       {error && (
         <div className="result-refresh-error">
           <ErrorBox
@@ -179,13 +245,6 @@ export default function ResultTable({
             title="Не удалось загрузить строки результата."
             hint="Повторите загрузку. Это прочитает сохранённый результат без повторного выполнения SQL."
           />
-          <button
-            type="button"
-            className="text-button"
-            onClick={() => setReload((value) => value + 1)}
-          >
-            Повторить загрузку
-          </button>
         </div>
       )}
       <div className="result-table-scroll" ref={parent} aria-busy={busy}>
@@ -265,61 +324,6 @@ export default function ResultTable({
             <span>Запрос выполнен. Строк нет.</span>
           </div>
         )}
-      </div>
-      <div className="table-footer">
-        <span>
-          {busy ? <Spinner /> : <span className="status-dot" />}
-          {result.rowCount.toLocaleString("ru-RU")} строк
-          <span className="footer-divider" />
-          {result.columns.length} столбцов
-        </span>
-        <div>
-          <IconButton
-            label="Скопировать текущую страницу"
-            disabled={!rows.length}
-            onClick={copy}
-          >
-            <Copy size={14} />
-          </IconButton>
-          <IconButton
-            label="Скопировать таблицу в Markdown"
-            disabled={
-              busy || !!error || copyingMarkdown || !result.columns.length
-            }
-            onClick={() => void copyMarkdown()}
-          >
-            <MarkdownLogo size={14} />
-          </IconButton>
-          {result.rowCount > limit && (
-            <>
-              <span className="page-count">
-                {result.rowCount
-                  ? `${offset + 1}–${Math.min(offset + limit, result.rowCount)}`
-                  : "0"}
-              </span>
-              <IconButton
-                label="Предыдущая страница"
-                disabled={offset === 0 || busy}
-                onClick={() => {
-                  setOffset((o) => Math.max(0, o - limit));
-                  parent.current?.scrollTo(0, 0);
-                }}
-              >
-                <CaretLeft size={14} />
-              </IconButton>
-              <IconButton
-                label="Следующая страница"
-                disabled={offset + limit >= result.rowCount || busy}
-                onClick={() => {
-                  setOffset((o) => o + limit);
-                  parent.current?.scrollTo(0, 0);
-                }}
-              >
-                <CaretRight size={14} />
-              </IconButton>
-            </>
-          )}
-        </div>
       </div>
     </div>
   );

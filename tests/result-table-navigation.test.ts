@@ -13,11 +13,15 @@ vi.mock("../src/client/api", () => ({
 
 let root: Root;
 let host: HTMLDivElement;
+let header: HTMLElement;
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   host = document.createElement("div");
   document.body.append(host);
-  root = createRoot(host);
+  header = document.createElement("header");
+  const table = document.createElement("div");
+  host.append(header, table);
+  root = createRoot(table);
   vi.mocked(getResultRows).mockClear();
   HTMLElement.prototype.scrollTo = vi.fn();
 });
@@ -31,6 +35,7 @@ async function render(rowCount: number, id = "result") {
   await act(async () =>
     root.render(
       createElement(ResultTable, {
+        actionsTarget: header,
         result: {
           id,
           rowCount,
@@ -112,7 +117,7 @@ it("keeps full loading diagnostics behind a click and retries only the result pa
   await act(async () => disclosure.querySelector("summary")!.click());
   expect(getResultRows).toHaveBeenCalledOnce();
   await act(async () =>
-    [...host.querySelectorAll("button")]
+    [...header.querySelectorAll("button")]
       .find((b) => b.textContent === "Повторить загрузку")!
       .click(),
   );

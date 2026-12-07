@@ -474,6 +474,7 @@ function SqlColumn({
     window.addEventListener("miracle:reset-layout", reset);
     return () => window.removeEventListener("miracle:reset-layout", reset);
   }, [group]);
+  const [resultActionsTarget, setResultActionsTarget] = useState<HTMLSpanElement | null>(null);
   const [resultExpanded, setResultExpanded] = useState(true);
   const [resultMaximized, setResultMaximized] = useState(false);
   const [cursor, setCursor] = useState({ lineNumber: 1, column: 1 });
@@ -1667,12 +1668,12 @@ function SqlColumn({
                     <Table size={15} />
                     <strong>Результат</strong>
                     {result && (
-                      <span className="count-badge">
-                        {result.rowCount.toLocaleString("ru-RU")}
+                      <span className="result-dimensions" title="Строки × столбцы">
+                        {result.rowCount.toLocaleString("ru-RU")}×{result.columns.length.toLocaleString("ru-RU")}
                       </span>
                     )}
                   </span>
-                  <div>
+                  <div className="result-table-actions">
                     {activeRun && (
                       <span className={`run-status ${activeRun.status}`}>
                         {running ? (
@@ -1700,6 +1701,7 @@ function SqlColumn({
                         {!activeRun.batch && <QueryDuration run={activeRun} />}
                       </span>
                     )}
+                    <span className="result-table-actions-slot" ref={setResultActionsTarget} />
                     {result && (
                       <IconButton
                         label={
@@ -1795,6 +1797,7 @@ function SqlColumn({
                   <ResultTable
                     key={result.id}
                     result={result}
+                    actionsTarget={resultActionsTarget}
                     onNotify={p.onNotify}
                   />
                 ) : !p.connections.length ? (
