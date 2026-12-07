@@ -8,7 +8,8 @@ import { join } from "node:path";
 import { apiEngineFixture } from "./api-engine-fixture.js";
 import { chartSeriesColorKey } from "../src/shared/chart-appearance.js";
 import type { ChartSpec, ResultSet } from "../src/shared/types.js";
-const dataDir = mkdtempSync(join(tmpdir(), "miracle-api-"));
+const projectRoot = mkdtempSync(join(tmpdir(), "miracle-api-"));
+const dataDir = join(projectRoot, ".miracle");
 let fixture: Awaited<ReturnType<typeof apiEngineFixture>>;
 let app: FastifyInstance;
 let cookie = "",
@@ -33,6 +34,7 @@ async function request(method: any, url: string, payload?: any, v = false) {
 beforeAll(async () => {
   fixture = await apiEngineFixture();
   app = await buildApp({
+    projectRoot,
     dataDir,
     appOrigin: "http://127.0.0.1:5178",
     serveStatic: false,
@@ -49,7 +51,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await app?.close();
   await fixture?.close();
-  rmSync(dataDir, { recursive: true, force: true });
+  rmSync(projectRoot, { recursive: true, force: true });
 });
 it("shares export limits between sessions and rejects invalid replacements", async () => {
   const path = "/api/settings/query-exports";

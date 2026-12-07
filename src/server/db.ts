@@ -7,16 +7,33 @@ import {
   boardImagesSchema,
   agentQueryRunsSchema,
   projectSchema,
+  projectDocumentSchema,
   agentModelSettingsMigration,
 } from "./project-schema.js";
 const timestamp = "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))";
-export const WORKSPACE_SCHEMA_VERSION = 8;
+export const WORKSPACE_SCHEMA_VERSION = 10;
+// Schema 9 shipped exclusively in 0.12.0-beta.1 with an incompatible layout.
+export const isSupportedWorkspaceSchema = (version: number) =>
+  Number.isInteger(version) &&
+  version >= 1 &&
+  version <= WORKSPACE_SCHEMA_VERSION &&
+  version !== 9;
 const jsonFields = new Set(["source", "document", "columns", "rows", "batch"]);
 /** One prepared-statement connection owns the workspace until close. */
 export class Database {
   readonly sqlite: DatabaseSync;
   readonly path: string;
   private closed = false;
+  private commitEffects?: Set<() => void>;
+
+  get transactionId(): object | undefined {
+    return this.commitEffects;
+  }
+
+  afterCommit(effect: () => void) {
+    if (this.commitEffects) this.commitEffects.add(effect);
+    else effect();
+  }
   constructor(readonly dataDir: string) {
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     this.path = join(dataDir, "miracle.sqlite");
@@ -25,6 +42,14 @@ export class Database {
       this.sqlite.exec(
         "PRAGMA busy_timeout=0; PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT;",
       );
+      if (
+        Number(
+          this.sqlite.prepare("PRAGMA user_version").get()!.user_version,
+        ) === 9
+      )
+        throw new Error(
+          "Unsupported workspace schema 9 from Miracle 0.12.0-beta.1",
+        );
       this.sqlite.exec(
         "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;",
       );
@@ -73,14 +98,20 @@ export class Database {
   }
   transaction<T>(fn: () => T): T {
     this.sqlite.exec("BEGIN IMMEDIATE");
+    const effects = new Set<() => void>();
+    this.commitEffects = effects;
+    let value: T;
     try {
-      const value = fn();
+      value = fn();
       this.sqlite.exec("COMMIT");
-      return value;
     } catch (error) {
       this.sqlite.exec("ROLLBACK");
       throw error;
+    } finally {
+      this.commitEffects = undefined;
     }
+    for (const effect of effects) effect();
+    return value;
   }
   close() {
     if (!this.closed) {
@@ -89,14 +120,24 @@ export class Database {
     }
   }
 }
+export function validateDocumentSchema(db: Database) {
+  // A declared current version must include its native document bindings.
+  db.sqlite.prepare(
+    "SELECT id,kind,title,path,previous_path,checksum,raw_text,source_hash,pending FROM project_documents LIMIT 0",
+  );
+}
 export function migrate(db: Database, initialize?: () => void) {
   const version = Number(
     db.sqlite.prepare("PRAGMA user_version").get()!.user_version,
   );
+  if (version === 9)
+    throw new Error(
+      "Unsupported workspace schema 9 from Miracle 0.12.0-beta.1",
+    );
   if (version > WORKSPACE_SCHEMA_VERSION)
     throw new Error("Workspace schema is newer than this version of Miracle");
-  if (version === WORKSPACE_SCHEMA_VERSION) return;
-  if (version >= 4 && version <= 7) {
+  if (version === WORKSPACE_SCHEMA_VERSION) return validateDocumentSchema(db);
+  if (version >= 4 && version <= 8) {
     db.transaction(() => {
       if (version === 4)
         db.sqlite.exec(`
@@ -105,7 +146,9 @@ export function migrate(db: Database, initialize?: () => void) {
       `);
       if (version < 6) db.sqlite.exec(agentQueryRunsSchema);
       if (version < 7) db.sqlite.exec(agentModelSettingsMigration);
-      db.sqlite.exec(`${boardImagesSchema} PRAGMA user_version=8;`);
+      db.sqlite.exec(
+        `${boardImagesSchema} ${projectDocumentSchema} PRAGMA user_version=10;`,
+      );
     });
     return;
   }

@@ -15,6 +15,11 @@ import {
 import type { BoardDocument } from "../../shared/types.js";
 
 const targetSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("notebook"),
+    connectionId: z.uuid(),
+    id: z.string().min(1).max(4096).endsWith(".ipynb"),
+  }),
   z
     .object({ kind: z.enum(["editor", "query", "board"]), id: z.uuid() })
     .strict(),
@@ -78,6 +83,31 @@ export class EntityWork {
     ).rows[0];
     return row ? JSON.parse(row.payload).locks : [];
   }
+  // The same Jupyter Contents API can be open in several browser windows.
+  private readonly notebookServers = new Map<string, string>();
+  notebookConnections(id: string) {
+    const server = this.notebookServers.get(id);
+    return [...this.notebookServers]
+      .filter(([, key]) => key === server)
+      .map(([id]) => id);
+  }
+  registerNotebookConnection(id: string, server: string) {
+    this.notebookServers.set(id, server);
+    const peer = this.notebookConnections(id).find((alias) => alias !== id);
+    if (!peer) return;
+    this.store.atomic(() => {
+      const locks = this.held();
+      const aliases = locks.flatMap((lock) =>
+        lock.target.kind === "notebook" && lock.target.connectionId === peer
+          ? [{ ...lock, target: { ...lock.target, connectionId: id } }]
+          : [],
+      );
+      if (aliases.length)
+        this.store.publish("agent.work", undefined, {
+          locks: [...locks, ...aliases],
+        });
+    });
+  }
   snapshot(): AgentWorkSnapshot {
     return {
       revision: Number(
@@ -139,7 +169,16 @@ export class EntityWork {
     const add = (item: AgentWorkTarget) => result.set(agentWorkKey(item), item);
     target = this.canonical(target);
     add(target);
-    if (target.kind === "editor" || target.kind === "query") {
+    if (target.kind === "notebook") {
+      const connections = this.notebookConnections(target.connectionId);
+      if (validate && !connections.length)
+        throw failure(
+          404,
+          "Подключитесь к Jupyter заново.",
+          "ENTITY_NOT_FOUND",
+        );
+      for (const connectionId of connections) add({ ...target, connectionId });
+    } else if (target.kind === "editor" || target.kind === "query") {
       const editors = this.store.editors();
       const editor =
         target.kind === "editor"
@@ -321,6 +360,22 @@ export class EntityWork {
       if (JSON.stringify(locks) !== JSON.stringify(before))
         this.store.publish("agent.work", undefined, { locks });
       return this.snapshot();
+    });
+  }
+  releaseNotebookConnection(id: string) {
+    this.notebookServers.delete(id);
+    this.store.atomic(() => {
+      const before = this.held();
+      const locks = before.flatMap((lock) => {
+        if (lock.target.kind !== "notebook") return [lock];
+        if (lock.target.connectionId === id) return [];
+        const closedRoot = agentWorkKey({ ...lock.target, connectionId: id });
+        if (!lock.roots?.includes(closedRoot)) return [lock];
+        const roots = lock.roots.filter((key) => key !== closedRoot);
+        return roots.length ? [{ ...lock, roots }] : [];
+      });
+      if (JSON.stringify(locks) !== JSON.stringify(before))
+        this.store.publish("agent.work", undefined, { locks });
     });
   }
   releaseOwner(ownerId: string) {

@@ -32,6 +32,7 @@ export interface SqlWorkspaceProps {
   savedToOpen?: QueryDocument | null;
   fileToOpen?: ProjectTextFile | null;
   fileTargetColumn?: SqlColumnId;
+  savedTargetColumn?: SqlColumnId;
   searchNavigation?: TextSearchNavigationRequest | null;
   onSearchNavigationConsumed?: (requestId: string) => void;
   onFileConsumed?: () => void;

@@ -9,27 +9,18 @@ import {
 } from "react";
 import {
   ArrowClockwise,
-  CaretRight,
   ClockCounterClockwise,
-  Code,
   Database,
   MagnifyingGlass,
   Plus,
   TextAlignLeft,
   X,
 } from "@phosphor-icons/react";
-import type {
-  Connection,
-  QueryDocument,
-  QueryRun,
-  QuerySource,
-} from "../../shared/types";
+import type { Connection, QueryRun, QuerySource } from "../../shared/types";
 import { api } from "../api";
 import {
   findRelevantMatch,
-  nameRelevance,
   prepareSearchQuery,
-  rankSearchItems,
   relevanceScore,
 } from "../../shared/search-relevance";
 import { searchSnippet } from "../../shared/workspace-search";
@@ -37,9 +28,7 @@ import { ErrorBox, IconButton } from "./UI";
 import type { MetadataStore } from "../metadata-store";
 import SourceSchemaTree, { type ExplorerSourceView } from "./SourceSchemaTree";
 import SearchHighlight from "./SearchHighlight";
-import ProjectFileTree from "./ProjectFileTree";
-import { useAgentWorkLocks } from "../agents/useAgentWork";
-import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
+import ProjectFileTree, { type ProjectDocumentOpener } from "./ProjectFileTree";
 import { LOCAL_DUCKDB_ID } from "../../shared/local-duckdb";
 import type { ProjectTextFile } from "../../shared/project-files";
 import type {
@@ -56,7 +45,7 @@ export default function Explorer({
   metadata,
   sourceViews,
   onOpenConnections,
-  onOpenQuery,
+  onOpenDocument,
   onOpenSource,
   queryRevision,
   onNotify,
@@ -65,6 +54,7 @@ export default function Explorer({
   onOpenFile,
   onOpenFileBeside,
   remoteFiles,
+  revealNotebookMount,
   onMoveFile,
   onDeleteFile,
   fileRevision = 0,
@@ -76,7 +66,7 @@ export default function Explorer({
   metadata: MetadataStore;
   sourceViews?: Map<string, ExplorerSourceView>;
   onOpenConnections: () => void;
-  onOpenQuery: (q: QueryDocument) => void;
+  onOpenDocument?: ProjectDocumentOpener;
   onOpenSource: (q: QuerySource, run?: QueryRun) => void;
   queryRevision: number;
   onNotify: (m: string, t?: "error" | "success" | "info") => void;
@@ -84,12 +74,12 @@ export default function Explorer({
   workspaceId?: string;
   onOpenFile?: (file: ProjectTextFile) => void;
   onOpenFileBeside?: (file: ProjectTextFile) => void;
-  remoteFiles?: (filter: string) => ReactNode;
+  revealNotebookMount?: number;
+  remoteFiles?: (filter: string, level: number) => ReactNode;
   onMoveFile?: ProjectFileMover;
   onDeleteFile?: ProjectFileDeleter;
   fileRevision?: number;
 }) {
-  const workLocks = useAgentWorkLocks();
   const [filters, setFilters] = useState<Record<ExplorerKind, string>>({
     sources: "",
     queries: "",
@@ -102,9 +92,7 @@ export default function Explorer({
   const searchInput = useRef<HTMLInputElement>(null);
   const [fileActionsTarget, setFileActionsTarget] =
     useState<HTMLDivElement | null>(null);
-  const [queries, setQueries] = useState<QueryDocument[]>([]);
   const [treeRevision, setTreeRevision] = useState(0);
-  const [savedExpanded, setSavedExpanded] = useState(false);
   const [history, setHistory] = useState<QueryRun[]>([]);
   const localViews = useRef(new Map<string, ExplorerSourceView>());
   const views = sourceViews || localViews.current;
@@ -125,12 +113,13 @@ export default function Explorer({
       if (activeConnectionId) metadata.refresh(activeConnectionId);
       return;
     }
+    if (kind === "queries") {
+      setTreeRevision((value) => value + 1);
+      return;
+    }
     setLoading(true);
-    if (kind === "queries") setTreeRevision((value) => value + 1);
     setError(null);
     try {
-      if (kind === "queries")
-        setQueries(await api<QueryDocument[]>("/api/queries"));
       if (kind === "history")
         setHistory(await api<QueryRun[]>("/api/query-runs?limit=30"));
     } catch (e) {
@@ -143,18 +132,15 @@ export default function Explorer({
     if (source && kind === "sources") metadata.activate(source.id, source);
   }, [metadata, source, kind]);
   useEffect(() => {
-    if (kind === "sources") return;
+    if (kind !== "history") return;
     let valid = true;
     setLoading(true);
     setError(null);
-    const request =
-      kind === "queries"
-        ? api<QueryDocument[]>("/api/queries").then((items) => {
-            if (valid) setQueries(items);
-          })
-        : api<QueryRun[]>("/api/query-runs?limit=30").then((items) => {
-            if (valid) setHistory(items);
-          });
+    const request = api<QueryRun[]>("/api/query-runs?limit=30").then(
+      (items) => {
+        if (valid) setHistory(items);
+      },
+    );
     void request
       .catch((e: Error) => {
         if (valid) setError(e);
@@ -174,16 +160,6 @@ export default function Explorer({
         : "История запросов";
   const search = filter.trim();
   const query = useMemo(() => prepareSearchQuery(search), [search]);
-  const visibleQueries = useMemo(() => {
-    if (!search || kind !== "queries") return queries;
-    return rankSearchItems(queries, (item) => {
-      const body = findRelevantMatch(item.sql, query);
-      return Math.max(
-        relevanceScore(nameRelevance(item.name, query)),
-        body ? relevanceScore({ ...body, rank: 5 }) : 0,
-      );
-    }).map((hit) => hit.item);
-  }, [queries, query, search, kind]);
   const visibleHistory = useMemo(() => {
     if (!search || kind !== "history")
       return history.map((run) => ({ run, snippet: undefined }));
@@ -271,15 +247,11 @@ export default function Explorer({
         </div>
       </div>
       <div className="explorer-body">
-        {kind !== "sources" && error && (
+        {kind === "history" && error && (
           <ErrorBox
             className="explorer-error"
             error={error}
-            title={
-              kind === "queries"
-                ? "Не удалось загрузить сохранённые запросы."
-                : "Не удалось загрузить историю запросов."
-            }
+            title="Не удалось загрузить историю запросов."
             actions={
               <button type="button" className="text-button" onClick={reload}>
                 Повторить
@@ -335,66 +307,23 @@ export default function Explorer({
             )}
           </>
         )}
-        {kind === "queries" && (
-          <>
-            {onOpenFile && (
-              <ProjectFileTree
-                workspaceId={workspaceId}
-                filter={filter}
-                revision={treeRevision + fileRevision}
-                onOpenFile={onOpenFile}
-                onOpenFileBeside={onOpenFileBeside}
-                onOpenSource={onOpenSource}
-                onMoveFile={onMoveFile}
-                onDeleteFile={onDeleteFile}
-                onNotify={onNotify}
-                onClearFilter={() => setFilter("")}
-                actionsTarget={fileActionsTarget}
-              />
-            )}
-            {remoteFiles?.(filter)}
-            {queries.length > 0 && (
-              <button
-                type="button"
-                className="explorer-section-label project-saved-heading"
-                aria-expanded={savedExpanded || !!search}
-                onClick={() => setSavedExpanded((value) => !value)}
-              >
-                <CaretRight
-                  size={12}
-                  style={{
-                    transform:
-                      savedExpanded || search ? "rotate(90deg)" : undefined,
-                  }}
-                />
-                Сохранённые SQL <span>{queries.length}</span>
-              </button>
-            )}
-            {(savedExpanded || !!search) &&
-              visibleQueries.map((q) => (
-                <button
-                  key={q.id}
-                  className={`saved-query-item${workLocks.some((work) => work.target.kind === "query" && work.target.id === q.id) ? " agent-work-active" : ""}`}
-                  title={q.name.endsWith(".sql") ? q.name : q.name + ".sql"}
-                  onClick={() => onOpenQuery(q)}
-                >
-                  <Code size={15} />
-                  <span>
-                    <SearchHighlight
-                      text={q.name.endsWith(".sql") ? q.name : q.name + ".sql"}
-                      query={filter}
-                    />
-                  </span>
-                  <AgentWorkIndicator
-                    compact
-                    work={workLocks.find(
-                      (work) =>
-                        work.target.kind === "query" && work.target.id === q.id,
-                    )}
-                  />
-                </button>
-              ))}
-          </>
+        {kind === "queries" && onOpenFile && (
+          <ProjectFileTree
+            workspaceId={workspaceId}
+            filter={filter}
+            revision={treeRevision + fileRevision + queryRevision}
+            onOpenFile={onOpenFile}
+            onOpenFileBeside={onOpenFileBeside}
+            onOpenDocument={onOpenDocument}
+            remoteFiles={remoteFiles}
+            revealNotebookMount={revealNotebookMount}
+            onOpenSource={onOpenSource}
+            onMoveFile={onMoveFile}
+            onDeleteFile={onDeleteFile}
+            onNotify={onNotify}
+            onClearFilter={() => setFilter("")}
+            actionsTarget={fileActionsTarget}
+          />
         )}
         {kind === "history" && (
           <>

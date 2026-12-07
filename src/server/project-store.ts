@@ -62,6 +62,7 @@ export const profileFields = z.object({
 });
 
 export class ProjectStore {
+  documents?: import("./project-documents.js").ProjectDocuments;
   readonly events = new EventEmitter();
   readonly work = new EntityWork(this);
   private readonly trustDir: string;
@@ -94,6 +95,8 @@ export class ProjectStore {
     entityId: string | undefined,
     data: unknown,
   ): ProjectEvent {
+    if (entityId && (type === "queries.changed" || type === "board.updated" || type === "board.deleted"))
+      this.documents?.stage(entityId);
     const payload = JSON.stringify(data);
     const row = this.db.query(
       "INSERT INTO project_events(type,entity_id,payload) VALUES(?1,?2,?3) RETURNING id",
@@ -184,7 +187,13 @@ export class ProjectStore {
             "Идентификатор операции уже использован с другими данными",
             "MUTATION_CONFLICT",
           );
-        return JSON.parse(saved.response) as T;
+        const result = JSON.parse(saved.response);
+        if (scope.startsWith("query") || scope.startsWith("board")) {
+          // A receipt can predate an interrupted filesystem projection.
+          const entityId = result?.id ?? scope.split(":")[1];
+          if (entityId) this.documents?.retry(entityId);
+        }
+        return result as T;
       }
       const value = run();
       this.db.query(

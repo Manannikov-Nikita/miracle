@@ -1,0 +1,383 @@
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+  existsSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { buildApp } from "../src/server/app";
+
+let root: string;
+let app: Awaited<ReturnType<typeof buildApp>>;
+let headers: Record<string, string>;
+const host = "127.0.0.1:5182";
+async function open() {
+  app = await buildApp({
+    projectRoot: root,
+    dataDir: join(root, ".miracle"),
+    serveStatic: false,
+    appOrigin: "http://" + host,
+  });
+  const session = await app.inject({ url: "/api/session", headers: { host } });
+  headers = {
+    host,
+    origin: "http://" + host,
+    cookie: String(session.headers["set-cookie"]).split(";")[0],
+    "x-csrf-token": session.json().csrfToken,
+  };
+}
+async function request(
+  method: "GET" | "PUT" | "POST" | "PATCH" | "DELETE",
+  url: string,
+  payload?: Record<string, unknown>,
+  code?: number,
+) {
+  const response = await app.inject({ method, url, payload, headers });
+  if (code || response.statusCode >= 300)
+    expect(response.statusCode, response.body).toBe(code ?? 200);
+  return response.json();
+}
+beforeEach(async () => {
+  root = mkdtempSync(join(tmpdir(), "miracle-project-documents-"));
+  await open();
+});
+afterEach(async () => {
+  await app.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+it("creates editable board and slide files directly from the project tree", async () => {
+  for (const [kind, suffix] of [
+    ["board", ".board.json"],
+    ["presentation", ".presentation.json"],
+  ] as const) {
+    const file = await request("POST", "/api/project/file", {
+      directory: "",
+      name: "Draft" + suffix,
+    });
+    const parsed = JSON.parse(file.content);
+    expect(parsed.nodes).toEqual([]);
+    if (kind === "presentation") expect(parsed.slides).toHaveLength(1);
+    const opened = await request("POST", "/api/project/document/open", {
+      path: file.path,
+    });
+    expect(opened.document.kind).toBe(kind);
+    expect(
+      (await request("POST", "/api/project/document/open", { path: file.path }))
+        .document.id,
+    ).toBe(opened.document.id);
+  }
+});
+
+it("preserves ordinary files, imports native SQL edits, and follows folder changes, renames and deletion", async () => {
+  const connectionId = (await request("GET", "/api/connections"))[0].id;
+  mkdirSync(join(root, "queries"));
+  writeFileSync(join(root, "queries", "Costs.sql"), "existing file");
+  const saved = await request("POST", "/api/queries", {
+    name: "Costs",
+    connectionId,
+    sql: "select 51",
+  });
+  const path = "queries/Costs (2).sql";
+  expect(readFileSync(join(root, path), "utf8")).toBe("select 51");
+  expect(readFileSync(join(root, "queries/Costs.sql"), "utf8")).toBe(
+    "existing file",
+  );
+  const doc = { kind: "query", id: saved.id };
+  expect(
+    (await request("GET", "/api/project/tree?path=queries")).entries.find(
+      (e: { path: string }) => e.path === path,
+    ).document,
+  ).toEqual(doc);
+  expect(
+    (await request("GET", "/api/project/files?q=select%2051")).documents[path],
+  ).toEqual(doc);
+  writeFileSync(join(root, path), "select 73");
+  const read = await request("GET", "/api/queries/" + saved.id);
+  expect(read).toMatchObject({ sql: "select 73", revision: 2 });
+  await request("PATCH", "/api/queries/" + saved.id, {
+    name: "Costs",
+    connectionId,
+    sql: "select 90",
+    baseRevision: read.revision,
+  });
+  expect(readFileSync(join(root, path), "utf8")).toBe("select 90");
+  const folders = await request("GET", "/api/project/document-folders");
+  await request("PUT", "/api/project/document-folders", {
+    ...folders,
+    query: "analytics/queries",
+    notebook: "remote/lab",
+  });
+  expect(existsSync(join(root, path))).toBe(false);
+  const moved = "analytics/" + path;
+  expect(readFileSync(join(root, moved), "utf8")).toBe("select 90");
+  expect(readFileSync(join(root, "queries/Costs.sql"), "utf8")).toBe(
+    "existing file",
+  );
+  expect(
+    (await request("GET", "/api/project/tree?path=remote")).entries[0]
+      .folderKinds,
+  ).toEqual(["notebook"]);
+  await request("POST", "/api/project/file/move", {
+    path: moved,
+    directory: "",
+    name: "Net.sql",
+  });
+  expect((await request("GET", "/api/queries/" + saved.id)).name).toBe("Net");
+  expect(
+    (await request("GET", "/api/project/document?path=Net.sql")).document,
+  ).toEqual(doc);
+  const raw = await request("GET", "/api/project/file?path=Net.sql");
+  await request("PUT", "/api/project/file?path=Net.sql", {
+    baseRevision: raw.revision,
+    content: "select 91",
+  });
+  expect((await request("GET", "/api/queries/" + saved.id)).sql).toBe(
+    "select 91",
+  );
+  await request("DELETE", "/api/project/entry?path=Net.sql");
+  await request("GET", "/api/queries/" + saved.id, undefined, 404);
+});
+
+it("materializes legacy boards after upgrade, restores missing document files and validates disk edits", async () => {
+  const id = randomUUID();
+  const board = { schemaVersion: 1, nodes: [], edges: [] };
+  app.miracle.db.query(
+    "INSERT INTO boards(id,name,document) VALUES(?1,?2,?3)",
+    [id, "Legacy", board],
+  );
+  app.miracle.db.sqlite.exec(
+    "DROP TABLE project_documents; PRAGMA user_version=8",
+  );
+  await app.close();
+  await open();
+  const path = join(root, "boards", "Legacy.board.json");
+  expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(board);
+  expect((await request("GET", "/api/boards/" + id)).revision).toBe(1);
+  writeFileSync(
+    path,
+    JSON.stringify({ ...board, viewport: { x: 1, y: 2, zoom: 1 } }),
+  );
+  const read = await request("GET", "/api/boards/" + id);
+  expect(read.document.viewport.x).toBe(1);
+  expect(read.revision).toBe(2);
+  const presentation = await request("POST", "/api/boards", {
+    name: "Slides",
+    kind: "presentation",
+  });
+  expect(
+    JSON.parse(
+      readFileSync(
+        join(root, "presentations/Slides.presentation.json"),
+        "utf8",
+      ),
+    ),
+  ).toEqual(presentation.document);
+  await app.close();
+  rmSync(path);
+  await open();
+  expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(read.document);
+  writeFileSync(path, "bad JSON");
+  await request("GET", "/api/boards/" + id, undefined, 400);
+  expect(readFileSync(path, "utf8")).toBe("bad JSON");
+  expect(
+    app.miracle.db.query("SELECT revision FROM boards WHERE id=?1", [id])
+      .rows[0].revision,
+  ).toBe(2);
+});
+
+it("adopts a copied board only on explicit open and preserves its bytes on failed import", async () => {
+  const name = "Copied.board.json";
+  const source = '{ "schemaVersion": 1, "nodes": [], "edges": [] }';
+  writeFileSync(join(root, name), source);
+  const tree = await request("GET", "/api/project/tree");
+  expect(
+    tree.entries.find((r: { name: string }) => r.name === name).document,
+  ).toBeUndefined();
+  expect(await request("GET", "/api/boards")).toEqual([]);
+  const opened = await request("POST", "/api/project/document/open", {
+    path: name,
+  });
+  expect(opened.document.kind).toBe("board");
+  expect((await request("GET", "/api/boards/" + opened.document.id)).name).toBe(
+    "Copied",
+  );
+  expect(
+    (await request("POST", "/api/project/document/open", { path: name }))
+      .document,
+  ).toEqual(opened.document);
+  expect(readFileSync(join(root, name), "utf8")).toBe(source);
+  const inaccessible = JSON.stringify({
+    schemaVersion: 1,
+    edges: [],
+    nodes: [
+      {
+        id: "img",
+        type: "artifact",
+        position: { x: 1, y: 2 },
+        data: {
+          kind: "image",
+          title: "Missing",
+          image: {
+            id: "a".repeat(64),
+            mimeType: "image/png",
+            size: 67,
+            name: "missing.png",
+          },
+        },
+      },
+    ],
+  });
+  writeFileSync(join(root, "missing.board.json"), inaccessible);
+  expect(
+    (
+      await request(
+        "POST",
+        "/api/project/document/open",
+        { path: "missing.board.json" },
+        400,
+      )
+    ).error,
+  ).toMatch(/изображение.*не найдено/i);
+  expect(readFileSync(join(root, "missing.board.json"), "utf8")).toBe(
+    inaccessible,
+  );
+  expect(
+    (await request("GET", "/api/project/document?path=missing.board.json"))
+      .document,
+  ).toBeNull();
+  expect((await request("GET", "/api/boards")).length).toBe(1);
+});
+
+it("keeps a legacy ordinary file occupying a default folder name", async () => {
+  await app.close();
+  writeFileSync(join(root, "boards"), "keep");
+  await open();
+  const next = await request("GET", "/api/project/document-folders");
+  expect(next.board).toBe("boards (2)");
+  await request("POST", "/api/boards", { name: "First" });
+  expect(readFileSync(join(root, "boards"), "utf8")).toBe("keep");
+  expect(existsSync(join(root, next.board, "First.board.json"))).toBe(true);
+});
+
+it("replays an interrupted write independently and protects an externally changed destination", async () => {
+  const board = await request("POST", "/api/boards", { name: "Crash" });
+  const path = join(root, "boards/Crash.board.json");
+  const original = readFileSync(path, "utf8");
+  app.miracle.db.query(
+    "UPDATE project_documents SET pending=1,previous_path=path WHERE id=?1",
+    [board.id],
+  );
+  writeFileSync(path, "external conflict");
+  await app.close();
+  await open();
+  await request("GET", "/api/boards/" + board.id, undefined, 409);
+  await request(
+    "PATCH",
+    "/api/boards/" + board.id,
+    {
+      name: "Overwrite",
+      baseRevision: board.revision,
+      document: board.document,
+    },
+    409,
+  );
+  expect(readFileSync(path, "utf8")).toBe("external conflict");
+  expect(
+    app.miracle.db.query("SELECT revision FROM boards WHERE id=?1", [board.id])
+      .rows[0].revision,
+  ).toBe(board.revision);
+  await request("POST", "/api/boards", { name: "Other" });
+  expect(existsSync(join(root, "boards/Other.board.json"))).toBe(true);
+  writeFileSync(path, original);
+  expect((await request("GET", "/api/boards/" + board.id)).id).toBe(board.id);
+  expect(
+    app.miracle.db.query("SELECT pending FROM project_documents WHERE id=?1", [
+      board.id,
+    ]).rows[0].pending,
+  ).toBe(0);
+});
+
+it("retains the exact imported bytes through folder relocation, crash replay and missing-file recovery", async () => {
+  await request("GET", "/api/project/tree");
+  const path = "boards/Extension.board.json";
+  const raw =
+    '{\r\n"edges":[], "schemaVersion":1, "nodes":[], "vendor-data":{"key":"keep"}\r\n}\r\n';
+  writeFileSync(join(root, path), raw);
+  const { document } = await request("POST", "/api/project/document/open", {
+    path,
+  });
+  const folders = await request("GET", "/api/project/document-folders");
+  await request("PUT", "/api/project/document-folders", {
+    ...folders,
+    board: "analysis",
+  });
+  const moved = "analysis/Extension.board.json";
+  expect(readFileSync(join(root, moved), "utf8")).toBe(raw);
+  expect(existsSync(join(root, path))).toBe(false);
+  await request("POST", "/api/project/file/move", {
+    path: moved,
+    directory: "analysis",
+    name: "Other.board.json",
+  });
+  const renamed = "analysis/Other.board.json";
+  const finalPath = "analysis/Final.board.json";
+  const id = document.id;
+  app.miracle.db.query(
+    "UPDATE project_documents SET pending=1,previous_path=path,path=?2 WHERE id=?1",
+    [id, finalPath],
+  );
+  await app.close();
+  await open();
+  expect(existsSync(join(root, renamed))).toBe(false);
+  expect(readFileSync(join(root, finalPath), "utf8")).toBe(raw);
+  await app.close();
+  rmSync(join(root, finalPath));
+  await open();
+  expect(readFileSync(join(root, finalPath), "utf8")).toBe(raw);
+  expect(
+    (await request("GET", "/api/project/document?path=" + finalPath)).document
+      .id,
+  ).toBe(id);
+});
+
+it("restores case-distinct source names as separate files even when their bytes match", async () => {
+  const connectionId = (await request("GET", "/api/connections"))[0].id;
+  const first = await request("POST", "/api/queries", {
+    name: "First",
+    connectionId,
+    sql: "select 1",
+  });
+  const second = await request("POST", "/api/queries", {
+    name: "Second",
+    connectionId,
+    sql: "select 1",
+  });
+  app.miracle.db.query("UPDATE project_documents SET path=?2 WHERE id=?1", [
+    first.id,
+    "restored/Costs.sql",
+  ]);
+  app.miracle.db.query("UPDATE project_documents SET path=?2 WHERE id=?1", [
+    second.id,
+    "restored/costs.sql",
+  ]);
+  app.miracle.db.query(
+    "INSERT INTO app_settings(key,value) VALUES('project-documents-restored','1')",
+  );
+  await app.close();
+  await open();
+  const files = app.miracle.db.query(
+    "SELECT id,path FROM project_documents ORDER BY id",
+  ).rows;
+  expect(files).toHaveLength(2);
+  writeFileSync(join(root, files[0].path), "select 2");
+  expect(readFileSync(join(root, files[1].path), "utf8")).toBe("select 1");
+  expect((await request("GET", "/api/queries/" + files[0].id)).sql).toBe(
+    "select 2",
+  );
+});

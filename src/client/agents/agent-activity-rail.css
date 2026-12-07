@@ -1,38 +1,39 @@
-.agent-panel:has(.agent-activity-rail) {
-  --agent-rail-width: 56px;
-  width: calc(480px + var(--agent-rail-width));
-  display: grid;
-  grid-template-columns: var(--agent-rail-width) minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr);
-}
 .agent-main-pane {
+  container: agent-pane / inline-size;
   display: flex;
+  flex: 1;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
 }
-.agent-activity-rail {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
+.agent-composer-activity {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(80px, 1fr);
+  align-items: center;
   gap: 8px;
-  padding: 8px 4px;
-  min-height: 0;
-  border-right: 1px solid var(--agent-line);
-  background: var(--agent-bg);
+  margin-bottom: 5px;
+}
+.agent-composer-activity .agent-context-usage {
+  min-width: 0;
+  margin: 0;
+}
+.agent-composer-activity .agent-context-panel {
+  width: min(calc(150% + 4px), calc(100vw - 42px));
+}
+.agent-activity-rail,
+.agent-rail-content,
+.agent-rail-summary {
+  display: flex;
+  align-items: center;
+  min-width: 0;
 }
 .agent-rail-content {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  gap: 12px;
-  min-width: 0;
-  min-height: 0;
+  width: 100%;
+  gap: 2px;
 }
 .agent-rail-summary {
-  display: grid;
   flex: none;
-  gap: 4px;
+  gap: 2px;
 }
 .agent-rail-counter,
 .agent-rail-run {
@@ -41,9 +42,9 @@
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 100%;
-  min-height: 40px;
-  padding: 4px 0;
+  width: 28px;
+  height: 28px;
+  padding: 0;
   border: 0;
   border-radius: 8px;
   background: transparent;
@@ -76,14 +77,11 @@
 }
 .agent-rail-rings {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  gap: 2px;
   min-width: 0;
-  min-height: 0;
-  overflow-x: hidden;
-  overflow-y: auto;
+  overflow-x: auto;
+  overflow-y: hidden;
   overscroll-behavior: contain;
-  /* The narrow icon rail must not lose ring width to a scrollbar gutter. */
   scrollbar-width: none;
 }
 .agent-rail-rings::-webkit-scrollbar {
@@ -158,7 +156,7 @@
 .agent-rail-details {
   position: absolute;
   z-index: 3;
-  inset: 12px 12px 12px calc(var(--agent-rail-width) + 12px);
+  inset: 12px;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -267,44 +265,53 @@
     animation: none;
   }
 }
-@media (max-width: 620px) {
-  .agent-panel:has(.agent-activity-rail) {
-    inset: 8px 8px 76px;
-    width: auto;
-    max-width: none;
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
-  }
-  .agent-activity-rail {
-    flex-direction: row;
-    align-items: center;
-    gap: 4px;
-    padding: 4px;
-    border-right: 0;
-    border-bottom: 1px solid var(--agent-line);
-  }
-  .agent-rail-content {
-    flex-direction: row;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-  }
-  .agent-rail-summary {
-    display: flex;
-    flex: none;
+
+.agent-rail-run .agent-run-ring,
+.agent-rail-run .agent-run-ring > svg {
+  width: 26px;
+  height: 26px;
+  flex-basis: 26px;
+}
+
+@container agent-pane (max-width: 290px) {
+  .agent-composer-activity {
+    grid-template-columns: minmax(0, 1fr) 60px;
     gap: 4px;
   }
-  .agent-rail-counter,
-  .agent-rail-run {
-    width: 40px;
-    padding: 0;
+  .agent-context-summary > span:first-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .agent-rail-rings {
-    flex-direction: row;
-    overflow-x: auto;
-    overflow-y: hidden;
+  .agent-context-trigger-total {
+    display: none;
   }
-  .agent-rail-details {
-    inset: 56px 8px 8px;
+  .agent-composer-activity .agent-context-panel {
+    width: calc(100cqw - 24px);
+  }
+  .agent-composer-toolbar {
+    flex-wrap: wrap;
+    gap: 2px;
+  }
+  .agent-composer-zone .agent-composer-model {
+    width: 100%;
+  }
+}
+
+@container agent-pane (max-width: 190px) {
+  .agent-context-summary > svg {
+    display: none;
+  }
+  .agent-composer-zone .agent-composer-model {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0 2px;
+  }
+  .agent-composer-model .agent-profile-button {
+    grid-column: 1;
+  }
+  .agent-composer-model .agent-send {
+    grid-column: 2;
+    grid-row: 1 / 3;
   }
 }

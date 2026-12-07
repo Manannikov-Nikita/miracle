@@ -9,6 +9,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
+import { JupyterService } from "../src/server/jupyter-service.js";
 import { buildApp } from "../src/server/app.js";
 
 const dirs: string[] = [];
@@ -354,7 +355,7 @@ it("migrates existing chats with manual approvals and preserves the preference o
   // Recreate the actual version-four shape, including removal of later SQL
   // ownership storage and per-chat model settings.
   db.sqlite.exec(
-    "DROP TABLE IF EXISTS agent_query_runs; DROP TABLE IF EXISTS agent_images; PRAGMA user_version=4",
+    "DROP TABLE IF EXISTS project_documents; DROP TABLE IF EXISTS agent_query_runs; DROP TABLE IF EXISTS agent_images; PRAGMA user_version=4",
   );
   await s.app.close();
   const migrated = await open(s.root);
@@ -731,4 +732,77 @@ it("starts a fresh native session with transcript when the saved session is miss
   expect(
     wire.find((m) => m.method === "turn/start").params.input[0].text,
   ).toContain("Previous task completed: ORBIT");
+});
+
+it("reopens a saved Jupyter profile after restart using only its ID and protects stored tokens", async () => {
+  const s = await open();
+  const url = "/api/jupyter/profiles";
+  const { name, ...target } = {
+    name: "Analysis",
+    sshHost: "analysis",
+    sshPort: 2322,
+    baseUrl: "https://jupyter.example/user/analysis/",
+  };
+  const token = "test-jupyter-profile-secret";
+  expect((await s.request("GET", url)).json()).toEqual([]);
+  const created = await s.request("POST", url, { name, ...target, token });
+  expect(created.statusCode).toBe(200);
+  const profile = created.json();
+  expect(profile).toEqual({
+    id: expect.any(String),
+    name,
+    ...target,
+    hasToken: true,
+  });
+  const stored = s.app.miracle.db.query(
+    "SELECT value FROM app_settings WHERE key=?1",
+    ["jupyter-profile:" + profile.id],
+  ).rows[0].value;
+  expect(stored).not.toContain(token);
+  expect(stored).not.toContain(target.sshHost);
+  await s.app.close();
+
+  const reopened = await open(s.root);
+  expect((await reopened.request("GET", url)).json()).toEqual([profile]);
+  const item = url + "/" + profile.id;
+  const connect = vi
+    .spyOn(JupyterService.prototype, "connect")
+    .mockResolvedValue({ id: "live-session", kernels: [] });
+  try {
+    expect(
+      (
+        await reopened.request("PUT", item, { name: "Renamed", ...target })
+      ).json(),
+    ).toMatchObject({ name: "Renamed", hasToken: true });
+    expect((await reopened.request("POST", item + "/connect")).json()).toEqual({
+      id: "live-session",
+      kernels: [],
+    });
+    expect(connect).toHaveBeenLastCalledWith({ ...target, token });
+    expect(
+      (
+        await reopened.request("PUT", item, {
+          name,
+          ...target,
+          sshHost: "other",
+        })
+      ).statusCode,
+    ).toBe(400);
+    expect(
+      (
+        await reopened.request("PUT", item, { name, ...target, token: "" })
+      ).json().hasToken,
+    ).toBe(false);
+    expect((await reopened.request("POST", item + "/connect")).statusCode).toBe(
+      200,
+    );
+    expect(connect).toHaveBeenLastCalledWith({ ...target, token: "" });
+    expect((await reopened.request("DELETE", item)).statusCode).toBe(200);
+    expect((await reopened.request("GET", url)).json()).toEqual([]);
+    expect((await reopened.request("POST", item + "/connect")).statusCode).toBe(
+      404,
+    );
+  } finally {
+    connect.mockRestore();
+  }
 });

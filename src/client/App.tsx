@@ -15,7 +15,9 @@ import type {
   QueryRun,
   ResultSet,
 } from "../shared/types";
-import type { ProjectTextFile } from "../shared/project-files";
+import { catalogDragType, readCatalogDrag, type CatalogFile } from "./catalog-drag";
+import { LOCAL_DUCKDB_ID, localTableSql } from "../shared/local-duckdb";
+import type { ProjectDocumentRef, ProjectTextFile } from "../shared/project-files";
 import type {
   ProjectFileDeleter,
   ProjectFileMover,
@@ -64,8 +66,8 @@ import ProjectGitButton, {
 import ExplorerPanel from "./components/ExplorerPanel";
 import { type NotebookDirectoryListing } from "./jupyter/notebook-search";
 import type { NotebookSearchNavigation } from "../shared/workspace-search";
+import { useJupyterProfiles } from "./jupyter/useJupyterProfiles";
 import { useNotebookTabs } from "./jupyter/useNotebookTabs";
-import { JupyterConnectionDialog } from "./jupyter/JupyterConnectionDialog";
 import { JupyterProjectSync } from "./jupyter/JupyterProjectSync";
 import { JupyterDirectory } from "./jupyter/JupyterDirectory";
 import { NotebookPane } from "./jupyter/NotebookPane";
@@ -107,7 +109,8 @@ const isCanvasPane = (pane: Pane) =>
 export default function App() {
   const agentComposer = useRef<{ open: () => void }>(null);
   const [workspaceId, setWorkspaceId] = useState("");
-  const notebooks = useNotebookTabs(workspaceId);
+  const jupyterProfiles = useJupyterProfiles(workspaceId);
+  const notebooks = useNotebookTabs(workspaceId, jupyterProfiles.ready ? jupyterProfiles.profiles : undefined);
   const [lastEditor, setLastEditor] = useState<EditorGroup>(0);
   const selectedNotebook = notebooks.selected;
   const jupyter = notebooks.workspace(selectedNotebook[lastEditor]);
@@ -121,6 +124,7 @@ export default function App() {
         name: editor?.document?.name ?? path.split("/").pop() ?? path,
         dirty: !!editor?.dirty,
         busy: !!editor?.busy,
+        work: editor?.agentWork,
       };
     },
   );
@@ -154,7 +158,7 @@ export default function App() {
     };
     return [host(), host()] as const;
   });
-  const remote = useJupyterFileTabs(workspaceId, jupyter.connection?.id);
+  const remote = useJupyterFileTabs(workspaceId, jupyter.connection);
   const [activeRemote, setActiveRemote] = useState<
     [string | null, string | null]
   >([null, null]);
@@ -238,7 +242,6 @@ export default function App() {
       notebooks.editors,
     ],
   );
-  const [jupyterDialog, setJupyterDialog] = useState(false);
   function selectNotebook(group: EditorGroup, show: boolean) {
     selectRemote(group, null);
     setNotebookShown((previous) => {
@@ -282,6 +285,8 @@ export default function App() {
   const [savedToOpen, setSavedToOpen] = useState<QueryDocument | null>(null);
   const [fileToOpen, setFileToOpen] = useState<ProjectTextFile | null>(null);
   const [fileTargetColumn, setFileTargetColumn] = useState<EditorGroup>();
+  const [revealNotebookMount, setRevealNotebookMount] = useState(0);
+  const [savedTargetColumn, setSavedTargetColumn] = useState<EditorGroup>();
   const [fileRevision, setFileRevision] = useState(0);
   const fileMover = useRef<ProjectFileMover | null>(null);
   const registerFileMover = useCallback((move: ProjectFileMover | null) => {
@@ -314,6 +319,17 @@ export default function App() {
     () => setFileRevision((value) => value + 1),
     [],
   );
+  useEffect(() => {
+    window.addEventListener(
+      "miracle:project-folders-changed",
+      projectFilesChanged,
+    );
+    return () =>
+      window.removeEventListener(
+        "miracle:project-folders-changed",
+        projectFilesChanged,
+      );
+  }, [projectFilesChanged]);
   const [incomingResult, setIncomingResult] = useState<{
     result: ResultSet;
     documentId?: string;
@@ -617,6 +633,7 @@ export default function App() {
     showEditor(target, false, true);
   }
   function showJupyterDirectory() {
+    setRevealNotebookMount((sequence) => sequence + 1);
     setExplorer("queries");
     setExplorerDrawer(narrow);
   }
@@ -740,11 +757,120 @@ export default function App() {
       dockChat(false);
     else setPaneVisibility(pane, false);
   }
+  type DropPlacement = { pane: Pane; edge?: "left" | "right" };
+  async function openManagedDocument(
+    doc: ProjectDocumentRef,
+    target: EditorGroup,
+    explicit: boolean,
+    signal: AbortSignal,
+    placement?: DropPlacement,
+  ) {
+    if (doc.kind !== "query") {
+      await canvases.open(doc.kind, doc.id, signal, placement);
+      setExplorerDrawer(false);
+      return;
+    }
+    const query = await api<QueryDocument>(
+      `/api/queries/${encodeURIComponent(doc.id)}`,
+      { signal },
+    );
+    signal.throwIfAborted();
+    setSavedTargetColumn(explicit ? target : undefined);
+    setSavedToOpen(query);
+    showEditor(target, false, explicit && !placement);
+  }
+
+  const catalogRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => catalogRequest.current?.abort(), [workspaceId]);
+  async function dropCatalogFile(file: CatalogFile, placement?: DropPlacement) {
+    catalogRequest.current?.abort();
+    const controller = new AbortController();
+    catalogRequest.current = controller;
+    const { signal } = controller;
+    const pane = placement?.pane;
+    const editor = pane && panesInTabGroup(paneView, pane).find(isEditorPane);
+    const opposite = visiblePanes.find((candidate) => candidate !== pane);
+    const otherEditor =
+      opposite && panesInTabGroup(paneView, opposite).find(isEditorPane);
+    const group = editor
+      ? editor === "sql"
+        ? 0
+        : 1
+      : otherEditor === "sql"
+        ? 1
+        : otherEditor === "secondary"
+          ? 0
+          : lastEditor;
+    const target = editor && placement?.edge ? otherGroup(group) : group;
+    try {
+      if (file.kind === "project") {
+        const path = encodeURIComponent(file.path);
+        const { document } = await api<{ document: ProjectDocumentRef | null }>(
+          "/api/project/document/open",
+          {
+            method: "POST",
+            body: JSON.stringify({ path: file.path }),
+            signal,
+          },
+        );
+        signal.throwIfAborted();
+        if (document) {
+          await openManagedDocument(document, target, true, signal, placement);
+          if (document.kind !== "query") return;
+        } else if (
+          file.path.startsWith("exports/") &&
+          /\.parquet$/i.test(file.path)
+        ) {
+          const table = await api<{ schema: string; name: string }>(
+            `/api/connections/${LOCAL_DUCKDB_ID}/local-table?path=${path}`,
+            { signal },
+          );
+          signal.throwIfAborted();
+          setSourceToOpen({
+            source: {
+              connectionId: LOCAL_DUCKDB_ID,
+              sql: localTableSql(table),
+            },
+          });
+          showEditor(target, false);
+        } else {
+          const text = await api<ProjectTextFile>(
+            `/api/project/file?path=${path}`,
+            { signal },
+          );
+          signal.throwIfAborted();
+          setFileTargetColumn(target);
+          setFileToOpen(text);
+          showEditor(target, false);
+        }
+      } else {
+        if (file.connectionId !== jupyter.connection?.id) return;
+        if (file.kind === "notebook") moveNotebook(file.path, target);
+        else openRemoteFile(file, target);
+      }
+      if (placement)
+        setPaneView((view) =>
+          placePaneTab(
+            view,
+            editorPanes[target],
+            placement.pane,
+            placement.edge,
+          ),
+        );
+    } catch (error) {
+      if (!signal.aborted) notify((error as Error).message, "error");
+    }
+  }
   function onColumnDrop(
     data: DataTransfer,
     pane: Pane,
     edge?: "left" | "right",
   ) {
+    if (data.types.includes(catalogDragType)) {
+      const file = readCatalogDrag(data, workspaceId);
+      if (file) void dropCatalogFile(file, { pane, edge });
+      return;
+    }
     if (data.types.includes(columnDragType)) {
       const source = data.getData(columnDragType);
       if (source !== pane && visiblePanes.some((item) => item === source))
@@ -902,6 +1028,7 @@ export default function App() {
                 name={item.name}
                 dirty={item.dirty}
                 busy={item.busy}
+                work={item.work}
                 active={
                   pane === tab &&
                   notebookActive(column) &&
@@ -1075,9 +1202,9 @@ export default function App() {
       })}
       <JupyterProjectSync
         workspace={jupyter}
-        otherWorkspaces={[...notebooks.editors.values()].filter(
-          (editor) => editor.document?.path !== jupyter.document?.path,
-        )}
+        otherWorkspaces={[...notebooks.editors.entries()]
+          .filter(([path]) => path !== selectedNotebook[lastEditor])
+          .map(([, editor]) => editor)}
         visible={
           notebookActive(lastEditor) &&
           visiblePanes.includes(editorPanes[lastEditor])
@@ -1096,7 +1223,9 @@ export default function App() {
               isCanvasSlot(pane) ? (canvases.activeKind(pane) ?? []) : [],
             )}
             explorer={narrow && !explorerDrawer ? null : explorer}
-            connectionCount={connections.length}
+            connectionCount={
+              connections.length + jupyterProfiles.profiles.length
+            }
             gitControl={
               <ProjectGitButton
                 workspaceId={workspaceId}
@@ -1170,11 +1299,21 @@ export default function App() {
                 metadata={metadata}
                 sourceViews={sourceViews}
                 onOpenConnections={() => setConnectionsOpen(true)}
-                onOpenQuery={(q) => {
-                  setExplorerDrawer(false);
-                  setSavedToOpen(q);
-                  showSql();
-                }}
+                revealNotebookMount={revealNotebookMount}
+                onOpenDocument={(document, beside, signal) =>
+                  openManagedDocument(
+                    document,
+                    beside ? otherGroup(lastEditor) : lastEditor,
+                    beside,
+                    signal,
+                    beside && document.kind !== "query" && visiblePanes.length
+                      ? {
+                          pane: visiblePanes[1] ?? visiblePanes[0],
+                          edge: visiblePanes[1] ? undefined : "right",
+                        }
+                      : undefined,
+                  )
+                }
                 onOpenFile={(file) => {
                   setExplorerDrawer(false);
                   setFileTargetColumn(undefined);
@@ -1187,12 +1326,14 @@ export default function App() {
                   setFileToOpen(file);
                   openSqlBeside(target);
                 }}
-                remoteFiles={(filter) => (
+                remoteFiles={(filter, level) => (
                   <JupyterDirectory
                     key={jupyter.connection?.id ?? "disconnected"}
                     workspace={jupyter}
+                    workspaceId={workspaceId}
+                    level={level}
                     filter={filter}
-                    onConnect={() => setJupyterDialog(true)}
+                    onConnect={() => setConnectionsOpen(true)}
                     onDisconnect={() => remote.disconnect(jupyter.disconnect)}
                     onOpened={showNotebook}
                     onCreateNotebook={createNotebook}
@@ -1228,10 +1369,20 @@ export default function App() {
                 className="workbench-empty"
                 role="status"
                 onDragOver={(event) => {
-                  if (event.dataTransfer.types.includes(paneTabDragType))
+                  if (
+                    [paneTabDragType, catalogDragType].some((type) =>
+                      event.dataTransfer.types.includes(type),
+                    )
+                  )
                     event.preventDefault();
                 }}
                 onDrop={(event) => {
+                  const file = readCatalogDrag(event.dataTransfer, workspaceId);
+                  if (file) {
+                    event.preventDefault();
+                    void dropCatalogFile(file);
+                    return;
+                  }
                   const pane = PANE_ORDER.find(
                     (p) => p === event.dataTransfer.getData(paneTabDragType),
                   );
@@ -1439,6 +1590,7 @@ export default function App() {
                                       metadata={metadata}
                                       sourceToOpen={sourceToOpen}
                                       savedToOpen={savedToOpen}
+                                      savedTargetColumn={savedTargetColumn}
                                       fileToOpen={fileToOpen}
                                       fileTargetColumn={fileTargetColumn}
                                       searchNavigation={searchNavigation}
@@ -1460,9 +1612,10 @@ export default function App() {
                                       onSourceConsumed={() =>
                                         setSourceToOpen(null)
                                       }
-                                      onSavedConsumed={() =>
-                                        setSavedToOpen(null)
-                                      }
+                                      onSavedConsumed={() => {
+                                        setSavedToOpen(null);
+                                        setSavedTargetColumn(undefined);
+                                      }}
                                       onQueriesChanged={() =>
                                         setQueryRevision((r) => r + 1)
                                       }
@@ -1531,21 +1684,13 @@ export default function App() {
             </div>
           </main>
         </div>
-        {jupyterDialog && (
-          <JupyterConnectionDialog
-            workspace={jupyter}
-            onClose={() => setJupyterDialog(false)}
-            onConnected={() => {
-              setJupyterDialog(false);
-              showJupyterDirectory();
-            }}
-          />
-        )}
         <Connections
-          onJupyter={() => {
+          key={workspaceId}
+          jupyter={jupyter}
+          savedJupyter={jupyterProfiles}
+          onJupyterOpened={() => {
             setConnectionsOpen(false);
-            if (jupyter.connection) showJupyterDirectory();
-            else setJupyterDialog(true);
+            showJupyterDirectory();
           }}
           open={connectionsOpen}
           onClose={() => setConnectionsOpen(false)}
@@ -1647,7 +1792,7 @@ function QueryEvents({ onChanged }: { onChanged: () => void }) {
   useEffect(
     () =>
       sync?.subscribe((event) => {
-        if (event.type === "queries.changed") callback.current();
+        if (["queries.changed", "board.updated", "board.deleted", "project.folders.changed"].includes(event.type)) callback.current();
       }),
     [sync],
   );

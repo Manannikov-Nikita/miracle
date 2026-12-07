@@ -121,8 +121,13 @@ function legacySix(path: string) {
   `);
   return db;
 }
-function legacySeven(path: string) {
+function legacyEight(path: string) {
   const db = fresh(path);
+  db.sqlite.exec("DROP TABLE project_documents; PRAGMA user_version=8;");
+  return db;
+}
+function legacySeven(path: string) {
+  const db = legacyEight(path);
   db.sqlite.exec("DROP TABLE board_images; PRAGMA user_version=7;");
   return db;
 }
@@ -195,6 +200,38 @@ describe("date batch storage migration", () => {
       ).toThrow();
     },
   );
+  it("rejects the incompatible schema 9 beta before migration, backup or restore", async () => {
+    const root = makeRoot(),
+      path = join(root, "beta");
+    const db = legacyEight(path);
+    db.sqlite.exec("PRAGMA user_version=9");
+    expect(() => migrate(db)).toThrow(/beta/i);
+    expect(version(db)).toBe(9);
+    expect(
+      db.query("SELECT name FROM sqlite_schema WHERE name='project_documents'")
+        .rowCount,
+    ).toBe(0);
+    db.close();
+    const backup = join(root, "beta-backup");
+    await expect(backupWorkspace(path, backup)).rejects.toThrow(
+      /unsupported.*workspace/i,
+    );
+    expect(existsSync(backup)).toBe(false);
+    const stable = join(root, "stable");
+    fresh(stable).close();
+    await backupWorkspace(stable, backup);
+    const manifestPath = join(backup, "manifest.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    writeFileSync(
+      manifestPath,
+      JSON.stringify({ ...manifest, schemaVersion: 9 }),
+    );
+    const destination = join(root, "recovered");
+    await expect(restoreWorkspace(backup, destination)).rejects.toThrow(
+      /Unsupported backup/,
+    );
+    expect(existsSync(destination)).toBe(false);
+  });
   it("initializes the new schema and encryption sentinel atomically", () => {
     const path = makeRoot();
     const db = fresh(path);
@@ -251,7 +288,7 @@ describe("date batch storage migration", () => {
 });
 
 describe("versioned workspace backups", () => {
-  it.each([1, 2, 3, 4, 5, 6, 7, 8])(
+  it.each([1, 2, 3, 4, 5, 6, 7, 8, 10])(
     "preserves version %i on backup/restore, then permits upgrading old backups",
     async (schemaVersion) => {
       const root = makeRoot();
@@ -271,7 +308,9 @@ describe("versioned workspace backups", () => {
                     ? legacySix(path)
                     : schemaVersion === 7
                       ? legacySeven(path)
-                      : fresh(path);
+                      : schemaVersion === 8
+                        ? legacyEight(path)
+                        : fresh(path);
       if (schemaVersion >= 2)
         db.query(
           "INSERT INTO query_runs(id,status,source,batch) VALUES('batch','interrupted','{}',?1)",

@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type TextareaHTMLAttributes,
 } from "react";
 import { PencilSimple, Play, Plus } from "@phosphor-icons/react";
 import { EditorView } from "@codemirror/view";
@@ -16,6 +17,7 @@ import {
 import { IconButton, Modal, Spinner } from "../components/UI";
 import { NotebookOutputs } from "./NotebookOutputs";
 import { NotebookKernelToolbar } from "./NotebookKernelToolbar";
+import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
 import { NotebookMarkdown } from "./NotebookMarkdown";
 import { PythonCellEditor } from "./PythonCellEditor";
 import { sourceText, type NotebookWorkspace } from "./useJupyterNotebook";
@@ -78,6 +80,12 @@ export function NotebookPane({
             workspace={workspace}
             onHelp={openHelp}
           />
+          {workspace.agentWork && (
+            <p className="jupyter-notice">
+              <AgentWorkIndicator work={workspace.agentWork} /> · Редактирование
+              приостановлено.
+            </p>
+          )}
           {readOnly && (
             <p className="jupyter-notice">Ноутбук открыт только для чтения.</p>
           )}
@@ -156,6 +164,31 @@ interface NotebookCellsProps {
 
 type ClipboardCommand = "copy" | "cut" | "pasteBefore" | "pasteAfter";
 
+function NotebookTextarea(props: TextareaHTMLAttributes<HTMLTextAreaElement>) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const field = ref.current;
+    if (!field || globalThis.CSS?.supports?.("field-sizing", "content")) return;
+    function fit() {
+      if (!field) return;
+      field.style.height = "auto";
+      field.style.height = field.scrollHeight + "px";
+    }
+    fit();
+    const parent = field.parentElement;
+    if (!parent || typeof ResizeObserver === "undefined") return;
+    let width = parent.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (width === parent.clientWidth) return;
+      width = parent.clientWidth;
+      fit();
+    });
+    observer.observe(parent);
+    return () => observer.disconnect();
+  }, [props.value]);
+  return <textarea {...props} ref={ref} />;
+}
+
 function NotebookCells({
   workspace,
   onHelp,
@@ -195,7 +228,8 @@ function NotebookCells({
     connectionId: workspace.connection!.id,
     onOpen: openLinkedNotebook,
   };
-  const writable = !workspace.busy && notebook.writable !== false;
+  const writable =
+    !workspace.busy && !workspace.agentWork && notebook.writable !== false;
 
   const lastSearch = useRef("");
   useEffect(() => {
@@ -267,7 +301,7 @@ function NotebookCells({
   async function run(index: number, mode: RunCellMode) {
     const current = latest.current;
     const cell = current.document?.content.cells[index];
-    if (!cell || current.busy) return;
+    if (!cell || current.busy || current.agentWork) return;
     const origin = group.current?.querySelector<HTMLElement>(
       '[data-cell-index="' + index + '"]',
     );
@@ -576,7 +610,11 @@ function NotebookCells({
                   </code>
                   <IconButton
                     label={"Выполнить ячейку " + (index + 1)}
-                    disabled={!!workspace.busy || !workspace.kernelName}
+                    disabled={
+                      !!workspace.busy ||
+                      !!workspace.agentWork ||
+                      !workspace.kernelName
+                    }
                     onClick={() => void run(index, "stay")}
                   >
                     {workspace.runningCell === index ? (
@@ -625,11 +663,11 @@ function NotebookCells({
                 {...markdownLocation}
               />
             ) : (
-              <textarea
+              <NotebookTextarea
                 aria-label={"Исходный текст ячейки " + (index + 1)}
                 spellCheck={false}
                 readOnly={!writable}
-                rows={Math.min(18, Math.max(2, source.split("\n").length))}
+                rows={2}
                 value={source}
                 onChange={(event) =>
                   workspace.editCell(index, event.target.value)
@@ -666,7 +704,7 @@ function NotebookCells({
         <button
           type="button"
           className="button small jupyter-add-cell"
-          disabled={!!workspace.busy}
+          disabled={!writable}
           onClick={() => insert(cells.length, true)}
         >
           <Plus size={14} /> Ячейка Python

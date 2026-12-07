@@ -11,7 +11,15 @@ import {
   type MetadataStore,
 } from "../src/client/metadata-store";
 
-vi.mock("../src/client/api", () => ({ api: vi.fn(async () => []) }));
+vi.mock("../src/client/api", () => ({
+  api: vi.fn(async (path: string) =>
+    path.startsWith("/api/project/tree")
+      ? { path: "", entries: [], truncated: false }
+      : path.startsWith("/api/project/files")
+        ? { files: [], truncated: false }
+        : [],
+  ),
+}));
 
 const connections: Connection[] = ["a", "b"].map((id) => ({
   id,
@@ -97,7 +105,7 @@ describe("schema explorer", () => {
           metadata: realStore || store,
           sourceViews: views,
           onOpenConnections() {},
-          onOpenQuery() {},
+          onOpenFile() {},
           onOpenSource() {},
           queryRevision: 0,
           onNotify() {},
@@ -240,6 +248,12 @@ describe("schema explorer", () => {
           details: "SQLITE_IOERR: workspace metadata read failed",
         }),
       );
+      if (kind === "queries")
+        vi.mocked(api).mockResolvedValueOnce({
+          path: "",
+          entries: [],
+          truncated: false,
+        });
       await render(kind);
       const alert = container.querySelector('[role="alert"]')!;
       const details = alert.querySelector<HTMLDetailsElement>("details");
@@ -249,7 +263,7 @@ describe("schema explorer", () => {
         "SQLITE_IOERR: workspace metadata read failed",
       );
       expect(alert.querySelector(".error-title")?.textContent).toContain(
-        kind === "queries" ? "сохранённые запросы" : "историю",
+        kind === "queries" ? "каталог" : "историю",
       );
       await act(async () => alert.querySelector("button")!.click());
       expect(container.querySelector('[role="alert"]')).toBeNull();

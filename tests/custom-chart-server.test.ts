@@ -73,14 +73,15 @@ function tableSnapshot(columns: Column[], rows: Cell[][]) {
 beforeEach(async () => {
   directory = mkdtempSync(join(tmpdir(), "miracle-custom-server-"));
   app = await buildApp({
-    dataDir: directory,
+    projectRoot: directory,
+    dataDir: join(directory, ".miracle"),
     serveStatic: false,
     appOrigin: "http://127.0.0.1:5178",
   });
   db = app.miracle.db;
   store = new ProjectStore(db, new SecretBox(Buffer.alloc(32, 1)), {
     projectRoot: directory,
-    dataDir: directory,
+    dataDir: join(directory, ".miracle"),
     workspaceId: randomUUID(),
     instanceId: randomUUID(),
   });

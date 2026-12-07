@@ -1,5 +1,7 @@
 import { localDuckDBConnection, localTableForPath } from "./local-duckdb.js";
 import { CHART_POINT_LIMIT } from "../shared/chart-appearance.js";
+import { registerJupyterProfiles } from "./jupyter-profiles.js";
+import { JupyterService } from "./jupyter-service.js";
 import { registerJupyterRoutes } from "./jupyter-routes.js";
 import { registerBoardImageRoutes } from "./board-image-routes.js";
 import {
@@ -36,12 +38,13 @@ import {
   Database,
   migrate,
   retention,
-  WORKSPACE_SCHEMA_VERSION,
+  isSupportedWorkspaceSchema,
 } from "./db.js";
 import { loadKey, SecretBox, verifyEncryptionKey } from "./secrets.js";
 import { resolveDataDir, resolvePort } from "./config.js";
 import { ProjectStore } from "./project-store.js";
 import { registerQueryExportSettings } from "./query-export-settings.js";
+import { ProjectDocuments } from "./project-documents.js";
 import { registerProjectRoutes } from "./project-routes.js";
 import { registerProjectGitRoutes } from "./project-git-routes.js";
 import { WorkspaceOperations } from "./workspace-operations.js";
@@ -311,8 +314,7 @@ export async function buildApp(
         .all().length === 0;
     // Reject incomplete or unsupported schemas before accessing their settings.
     if (
-      schemaVersion > WORKSPACE_SCHEMA_VERSION ||
-      (!isNew && schemaVersion === 0)
+      !isNew && !isSupportedWorkspaceSchema(schemaVersion)
     )
       migrate(db);
     const box = new SecretBox(loadKey(dataDir, isNew, options.encryptionKey));
@@ -450,10 +452,15 @@ export async function buildApp(
     };
     const uuid = (req: FastifyRequest, key = "id") =>
       z.uuid().parse((req.params as any)[key]);
+    const operations = new WorkspaceOperations(projectStore, connection);
+    projectStore.documents = new ProjectDocuments(projectStore, operations);
+    projectStore.documents.initialize();
     registerProjectRoutes(app, projectStore, need);
     registerQueryExportSettings(app, db);
     registerBoardImageRoutes(app, projectStore, need);
-    const jupyter = registerJupyterRoutes(app, need);
+    const jupyterRuntime = new JupyterService(projectStore);
+    const jupyter = registerJupyterRoutes(app, need, jupyterRuntime);
+    registerJupyterProfiles(app, need, db, box, jupyterRuntime);
     registerProjectGitRoutes(app, projectStore, need);
     app.get("/api/health", async () => ({ ok: true }));
     app.get("/api/session", async (_req, reply) => {
@@ -870,7 +877,6 @@ export async function buildApp(
         }
       },
     );
-    const operations = new WorkspaceOperations(projectStore, connection);
     registerWorkspaceSearchRoutes(app, projectStore, need);
     app.get("/api/queries", async (req) => {
       need(req);
@@ -1701,6 +1707,7 @@ export async function buildApp(
       clearInterval(cleaner);
       await closeRuns();
       snapshotTables.prune(Infinity);
+      await jupyterRuntime.close();
       projectStore.close();
       db.close();
     });

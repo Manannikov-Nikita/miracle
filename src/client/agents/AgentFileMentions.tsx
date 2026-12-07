@@ -91,7 +91,7 @@ export default function AgentFileMentions({
     const field = textarea.current;
     if (!field) return;
     field.style.height = "0px";
-    field.style.height = `${Math.min(180, Math.max(64, field.scrollHeight))}px`;
+    field.style.height = `${field.scrollHeight}px`;
     if (restoreCaret.current !== null) {
       const position = restoreCaret.current;
       restoreCaret.current = null;
@@ -239,7 +239,7 @@ export default function AgentFileMentions({
       <textarea
         ref={textarea}
         id="agent-message"
-        rows={2}
+        rows={1}
         value={draft}
         placeholder="Что нужно сделать?"
         aria-autocomplete="list"

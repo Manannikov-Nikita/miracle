@@ -12,7 +12,8 @@ import {
 import { apiEngineFixture } from "./api-engine-fixture.js";
 import { DatabaseSync } from "node:sqlite";
 
-const dataDir = mkdtempSync(join(tmpdir(), "miracle-visual-table-api-"));
+const projectRoot = mkdtempSync(join(tmpdir(), "miracle-visual-table-api-"));
+const dataDir = join(projectRoot, ".miracle");
 let app: FastifyInstance;
 let fixture: Awaited<ReturnType<typeof apiEngineFixture>>;
 let cookie = "",
@@ -54,6 +55,7 @@ async function request(method: any, url: string, payload?: unknown) {
 }
 async function open() {
   app = await buildApp({
+    projectRoot,
     dataDir,
     appOrigin: "http://127.0.0.1:5178",
     serveStatic: false,
@@ -69,7 +71,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await app?.close();
   await fixture?.close();
-  rmSync(dataDir, { recursive: true, force: true });
+  rmSync(projectRoot, { recursive: true, force: true });
 });
 
 it("requires session and CSRF for visual SQL evaluation", async () => {

@@ -3,6 +3,7 @@ import Editor from "@monaco-editor/react";
 import * as monaco from "monaco-editor/editor/editor.api.js";
 import { DownloadSimple, File, FloppyDisk } from "@phosphor-icons/react";
 import type {
+  JupyterConnection,
   JupyterFileDocument,
   JupyterFileTarget,
 } from "../../shared/jupyter";
@@ -38,7 +39,11 @@ function releaseEditor(id: string) {
   monaco.editor.getModel(monaco.Uri.parse(editorPath(id)))?.dispose();
 }
 
-export function useJupyterFileTabs(workspaceId: string, connectionId?: string) {
+export function useJupyterFileTabs(
+  workspaceId: string,
+  connection: JupyterConnection | null,
+) {
+  const connectionId = connection?.id;
   const [files, setFiles] = useState<FileTab[]>([]);
   const latest = useRef<FileTab[]>([]);
   const loading = useRef(new Map<string, AbortController>());
@@ -112,9 +117,31 @@ export function useJupyterFileTabs(workspaceId: string, connectionId?: string) {
       });
   }
   function open(target: JupyterFileTarget, column: Column) {
-    const id = JSON.stringify([workspaceId, target.connectionId, target.path]);
-    if (latest.current.some((tab) => tab.id === id)) patch(id, { column });
-    else {
+    const scope =
+      connection?.id === target.connectionId ? connection.fileScope : undefined;
+    const id = JSON.stringify([
+      workspaceId,
+      scope ?? target.connectionId,
+      target.path,
+    ]);
+    const existing = latest.current.find((tab) => tab.id === id);
+    if (existing) {
+      const reconnect = existing.target.connectionId !== target.connectionId;
+      if (reconnect && !isDirty(existing)) {
+        const tab = {
+          ...existing,
+          target,
+          column,
+          document: undefined,
+          draft: undefined,
+        };
+        patch(id, tab);
+        load(tab);
+      } else {
+        // Keep a disconnected draft and the timestamp against which it was written.
+        patch(id, { target, column });
+      }
+    } else {
       const tab = { id, workspaceId, target, column };
       write([
         ...latest.current.filter((entry) => entry.workspaceId === workspaceId),
@@ -329,7 +356,7 @@ function JupyterFilePane({
         <div className="jupyter-file-editor">
           <Editor
             path={editorPath(tab.id)}
-            defaultValue={tab.draft}
+            value={tab.draft}
             language={highlight ? fileLanguage(target.path) : "plaintext"}
             theme="miracle-dark"
             saveViewState

@@ -304,8 +304,15 @@
   box-shadow: 0 2px 8px #0003;
 }
 .agent-composer-zone {
-  padding: 8px 16px 12px;
+  width: 100%;
+  max-width: 620px;
+  align-self: center;
+  box-sizing: border-box;
+  padding: 6px 16px 10px;
   flex: none;
+}
+.agent-panel:not(.agent-panel-docked) .agent-composer-zone {
+  max-width: 420px;
 }
 .agent-composer {
   position: relative;
@@ -479,10 +486,10 @@
   width: 100%;
   display: block;
   resize: none;
-  min-height: 64px;
-  max-height: 180px;
+  min-height: 36px;
+  max-height: 128px;
   margin: 0;
-  padding: 9px 10px;
+  padding: 6px 8px;
   border: 0;
   outline: none;
   border-radius: 0;

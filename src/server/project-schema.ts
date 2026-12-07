@@ -1,3 +1,11 @@
+export const projectDocumentSchema = `
+CREATE TABLE project_documents(
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL,
+  path TEXT NOT NULL UNIQUE, previous_path TEXT, checksum TEXT,
+  raw_text TEXT, source_hash TEXT,
+  pending INTEGER NOT NULL DEFAULT 0
+);
+`;
 export const boardImagesSchema = `
 CREATE TABLE IF NOT EXISTS board_images(id TEXT PRIMARY KEY,mime_type TEXT NOT NULL,bytes BLOB NOT NULL);
 `;
@@ -28,5 +36,6 @@ CREATE INDEX agent_turns_chat ON agent_turns(chat_id,created_at);
 ${agentQueryRunsSchema}
 ${agentModelSettingsMigration}
 ${boardImagesSchema}
-PRAGMA user_version=8;
+${projectDocumentSchema}
+PRAGMA user_version=10;
 `;

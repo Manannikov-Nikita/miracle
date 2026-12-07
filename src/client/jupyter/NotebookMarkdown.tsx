@@ -3,6 +3,7 @@ import Markdown, { defaultUrlTransform } from "react-markdown";
 import { BOARD_IMAGE_MIME_TYPES } from "../../shared/board-images";
 import { api } from "../api";
 import { markdownRehypePlugins, markdownRemarkPlugins } from "../markdown-math";
+import { NotebookTable } from "./NotebookTable";
 import { connectionPath } from "./useJupyterNotebook";
 import "katex/dist/katex.min.css";
 
@@ -103,6 +104,7 @@ export const NotebookMarkdown = memo(function NotebookMarkdown({
               : defaultUrlTransform(url)
           }
           components={{
+            table: NotebookTable,
             img: ({ src, alt = "" }) => {
               if (typeof src !== "string") return <span>{alt}</span>;
               if (src.startsWith("attachment:")) {

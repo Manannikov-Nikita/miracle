@@ -161,7 +161,11 @@
 .jupyter-cell textarea {
   display: block;
   width: 100%;
-  resize: vertical;
+  resize: none;
+  field-sizing: content;
+  min-height: 3.8em;
+  overflow: hidden;
+  overflow-wrap: anywhere;
   font:
     12px/1.55 ui-monospace,
     monospace;
@@ -315,11 +319,11 @@
 }
 .jupyter-python-editor .cm-scroller {
   min-height: 3.8em;
-  max-height: 28em;
-  overflow: auto;
+  overflow: visible;
   font-family: inherit;
 }
 .jupyter-python-editor .cm-content {
+  min-width: 0;
   padding: 8px 0;
   caret-color: var(--text);
 }
@@ -447,4 +451,49 @@
 }
 .jupyter-cell[data-mode="edit"] .jupyter-cell-heading {
   box-shadow: inset 3px 0 #9eccec;
+}
+
+.jupyter-mount-host { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-quiet); font-size: 11px; }
+
+.jupyter-cell .jupyter-markdown,
+.jupyter-cell .jupyter-markdown pre,
+.jupyter-cell .notebook-output-list,
+.jupyter-cell .notebook-output-table {
+  overflow: visible;
+}
+.jupyter-cell .notebook-output-list {
+  grid-template-columns: minmax(0, 1fr);
+}
+.jupyter-cell .jupyter-markdown pre,
+.jupyter-cell .notebook-output-table :is(td, th) {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.jupyter-cell :is(.notebook-output-table, .jupyter-markdown) table {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.jupyter-cell .jupyter-markdown-link {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.jupyter-cell .katex-display > .katex > .katex-html {
+  white-space: normal;
+}
+/* When even the minimum column widths do not fit, continue each row below. */
+.jupyter-cell table[data-wrap-rows],
+.jupyter-cell table[data-wrap-rows] :is(thead, tbody, tfoot, caption) {
+  display: block;
+}
+.jupyter-cell table[data-wrap-rows] tr {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(6em, 100%), 1fr));
+  border-bottom: 1px solid var(--border);
+}
+
+.jupyter-cell table[data-wrap-rows] [data-column]::before {
+  content: attr(data-column);
+  display: block;
+  color: var(--muted);
+  font-size: 0.85em;
 }

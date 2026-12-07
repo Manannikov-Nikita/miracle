@@ -513,11 +513,7 @@ describe("chart source SQL tabs", () => {
     expect(container.querySelector(".agent-work-indicator")?.textContent).toBe(
       "Агент работает",
     );
-    await act(async () =>
-      container
-        .querySelector<HTMLButtonElement>('[aria-label="Новый SQL-файл"]')!
-        .click(),
-    );
+    await clickTab("other.sql");
     expect((editor() as HTMLTextAreaElement).readOnly).toBe(false);
     await act(async () => tabs()[0].click());
     expect((editor() as HTMLTextAreaElement).readOnly).toBe(true);
@@ -3005,10 +3001,7 @@ describe("chart source SQL tabs", () => {
     const add = container.querySelector<HTMLButtonElement>(
       '[aria-label="Новый SQL-файл"]',
     );
-    expect(add).not.toBeNull();
-    await act(async () => add!.click());
-    expect(editorValue()).toBe("");
-    expect(tabs()).toHaveLength(2);
+    expect(add).toBeNull();
   });
 
   it("recovers SQL edits after reopening and does not import another workspace's drafts", async () => {

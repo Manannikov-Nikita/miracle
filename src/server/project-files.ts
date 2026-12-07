@@ -28,9 +28,11 @@ import {
   sep,
   win32,
 } from "node:path";
+import { emptyPresentationDocument } from "../shared/presentation.js";
 import type { ProjectContext } from "../shared/agents.js";
 import {
   MAX_PROJECT_FILE_BYTES,
+  projectDocumentFileKind,
   type CreateProjectFile,
   type DeleteProjectFile,
   type MoveProjectFile,
@@ -314,7 +316,7 @@ export function projectFileWorkPath(
   return projectWorkPath(context, path);
 }
 
-function projectWorkPath(context: FileContext, path: string, entry = false) {
+export function projectWorkPath(context: FileContext, path: string, entry = false) {
   try {
     let absolute: string;
     try {
@@ -340,7 +342,7 @@ function projectWorkPath(context: FileContext, path: string, entry = false) {
 }
 
 /** Case aliases of missing names have no realpath; check the existing parent. */
-function caseInsensitiveAt(path: string): boolean {
+export function caseInsensitiveAt(path: string): boolean {
   let directory = path;
   while (dirname(directory) !== directory) {
     const parent = dirname(directory);
@@ -687,7 +689,7 @@ export async function scanProjectTextFiles(
   return { incomplete };
 }
 
-function createEntryPath(
+export function createEntryPath(
   context: FileContext,
   input: CreateProjectFile,
   folder = false,
@@ -973,6 +975,13 @@ export function createProjectFile(
       0o666,
     );
     try {
+      const kind = projectDocumentFileKind(path);
+      if (kind) {
+        const document = kind === "presentation"
+          ? emptyPresentationDocument()
+          : { schemaVersion: 1, nodes: [], edges: [] };
+        writeFileSync(fd, JSON.stringify(document, null, 2) + "\n");
+      }
       fsyncSync(fd);
     } finally {
       closeSync(fd);

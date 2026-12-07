@@ -3,7 +3,13 @@ import type {
   JupyterCell,
   JupyterConnection,
   JupyterConnectionInput,
+  JupyterProfile,
 } from "../../shared/jupyter";
+import {
+  lastJupyterProfile,
+  rememberJupyterProfile,
+  forgetJupyterProfile,
+} from "./jupyter-profile-selection";
 import { api } from "../api";
 
 const connections = "/api/jupyter/connections";
@@ -18,11 +24,21 @@ function drop(id: string) {
 
 type EditorStatus = { busy: boolean; dirtyPath?: string };
 
-export function useJupyterConnection(workspaceId: string) {
+export function useJupyterConnection(
+  workspaceId: string,
+  profiles?: readonly JupyterProfile[],
+) {
   const scope = useMemo(
     () => ({
       active: true,
-      connection: null as (JupyterConnection & { host: string }) | null,
+      restoreAttempted: false,
+      connection: null as
+        | (JupyterConnection & {
+            host: string;
+            profileId?: string;
+            profileName?: string;
+          })
+        | null,
       clipboard: null as JupyterCell | null,
       busy: "",
       failure: null as { kind: string; message: string } | null,
@@ -69,24 +85,54 @@ export function useJupyterConnection(workspaceId: string) {
     }
   }
 
-  async function connect(input: JupyterConnectionInput) {
+  async function connect(
+    input: JupyterConnectionInput | JupyterProfile,
+    restoring = false,
+  ) {
     if (scope.connection) return false;
-    return change("connect", async () => {
-      const connected = await api<JupyterConnection>(connections, {
-        method: "POST",
-        body: JSON.stringify(input),
-      });
-      if (scope.active)
-        scope.connection = { ...connected, host: input.sshHost };
-      else await drop(connected.id);
+    scope.restoreAttempted = true;
+    return change(restoring ? "restore" : "connect", async () => {
+      const profileId = "id" in input ? input.id : undefined;
+      const connected = await api<JupyterConnection>(
+        profileId
+          ? `/api/jupyter/profiles/${encodeURIComponent(profileId)}/connect`
+          : connections,
+        { method: "POST", body: profileId ? undefined : JSON.stringify(input) },
+      );
+      if (
+        !scope.active ||
+        (restoring && lastJupyterProfile(workspaceId) !== profileId)
+      ) {
+        await drop(connected.id);
+        return;
+      }
+      if (!restoring && profileId)
+        rememberJupyterProfile(workspaceId, profileId);
+      scope.connection = {
+        ...connected,
+        host: input.sshHost,
+        profileId,
+        profileName: "name" in input ? input.name : undefined,
+      };
     });
   }
+
+  useEffect(() => {
+    if (!workspaceId || !profiles || scope.restoreAttempted) return;
+    scope.restoreAttempted = true;
+    const id = lastJupyterProfile(workspaceId);
+    if (!id) return;
+    const profile = profiles.find((entry) => entry.id === id);
+    if (profile) void connect(profile, true);
+    else forgetJupyterProfile(workspaceId, id);
+  }, [scope, workspaceId, profiles]);
 
   async function disconnect(
     statuses: EditorStatus[],
     dirtyFiles: readonly string[] = [],
   ) {
     const id = scope.connection?.id;
+    const profileId = scope.connection?.profileId;
     if (
       !id ||
       !scope.active ||
@@ -109,6 +155,7 @@ export function useJupyterConnection(workspaceId: string) {
     if (warning && !window.confirm("Отключиться от Jupyter?\n\n" + warning))
       return false;
     return change("disconnect", async () => {
+      if (profileId) forgetJupyterProfile(workspaceId, profileId);
       await drop(id);
       scope.clipboard = null;
       scope.connection = null;

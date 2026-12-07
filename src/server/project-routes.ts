@@ -37,14 +37,39 @@ export function registerProjectRoutes(
     const { q } = z
       .object({ q: z.string().max(200).default("") })
       .parse(req.query);
-    return searchProjectFiles(store.context, q);
+    const result = await searchProjectFiles(store.context, q);
+    return store.documents?.search(result, q) ?? result;
   });
   app.get("/api/project/tree", async (req) => {
     need(req);
     const { path } = z
       .object({ path: z.string().max(4096).default("") })
       .parse(req.query);
-    return listProjectTree(store.context, path);
+    store.documents?.ensureFolders();
+    const tree = await listProjectTree(store.context, path);
+    return store.documents?.describe(tree) ?? tree;
+  });
+  app.get("/api/project/document", async (req) => {
+    need(req);
+    const { path } = z
+      .object({ path: z.string().min(1).max(4096) })
+      .parse(req.query);
+    return { document: store.documents?.lookup(path) ?? null };
+  });
+  app.post("/api/project/document/open", async (req) => {
+    need(req);
+    const { path } = z
+      .object({ path: z.string().min(1).max(4096) })
+      .parse(req.body);
+    return { document: store.documents?.open(path) ?? null };
+  });
+  app.get("/api/project/document-folders", async (req) => {
+    need(req);
+    return store.documents!.folders();
+  });
+  app.put("/api/project/document-folders", async (req) => {
+    need(req);
+    return store.documents!.setFolders(req.body);
   });
   app.get("/api/project/file", async (req) => {
     need(req);
@@ -90,11 +115,11 @@ export function registerProjectRoutes(
         name: z.string().max(255).optional(),
       })
       .parse(req.body);
-    const moved = moveProjectFile(
-      store.context,
-      input,
-      (from, to, descendants) =>
-        store.work.checkProjectFileEntries([from, to], descendants),
+    const moved = store.atomic(() =>
+      moveProjectFile(store.context, input, (from, to, descendants) => {
+        store.work.checkProjectFileEntries([from, to], descendants);
+        store.documents?.move(from, to);
+      }),
     );
     fileEditors.move(moved.from, moved.path);
     return moved;
@@ -105,11 +130,11 @@ export function registerProjectRoutes(
     const input = z
       .object({ path: z.string().min(1).max(4096) })
       .parse(req.query);
-    const removed = deleteProjectEntry(
-      store.context,
-      input,
-      (path, descendants) =>
-        store.work.checkProjectFileEntries([path], descendants),
+    const removed = store.atomic(() =>
+      deleteProjectEntry(store.context, input, (path, descendants) => {
+        store.work.checkProjectFileEntries([path], descendants);
+        store.documents?.remove(path);
+      }),
     );
     fileEditors.move(removed.path);
     return removed;
@@ -130,6 +155,8 @@ export function registerProjectRoutes(
         })
         .parse(req.body);
       store.work.check([{ kind: "file", id: path }]);
+      if (store.documents?.edit(path, input.baseRevision, input.content))
+        return readProjectFile(store.context, path, bindFileEditor);
       return saveProjectFile(store.context, path, input, bindFileEditor);
     },
   );

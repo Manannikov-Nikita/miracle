@@ -332,7 +332,7 @@ async function main() {
     const { backupWorkspace, restoreWorkspace } =
       await import("./maintenance.js");
     if (command === "backup")
-      await backupWorkspace(dataDir, resolve(positional[0]!));
+      await backupWorkspace(dataDir, resolve(positional[0]!), projectRoot);
     else await restoreWorkspace(resolve(positional[0]!), dataDir);
     return console.log(
       `${command === "backup" ? "Backup" : "Restore"} complete.`,

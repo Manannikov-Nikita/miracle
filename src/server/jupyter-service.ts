@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
   MAX_JUPYTER_TEXT_FILE_BYTES,
@@ -7,7 +7,7 @@ import {
   type JupyterFileDocument,
   type JupyterKernelSpec,
 } from "../shared/jupyter.js";
-import { problem } from "./project-store.js";
+import { problem, type ProjectStore } from "./project-store.js";
 import {
   contentsPath,
   JUPYTER_MAX_BYTES,
@@ -108,6 +108,15 @@ interface Connection {
 
 /** One runtime belongs to one open Miracle project. Only browser routes can open a tunnel. */
 export class JupyterService {
+  constructor(private readonly store?: ProjectStore) {}
+
+  claimNotebook(connectionId: string, path: string) {
+    this.connection(connectionId);
+    contentsPath(path);
+    this.store?.work.begin([{ kind: "notebook", connectionId, id: path }]);
+  }
+
+  private readonly scopeKey = randomUUID();
   private connections = new Map<string, Connection>();
   private saves = new Set<string>();
   private opening = 0;
@@ -129,6 +138,11 @@ export class JupyterService {
             displayName: entry.spec.display_name,
           }));
         const id = randomUUID();
+        // Scope aliases to one project, SSH endpoint, base URL and Jupyter identity.
+        const fileScope = createHmac("sha256", this.scopeKey)
+          .update(JSON.stringify([tunnel.serverKey, input.token ?? ""]))
+          .digest("hex");
+        this.store?.work.registerNotebookConnection(id, fileScope);
         this.connections.set(id, {
           sshHost: input.sshHost,
           tunnel,
@@ -139,7 +153,7 @@ export class JupyterService {
           receipts: new Map(),
           lastUsed: Date.now(),
         });
-        return { id, kernels };
+        return { id, kernels, fileScope };
       } catch (error) {
         await tunnel.close();
         throw error;
@@ -173,6 +187,7 @@ export class JupyterService {
     const item = this.connections.get(id);
     if (!item) return;
     this.connections.delete(id);
+    this.store?.work.releaseNotebookConnection(id);
     item.search?.abort();
     for (const kernel of item.kernels.values()) kernel.completion?.abort();
     try {
@@ -374,6 +389,8 @@ export class JupyterService {
   ) {
     const item = this.connection(connectionId);
     const target = contentsPath(path);
+    const checkWork = () => this.store?.work.check([{ kind: "notebook", connectionId, id: path }]);
+    checkWork();
     if (Buffer.byteLength(JSON.stringify(content)) >= JUPYTER_MAX_BYTES)
       throw problem(
         413,
@@ -388,6 +405,9 @@ export class JupyterService {
           409,
           "Ноутбук изменён на сервере. Откройте его заново перед сохранением.",
         );
+      // A claim or disconnect can arrive while the remote revision is being read.
+      this.connection(connectionId);
+      checkWork();
       const saved = contentMetadata.parse(
         await item.tunnel.json(target, "PUT", {
           type: "notebook",
@@ -395,6 +415,10 @@ export class JupyterService {
           content,
         }),
       );
+      for (const id of this.store?.work.notebookConnections(connectionId) ?? [])
+        this.store?.publish("jupyter.changed", id, {
+          path, lastModified: saved.last_modified,
+        });
       return { ok: true, lastModified: saved.last_modified };
     });
   }

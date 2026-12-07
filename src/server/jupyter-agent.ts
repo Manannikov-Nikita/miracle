@@ -391,6 +391,12 @@ export function createJupyterAgentService(
         );
         return { ok: true };
     }
+    if (
+      action.action === "edit" ||
+      action.action === "manage" ||
+      action.action === "run"
+    )
+      runtime.claimNotebook(connectionId, path);
     const doc = notebookModel.parse(
       await runtime.getContents(connectionId, path),
     );

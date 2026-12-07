@@ -173,6 +173,7 @@ export class WorkspaceOperations {
       .rows.map(queryDto);
   }
   query(id: string) {
+    this.store.documents?.refresh(id);
     const row = this.db.query("SELECT * FROM queries WHERE id=?1", [id])
       .rows[0];
     if (!row) throw problem(404, "Запрос не найден");
@@ -187,6 +188,10 @@ export class WorkspaceOperations {
       })
       .parse(input);
     await this.checkConnection(b.connectionId);
+    if (id) this.store.documents?.refresh(id);
+    return this.persistQuery(b, id);
+  }
+  private persistQuery(b: QuerySource & { name: string; baseRevision?: number; mutationId?: string }, id?: string) {
     return this.store.once(
       `query:${id || "new"}`,
       b.mutationId || randomUUID(),
@@ -221,6 +226,32 @@ export class WorkspaceOperations {
         return value;
       },
     );
+  }
+  editProjectDocument(id: string, kind: "query" | "board" | "presentation", patch: { name?: string; text?: string }) {
+    if (kind === "query") {
+      const current = this.query(id);
+      return this.persistQuery({
+        ...sourceSchema.parse({ ...current, sql: patch.text ?? current.sql }),
+        name: name.parse(patch.name ?? current.name),
+        baseRevision: current.revision,
+      }, id);
+    }
+    if (patch.text === undefined) {
+      this.store.work.write([{ kind: "board", id }]);
+      const updated = this.db.query(
+        "UPDATE boards SET name=?2,revision=revision+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1 RETURNING *",
+        [id, name.parse(patch.name)],
+      ).rows[0];
+      if (!updated) throw problem(404, "Доска не найдена");
+      const board = this.boardDto(updated);
+      this.store.publish("board.updated", id, board);
+      return board;
+    }
+    const current = this.board(id);
+    let document;
+    try { document = JSON.parse(patch.text); }
+    catch { throw problem(400, "Файл документа должен содержать JSON", "INVALID_PROJECT_DOCUMENT"); }
+    return this.updateBoard(id, { name: current.name, document, baseRevision: current.revision }, true);
   }
   private syncQueryEditors(previous: QueryDocument, next: QueryDocument) {
     const connection = this.db.query(
@@ -363,6 +394,7 @@ export class WorkspaceOperations {
     return row;
   }
   board(id: string): Board {
+    this.store.documents?.refresh(id);
     return this.boardDto(this.boardRow(id));
   }
   boardAtRevision(id: string, revision: number): Board {
@@ -481,7 +513,7 @@ export class WorkspaceOperations {
       );
     }
   }
-  createBoard(input: unknown): Board {
+  createBoard(input: unknown, importedId?: string): Board {
     const b = z
       .object({
         name,
@@ -526,7 +558,7 @@ export class WorkspaceOperations {
             "INVALID_BOARD_KIND",
           );
         checkBoardSize(document);
-        const id = randomUUID();
+        const id = importedId ?? randomUUID();
         this.store.work.write([
           { kind: "board", id },
           ...document.nodes.map((node) => ({
@@ -551,7 +583,7 @@ export class WorkspaceOperations {
       },
     );
   }
-  updateBoard(id: string, input: unknown): Board {
+  updateBoard(id: string, input: unknown, importViewport = false): Board {
     const b = z
       .object({
         name: name.optional(),
@@ -583,6 +615,8 @@ export class WorkspaceOperations {
           proposed,
           current.document,
         );
+        const viewportChanged = importViewport && !boardValuesEqual(base.document.viewport, proposed.viewport);
+        if (viewportChanged) merged.document = { ...merged.document, viewport: proposed.viewport };
         const targets: AgentWorkTarget[] = [
           ...changed.nodeIds.map((nodeId) => ({
             kind: "board-node" as const,
@@ -599,7 +633,7 @@ export class WorkspaceOperations {
             boardId: id,
             id: slideId,
           })),
-          ...(changed.slidesStructureChanged ||
+          ...(viewportChanged || changed.slidesStructureChanged ||
           (b.name !== undefined && b.name !== base.name)
             ? [{ kind: "board" as const, id }]
             : []),

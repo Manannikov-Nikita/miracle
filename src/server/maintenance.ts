@@ -1,5 +1,9 @@
 import {
   copyFileSync,
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -12,10 +16,16 @@ import {
   chmodSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
-import { Database, WORKSPACE_SCHEMA_VERSION } from "./db.js";
+import {
+  Database,
+  isSupportedWorkspaceSchema,
+  validateDocumentSchema,
+  WORKSPACE_SCHEMA_VERSION,
+} from "./db.js";
 import { DatabaseSync } from "node:sqlite";
+import { explorerPath } from "./project-files.js";
 import { loadKey, SecretBox, verifyEncryptionKey } from "./secrets.js";
 const names = ["miracle.sqlite", "encryption.key"] as const;
 const digest = (path: string) =>
@@ -40,8 +50,9 @@ function validate(db: Database, dataDir: string) {
   const version = Number(
     db.sqlite.prepare("PRAGMA user_version").get()!.user_version,
   );
-  if (version < 1 || version > WORKSPACE_SCHEMA_VERSION)
+  if (!isSupportedWorkspaceSchema(version))
     throw new Error("Unsupported workspace schema");
+  if (version === WORKSPACE_SCHEMA_VERSION) validateDocumentSchema(db);
   const checks = db.sqlite.prepare("PRAGMA integrity_check").all();
   if (
     checks.length !== 1 ||
@@ -91,9 +102,85 @@ export function assertWorkspaceStopped(dataDir: string): void {
   if (!existsSync(join(dataDir, "miracle.sqlite"))) return;
   openStoppedWorkspace(dataDir).close();
 }
+// Read through the same project boundary as the file explorer. Capture only
+// externally modified, registered documents. Bound files that have vanished are
+// reconstructed from SQLite, as on normal workspace startup.
+function snapshotDocumentEdits(
+  db: Database,
+  stage: string,
+  projectRoot: string,
+) {
+  if (
+    db.query(
+      "SELECT 1 FROM app_settings WHERE key='project-documents-restored'",
+    ).rowCount
+  )
+    return;
+  const bindings = db.query(
+    "SELECT id,path,checksum FROM project_documents WHERE pending=0",
+  ).rows;
+  if (!bindings.length) return;
+  const copy = new Database(stage);
+  try {
+    copy.transaction(() => {
+      for (const { id, path, checksum } of bindings) {
+        let fd: number;
+        try {
+          const absolute = explorerPath(
+            { projectRoot, dataDir: db.dataDir },
+            path,
+          );
+          fd = openSync(
+            absolute,
+            constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+          );
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+          throw error;
+        }
+        try {
+          const before = fstatSync(fd, { bigint: true });
+          if (!before.isFile() || before.size > 64n * 1024n * 1024n)
+            throw new Error(`Cannot back up managed document: ${path}`);
+          const bytes = readFileSync(fd);
+          const after = fstatSync(fd, { bigint: true });
+          if (
+            before.size !== after.size ||
+            before.mtimeNs !== after.mtimeNs ||
+            before.ctimeNs !== after.ctimeNs
+          )
+            throw new Error(
+              `Document changed during backup: ${path}. Retry the backup.`,
+            );
+          if (createHash("sha256").update(bytes).digest("hex") === checksum)
+            continue;
+          const text = new TextDecoder("utf-8", {
+            fatal: true,
+            ignoreBOM: true,
+          }).decode(bytes);
+          copy.sqlite.exec(
+            "CREATE TABLE IF NOT EXISTS project_document_restore(id TEXT PRIMARY KEY, content TEXT NOT NULL)",
+          );
+          copy.query(
+            "INSERT OR REPLACE INTO project_document_restore(id,content) VALUES(?1,?2)",
+            [id, text],
+          );
+        } finally {
+          closeSync(fd);
+        }
+      }
+    });
+  } finally {
+    copy.close();
+  }
+}
+
 export async function backupWorkspace(
   dataDir: string,
   destination: string,
+  projectRoot = basename(dataDir) === ".miracle"
+    ? dirname(resolve(dataDir))
+    : process.cwd(),
 ): Promise<void> {
   dataDir = resolve(dataDir);
   destination = resolve(destination);
@@ -106,6 +193,8 @@ export async function backupWorkspace(
     stage = staging(destination);
     db.sqlite.prepare("VACUUM INTO ?").run(join(stage, "miracle.sqlite"));
     chmodSync(join(stage, "miracle.sqlite"), 0o600);
+    if (schemaVersion === WORKSPACE_SCHEMA_VERSION)
+      snapshotDocumentEdits(db, stage, projectRoot);
     copyFileSync(
       join(dataDir, "encryption.key"),
       join(stage, "encryption.key"),
@@ -148,9 +237,7 @@ export async function restoreWorkspace(
   if (
     manifest.format !== "miracle-workspace" ||
     manifest.version !== 1 ||
-    !Number.isInteger(manifest.schemaVersion) ||
-    manifest.schemaVersion < 1 ||
-    manifest.schemaVersion > WORKSPACE_SCHEMA_VERSION
+    !isSupportedWorkspaceSchema(manifest.schemaVersion)
   )
     throw new Error("Unsupported backup manifest");
   const sourceDb = openStoppedWorkspace(source);
@@ -176,6 +263,10 @@ export async function restoreWorkspace(
     const schemaVersion = validate(db, stage);
     if (schemaVersion !== manifest.schemaVersion)
       throw new Error("Backup schema version does not match its manifest");
+    if (schemaVersion === WORKSPACE_SCHEMA_VERSION)
+      db.query(
+        "INSERT OR REPLACE INTO app_settings(key,value) VALUES('project-documents-restored','1')",
+      );
     db.close();
     db = undefined;
     // Closing SQLite checkpoints and removes its WAL; only the paired files persist.

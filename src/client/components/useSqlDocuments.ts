@@ -213,15 +213,21 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     setPlacement(next);
     columns.current?.onSelectFile?.(column);
   };
-  function openDocument(id: string, existing: boolean) {
+  function openDocument(
+    id: string,
+    existing: boolean,
+    requested?: SqlColumnId,
+  ) {
     const layout = columns.current;
     const target = !layout
       ? 0
-      : existing
-        ? placementRef.current.secondary.includes(id)
-          ? 1
-          : 0
-        : layout.focused;
+      : requested !== undefined
+        ? requested
+        : existing
+          ? placementRef.current.secondary.includes(id)
+            ? 1
+            : 0
+          : layout.focused;
     selectDocument(id, target);
     if (layout && (target !== layout.focused || !layout.visible[target]))
       layout.onOpenBeside(target);
@@ -638,7 +644,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     return afterPendingClose(findExisting()?.id, () => {
       const existing = findExisting();
       if (existing) {
-        openDocument(existing.id, true);
+        openDocument(existing.id, true, document ? p.savedTargetColumn : undefined);
         p.onConnectionChange(existing.connectionId);
         if (run) void track(existing.id, run.id);
       } else {
@@ -651,7 +657,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
           ...(run ? { runId: run.id, resultSetId: run.resultSetId } : {}),
         };
         appendTabs([tab]);
-        openDocument(tab.id, false);
+        openDocument(tab.id, false, document ? p.savedTargetColumn : undefined);
         p.onConnectionChange(tab.connectionId);
       }
       consumed();

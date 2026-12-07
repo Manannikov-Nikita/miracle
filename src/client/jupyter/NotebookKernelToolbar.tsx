@@ -44,6 +44,7 @@ export function NotebookKernelToolbar({
           type="button"
           className="jupyter-kernel-trigger"
           ref={trigger}
+          disabled={!!workspace.agentWork}
           aria-label="Выбрать ядро Python"
           aria-description={label}
           aria-haspopup="dialog"
@@ -61,7 +62,7 @@ export function NotebookKernelToolbar({
         <IconButton
           label="Выполнить все ячейки"
           className="jupyter-run-all"
-          disabled={!!busy || !canRun}
+          disabled={!!busy || !!workspace.agentWork || !canRun}
           onClick={() => void workspace.runAllCells()}
         >
           {busy === "runAll" ? (
@@ -106,7 +107,12 @@ export function NotebookKernelToolbar({
         <div className="jupyter-notebook-actions">
           <IconButton
             label="Сохранить ноутбук"
-            disabled={!!busy || !workspace.dirty || document.writable === false}
+            disabled={
+              !!busy ||
+              !!workspace.agentWork ||
+              !workspace.dirty ||
+              document.writable === false
+            }
             onClick={() => void workspace.save()}
           >
             {busy === "save" ? <Spinner /> : <FloppyDisk size={16} />}
@@ -181,7 +187,7 @@ export function NotebookKernelToolbar({
               <button
                 type="submit"
                 className="button primary"
-                disabled={!!busy || !selection}
+                disabled={!!busy || !!workspace.agentWork || !selection}
               >
                 Выбрать
               </button>

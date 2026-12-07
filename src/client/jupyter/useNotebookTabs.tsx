@@ -7,7 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
-import type { JupyterNotebookModel } from "../../shared/jupyter";
+import type { JupyterNotebookModel, JupyterProfile } from "../../shared/jupyter";
 import { api } from "../api";
 import {
   connectionPath,
@@ -40,8 +40,8 @@ const NotebookController = memo(function NotebookController({
   return null;
 });
 
-export function useNotebookTabs(workspaceId: string) {
-  const currentSession = useJupyterConnection(workspaceId);
+export function useNotebookTabs(workspaceId: string, profiles?: readonly JupyterProfile[]) {
+  const currentSession = useJupyterConnection(workspaceId, profiles);
   const { scope } = currentSession;
   // Controllers are keyed by connection and path. A column change never reloads them.
   const session = useMemo(
