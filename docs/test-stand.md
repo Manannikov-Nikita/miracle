@@ -16,15 +16,17 @@ npm run stand
 | ClickHouse | Чтение `demo.sales` и `demo.events` под тестовым пользователем |
 | Trino | Запросы к `tpch.tiny`, например `SELECT count(*) FROM tpch.tiny.orders` |
 
-Для первого запуска нужны Node.js по `package.json`, Python 3.10 или новее с `venv`, клиент и сервер OpenSSH и свободные локальные порты. Для ClickHouse и Trino нужен запущенный Docker с Compose. Обычный запуск загружает образы и проверяет число строк в `demo.sales` и `tpch.tiny.orders` через SQL-драйверы Miracle. Стенд готов, когда доступны обе базы и ядро Python в Jupyter. При ошибке команда завершает созданные сервисы и возвращает ненулевой код. Compose-проект принадлежит этому checkout, порты баз назначает локальный Docker.
+Для полного стенда нужны Node.js по `package.json`, Python 3.10 или новее для генератора датасета, клиент OpenSSH и запущенный Docker с Compose. В Docker Desktop раскройте проект `miracle-stand-…` этого checkout. В нём три сервиса — `clickhouse`, `trino` и `jupyter`. При первом запуске Docker собирает образ Jupyter с ядром Python 3 и SSH-сервером. Следующие запуски используют кэш сборки.
 
-- `npm run stand -- --offline` явно выбирает DuckDB, SQLite и Jupyter без Docker. Для автономного старта установите npm-пакеты и Python-окружение заранее. Чтобы переключиться на полный стенд, выполните `npm run stand:stop`, затем `npm run stand`.
+Miracle подключается к Jupyter по SSH через порт на `127.0.0.1`, который назначает Docker. Каталог сгенерированного проекта примонтирован в контейнер. Ячейки видят тот же файл `data/apartments.sqlite`, а сохранённые в ноутбуке изменения остаются в проекте после остановки. Стенд сообщает о готовности после проверки обеих баз и подключения к ядру и каталогу Jupyter. Если запуск прервался, команда убирает созданные сервисы.
+
+- `npm run stand -- --offline` запускает DuckDB и SQLite, а Jupyter и SSH-сервер стартуют как локальные процессы. Для этого режима нужны локальный `sshd` и Python с `venv`. Для запуска без сети подготовьте npm-пакеты и Python-окружение заранее. Для смены режима сначала выполните `npm run stand:stop`.
 - `npm run stand -- --connectors` сохраняет прежний синтаксис полного запуска и эквивалентна `npm run stand`.
-- `MIRACLE_STAND_PYTHON=/path/to/venv/bin/python npm run stand` использует имеющееся окружение с `jupyter_server` и `ipykernel`. По умолчанию скрипт однократно создаёт собственное `.local/test-stand/venv`.
+- `MIRACLE_STAND_PYTHON=/path/to/venv/bin/python npm run stand -- --offline` использует имеющееся окружение с `jupyter_server` и `ipykernel`. Без этой переменной автономный режим однократно создаёт окружение в `.local/test-stand/venv`.
 
-Рабочие файлы, SQLite Miracle, журналы и ключи лежат в `.local/test-stand/`. Локальный Jupyter использует SSH-туннель и персональный токен стенда. Ядро работает с правами текущего пользователя. При остановке завершаются API, Vite, Jupyter и SSH-сервер стенда. `docker compose down` удаляет принадлежащие этому checkout контейнеры и сеть. Документы, профили и именованный том ClickHouse сохраняются. Если Docker был недоступен во время остановки, статус покажет `cleanup_required`. Восстановите доступ к локальному Docker и повторите `npm run stand:stop`.
+Рабочие файлы, SQLite Miracle и ключи лежат в `.local/test-stand/`. При остановке завершаются API и Vite. В полном режиме `docker compose down` удаляет контейнеры и сеть этого checkout, в автономном режиме завершаются локальные Jupyter и SSH-сервер. Документы, профили и именованный том ClickHouse сохраняются. Если Docker был недоступен во время остановки, статус покажет `cleanup_required`. Восстановите доступ к локальному Docker и повторите `npm run stand:stop`.
 
-Для автоматических проверок команда `node scripts/test-stand.mjs status --json` возвращает состояние и идентификатор запущенного экземпляра. Команда `node scripts/test-stand.mjs stop --if-id ID` завершает экземпляр с указанным идентификатором.
+Для автоматических проверок команда `node scripts/test-stand.mjs status --json` возвращает состояние и идентификатор запущенного экземпляра. Поле `jupyter` принимает значение `docker` в полном режиме и `local` в автономном. Команда `node scripts/test-stand.mjs stop --if-id ID` завершает экземпляр с указанным идентификатором.
 
 ## Генерация проекта
 

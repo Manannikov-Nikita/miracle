@@ -29,5 +29,36 @@ services:
       interval: 5s
       timeout: 5s
       retries: 60
+  jupyter:
+    build: ./infra/test-stand/jupyter
+    profiles: [stand]
+    init: true
+    ports:
+      - "127.0.0.1::2222"
+    volumes:
+      - type: bind
+        source: ${MIRACLE_STAND_PROJECT:-./.local/test-stand/project}
+        target: /project
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./.local/test-stand/jupyter/host
+        target: /run/miracle-input/host
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./.local/test-stand/jupyter/client.pub
+        target: /run/miracle-input/client.pub
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./.local/test-stand/jupyter/token
+        target: /run/miracle-input/token
+        read_only: true
+        bind: {create_host_path: false}
+    healthcheck:
+      test: [CMD, python, -I, /opt/miracle/server.py, health]
+      interval: 5s
+      timeout: 5s
+      retries: 36
 volumes:
   clickhouse-data:

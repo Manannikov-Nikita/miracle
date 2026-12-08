@@ -75,6 +75,11 @@ async function verifyLaunch() {
     "The active stand must include ClickHouse and Trino",
   );
   assert.equal(
+    current.jupyter,
+    "docker",
+    "The full stand must run Jupyter inside Docker",
+  );
+  assert.equal(
     current.byDistrict,
     false,
     "The default stand must open the standard project",
@@ -202,6 +207,50 @@ async function checkJupyter(request) {
       base + "/contents?path=notebooks%2Fapartments.ipynb&content=0",
     );
     assert.equal(notebook.type, "notebook");
+    // A kernel path supplies its working directory. This unique root-level name
+    // reserves only our scratch execution and creates no notebook on disk.
+    const kernel = await request(
+      "POST",
+      base + "/kernels",
+      { name: "python3", path: `stand-check-${connection.id}.ipynb` },
+      AbortSignal.timeout(30_000),
+    );
+    const kernelUrl = `${base}/kernels/${kernel.id}`;
+    try {
+      const code = [
+        "import sqlite3",
+        "from contextlib import closing",
+        "with closing(sqlite3.connect('file:data/apartments.sqlite?mode=ro', uri=True)) as db:",
+        "    print(db.execute('SELECT count(*) FROM apartments').fetchone()[0])",
+      ].join("\n");
+      const result = await request("POST", kernelUrl + "/execute", { code });
+      assert.equal(
+        result.status,
+        "ok",
+        "Jupyter could not read the fixture SQLite database",
+      );
+      const stdout = result.outputs
+        .filter(
+          (output) =>
+            output.output_type === "stream" && output.name === "stdout",
+        )
+        .map((output) => output.text)
+        .join("")
+        .trim();
+      assert.equal(
+        stdout,
+        "4800",
+        "Unexpected apartment count from the Python kernel",
+      );
+      return stdout;
+    } finally {
+      await request(
+        "DELETE",
+        kernelUrl,
+        undefined,
+        AbortSignal.timeout(15_000),
+      );
+    }
   } finally {
     await request("DELETE", base, undefined, AbortSignal.timeout(10_000));
   }
@@ -228,13 +277,13 @@ try {
     "tpch.tiny.orders",
     15000,
   );
-  await checkJupyter(request);
+  const apartments = await checkJupyter(request);
   assert.equal(
     (await status()).id,
     instance.id,
     "Stand changed during the API check",
   );
-  report = `Checked one stand: ${clickhouse}, ${trino}, Jupyter python3 and apartments.ipynb`;
+  report = `Checked one stand: ${clickhouse}, ${trino}, Jupyter python3 SQLite apartments = ${apartments}, apartments.ipynb`;
 } catch (error) {
   console.error(signal.aborted ? signal.reason.message : error.message);
   process.exitCode = 1;

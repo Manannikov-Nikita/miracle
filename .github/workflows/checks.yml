@@ -52,15 +52,7 @@ jobs:
                 src/server src/shared package.json package-lock.json .github/workflows/checks.yml; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi
-      - name: Prepare local OpenSSH for the test stand
-        if: steps.stand.outputs.run == 'true'
-        run: |
-          if [[ ! -x /usr/sbin/sshd ]]; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends openssh-server
-          fi
-          sudo install -d -m 0755 /run/sshd
-      - name: Start one stand, query ClickHouse and Trino, then stop
+      - name: Verify the full test stand
         if: steps.stand.outputs.run == 'true'
         run: npm run stand:check
       - name: Verify the stand released this runner

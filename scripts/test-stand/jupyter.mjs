@@ -57,29 +57,23 @@ async function pythonEnvironment(root, signal) {
 const quotePath = (path) =>
   '"' + path.replaceAll("\\", "\\\\").replaceAll('"', '\\"') + '"';
 
-export async function startJupyter({
-  root,
-  project,
-  repo,
-  freePort,
-  startChild,
-  signal,
-}) {
-  const python = await pythonEnvironment(root, signal);
+const alias = "miracle-stand-local";
+
+export async function prepareJupyter(root, signal) {
   const dir = join(root, "jupyter");
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const settings = join(dir, "server.json");
   const old = existsSync(settings)
     ? JSON.parse(await readFile(settings, "utf8"))
     : {};
-  const notebook = await freePort(old.notebook);
-  let ssh = await freePort(old.ssh);
-  while (ssh === notebook) ssh = await freePort();
-  const token = old.token || randomBytes(32).toString("hex");
-  await writeFile(settings + ".tmp", JSON.stringify({ notebook, ssh, token }), {
-    mode: 0o600,
-  });
-  await rename(settings + ".tmp", settings);
+  const tokenPath = join(dir, "token");
+  if (!existsSync(tokenPath))
+    await writeFile(tokenPath, old.token || randomBytes(32).toString("hex"), {
+      mode: 0o600,
+      flag: "wx",
+    });
+  const token = (await readFile(tokenPath, "utf8")).trim();
+  if (!token) throw new Error("Missing stand Jupyter token.");
   for (const key of ["client", "host"]) {
     if (!existsSync(join(dir, key))) {
       await run(
@@ -89,18 +83,21 @@ export async function startJupyter({
       );
     }
   }
-  const alias = "miracle-stand-local";
   const hostKey = await readFile(join(dir, "host.pub"), "utf8");
   await writeFile(join(dir, "known_hosts"), alias + " " + hostKey, {
     mode: 0o600,
   });
+  return { dir, settings, old, token };
+}
+
+async function configureClient(repo, { dir, token }, user, ssh, notebook) {
   const clientConfig = join(dir, "client.conf");
   await writeFile(
     clientConfig,
     [
       "Host " + alias,
       "  HostName 127.0.0.1",
-      "  User " + userInfo().username,
+      "  User " + user,
       "  Port " + ssh,
       "  HostKeyAlias " + alias,
       "  IdentitiesOnly yes",
@@ -108,6 +105,45 @@ export async function startJupyter({
       "  UserKnownHostsFile " + quotePath(join(dir, "known_hosts")),
     ].join("\n") + "\n",
     { mode: 0o600 },
+  );
+  // Give only this process tree a stand SSH alias; the user's SSH config stays private.
+  process.env.MIRACLE_STAND_SSH = binary("ssh");
+  process.env.MIRACLE_STAND_SSH_CONFIG = clientConfig;
+  process.env.PATH =
+    join(repo, "infra", "test-stand", "bin") + delimiter + process.env.PATH;
+  // The alias resolves the published SSH port; the saved Docker profile stays
+  // attached to the same notebooks when Docker assigns a new port after restart.
+  return {
+    name: "Jupyter · тестовый стенд",
+    sshHost: alias,
+    baseUrl: "http://127.0.0.1:" + notebook + "/",
+    token,
+  };
+}
+
+export function dockerJupyterProfile(repo, credentials, sshPort) {
+  return configureClient(repo, credentials, "miracle-tunnel", sshPort, 8888);
+}
+
+export async function startLocalJupyter(
+  { root, project, repo, freePort, startChild, signal },
+  credentials,
+) {
+  const python = await pythonEnvironment(root, signal);
+  const { dir, settings, old, token } = credentials;
+  const notebook = await freePort(old.notebook);
+  let ssh = await freePort(old.ssh);
+  while (ssh === notebook) ssh = await freePort();
+  await writeFile(settings + ".tmp", JSON.stringify({ notebook, ssh }), {
+    mode: 0o600,
+  });
+  await rename(settings + ".tmp", settings);
+  const profile = await configureClient(
+    repo,
+    credentials,
+    userInfo().username,
+    ssh,
+    notebook,
   );
   const serverConfig = join(dir, "sshd.conf");
   await writeFile(
@@ -132,11 +168,6 @@ export async function startJupyter({
     { mode: 0o600 },
   );
 
-  // Give only this process tree a stand SSH alias; the user's SSH config stays private.
-  process.env.MIRACLE_STAND_SSH = binary("ssh");
-  process.env.MIRACLE_STAND_SSH_CONFIG = clientConfig;
-  process.env.PATH =
-    join(repo, "infra", "test-stand", "bin") + delimiter + process.env.PATH;
   startChild(binary("sshd"), ["-D", "-e", "-f", serverConfig], "sshd");
   const baseUrl = "http://127.0.0.1:" + notebook + "/";
   const env = {
@@ -170,13 +201,7 @@ export async function startJupyter({
       signal: AbortSignal.timeout(800),
     }).catch(() => undefined);
     if (response?.ok && (await response.json()).kernelspecs?.python3)
-      return {
-        name: "Jupyter · тестовый стенд",
-        sshHost: alias,
-        sshPort: ssh,
-        baseUrl,
-        token,
-      };
+      return { ...profile, sshPort: ssh };
     await delay(250, undefined, { signal });
   }
   throw new Error(

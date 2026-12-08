@@ -9,7 +9,11 @@ import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import { standDocker } from "./test-stand/docker.mjs";
-import { startJupyter } from "./test-stand/jupyter.mjs";
+import {
+  prepareJupyter,
+  startLocalJupyter,
+  dockerJupyterProfile,
+} from "./test-stand/jupyter.mjs";
 
 const run = promisify(execFile);
 const repo = resolve(fileURLToPath(new URL("../", import.meta.url)));
@@ -43,7 +47,7 @@ const project = join(root, byDistrict ? "project-districts" : "project");
 const workspace = join(root, byDistrict ? "workspace-districts" : "workspace");
 const controller = new AbortController();
 const { signal } = controller;
-const docker = standDocker(repo, root);
+const docker = standDocker(repo, root, project);
 
 async function freePort(preferred = 0) {
   const probe = createServer();
@@ -91,7 +95,7 @@ function takeLock(db) {
   }
 }
 const children = [];
-let api, vite, preparedConnectors;
+let api, vite;
 function startChild(command, argv, name, env = process.env) {
   signal.throwIfAborted();
   const fd = openSync(join(root, name + ".log"), "a", 0o600);
@@ -124,6 +128,7 @@ async function start() {
     .join(delimiter);
   state.byDistrict = byDistrict;
   state.offline = offline;
+  state.jupyter = offline ? "local" : "docker";
   state.connectors = false;
   state.origin = origin;
   await recordState();
@@ -170,20 +175,19 @@ async function start() {
     { cwd: repo, signal },
   );
   if (generated.stdout.trim()) console.log(generated.stdout.trim());
-  // Provision the engines and Jupyter concurrently; a failed engine cancels startup.
-  preparedConnectors = offline
-    ? Promise.resolve([])
-    : docker.start(state.id, signal);
-  preparedConnectors.catch((error) => controller.abort(error));
-  const profile = await startJupyter({
-    root,
-    project,
-    repo,
-    freePort,
-    startChild,
-    signal,
-  });
-  const external = await preparedConnectors;
+  const credentials = await prepareJupyter(root, signal);
+  let profile,
+    external = [];
+  if (offline) {
+    profile = await startLocalJupyter(
+      { root, project, repo, freePort, startChild, signal },
+      credentials,
+    );
+  } else {
+    const services = await docker.start(state.id, signal);
+    external = services.connections;
+    profile = await dockerJupyterProfile(repo, credentials, services.sshPort);
+  }
   signal.throwIfAborted();
   process.env.MIRACLE_INSTALL_ROOT = join(root, "install");
   const { buildApp } = await import("../src/server/app.ts");
@@ -267,7 +271,7 @@ async function start() {
   state.connectors = external.length === 2;
   await recordState();
   console.log(
-    `Stand ready: ${origin}\nDuckDB · SQLite · Jupyter (Python)${external.length ? " · ClickHouse · Trino" : ""}\nCtrl+C or npm run stand:stop`,
+    `Stand ready: ${origin}\nDuckDB · SQLite · Jupyter (${state.jupyter})${external.length ? " · ClickHouse · Trino" : ""}\nCtrl+C or npm run stand:stop`,
   );
   if (!signal.aborted)
     await new Promise((ok) =>
@@ -351,6 +355,10 @@ async function main() {
           `The stand is running offline. Run npm run stand:stop, then npm run stand${byDistrict ? " -- --by-district" : ""}.`,
         );
       if (owner.phase !== "ready") throw new Error("Stand is " + owner.phase);
+      if (!offline && owner.jupyter !== "docker")
+        throw new Error(
+          "The running stand uses host Jupyter. Run npm run stand:stop before starting the Docker stand.",
+        );
       if (offline && owner.connectors)
         throw new Error(
           "The full stand is running. Stop it before switching to --offline.",
@@ -393,11 +401,7 @@ async function main() {
         state.phase = "stopping";
         await recordState();
       }
-      await Promise.allSettled([
-        api?.close(),
-        vite?.close(),
-        preparedConnectors,
-      ]);
+      await Promise.allSettled([api?.close(), vite?.close()]);
       for (const { child } of children) child.kill("SIGTERM");
       for (const { child, done } of children) {
         const force = setTimeout(() => child.kill("SIGKILL"), 6000);

@@ -2,12 +2,12 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { promisify } from "node:util";
+import { promisify, stripVTControlCharacters } from "node:util";
 
 const run = promisify(execFile);
 
 // The caller holds the per-checkout stand lock during all ownership changes.
-export function standDocker(repo, root) {
+export function standDocker(repo, root, projectDir) {
   const marker = join(root, "docker.json");
   const project =
     "miracle-stand-" +
@@ -31,9 +31,15 @@ export function standDocker(repo, root) {
       DOCKER_HOST: endpoint,
       MIRACLE_CLICKHOUSE_PORT: "0",
       MIRACLE_TRINO_PORT: "0",
+      MIRACLE_STAND_PROJECT: projectDir,
     };
     delete env.DOCKER_CONTEXT;
-    return run("docker", args, { env, cwd: repo, signal });
+    return run("docker", args, {
+      env,
+      cwd: repo,
+      signal,
+      maxBuffer: 8 * 1024 * 1024,
+    });
   }
   function compose(endpoint, args, signal) {
     return daemon(
@@ -46,6 +52,8 @@ export function standDocker(repo, root) {
         project,
         "--profile",
         "test",
+        "--profile",
+        "stand",
         ...args,
       ],
       signal,
@@ -62,7 +70,37 @@ export function standDocker(repo, root) {
     ]);
     await rm(marker);
   }
+  async function jupyterDiagnostic(endpoint, signal) {
+    // Limit output to startup errors; request logs, notebook output and tokens
+    // are not diagnostics for starting this managed service.
+    const { stdout } = await compose(
+      endpoint,
+      ["logs", "--no-color", "--no-log-prefix", "--tail", "24", "jupyter"],
+      AbortSignal.any([signal, AbortSignal.timeout(3000)]),
+    );
+    const token = (
+      await readFile(join(root, "jupyter", "token"), "utf8")
+    ).trim();
+    if (!token) return "";
+    const lines = stripVTControlCharacters(stdout)
+      .split("\n")
+      .filter((line) =>
+        /bad config|error:|permission denied|unable to|missing privilege|fatal:|cannot bind|running as root/i.test(
+          line,
+        ),
+      )
+      .slice(-3)
+      .map((line) =>
+        line
+          .replaceAll(token, "[redacted]")
+          .replace(/((?:token|password)\s*[:=]\s*)[^\s&]+/gi, "$1[redacted]")
+          .trim()
+          .slice(0, 360),
+      );
+    return lines.length ? "\nJupyter: " + lines.join("\n") : "";
+  }
   async function start(id, signal) {
+    let ownedEndpoint;
     try {
       let endpoint = process.env.DOCKER_HOST;
       if (process.env.DOCKER_CONTEXT || !endpoint) {
@@ -94,12 +132,23 @@ export function standDocker(repo, root) {
         mode: 0o600,
       });
       await rename(marker + ".tmp", marker);
+      ownedEndpoint = endpoint;
       await compose(
         endpoint,
-        ["up", "-d", "--wait", "--wait-timeout", "180", "clickhouse", "trino"],
+        [
+          "up",
+          "-d",
+          "--build",
+          "--wait",
+          "--wait-timeout",
+          "180",
+          "clickhouse",
+          "trino",
+          "jupyter",
+        ],
         signal,
       );
-      const url = async (service, port) => {
+      const portFor = async (service, port) => {
         const { stdout } = await compose(
           endpoint,
           ["port", service, port],
@@ -107,32 +156,41 @@ export function standDocker(repo, root) {
         );
         if (!/^127\.0\.0\.1:\d+$/.test(stdout.trim()))
           throw new Error("Unexpected address for " + service);
-        return "http://" + stdout.trim();
+        return Number(stdout.trim().split(":")[1]);
       };
-      return [
-        {
-          name: "ClickHouse · demo",
-          engine: "clickhouse",
-          url: await url("clickhouse", "8123"),
-          database: "demo",
-          username: "miracle_reader",
-          password: "miracle_reader_local",
-        },
-        {
-          name: "Trino · TPC-H",
-          engine: "trino",
-          url: await url("trino", "8080"),
-          username: "miracle_reader",
-          catalog: "tpch",
-          schema: "tiny",
-        },
-      ];
+      const loopback = async (service, port) =>
+        "http://127.0.0.1:" + (await portFor(service, port));
+      return {
+        sshPort: await portFor("jupyter", "2222"),
+        connections: [
+          {
+            name: "ClickHouse · demo",
+            engine: "clickhouse",
+            url: await loopback("clickhouse", "8123"),
+            database: "demo",
+            username: "miracle_reader",
+            password: "miracle_reader_local",
+          },
+          {
+            name: "Trino · TPC-H",
+            engine: "trino",
+            url: await loopback("trino", "8080"),
+            username: "miracle_reader",
+            catalog: "tpch",
+            schema: "tiny",
+          },
+        ],
+      };
     } catch (error) {
       signal.throwIfAborted();
       const reason = error.stderr?.trim().split("\n").at(-1) || error.message;
+      const diagnostic = ownedEndpoint
+        ? await jupyterDiagnostic(ownedEndpoint, signal).catch(() => "")
+        : "";
       throw new Error(
-        "ClickHouse/Trino: " +
+        "ClickHouse/Trino/Jupyter: " +
           reason +
+          diagnostic +
           ". Use --offline to explicitly run without Docker.",
       );
     }

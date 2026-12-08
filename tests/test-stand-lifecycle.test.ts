@@ -68,6 +68,11 @@ it("reuses only a ready stand with the requested engines and supports scoped sta
       join(f.root, "running.json"),
       JSON.stringify({ ...state, connectors: true }),
     );
+    await expect(f.cli()).rejects.toThrow("stand:stop");
+    await writeFile(
+      join(f.root, "running.json"),
+      JSON.stringify({ ...state, connectors: true, jupyter: "docker" }),
+    );
     expect((await f.cli()).stdout).toContain(state.origin);
     await expect(f.cli("--offline")).rejects.toThrow("full stand is running");
   } finally {
@@ -106,17 +111,21 @@ it("retains ownership until Compose cleanup succeeds and preserves other owners"
   }
 });
 
-// Stand startup and teardown run unchanged. The two native daemons stay alive
-// until signalled; the synthetic Docker executable records every resource command.
+// Pause full startup inside Compose, or offline startup inside the native Jupyter
+// readiness check. The real stand retains ownership of its fake child processes.
 it.each([
   "partial failure",
+  "failure after Compose startup",
   "explicit stop",
   "lost parent",
   "caller IPC closed",
+  "offline explicit stop",
 ])(
   "cleans one instance after %s while a second start waits",
   async (scenario) => {
     const f = await fixture();
+    const offline = scenario === "offline explicit stop";
+    const startArgs = offline ? [f.script, "--offline"] : [f.script];
     const eventsFile = join(f.checkout, "events.jsonl");
     const events = async (): Promise<
       { name: string; pid: number; args: string[] }[]
@@ -151,12 +160,24 @@ if(name==='ssh-keygen'){
 } else if(name==='sshd'||name==='python'&&!args.includes('-Ic')){
  setInterval(()=>{},1000);
 } else if(name==='docker'&&args.includes('up')){
- setInterval(()=>{if(fs.existsSync(path.join(root,'fail-up')))process.exit(17)},10);
+ setInterval(()=>{
+   const outcome=path.join(root,'compose-exit');
+   if(fs.existsSync(outcome))process.exit(Number(fs.readFileSync(outcome,'utf8')));
+ },10);
+} else if(name==='docker'&&args.includes('port')){
+ console.log('127.0.0.1:5182');
 }
 `;
-      for (const name of ["docker", "python", "sshd", "ssh", "ssh-keygen"])
+      for (const name of [
+        "docker",
+        "python",
+        "python3",
+        "sshd",
+        "ssh",
+        "ssh-keygen",
+      ])
         await writeFile(join(f.bin, name), fake, { mode: 0o700 });
-      parent = spawn(process.execPath, [f.script], {
+      parent = spawn(process.execPath, startArgs, {
         env: f.env,
         stdio: ["ignore", "ignore", "ignore", "ipc"],
       });
@@ -164,19 +185,24 @@ if(name==='ssh-keygen'){
         parent!.once("error", fail);
         parent!.once("exit", ok);
       });
-      await until(async () => {
-        const list = await events();
-        return (
-          list.some((e) => e.args.includes("up")) &&
-          list.some((e) => e.name === "sshd") &&
-          list.some(
-            (e) => e.name === "python" && e.args.includes("jupyter_server"),
-          )
-        );
-      }, "Native and Docker startup");
+      await until(
+        async () => {
+          const list = await events();
+          if (offline)
+            return (
+              list.some((e) => e.name === "sshd") &&
+              list.some(
+                (e) => e.name === "python" && e.args.includes("jupyter_server"),
+              )
+            );
+          return list.some((e) => e.name === "docker" && e.args.includes("up"));
+        },
+        offline ? "Native Jupyter startup" : "Docker Compose startup",
+      );
       const owner = JSON.parse((await f.cli("status", "--json")).stdout);
       expect(owner.phase).toBe("starting");
-      const borrower = spawn(process.execPath, [f.script], {
+      expect(owner.jupyter).toBe(offline ? "local" : "docker");
+      const borrower = spawn(process.execPath, startArgs, {
         env: f.env,
         stdio: ["ignore", "ignore", "ignore", "ipc"],
       });
@@ -193,17 +219,20 @@ if(name==='ssh-keygen'){
         role: "borrower",
         id: owner.id,
       });
-      if (scenario === "partial failure")
-        await writeFile(join(f.checkout, "fail-up"), "");
+      const failed =
+        scenario === "partial failure" ||
+        scenario === "failure after Compose startup";
+      if (failed)
+        // After a successful up, absence of the real app in this checkout forces a later failure.
+        await writeFile(
+          join(f.checkout, "compose-exit"),
+          scenario === "partial failure" ? "17" : "0",
+        );
       else if (scenario === "lost parent") parent.kill("SIGKILL");
       else if (scenario === "caller IPC closed") parent.disconnect();
       else await f.cli("stop", "--if-id", owner.id);
       expect(await finished).toBe(
-        scenario === "partial failure"
-          ? 1
-          : scenario === "lost parent"
-            ? null
-            : 0,
+        failed ? 1 : scenario === "lost parent" ? null : 0,
       );
       expect(await duplicate).toBe(1);
       await until(
@@ -213,6 +242,18 @@ if(name==='ssh-keygen'){
         "Stand teardown",
       );
       const list = await events();
+      if (offline) {
+        expect(list.some((e) => e.name === "docker")).toBe(false);
+        const daemons = list.filter(
+          (e) =>
+            e.name === "sshd" ||
+            (e.name === "python" && e.args.includes("jupyter_server")),
+        );
+        expect(daemons.map((e) => e.name).sort()).toEqual(["python", "sshd"]);
+        for (const daemon of daemons)
+          expect(() => process.kill(daemon.pid, 0)).toThrow();
+        return;
+      }
       const up = list.filter(
         (e) => e.name === "docker" && e.args.includes("up"),
       );
@@ -221,18 +262,27 @@ if(name==='ssh-keygen'){
       );
       expect(up).toHaveLength(1);
       expect(down).toHaveLength(1);
+      if (scenario === "failure after Compose startup") {
+        expect(
+          list.some(
+            (e) =>
+              e.name === "docker" &&
+              e.args.includes("port") &&
+              e.args.includes("jupyter") &&
+              e.args.includes("2222"),
+          ),
+        ).toBe(true);
+      }
+      expect(up[0].args).toEqual(
+        expect.arrayContaining(["clickhouse", "trino", "jupyter"]),
+      );
+      expect(
+        list.filter((e) => ["sshd", "python", "python3"].includes(e.name)),
+      ).toEqual([]);
       expect(down[0].args[down[0].args.indexOf("--project-name") + 1]).toBe(
         up[0].args[up[0].args.indexOf("--project-name") + 1],
       );
       expect(down[0].args).not.toContain("-v");
-      const daemons = list.filter(
-        (e) =>
-          e.name === "sshd" ||
-          (e.name === "python" && e.args.includes("jupyter_server")),
-      );
-      expect(daemons).toHaveLength(2);
-      for (const daemon of daemons)
-        expect(() => process.kill(daemon.pid, 0)).toThrow();
     } finally {
       parent?.kill("SIGTERM");
       await f.cli("stop").catch(() => {});
