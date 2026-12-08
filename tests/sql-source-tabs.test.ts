@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import "./helpers/preload-monaco";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setImmediate as yieldIO } from "node:timers/promises";
 import { act, createElement, type ComponentProps } from "react";
@@ -1019,6 +1020,30 @@ describe("chart source SQL tabs", () => {
       await clickResultLayout("Развернуть результат");
       expect(panelLayout()).toEqual({ editor: 0, results: 100 });
     });
+  });
+  it("restores the latest SQL panel sizes after visiting a Markdown tab", async () => {
+    await withMeasuredPanels(async () => {
+      await render();
+      await clickResultLayout("Развернуть результат");
+      await openProjectFile("notes.md", "# Notes");
+      await clickTab("query_1.sql");
+      expect(panelLayout()).toEqual({ editor: 0, results: 100 });
+    });
+  });
+  it("uses the current project's own SQL panel sizes", async () => {
+    localStorage.setItem(
+      "miracle:editor-layout:source-tab-test",
+      JSON.stringify({ editor: 70, results: 30 }),
+    );
+    localStorage.setItem(
+      "miracle:editor-layout:another-project",
+      JSON.stringify({ editor: 35, results: 65 }),
+    );
+    await render();
+    expect(panelLayout()).toEqual({ editor: 70, results: 30 });
+    props = { ...props, workspaceId: "another-project" };
+    await render();
+    expect(panelLayout()).toEqual({ editor: 35, results: 65 });
   });
   const projectFile = (path: string, content = "# Notes") => ({
     path,

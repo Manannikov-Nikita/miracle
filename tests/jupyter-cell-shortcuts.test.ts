@@ -10,6 +10,7 @@ import {
   useJupyterNotebook,
   type NotebookWorkspace,
 } from "../src/client/jupyter/useJupyterNotebook";
+import * as cellModel from "../src/shared/notebook-cells";
 import { notebookCellId, sourceText } from "../src/shared/notebook-cells";
 import type { JupyterNotebook } from "../src/shared/jupyter";
 
@@ -152,6 +153,18 @@ function toolbarButton(label: string) {
   expect(found, label).toBeTruthy();
   return found!;
 }
+
+it("skips unchanged cell rows while typing and preserves the neighbouring editor", async () => {
+  const sibling = editor(1);
+  const reads = vi.spyOn(cellModel, "sourceText");
+  try {
+    await act(async () => workspace.editCell(0, "alpha edited"));
+    expect(reads).toHaveBeenCalledWith("alpha edited");
+    expect(reads).not.toHaveBeenCalledWith("beta");
+    expect(editor(1)).toBe(sibling);
+    expect(editor(0).state.doc.toString()).toBe("alpha edited");
+  } finally { reads.mockRestore(); }
+});
 
 it("shows the SSH host and kernel choices in a dialog and restores keyboard focus on Escape", async () => {
   const trigger = toolbarButton("Выбрать ядро Python");

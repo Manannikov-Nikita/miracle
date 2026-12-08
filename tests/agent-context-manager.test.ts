@@ -174,6 +174,14 @@ it("preserves the previous measurement while resuming the same native session", 
   ).toEqual(oldSnapshot);
 });
 
+it("supplies the current cell-claim contract when a notebook is attached to a resumed session", async () => {
+  const book = { connectionId: randomUUID(), path: "analysis.ipynb", name: "analysis.ipynb" };
+  const { options } = await begin(chat("existing").id, "Investigate this notebook", { jupyterNotebooks: [book] });
+  expect(options.prompt).toContain("notebook-cell");
+  expect(options.prompt).toContain("expectedLastModified");
+  expect(options.prompt).toContain(book.path);
+});
+
 it("recovers Claude's measured capacity for a resumed process after turns with missing counters", async () => {
   const first = chat("existing", "claude");
   const saved = { ...oldSnapshot, model: "root", provider: "claude" as const };

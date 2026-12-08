@@ -1,10 +1,10 @@
-import * as monaco from "monaco-editor/editor/editor.api.js";
+import { loadMonaco } from "./components/DeferredEditor";
 
 let loaded: Promise<unknown> | undefined;
 /** Register Monaco's lazy tokenizers without loading language-service workers. */
 export function ensureFileLanguage() {
   return (loaded ??=
-    import("monaco-editor/languages/definitions/register.all.js").then(() => {
+    Promise.all([loadMonaco(), import("monaco-editor/languages/definitions/register.all.js")]).then(([monaco]) => {
       monaco.languages.register({
         id: "json",
         extensions: [".json", ".jsonc", ".jsonl"],
@@ -21,5 +21,8 @@ export function ensureFileLanguage() {
           ],
         },
       });
+    }).catch((error: unknown) => {
+      loaded = undefined;
+      throw error;
     }));
 }

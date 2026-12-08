@@ -56,6 +56,31 @@ it("omits pagination for a single page while retaining copy", async () => {
   expect(button("Следующая страница")).toBeNull();
   expect(button("Скопировать текущую страницу")).not.toBeNull();
 });
+it("keeps a populated table idle during unrelated SQL editor updates", async () => {
+  const columnType = vi.fn(() => "Int64");
+  const props = {
+    actionsTarget: header,
+    result: {
+      id: "result",
+      rowCount: 1,
+      byteCount: 10,
+      columns: [{
+        id: "n",
+        name: "n",
+        get type() {
+          return columnType();
+        },
+      }],
+    } as ResultSet,
+    onNotify: vi.fn(),
+  };
+  await act(async () => root.render(createElement(ResultTable, props)));
+  expect(columnType).toHaveBeenCalled();
+  columnType.mockClear();
+  await act(async () => root.render(createElement(ResultTable, props)));
+  expect(columnType).not.toHaveBeenCalled();
+  expect(getResultRows).toHaveBeenCalledOnce();
+});
 it("copies all stored SQL rows to Markdown including rows beyond the current page", async () => {
   const rows = Array.from({ length: 501 }, (_, index) => [index]);
   vi.mocked(api).mockResolvedValue({ rows });

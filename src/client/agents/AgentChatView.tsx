@@ -1,52 +1,74 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUpRight, ChatCircle } from "@phosphor-icons/react";
+import type { AgentMessage } from "../../shared/agents";
 import AgentMessages from "./AgentMessages";
 import AgentComposer, { type ComposerProps } from "./AgentComposer";
+
+const emptyMessages: readonly AgentMessage[] = [];
+const isText = (message: AgentMessage) =>
+  message.role !== "action" && message.role !== "approval";
+const isActivity = (message: AgentMessage) => message.role === "action";
+const sameText = (a: AgentMessage, b: AgentMessage) => a.content === b.content;
+const sameActivity = (a: AgentMessage, b: AgentMessage) =>
+  a.details?.phase === b.details?.phase &&
+  a.details?.status === b.details?.status &&
+  a.details?.subagent?.status === b.details?.subagent?.status;
+
+// Compare the projected sequence without copying message bodies or building an index.
+function sequenceChanged(
+  before: readonly AgentMessage[],
+  after: readonly AgentMessage[],
+  includes: (message: AgentMessage) => boolean,
+  equals: (a: AgentMessage, b: AgentMessage) => boolean,
+) {
+  if (before === after) return false;
+  // Streaming replaces a message in an otherwise shared, immutable array.
+  let prior = 0;
+  while (prior < before.length && before[prior] === after[prior]) prior++;
+  let current = prior;
+  for (;;) {
+    while (prior < before.length && !includes(before[prior])) prior++;
+    while (current < after.length && !includes(after[current])) current++;
+    const a = before[prior++], b = after[current++];
+    if (!a || !b) return a !== b;
+    if (a !== b && (a.id !== b.id || !equals(a, b))) return true;
+  }
+}
 
 export default function AgentChatView(props: ComposerProps) {
   const { state, onDraftChange, onSettings } = props;
   const log = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
-  const previousChat = useRef(state.selected);
-  const previousText = useRef("");
+  const messages = state.conversation?.messages ?? emptyMessages;
+  const activeChat = state.active?.chatId;
+  const previous = useRef<{
+    selected: string;
+    activeChat?: string;
+    messages: readonly AgentMessage[];
+  }>({ selected: state.selected, messages: emptyMessages });
   const [below, setBelow] = useState(false);
-  // Background activity follows only a reader already pinned to the bottom.
-  const text = (state.conversation?.messages || [])
-    .filter((m) => m.role !== "action" && m.role !== "approval")
-    .map((m) => `${m.id}:${m.content}`)
-    .join("\n");
-  const activity = (state.conversation?.messages || [])
-    .filter((message) => message.role === "action")
-    .map(
-      (message) =>
-        `${message.id}:${message.details?.phase}:${message.details?.status}:${message.details?.subagent?.status}`,
-    )
-    .join("\n");
   useLayoutEffect(() => {
     const element = log.current;
     if (!element) return;
-    const changedChat = previousChat.current !== state.selected;
-    if (changedChat) {
-      previousChat.current = state.selected;
-      pinned.current = true;
-    }
-    if (text !== previousText.current || changedChat) {
+    const before = previous.current;
+    previous.current = { selected: state.selected, activeChat, messages };
+    const changedChat = before.selected !== state.selected;
+    if (changedChat) pinned.current = true;
+    if (changedChat || sequenceChanged(before.messages, messages, isText, sameText)) {
       if (pinned.current) {
         element.scrollTop = element.scrollHeight;
         setBelow(false);
       } else setBelow(true);
-      previousText.current = text;
-    }
-  }, [text, state.selected]);
-  useLayoutEffect(() => {
-    if (
-      log.current &&
+    } else if (
       pinned.current &&
-      state.active?.chatId === state.selected &&
-      log.current.querySelector('.agent-activity-trigger[aria-expanded="true"]')
-    )
-      log.current.scrollTop = log.current.scrollHeight;
-  }, [activity, state.active?.chatId, state.selected]);
+      activeChat === state.selected &&
+      (activeChat !== before.activeChat ||
+        sequenceChanged(before.messages, messages, isActivity, sameActivity)) &&
+      element.querySelector('.agent-activity-trigger[aria-expanded="true"]')
+    ) {
+      element.scrollTop = element.scrollHeight;
+    }
+  }, [messages, state.selected, activeChat]);
   useEffect(() => {
     const element = log.current;
     if (!element || typeof ResizeObserver === "undefined") return;

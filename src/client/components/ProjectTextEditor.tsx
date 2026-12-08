@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import Editor from "@monaco-editor/react";
-import * as monaco from "monaco-editor/editor/editor.api.js";
+import { deferredDocument } from "./DeferredContent";
+import { DeferredEditor as Editor, loadedMonaco } from "./DeferredEditor";
+import type * as Monaco from "monaco-editor/editor/editor.api.js";
 import { FloppyDisk } from "@phosphor-icons/react";
 import { ensureFileLanguage } from "../file-highlighting";
 import {
@@ -9,9 +10,7 @@ import {
   type ProjectFileDraft,
 } from "../project-file-drafts";
 import { IconButton, Spinner } from "./UI";
-import MarkdownEditor, {
-  type MarkdownEditorSnapshot,
-} from "../board/MarkdownEditor";
+import type { MarkdownEditorSnapshot } from "../board/MarkdownEditor";
 import { MAX_PROJECT_FILE_BYTES } from "../../shared/project-files";
 import "./project-text-editor.css";
 import {
@@ -25,6 +24,8 @@ import {
   resolveSearchMatch,
   type TextSearchRevealRequest,
 } from "../../shared/workspace-search";
+
+const MarkdownEditor = deferredDocument(() => import("../board/MarkdownEditor").then(module => module.default));
 
 export default function ProjectTextEditor({
   workspaceId,
@@ -80,13 +81,14 @@ export default function ProjectTextEditor({
   const modelLanguage = ready ? language : "plaintext";
   const [cursor, setCursor] = useState({ lineNumber: 1, column: 1 });
   const [editor, setEditor] =
-    useState<monaco.editor.IStandaloneCodeEditor | null>(null);
+    useState<Monaco.editor.IStandaloneCodeEditor | null>(null);
   const syncModel = useRef<
-    (editor: monaco.editor.IStandaloneCodeEditor) => void
+    (editor: Monaco.editor.IStandaloneCodeEditor) => void
   >(() => {});
   syncModel.current = (editor) => {
     const model = editor.getModel();
-    if (!model) return;
+    const monaco = loadedMonaco();
+    if (!model || !monaco) return;
     monaco.editor.setModelLanguage(model, modelLanguage);
     if (model.getValue() === file.content) return;
     applyingDraft.current = true;
@@ -105,7 +107,9 @@ export default function ProjectTextEditor({
   const revealedRequest = useRef<string | null>(null);
   useEffect(() => {
     const model = editor?.getModel();
+    const monaco = loadedMonaco();
     if (
+      !monaco ||
       isMarkdown ||
       !editor ||
       !model ||
@@ -165,7 +169,7 @@ export default function ProjectTextEditor({
     let mounted = true;
     void ensureFileLanguage().then(() => {
       if (mounted) setReady(true);
-    });
+    }).catch(() => { /* Keep the editable plaintext model if tokenizers are unavailable. */ });
     return () => {
       mounted = false;
     };
@@ -233,7 +237,7 @@ export default function ProjectTextEditor({
             onChange={(value) => change(value ?? "")}
             saveViewState
             keepCurrentModel
-            onMount={(editor) => {
+            onMount={(editor, monaco) => {
               syncModel.current(editor);
               setEditor(editor);
               const saveAction = editor.addAction({

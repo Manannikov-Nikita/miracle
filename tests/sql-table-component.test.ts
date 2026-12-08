@@ -15,8 +15,8 @@ import { BoardActions } from "../src/client/board/ArtifactNode";
 
 const evaluate = vi.hoisted(() => vi.fn());
 vi.mock("../src/client/api", () => ({ evaluateVisualTable: evaluate }));
-vi.mock("@monaco-editor/react", () => ({
-  default: ({ value, onChange, options }: any) =>
+vi.mock("../src/client/components/DeferredEditor", () => ({
+  DeferredEditor: ({ value, onChange, options }: any) =>
     createElement("textarea", {
       "aria-label": options.ariaLabel,
       value,

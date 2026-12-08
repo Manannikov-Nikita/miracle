@@ -502,7 +502,7 @@ export default function AgentAssistant({
                       initialProfileId={
                         state.conversation?.chat.profileId || selectedProfile
                       }
-                      onChanged={state.refresh}
+                      onChanged={state.refreshProfiles}
                       onBusyChange={setSettingsBusy}
                     />
                   </div>

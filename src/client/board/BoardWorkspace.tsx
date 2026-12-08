@@ -121,7 +121,6 @@ import { useAgentWorkLocks } from "../agents/useAgentWork";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
 import {
   boardWork,
-  edgeWork,
   nodeWork,
   slideDeletionWork,
   slideWork,
@@ -289,6 +288,7 @@ function Workspace({
   };
   const emptyCollection = store.ready && !board && store.list.length === 0;
   const agentLocks = useAgentWorkLocks();
+  const workIndex = store.getWorkIndex(board);
   const presentation = kind === "presentation";
   const canvasName = presentation ? "Презентация" : "Доска";
   const [slideSelections, setSlideSelections] = useState<
@@ -411,14 +411,14 @@ function Workspace({
                       }
                     : displayed;
                 return node.type === "artifact" &&
-                  nodeWork(agentLocks, board.id, node.id)
+                  workIndex?.nodes.has(node.id)
                   ? {
                       ...node,
                       draggable: false,
                       connectable: false,
                       deletable: false,
                     }
-                  : node.type === "artifact" && !store.canRemoveNode(node.id)
+                  : node.type === "artifact" && workIndex?.protectedNodes.has(node.id)
                     ? { ...node, deletable: false }
                     : node;
               }),
@@ -430,7 +430,7 @@ function Workspace({
       visibleContent,
       previewNodes,
       selectedIds,
-      agentLocks,
+      workIndex,
       presentation,
     ],
   );
@@ -2739,8 +2739,7 @@ function Workspace({
       frameSurfaces,
       canEditNode: store.canEditNode,
       canRemoveNode: store.canRemoveNode,
-      nodeWork: (id: string) =>
-        board ? nodeWork(agentLocks, board.id, id) : undefined,
+      nodeWork: (id: string) => workIndex?.nodes.get(id),
       resizeStart,
       resize,
       shapeTransformStart,
@@ -2770,7 +2769,7 @@ function Workspace({
     }),
     [
       board?.id,
-      agentLocks,
+      workIndex,
       editable,
       presentation,
       slide?.background,
@@ -3265,13 +3264,8 @@ function Workspace({
                     data: {
                       edge: e,
                       gestureScope: `${workspaceId}:${cameraId}`,
-                      editable: store.canEditEdge(e.id),
-                      work: edgeWork(
-                        agentLocks,
-                        board.id,
-                        e.id,
-                        board.document,
-                      ),
+                      editable: !workIndex?.edges.has(e.id),
+                      work: workIndex?.edges.get(e.id),
                       editing: editingEdge === e.id,
                       onSelect: () => selectEdge(e.id),
                       onEdit: () => {

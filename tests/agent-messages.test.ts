@@ -6,6 +6,8 @@ import type { AgentMessage, AgentTurn } from "../src/shared/agents";
 import AgentMessages from "../src/client/agents/AgentMessages";
 import type { AgentChatState } from "../src/client/agents/useAgentChat";
 
+import { markdownRemarkPlugins } from "../src/client/markdown-math";
+
 const message = (
   id: string,
   role: AgentMessage["role"],
@@ -68,6 +70,29 @@ describe("agent transcript", () => {
     } as unknown as AgentChatState;
     await act(async () => root.render(createElement(AgentMessages, { state })));
   };
+
+  it("only parses changed Markdown when the composer rerenders or an answer streams", async () => {
+    const parsed: string[] = [];
+    const countParses = () => (_tree: unknown, file: { value: unknown }) => { parsed.push(String(file.value)); };
+    markdownRemarkPlugins.push(countParses);
+    try {
+      const messages = Array.from({ length: 40 }, (_, i) =>
+        message(String(i), "assistant", "Answer **" + i + "**"));
+      await render(messages);
+      expect(parsed).toHaveLength(40);
+      parsed.length = 0;
+      // A new composer draft rerenders the transcript with the same saved messages.
+      await render(messages);
+      const duringTyping = parsed.length;
+      parsed.length = 0;
+      const updated = [...messages.slice(0, -1), { ...messages.at(-1)!, content: "Answer **39** continued" }];
+      await render(updated);
+      expect({ duringTyping, duringStream: parsed.length }).toEqual({ duringTyping: 0, duringStream: 1 });
+      expect(host.textContent).toContain("39 continued");
+    } finally {
+      markdownRemarkPlugins.splice(markdownRemarkPlugins.indexOf(countParses), 1);
+    }
+  });
 
   it("renders safe inline and display math while preserving Markdown code examples", async () => {
     await render(

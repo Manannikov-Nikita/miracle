@@ -55,7 +55,7 @@ export class ProjectSync {
   }
   private surfaces = new Map<string, Surface>();
   private listeners = new Set<(event: ProjectEvent) => void>();
-  private rehydrators = new Set<() => void>();
+  private rehydrators = new Set<(firstConnection: boolean) => void>();
   private receivedReconnect = false;
   get hasRehydrated() {
     return this.receivedReconnect;
@@ -114,7 +114,7 @@ export class ProjectSync {
       this.listeners.delete(fn);
     };
   }
-  onReconnect(fn: () => void) {
+  onReconnect(fn: (firstConnection: boolean) => void) {
     this.rehydrators.add(fn);
     return () => {
       this.rehydrators.delete(fn);
@@ -128,10 +128,13 @@ export class ProjectSync {
       });
     for (const fn of this.listeners) fn(event);
   }
-  rehydrate() {
+  rehydrate(startupWork?: Promise<boolean>) {
     this.receivedReconnect = true;
-    void this.hydrateWork().catch(() => {});
-    for (const fn of this.rehydrators) fn();
+    // The initial work snapshot starts alongside the stream so an unavailable
+    // stream cannot hide existing locks. Retry a failed initial read at handshake.
+    if (startupWork) void startupWork.then(ok => { if (!ok) return this.hydrateWork(); }).catch(() => {});
+    else void this.hydrateWork().catch(() => {});
+    for (const fn of this.rehydrators) fn(!!startupWork);
   }
   async prepare(
     references: Partial<AgentTargetContext> = {},
@@ -211,7 +214,7 @@ export function ProjectSyncProvider({
     // older editor updates here would briefly reopen already closed documents.
     let cursor = initialEventCursor,
       timer: ReturnType<typeof setTimeout> | undefined;
-    void sync.hydrateWork().catch(() => {});
+    let startupWork: Promise<boolean> | undefined = sync.hydrateWork().then(() => true, () => false);
     const reconnect = async () => {
       while (!controller.signal.aborted) {
         let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
@@ -220,7 +223,8 @@ export function ProjectSyncProvider({
           reader = response.body?.getReader();
           if (!reader) throw new Error("Поток событий недоступен");
           setConnected(true);
-          sync.rehydrate();
+          sync.rehydrate(startupWork);
+          startupWork = undefined;
           let buffer = "";
           const decoder = new TextDecoder();
           while (!controller.signal.aborted) {

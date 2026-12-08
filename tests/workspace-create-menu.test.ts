@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { act, createElement, Profiler, useEffect, useLayoutEffect, useRef, type ComponentProps, type ReactNode } from "react";
+import "./helpers/preload-monaco";
+import { act, createElement, Profiler, useLayoutEffect, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
@@ -25,6 +26,7 @@ let realCanvas = false;
 let renderJupyterDirectory = false;
 let explorer: ComponentProps<typeof Explorer>;
 const flushCanvas = vi.fn(async () => {});
+const mountCanvas = vi.fn();
 let observeCommit: (() => void) | undefined;
 let delayedCanvas:
   { id: string; ready: Promise<void>; mounted: () => void } | undefined;
@@ -46,19 +48,10 @@ vi.mock("../src/client/board/BoardFlow", () => ({
 }));
 vi.mock("../src/client/board/BoardWorkspace", async (original) => {
   const { default: RealBoardWorkspace } = await original<typeof import("../src/client/board/BoardWorkspace")>();
-  function StubWorkspace({ documentId, kind = "board", onDocumentsChanged }: ComponentProps<typeof BoardWorkspace>) {
+  function StubWorkspace({ documentId, kind = "board" }: ComponentProps<typeof BoardWorkspace>) {
     const registry = useCanvasWorkspace();
-    const reportCatalog = useRef(onDocumentsChanged);
-    reportCatalog.current = onDocumentsChanged;
-    useEffect(() => {
-      if (documentId) return;
-      let active = true;
-      void fetch(kind === "board" ? "/api/boards" : "/api/boards?kind=presentation")
-        .then((response) => response.json())
-        .then((documents) => { if (active) reportCatalog.current?.(documents); });
-      return () => { active = false; };
-    }, [documentId, kind]);
     useLayoutEffect(() => {
+      mountCanvas(documentId);
       if (!documentId) return;
       const pending = delayedCanvas?.id === documentId ? delayedCanvas : undefined;
       let ready = !pending;
@@ -223,6 +216,7 @@ beforeEach(async () => {
       ),
     ),
   );
+  await act(() => vi.dynamicImportSettled());
   await vi.waitFor(() => expect(tabNames(0)).toEqual(["исходный.sql"]));
   expect(tabNames(1)).toEqual([initialBoard.name]);
 });
@@ -380,6 +374,7 @@ it.each(["saved secondary editor", "new project"] as const)(
     const saved = scenario === "saved secondary editor";
     const [existing] = await (await fetch("/api/editor-documents")).json();
     await act(async () => root.unmount());
+    mountCanvas.mockClear();
     localStorage.clear();
     if (saved) {
       localStorage.setItem(
@@ -421,6 +416,7 @@ it.each(["saved secondary editor", "new project"] as const)(
       await vi.waitFor(() => expect(columns()).toHaveLength(0));
       const empty = host.querySelector<HTMLElement>(".workbench-empty")!;
       for (const action of emptyActions) named(empty, "button", action.label);
+      expect(mountCanvas).not.toHaveBeenCalled();
     }
     expect(created).toEqual([]);
   },

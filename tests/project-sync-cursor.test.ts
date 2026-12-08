@@ -6,7 +6,7 @@ import {
   ProjectSyncProvider,
   useProjectSync,
 } from "../src/client/agents/ProjectSync";
-import { openEventStream } from "../src/client/api";
+import { api, openEventStream } from "../src/client/api";
 
 vi.mock("../src/client/api", () => ({
   api: vi.fn(async () => ({ revision: 0, locks: [] })),
@@ -46,6 +46,7 @@ it("skips editor history on first open and resumes at the last live update on re
       ),
     );
     expect(vi.mocked(openEventStream).mock.calls[0][0]).toBe(10);
+    expect(vi.mocked(api).mock.calls.filter(([url]) => url === "/api/agent-work")).toHaveLength(1);
     const frames = [8, 11]
       .map(
         (id) =>
@@ -59,6 +60,7 @@ it("skips editor history on first open and resumes at the last live update on re
     expect(
       vi.mocked(openEventStream).mock.calls.map(([after]) => after),
     ).toEqual([10, 11]);
+    expect(vi.mocked(api).mock.calls.filter(([url]) => url === "/api/agent-work")).toHaveLength(2);
   } finally {
     await act(async () => root.unmount());
     stream.close();

@@ -13,6 +13,8 @@ import {
   tableColumnWidths,
 } from "../../shared/tableTypes";
 import { api } from "../api";
+import { readBoardCollection } from "../board-collection";
+import { selectedCanvasKey } from "../canvas-tabs";
 import { createCanvasDocument, initialCanvasDocument } from "./create-canvas-document";
 import { useProjectSync } from "../agents/ProjectSync";
 import {
@@ -22,8 +24,7 @@ import {
 import {
   boardWork,
   containsBoardChanges,
-  edgeWork,
-  nodeWork,
+  indexBoardWork,
   protectBoardChanges,
 } from "./agent-work";
 import type { AgentEntityWork } from "../../shared/agent-work";
@@ -115,12 +116,7 @@ export function useBoard(
   pinnedId?: string,
 ) {
   const projectSync = useProjectSync();
-  const selectedKey =
-    kind === "board"
-      ? `miracle:selected-board:${workspaceId}`
-      : `miracle:selected-presentation:${workspaceId}`;
-  const collection =
-    kind === "board" ? "/api/boards" : "/api/boards?kind=presentation";
+  const selectedKey = selectedCanvasKey(workspaceId, kind);
   const noun = kind === "board" ? "доску" : "презентацию";
   const [list, setList] = useState<BoardSummary[]>([]);
   const [board, setBoard] = useState<Board | null>(null);
@@ -192,6 +188,7 @@ export function useBoard(
   const conflictRef = useRef(false);
   conflictRef.current = conflict;
   const loadSequence = useRef(0);
+  const pendingSelection = useRef<{ id: string; updated?: Board } | null>(null);
   const mounted = useRef(true);
   const [historyTick, setHistoryTick] = useState(0);
   const assign = useCallback((value: Board | null) => {
@@ -202,32 +199,31 @@ export function useBoard(
     (): AgentEntityWork[] => currentAgentWork(projectSync),
     [projectSync],
   );
+  const lastWork = useRef<{
+    boardId: string; edges: BoardDocument["edges"]; locks: AgentEntityWork[];
+    index: ReturnType<typeof indexBoardWork>;
+  } | null>(null);
+  const getWorkIndex = useCallback((value = current.current) => {
+    if (!value) return null;
+    const active = locks(), { edges } = value.document, cached = lastWork.current;
+    if (cached?.boardId === value.id && cached.edges === edges && cached.locks === active)
+      return cached.index;
+    const index = indexBoardWork(active, value.id, edges);
+    lastWork.current = { boardId: value.id, edges, locks: active, index };
+    return index;
+  }, [locks]);
   const canEditNode = useCallback(
-    (id: string) => {
-      const value = current.current;
-      return !!value && !nodeWork(locks(), value.id, id);
-    },
-    [locks],
+    (id: string) => !!current.current && !getWorkIndex()?.nodes.has(id),
+    [getWorkIndex],
   );
   const canEditEdge = useCallback(
-    (id: string) => {
-      const value = current.current;
-      return !!value && !edgeWork(locks(), value.id, id, value.document);
-    },
-    [locks],
+    (id: string) => !!current.current && !getWorkIndex()?.edges.has(id),
+    [getWorkIndex],
   );
-  const canRemoveNode = (id: string) => {
-    const value = current.current;
-    return (
-      !!value &&
-      canEditNode(id) &&
-      !value.document.edges.some(
-        (edge) =>
-          (edge.source === id || edge.target === id) &&
-          edgeWork(locks(), value.id, edge.id, value.document),
-      )
-    );
-  };
+  const canRemoveNode = useCallback(
+    (id: string) => !!current.current && !getWorkIndex()?.protectedNodes.has(id),
+    [getWorkIndex],
+  );
   const canRename = () =>
     !!current.current && !boardWork(locks(), current.current.id);
   const canDelete = () =>
@@ -339,7 +335,10 @@ export function useBoard(
     setLoading(false);
   }, [assign, dirty, flushDraft, kind, pinnedId, workspaceId]);
   const select = useCallback(
-    async (id: string, options: { signal?: AbortSignal } = {}) => {
+    async (
+      id: string,
+      options: { signal?: AbortSignal; catalogue?: Promise<BoardSummary[]> } = {},
+    ) => {
       if (options.signal?.aborted || (pinnedId && pinnedId !== id)) return;
       flushDraft();
       if (saving.current) {
@@ -348,10 +347,33 @@ export function useBoard(
       }
       setLoading(true);
       const sequence = ++loadSequence.current;
+      const selection: { id: string; updated?: Board } = { id };
+      pendingSelection.current = selection;
       try {
-        const loaded = await api<Board>(`/api/boards/${id}`, {
-          signal: options.signal,
-        });
+        const request = () =>
+          api<Board>(`/api/boards/${id}`, { signal: options.signal });
+        const [catalogue, detail] = await Promise.allSettled([
+          options.catalogue,
+          request(),
+        ]);
+        // The catalogue's caller reports access and connection failures.
+        if (
+          catalogue.status === "rejected" ||
+          sequence !== loadSequence.current ||
+          options.signal?.aborted
+        ) return;
+        const listed = catalogue.value?.find(item => item.id === id);
+        let loaded: Board;
+        if (detail.status === "rejected") {
+          if (!listed || detail.reason?.status !== 404) throw detail.reason;
+          loaded = await request();
+        } else {
+          loaded = detail.value;
+          if (selection.updated && selection.updated.revision > loaded.revision)
+            loaded = selection.updated;
+          if (catalogue.value && (!listed || listed.revision > loaded.revision))
+            loaded = await request();
+        }
         while (savingDone.current) await savingDone.current;
         if (
           !mounted.current ||
@@ -359,6 +381,8 @@ export function useBoard(
           options.signal?.aborted
         )
           return;
+        if (selection.updated && selection.updated.revision > loaded.revision)
+          loaded = selection.updated;
         if (boardKind(loaded.document) !== kind)
           throw new Error("Выбранный документ принадлежит другой панели.");
         flushDraft();
@@ -445,6 +469,7 @@ export function useBoard(
           }
         }
       } finally {
+        if (pendingSelection.current === selection) pendingSelection.current = null;
         if (sequence === loadSequence.current) setLoading(false);
       }
     },
@@ -467,16 +492,14 @@ export function useBoard(
     const controller = new AbortController();
     const { signal } = controller;
     setRemoved(false);
-    api<BoardSummary[]>(collection, { signal })
-      .then((data) => {
+    const catalogue = readBoardCollection(workspaceId, kind, signal, projectSync);
+    if (pinnedId) void select(pinnedId, { signal, catalogue });
+    catalogue
+      .then((items) => {
         if (!live) return;
-        const items = data.filter((item) => (item.kind ?? "board") === kind);
         setList(items);
         setCollectionLoaded(true);
-        if (pinnedId) {
-          void select(pinnedId, { signal });
-          return;
-        }
+        if (pinnedId) return;
         let preferred: string | null = null;
         try {
           preferred = localStorage.getItem(selectedKey);
@@ -490,6 +513,7 @@ export function useBoard(
       })
       .catch((e) => {
         if (live) {
+          controller.abort();
           setState("Ошибка загрузки досок");
           setLoading(false);
           notify(e.message, "error");
@@ -562,6 +586,12 @@ export function useBoard(
   const receive = useCallback(
     (value: Board, acknowledged?: BoardDocument) => {
       if (boardKind(value.document) !== kind) return;
+      const selection = pendingSelection.current;
+      if (
+        selection?.id === value.id &&
+        (!selection.updated || selection.updated.revision < value.revision)
+      )
+        selection.updated = value;
       for (const events of creationEvents.current) {
         const previous = events.get(value.id);
         if (!previous || previous.revision < value.revision)
@@ -753,11 +783,15 @@ export function useBoard(
       if (event.type === "board.deleted")
         removeRemote(event.entityId || (event.data as { id: string }).id);
     });
+    let reconnectRequest: AbortController | undefined;
     const reconnect = projectSync.onReconnect(() => {
+      reconnectRequest?.abort();
+      reconnectRequest = new AbortController();
+      const { signal } = reconnectRequest;
       const requestedBoard = current.current;
-      void api<BoardSummary[]>(collection)
-        .then((data) => {
-          const items = data.filter((item) => (item.kind ?? "board") === kind);
+      void readBoardCollection(workspaceId, kind, signal, projectSync)
+        .then((items) => {
+          if (signal.aborted) return;
           setList(items);
           const old = current.current;
           if (
@@ -768,15 +802,18 @@ export function useBoard(
           )
             removeRemote(old.id);
           else if (old)
-            void api<Board>(`/api/boards/${old.id}`)
-              .then(receive)
-              .catch((e) => notify(e.message, "error"));
+            return api<Board>(`/api/boards/${old.id}`, { signal }).then(board => {
+              if (!signal.aborted) receive(board);
+            });
         })
-        .catch((e) => notify(e.message, "error"));
+        .catch((e) => {
+          if (!signal.aborted) notify(e.message, "error");
+        });
     });
     return () => {
       unsubscribe();
       reconnect();
+      reconnectRequest?.abort();
     };
   }, [
     projectSync,
@@ -787,7 +824,6 @@ export function useBoard(
     cancelDraft,
     flushDraft,
     persistDraft,
-    collection,
     kind,
     pinnedId,
     handleMissingPinned,
@@ -1213,6 +1249,7 @@ export function useBoard(
     state,
     conflict,
     editable: true,
+    getWorkIndex,
     canEditNode,
     canRemoveNode,
     canEditEdge,

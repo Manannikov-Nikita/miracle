@@ -39,6 +39,7 @@ function fixture(sql = "SELECT city, sum(amount) FROM sales") {
   }));
   return {
     controller,
+    api,
     markers,
     listeners,
     get model() {
@@ -102,11 +103,12 @@ describe("SQL diagnostics Monaco lifecycle", () => {
     f.controller.dispose();
   });
 
-  it("clears the previous model on tab change and never applies its pending diagnostics", () => {
+  it("clears the previous model on tab change", () => {
     vi.useFakeTimers();
     const f = fixture();
     const previous = f.model;
-    vi.advanceTimersByTime(200);
+    vi.advanceTimersByTime(350);
+    expect(f.markers.mock.lastCall![2].length).toBeGreaterThan(0);
     f.switchModel("SELECT 1");
     expect(f.markers).toHaveBeenCalledWith(
       previous,
@@ -114,7 +116,7 @@ describe("SQL diagnostics Monaco lifecycle", () => {
       [],
     );
     vi.advanceTimersByTime(350);
-    expect(f.markers.mock.calls.filter((call) => call[2].length)).toEqual([]);
+    expect(f.markers).toHaveBeenCalledTimes(2);
     f.controller.dispose();
   });
 
@@ -122,7 +124,7 @@ describe("SQL diagnostics Monaco lifecycle", () => {
     vi.useFakeTimers();
     const f = fixture("SELECT max(b), sum(b) AS b FROM sales");
     vi.advanceTimersByTime(350);
-    expect(f.markers.mock.lastCall![2]).toEqual([]);
+    expect(f.markers).not.toHaveBeenCalled();
     f.changeEngine("clickhouse");
     vi.advanceTimersByTime(350);
     expect(f.markers.mock.lastCall![2]).toEqual(
@@ -140,6 +142,8 @@ describe("SQL diagnostics Monaco lifecycle", () => {
   it("cancels pending validation and removes owned markers/listeners on editor disposal", () => {
     vi.useFakeTimers();
     const f = fixture();
+    vi.advanceTimersByTime(350);
+    f.controller.refresh();
     f.disposeEditor();
     const calls = f.markers.mock.calls.length;
     vi.runAllTimers();
@@ -152,6 +156,48 @@ describe("SQL diagnostics Monaco lifecycle", () => {
     expect(f.listeners.size).toBe(0);
     f.controller.dispose();
   });
+
+  it("skips marker writes throughout a burst of edits in clean SQL", () => {
+    vi.useFakeTimers();
+    const f = fixture("SELECT 1");
+    for (let i = 0; i < 30; i++) f.type(`SELECT ${i}`);
+    vi.advanceTimersByTime(350);
+    f.controller.dispose();
+    expect(f.markers).not.toHaveBeenCalled();
+  });
+
+  it.each([0, 350])(
+    "keeps the shared validation when one view leaves after %i ms",
+    (elapsed) => {
+      vi.useFakeTimers();
+      const f = fixture();
+      const listen = () => ({ dispose() {} });
+      const sharedModel = f.model;
+      const other = attachSqlDiagnostics(
+        {
+          getModel: () => sharedModel,
+          onDidChangeModel: listen,
+          onDidChangeModelContent: listen,
+          onDidDispose: listen,
+        } as any,
+        f.api as any,
+        () => ({ engine: "trino" }),
+      );
+      vi.advanceTimersByTime(elapsed);
+      f.switchModel("SELECT 1");
+      vi.advanceTimersByTime(350);
+      expect(f.markers).toHaveBeenCalledTimes(1);
+      expect(f.markers.mock.lastCall![0]).toBe(sharedModel);
+      expect(f.markers.mock.lastCall![2].length).toBeGreaterThan(0);
+      other.dispose();
+      expect(f.markers).toHaveBeenLastCalledWith(
+        sharedModel,
+        "miracle-sql-validation",
+        [],
+      );
+      f.disposeEditor();
+    },
+  );
 
   it("does not inspect or mark a model already disposed", () => {
     vi.useFakeTimers();

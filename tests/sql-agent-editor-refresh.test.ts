@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import "./helpers/preload-monaco";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, createElement, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -33,6 +34,7 @@ const harness = vi.hoisted(() => ({
   }>,
   undo: () => {},
   type: (_value: string) => {},
+  moveCursor: (_column: number) => {},
 }));
 
 // Model lifetime and readOnly match Monaco: defaultValue is initial-only, editor
@@ -152,7 +154,14 @@ vi.mock("@monaco-editor/react", async () => {
           addAction() {
             return { dispose() {} };
           },
-          onDidChangeCursorPosition() {},
+          onDidChangeCursorPosition(
+            fn: (event: {
+              position: { lineNumber: number; column: number };
+            }) => void,
+          ) {
+            harness.moveCursor = (column) =>
+              fn({ position: { lineNumber: 1, column } });
+          },
           onDidChangeCursorSelection() {},
           onDidChangeModel: (callback: () => void) =>
             listen(modelListeners, callback),
@@ -526,6 +535,16 @@ it.each(["clickhouse", "trino"] as const)(
     expect(harness.focuses).toBeGreaterThan(0);
   },
 );
+
+it("moves the SQL cursor without reading persisted panel sizes", async () => {
+  const reads = vi.spyOn(localStorage, "getItem");
+  for (let i = 0; i < 30; i++) {
+    await act(async () => harness.moveCursor(i % 12 + 1));
+  }
+  expect(
+    reads.mock.calls.filter(([key]) => key.startsWith("miracle:editor-layout:")),
+  ).toHaveLength(0);
+});
 
 it("prevalidates typed SQL without running it and clears diagnostics after correction", async () => {
   const invalid = "SELECT city, sum(amount) FROM sales;";

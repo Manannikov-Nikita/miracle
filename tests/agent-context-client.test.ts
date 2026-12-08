@@ -112,6 +112,136 @@ async function update(
   );
 }
 
+it("updates the list and selected transcript from complete chat and turn events without rereading history", async () => {
+  await mount();
+  vi.mocked(api).mockClear();
+  const originalChat = saved().chat;
+  const other = { ...originalChat, id: "another", title: "From another window" };
+  const chat = { ...originalChat, title: "Live title", updatedAt: "2099-01-01" };
+  const turn = { id: "turn", chatId: chat.id, context: {}, createdAt: "now" };
+  await act(async () => {
+    project.emit({ id: 1, type: "chat.updated", data: other });
+    project.emit({ id: 2, type: "chat.updated", data: chat });
+    for (const [index, status] of ["running", "waiting", "running", "completed"].entries()) {
+      project.emit({ id: 3 + index, type: "turn.updated", data: { ...turn, status } });
+    }
+  });
+  expect(vi.mocked(api).mock.calls.map(([url]) => url)).toEqual([]);
+  expect(state.conversation?.turns).toEqual([{ ...turn, status: "completed" }]);
+  expect(state.conversation?.chat).toEqual(chat);
+  expect(state.chats).toContainEqual(other);
+  expect(state.active).toBeNull();
+});
+
+it("shares the startup read with the first handshake and refreshes the transcript once on reconnect", async () => {
+  await mount();
+  vi.mocked(api).mockClear();
+  await act(async () => project.rehydrate(Promise.resolve(true)));
+  expect(vi.mocked(api).mock.calls).toHaveLength(0);
+  await act(async () => project.rehydrate());
+  const paths = vi.mocked(api).mock.calls.map(([url]) => url);
+  expect(paths.filter(url => url === "/api/chats")).toHaveLength(1);
+  expect(paths.filter(url => url === "/api/chats/chat")).toHaveLength(1);
+});
+
+it("retains newly streamed turns, chat metadata and messages while the reconnect snapshots arrive", async () => {
+  await mount();
+  const old = saved();
+  const fetch = vi.mocked(api).getMockImplementation()!;
+  let returnList!: (value: unknown) => void;
+  vi.mocked(api).mockImplementation((path, options) => path === "/api/chats"
+    ? new Promise(resolve => { returnList = resolve; }) as never : fetch(path, options));
+  delayReads = true;
+  await act(async () => project.rehydrate());
+  const incomingChat = { ...old.chat, title: "During reconnect" };
+  await act(async () => {
+    project.emit({ id: 2, type: "chat.updated", data: incomingChat });
+    returnList([old.chat]);
+  });
+  const turn = { id: "turn", chatId: "chat", status: "completed", createdAt: "now", context: {} };
+  const msg = { id: "new", role: "assistant", turnId: turn.id, chatId: "chat", content: "Arrived", createdAt: "now" };
+  await act(async () => {
+    project.emit({ id: 3, type: "agent.event", data: msg });
+    project.emit({ id: 4, type: "turn.updated", data: turn });
+    delayed!({ ...old, chat: incomingChat });
+  });
+  expect(state.chats[0].title).toBe("During reconnect");
+  expect(state.conversation?.messages.at(-1)).toEqual(msg);
+  expect(state.conversation?.turns).toEqual([turn]);
+  expect(state.active).toBeNull();
+});
+
+it("keeps a snapshot ahead of replayed turn, chat and message events on either side of the HTTP response", async () => {
+  await mount();
+  const old = saved();
+  const freshChat = { ...old.chat, title: "Authoritative title", autoApprove: true };
+  const turn = { id: "turn", chatId: "chat", status: "completed" as const, context: {}, createdAt: "now" };
+  const answer = { id: "assistant", chatId: "chat", turnId: turn.id, role: "assistant" as const,
+    content: "Complete answer", createdAt: "now" };
+  const conversation = { chat: freshChat, turns: [turn], messages: [...old.messages, answer] };
+  const original = vi.mocked(api).getMockImplementation()!;
+  let finishList!: () => void, finishTranscript!: () => void;
+  vi.mocked(api).mockImplementation(async (path, options) => {
+    const read = (value: unknown) => {
+      (options as { onEventCursor?: (id: number) => void })?.onEventCursor?.(20);
+      return value as never;
+    };
+    if (path === "/api/chats") {
+      await new Promise<void>(resolve => { finishList = resolve; });
+      return read([freshChat]);
+    }
+    if (path === "/api/chats/chat") {
+      await new Promise<void>(resolve => { finishTranscript = resolve; });
+      return read(conversation);
+    }
+    if (path === "/api/agent-state") return read({ activeTurn: null });
+    return original(path, options);
+  });
+  const replay = (id: number) => {
+    project.emit({ id, type: "turn.updated", data: { ...turn, status: "running" } });
+    project.emit({ id: id+1, type: "agent.event", data: { ...answer, content: "Comp" } });
+    project.emit({ id: id+2, type: "chat.updated", data: old.chat });
+  };
+  await act(async () => project.rehydrate());
+  await act(async () => { replay(1); finishList(); });
+  await act(async () => { replay(4); finishTranscript(); });
+  const verify = () => {
+    expect(state.active).toBeNull();
+    expect(state.conversation?.turns).toEqual([turn]);
+    expect(state.conversation?.messages.at(-1)).toEqual(answer);
+    expect(state.chats[0]).toEqual(freshChat);
+    expect(state.conversation?.chat).toEqual(freshChat);
+  };
+  verify();
+  await act(async () => replay(8));
+  verify();
+  await act(async () => project.emit({ id: 21, type: "agent.event", data: { ...answer, content: "Edited" } }));
+  expect(state.conversation?.messages.at(-1)?.content).toBe("Edited");
+});
+
+it.each(["running", "waiting"] as const)("retains the newer %s status across different state and conversation cursors", async (status) => {
+  await mount();
+  const olderStatus = status === "running" ? "waiting" : "running";
+  const old = saved();
+  const turn = { id: "turn", chatId: "chat", status, context: {}, createdAt: "now" };
+  const original = vi.mocked(api).getMockImplementation()!;
+  vi.mocked(api).mockImplementation(async (path, options) => {
+    if (path === "/api/agent-state" || path === "/api/chats/chat") {
+      const isHistory = path === "/api/chats/chat";
+      options?.onEventCursor?.(isHistory ? 12 : 4);
+      return (isHistory ? { ...old, turns: [turn] } : { activeTurn: { ...turn, status: olderStatus } }) as never;
+    }
+    return original(path, options);
+  });
+  await act(async () => project.rehydrate());
+  await act(async () => project.emit({ id: 8, type: "turn.updated", data: { ...turn, status: olderStatus } }));
+  expect(state.active?.status).toBe(status);
+  expect(state.conversation?.turns[0].status).toBe(status);
+  await act(async () => project.emit({ id: 13, type: "turn.updated", data: { ...turn, status: olderStatus } }));
+  expect(state.active?.status).toBe(olderStatus);
+  expect(state.conversation?.turns[0].status).toBe(olderStatus);
+});
+
 it("updates context in place without unread notifications or changing user content", async () => {
   await mount();
   await update(usage(2400));

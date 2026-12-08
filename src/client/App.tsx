@@ -31,6 +31,8 @@ import {
 } from "./api";
 import { createMetadataStore } from "./metadata-store";
 import { Brand, ErrorBox, Spinner, Toasts } from "./components/UI";
+import { deferredDocument } from "./components/DeferredContent";
+import { prepareSqlEditor } from "./components/DeferredEditor";
 import Connections from "./components/Connections";
 import Explorer, {
   type ExplorerKind,
@@ -47,12 +49,12 @@ import {
   removeEmptyCanvasSlots,
   type CanvasSlot,
 } from "./canvas-tabs";
-import BoardWorkspace from "./board/BoardWorkspace";
 import { ProjectSyncProvider, useProjectSync } from "./agents/ProjectSync";
 import { AgentWindowBridge, visibleAgentTarget } from "./agents/AgentWindowBridge";
 import type { AgentWindow, AgentFocusTarget } from "../shared/agent-windows";
 import AgentAssistant from "./agents/AgentAssistant";
 import { WorkspaceDocumentBody } from "./components/WorkspaceDocumentBody";
+import { CanvasLibrary } from "./components/CanvasLibrary";
 import { WorkspaceCanvasTab, WorkspaceFileTab } from "./components/WorkspaceFileTab";
 import { useJupyterFileTabs } from "./jupyter/JupyterFileTabs";
 import type { JupyterFileTarget, JupyterNotebookRename } from "../shared/jupyter";
@@ -84,7 +86,6 @@ import { useJupyterProfiles } from "./jupyter/useJupyterProfiles";
 import { useNotebookTabs } from "./jupyter/useNotebookTabs";
 import { JupyterProjectSync } from "./jupyter/JupyterProjectSync";
 import { applyJupyterDirectoryRename, JupyterDirectory, type JupyterDirectoryCache } from "./jupyter/JupyterDirectory";
-import { NotebookPane } from "./jupyter/NotebookPane";
 import { isNotebookSaveShortcut, saveNotebookFromKey } from "./jupyter/notebook-shortcuts";
 import { JupyterNotebookRenameDialog } from "./jupyter/JupyterNotebookRenameDialog";
 import { CanvasWorkspaceProvider, type CanvasWorkspace } from "./canvas-workspace";
@@ -109,6 +110,9 @@ import {
   type PaneMode,
   type PaneView,
 } from "./workspace-panes";
+
+const BoardWorkspace = deferredDocument(() => import("./board/BoardWorkspace").then(module => module.default));
+const NotebookPane = deferredDocument(() => import("./jupyter/NotebookPane").then(module => module.NotebookPane));
 
 const PANE_DIVIDER_LABEL: Partial<Record<PairMode, string>> = {
   split: "Размер SQL и доски",
@@ -1248,6 +1252,7 @@ export default function App() {
       canvases.create(kind, pane, trigger);
       return;
     }
+    prepareSqlEditor();
     const column = editorGroupForColumn(pane, lastEditor);
     setCreateQueryRequest({
       id: crypto.randomUUID(),
@@ -1531,33 +1536,45 @@ export default function App() {
         host={slot === "board" ? boardHost : deckHost}
         active={selected}
       >
-        <BoardWorkspace
-          workspaceId={workspaceId}
-          kind={kind}
-          documentId={documentId}
-          onDocumentChange={(doc) =>
-            canvases.changed(doc, kind, slot, documentId)
-          }
-          onDocumentsChanged={(docs) => canvases.setCatalog(kind, docs, documentId ? undefined : slot)}
-          onDocumentDeleted={(_, id) => canvases.close(id)}
-          onOpenDocument={(doc, append) => {
-            if (append === undefined) void canvases.openCreated(doc, kind, slot);
-            else void openWorkspaceFile({ canvas: kind, id: doc.id }, append);
-          }}
-          active={
-            selected && visiblePanes.includes(slot) && activeCanvas === slot
-          }
-          onActivate={() => focusPane(slot)}
-          onDiscussSelection={() => {
-            focusPane(slot);
-            agentComposer.current?.open();
-          }}
-          onOpenSource={(source, name) => {
-            setSourceToOpen({ source, name });
-            showSql();
-          }}
-          onNotify={notify}
-        />
+        {documentId ? (
+          <BoardWorkspace
+            workspaceId={workspaceId}
+            kind={kind}
+            documentId={documentId}
+            onDocumentChange={(doc) =>
+              canvases.changed(doc, kind, slot, documentId)
+            }
+            onDocumentsChanged={(docs) => canvases.setCatalog(kind, docs)}
+            onDocumentDeleted={(_, id) => canvases.close(id)}
+            onOpenDocument={(doc, append) => {
+              if (append === undefined) void canvases.openCreated(doc, kind, slot);
+              else void openWorkspaceFile({ canvas: kind, id: doc.id }, append);
+            }}
+            active={
+              selected && visiblePanes.includes(slot) && activeCanvas === slot
+            }
+            onActivate={() => focusPane(slot)}
+            onDiscussSelection={() => {
+              focusPane(slot);
+              agentComposer.current?.open();
+            }}
+            onOpenSource={(source, name) => {
+              setSourceToOpen({ source, name });
+              showSql();
+            }}
+            onNotify={notify}
+          />
+        ) : (
+          <CanvasLibrary
+            workspaceId={workspaceId}
+            kind={kind}
+            onLoad={(docs, selected) => {
+              canvases.setCatalog(kind, docs, slot);
+              if (selected) canvases.changed(selected, kind, slot);
+            }}
+            onError={(message) => notify(message, "error")}
+          />
+        )}
       </WorkspaceDocumentBody>
     );
   }

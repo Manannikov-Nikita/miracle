@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import "./helpers/preload-monaco";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setImmediate as yieldIO } from "node:timers/promises";
 import { act, createElement } from "react";

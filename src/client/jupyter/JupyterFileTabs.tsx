@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import * as monaco from "monaco-editor/editor/editor.api.js";
+import type * as Monaco from "monaco-editor/editor/editor.api.js";
+import { MonacoHost } from "../components/DeferredEditor";
 import { DownloadSimple, File, FloppyDisk } from "@phosphor-icons/react";
 import type {
   JupyterConnection,
@@ -384,15 +385,20 @@ function JupyterFilePane({
         </div>
       )}
       {document?.kind === "text" && (
-        <JupyterTextEditor
-          id={tab.id}
-          path={target.path}
-          value={tab.draft ?? document.content}
-          readOnly={!editable || disconnecting}
-          active={active}
-          onChange={onChange}
-          onSave={onSave}
-        />
+        <MonacoHost>
+          {(monaco) => (
+            <JupyterTextEditor
+              monaco={monaco}
+              id={tab.id}
+              path={target.path}
+              value={tab.draft ?? document.content}
+              readOnly={!editable || disconnecting}
+              active={active}
+              onChange={onChange}
+              onSave={onSave}
+            />
+          )}
+        </MonacoHost>
       )}
       {document && document.kind !== "text" && (
         <div className="jupyter-file-state">
@@ -443,6 +449,7 @@ function JupyterFilePane({
 }
 
 function JupyterTextEditor(props: {
+  monaco: typeof Monaco;
   id: string;
   path: string;
   value: string;
@@ -452,13 +459,13 @@ function JupyterTextEditor(props: {
   onSave: () => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
-  const editor = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
+  const editor = useRef<Monaco.editor.IStandaloneCodeEditor | null>(null);
   const latest = useRef(props);
   latest.current = props;
   const modelValue = useRef(props.value);
 
   useLayoutEffect(() => {
-    const { id, path, value, readOnly } = latest.current;
+    const { id, path, value, readOnly, monaco } = latest.current;
     const model = monaco.editor.createModel(
       value,
       "plaintext",

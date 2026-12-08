@@ -43,6 +43,8 @@ import ProjectFileActionDialog, {
   type ProjectFileOperation,
 } from "./ProjectFileActionDialog";
 import { api, type ApiRequestError } from "../api";
+import { isSqlProjectFile } from "../project-file-drafts";
+import { prepareSqlEditor } from "./DeferredEditor";
 import { DEFAULT_EXPORT_FOLDER } from "../../shared/query-exports";
 import { LOCAL_DUCKDB_ID, localTableSql } from "../../shared/local-duckdb";
 import type { QuerySource } from "../../shared/types";
@@ -848,6 +850,7 @@ export default function ProjectFileTree({
     setOpening(path);
     try {
       let document = documentAt(path);
+      if (document?.kind === "query" || isSqlProjectFile(path)) prepareSqlEditor();
       if (!document && onOpenDocument && projectDocumentFileKind(path)) {
         const resolved = await api<{ document: ProjectDocumentRef | null }>(
           "/api/project/document/open",

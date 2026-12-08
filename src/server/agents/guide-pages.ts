@@ -8,41 +8,39 @@ const pageArgs = z.object({
   limit: z.number().int().min(1).max(pageSize).optional(),
 });
 
-export const guideProperties = {
-  section: {
-    type: "string",
-    description: "Section name, or all for paged JSON.",
-  },
-  offset: { type: "integer", minimum: 0 },
-  limit: { type: "integer", minimum: 1, maximum: pageSize },
-};
-
-export function readGuide(guide: Record<string, unknown>, input: unknown) {
-  const { section, offset, limit } = pageArgs.parse(input);
-  if (!section)
-    return {
-      sections: Object.keys(guide),
-      usage: "Pass section to read that topic.",
-    };
-  if (section !== "all" && !Object.hasOwn(guide, section))
-    throw problem(400, "Unknown guide section. Omit section to see the list.");
-  const value = section === "all" ? guide : { [section]: guide[section] };
-  const json = JSON.stringify(value);
-  if (
-    section !== "all" &&
-    offset === undefined &&
-    limit === undefined &&
-    Buffer.byteLength(json) <= 8192
-  )
-    return value;
-  const start = offset ?? 0;
-  const part = json.slice(start, start + (limit ?? pageSize));
-  const end = start + part.length;
+// Guides are process-lifetime constants. Each paged section has one JSON
+// representation even when multiple agents read different offsets.
+export function createGuideReader(guide: Record<string, unknown>) {
+  const sections = Object.keys(guide);
+  const pages = new Map<string, { json: string; bytes: number }>();
   return {
-    section,
-    json: part,
-    offset: start,
-    totalLength: json.length,
-    nextOffset: end < json.length ? end : null,
+    properties: {
+      section: { type: "string", enum: [...sections, "all"], description: "Read a topic directly, or all for paged JSON." },
+      offset: { type: "integer", minimum: 0 },
+      limit: { type: "integer", minimum: 1, maximum: pageSize },
+    },
+    read(input: unknown) {
+      const { section, offset, limit } = pageArgs.parse(input);
+      if (!section)
+        return { sections, usage: "Pass section to read that topic." };
+      if (section !== "all" && !Object.hasOwn(guide, section))
+        throw problem(400, "Unknown guide section. Omit section to see the list.");
+      const value = section === "all" ? guide : { [section]: guide[section] };
+      let page = pages.get(section);
+      if (!page) {
+        const json = JSON.stringify(value);
+        page = { json, bytes: Buffer.byteLength(json) };
+        pages.set(section, page);
+      }
+      if (section !== "all" && offset === undefined && limit === undefined && page.bytes <= 8192)
+        return value;
+      const start = offset ?? 0;
+      const part = page.json.slice(start, start + (limit ?? pageSize));
+      const end = start + part.length;
+      return {
+        section, json: part, offset: start, totalLength: page.json.length,
+        nextOffset: end < page.json.length ? end : null,
+      };
+    },
   };
 }

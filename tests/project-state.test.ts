@@ -146,6 +146,25 @@ it("isolates cookies by port and rejects an old instance header after a restart"
     dataDir: join(a.root, ".miracle"),
   });
 });
+it("tags chat snapshots with the durable cursor while preserving their JSON shapes", async () => {
+  const s = await open();
+  const before = (await s.request("GET", "/api/chats")).headers["x-miracle-event-cursor"];
+  const profile = (await s.request("POST", "/api/agent-profiles", {
+    name: "Test", provider: "codex", command: "codex",
+  })).json();
+  const chat = (await s.request("POST", "/api/chats", { profileId: profile.id })).json();
+  const list = await s.request("GET", "/api/chats");
+  const history = await s.request("GET", `/api/chats/${chat.id}`);
+  const state = await s.request("GET", "/api/agent-state");
+  const cursor = list.headers["x-miracle-event-cursor"];
+  expect(Number(cursor)).toBeGreaterThan(Number(before));
+  expect(history.headers["x-miracle-event-cursor"]).toBe(cursor);
+  expect(state.headers["x-miracle-event-cursor"]).toBe(cursor);
+  expect(list.json()).toEqual([chat]);
+  expect(history.json()).toEqual({ chat, messages: [], turns: [] });
+  expect(state.json()).toEqual({ activeTurn: null });
+});
+
 it("encrypts launch commands at rest and keeps chat provider fixed", async () => {
   const s = await open();
   const profile = await s.request("POST", "/api/agent-profiles", {

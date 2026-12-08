@@ -227,7 +227,7 @@ it("discovers authorized notebook actions while keeping SSH setup in the browser
     const catalog = (await response.json()).result.tools as {
       name: string;
       inputSchema: object;
-      annotations: { readOnlyHint: boolean };
+      annotations: { readOnlyHint: boolean; destructiveHint: boolean };
     }[];
     for (const [name, readOnly] of [
       ["jupyter_list_connections", true],
@@ -248,6 +248,17 @@ it("discovers authorized notebook actions while keeping SSH setup in the browser
       expect(JSON.stringify(item!.inputSchema)).not.toMatch(
         /sshHost|baseUrl|password|token/i,
       );
+    }
+    for (const [name, destructive] of [
+      ["board_patch", true],
+      ["edit_editor", true],
+      ["save_query", true],
+      ["jupyter_manage_cell", true],
+      ["create_board", false],
+      ["jupyter_create_notebook", false],
+      ["jupyter_pin_output", false],
+    ] as const) {
+      expect(catalog.find(tool => tool.name === name)?.annotations.destructiveHint, name).toBe(destructive);
     }
     const list = await agent.mcp("jupyter_list_connections");
     expect(list.connections).toEqual([]);

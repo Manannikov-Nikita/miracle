@@ -28,8 +28,10 @@ import {
   notebookCellsEqual,
   notebookCellId,
   notebookCellLockMatches,
+  notebookCellLockId,
   newCell,
 } from "../../shared/notebook-cells";
+import type { AgentEntityWork } from "../../shared/agent-work";
 import { jsonValuesEqual } from "../../shared/json-values";
 
 import {
@@ -307,23 +309,32 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
       : undefined;
   const locks = useAgentWorkLocks();
   const agentWork = findAgentWork(locks, target);
-  const cellLocks = useMemo(() => locks.filter(({ target }) =>
-    target.kind === "notebook-cell" && target.connectionId === connectionId && target.path === path
-  ), [locks, connectionId, path]);
+  function indexCellLocks(active: AgentEntityWork[], file?: string) {
+    const cells = new Map<string, AgentEntityWork>();
+    for (const work of active) {
+      const t = work.target;
+      if (t.kind !== "notebook-cell" || t.connectionId !== connectionId || t.path !== file) continue;
+      const key = notebookCellLockId(t.id);
+      if (!cells.has(key)) cells.set(key, work);
+    }
+    return cells;
+  }
+  const cellLocks = useMemo(() => indexCellLocks(locks, path), [locks, connectionId, path]);
+  function liveCellLocks() {
+    const active = currentAgentWork(project), file = scope.document?.path;
+    return active === locks && file === path ? cellLocks : indexCellLocks(active, file);
+  }
   function cellWorkAt(index: number, current = false) {
-    const relevant = current ? currentAgentWork(project) : cellLocks;
-    const doc = scope.document;
-    const cell = doc?.content.cells[index];
-    if (!doc || !cell || !relevant.length) return undefined;
-    const id = notebookCellId(cell, index, doc.last_modified);
-    return relevant.find(({ target }) => target.kind === "notebook-cell" &&
-      target.connectionId === connectionId && target.path === doc.path && notebookCellLockMatches(target.id, id));
+    const relevant = current ? liveCellLocks() : cellLocks;
+    const doc = scope.document, cell = doc?.content.cells[index];
+    if (!doc || !cell || !relevant.size) return undefined;
+    return relevant.get(notebookCellLockId(notebookCellId(cell, index, doc.last_modified)));
   }
   // An insertion or removal also moves every following cell to a different index.
   function shiftsLockedCell(from: number) {
-    if (!currentAgentWork(project).some(({ target }) => target.kind === "notebook-cell" &&
-      target.connectionId === connectionId && target.path === scope.document?.path)) return false;
-    return scope.document?.content.cells.some((_, i) => i >= from && cellWorkAt(i, true));
+    const active = liveCellLocks(), doc = scope.document;
+    return !!doc && !!active.size && doc.content.cells.some((cell, i) =>
+      i >= from && active.has(notebookCellLockId(notebookCellId(cell, i, doc.last_modified))));
   }
   const previouslyLocked = useRef<typeof target>(undefined);
   useEffect(() => {
@@ -1422,7 +1433,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     busy: transport.busy || busy,
     agentWork,
     cellWorkAt,
-    hasCellWork: cellLocks.length > 0,
+    hasCellWork: cellLocks.size > 0,
     selectedCellKey,
     selectCellKey,
     getCellReference,

@@ -51,6 +51,7 @@ import {
 } from "./interactions.js";
 import {
   compactTargets,
+  notebookInstructions,
   promptSelection,
   sessionInstructions,
 } from "./prompt.js";
@@ -838,7 +839,7 @@ export class AgentManager {
         selection: promptSelection(targets.selection, messageId),
       },
     };
-    if (mode === "steer" && targets.browserViewId)
+    if (mode === "steer")
       context.windowTools = { messageId, instruction: "Pass this messageId to list_open_windows, focus_window and start_walkthrough for this request." };
     if (targets.editorDocumentId) {
       const { sql, updatedAt, ...editor } = this.store.editor(
@@ -885,11 +886,13 @@ export class AgentManager {
       instructions.push(
         "Keep tool output bounded. For saved rows use read_result or materialize_result.",
       );
+    if (targets.jupyterNotebook || targets.jupyterNotebooks?.length)
+      instructions.push(notebookInstructions);
     if (targets.boardId)
       instructions.push(
         newSession
           ? boardAgentInstructions
-          : "Inspect selected IDs with read_board_scene/read_board_items and the relevant guide sections.",
+          : "Use read_board_items for selected content, read_board_scene for geometry and the relevant guide section for authoring settings.",
       );
     const header = instructions.join("\n");
     const project = JSON.stringify(context);

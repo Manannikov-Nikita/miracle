@@ -126,6 +126,34 @@ it("does not scroll the transcript when only tool events arrive", async () => {
   await render(updated);
   expect(log.scrollTop).toBe(480);
 });
+
+it("detects an earlier same-length edit and resets scroll tracking on a chat switch", async () => {
+  const value = state();
+  const original = {
+    id: "first", chatId: "chat", role: "assistant" as const, content: "left", createdAt: "now",
+  };
+  const last = { ...original, id: "last", content: "end" };
+  value.conversation!.messages = [original, last];
+  await render(value);
+  const log = host.querySelector<HTMLElement>('[role="log"]')!;
+  Object.defineProperties(log, { scrollHeight: { value: 900 }, clientHeight: { value: 400 } });
+  log.scrollTop = 100;
+  await act(async () => log.dispatchEvent(new Event("scroll")));
+
+  await render(value, undefined, { draft: "typing" });
+  value.conversation!.messages = [{ ...original }, { ...last }];
+  await render(value);
+  expect(host.querySelector(".agent-jump")).toBeNull();
+  value.conversation!.messages = [{ ...original, content: "west" }, last];
+  await render(value);
+  expect(host.querySelector(".agent-jump")).not.toBeNull();
+  expect(log.scrollTop).toBe(100);
+
+  value.selected = "other-chat";
+  await render(value);
+  expect(host.querySelector(".agent-jump")).toBeNull();
+  expect(log.scrollTop).toBe(900);
+});
 it("does not submit composing text or a draft with an untrusted profile", async () => {
   const value = state();
   value.selected = "";

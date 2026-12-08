@@ -296,8 +296,9 @@ export function registerProjectRoutes(
       modelRequests.delete(controller);
     }
   });
-  app.get("/api/chats", async (req) => {
+  app.get("/api/chats", async (req, reply) => {
     need(req);
+    reply.header("X-Miracle-Event-Cursor", store.eventCursor());
     return store.chats();
   });
   app.post("/api/chats", async (req, reply) => {
@@ -306,12 +307,14 @@ export function registerProjectRoutes(
     reply.code(201);
     return value;
   });
-  app.get("/api/chats/:id", async (req) => {
+  app.get("/api/chats/:id", async (req, reply) => {
     need(req);
+    reply.header("X-Miracle-Event-Cursor", store.eventCursor());
     return store.conversation(id(req));
   });
-  app.get("/api/agent-state", async (req) => {
+  app.get("/api/agent-state", async (req, reply) => {
     need(req);
+    reply.header("X-Miracle-Event-Cursor", store.eventCursor());
     return { activeTurn: store.activeTurn() };
   });
   app.get("/api/agent-work", async (req) => {

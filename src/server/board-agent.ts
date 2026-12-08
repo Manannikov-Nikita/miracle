@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { toolInputSchema } from "./agents/tool-schema.js";
 import {
   getNodeLineEndpoints,
   getNodeVisualBounds,
@@ -176,9 +177,9 @@ const spatialInput = z.strictObject({
     ),
 });
 
-export const sceneInputSchema = z.toJSONSchema(sceneInput, { io: "input" });
-export const itemsInputSchema = z.toJSONSchema(itemsInput, { io: "input" });
-export const spatialInputSchema = z.toJSONSchema(spatialInput, { io: "input" });
+export const sceneInputSchema = toolInputSchema(sceneInput);
+export const itemsInputSchema = toolInputSchema(itemsInput);
+export const spatialInputSchema = toolInputSchema(spatialInput);
 
 function pagedBoard(
   ops: WorkspaceOperations,

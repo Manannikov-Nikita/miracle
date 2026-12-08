@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -7,6 +8,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type RefObject,
   type TextareaHTMLAttributes,
 } from "react";
 import { PencilSimple, Play, Plus, X } from "@phosphor-icons/react";
@@ -19,9 +21,10 @@ import { IconButton, Modal, Spinner } from "../components/UI";
 import { NotebookOutputs } from "./NotebookOutputs";
 import { NotebookKernelToolbar, NotebookSaveStatus } from "./NotebookKernelToolbar";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
-import { NotebookMarkdown } from "./NotebookMarkdown";
+import { NotebookMarkdown, type NotebookMarkdownLocation } from "./NotebookMarkdown";
 import { PythonCellEditor } from "./PythonCellEditor";
 import { sourceText, type NotebookWorkspace } from "./useJupyterNotebook";
+import type { JupyterCell } from "../../shared/jupyter";
 import { notebookCellId } from "../../shared/notebook-cells";
 import {
   cellCommand,
@@ -189,6 +192,196 @@ function NotebookTextarea(props: TextareaHTMLAttributes<HTMLTextAreaElement>) {
   return <textarea {...props} ref={ref} />;
 }
 
+interface CellActions {
+  workspace: NotebookWorkspace;
+  setEditing: (edit: boolean) => void;
+  focus: (index: number, edit?: boolean) => void;
+  run: (index: number, mode: RunCellMode) => Promise<void>;
+  split: (index: number, position: number) => void;
+}
+
+interface CellRowProps {
+  cell: JupyterCell;
+  index: number;
+  cellId?: string;
+  isSelected: boolean;
+  editing: boolean;
+  showMarkdown: boolean;
+  cellWork: ReturnType<NotebookWorkspace["cellWorkAt"]>;
+  queued: boolean;
+  running: boolean;
+  sourceWritable: boolean;
+  writable: boolean;
+  runDisabled: boolean;
+  markdownDisabled: boolean;
+  kernelGeneration: number;
+  notebookName: string;
+  markdownLocation: NotebookMarkdownLocation;
+  saveFromOutput: () => void;
+  actions: RefObject<CellActions>;
+}
+
+const NotebookCellRow = memo(function NotebookCellRow({
+  cell, index, cellId, isSelected, editing, showMarkdown, cellWork, queued, running,
+  sourceWritable, writable, runDisabled, markdownDisabled, kernelGeneration,
+  notebookName, markdownLocation, saveFromOutput, actions,
+}: CellRowProps) {
+  const code = cell.cell_type === "code";
+  const markdown = cell.cell_type === "markdown";
+  const source = sourceText(cell.source);
+  return (
+    <article
+      className="jupyter-cell"
+      data-cell-index={index}
+      data-cell-id={cellId}
+      tabIndex={isSelected ? 0 : -1}
+      aria-label={"Ячейка " + (index + 1)}
+      data-selected={isSelected}
+      data-mode={isSelected && editing ? "edit" : "command"}
+      onFocusCapture={(event) => {
+        actions.current.workspace.selectCellKey(actions.current.workspace.cellKeys[index]);
+        actions.current.setEditing(
+          event.target instanceof HTMLElement &&
+            event.target.matches(".cm-content, textarea"),
+        );
+      }}
+      onClick={(event) => {
+        if (
+          event.target instanceof Element &&
+          !event.target.closest(
+            ".jupyter-python-editor, textarea, button, input, select, a, .notebook-output-cell",
+          )
+        )
+          event.currentTarget.focus();
+      }}
+      onDoubleClick={(event) => {
+        if (
+          showMarkdown &&
+          event.target instanceof Element &&
+          event.target.closest(".jupyter-markdown") &&
+          !event.target.closest("a,button")
+        )
+          actions.current.focus(index, true);
+      }}
+    >
+      <div className="jupyter-cell-heading">
+        <span>
+          {code
+            ? "Python"
+            : cell.cell_type === "markdown"
+              ? "Markdown"
+              : cell.cell_type}
+        </span>
+        {cellWork && <AgentWorkIndicator work={cellWork} />}
+        {code && (
+          <>
+            <code aria-label="Номер выполнения">
+              [
+              {running
+                ? "*"
+                : (cell.execution_count ?? " ")}
+              ]
+            </code>
+            {queued && <span role="status">В очереди</span>}
+            {queued ? (
+              <IconButton label={"Отменить запуск ячейки " + (index + 1)}
+                onClick={() => void actions.current.workspace.cancelQueuedCell(index)}>
+                <X size={14} />
+              </IconButton>
+            ) : (
+            <IconButton
+              label={"Выполнить ячейку " + (index + 1)}
+              disabled={runDisabled}
+              onClick={() => void actions.current.run(index, "stay")}
+            >
+              {running ? (
+                <Spinner />
+              ) : (
+                <Play size={14} weight="fill" />
+              )}
+            </IconButton>
+            )}
+          </>
+        )}
+        {markdown && (
+          <IconButton
+            label={
+              (showMarkdown
+                ? "Редактировать Markdown "
+                : "Показать Markdown ") +
+              (index + 1)
+            }
+            disabled={markdownDisabled}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => actions.current.focus(index, showMarkdown)}
+          >
+            {showMarkdown ? (
+              <PencilSimple size={14} />
+            ) : (
+              <Play size={14} weight="fill" />
+            )}
+          </IconButton>
+        )}
+      </div>
+      {code ? (
+        <PythonCellEditor
+          value={source}
+          label={"Исходный текст ячейки " + (index + 1)}
+          readOnly={!sourceWritable}
+          onChange={(value) => actions.current.workspace.editCell(index, value)}
+          onRun={(mode) => void actions.current.run(index, mode)}
+          onCommandMode={() => actions.current.focus(index)}
+          onSplit={(position) => actions.current.split(index, position)}
+          kernelGeneration={kernelGeneration}
+          onComplete={(...args) => actions.current.workspace.complete(...args)}
+          onInspect={(...args) => actions.current.workspace.inspect(...args)}
+        />
+      ) : showMarkdown ? (
+        <NotebookMarkdown
+          source={source}
+          attachments={cell.attachments}
+          {...markdownLocation}
+        />
+      ) : (
+        <NotebookTextarea
+          aria-label={"Исходный текст ячейки " + (index + 1)}
+          spellCheck={false}
+          readOnly={!sourceWritable}
+          rows={2}
+          value={source}
+          onChange={(event) =>
+            actions.current.workspace.editCell(index, event.target.value)
+          }
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.defaultPrevented)
+              return;
+            const mode = runCellMode(event.nativeEvent);
+            if (mode) {
+              event.preventDefault();
+              if (!event.repeat) void actions.current.run(index, mode);
+            } else if (event.key === "Escape") {
+              event.preventDefault();
+              actions.current.focus(index);
+            } else if (isSplitCell(event.nativeEvent)) {
+              event.preventDefault();
+              if (writable && !event.repeat)
+                actions.current.split(index, event.currentTarget.selectionStart);
+            }
+          }}
+        />
+      )}
+      {code && !!cell.outputs?.length && (
+        <NotebookOutputs
+          outputs={cell.outputs}
+          title={notebookName + " · ячейка " + (index + 1)}
+          location={markdownLocation}
+          onSave={saveFromOutput}
+        />
+      )}
+    </article>
+  );
+});
+
 function NotebookCells({
   workspace,
   onHelp,
@@ -282,6 +475,11 @@ function NotebookCells({
     onSearchHandled,
   ]);
 
+  // Render siblings only when their cell or presentation changes. Event handlers
+  // still dispatch against the current document, kernel and selection.
+  const rowActions = { workspace, setEditing, focus, run, split };
+  const actions = useRef(rowActions);
+  useLayoutEffect(() => { actions.current = rowActions; });
   function focus(index: number, edit = false) {
     requestFocus({ index: Math.max(0, index), edit });
   }
@@ -539,6 +737,12 @@ function NotebookCells({
     }
   }
 
+  const queuedCells = useMemo(() => new Set(workspace.queuedCells), [workspace.queuedCells]);
+  const executing = workspace.busy === "execute" || workspace.busy === "runAll";
+  const runDisabled = (!!workspace.busy && !executing) || !workspace.kernelName;
+  const editingMarkdown = focusRequest
+    ? focusRequest.edit ? Math.min(focusRequest.index, keys.length - 1) : -1
+    : editing ? selected : -1;
   return (
     <div
       ref={group}
@@ -568,180 +772,33 @@ function NotebookCells({
       }}
     >
       {cells.map((cell, index) => {
-        const code = cell.cell_type === "code";
-        const title = notebook.name + " · ячейка " + (index + 1);
-        const source = sourceText(cell.source);
         const isSelected = index === selected;
+        const queued = queuedCells.has(index), running = workspace.runningCell === index;
         const cellWork = workspace.cellWorkAt(index);
-        const queued = workspace.queuedCells.includes(index);
-        const running = workspace.runningCell === index;
-        const executing = workspace.busy === "execute" || workspace.busy === "runAll";
-        const sourceWritable = !cellWork && (writable || (
-          executing && !running && !queued &&
-          !workspace.agentWork && notebook.writable !== false
-        ));
-        const markdown = cell.cell_type === "markdown";
-        const showMarkdown =
-          markdown &&
-          !(focusRequest
-            ? focusRequest.edit &&
-              index === Math.min(focusRequest.index, keys.length - 1)
-            : isSelected && editing);
         return (
-          <article
-            className="jupyter-cell"
+          <NotebookCellRow
             key={keys[index]}
-            data-cell-index={index}
-            data-cell-id={cellIds[index]}
-            tabIndex={isSelected ? 0 : -1}
-            aria-label={"Ячейка " + (index + 1)}
-            data-selected={isSelected}
-            data-mode={isSelected && editing ? "edit" : "command"}
-            onFocusCapture={(event) => {
-              workspace.selectCellKey(keys[index]);
-              setEditing(
-                event.target instanceof HTMLElement &&
-                  event.target.matches(".cm-content, textarea"),
-              );
-            }}
-            onClick={(event) => {
-              if (
-                event.target instanceof Element &&
-                !event.target.closest(
-                  ".jupyter-python-editor, textarea, button, input, select, a, .notebook-output-cell",
-                )
-              )
-                event.currentTarget.focus();
-            }}
-            onDoubleClick={(event) => {
-              if (
-                showMarkdown &&
-                event.target instanceof Element &&
-                event.target.closest(".jupyter-markdown") &&
-                !event.target.closest("a,button")
-              )
-                focus(index, true);
-            }}
-          >
-            <div className="jupyter-cell-heading">
-              <span>
-                {code
-                  ? "Python"
-                  : cell.cell_type === "markdown"
-                    ? "Markdown"
-                    : cell.cell_type}
-              </span>
-              {cellWork && <AgentWorkIndicator work={cellWork} />}
-              {code && (
-                <>
-                  <code aria-label="Номер выполнения">
-                    [
-                    {running
-                      ? "*"
-                      : (cell.execution_count ?? " ")}
-                    ]
-                  </code>
-                  {queued && <span role="status">В очереди</span>}
-                  {queued ? (
-                    <IconButton label={"Отменить запуск ячейки " + (index + 1)}
-                      onClick={() => void workspace.cancelQueuedCell(index)}>
-                      <X size={14} />
-                    </IconButton>
-                  ) : (
-                  <IconButton
-                    label={"Выполнить ячейку " + (index + 1)}
-                    disabled={
-                      (!!workspace.busy && !executing) ||
-                      running ||
-                      !workspace.kernelName
-                    }
-                    onClick={() => void run(index, "stay")}
-                  >
-                    {workspace.runningCell === index ? (
-                      <Spinner />
-                    ) : (
-                      <Play size={14} weight="fill" />
-                    )}
-                  </IconButton>
-                  )}
-                </>
-              )}
-              {markdown && (
-                <IconButton
-                  label={
-                    (showMarkdown
-                      ? "Редактировать Markdown "
-                      : "Показать Markdown ") +
-                    (index + 1)
-                  }
-                  disabled={!!workspace.busy || !!workspace.agentWork || !!cellWork}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => focus(index, showMarkdown)}
-                >
-                  {showMarkdown ? (
-                    <PencilSimple size={14} />
-                  ) : (
-                    <Play size={14} weight="fill" />
-                  )}
-                </IconButton>
-              )}
-            </div>
-            {code ? (
-              <PythonCellEditor
-                value={source}
-                label={"Исходный текст ячейки " + (index + 1)}
-                readOnly={!sourceWritable}
-                onChange={(value) => workspace.editCell(index, value)}
-                onRun={(mode) => void run(index, mode)}
-                onCommandMode={() => focus(index)}
-                onSplit={(position) => split(index, position)}
-                kernelGeneration={workspace.kernelGeneration}
-                onComplete={workspace.complete}
-                onInspect={workspace.inspect}
-              />
-            ) : showMarkdown ? (
-              <NotebookMarkdown
-                source={source}
-                attachments={cell.attachments}
-                {...markdownLocation}
-              />
-            ) : (
-              <NotebookTextarea
-                aria-label={"Исходный текст ячейки " + (index + 1)}
-                spellCheck={false}
-                readOnly={!sourceWritable}
-                rows={2}
-                value={source}
-                onChange={(event) =>
-                  workspace.editCell(index, event.target.value)
-                }
-                onKeyDown={(event) => {
-                  if (event.nativeEvent.isComposing || event.defaultPrevented)
-                    return;
-                  const mode = runCellMode(event.nativeEvent);
-                  if (mode) {
-                    event.preventDefault();
-                    if (!event.repeat) void run(index, mode);
-                  } else if (event.key === "Escape") {
-                    event.preventDefault();
-                    focus(index);
-                  } else if (isSplitCell(event.nativeEvent)) {
-                    event.preventDefault();
-                    if (writable && !event.repeat)
-                      split(index, event.currentTarget.selectionStart);
-                  }
-                }}
-              />
-            )}
-            {code && !!cell.outputs?.length && (
-              <NotebookOutputs
-                outputs={cell.outputs}
-                title={title}
-                location={markdownLocation}
-                onSave={saveFromOutput}
-              />
-            )}
-          </article>
+            cell={cell}
+            index={index}
+            cellId={cellIds[index]}
+            isSelected={isSelected}
+            editing={isSelected && editing}
+            showMarkdown={cell.cell_type === "markdown" && index !== editingMarkdown}
+            cellWork={cellWork}
+            queued={queued}
+            running={running}
+            sourceWritable={!cellWork && (writable || (
+              executing && !running && !queued && !workspace.agentWork && notebook.writable !== false
+            ))}
+            writable={writable}
+            runDisabled={runDisabled || running}
+            markdownDisabled={!!workspace.busy || !!workspace.agentWork || !!cellWork}
+            kernelGeneration={workspace.kernelGeneration}
+            notebookName={notebook.name}
+            markdownLocation={markdownLocation}
+            saveFromOutput={saveFromOutput}
+            actions={actions}
+          />
         );
       })}
       {notebook.writable !== false && (

@@ -1,7 +1,7 @@
 import { mapMarkdownPosition, markdownResultPosition } from "../board/markdown-live-preview";
 import { formatMarkdownResult, insertMarkdownResult, isMarkdownFile, type MarkdownResult } from "../../shared/markdown-result";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import * as monaco from "monaco-editor/editor/editor.api.js";
+import { disposeEditorModel } from "./DeferredEditor";
 import type {
   DateRangeOptions,
   QueryRun,
@@ -130,7 +130,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       if (!ids.has(id)) {
         markdownSnapshots.current.delete(id);
         markdownCarets.current.delete(id);
-        monaco.editor.getModel?.(monaco.Uri.parse(modelPath(id)))?.dispose();
+        disposeEditorModel(modelPath(id));
       }
     }
     previousFileIds.current = [...ids];
@@ -138,7 +138,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   useEffect(
     () => () => {
       for (const { id } of filesRef.current)
-        monaco.editor.getModel?.(monaco.Uri.parse(modelPath(id)))?.dispose();
+        disposeEditorModel(modelPath(id));
     },
     [modelPath],
   );

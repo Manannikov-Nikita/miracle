@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import Editor, { type OnMount } from "@monaco-editor/react";
+import type { OnMount } from "@monaco-editor/react";
+import { DeferredEditor as Editor } from "../components/DeferredEditor";
 import { Trash, X } from "@phosphor-icons/react";
 import type { TableSpec } from "../../shared/tableTypes";
 import {

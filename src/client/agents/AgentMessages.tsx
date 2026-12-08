@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { memo, useId, useState } from "react";
 import Markdown from "react-markdown";
 import { markdownRemarkPlugins, markdownRehypePlugins } from "../markdown-math";
 import "katex/dist/katex.min.css";
@@ -73,7 +73,7 @@ function MessageReferences({ context }: { context: unknown }) {
   );
 }
 
-function MessageContent({ content }: { content: string }) {
+const MessageContent = memo(function MessageContent({ content }: { content: string }) {
   return (
     <div className="agent-markdown">
       <Markdown
@@ -92,7 +92,7 @@ function MessageContent({ content }: { content: string }) {
       </Markdown>
     </div>
   );
-}
+});
 
 function SteerReceipt({ value }: { value: unknown }) {
   if (!value) return null;
