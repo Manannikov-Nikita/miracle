@@ -6,6 +6,7 @@ import type { AgentWindow } from "../src/shared/agent-windows";
 import {
   AgentWindowBridge,
   agentBrowserViewId,
+  openAgentObjectLink,
   requestAgentFocus,
 } from "../src/client/agents/AgentWindowBridge";
 import {
@@ -33,6 +34,9 @@ async function mount(
     target: { windowId: string },
     signal: AbortSignal,
   ) => Promise<Element>,
+  windows: AgentWindow[] = [item],
+  open = vi.fn(async () => {}),
+  jupyterConnection = { id: "jupyter", profileScope: "f3b4e89b-1090-42c6-961c-aea559683448" },
 ) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const sync = new ProjectSync();
@@ -44,7 +48,7 @@ async function mount(
       createElement(
         ProjectSyncContext.Provider,
         { value: sync },
-        createElement(AgentWindowBridge, { list: () => [item], reveal }),
+        createElement(AgentWindowBridge, { list: () => windows, reveal, open, jupyterConnection }),
       ),
     ),
   );
@@ -58,6 +62,53 @@ afterEach(async () => {
   await cleanup?.();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+});
+
+it("reuses the saved query editor in its own column and carries the requested line", async () => {
+  const reveal = vi.fn(async () => document.body);
+  const open = vi.fn(async () => {});
+  const editor: AgentWindow = { ...item, windowId: "editor:tab", documentId: "tab",
+    queryId: "saved", pane: "secondary", column: 2, kind: "sql" };
+  await mount(reveal, [item, editor], open);
+  await openAgentObjectLink({ kind: "query", id: "saved", line: 12 });
+  expect(open).not.toHaveBeenCalled();
+  expect(reveal.mock.calls[0]).toEqual([editor, { windowId: "editor:tab", line: 12 }, expect.any(AbortSignal), true]);
+});
+
+it("opens a missing notebook by path and connection before focusing its cell", async () => {
+  const reveal = vi.fn(async () => document.body);
+  const notebook: AgentWindow = { ...item, kind: "notebook", documentId: "notes.ipynb",
+    path: "notes.ipynb", connectionId: "jupyter", windowId: "notebook:current" };
+  const windows = [{ ...notebook, connectionId: "other", windowId: "notebook:other" }];
+  const open = vi.fn(async () => { windows.push(notebook); });
+  await mount(reveal, windows, open);
+  const link = { kind: "notebook", connectionId: "previous-session", profileScope: "f3b4e89b-1090-42c6-961c-aea559683448", path: "notes.ipynb", cellId: "intro" } as const;
+  await openAgentObjectLink(link);
+  expect(open).toHaveBeenCalledWith({ ...link, connectionId: "jupyter" }, expect.any(AbortSignal));
+  expect(reveal.mock.calls[0]).toEqual([notebook, { windowId: "notebook:current", cellId: "intro" }, expect.any(AbortSignal), true]);
+});
+
+it("reports a different Jupyter connection without selecting a same-path tab", async () => {
+  const reveal = vi.fn(async () => document.body);
+  const open = vi.fn(async () => {});
+  await mount(reveal, [], open);
+  for (const profileScope of [undefined, "523502f7-e624-4295-a12f-585194446d05"]) {
+    await expect(openAgentObjectLink({ kind: "remote-file", path: "notes.py", connectionId: "other", profileScope }))
+      .rejects.toThrow("Подключите");
+  }
+  expect(open).not.toHaveBeenCalled();
+  expect(reveal).not.toHaveBeenCalled();
+});
+
+it.each(["file", "remote-file"] as const)("does not focus the deleted %s draft at the linked path", async (kind) => {
+  const reveal = vi.fn(async () => document.body);
+  const deleted: AgentWindow = { ...item, kind, pane: "sql", path: "draft.txt", deleted: true, connectionId: "jupyter" };
+  const open = vi.fn(async () => { throw new Error("Файл удалён"); });
+  await mount(reveal, [deleted], open);
+  const link = kind === "file" ? { kind, path: "draft.txt" } : { kind, connectionId: "jupyter", path: "draft.txt" };
+  await expect(openAgentObjectLink(link)).rejects.toThrow("Файл удалён");
+  expect(open).toHaveBeenCalledOnce();
+  expect(reveal).not.toHaveBeenCalled();
 });
 
 it("cancels a slow reveal when the originating turn ends", async () => {

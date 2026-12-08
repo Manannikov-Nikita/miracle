@@ -638,10 +638,12 @@ export default function MarkdownEditor({
     )
       return;
     revealedRequest.current = revealRequest.requestId;
-    const match = revealRequest.match;
-    const range = match
-      ? resolveSearchMatch(view.state.doc.toString(), match)
-      : undefined;
+    const { line, match } = revealRequest;
+    let range;
+    if (line !== undefined && line >= 1 && line <= view.state.doc.lines) {
+      const { from, to } = view.state.doc.line(line);
+      range = { start: from, end: to };
+    } else if (match) range = resolveSearchMatch(view.state.doc.toString(), match);
     if (range) {
       view.dispatch({
         selection: { anchor: range.start, head: range.end },
@@ -649,7 +651,7 @@ export default function MarkdownEditor({
       });
     }
     view.focus();
-    onRevealComplete?.(revealRequest.requestId, !match || Boolean(range));
+    onRevealComplete?.(revealRequest.requestId, Boolean(range) || (!revealRequest.match && revealRequest.line === undefined));
   }, [revealRequest, value, onRevealComplete]);
 
   useLayoutEffect(() => {

@@ -230,6 +230,7 @@ it("discovers authorized notebook actions while keeping SSH setup in the browser
       annotations: { readOnlyHint: boolean; destructiveHint: boolean };
     }[];
     for (const [name, readOnly] of [
+      ["get_object_link", true],
       ["jupyter_list_connections", true],
       ["jupyter_list_files", true],
       ["jupyter_read_notebook", true],
@@ -262,6 +263,11 @@ it("discovers authorized notebook actions while keeping SSH setup in the browser
     }
     const list = await agent.mcp("jupyter_list_connections");
     expect(list.connections).toEqual([]);
+    const ref = await agent.mcp("get_object_link", {
+      label: "Project data",
+      target: { kind: "file", path: "project-data.txt", line: 1 },
+    });
+    expect(ref.markdown).toBe("[Project data](miracle://object?kind=file&path=project-data.txt&line=1)");
   } finally {
     s.release();
   }
@@ -306,10 +312,12 @@ it("locks a notebook for MCP changes, protects browser saves and releases it on 
     });
     const connect = () =>
       s.request("POST", "/api/jupyter/profiles/" + profile.id + "/connect", {});
-    const { id, fileScope } = await connect();
+    const { id, fileScope, profileScope } = await connect();
     const peer = await connect();
     expect(fileScope).toMatch(/^[a-f0-9]{64}$/);
     expect(peer.fileScope).toBe(fileScope);
+    expect(profileScope).toMatch(/^[a-f0-9-]{36}$/);
+    expect(peer.profileScope).toBe(profileScope);
     // The test transport has the same physical endpoint but a separate Jupyter identity.
     const other = await s.request("POST", "/api/jupyter/connections", {
       sshHost: "test",
@@ -317,12 +325,17 @@ it("locks a notebook for MCP changes, protects browser saves and releases it on 
       token: "second-user",
     });
     expect(other.fileScope).not.toBe(fileScope);
+    expect(other.profileScope).toBeUndefined();
     const renamed = await s.request("PATCH", "/api/jupyter/connections/" + peer.id + "/contents", {
       path: previousPath, name: "book.ipynb", expectedLastModified: "t1",
     });
     expect(renamed).toEqual({ path, name: "book.ipynb", previousPath, previousLastModified: "t1", lastModified: "t1" });
     const target = { kind: "notebook", connectionId: id, id: path };
     const agent = await s.start();
+    const link = await agent.mcp("get_object_link", {
+      label: "Notebook", target: { kind: "notebook", connectionId: id, path },
+    });
+    expect(link.markdown).toContain("profileScope=" + profileScope);
     const receipt = await agent.mcp("jupyter_edit_cell", {
       connectionId: id,
       path,

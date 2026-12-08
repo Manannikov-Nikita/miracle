@@ -152,6 +152,7 @@ interface AgentKernel {
   started: Promise<{ id: string }>;
 }
 interface Connection {
+  profileScope?: string;
   search?: AbortController;
   mentionSearch?: AbortController;
   receipts: Map<string, MutationReceipt>;
@@ -228,7 +229,7 @@ export class JupyterService {
   private saves = new Map<string, Promise<void>>();
   private opening = 0;
 
-  async connect(input: JupyterConnectionInput) {
+  async connect(input: JupyterConnectionInput, profileScope?: string) {
     if (this.connections.size + this.opening >= 12)
       throw problem(429, "Закройте одно из подключений Jupyter.");
     ++this.opening;
@@ -251,6 +252,7 @@ export class JupyterService {
           .digest("hex");
         this.store?.work.registerNotebookConnection(id, fileScope);
         this.connections.set(id, {
+          profileScope,
           sshHost: input.sshHost,
           fileScope,
           tunnel,
@@ -261,7 +263,7 @@ export class JupyterService {
           receipts: new Map(),
           lastUsed: Date.now(),
         });
-        return { id, kernels, fileScope };
+        return { id, kernels, fileScope, profileScope };
       } catch (error) {
         await tunnel.close();
         throw error;
@@ -277,6 +279,9 @@ export class JupyterService {
       sshHost: item.sshHost,
       kernels: item.specs,
     }));
+  }
+  profileScopeForConnection(id: string) {
+    return this.connections.get(id)?.profileScope;
   }
   private connection(id: string) {
     const item = this.connections.get(id);

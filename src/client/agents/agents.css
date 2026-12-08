@@ -200,9 +200,21 @@
   background: #ffffff08;
   border-radius: 4px;
 }
-.agent-markdown a {
+.agent-markdown a,
+.agent-object-link {
   color: var(--accent);
   text-underline-offset: 3px;
+}
+.agent-object-link {
+  max-width: 100%;
+  padding: 0;
+  text-align: inherit;
+  text-decoration: underline;
+}
+.agent-object-link-error {
+  margin-inline-start: 0.5em;
+  color: var(--danger);
+  font-size: 0.9em;
 }
 .agent-markdown table {
   border-collapse: collapse;

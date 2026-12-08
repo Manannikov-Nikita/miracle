@@ -13,6 +13,7 @@ import type {
 } from "../project-file-drafts";
 import type { ProjectGitEditorState } from "../git/ProjectGitButton";
 import type { SqlWorkspaceColumns, SqlColumnId } from "./sql-column-layout";
+import type { EditorLinkNavigation } from "./text-editor-reveal";
 
 export interface SqlSourceRequest {
   source: QuerySource;
@@ -22,8 +23,8 @@ export interface SqlSourceRequest {
 export type SqlExplorerTarget =
   { file: ProjectTextFile } | { queryId: string } | { source: QuerySource };
 export interface SqlExplorerEditor {
-  windows(): Array<{ id: string; name: string; kind: "sql" | "markdown" | "file"; path?: string; column: SqlColumnId }>;
-  select(id: string, column: SqlColumnId): boolean;
+  windows(): Array<{ id: string; name: string; kind: "sql" | "markdown" | "file"; path?: string; queryId?: string; deleted?: boolean; column: SqlColumnId }>;
+  select(id: string, column: SqlColumnId, focus?: boolean): boolean;
   active(column: SqlColumnId): string | undefined;
   open(
     target: SqlExplorerTarget,
@@ -55,6 +56,7 @@ export interface SqlWorkspaceProps {
   fileTargetColumn?: SqlColumnId;
   savedTargetColumn?: SqlColumnId;
   searchNavigation?: TextSearchNavigationRequest | null;
+  linkNavigation?: EditorLinkNavigation;
   onSearchNavigationConsumed?: (requestId: string) => void;
   onFileConsumed?: () => void;
   onProjectFileSaved?: () => void;

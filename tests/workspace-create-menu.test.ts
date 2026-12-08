@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
 import App from "../src/client/App";
+import { openAgentObjectLink } from "../src/client/agents/AgentWindowBridge";
 import type { ReactElement } from "react";
 import type { JupyterDirectory } from "../src/client/jupyter/JupyterDirectory";
 import type Explorer from "../src/client/components/Explorer";
@@ -250,6 +251,57 @@ function hasVisibleSql(column: HTMLElement) {
     (element) => !element.closest("[hidden],[inert]"),
   );
 }
+
+it("opens a linked Markdown line in a new tab and reuses it across columns with its draft intact", async () => {
+  const file = { path: "docs/notes.md", name: "notes.md", content: "first\nsecond", revision: "r1", size: 12, updatedAt: "now" };
+  const fallback = fetch;
+  const reads = vi.fn(() => Response.json(file));
+  vi.stubGlobal("CSS", { escape: (id: string) => id.replace(/[^\w-]/g, (char) => "\\" + char) });
+  vi.stubGlobal("fetch", (path: string, options?: RequestInit) =>
+    path === "/api/project/file?path=docs%2Fnotes.md" ? reads() : fallback(path, options));
+  const rects = vi.spyOn(Element.prototype, "getClientRects").mockImplementation(() => [new DOMRect(0, 0, 500, 300)] as unknown as DOMRectList);
+  Object.defineProperties(Range.prototype, {
+    getClientRects: { configurable: true, value: () => [] },
+    getBoundingClientRect: { configurable: true, value: () => new DOMRect() },
+  });
+  const follow = async (target: { line?: number } = { line: 2 }) => {
+    let result!: Promise<void>;
+    await act(async () => {
+      result = openAgentObjectLink({ kind: "file", path: file.path, ...target });
+      void result.catch(() => {});
+    });
+    await act(() => vi.dynamicImportSettled());
+    await result;
+  };
+  try {
+    await follow();
+    expect(tabNames(0)).toEqual(["исходный.sql", "notes.md"]);
+    expect(tabNames(1)).toEqual([initialBoard.name]);
+    const view = EditorView.findFromDOM(columns()[0].querySelector<HTMLElement>(".cm-editor")!)!;
+    expect(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to)).toBe("second");
+    await act(async () => view.dispatch({ changes: { from: 6, to: 12, insert: "unsaved" } }));
+    await click(named(columns()[1], '[role="tab"]', initialBoard.name));
+    await follow();
+    expect(tabNames(0)).toEqual(["исходный.sql", "notes.md"]);
+    expect(tabNames(1)).toEqual([initialBoard.name]);
+    expect(reads).toHaveBeenCalledOnce();
+    expect(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to)).toBe("unsaved");
+    expect(document.activeElement).toBe(view.contentDOM);
+    const composer = document.createElement("button");
+    composer.id = "agent-panel";
+    host.append(composer);
+    for (let click = 0; click < 2; click++) {
+      await act(async () => composer.focus());
+      await follow({});
+      expect(document.activeElement).toBe(view.contentDOM);
+      expect(view.state.doc.toString()).toBe("first\nunsaved");
+    }
+  } finally {
+    rects.mockRestore();
+    Reflect.deleteProperty(Range.prototype, "getClientRects");
+    Reflect.deleteProperty(Range.prototype, "getBoundingClientRect");
+  }
+});
 function recordFrames<T>(read: () => T) {
   const frames = [read()];
   observeCommit = () => {

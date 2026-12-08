@@ -12,11 +12,12 @@ const prefix = "jupyter-profile:";
 const input = connectionInput.extend({
   name: z.string().trim().min(1).max(120),
 });
-type SavedProfile = z.infer<typeof input>;
+const savedProfile = input.extend({ profileScope: z.uuid().optional() });
+type SavedProfile = z.infer<typeof savedProfile>;
 
 function publicProfile(
   id: string,
-  { token, ...fields }: SavedProfile,
+  { token, profileScope: _, ...fields }: SavedProfile,
 ): JupyterProfile {
   return { id, ...fields, hasToken: Boolean(token) };
 }
@@ -35,29 +36,29 @@ export function registerJupyterProfiles(
       prefix + id,
     ]).rows[0];
     if (!row) throw problem(404, "Подключение Jupyter не найдено.");
-    return input.parse(JSON.parse(box.decrypt(row.value)));
+    return savedProfile.parse(JSON.parse(box.decrypt(row.value)));
   }
-  function save(profile: SavedProfile, id: string, previous?: SavedProfile) {
+  function save(profile: z.infer<typeof input>, id: string, previous?: SavedProfile) {
     const url = jupyterBaseUrl(profile.baseUrl).href;
-    if (previous?.token && profile.token === undefined) {
+    let profileScope: string | undefined;
+    if (previous) {
       let previousUrl: string | undefined;
       try {
         previousUrl = jupyterBaseUrl(previous.baseUrl).href;
       } catch {
         // An invalid legacy URL cannot establish the same destination.
       }
-      if (
-        profile.sshHost !== previous.sshHost ||
-        profile.sshPort !== previous.sshPort ||
-        url !== previousUrl
-      )
-        throw problem(
-          400,
-          "Для нового адреса введите токен или удалите сохранённый.",
-        );
-      profile.token = previous.token;
+      const sameServer = profile.sshHost === previous.sshHost &&
+        profile.sshPort === previous.sshPort && url === previousUrl;
+      if (previous.token && profile.token === undefined) {
+        if (!sameServer)
+          throw problem(400, "Для нового адреса введите токен или удалите сохранённый.");
+        profile.token = previous.token;
+      }
+      if (sameServer && (profile.token ?? "") === (previous.token ?? ""))
+        profileScope = previous.profileScope ?? id;
     }
-    const value = box.encrypt(JSON.stringify(profile));
+    const value = box.encrypt(JSON.stringify({ ...profile, profileScope: profileScope ?? randomUUID() }));
     db.query(
       previous
         ? "UPDATE app_settings SET value=?2 WHERE key=?1"
@@ -80,7 +81,7 @@ export function registerJupyterProfiles(
       .rows.map((row) =>
         publicProfile(
           row.key.slice(prefix.length),
-          input.parse(JSON.parse(box.decrypt(row.value))),
+          savedProfile.parse(JSON.parse(box.decrypt(row.value))),
         ),
       );
   });
@@ -98,7 +99,8 @@ export function registerJupyterProfiles(
     return { ok: true };
   });
   app.post(item + "/connect", async (req) => {
-    const { name: _, ...connection } = read(idOf(req));
-    return runtime.connect(connection);
+    const profileId = idOf(req);
+    const { name: _, profileScope, ...connection } = read(profileId);
+    return runtime.connect(connection, profileScope ?? profileId);
   });
 }

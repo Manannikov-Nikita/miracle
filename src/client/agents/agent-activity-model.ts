@@ -78,6 +78,7 @@ const labels: Record<string, string> = {
   read_custom_chart_status: "Проверка кастомного графика",
   permission_prompt: "Запрос разрешения",
   list_open_windows: "Открытые вкладки",
+  get_object_link: "Ссылка на объект",
   focus_window: "Переход к объекту",
   start_walkthrough: "Пошаговый показ",
   Read: "Чтение файла",

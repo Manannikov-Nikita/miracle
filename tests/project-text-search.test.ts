@@ -47,6 +47,8 @@ vi.mock("@monaco-editor/react", async () => {
           getModel: () => ({
             uri: URI.parse(latest.current.path),
             getValue: () => latest.current.value,
+            getLineCount: () => latest.current.value.split("\n").length,
+            getLineMaxColumn: (line: number) => latest.current.value.split("\n")[line - 1].length + 1,
             getPositionAt: (offset: number) => {
               const lines = latest.current.value.slice(0, offset).split("\n");
               return {
@@ -132,6 +134,31 @@ afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
   vi.unstubAllGlobals();
+});
+
+it("selects a linked line in the open draft and reports a line that no longer exists", async () => {
+  const props: ComponentProps<typeof ProjectTextEditor> = {
+    workspaceId: "line-project", file: { id: "draft", path: "draft.txt", name: "draft.txt",
+      content: "first\nunsaved line", savedContent: "first", revision: "v1", size: 5, updatedAt: "now" },
+    saving: false, onChange: vi.fn(), onSave: vi.fn(), onRevealComplete: vi.fn(),
+  };
+  await act(async () => root.render(createElement(ProjectTextEditor, {
+    ...props, revealRequest: { requestId: "valid", line: 2 },
+  })));
+  expect(harness.selection).toHaveBeenCalledWith(expect.objectContaining({
+    startLineNumber: 2, startColumn: 1, endLineNumber: 2, endColumn: 13,
+  }));
+  harness.focus.mockClear();
+  await act(async () => root.render(createElement(ProjectTextEditor, {
+    ...props, revealRequest: { requestId: "whole-file" },
+  })));
+  expect(harness.focus).toHaveBeenCalledOnce();
+  expect(harness.selection).toHaveBeenCalledTimes(1);
+  await act(async () => root.render(createElement(ProjectTextEditor, {
+    ...props, revealRequest: { requestId: "stale", line: 3 },
+  })));
+  expect(props.onRevealComplete).toHaveBeenCalledWith("stale", false);
+  expect(harness.selection).toHaveBeenCalledTimes(1);
 });
 
 it.each(["docs/settings.json", "данные/параметры.json"])(

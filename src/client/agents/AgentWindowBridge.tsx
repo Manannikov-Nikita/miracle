@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 import type { AgentFocusTarget, AgentWindow } from "../../shared/agent-windows";
 import { focusTargetError } from "../../shared/agent-windows";
+import type { AgentObjectLink } from "../../shared/agent-object-link";
 import { api } from "../api";
 import { useProjectSync } from "./ProjectSync";
 import "./agent-window-focus.css";
@@ -8,25 +9,58 @@ import "./agent-window-focus.css";
 // Per page, including duplicated browser tabs. A chat never moves another page's focus.
 export const agentBrowserViewId = crypto.randomUUID();
 
+export type WindowRevealTarget = AgentFocusTarget & { line?: number };
 type WindowSurface = {
   list(): AgentWindow[];
+  open(target: AgentObjectLink, signal: AbortSignal): Promise<void>;
+  jupyterConnection?: { id: string; profileScope?: string } | null;
   reveal(
     window: AgentWindow,
-    target: AgentFocusTarget,
+    target: WindowRevealTarget,
     signal: AbortSignal,
+    fromLink?: boolean,
   ): Promise<Element>;
 };
 let surface: WindowSurface | undefined;
 let current: AbortController | undefined;
 
-export async function requestAgentFocus(
+function findObjectWindow(windows: AgentWindow[], target: AgentObjectLink) {
+  return windows.find((item) => {
+    if (item.deleted) return false;
+    switch (target.kind) {
+      case "file":
+        return (item.kind === "sql" || item.kind === "markdown" || item.kind === "file") && item.path === target.path;
+      case "query":
+        return item.kind === "sql" && item.queryId === target.id;
+      case "board":
+      case "presentation":
+        return item.kind === target.kind && item.documentId === target.id;
+      case "notebook":
+      case "remote-file":
+        return item.kind === target.kind && item.path === target.path && item.connectionId === target.connectionId;
+    }
+  });
+}
+
+export function openAgentObjectLink(target: AgentObjectLink): Promise<void> {
+  return focus(target);
+}
+
+export function requestAgentFocus(
   target: AgentFocusTarget | null,
+  whilePending?: AbortSignal,
+) {
+  return focus(target, whilePending);
+}
+
+async function focus(
+  destination: AgentFocusTarget | AgentObjectLink | null,
   whilePending?: AbortSignal,
 ) {
   whilePending?.throwIfAborted();
   current?.abort();
   current = undefined;
-  if (!target) return;
+  if (!destination) return;
   if (
     Array.from(document.querySelectorAll(
       'dialog[open], [role="dialog"]:not([data-state="closed"]), [role="alertdialog"]:not([data-state="closed"])',
@@ -34,10 +68,6 @@ export async function requestAgentFocus(
   )
     throw new Error("Закройте диалог в рабочей области и повторите показ.");
   if (!surface) throw new Error("Рабочая область ещё не открыта.");
-  const windows = surface.list();
-  const error = focusTargetError(windows, target);
-  if (error) throw new Error(error);
-  const item = windows.find((entry) => entry.windowId === target.windowId)!;
   const controller = new AbortController();
   current = controller;
   const cancel = () => controller.abort(whilePending?.reason);
@@ -50,8 +80,40 @@ export async function requestAgentFocus(
     8000,
   );
   let element: Element;
+  let target: WindowRevealTarget;
   try {
-    element = await surface.reveal(item, target, controller.signal);
+    const fromLink = "kind" in destination;
+    let item: AgentWindow | undefined;
+    if (fromLink) {
+      let link = destination;
+      if (link.kind === "notebook" || link.kind === "remote-file") {
+        const connection = surface.jupyterConnection;
+        if (!connection || (connection.id !== link.connectionId &&
+            !(link.profileScope && connection.profileScope === link.profileScope)))
+          throw new Error("Подключите в Miracle сервер Jupyter, которому принадлежит ссылка.");
+        link = { ...link, connectionId: connection.id };
+      }
+      item = findObjectWindow(surface.list(), link);
+      if (!item) {
+        await surface.open(link, controller.signal);
+        controller.signal.throwIfAborted();
+        item = findObjectWindow(surface.list(), link);
+      }
+      if (!item) throw new Error("Не удалось открыть документ по ссылке.");
+      target = { windowId: item.windowId };
+      if ("slideId" in link) target.slideId = link.slideId;
+      if ("nodeId" in link) target.nodeId = link.nodeId;
+      if ("edgeId" in link) target.edgeId = link.edgeId;
+      if ("cellId" in link) target.cellId = link.cellId;
+      if ("line" in link) target.line = link.line;
+    } else {
+      target = destination;
+      const windows = surface.list();
+      const error = focusTargetError(windows, target);
+      if (error) throw new Error(error);
+      item = windows.find((entry) => entry.windowId === target.windowId)!;
+    }
+    element = await surface.reveal(item, target, controller.signal, fromLink);
   } catch (error) {
     controller.abort();
     throw error;
@@ -137,6 +199,8 @@ export function AgentWindowBridge(props: WindowSurface) {
   useLayoutEffect(() => {
     surface = {
       list: () => latest.current.list(),
+      open: (...args) => latest.current.open(...args),
+      get jupyterConnection() { return latest.current.jupyterConnection; },
       reveal: (...args) => latest.current.reveal(...args),
     };
     const unregister = sync?.register("browser-windows", {

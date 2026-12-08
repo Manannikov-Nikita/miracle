@@ -20,10 +20,8 @@ import {
 } from "../agents/useAgentWork";
 import { useProjectSync } from "../agents/ProjectSync";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
-import {
-  resolveSearchMatch,
-  type TextSearchRevealRequest,
-} from "../../shared/workspace-search";
+import type { TextSearchRevealRequest } from "../../shared/workspace-search";
+import { revealMonacoText } from "./text-editor-reveal";
 
 const MarkdownEditor = deferredDocument(() => import("../board/MarkdownEditor").then(module => module.default));
 
@@ -119,24 +117,8 @@ export default function ProjectTextEditor({
     )
       return;
     revealedRequest.current = revealRequest.requestId;
-    const match = revealRequest.match;
-    const range = match
-      ? resolveSearchMatch(model.getValue(), match)
-      : undefined;
-    if (range) {
-      const start = model.getPositionAt(range.start),
-        end = model.getPositionAt(range.end);
-      const selection = new monaco.Range(
-        start.lineNumber,
-        start.column,
-        end.lineNumber,
-        end.column,
-      );
-      editor.setSelection(selection);
-      editor.revealRangeInCenter(selection);
-    }
-    editor.focus();
-    onRevealComplete?.(revealRequest.requestId, !match || Boolean(range));
+    const found = revealMonacoText(editor, revealRequest);
+    onRevealComplete?.(revealRequest.requestId, found);
   }, [
     editor,
     isMarkdown,

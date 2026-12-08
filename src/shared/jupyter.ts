@@ -18,6 +18,8 @@ export interface JupyterKernelSpec {
 
 export interface JupyterConnection {
   id: string;
+  /** Durable identity of a saved profile's current destination and credentials. */
+  profileScope?: string;
   /** Opaque project-runtime identity shared by connections to the same remote files. */
   fileScope: string;
   kernels: JupyterKernelSpec[];

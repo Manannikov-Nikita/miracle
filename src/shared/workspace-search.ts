@@ -61,6 +61,7 @@ export type TextSearchNavigationRequest = {
 export type TextSearchRevealRequest = {
   requestId: string;
   match?: SearchTextMatch;
+  line?: number;
 };
 export interface SearchResponse {
   query: string;

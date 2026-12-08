@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type * as Monaco from "monaco-editor/editor/editor.api.js";
 import { MonacoHost } from "../components/DeferredEditor";
+import { revealMonacoText, type EditorLinkNavigation } from "../components/text-editor-reveal";
 import { DownloadSimple, File, FloppyDisk } from "@phosphor-icons/react";
 import type {
   JupyterConnection,
@@ -169,6 +170,8 @@ export function useJupyterFileTabs(
   ) {
     if (connectionId !== target.connectionId) return;
     const existing = latest.current.find((tab) => tab.id === fileId(target));
+    if (existing?.deleted && isDirty(existing))
+      throw new Error("Файл удалён на сервере Jupyter. Несохранённый текст доступен в исходной вкладке.");
     const reuse =
       existing &&
       (isDirty(existing) ||
@@ -268,6 +271,7 @@ export function useJupyterFileTabs(
       path: tab.target.path,
       column: tab.column,
       dirty: isDirty(tab),
+      deleted: tab.deleted,
     })),
     open,
     openFromExplorer,
@@ -286,7 +290,7 @@ export function useJupyterFileTabs(
       }
     },
     disconnect,
-    render(id: string, active = true) {
+    render(id: string, active = true, linkNavigation?: EditorLinkNavigation) {
       const tab = currentFiles.find((entry) => entry.id === id);
       return (
         tab && (
@@ -294,6 +298,7 @@ export function useJupyterFileTabs(
             key={id}
             tab={tab}
             active={active}
+            linkNavigation={linkNavigation}
             connected={tab.target.connectionId === connectionId}
             disconnecting={tab.target.connectionId === disconnecting}
             onRetry={() => load(tab)}
@@ -309,6 +314,7 @@ export function useJupyterFileTabs(
 function JupyterFilePane({
   tab,
   active,
+  linkNavigation,
   connected,
   disconnecting,
   onChange,
@@ -317,6 +323,7 @@ function JupyterFilePane({
 }: {
   tab: FileTab;
   active: boolean;
+  linkNavigation?: EditorLinkNavigation;
   connected: boolean;
   disconnecting: boolean;
   onChange: (content: string) => void;
@@ -324,10 +331,16 @@ function JupyterFilePane({
   onSave: () => void;
 }) {
   const { document, target } = tab;
+  const viewer = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!linkNavigation || linkNavigation.signal.aborted || !document || document.kind === "text") return;
+    viewer.current?.focus({ preventScroll: true });
+    linkNavigation.complete(linkNavigation.requestId, linkNavigation.line === undefined);
+  }, [linkNavigation, document]);
   const editable =
     connected && !tab.deleted && document?.kind === "text" && document.writable;
   return (
-    <div className="jupyter-remote-file">
+    <div className="jupyter-remote-file" ref={viewer} tabIndex={-1}>
       <div className="sql-toolbar">
         <div className="sql-toolbar-context">
           <span className="project-file-path" title={target.path}>
@@ -394,6 +407,7 @@ function JupyterFilePane({
               value={tab.draft ?? document.content}
               readOnly={!editable || disconnecting}
               active={active}
+              linkNavigation={linkNavigation}
               onChange={onChange}
               onSave={onSave}
             />
@@ -455,6 +469,7 @@ function JupyterTextEditor(props: {
   value: string;
   readOnly: boolean;
   active: boolean;
+  linkNavigation?: EditorLinkNavigation;
   onChange: (value: string) => void;
   onSave: () => void;
 }) {
@@ -524,6 +539,12 @@ function JupyterTextEditor(props: {
       model.setValue(props.value);
     }
   }, [props.value]);
+
+  useLayoutEffect(() => {
+    const request = props.linkNavigation;
+    if (request && !request.signal.aborted && editor.current)
+      request.complete(request.requestId, revealMonacoText(editor.current, request));
+  }, [props.linkNavigation]);
 
   useLayoutEffect(() => {
     if (!props.active) return;

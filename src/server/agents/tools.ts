@@ -1,4 +1,5 @@
 import { agentFocusTargetSchema } from "../../shared/agent-windows.js";
+import { agentObjectLinkInputSchema, formatAgentObjectLink } from "../../shared/agent-object-link.js";
 import { jupyterTools, isJupyterTool, callJupyterTool } from "./jupyter-tools.js";
 import { z } from "zod";
 import { toolAnnotations, toolInputSchema, type ToolAccess } from "./tool-schema.js";
@@ -184,7 +185,20 @@ const tool = (
   annotations: toolAnnotations(access, false),
 });
 const focusInput = agentFocusTargetSchema.extend({ messageId: z.uuid().optional() });
+const objectLinkInput = z.strictObject({
+  target: agentObjectLinkInputSchema,
+  label: z.string().max(512)
+    .transform((value) => value.replace(/[\s\x00-\x1f\x7f]+/g, " ").trim())
+    .pipe(z.string().min(1)),
+});
 export const miracleTools = [
+  {
+    ...tool(
+      "get_object_link",
+      "Format an inline Markdown link. Use exact IDs from reads (a saved query's id or an editor's queryId), project-relative file paths or connection-relative Jupyter paths. Lines are 1-based. Insert the returned markdown in your reply.",
+    ),
+    inputSchema: toolInputSchema(objectLinkInput),
+  },
   tool(
     "start_walkthrough",
     "Present a narrated sequence in this chat. Use windowId from list_open_windows and exact object IDs. Give each target one plain-text explanation in the user's language. Send all ordered steps once. Miracle shows the first step, then the user advances with Next or ends the walkthrough. On a steer pass its messageId. Return after submitting.",
@@ -560,6 +574,16 @@ async function executeMiracleTool(
         .parse(args).response
     : undefined;
   switch (name) {
+    case "get_object_link": {
+      const { target, label } = objectLinkInput.parse(args);
+      const link = "connectionId" in target
+        ? { ...target, profileScope: services.jupyter.profileScopeForConnection(target.connectionId) }
+        : target;
+      // Escape CommonMark's ASCII punctuation so the label renders as plain text.
+      const escapedLabel = label.replace(/[!-/:-@[-`{-~]/g, "\\$&");
+      result = { markdown: `[${escapedLabel}](${formatAgentObjectLink(link)})` };
+      break;
+    }
     case "start_walkthrough":
       result = await manager.startWalkthrough(active, args);
       break;

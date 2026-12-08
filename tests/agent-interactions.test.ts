@@ -14,6 +14,11 @@ import {
 import { startAgentTurn } from "../src/server/agents/adapter";
 import { callMiracleTool } from "../src/server/agents/tools";
 import type { AgentWindow } from "../src/shared/agent-windows";
+import { formatAgentObjectLink } from "../src/shared/agent-object-link";
+import { unified } from "unified";
+import remarkParse from "remark-parse";
+import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
 
 vi.mock("../src/server/agents/adapter", () => ({ startAgentTurn: vi.fn() }));
 let root: string,
@@ -129,6 +134,55 @@ async function openWalkthrough() {
     .conversation(chatId)
     .messages.find((m) => m.role === "walkthrough")!;
 }
+
+it("returns a single inline Markdown link without an open browser or focus request", async () => {
+  await start();
+  const active = manager.active!;
+  const list = vi.spyOn(manager.windows, "list");
+  const focus = vi.spyOn(manager.windows, "focus");
+  const tool = manager.availableTools(active).find((entry) => entry.name === "get_object_link");
+  expect(tool?.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: false });
+  const label = "Plan [1](other) `code` <b>\n$x$ &amp; **bold**";
+  const target = { kind: "file", path: "reports/Q(1) & notes.md", line: 4 } as const;
+  const result = await callMiracleTool(manager, active, "get_object_link", { label, target }) as { markdown: string };
+  const tree = unified().use(remarkParse).use(remarkGfm).use(remarkMath).parse(result.markdown);
+  expect(tree.children).toMatchObject([{
+    type: "paragraph",
+    children: [{
+      type: "link",
+      url: formatAgentObjectLink(target),
+      children: [{ type: "text", value: label.replace("\n", " ") }],
+    }],
+  }]);
+  await expect(callMiracleTool(manager, active, "get_object_link", {
+    label: "missing target",
+    target: { kind: "board", windowId: boardWindow.windowId },
+  })).rejects.toThrow();
+  expect(list).not.toHaveBeenCalled();
+  expect(focus).not.toHaveBeenCalled();
+});
+
+it("uses the saved Jupyter profile associated with the connection when building a link", async () => {
+  const connectionId = randomUUID();
+  const profileScope = randomUUID();
+  const lookup = vi.fn((_id: string): string | undefined => profileScope);
+  manager.services.jupyter = {
+    profileScopeForConnection: lookup,
+    validateCellTargets: vi.fn(),
+    agentAction: vi.fn(),
+    closeChat: vi.fn(),
+  };
+  await start();
+  const active = manager.active!;
+  const target = { kind: "notebook", connectionId, path: "sales.ipynb", cellId: "revenue" } as const;
+  const link = (value: object) => callMiracleTool(manager, active, "get_object_link", { target: value, label: "Revenue" });
+  await expect(link(target)).resolves.toEqual({ markdown: `[Revenue](${formatAgentObjectLink({ ...target, profileScope })})` });
+  expect(lookup).toHaveBeenCalledWith(connectionId);
+  lookup.mockReturnValue(undefined);
+  await expect(link(target)).resolves.toEqual({ markdown: `[Revenue](${formatAgentObjectLink(target)})` });
+  await expect(link({ ...target, profileScope })).rejects.toThrow();
+  expect(manager.services.jupyter.agentAction).not.toHaveBeenCalled();
+});
 
 it("waits for the reader between steps even with auto approval and across completed turns", async () => {
   const message = await openWalkthrough();

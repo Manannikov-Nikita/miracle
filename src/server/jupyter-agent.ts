@@ -150,6 +150,7 @@ export const jupyterAgentActionSchema = z.discriminatedUnion("action", [
 ]);
 export type JupyterAgentAction = z.infer<typeof jupyterAgentActionSchema>;
 export interface JupyterAgentService {
+  profileScopeForConnection(id: string): string | undefined;
   validateCellTargets(targets: NotebookCellTarget[]): Promise<void>;
   agentAction(
     chatId: string,
@@ -606,6 +607,7 @@ export function createJupyterAgentService(
   }
 
   return {
+    profileScopeForConnection: (id) => runtime.profileScopeForConnection(id),
     async validateCellTargets(targets) {
       const groups = new Map<string, NotebookCellTarget[]>();
       for (const target of targets) {

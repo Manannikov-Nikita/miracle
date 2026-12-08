@@ -19,6 +19,7 @@ import { catalogDragType, readCatalogDrag, type CatalogFile } from "./catalog-dr
 import { duckDBExportFolder } from "../shared/query-exports";
 import { LOCAL_DUCKDB_ID, localTableSql } from "../shared/local-duckdb";
 import type { ProjectDocumentRef, ProjectTextFile } from "../shared/project-files";
+import { isSqlProjectFile } from "./project-file-drafts";
 import type {
   ProjectFileDeleter,
   ProjectFileMover,
@@ -50,8 +51,10 @@ import {
   type CanvasSlot,
 } from "./canvas-tabs";
 import { ProjectSyncProvider, useProjectSync } from "./agents/ProjectSync";
-import { AgentWindowBridge, visibleAgentTarget } from "./agents/AgentWindowBridge";
-import type { AgentWindow, AgentFocusTarget } from "../shared/agent-windows";
+import { AgentWindowBridge, visibleAgentTarget, type WindowRevealTarget } from "./agents/AgentWindowBridge";
+import type { AgentWindow } from "../shared/agent-windows";
+import type { AgentObjectLink } from "../shared/agent-object-link";
+import type { EditorLinkNavigation } from "./components/text-editor-reveal";
 import AgentAssistant from "./agents/AgentAssistant";
 import { WorkspaceDocumentBody } from "./components/WorkspaceDocumentBody";
 import { CanvasLibrary } from "./components/CanvasLibrary";
@@ -130,7 +133,7 @@ const isCanvasPane = (pane: Pane) =>
 type WorkspaceFileTarget =
   | SqlExplorerTarget
   | { canvas: BoardKind; id: string }
-  | { notebook: string }
+  | { notebook: string; connectionId?: string }
   | { remote: JupyterFileTarget };
 
 type OpenTab =
@@ -334,6 +337,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchNavigation, setSearchNavigation] = useState<SearchNavigation>();
+  const [linkNavigation, setLinkNavigation] = useState<EditorLinkNavigation>();
   useEffect(() => {
     setSearchOpen(false);
     setSearchNavigation(undefined);
@@ -854,7 +858,7 @@ export default function App() {
     const active = [editors?.active(0), editors?.active(1)];
     for (const tab of editors?.windows() ?? [])
       add({ windowId: "editor:" + tab.id, documentId: tab.id, name: tab.name, kind: tab.kind,
-        pane: editorPanes[tab.column], path: tab.path }, active[tab.column] === tab.id);
+        pane: editorPanes[tab.column], path: tab.path, queryId: tab.queryId, deleted: tab.deleted }, active[tab.column] === tab.id);
     for (const tab of canvases.layout.tabs)
       add({ windowId: "canvas:" + tab.id, documentId: tab.id, name: tab.name, kind: tab.kind,
         pane: tab.slot }, canvases.layout.selected[tab.slot] === tab.id);
@@ -865,7 +869,7 @@ export default function App() {
     for (const tab of remote.tabs)
       add({ windowId: "remote:" + tab.windowKey, documentId: tab.path, path: tab.path,
         name: tab.path.split("/").pop() ?? tab.path, kind: "remote-file",
-        pane: editorPanes[tab.column], connectionId: tab.connectionId }, remoteActive(tab.column)?.id === tab.id);
+        pane: editorPanes[tab.column], connectionId: tab.connectionId, deleted: tab.deleted }, remoteActive(tab.column)?.id === tab.id);
     if (panel) {
       const column = visiblePanes.indexOf("chat");
       windows.push({ windowId: "chat", documentId: "chat", name: "Чат агента", kind: "chat", pane: "chat",
@@ -875,7 +879,60 @@ export default function App() {
     return windows;
   }
 
-  async function revealAgentWindow(item: AgentWindow, target: AgentFocusTarget, signal: AbortSignal) {
+  async function openAgentDocument(link: AgentObjectLink, signal: AbortSignal) {
+    let target: WorkspaceFileTarget;
+    switch (link.kind) {
+      case "file": {
+        const path = encodeURIComponent(link.path);
+        const mapped = isSqlProjectFile(link.path)
+          ? await api<{ document: ProjectDocumentRef | null }>(`/api/project/document?path=${path}`, { signal })
+          : undefined;
+        target = mapped?.document?.kind === "query" ? { queryId: mapped.document.id }
+          : { file: await api<ProjectTextFile>(`/api/project/file?path=${path}`, { signal }) };
+        break;
+      }
+      case "query": target = { queryId: link.id }; break;
+      case "board":
+      case "presentation": target = { canvas: link.kind, id: link.id }; break;
+      case "notebook": target = { notebook: link.path, connectionId: link.connectionId }; break;
+      case "remote-file": target = { remote: link }; break;
+    }
+    const pane = focusedPane === "chat" ? visiblePanes.find((candidate) => candidate !== "chat") : focusedPane;
+    const column = pane && pane === visiblePanes[1] ? 1 : 0;
+    let openError: unknown;
+    if (!(await openWorkspaceFile(target, true, signal, { column, onError: (error) => { openError = error; } }))) {
+      signal.throwIfAborted();
+      throw openError ?? new Error("Не удалось открыть документ по ссылке.");
+    }
+    if (paneMode === "chat") {
+      setPaneView((view) => {
+        const pane = orderedPanes(view).find((candidate) => candidate !== "chat");
+        return pane ? openBeside(view, "chat", pane) : view;
+      });
+    }
+    // The bridge looks up the committed tab, including the new editor or notebook UUID.
+    await afterOpenRender();
+  }
+
+  function revealLinkedEditor(windowId: string, line: number | undefined, signal: AbortSignal) {
+    return new Promise<void>((resolve, reject) => {
+      signal.throwIfAborted();
+      const requestId = crypto.randomUUID();
+      const clear = () => {
+        signal.removeEventListener("abort", abort);
+        setLinkNavigation((pending) => pending?.requestId === requestId ? undefined : pending);
+      };
+      const abort = () => { clear(); reject(signal.reason); };
+      signal.addEventListener("abort", abort, { once: true });
+      setLinkNavigation({ windowId, line, requestId, signal, complete: (_, found) => {
+        clear();
+        if (found) resolve();
+        else reject(new Error("Эта строка недоступна в открытом документе."));
+      } });
+    });
+  }
+
+  async function revealAgentWindow(item: AgentWindow, target: WindowRevealTarget, signal: AbortSignal, fromLink = false) {
     const { pane, kind, documentId } = item;
     if (kind === "chat") {
       if (docked) setPaneVisibility("chat", true);
@@ -891,16 +948,13 @@ export default function App() {
       canvases.openDocument(tab, kind, tab.slot);
     } else if (kind === "notebook") {
       activateNotebook(documentId, group);
-      if (target.cellId)
-        setNotebookNavigation({ requestId: crypto.randomUUID(),
-          target: { kind: "notebook", connectionId: item.connectionId!, path: documentId, cellId: target.cellId } });
     } else if (kind === "remote-file") {
       const tab = remote.tabs.find((entry) => item.windowId === "remote:" + entry.windowKey);
       if (!tab) throw new Error("Вкладка уже закрыта.");
       showEditor(group, false);
       selectRemote(group, tab.id);
     } else {
-      if (!sqlExplorer.current?.select(documentId, group)) throw new Error("Вкладка уже закрыта.");
+      if (!sqlExplorer.current?.select(documentId, group, !fromLink)) throw new Error("Вкладка уже закрыта.");
       showEditor(group, false);
     }
     if (chatOpen) {
@@ -923,11 +977,29 @@ export default function App() {
       if (target.nodeId) child = ' .react-flow__node[data-id="' + CSS.escape(target.nodeId) + '"]';
       else if (target.edgeId) child = ' .react-flow__edge[data-id="' + CSS.escape(target.edgeId) + '"]';
       else child = ' [data-slide-id="' + CSS.escape(target.slideId!) + '"]';
-    } else if (target.cellId) {
-      child = ' [data-cell-id="' + CSS.escape(target.cellId) + '"][data-selected="true"]';
+    } else if (kind === "notebook" && (fromLink || target.cellId)) {
+      const notebook = await visibleAgentTarget(item.windowId, " .jupyter-notebook", signal);
+      signal.throwIfAborted();
+      if (target.cellId) {
+        child = ' .jupyter-cell[data-cell-id="' + CSS.escape(target.cellId) + '"]';
+        const cell = notebook.querySelector<HTMLElement>(child);
+        if (!cell) throw new Error("Эта ячейка больше не доступна в ноутбуке.");
+        cell.focus({ preventScroll: true });
+        child += '[data-selected="true"]';
+      } else {
+        notebook.querySelector<HTMLElement>('[data-selected="true"]')?.focus({ preventScroll: true });
+      }
+    } else if (fromLink && (kind === "board" || kind === "presentation")) {
+      await canvasRegistry.current?.waitForCanvas(kind, documentId, signal);
+      child = " .board-workspace";
     }
     const element = await visibleAgentTarget(item.windowId, child, signal);
+    signal.throwIfAborted();
+    if (child === " .board-workspace" && element instanceof HTMLElement)
+      element.focus({ preventScroll: true });
     if (target.cellId) element.scrollIntoView({ block: "nearest" });
+    if (fromLink && (kind === "file" || kind === "sql" || kind === "markdown" || kind === "remote-file"))
+      await revealLinkedEditor(item.windowId, target.line, signal);
     return element;
   }
   function notebookContent(path: string, key: string, column: EditorGroup, active: boolean) {
@@ -1133,6 +1205,8 @@ export default function App() {
       next = { kind: "canvas", id: target.id, canvas: target.canvas };
     } else {
       if ("notebook" in target) {
+        if (target.connectionId && target.connectionId !== jupyter.connection?.id)
+          throw new Error("Подключение Jupyter изменилось. Повторите переход по ссылке.");
         if (!(await notebooks.openFromExplorer(target.notebook, group, signal)))
           return false;
         next = { kind: "notebook", id: target.notebook, group };
@@ -1190,8 +1264,9 @@ export default function App() {
     target: WorkspaceFileTarget,
     append = false,
     external?: AbortSignal,
+    options?: { column: EditorGroup; onError: (error: unknown) => void },
   ) {
-    const column = focusedPane && visiblePanes[1] === focusedPane ? 1 : 0;
+    const column = options?.column ?? (focusedPane && visiblePanes[1] === focusedPane ? 1 : 0);
     const scope = fileOpenScope.current.signal;
     if (!append) pendingOpens.current[column]?.canvasReplacement?.abort();
     const canvasReplacement = !append && "canvas" in target ? new AbortController() : undefined;
@@ -1204,6 +1279,7 @@ export default function App() {
       signal,
       () => latestColumnOpen.current(column, target, append, signal),
       canvasReplacement,
+      options?.onError,
     );
   }
   async function selectCreatedInColumn(column: EditorGroup, select: () => void) {
@@ -1218,6 +1294,7 @@ export default function App() {
     signal: AbortSignal,
     action: () => boolean | Promise<boolean>,
     canvasReplacement?: AbortController,
+    onError = (error: unknown) => notify(error instanceof Error ? error.message : String(error), "error"),
   ) {
     const queued = pendingOpens.current[column];
     async function run() {
@@ -1232,11 +1309,7 @@ export default function App() {
     }
     const task = run().catch(
       (error: unknown) => {
-        if (!signal.aborted)
-          notify(
-            error instanceof Error ? error.message : String(error),
-            "error",
-          );
+        if (!signal.aborted) onError(error);
         return false;
       },
     );
@@ -1643,7 +1716,7 @@ export default function App() {
       initialEventCursor={initialEventCursor}
       reloadRequired={!!workspaceError}
     >
-      <AgentWindowBridge list={listAgentWindows} reveal={revealAgentWindow} />
+      <AgentWindowBridge list={listAgentWindows} reveal={revealAgentWindow} open={openAgentDocument} jupyterConnection={jupyter.connection} />
       {notebooks.controllers}
       {notebookTabs.map(({ id, key, column }) => {
         const active =
@@ -1672,7 +1745,8 @@ export default function App() {
             host={documentHosts[column]}
             active={active}
           >
-            {remote.render(id, active && focusedPane === editorPanes[column])}
+            {remote.render(id, active && focusedPane === editorPanes[column],
+              active && linkNavigation?.windowId === "remote:" + windowKey ? linkNavigation : undefined)}
           </WorkspaceDocumentBody>
         );
       })}
@@ -2096,6 +2170,7 @@ export default function App() {
                                       fileToOpen={fileToOpen}
                                       fileTargetColumn={fileTargetColumn}
                                       searchNavigation={searchNavigation}
+                                      linkNavigation={linkNavigation}
                                       onSearchNavigationConsumed={(requestId) =>
                                         setSearchNavigation((current) =>
                                           current?.requestId === requestId

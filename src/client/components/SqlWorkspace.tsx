@@ -49,7 +49,7 @@ import type {
 } from "../../shared/types";
 import { isMarkdownFile } from "../../shared/markdown-result";
 import { api, ApiRequestError, json } from "../api";
-import { resolveSearchMatch } from "../../shared/workspace-search";
+import { revealMonacoText } from "./text-editor-reveal";
 import ProjectTextEditor from "./ProjectTextEditor";
 import { describeError } from "../error-message";
 import type { EditorDocument } from "../../shared/agents";
@@ -129,7 +129,7 @@ export default function SqlWorkspace(p: Props) {
     let registered = true;
     p.onExplorerEditorChange?.({
       windows: () => explorer.current?.windows() ?? [],
-      select: (id, column) => explorer.current?.select(id, column) ?? false,
+      select: (...args) => explorer.current?.select(...args) ?? false,
       active: (column) => explorer.current?.active(column),
       close: (...args) =>
         explorer.current?.close(...args) ?? Promise.resolve(false),
@@ -319,6 +319,13 @@ function SqlColumn({
   const activeTextFileRef = useRef(activeTextFile);
   activeTextFileRef.current = activeTextFile;
   const visibleId = activeTextFile?.id || active.id;
+  const linkReveal = visible && p.linkNavigation?.windowId === "editor:" + visibleId &&
+    !p.linkNavigation.signal.aborted ? p.linkNavigation : undefined;
+  const textReveal = linkReveal ?? (searchReveal?.documentId === visibleId &&
+    p.searchNavigation?.requestId === searchReveal.requestId
+    ? { requestId: searchReveal.requestId, match: searchReveal.target.match }
+    : undefined);
+  const finishTextReveal = linkReveal?.complete ?? finishSearchReveal;
   const activeWork = visibleId ? workForId(visibleId) : undefined;
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -599,42 +606,23 @@ function SqlColumn({
     }
   }, [hasOpenDocuments]);
   revealSqlSearch.current = () => {
-    const request = searchReveal;
+    const request = textReveal;
     const monaco = loadedMonaco();
     const editor = editorRef.current,
       model = editor?.getModel();
     if (
       !request || !monaco ||
-      p.searchNavigation?.requestId !== request.requestId ||
       searchRequestRevealed.current === request.requestId ||
       activeTextFile ||
-      visibleId !== request.documentId ||
       !editor ||
       !model ||
-      model.uri.toString() !== modelPath(request.documentId)
+      model.uri.toString() !== modelPath(visibleId)
     )
       return;
     searchRequestRevealed.current = request.requestId;
     if (group.current?.getLayout()[editorPaneId] === 0)
       group.current.setLayout(paneLayout(50, 50));
-    const match = request.target.match;
-    const range = match
-      ? resolveSearchMatch(model.getValue(), match)
-      : undefined;
-    if (range) {
-      const start = model.getPositionAt(range.start),
-        end = model.getPositionAt(range.end);
-      const selection = new monaco.Range(
-        start.lineNumber,
-        start.column,
-        end.lineNumber,
-        end.column,
-      );
-      editor.setSelection(selection);
-      editor.revealRangeInCenter(selection);
-    }
-    editor.focus();
-    finishSearchReveal(request.requestId, !match || Boolean(range));
+    finishTextReveal(request.requestId, revealMonacoText(editor, request));
   };
   useEffect(() => {
     if (searchReveal && visibleId !== searchReveal.documentId) {
@@ -642,7 +630,7 @@ function SqlColumn({
       return;
     }
     revealSqlSearch.current();
-  }, [searchReveal, visibleId, active.sql, active.externalSqlRevision]);
+  }, [searchReveal, linkReveal, visibleId, active.sql, active.externalSqlRevision]);
   useEffect(() => {
     if (connection?.id)
       p.metadata.activate(connection.id, {
@@ -1380,16 +1368,8 @@ function SqlColumn({
             shared.editTextFile(activeTextFile.id, content)
           }
           onSave={() => void saveProjectFile(activeTextFile.id)}
-          revealRequest={
-            searchReveal?.documentId === activeTextFile.id &&
-            p.searchNavigation?.requestId === searchReveal.requestId
-              ? {
-                  requestId: searchReveal.requestId,
-                  match: searchReveal.target.match,
-                }
-              : undefined
-          }
-          onRevealComplete={finishSearchReveal}
+          revealRequest={textReveal}
+          onRevealComplete={finishTextReveal}
         />
       ) : hasOpenDocuments ? (
         <>

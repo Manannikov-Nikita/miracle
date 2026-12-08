@@ -27,7 +27,9 @@ export const agentWindowSchema = z.object({
   visible: z.boolean(),
   focused: z.boolean(),
   documentId: z.string().max(8192),
+  queryId: z.string().max(200).optional(),
   path: z.string().max(4096).optional(),
+  deleted: z.boolean().optional(),
   connectionId: z.string().max(200).optional(),
 });
 export type AgentWindow = z.infer<typeof agentWindowSchema>;

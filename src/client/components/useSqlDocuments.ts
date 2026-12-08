@@ -259,9 +259,9 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     setPlacement(next);
     activate?.(column);
   };
-  function selectExplorerDocument(id: string, column: SqlColumnId) {
+  function selectExplorerDocument(id: string, column: SqlColumnId, focus = true) {
     selectDocument(id, column, null);
-    setFocusRequest({ id, column });
+    if (focus) setFocusRequest({ id, column });
     return id;
   }
   function openDocument(
@@ -1757,18 +1757,19 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       return [
         ...sqlTabs.map((tab) => ({
           id: tab.id, name: byId.get(tab.id)?.name ?? tab.name, kind: "sql" as const,
-          path: byId.get(tab.id)?.path ?? tab.projectPath, column: columnOf(tab.id),
+          path: byId.get(tab.id)?.path ?? tab.projectPath, deleted: byId.get(tab.id)?.deleted,
+          queryId: tab.projectPath ? tab.queryId : undefined, column: columnOf(tab.id),
         })),
         ...textFiles.map((file) => ({
-          id: file.id, name: file.name, path: file.path, column: columnOf(file.id),
+          id: file.id, name: file.name, path: file.path, deleted: file.deleted, column: columnOf(file.id),
           kind: isMarkdownFile(file.path) ? "markdown" as const : "file" as const,
         })),
       ];
     },
-    select(id, column) {
+    select(id, column, focus) {
       if (![...sqlTabs, ...textFiles].some((tab) => tab.id === id) ||
           placementRef.current.secondary.includes(id) !== (column === 1)) return false;
-      selectExplorerDocument(id, column);
+      selectExplorerDocument(id, column, focus);
       return true;
     },
     active(column) {
