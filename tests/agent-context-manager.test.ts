@@ -12,7 +12,10 @@ import {
   type AgentToolServices,
 } from "../src/server/agents/manager";
 import { startAgentTurn } from "../src/server/agents/adapter";
-import type { AgentContextSnapshot } from "../src/shared/agent-context";
+import {
+  latestContextSnapshot,
+  type AgentContextSnapshot,
+} from "../src/shared/agent-context";
 
 vi.mock("../src/server/agents/adapter", () => ({ startAgentTurn: vi.fn() }));
 let root: string, db: Database, store: ProjectStore, manager: AgentManager;
@@ -169,6 +172,71 @@ it("preserves the previous measurement while resuming the same native session", 
   expect(
     store.conversation(first.id).messages[0].details?.contextUsage,
   ).toEqual(oldSnapshot);
+});
+
+it("recovers Claude's measured capacity for a resumed process after turns with missing counters", async () => {
+  const first = chat("existing", "claude");
+  const saved = { ...oldSnapshot, model: "root", provider: "claude" as const };
+  store.message(first.id, undefined, "user", "Previously measured", {
+    contextUsage: saved,
+  });
+  store.message(first.id, undefined, "user", "Older CLI placeholder", {
+    contextUsage: { ...saved, usedTokens: 0, contextWindow: undefined },
+  });
+  const { options } = await begin(first.id);
+  expect(options.resumedClaudeContext).toEqual({
+    model: "root",
+    contextWindow: 32000,
+  });
+  finish();
+  await manager.active!.completion;
+  const messages = store.conversation(first.id).messages;
+  expect(messages.at(-1)?.details?.contextUsage?.usedTokens).toBeUndefined();
+  expect(
+    latestContextSnapshot(
+      messages.reverse().map((m) => m.details?.contextUsage),
+    ),
+  ).toEqual(saved);
+  const next = await begin(first.id);
+  expect(next.options.resumedClaudeContext).toEqual(
+    options.resumedClaudeContext,
+  );
+});
+
+it("reads legacy Claude placeholders without inheriting another model or a reset sample", () => {
+  const measured = {
+    ...oldSnapshot,
+    provider: "claude" as const,
+    model: "root",
+  };
+  const missing = { ...measured, contextWindow: undefined, usedTokens: 0 };
+  expect(latestContextSnapshot([missing])?.usedTokens).toBeUndefined();
+  expect(
+    latestContextSnapshot([missing, null, measured])?.usedTokens,
+  ).toBeUndefined();
+  expect(
+    latestContextSnapshot([{ ...missing, model: "other" }, measured])
+      ?.usedTokens,
+  ).toBeUndefined();
+  expect(
+    latestContextSnapshot([missing, { ...measured, model: undefined }])
+      ?.usedTokens,
+  ).toBeUndefined();
+  expect(
+    latestContextSnapshot([{ ...missing, usedTokens: 1500 }, measured]),
+  ).toMatchObject({
+    usedTokens: 1500,
+    contextWindow: 32000,
+  });
+  expect(
+    latestContextSnapshot([
+      { ...missing, usedTokens: 1500, model: "other" },
+      measured,
+    ])?.contextWindow,
+  ).toBeUndefined();
+  expect(
+    latestContextSnapshot([{ ...oldSnapshot, usedTokens: 0 }])?.usedTokens,
+  ).toBe(0);
 });
 
 it("reconciles accepted steer estimates when telemetry and completion precede the delivery continuation", async () => {

@@ -33,6 +33,8 @@ const emit = (value) =>
   process.stdout.write(
     (typeof value === "string" ? value : JSON.stringify(value)) + "\n",
   );
+let finishClaudeTurn;
+let liveFallback;
 createInterface({ input: process.stdin }).on("line", (line) => {
   const request = JSON.parse(line);
   if (provider === "claude") {
@@ -42,12 +44,19 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         request.request.detail !== "summary"
       )
         process.exit(10);
-      if (fixture.context === "silent") return;
-      if (fixture.context === "exit") process.exit(10);
+      const live = fixture.liveContext && finishClaudeTurn;
+      const context = live ? fixture.liveContext.report : fixture.context;
+      if (context === "silent") return;
+      if (context === "exit") process.exit(10);
+      if (live) {
+        clearTimeout(liveFallback);
+        for (const message of fixture.liveContext.beforeResponse || [])
+          emit(message);
+      }
       const response = {
-        subtype: fixture.context ? "success" : "error",
+        subtype: context ? "success" : "error",
         request_id: request.request_id,
-        response: fixture.context,
+        response: context,
       };
       emit({
         type: "control_response",
@@ -58,6 +67,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         },
       });
       emit({ type: "control_response", response });
+      if (live) finishClaudeTurn();
       return;
     }
     if (request.type !== "user") process.exit(10);
@@ -69,14 +79,27 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         fixture.claudeVersion === undefined ? "2.1.336" : fixture.claudeVersion,
     });
     for (const message of fixture.messages || []) emit(message);
-    emit({
-      type: "result",
-      subtype: "success",
-      is_error: false,
-      session_id: "root-session",
-      result: "Finished",
-      ...fixture.result,
-    });
+    if (fixture.liveContext?.delayedMessages)
+      setTimeout(() => {
+        if (finishClaudeTurn)
+          for (const message of fixture.liveContext.delayedMessages)
+            emit(message);
+      }, 350);
+    finishClaudeTurn = () => {
+      finishClaudeTurn = undefined;
+      for (const message of fixture.liveContext?.afterResponse || [])
+        emit(message);
+      emit({
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        session_id: "root-session",
+        result: "Finished",
+        ...fixture.result,
+      });
+    };
+    if (fixture.liveContext) liveFallback = setTimeout(finishClaudeTurn, 1000);
+    else finishClaudeTurn();
     return;
   }
   if (request.method === "initialize")

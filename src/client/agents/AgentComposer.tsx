@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import {
   ArrowUp,
@@ -12,7 +12,8 @@ import {
   X,
 } from "@phosphor-icons/react";
 import type { AgentChatState } from "./useAgentChat";
-import type { AgentTargetContext } from "../../shared/agents";
+import type { AgentMessage, AgentTargetContext } from "../../shared/agents";
+import { latestContextSnapshot } from "../../shared/agent-context";
 import AgentHistory from "./AgentHistory";
 import AgentFileMentions, { AgentContextChips } from "./AgentFileMentions";
 import type { DraftAgentImage } from "./useAgentImageDrafts";
@@ -22,6 +23,12 @@ import { waitingForAnswer } from "./AgentQuestion";
 import AgentModelSettings from "./AgentModelSettings";
 import AgentContextUsage from "./AgentContextUsage";
 import AgentChatMenu from "./AgentChatMenu";
+
+function* contextHistory(messages: AgentMessage[]) {
+  for (let i = messages.length - 1; i >= 0; --i) {
+    if (messages[i].role === "user") yield messages[i].details?.contextUsage;
+  }
+}
 
 export interface ComposerProps {
   onOpenRun?: (id: string) => Promise<void>;
@@ -86,16 +93,14 @@ export default function AgentComposer({
   const steering = Boolean(
     state.active && state.active.chatId === state.selected,
   );
-  const contextUsage =
+  const messages =
     state.conversation?.chat.id === state.selected
-      ? [...state.conversation.messages]
-          .reverse()
-          .find(
-            (message) =>
-              message.role === "user" &&
-              message.details?.contextUsage !== undefined,
-          )?.details?.contextUsage
-      : null;
+      ? state.conversation.messages
+      : undefined;
+  const contextUsage = useMemo(
+    () => messages && latestContextSnapshot(contextHistory(messages)),
+    [messages],
+  );
   useEffect(() => {
     state.setModelProfile?.(profileId);
   }, [profileId, state.setModelProfile]);

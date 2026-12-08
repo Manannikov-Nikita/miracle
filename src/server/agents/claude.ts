@@ -18,6 +18,59 @@ import {
   sanitizeAgentValue,
 } from "./transport.js";
 
+interface RootRequest {
+  id?: string;
+  streaming: boolean;
+  initial: Record<string, unknown>;
+  corrections: Record<string, unknown>;
+  usage?: AgentContextUsage;
+}
+
+const inputFields = [
+  "input_tokens",
+  "cache_read_input_tokens",
+  "cache_creation_input_tokens",
+] as const;
+const usageFields = [...inputFields, "output_tokens"] as const;
+
+function updateRequestUsage(
+  request: RootRequest,
+  raw: Record<string, unknown> | undefined,
+  delta: boolean,
+  model: string | undefined,
+) {
+  if (!raw) return;
+  // The CLI replays assistant blocks with initial counters even after the
+  // final stream delta. Output-only updates can also contain all-zero input.
+  const positiveInput = inputFields.some((field) => {
+    const value = raw[field];
+    return typeof value === "number" && value > 0;
+  });
+  let changed = false;
+  for (const field of usageFields) {
+    if (raw[field] == null) continue;
+    let counters = delta ? request.corrections : request.initial;
+    if (!positiveInput && field !== "output_tokens") {
+      if (request.usage) continue;
+      // Remember an explicit zero for a later cache-only update, but don't
+      // let a placeholder delta override a subsequent measured replay.
+      if (delta) {
+        if (raw[field] !== 0 || request.initial[field] != null) continue;
+        counters = request.initial;
+      }
+    }
+    const previous = request.corrections[field] ?? request.initial[field];
+    counters[field] = raw[field];
+    if ((request.corrections[field] ?? request.initial[field]) !== previous)
+      changed = true;
+  }
+  if (changed)
+    return claudeContextUsage(
+      { ...request.initial, ...request.corrections },
+      model,
+    );
+}
+
 export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
   const command = buildAgentCommand("claude", options.command, {
     model: options.model,
@@ -72,16 +125,13 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
   };
   let currentModel: string | undefined;
   let contextUsage: AgentContextUsage | undefined;
-  let rootRequest:
-    | {
-        id?: string;
-        streaming: boolean;
-        initial: Record<string, unknown>;
-        corrections: Record<string, unknown>;
-      }
-    | undefined;
+  let knownContext = options.resumedClaudeContext;
+  let unconfirmedReport: AgentContextUsage | undefined;
+  let rootRequest: RootRequest | undefined;
   let contextRequestId: string | undefined;
   let contextTimeout: NodeJS.Timeout | undefined;
+  let liveContextTimer: NodeJS.Timeout | undefined;
+  let liveContextRequestId: string | undefined;
   let localContextSummary = false;
   const tools = new Map<
     string,
@@ -115,6 +165,7 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
       if (settled) return;
       settled = true;
       clearTimeout(contextTimeout);
+      clearTimeout(liveContextTimer);
       const ended =
         error ||
         agentError(
@@ -147,23 +198,82 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
   });
   const onProtocolError = (error: Error) =>
     finish(contextRequestId ? undefined : error);
+  function requestContextSummary() {
+    const id = randomUUID();
+    transport.send({
+      type: "control_request",
+      request_id: id,
+      request: { subtype: "get_context_usage", detail: "summary" },
+    });
+    return id;
+  }
+  function scheduleLiveContextSummary() {
+    clearTimeout(liveContextTimer);
+    liveContextRequestId = undefined;
+    unconfirmedReport = undefined;
+    if (!localContextSummary || options.boardOnly) return;
+    // Short turns only need the final report. Long turns get one local probe
+    // per active model while the stream and steering continue normally.
+    liveContextTimer = setTimeout(() => {
+      if (!knownContext?.contextWindow || knownContext.model !== currentModel)
+        liveContextRequestId = requestContextSummary();
+    }, 200);
+  }
+  function applyReportedWindow(model: string, contextWindow: number) {
+    knownContext = { model, contextWindow };
+    if (
+      contextUsage?.model === model &&
+      contextUsage.contextWindow !== contextWindow
+    ) {
+      contextUsage = { ...contextUsage, contextWindow };
+      emit({ type: "context-usage", usage: contextUsage, refresh: true });
+    }
+  }
   transport.json((message) => {
     if (settled) return;
-    if (contextRequestId) {
+    const isChild = !!(message.parent_tool_use_id || message.agent_id);
+    if (message.type === "control_response") {
       const response = message.response;
+      if (isChild || !response?.request_id) return;
+      const final = response.request_id === contextRequestId;
+      if (!final && response.request_id !== liveContextRequestId) return;
+      liveContextRequestId = undefined;
+      const report =
+        response.subtype === "success" &&
+        claudeContextReport(response.response, rootRequest?.usage);
       if (
-        message.type !== "control_response" ||
-        response?.request_id !== contextRequestId
-      )
-        return;
-      if (response.subtype === "success") {
-        const usage = claudeContextReport(response.response, contextUsage);
-        if (usage) emit({ type: "context-usage", usage });
+        report &&
+        !final &&
+        !rootRequest &&
+        report.model &&
+        currentModel &&
+        report.model !== currentModel
+      ) {
+        // Init can announce an alias. Keep the report until the first root
+        // message identifies the effective model.
+        unconfirmedReport = report;
+      } else if (
+        report &&
+        (final || !currentModel || report.model === currentModel)
+      ) {
+        if (report.usedTokens > 0 && (final || !contextUsage)) {
+          contextUsage = report;
+          if (report.model)
+            knownContext = {
+              model: report.model,
+              contextWindow: report.contextWindow,
+            };
+          emit({ type: "context-usage", usage: report });
+        } else if (report.model && report.contextWindow) {
+          // A live report can arrive after a newer stream sample. Only its
+          // capacity is timeless for the same model.
+          applyReportedWindow(report.model, report.contextWindow);
+        }
       }
-      finish();
+      if (final) finish();
       return;
     }
-    const isChild = !!(message.parent_tool_use_id || message.agent_id);
+    if (contextRequestId) return;
     if (!isChild && message.type === "system" && message.subtype === "init") {
       currentModel = contextModel(message.model) ?? currentModel;
       const version =
@@ -175,6 +285,7 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
         localContextSummary =
           major > 2 ||
           (major === 2 && (minor > 1 || (minor === 1 && patch >= 257)));
+        if (!liveContextTimer) scheduleLiveContextSummary();
       }
       ready();
     }
@@ -183,6 +294,13 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
       typeof message.session_id === "string" &&
       message.session_id !== sessionId
     ) {
+      const expected = sessionId ?? options.resumeSessionId;
+      if (expected && message.session_id !== expected) {
+        knownContext = undefined;
+        contextUsage = undefined;
+        rootRequest = undefined;
+        scheduleLiveContextSummary();
+      }
       sessionId = message.session_id;
       emit({ type: "session", sessionId: message.session_id });
     }
@@ -258,6 +376,7 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
     if (message.type === "system" && message.subtype === "compact_boundary") {
       contextUsage = undefined;
       rootRequest = undefined;
+      scheduleLiveContextSummary();
       emit({ type: "context-compacted" });
     }
     const streamEvent =
@@ -277,49 +396,72 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
     )
       rootRequest.streaming = false;
     if ((rootMessage && !synthetic) || (isDelta && rootRequest?.streaming)) {
-      const previousUsage = contextUsage;
+      let modelChanged = false;
+      let confirmedReport: AgentContextUsage | undefined;
       if (rootMessage) {
         const id = contextModel(rootMessage.id);
-        const model = contextModel(rootMessage.model) ?? currentModel;
+        const explicitModel = contextModel(rootMessage.model);
+        const model = explicitModel ?? currentModel;
+        if (explicitModel && unconfirmedReport) {
+          if (unconfirmedReport.model === explicitModel)
+            confirmedReport = unconfirmedReport;
+          else scheduleLiveContextSummary();
+          unconfirmedReport = undefined;
+        }
+        const previousModel =
+          contextUsage?.model ??
+          knownContext?.model ??
+          (rootRequest && currentModel);
+        modelChanged = !!(
+          previousModel &&
+          explicitModel &&
+          previousModel !== explicitModel
+        );
+        if (modelChanged) {
+          contextUsage = undefined;
+          knownContext = undefined;
+          scheduleLiveContextSummary();
+        }
+        if (confirmedReport && explicitModel)
+          knownContext = {
+            model: explicitModel,
+            contextWindow: confirmedReport.contextWindow,
+          };
         if (
           !rootRequest ||
           !id ||
           rootRequest.id !== id ||
           model !== currentModel
         ) {
-          contextUsage = undefined;
           rootRequest = { id, streaming: false, initial: {}, corrections: {} };
         }
         currentModel = model;
         if (isStart) rootRequest.streaming = true;
       }
       if (rootRequest) {
-        // The CLI replays assistant content blocks with the request's initial usage.
-        // Final stream counters take precedence even when that replay arrives later.
-        const raw = isDelta ? streamEvent.usage : rootMessage.usage;
-        const counters = isDelta
-          ? rootRequest.corrections
-          : rootRequest.initial;
-        for (const field of [
-          "input_tokens",
-          "cache_read_input_tokens",
-          "cache_creation_input_tokens",
-          "output_tokens",
-        ]) {
-          if (raw?.[field] != null) counters[field] = raw[field];
-        }
-        const usage = claudeContextUsage(
-          { ...rootRequest.initial, ...rootRequest.corrections },
+        const usage = updateRequestUsage(
+          rootRequest,
+          isDelta ? streamEvent.usage : rootMessage.usage,
+          isDelta,
           currentModel,
         );
         if (usage) {
+          if (
+            knownContext?.contextWindow &&
+            knownContext.model === currentModel
+          )
+            usage.contextWindow = knownContext.contextWindow;
           emit({
             type: "context-usage",
             usage,
-            ...(contextUsage ? { refresh: true } : {}),
+            ...(rootRequest.usage ? { refresh: true } : {}),
           });
           contextUsage = usage;
-        } else if (previousUsage && !contextUsage) {
+          rootRequest.usage = usage;
+        } else if (confirmedReport?.usedTokens && !contextUsage) {
+          contextUsage = confirmedReport;
+          emit({ type: "context-usage", usage: confirmedReport });
+        } else if (modelChanged) {
           emit({ type: "context-invalidated" });
         }
       }
@@ -453,8 +595,7 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
           contextUsage.model,
         );
         if (window !== undefined) {
-          contextUsage = { ...contextUsage, contextWindow: window };
-          emit({ type: "context-usage", usage: contextUsage, refresh: true });
+          applyReportedWindow(contextUsage.model!, window);
         }
       }
       if (
@@ -495,13 +636,10 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
       else {
         // The native summary uses local category estimates and the most recent API usage.
         // Older CLIs may reject, ignore, or close on this optional control request.
-        contextRequestId = randomUUID();
+        clearTimeout(liveContextTimer);
+        liveContextRequestId = undefined;
+        contextRequestId = requestContextSummary();
         contextTimeout = setTimeout(() => finish(), 750);
-        transport.send({
-          type: "control_request",
-          request_id: contextRequestId,
-          request: { subtype: "get_context_usage", detail: "summary" },
-        });
       }
     }
   }, onProtocolError);

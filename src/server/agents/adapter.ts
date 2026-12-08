@@ -42,6 +42,7 @@ export interface AgentAdapterOptions {
   prompt: string;
   images?: AgentProviderImage[];
   resumeSessionId?: string;
+  resumedClaudeContext?: { model: string; contextWindow?: number };
   boardOnly?: boolean;
   modelSettings?: AgentModelSettings;
   model?: string;

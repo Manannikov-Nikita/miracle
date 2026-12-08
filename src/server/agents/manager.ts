@@ -56,10 +56,11 @@ import {
 import { ContextAccounting, contextSnapshot } from "./context-usage.js";
 import { estimateContextText } from "./context-tokenizer.js";
 import { miracleTools } from "./tools.js";
-import type {
-  AgentContextEstimates,
-  AgentContextSnapshot,
-  AgentContextUsage,
+import {
+  latestContextSnapshot,
+  type AgentContextEstimates,
+  type AgentContextSnapshot,
+  type AgentContextUsage,
 } from "../../shared/agent-context.js";
 import {
   appendWorkerSummary,
@@ -1173,6 +1174,12 @@ export class AgentManager {
         active.contextSessionKey = resumeSessionId
           ? hash(resumeSessionId)
           : undefined;
+        const previous =
+          provider === "claude" && active.contextSessionKey
+            ? latestContextSnapshot(
+                this.store.contextHistory(active.turn.chatId, active.contextSessionKey),
+              )
+            : undefined;
         active.contextDelivered = false;
         active.contextAccounting = this.startAccounting(
           active,
@@ -1189,6 +1196,10 @@ export class AgentManager {
           prompt: prompt.text,
           images: this.imagesForTurn(active, fallback),
           resumeSessionId,
+          resumedClaudeContext:
+            previous?.provider === "claude" && previous.model
+              ? { model: previous.model, contextWindow: previous.contextWindow }
+              : undefined,
           mcp: { url: `${this.origin()}/agent/mcp`, token: active.token },
           onEvent: (event) => {
             if (

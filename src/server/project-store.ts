@@ -670,6 +670,23 @@ export class ProjectStore {
       .rows.map((r) => this.turn(r.id));
     return { chat, messages, turns };
   }
+  *contextHistory(
+    chatId: string,
+    sessionKey: string,
+  ): Generator<AgentContextSnapshot> {
+    const records = this.db.sqlite
+      .prepare(
+        `SELECT json_extract(details_json,'$.contextUsage') AS usage,
+              json_extract(details_json,'$.contextCheckpoint.sessionKey') AS session
+       FROM agent_messages WHERE chat_id=? AND role='user'
+       AND json_type(details_json,'$.contextUsage') IS NOT NULL ORDER BY rowid DESC`,
+      )
+      .iterate(chatId);
+    for (const row of records) {
+      if (!row.usage || (row.session && row.session !== sessionKey)) break;
+      yield JSON.parse(String(row.usage));
+    }
+  }
   setContextUsage(
     chatId: string,
     turnId: string,

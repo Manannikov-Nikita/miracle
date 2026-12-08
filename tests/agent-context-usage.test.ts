@@ -107,6 +107,66 @@ describe("agent context disclosure", () => {
   const trigger = () =>
     host.querySelector<HTMLButtonElement>(".agent-context-trigger")!;
   const panel = () => host.querySelector<HTMLElement>(".agent-context-panel");
+  const hint = (name: string) =>
+    panel()!.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!;
+  const tooltip = () => panel()?.querySelector('[role="tooltip"]');
+
+  it("keeps the window track visible while waiting, after measurement and when capacity is unknown", async () => {
+    const track = () =>
+      trigger().querySelector('[data-context-scale="window"]');
+    await render(null, "chat", true);
+    expect(track()?.getAttribute("data-state")).toBe("unknown");
+    expect(trigger().textContent).not.toContain("0%");
+    expect(trigger().textContent).toContain("Ожидаем замер");
+    await render({ ...snapshot, provider: "claude" }, "chat", true);
+    expect(track()?.getAttribute("data-state")).toBe("measured");
+    expect(trigger().textContent).toContain("25%");
+    await render({ ...snapshot, contextWindow: undefined, provider: "claude" });
+    expect(track()?.getAttribute("data-state")).toBe("unknown");
+    expect(trigger().textContent).not.toContain("%");
+    await act(async () => trigger().click());
+    expect(
+      panel()!
+        .querySelector('[data-context-scale="window"]')
+        ?.getAttribute("data-state"),
+    ).toBe("unknown");
+  });
+
+  it("opens calculation hints on focus, hover and tap, and dismisses a hint before the panel on Escape", async () => {
+    await render({ ...snapshot, provider: "claude" });
+    await act(async () => trigger().click());
+    const info = hint("Как измеряется контекст");
+    expect(tooltip()).toBeNull();
+    expect(panel()!.textContent).not.toContain("объём ввода");
+    await act(async () => info.focus());
+    expect(tooltip()?.textContent).toContain("объём ввода");
+    expect(info.getAttribute("aria-describedby")).toBe(tooltip()?.id);
+    await act(async () =>
+      info.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
+    expect(tooltip()).toBeNull();
+    expect(panel()).not.toBeNull();
+    expect(document.activeElement).toBe(info);
+    await act(async () =>
+      info.dispatchEvent(
+        new PointerEvent("pointermove", {
+          bubbles: true,
+          pointerType: "mouse",
+        }),
+      ),
+    );
+    expect(tooltip()?.textContent).toContain("объём ввода");
+    await act(async () => info.blur());
+    expect(tooltip()).toBeNull();
+    await act(async () => info.click());
+    expect(tooltip()?.textContent).toContain("объём ввода");
+  });
 
   it("shows shares of occupied tokens, observed tool traffic and the arithmetic behind the residual", async () => {
     await render({
@@ -122,8 +182,10 @@ describe("agent context disclosure", () => {
     expect(row("toolCalls")).toContain("≈15");
     expect(row("other")).toContain("≈200");
     expect(row("other")).toContain("20%");
-    expect(panel()!.textContent).toContain("o200k_base");
     expect(panel()!.textContent).toContain("≈800");
+    expect(panel()!.textContent).not.toContain("o200k_base");
+    await act(async () => hint("Как рассчитана разбивка Miracle").focus());
+    expect(tooltip()?.textContent).toContain("o200k_base");
   });
 
   it("accounts for Codex reasoning exactly once alongside local estimates", async () => {
@@ -143,7 +205,8 @@ describe("agent context disclosure", () => {
     expect(row("reasoning")).not.toContain("≈");
     expect(row("other")).toContain("≈140");
     expect(panel()!.textContent).toContain("≈650");
-    expect(panel()!.textContent).toContain("отложить загрузку");
+    await act(async () => hint("Как рассчитана разбивка Miracle").focus());
+    expect(tooltip()?.textContent).toContain("отложить загрузку");
   });
 
   it("attributes observed Codex base instructions without inferring their size in old snapshots", async () => {
@@ -167,8 +230,10 @@ describe("agent context disclosure", () => {
     const residual = panel()!.querySelector('[data-context-category="other"]');
     expect(residual?.textContent).toContain("Неизвестно");
     expect(panel()!.textContent).toContain("≈650");
-    expect(panel()!.textContent).toContain("превышает");
-    expect(panel()!.textContent).toContain("4 символа");
+    expect(panel()!.textContent).not.toContain("4 символа");
+    await act(async () => hint("Как рассчитана разбивка Miracle").focus());
+    expect(tooltip()?.textContent).toContain("превышает");
+    expect(tooltip()?.textContent).toContain("4 символа");
   });
 
   it("prioritises Claude’s own categories and keeps reserves and deferred tools outside occupied usage", async () => {
@@ -236,7 +301,7 @@ describe("agent context disclosure", () => {
       usedTokens: undefined,
       contextWindow: undefined,
     });
-    expect(trigger().textContent).toContain("Только оценка Miracle");
+    expect(trigger().textContent).toContain("Оценка Miracle");
     expect(trigger().textContent).toContain("≈650");
     await act(async () => trigger().click());
     expect(panel()!.textContent).toContain("Claude");
@@ -248,9 +313,10 @@ describe("agent context disclosure", () => {
       panel()!.querySelector('[data-context-category="other"]'),
     ).toBeNull();
     expect(panel()!.textContent).not.toContain("превышает");
-    expect(panel()!.textContent).toContain("не передал");
+    await act(async () => hint("Как измеряется контекст").focus());
+    expect(tooltip()?.textContent).toContain("не передал");
     await render(null);
-    expect(trigger().textContent).not.toContain("Только оценка Miracle");
+    expect(trigger().textContent).not.toContain("Оценка Miracle");
   });
 
   it("uses a native keyboard button and consumes Escape before the parent chat closes", async () => {
@@ -403,7 +469,7 @@ describe("agent context disclosure", () => {
     expect(panel()!.textContent).toContain("Codex");
     expect(panel()!.textContent).toContain("reported-model");
     expect(panel()!.textContent).toContain("25%");
-    expect(panel()!.textContent).toContain("CLI");
+    expect(panel()!.textContent).not.toContain("CLI");
     expect(panel()!.textContent).toContain("Miracle");
     expect(panel()!.querySelector("time")?.dateTime).toBe(snapshot.measuredAt);
   });
@@ -429,8 +495,9 @@ describe("agent context disclosure", () => {
     await render({ ...snapshot, contextWindow: 500 }, "chat", true);
     await act(async () => trigger().click());
     expect(panel()!.textContent).toContain("200%");
-    expect(panel()!.textContent).toContain("Последний замер");
-    expect(panel()!.textContent).toContain("новый замер");
+    expect(trigger().textContent).toContain("последний замер");
+    await act(async () => hint("Как измеряется контекст").focus());
+    expect(tooltip()?.textContent).toContain("новый замер");
     expect(
       panel()!.querySelector('[data-context-category="available"]')
         ?.textContent,
