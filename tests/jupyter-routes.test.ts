@@ -882,7 +882,7 @@ it("serializes saves from two tabs connected to the same remote notebook", async
   }
 });
 
-it("prioritizes execution over stale completions without interrupting Python", async () => {
+it("lets inspection coexist with completion and cancels both when running Python", async () => {
   const { app, connect, remote } = setup();
   try {
     const { id } = await connect();
@@ -932,8 +932,24 @@ it("prioritizes execution over stale completions without interrupting Python", a
           payload: { code: "df.", cursorPos: 3 },
         })
         .then((r) => r.statusCode);
+    const inspect = () => app.inject({
+      method: "POST", url: base + "/owned/inspect", payload: { code: "fn(", cursorPos: 2 },
+    }).then(reply => reply.statusCode);
+    const inspected = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const pending = [...inspected];
+    vi.spyOn(kernelProtocol, "inspectRemoteCell").mockImplementation(async (_t, _id, _code, _pos, _s, signal) => {
+      pending.shift()!.resolve();
+      return new Promise((_res, reject) => signal.addEventListener("abort",
+        () => reject(Object.assign(Error("cancelled"), { statusCode: 409 })), { once: true }));
+    });
     const stale = complete();
     await completionStarted;
+    const first = inspect();
+    await inspected[0].promise;
+    const second = inspect();
+    await inspected[1].promise;
+    expect(await first).toBe(409);
+    expect(vi.mocked(kernelProtocol.completeRemoteCell).mock.calls[0][5].aborted).toBe(false);
     const execute = app
       .inject({
         method: "POST",
@@ -942,11 +958,12 @@ it("prioritizes execution over stale completions without interrupting Python", a
       })
       .then((r) => r.statusCode);
     await executionStarted;
-    const busy = await complete();
+    expect(await complete()).toBe(409);
+    expect(await inspect()).toBe(409);
     finishExecution();
     expect(await execute).toBe(200);
     expect(await stale).toBe(409);
-    expect(busy).toBe(409);
+    expect(await second).toBe(409);
     expect(
       remote.mock.calls.some(([path]) => path.endsWith("/interrupt")),
     ).toBe(false);

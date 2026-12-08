@@ -3,6 +3,7 @@ import { jupyterExecutionFailed } from "../../shared/jupyter";
 import type {
   JupyterCell,
   JupyterCompletion,
+  JupyterInspection,
   JupyterCellExecution,
   JupyterKernelSpec,
   JupyterNotebook,
@@ -38,6 +39,7 @@ import {
 } from "./useJupyterConnection";
 export { connectionPath } from "./useJupyterConnection";
 
+type KernelHints = { complete: JupyterCompletion; inspect: JupyterInspection };
 type CellRun = {
   key: string;
   id: string;
@@ -669,7 +671,8 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     );
   }
 
-  async function complete(
+  async function kernelHint<Kind extends keyof KernelHints>(
+    kind: Kind,
     code: string,
     cursorPos: number,
     explicit: boolean,
@@ -693,8 +696,8 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
       signal.aborted
     )
       return null;
-    const reply = await api<JupyterCompletion>(
-      base + "/kernels/" + encodeURIComponent(kernel) + "/complete",
+    const reply = await api<KernelHints[Kind]>(
+      base + "/kernels/" + encodeURIComponent(kernel) + "/" + kind,
       { ...post({ code, cursorPos }), signal },
     );
     return currentRuntime() &&
@@ -1457,7 +1460,10 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
       loadNotebook(path, false, initial),
     createNotebook: (directory: string) => loadNotebook(directory, true),
     chooseKernel,
-    complete,
+    complete: (code: string, pos: number, explicit: boolean, signal: AbortSignal) =>
+      kernelHint("complete", code, pos, explicit, signal),
+    inspect: (code: string, pos: number, explicit: boolean, signal: AbortSignal) =>
+      kernelHint("inspect", code, pos, explicit, signal),
     editCell,
     addCell,
     insertCell,

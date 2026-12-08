@@ -17,7 +17,7 @@ import {
   openJupyterTunnel,
   type JupyterTunnel,
 } from "./jupyter-ssh.js";
-import { completeRemoteCell, executeRemoteCell } from "./jupyter-kernel.js";
+import { completeRemoteCell, executeRemoteCell, inspectRemoteCell } from "./jupyter-kernel.js";
 import { BrowserExecutions, type BrowserCellRequest } from "./jupyter-browser-executions.js";
 import { runBrowserNotebookCell } from "./jupyter-agent.js";
 import { recordGuardedNotebookSave } from "./jupyter-cell-revisions.js";
@@ -115,8 +115,14 @@ interface Kernel {
   chatId?: string;
   execution?: { controller: AbortController; sent: boolean; browserMutationId?: string };
   completion?: AbortController;
+  inspection?: AbortController;
   control?: Promise<unknown>;
   closing?: Promise<void>;
+}
+
+function cancelEditorRequests(kernel: Kernel) {
+  kernel.completion?.abort();
+  kernel.inspection?.abort();
 }
 
 function assertKernelReady(kernel: Kernel) {
@@ -293,7 +299,7 @@ export class JupyterService {
     this.store?.work.releaseNotebookConnection(id);
     item.search?.abort();
     item.mentionSearch?.abort();
-    for (const kernel of item.kernels.values()) kernel.completion?.abort();
+    for (const kernel of item.kernels.values()) cancelEditorRequests(kernel);
     try {
       await Promise.allSettled(item.starting);
       await Promise.allSettled(
@@ -757,7 +763,7 @@ export class JupyterService {
     const execution = { controller: new AbortController(), sent: false, browserMutationId: kernel.browser.currentId() };
     const session = kernel.session;
     kernel.execution = execution;
-    kernel.completion?.abort();
+    cancelEditorRequests(kernel);
     const runSignal = execution.controller.signal;
     try {
       const outcome = await executeRemoteCell(
@@ -794,37 +800,38 @@ export class JupyterService {
       if (kernel.execution === execution) kernel.execution = undefined;
     }
   }
-  async complete(
-    connectionId: string,
-    id: string,
-    code: string,
-    cursorPos: number,
-    signal: AbortSignal | undefined,
-    chatId?: string,
+  complete(
+    connectionId: string, id: string, code: string, cursorPos: number,
+    signal: AbortSignal | undefined, chatId?: string,
+  ) {
+    return this.editorRequest(connectionId, id, chatId, "completion", signal, (item, kernel, active) =>
+      completeRemoteCell(item.tunnel, id, code, cursorPos, kernel.session, active, kernel.needsReady));
+  }
+
+  inspect(
+    connectionId: string, id: string, code: string, cursorPos: number, signal?: AbortSignal,
+  ) {
+    return this.editorRequest(connectionId, id, undefined, "inspection", signal, (item, kernel, active) =>
+      inspectRemoteCell(item.tunnel, id, code, cursorPos, kernel.session, active, kernel.needsReady));
+  }
+
+  private async editorRequest<T>(
+    connectionId: string, id: string, chatId: string | undefined, kind: "completion" | "inspection",
+    signal: AbortSignal | undefined, request: (item: Connection, kernel: Kernel, active: AbortSignal) => Promise<T>,
   ) {
     const { item, kernel } = this.kernel(connectionId, id, chatId);
     assertKernelReady(kernel);
-    if (kernel.execution)
-      throw problem(409, "Подсказки появятся после выполнения ячейки.");
-    kernel.completion?.abort();
-    const completion = new AbortController();
-    kernel.completion = completion;
+    if (kernel.execution) throw problem(409, "Подсказки появятся после выполнения ячейки.");
+    kernel[kind]?.abort();
+    const controller = new AbortController();
+    kernel[kind] = controller;
+    const active = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
     try {
-      const reply = await completeRemoteCell(
-        item.tunnel,
-        id,
-        code,
-        cursorPos,
-        kernel.session,
-        signal
-          ? AbortSignal.any([completion.signal, signal])
-          : completion.signal,
-        kernel.needsReady,
-      );
-      if (!completion.signal.aborted) kernel.needsReady = false;
-      return reply;
+      const result = await request(item, kernel, active);
+      if (!active.aborted) kernel.needsReady = false;
+      return result;
     } finally {
-      if (kernel.completion === completion) kernel.completion = undefined;
+      if (kernel[kind] === controller) kernel[kind] = undefined;
     }
   }
   async interruptBrowserCell(connectionId: string, id: string, mutationId: string) {
@@ -836,7 +843,7 @@ export class JupyterService {
   async interrupt(connectionId: string, id: string, chatId?: string) {
     const { item, kernel } = this.kernel(connectionId, id, chatId);
     return controlKernel(kernel, () => {
-      kernel.completion?.abort();
+      cancelEditorRequests(kernel);
       if (kernel.execution && !kernel.execution.sent) {
         kernel.execution.controller.abort();
         return Promise.resolve(null);
@@ -847,7 +854,7 @@ export class JupyterService {
   async restartKernel(connectionId: string, id: string, chatId?: string) {
     const { item, kernel } = this.kernel(connectionId, id, chatId);
     return controlKernel(kernel, async () => {
-      kernel.completion?.abort();
+      cancelEditorRequests(kernel);
       if (kernel.execution && !kernel.execution.sent)
         kernel.execution.controller.abort();
       const result = kernelModel.safeParse(
@@ -870,7 +877,7 @@ export class JupyterService {
   }
   private async shutdown(item: Connection, id: string, kernel: Kernel) {
     if (kernel.closing) return kernel.closing;
-    kernel.completion?.abort();
+    cancelEditorRequests(kernel);
     if (kernel.execution && !kernel.execution.sent)
       kernel.execution.controller.abort();
     const pending = async () => {

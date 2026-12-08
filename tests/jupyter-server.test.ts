@@ -10,6 +10,7 @@ import {
 import {
   CellExecution,
   executeRemoteCell,
+  inspectRemoteCell,
 } from "../src/server/jupyter-kernel.js";
 
 it("waits for shell and IOPub after restart, replaying only the readiness probe", async () => {
@@ -241,8 +242,15 @@ describe("Jupyter execution replies", () => {
 });
 
 describe("remote kernel completion", () => {
+  const globals = Array.from({ length: 620 }, (_, index) => "global_" + index);
   it.each([
     { form: "standard", metadata: undefined, extra: {} },
+    {
+      form: "a long argument list without",
+      matches: [...globals.slice(0, 10), "frequency=", ...globals.slice(10), "window="],
+      metadata: undefined,
+      extra: { matches: ["frequency=", "window=", ...globals.slice(0, 498)] },
+    },
     {
       form: "unknown metadata",
       metadata: { _jupyter_types_experimental: true },
@@ -262,7 +270,7 @@ describe("remote kernel completion", () => {
         items: [{ text: "head", type: "function", signature: "(n: 'int'=5)" }],
       },
     },
-  ])("maps Unicode and $form metadata", async ({ metadata, extra }) => {
+  ])("maps Unicode and $form metadata", async ({ metadata, extra, matches = ["head"] }) => {
     const { completeRemoteCell } =
       await import("../src/server/jupyter-kernel.js");
     const { EventEmitter } = await import("node:events");
@@ -315,7 +323,7 @@ describe("remote kernel completion", () => {
           header: { msg_type: type },
           content: {
             status: "ok",
-            matches: ["head"],
+            matches,
             metadata,
             cursor_start: [...source].length - 3,
             cursor_end: [...source].length,
@@ -331,5 +339,47 @@ describe("remote kernel completion", () => {
       cursorEnd: source.length,
       ...extra,
     });
+  });
+});
+
+describe("kernel inspection", () => {
+  it.each([
+    { content: { found: true, data: { "text/plain": "\x1b[31mInit signature:\x1b[0m Model(data, *, n=1)\nDocstring: Example", "text/html": "<b>unused</b>" } },
+      text: "Init signature: Model(data, *, n=1)\nDocstring: Example" },
+    { content: { found: false, data: {} }, text: null },
+    { content: { found: true, data: { "text/html": "<b>unused</b>" } }, text: null },
+  ])("returns bounded plain text only for a matching inspection reply", async ({content, text}) => {
+    const events = new EventEmitter();
+    const send = vi.fn<(payload: string) => void>();
+    const channel = { addEventListener: events.on.bind(events), send, close: vi.fn() };
+    const source = "# 🐍\nModel(";
+    const pos = source.indexOf("(");
+    const result = inspectRemoteCell({ channels: () => channel } as unknown as JupyterTunnel,
+      "python", source, pos, "s1", new AbortController().signal);
+    events.emit("open");
+    const request = JSON.parse(send.mock.calls[0][0]);
+    expect(request.header.msg_type).toBe("inspect_request");
+    expect(request.content).toEqual({ code: source, cursor_pos: pos - 1, detail_level: 0 });
+    for (const [channelName, msg_type, msg_id] of [
+      ["iopub", "inspect_reply", request.header.msg_id],
+      ["shell", "complete_reply", request.header.msg_id],
+      ["shell", "inspect_reply", "stale"],
+      ["shell", "inspect_reply", request.header.msg_id],
+    ]) {
+      expect(channel.close).not.toHaveBeenCalled();
+      events.emit("message", { data: JSON.stringify({
+        channel: channelName, header: { msg_type }, parent_header: { msg_id }, content: { status: "ok", ...content },
+      }) });
+    }
+    expect(await result).toEqual({ text });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(channel.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects a cursor inside a surrogate pair before contacting the kernel", () => {
+    const channels = vi.fn();
+    expect(() => inspectRemoteCell({ channels } as unknown as JupyterTunnel,
+      "python", "🐍", 1, "s1", new AbortController().signal)).toThrow("позиция курсора");
+    expect(channels).not.toHaveBeenCalled();
   });
 });

@@ -39,6 +39,7 @@ import {
   type RunCellMode,
 } from "./notebook-shortcuts";
 import type { JupyterCompletion } from "../../shared/jupyter";
+import { pythonSignatureHelp, type InspectPython } from "./python-signature-help";
 import { pythonCompletions } from "./python-completion";
 import {
   pythonCompletionAppearance,
@@ -54,6 +55,7 @@ export interface PythonCellProps {
   onRun: (mode: RunCellMode) => void;
   onCommandMode?: () => void;
   onSplit?: (cursorPos: number) => void;
+  onInspect?: InspectPython;
   onComplete: (
     code: string,
     cursorPos: number,
@@ -74,7 +76,7 @@ function accessMode(readOnly: boolean, label: string) {
       "aria-multiline": "true",
       "aria-readonly": String(readOnly),
       "aria-keyshortcuts":
-        "Control+Space Control+Enter Meta+Enter Shift+Enter Alt+Enter Escape",
+        "Control+Space Shift+Tab Control+Enter Meta+Enter Shift+Enter Alt+Enter Escape",
       spellcheck: "false",
       autocapitalize: "off",
       autocorrect: "off",
@@ -85,6 +87,7 @@ function accessMode(readOnly: boolean, label: string) {
 export function PythonCellEditor(props: PythonCellProps) {
   const host = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const helpRef = useRef<ReturnType<typeof pythonSignatureHelp> | null>(null);
   const latest = useRef(props);
   latest.current = props;
 
@@ -93,6 +96,8 @@ export function PythonCellEditor(props: PythonCellProps) {
     const completion = pythonCompletions((...args) =>
       latest.current.onComplete(...args),
     );
+    const signatures = pythonSignatureHelp((...args) => latest.current.onInspect?.(...args) ?? Promise.resolve(null));
+    helpRef.current = signatures;
     const view = new EditorView({
       parent: host.current,
       doc: latest.current.value,
@@ -107,6 +112,7 @@ export function PythonCellEditor(props: PythonCellProps) {
         EditorView.lineWrapping,
         access.of(accessMode(latest.current.readOnly, latest.current.label)),
         pythonCompletionPortal(host.current.ownerDocument),
+        signatures.extension,
         autocompletion({
           ...pythonCompletionAppearance,
           override: completion.sources,
@@ -124,6 +130,7 @@ export function PythonCellEditor(props: PythonCellProps) {
               if (mode) {
                 if (!event.repeat) {
                   closeCompletion(editor);
+                  signatures.close(editor);
                   latest.current.onRun(mode);
                 }
                 return true;
@@ -141,7 +148,8 @@ export function PythonCellEditor(props: PythonCellProps) {
                 !event.ctrlKey &&
                 !event.metaKey
               ) {
-                if (!closeCompletion(editor)) latest.current.onCommandMode();
+                const closedSignature = signatures.close(editor);
+                if (!closeCompletion(editor) && !closedSignature) latest.current.onCommandMode();
                 return true;
               }
               return false;
@@ -149,6 +157,7 @@ export function PythonCellEditor(props: PythonCellProps) {
           }),
         ),
         keymap.of([
+          { key: "Shift-Tab", run: signatures.open },
           { key: "Tab", run: acceptCompletion },
           ...completionKeymap,
           ...closeBracketsKeymap,
@@ -195,6 +204,7 @@ export function PythonCellEditor(props: PythonCellProps) {
     viewRef.current = view;
     return () => {
       completion.cancel();
+      helpRef.current = null;
       viewRef.current = null;
       view.destroy();
     };
@@ -203,7 +213,10 @@ export function PythonCellEditor(props: PythonCellProps) {
   // A completion list can survive a React render. Drop matches from the
   // previous process even when its replacement uses the same kernel name.
   useLayoutEffect(() => {
-    if (viewRef.current) closeCompletion(viewRef.current);
+    if (viewRef.current) {
+      closeCompletion(viewRef.current);
+      helpRef.current?.close(viewRef.current);
+    }
   }, [props.kernelGeneration]);
 
   useLayoutEffect(() => {

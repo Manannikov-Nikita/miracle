@@ -1122,6 +1122,31 @@ describe("remote notebook lifecycle", () => {
     ).toHaveLength(1);
     expect(call.mock.lastCall?.[0]).toBe(base + "/kernels/completer/execute");
   });
+  it("shares kernel startup between name and signature help without saving or executing the draft", async () => {
+    await open();
+    const start = deferred<{ id: string }>();
+    const controller = new AbortController();
+    const source = "# 🔎\nmake_report(";
+    const pos = source.indexOf("(");
+    const signature = { text: "Signature: make_report(region, *, currency='RUB')" };
+    call.mockReturnValueOnce(start.promise).mockResolvedValueOnce(signature);
+    const completion = state.complete("mak", 3, false, controller.signal);
+    const inspect = state.inspect(source, pos, false, new AbortController().signal);
+    controller.abort();
+    await act(async () => {
+      start.resolve({ id: "shared" });
+      expect(await completion).toBeNull();
+      expect(await inspect).toEqual(signature);
+    });
+    expect(call.mock.calls.filter(([url]) => url.endsWith("/kernels"))).toHaveLength(1);
+    expect(call.mock.lastCall).toEqual([
+      base + "/kernels/shared/inspect",
+      { method: "POST", body: JSON.stringify({ code: source, cursorPos: pos }), signal: expect.any(AbortSignal) },
+    ]);
+    expect(executions()).toHaveLength(0);
+    expect(state.dirty).toBe(false);
+  });
+
   it("keeps local editing available after a failed automatic start and retries on explicit completion", async () => {
     await open();
     const signal = new AbortController().signal;

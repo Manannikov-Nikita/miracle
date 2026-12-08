@@ -697,6 +697,7 @@ function NotebookCells({
                 onSplit={(position) => split(index, position)}
                 kernelGeneration={workspace.kernelGeneration}
                 onComplete={workspace.complete}
+                onInspect={workspace.inspect}
               />
             ) : showMarkdown ? (
               <NotebookMarkdown

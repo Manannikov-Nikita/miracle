@@ -173,29 +173,24 @@ export function registerJupyterRoutes(
     const { id, kid, mutationId } = executionParams(req);
     return runtime.cancelBrowserExecution(id, kid, mutationId);
   });
-  app.post(base + "/kernels/:kid/complete", async (req, reply) => {
-    const { id, kid } = params(req),
-      { code, cursorPos } = z
-        .object({
-          code: z.string().max(256 * 1024),
-          cursorPos: z.number().int().nonnegative(),
-        })
-        .parse(req.body);
-    const controller = new AbortController();
-    const cancel = () => controller.abort();
-    reply.raw.once("close", cancel);
-    try {
-      return await runtime.complete(
-        id,
-        kid,
-        code,
-        cursorPos,
-        controller.signal,
-      );
-    } finally {
-      reply.raw.off("close", cancel);
-    }
+  const editorRequest = z.object({
+    code: z.string().max(256 * 1024),
+    cursorPos: z.number().int().nonnegative(),
   });
+  for (const action of ["complete", "inspect"] as const) {
+    app.post(base + "/kernels/:kid/" + action, async (req, reply) => {
+      const { id, kid } = params(req);
+      const { code, cursorPos } = editorRequest.parse(req.body);
+      const controller = new AbortController();
+      const cancel = () => controller.abort();
+      reply.raw.once("close", cancel);
+      try {
+        return await runtime[action](id, kid, code, cursorPos, controller.signal);
+      } finally {
+        reply.raw.off("close", cancel);
+      }
+    });
+  }
   app.post(base + "/kernels/:kid/interrupt", async (req) => {
     const { id, kid } = params(req);
     const input = z.strictObject({ mutationId: executionId.optional() }).parse(req.body ?? {});

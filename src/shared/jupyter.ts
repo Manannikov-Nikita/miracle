@@ -23,6 +23,12 @@ export interface JupyterConnection {
   kernels: JupyterKernelSpec[];
 }
 
+// Jedi inserts the assignment as part of a keyword-argument completion, even
+// on kernels that omit the optional IPython type metadata.
+export function isJupyterKeywordArgument(text: string) {
+  return /^[\p{ID_Start}_][\p{ID_Continue}]*=$/u.test(text);
+}
+
 export interface JupyterCompletionItem {
   text: string;
   type?: string;
@@ -34,6 +40,11 @@ export interface JupyterCompletion {
   cursorStart: number;
   cursorEnd: number;
   items?: JupyterCompletionItem[];
+}
+
+export interface JupyterInspection {
+  /** Plain text supplied by the kernel for the object at the cursor. */
+  text: string | null;
 }
 
 export interface JupyterExecution {
