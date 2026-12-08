@@ -1,5 +1,4 @@
-import { useEffect, useRef, useState } from "react";
-import Editor from "@monaco-editor/react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import * as monaco from "monaco-editor/editor/editor.api.js";
 import { DownloadSimple, File, FloppyDisk } from "@phosphor-icons/react";
 import type {
@@ -36,10 +35,6 @@ const errorMessage = (error: unknown) =>
 const editorPath = (id: string) =>
   "miracle-jupyter-file://editor/" + encodeURIComponent(id);
 
-function releaseEditor(id: string) {
-  monaco.editor.getModel(monaco.Uri.parse(editorPath(id)))?.dispose();
-}
-
 export function useJupyterFileTabs(
   workspaceId: string,
   connection: JupyterConnection | null,
@@ -67,9 +62,6 @@ export function useJupyterFileTabs(
     return () => {
       for (const controller of requests.values()) controller.abort();
       requests.clear();
-      latest.current
-        .filter((tab) => tab.workspaceId === workspaceId)
-        .forEach((tab) => releaseEditor(tab.id));
     };
   }, [workspaceId]);
   useEffect(() => {
@@ -237,7 +229,6 @@ export function useJupyterFileTabs(
       return false;
     loading.current.get(id)?.abort();
     write(latest.current.filter((entry) => entry.id !== id));
-    releaseEditor(id);
     return true;
   }
   async function disconnect(
@@ -329,28 +320,8 @@ function JupyterFilePane({
   onSave: () => void;
 }) {
   const { document, target } = tab;
-  const editor = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
-  const save = useRef(onSave);
-  save.current = onSave;
-  const [highlight, setHighlight] = useState(false);
   const editable =
     connected && !tab.deleted && document?.kind === "text" && document.writable;
-  useEffect(() => {
-    if (document?.kind !== "text") return;
-    let mounted = true;
-    void ensureFileLanguage().then(
-      () => {
-        if (mounted) setHighlight(true);
-      },
-      () => {},
-    );
-    return () => {
-      mounted = false;
-    };
-  }, [document?.kind]);
-  useEffect(() => {
-    if (active) editor.current?.focus();
-  }, [active]);
   return (
     <div className="jupyter-remote-file">
       <div className="sql-toolbar">
@@ -410,50 +381,15 @@ function JupyterFilePane({
         </div>
       )}
       {document?.kind === "text" && (
-        <div className="jupyter-file-editor">
-          <Editor
-            path={editorPath(tab.id)}
-            value={tab.draft}
-            language={highlight ? fileLanguage(target.path) : "plaintext"}
-            theme="miracle-dark"
-            saveViewState
-            keepCurrentModel
-            onMount={(instance) => {
-              editor.current = instance;
-              if (active) instance.focus();
-              const action = instance.addAction({
-                id: "miracle.saveJupyterFile",
-                label: "Сохранить файл Jupyter",
-                keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS],
-                run: () => save.current(),
-              });
-              instance.onDidDispose(() => {
-                action.dispose();
-                editor.current = null;
-              });
-            }}
-            onChange={(value) =>
-              onChange(
-                editor.current?.getModel()?.getValue(undefined, true) ??
-                  value ??
-                  "",
-              )
-            }
-            options={{
-              ariaLabel: `Редактор файла ${target.path}`,
-              readOnly: !editable || disconnecting,
-              automaticLayout: true,
-              fontSize: 13,
-              fontFamily:
-                '"JetBrains Mono", "SFMono-Regular", Consolas, monospace',
-              lineHeight: 23,
-              minimap: { enabled: false },
-              padding: { top: 16, bottom: 12 },
-              scrollBeyondLastLine: false,
-              stickyScroll: { enabled: false },
-            }}
-          />
-        </div>
+        <JupyterTextEditor
+          id={tab.id}
+          path={target.path}
+          value={tab.draft ?? document.content}
+          readOnly={!editable || disconnecting}
+          active={active}
+          onChange={onChange}
+          onSave={onSave}
+        />
       )}
       {document && document.kind !== "text" && (
         <div className="jupyter-file-state">
@@ -501,4 +437,103 @@ function JupyterFilePane({
       )}
     </div>
   );
+}
+
+function JupyterTextEditor(props: {
+  id: string;
+  path: string;
+  value: string;
+  readOnly: boolean;
+  active: boolean;
+  onChange: (value: string) => void;
+  onSave: () => void;
+}) {
+  const host = useRef<HTMLDivElement>(null);
+  const editor = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
+  const latest = useRef(props);
+  latest.current = props;
+  const modelValue = useRef(props.value);
+
+  useLayoutEffect(() => {
+    const { id, path, value, readOnly } = latest.current;
+    const model = monaco.editor.createModel(
+      value,
+      "plaintext",
+      monaco.Uri.parse(editorPath(id)),
+    );
+    const instance = monaco.editor.create(host.current!, {
+      model,
+      readOnly,
+      theme: "miracle-dark",
+      ariaLabel: `Редактор файла ${path}`,
+      automaticLayout: true,
+      fontSize: 13,
+      fontFamily: '"JetBrains Mono", "SFMono-Regular", Consolas, monospace',
+      lineHeight: 23,
+      minimap: { enabled: false },
+      padding: { top: 16, bottom: 12 },
+      scrollBeyondLastLine: false,
+      stickyScroll: { enabled: false },
+    });
+    editor.current = instance;
+    modelValue.current = value;
+    const changes = model.onDidChangeContent((event) => {
+      if (event.isFlush) return; // A fresh server snapshot set below.
+      modelValue.current = model.getValue(undefined, true);
+      latest.current.onChange(modelValue.current);
+    });
+    const saveAction = instance.addAction({
+      id: "miracle.saveJupyterFile",
+      label: "Сохранить файл Jupyter",
+      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS],
+      run: () => latest.current.onSave(),
+    });
+    void ensureFileLanguage()
+      .then(() => {
+        if (!model.isDisposed())
+          monaco.editor.setModelLanguage(model, fileLanguage(path));
+      })
+      .catch(() => {});
+    return () => {
+      saveAction.dispose();
+      changes.dispose();
+      instance.dispose();
+      model.dispose();
+      editor.current = null;
+    };
+  }, [props.id]);
+
+  useLayoutEffect(() => {
+    editor.current?.updateOptions({ readOnly: props.readOnly });
+  }, [props.readOnly]);
+
+  useLayoutEffect(() => {
+    const model = editor.current?.getModel();
+    if (model && modelValue.current !== props.value) {
+      modelValue.current = props.value;
+      model.setValue(props.value);
+    }
+  }, [props.value]);
+
+  useLayoutEffect(() => {
+    if (!props.active) return;
+    let active = true;
+    // The parent portal attaches and reveals its host in its own layout effect.
+    queueMicrotask(() => {
+      if (
+        !active ||
+        !host.current?.isConnected ||
+        host.current.closest("[hidden], [inert]")
+      )
+        return;
+      editor.current?.layout();
+      editor.current?.render(true);
+      editor.current?.focus();
+    });
+    return () => {
+      active = false;
+    };
+  }, [props.active]);
+
+  return <div ref={host} className="jupyter-file-editor" />;
 }

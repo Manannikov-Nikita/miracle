@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement, Fragment, type FormEvent } from "react";
+import { act, createElement, Fragment, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { api } from "../src/client/api";
@@ -10,28 +10,10 @@ vi.mock("../src/client/api", () => ({ api: vi.fn() }));
 vi.mock("../src/client/file-highlighting", () => ({
   ensureFileLanguage: async () => {},
 }));
-vi.mock("@monaco-editor/react", () => ({
-  default: ({
-    defaultValue,
-    value,
-    onChange,
-    options,
-  }: {
-    defaultValue?: string;
-    value?: string;
-    onChange: (value: string) => void;
-    options: { readOnly: boolean; ariaLabel: string };
-  }) =>
-    createElement("textarea", {
-      defaultValue,
-      value,
-      onChange: () => {},
-      readOnly: options.readOnly,
-      "aria-label": options.ariaLabel,
-      onInput: (event: FormEvent<HTMLTextAreaElement>) =>
-        onChange(event.currentTarget.value),
-    }),
-}));
+vi.mock(
+  "monaco-editor/editor/editor.api.js",
+  async () => (await import("./helpers/jupyter-monaco")).jupyterMonaco,
+);
 
 const path = "notes/README";
 const connectionId = "test-jupyter";
@@ -76,6 +58,49 @@ function Workspace() {
     ...remote.tabs.map((tab) => remote.render(tab.id)),
   );
 }
+
+it("mounts a ready text editor before the new tab's first paint", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  let files!: ReturnType<typeof useJupyterFileTabs>;
+  let firstLayout: string | undefined;
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  function Workspace() {
+    files = useJupyterFileTabs("qa", {
+      id: connectionId,
+      fileScope: "test-server",
+      kernels: [],
+    });
+    useLayoutEffect(() => {
+      if (files.tabs.length && firstLayout === undefined)
+        firstLayout =
+          host.querySelector("textarea")?.value ?? host.textContent ?? "";
+    });
+    return createElement(
+      Fragment,
+      null,
+      ...files.tabs.map((tab) => files.render(tab.id)),
+    );
+  }
+  try {
+    await act(async () => root.render(createElement(Workspace)));
+    await act(async () => {
+      files.open({ connectionId, path }, 0, {
+        name: "README",
+        path,
+        kind: "text",
+        content: "ready",
+        writable: true,
+        lastModified: "now",
+        size: 5,
+      });
+    });
+    expect(firstLayout).toBe("ready");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
 
 it.each(["saved", "conflict"] as const)(
   "waits for a Jupyter file save before disconnecting when the save is %s",

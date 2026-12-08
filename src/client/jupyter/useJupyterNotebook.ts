@@ -46,7 +46,7 @@ function post(body: unknown): RequestInit {
 }
 
 export { sourceText } from "../../shared/notebook-cells";
-function validateNotebook(model: JupyterNotebookModel) {
+export function validateNotebook(model: JupyterNotebookModel) {
   const notebook = model.content;
   if (
     model.type !== "notebook" ||
@@ -99,17 +99,22 @@ function withKernel(
   };
 }
 
-export function useNotebookEditor(session: NotebookConnection) {
+function preferredKernel(kernels: JupyterKernelSpec[], model: JupyterNotebookModel) {
+  const preferred = model.content.metadata.kernelspec?.name;
+  return kernels.find((spec) => spec.name === preferred)?.name ?? kernels[0]?.name ?? "";
+}
+
+export function useNotebookEditor(session: NotebookConnection, initial?: JupyterNotebookModel) {
   const { scope: transport } = session;
   const connection = transport.connection;
   const connectionId = connection?.id ?? "";
   const scope = useMemo(
     () => ({
       active: true,
-      document: null as JupyterNotebookModel | null,
-      savedContent: null as JupyterNotebook | null,
+      document: initial ?? null,
+      savedContent: initial?.content ?? null,
       version: 0,
-      keys: [] as string[],
+      keys: initial?.content.cells.map<string>(() => crypto.randomUUID()) ?? [],
       openingPath: null as string | null,
       deleted: [] as {
         cell: JupyterCell;
@@ -125,13 +130,13 @@ export function useNotebookEditor(session: NotebookConnection) {
       starting: null as Promise<string> | null,
       run: null as NotebookRun | null,
     }),
-    [transport, connectionId],
+    [transport, connectionId, initial],
   );
   const [document, renderDocument] = useState<JupyterNotebookModel | null>(
-    null,
+    scope.document,
   );
   const [savedContent, renderSavedContent] = useState<JupyterNotebook | null>(
-    null,
+    scope.savedContent,
   );
   function setSavedContent(content: JupyterNotebook | null) {
     scope.savedContent = content;
@@ -155,7 +160,8 @@ export function useNotebookEditor(session: NotebookConnection) {
     scope.deleted = [];
     setDocument(doc);
   }
-  const [kernelName, setKernelName] = useState("");
+  const initialKernel = initial && connection ? preferredKernel(connection.kernels, initial) : "";
+  const [kernelName, setKernelName] = useState(initialKernel);
   const [hasKernel, setHasKernel] = useState(false);
   const kernelGeneration = scope.kernelGeneration;
   const [busy, setBusy] = useState("");
@@ -183,12 +189,12 @@ export function useNotebookEditor(session: NotebookConnection) {
     setFailure(null);
     setRemoteNotice("");
     setCheckRemote(null);
-    replaceDocument(null);
-    setSavedContent(null);
+    renderDocument(scope.document);
+    renderSavedContent(scope.savedContent);
     setRunningCell(null);
     setHasKernel(false);
     setInterrupting(false);
-    setKernelName("");
+    setKernelName(initialKernel);
     return () => {
       scope.active = false;
       scope.run = null;
@@ -499,12 +505,7 @@ export function useNotebookEditor(session: NotebookConnection) {
       setSavedContent(model.content);
       setRemoteNotice("");
       scope.automaticStartAfter = 0;
-      const preferred = model.content.metadata.kernelspec?.name;
-      setKernelName(
-        connection.kernels.find((spec) => spec.name === preferred)?.name ??
-          connection.kernels[0]?.name ??
-          "",
-      );
+      setKernelName(preferredKernel(connection.kernels, model));
     }).finally(() => {
       scope.openingPath = null;
     });

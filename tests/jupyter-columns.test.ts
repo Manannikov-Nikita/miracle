@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { act, createElement, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { api } from "../src/client/api";
@@ -441,6 +441,229 @@ it("keeps the Jupyter directory when column focus changes and offers both open t
   } finally {
     await act(async () => root.unmount());
     host.remove();
+  }
+});
+
+it("refreshes only the folder receiving a new Jupyter file and preserves its visible subtree", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const onListed = vi.fn(),
+    onOpenFile = vi.fn();
+  const folder = { type: "directory", path: "reports", name: "reports" };
+  const nested = {
+    type: "directory",
+    path: "reports/archive",
+    name: "archive",
+  };
+  const notebook = {
+    type: "notebook",
+    path: "reports/archive/work.ipynb",
+    name: "work.ipynb",
+  };
+  const file = { type: "file", path: "reports/new.txt", name: "new.txt" };
+  const archived = [notebook];
+  const updated = Promise.withResolvers<{
+    type: string;
+    content: (typeof file)[];
+  }>();
+  const reads: string[] = [];
+  let created = false;
+  vi.mocked(api)
+    .mockReset()
+    .mockImplementation(async (url, options) => {
+      if (options?.method === "POST") {
+        expect(JSON.parse(String(options.body))).toEqual({ path: file.path });
+        created = true;
+        return file;
+      }
+      const path = new URL(url, "http://local").searchParams.get("path")!;
+      reads.push(path);
+      if (path === folder.path && created) return updated.promise;
+      const content =
+        path === "" ? [folder] : path === folder.path ? [nested] : archived;
+      return { type: "directory", content };
+    });
+  const row = (path: string) =>
+    host.querySelector<HTMLButtonElement>(`[title="${path}"]`);
+  try {
+    await act(async () =>
+      root.render(
+        createElement(JupyterDirectory, {
+          workspace: {
+            connection: { id: "c" },
+            revision: 0,
+          } as NotebookWorkspace,
+          filter: "",
+          onConnect: vi.fn(),
+          onOpened: vi.fn(),
+          onOpenFile,
+          onListed,
+        }),
+      ),
+    );
+    await act(async () => row(folder.path)!.click());
+    await act(async () => row(nested.path)!.click());
+    const original = row(notebook.path);
+    expect(original).toBeTruthy();
+    reads.length = 0;
+    onListed.mockClear();
+    await act(async () =>
+      row(folder.path)!.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          button: 2,
+        }),
+      ),
+    );
+    const create = [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ].find((item) => item.textContent?.includes("Новый файл"));
+    await act(async () => create!.click());
+    const input = document.querySelector<HTMLInputElement>(
+      '[role="dialog"] input',
+    )!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )!.set!.call(input, file.name);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => input.form!.requestSubmit());
+    expect(onOpenFile).toHaveBeenCalledWith(
+      { connectionId: "c", path: file.path },
+      true,
+    );
+    expect(row(notebook.path)).toBe(original);
+    expect(reads).toEqual([folder.path]);
+    expect(host.textContent).not.toContain("Загрузка каталога");
+    expect(onListed).not.toHaveBeenCalled();
+    await act(async () =>
+      updated.resolve({ type: "directory", content: [nested, file] }),
+    );
+    expect(row(file.path)).toBeTruthy();
+    expect(row(notebook.path)).toBe(original);
+    const external = { ...file, path: "reports/archive/external.txt", name: "external.txt" };
+    archived.push(external);
+    reads.length = 0;
+    await act(async () =>
+      host
+        .querySelector<HTMLButtonElement>('[aria-label="Обновить каталог Jupyter"]')!
+        .click(),
+    );
+    expect(reads.sort()).toEqual(["", folder.path, nested.path]);
+    expect(row(notebook.path)).toBe(original);
+    expect(row(external.path)).toBeTruthy();
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+it("keeps a loaded Jupyter listing during a failed refresh and drops it when the scope changes", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const host = document.createElement("div"),
+    root = createRoot(host);
+  const onListed = vi.fn();
+  const old = { type: "notebook", path: "old.ipynb", name: "old.ipynb" };
+  const failed = Promise.withResolvers<never>(),
+    late = Promise.withResolvers<never>();
+  const next = Promise.withResolvers<{
+    type: string;
+    content: (typeof old)[];
+  }>();
+  const call = vi
+    .mocked(api)
+    .mockReset()
+    .mockResolvedValueOnce({ type: "directory", content: [old] })
+    .mockReturnValueOnce(failed.promise)
+    .mockReturnValueOnce(late.promise)
+    .mockReturnValueOnce(next.promise);
+  const render = (id: string, directoryPath: string, revision: number) =>
+    act(async () => {
+      root.render(
+        createElement(JupyterDirectory, {
+          workspace: { connection: { id }, revision } as NotebookWorkspace,
+          directoryPath,
+          filter: "",
+          onConnect: vi.fn(),
+          onOpenFile: vi.fn(),
+          onOpened: vi.fn(),
+          onListed,
+        }),
+      );
+    });
+  try {
+    await render("first", "", 0);
+    onListed.mockClear();
+    const row = host.querySelector('[title="old.ipynb"]');
+    await render("first", "", 1);
+    expect(row).toBeTruthy();
+    expect(host.querySelector('[title="old.ipynb"]')).toBe(row);
+    expect(onListed).not.toHaveBeenCalled();
+    await act(async () => failed.reject(new Error("offline")));
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("offline");
+    expect(host.querySelector('[title="old.ipynb"]')).toBe(row);
+    await render("first", "reports", 1);
+    expect(host.querySelector('[title="old.ipynb"]')).toBeNull();
+    expect(host.querySelector('[role="status"]')?.textContent).toContain(
+      "Загрузка",
+    );
+    const outdated = call.mock.calls.at(-1)?.[1]?.signal;
+    await render("second", "reports", 1);
+    expect(outdated?.aborted).toBe(true);
+    await act(async () => next.resolve({ type: "directory", content: [] }));
+    await act(async () => late.reject(new Error("outdated")));
+    expect(host.textContent).toContain("Пустая папка");
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(onListed).toHaveBeenLastCalledWith({
+      connectionId: "second",
+      entries: [],
+    });
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("presents a prefetched notebook with its cells on the editor's first commit", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(document.createElement("div"));
+  const path = "new.ipynb";
+  const request = vi.mocked(api).mockReset()
+    .mockResolvedValue({})
+    .mockResolvedValueOnce({ id: "c", kernels: [{ name: "r" }, { name: "python" }] })
+    .mockResolvedValueOnce({
+      type: "notebook", name: path, path, last_modified: "t1",
+      content: {
+        nbformat: 4, metadata: { kernelspec: { name: "python" } },
+        cells: [{ cell_type: "code", source: "1 + 1", metadata: {}, outputs: [] }],
+      },
+    });
+  let tabs!: ReturnType<typeof useNotebookTabs>;
+  const frames: unknown[] = [];
+  function Probe() {
+    tabs = useNotebookTabs("test");
+    const editor = tabs.editors.get(path);
+    useLayoutEffect(() => {
+      if (editor) frames.push([editor.document?.path, editor.cellKeys.length, editor.kernelName, editor.dirty]);
+    }, [editor]);
+    return tabs.controllers;
+  }
+  try {
+    await act(async () => root.render(createElement(Probe)));
+    await act(async () => {
+      await tabs.workspace(null).connect({ sshHost: "test", baseUrl: "http://localhost:8888/" });
+    });
+    await act(async () => {
+      await tabs.openFromExplorer(path, 0, new AbortController().signal);
+    });
+    expect(frames.length).toBeGreaterThan(0);
+    for (const frame of frames) expect(frame).toEqual([path, 1, "python", false]);
+    expect(request).toHaveBeenCalledTimes(2);
+  } finally {
+    await act(async () => root.unmount());
   }
 });
 
