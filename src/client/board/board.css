@@ -231,6 +231,11 @@
   min-height: 0;
   overflow: hidden;
 }
+/* Reuse the painted canvas while it moves. Release the layer at rest so
+   Chrome can rasterize text at the final zoom and reclaim idle board tiles. */
+.react-flow__viewport.board-camera-moving {
+  will-change: transform;
+}
 /* Keep the canvas background and toolbars steady when a document is revealed. */
 @media (prefers-reduced-motion: no-preference) {
   .workspace-document-body:not([hidden]) .board-canvas :is(.react-flow__nodes, .react-flow__edges) {
@@ -577,7 +582,8 @@
 }
 /* The node's flex body already has a definite size. Retain visited SVGs, focus
    and searchable text, and let the browser skip offscreen layout and paint. */
-.board-node-body[data-canvas-chart] {
+.board-node-body[data-canvas-chart],
+.board-artifact:not(.presentation-artifact):is(.board-artifact-markdown, .board-artifact-note, .board-artifact-notebook-output) > .board-node-body {
   content-visibility: auto;
 }
 .board-node-body[data-chart-away]

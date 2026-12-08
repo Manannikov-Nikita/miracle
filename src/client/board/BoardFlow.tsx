@@ -19,6 +19,12 @@ export default function BoardFlow({
 }) {
   const host = useRef<HTMLDivElement>(null);
   const boardWheel = useRef(false);
+  const movingViewport = useRef<Element | null>(null);
+
+  function finishCameraMove() {
+    movingViewport.current?.classList.remove("board-camera-moving");
+    movingViewport.current = null;
+  }
 
   const initialDetail = () => ({
     scope: gestureScope,
@@ -49,6 +55,7 @@ export default function BoardFlow({
     if (!element) return;
     const reset = () => {
       boardWheel.current = false;
+      finishCameraMove();
     };
     const continueBoardGesture = (event: WheelEvent) => {
       if (!boardWheel.current || !(event.target instanceof Element)) return;
@@ -100,6 +107,10 @@ export default function BoardFlow({
         ref={host}
         onMoveStart={(event, viewport) => {
           boardWheel.current = event?.type === "wheel";
+          if (event && !movingViewport.current) {
+            movingViewport.current = host.current?.querySelector(".react-flow__viewport") ?? null;
+            movingViewport.current?.classList.add("board-camera-moving");
+          }
           props.onMoveStart?.(event, viewport);
         }}
         onMove={(event, viewport) => {
@@ -109,6 +120,7 @@ export default function BoardFlow({
         }}
         onMoveEnd={(event, viewport) => {
           boardWheel.current = false;
+          finishCameraMove();
           syncZoom(viewport.zoom);
           props.onMoveEnd?.(event, viewport);
         }}

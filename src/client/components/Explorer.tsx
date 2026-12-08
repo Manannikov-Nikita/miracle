@@ -242,7 +242,11 @@ export default function Explorer({
       </div>
       <div
         ref={bodyRef}
-        className="explorer-body"
+        className={
+          kind === "queries" && onOpenFile
+            ? "explorer-body explorer-files-body"
+            : "explorer-body"
+        }
         onScroll={(event) => {
           if (kind === "queries" && fileView)
             fileView.scrollTop = event.currentTarget.scrollTop;

@@ -1,8 +1,8 @@
-.explorer-body:has(> .project-file-tree) {
+.explorer-files-body {
   display: flex;
   flex-direction: column;
 }
-.explorer-body:has(> .project-file-tree) > * {
+.explorer-files-body > * {
   flex-shrink: 0;
 }
 .project-file-tree {

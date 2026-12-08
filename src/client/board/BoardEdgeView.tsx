@@ -8,12 +8,14 @@ import {
   useState,
   type CSSProperties,
   type RefObject,
+  type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   BaseEdge,
-  EdgeLabelRenderer,
   useStore,
   useViewport,
+  type ReactFlowState,
   type Edge,
   type EdgeProps,
 } from "@xyflow/react";
@@ -48,6 +50,24 @@ export type BoardEdgeViewData = {
   onClose: () => void;
 };
 export type BoardFlowEdge = Edge<BoardEdgeViewData, "board">;
+const selectZoom = (state: ReactFlowState) => state.transform[2];
+const unitZoom = () => 1;
+const labelHosts = new WeakMap<HTMLElement, HTMLElement>();
+function selectLabelHost(state: ReactFlowState) {
+  const root = state.domNode;
+  if (!root) return null;
+  const cached = labelHosts.get(root);
+  if (cached && root.contains(cached)) return cached;
+  // EdgeLabelRenderer targets this same XYFlow layer. Its selector searches
+  // the entire canvas DOM once per mounted edge on every camera event.
+  const host = root.querySelector<HTMLElement>(".react-flow__edgelabel-renderer");
+  if (host) labelHosts.set(root, host);
+  return host;
+}
+function EdgeOverlay({ children }: { children: ReactNode }) {
+  const host = useStore(selectLabelHost);
+  return host && createPortal(children, host);
+}
 
 function EdgeCaption({
   data,
@@ -220,7 +240,8 @@ function EdgeToolbarAnchor({
 export default function BoardEdgeView(props: EdgeProps<BoardFlowEdge>) {
   const data = props.data;
   const markerId = `board-edge-arrow-${useId().replaceAll(":", "")}`;
-  const zoom = useStore((state) => state.transform[2]);
+  const needsZoom = data?.work || (data?.editable && (props.selected || data.editing));
+  const zoom = useStore(needsZoom ? selectZoom : unitZoom);
   const toolbar = useRef<HTMLDivElement>(null);
   const edgeGroup = useRef<SVGGElement>(null);
   const labelRef = useRef<HTMLElement | null>(null);
@@ -232,7 +253,6 @@ export default function BoardEdgeView(props: EdgeProps<BoardFlowEdge>) {
     edge: data?.edge,
     scope: data?.gestureScope,
     geometry: canonical,
-    zoom: zoom,
     enabled: !!data?.editable && !data.editing,
     path: measuredPath,
     bendPoint: edgeBendPoint(canonical, data?.edge.appearance, data?.edge.bend),
@@ -357,7 +377,7 @@ export default function BoardEdgeView(props: EdgeProps<BoardFlowEdge>) {
           }}
         />
       </g>
-      <EdgeLabelRenderer>
+      {needsLabelPoint && <EdgeOverlay>
         {data.work && (
           <div
             className="board-edge-agent-indicator"
@@ -433,7 +453,7 @@ export default function BoardEdgeView(props: EdgeProps<BoardFlowEdge>) {
         {props.selected && data.editable && (
           <EdgeToolbarAnchor data={data} x={x} y={y} toolbar={toolbar} />
         )}
-      </EdgeLabelRenderer>
+      </EdgeOverlay>}
     </>
   );
 }

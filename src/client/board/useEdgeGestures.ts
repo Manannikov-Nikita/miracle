@@ -6,7 +6,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { Position, useReactFlow } from "@xyflow/react";
+import { Position, useReactFlow, useStoreApi } from "@xyflow/react";
 import type { BoardEdge } from "../../shared/types";
 import {
   boundedPoint,
@@ -38,7 +38,6 @@ type Options = {
   edge?: BoardEdge;
   scope?: string;
   geometry: EdgeGeometry;
-  zoom: number;
   enabled: boolean;
   path: () => PathMeasurement | null | undefined;
   bendPoint?: EdgePoint;
@@ -82,6 +81,7 @@ function changesGeometry(
 
 export default function useEdgeGestures(options: Options) {
   const flow = useReactFlow();
+  const store = useStoreApi();
   const latest = useRef(options);
   latest.current = options;
   const active = useRef<Drag | undefined>(undefined);
@@ -116,7 +116,6 @@ export default function useEdgeGestures(options: Options) {
     edge?.bend,
     edge?.appearance?.path,
     options.geometry,
-    options.zoom,
     options.enabled,
   ]);
   useEffect(() => {
@@ -142,6 +141,10 @@ export default function useEdgeGestures(options: Options) {
     const pointerId = event.pointerId;
     suppressClick.current = false;
     const cancel = () => stop(false);
+    const zoom = store.getState().transform[2];
+    const unsubscribeZoom = store.subscribe((state) => {
+      if (state.transform[2] !== zoom) cancel();
+    });
     const keydown = (key: KeyboardEvent) => {
       if (key.key !== "Escape") return;
       key.preventDefault();
@@ -221,7 +224,7 @@ export default function useEdgeGestures(options: Options) {
           grabbedPoint,
           flow.getNodes().filter((node) => node.id !== oppositeNode),
           flow.getInternalNode,
-          16 / current.zoom,
+          16 / zoom,
         );
         const next = snap?.point ?? boundedPoint(grabbedPoint);
         const other =
@@ -253,6 +256,7 @@ export default function useEdgeGestures(options: Options) {
       stop(true);
     };
     const cleanup = () => {
+      unsubscribeZoom();
       window.removeEventListener("pointermove", move, true);
       window.removeEventListener("pointerup", up, true);
       window.removeEventListener("pointercancel", cancel, true);
@@ -343,7 +347,7 @@ export default function useEdgeGestures(options: Options) {
           !current.bendPoint
         )
           return;
-        const step = (event.shiftKey ? 10 : 1) / current.zoom;
+        const step = (event.shiftKey ? 10 : 1) / store.getState().transform[2];
         const point = current.bendPoint;
         const bend = boundedPoint({
           x:
@@ -365,7 +369,7 @@ export default function useEdgeGestures(options: Options) {
     } else {
       if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(key))
         return;
-      const step = (event.shiftKey ? 10 : 1) / current.zoom;
+      const step = (event.shiftKey ? 10 : 1) / store.getState().transform[2];
       const geometry = current.geometry;
       const point = boundedPoint({
         x:

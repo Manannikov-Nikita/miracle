@@ -147,8 +147,11 @@ export default function TableView({
     return () => card.removeEventListener("miracle:edit-column-formula", edit);
   }, [host, onEditSourceFormula]);
   useEffect(() => {
-    if (!host) return;
-    if (typeof IntersectionObserver === "undefined") {
+    if (!host || !full) return;
+    // The canvas card already gates its first mount. Keep its AG Grid and
+    // native scroll position when the user pans away, including in expanded view.
+    if ((boardGrid && (expanded || host.closest("[data-board-table-card]"))) ||
+        typeof IntersectionObserver === "undefined") {
       setVisible(true);
       return;
     }
@@ -158,7 +161,7 @@ export default function TableView({
     );
     observer.observe(host);
     return () => observer.disconnect();
-  }, [host]);
+  }, [host, boardGrid, expanded, full]);
   useEffect(() => {
     setOffset(0);
     scroll.current?.scrollTo(0, 0);

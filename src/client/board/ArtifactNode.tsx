@@ -51,7 +51,7 @@ import BoardCardMenu from "./BoardCardMenu";
 import { preserveTableTextMenu } from "./board-table-menu";
 import ResultView, { BoardVisualTable, Chart } from "./ResultView";
 import { BoardChartOverviewContext } from "./board-chart-overview";
-import { useCanvasChartViewport } from "./useCanvasChartViewport";
+import { useCanvasCardViewport } from "./useCanvasCardViewport";
 import { agentWorkColor, type AgentEntityWork } from "../../shared/agent-work";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
 import MarkdownEditor from "./MarkdownEditor";
@@ -289,10 +289,12 @@ function ArtifactNode({
   const captionlessTable =
     tableCard && !data.title.trim() && !data.subtitle?.trim();
   const nodeLabel = boardCardLabel(data);
-  const chartViewport = useCanvasChartViewport(
+  const editorCard = !presentation && (data.kind === "note" || data.kind === "markdown");
+  const surface = canvasChart ? "chart" : tableCard ? "table" : editorCard ? "editor" : undefined;
+  const cardViewport = useCanvasCardViewport(
     content,
-    canvasChart,
-    hasBoardCardHeading(data) && (!canvasChart || !!selected),
+    surface,
+    !!selected || (!surface && cardHeading),
     `${actions.boardId}:${id}`,
   );
   const shapeFrame = data.kind === "shape" ? data.shapeFrame : undefined;
@@ -372,7 +374,7 @@ function ArtifactNode({
       aria-label={cardHeading ? nodeLabel : data.title || undefined}
       data-board-table-card={tableCard || undefined}
       data-captionless-table={captionlessTable || undefined}
-      data-chart-overview={chartViewport.overview || undefined}
+      data-chart-overview={cardViewport.overview || undefined}
       inert={actions.inspectPresentationCharts && !inspectable}
       data-agent-worker={work?.worker?.id}
       style={
@@ -653,9 +655,9 @@ function ArtifactNode({
       >
         {data.kind === "table" &&
           data.visualTable &&
-          chartViewport.mount &&
+          cardViewport.mount &&
           (data.view === "chart" ? (
-            <BoardChartOverviewContext.Provider value={chartViewport.overview}>
+            <BoardChartOverviewContext.Provider value={cardViewport.overview}>
               <Chart
                 result={null}
                 visualTable={data.visualTable}
@@ -733,8 +735,8 @@ function ArtifactNode({
             <OutputList title={data.title} items={data.outputs} />
           </>
         )}
-        {data.kind === "result" && data.resultSetId && chartViewport.mount && (
-          <BoardChartOverviewContext.Provider value={chartViewport.overview}>
+        {data.kind === "result" && data.resultSetId && cardViewport.mount && (
+          <BoardChartOverviewContext.Provider value={cardViewport.overview}>
             <ArtifactResult
               key={`${actions.boardId}:${id}`}
               id={id}
@@ -753,6 +755,7 @@ function ArtifactNode({
         {data.kind === "note" && (
           <StickyNoteEditor
             value={data.text ?? ""}
+            measureOnMount={cardViewport.mount}
             readOnly={!(inlineEditable || slideTextActive)}
             onChange={(text) => actions.update(id, { text })}
           />
@@ -781,6 +784,7 @@ function ArtifactNode({
           <MarkdownEditor
             key={`${actions.boardId}:${id}`}
             value={data.text ?? ""}
+            deferEditor={!cardViewport.mount}
             readOnly={!(inlineEditable || slideTextActive)}
             onChange={(text) => actions.update(id, { text })}
           />

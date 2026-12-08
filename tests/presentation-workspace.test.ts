@@ -155,6 +155,7 @@ describe("presentation workspace routing", () => {
       "ResizeObserver",
       class {
         observe() {}
+        unobserve() {}
         disconnect() {}
       },
     );
@@ -242,6 +243,9 @@ describe("presentation workspace routing", () => {
         constructor(private readonly callback: () => void) {}
         observe(element: Element) {
           observers.set(element, this.callback);
+        }
+        unobserve(element: Element) {
+          observers.delete(element);
         }
         disconnect() {}
       },

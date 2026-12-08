@@ -282,13 +282,16 @@ describe("schema explorer", () => {
     };
     await render("queries", view);
     const body = container.querySelector<HTMLElement>(".explorer-body")!;
+    expect(body.matches(".explorer-files-body")).toBe(true);
     body.scrollTop = 650;
     body.dispatchEvent(new Event("scroll"));
     expect(view.scrollTop).toBe(650);
     await render("sources", view);
+    expect(body.matches(".explorer-files-body")).toBe(false);
     body.scrollTop = 0;
     body.dispatchEvent(new Event("scroll"));
     await render("queries", view);
+    expect(body.matches(".explorer-files-body")).toBe(true);
     expect(body.scrollTop).toBe(650);
   });
 

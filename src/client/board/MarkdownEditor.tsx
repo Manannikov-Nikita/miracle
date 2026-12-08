@@ -2,7 +2,7 @@ import {
   formatMarkdownResult,
   type MarkdownResult,
 } from "../../shared/markdown-result";
-import { lazy, Suspense, useLayoutEffect, useRef } from "react";
+import { lazy, Suspense, useLayoutEffect, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import ReactMarkdown from "react-markdown";
 import {
@@ -432,6 +432,7 @@ export interface MarkdownEditorSnapshot {
 
 export type MarkdownEditorProps = {
   value: string;
+  deferEditor?: boolean;
   onChange: (value: string) => void;
   readOnly: boolean;
   ariaLabel?: string;
@@ -450,6 +451,7 @@ export type MarkdownEditorProps = {
 
 export default function MarkdownEditor({
   value,
+  deferEditor = false,
   onChange,
   readOnly,
   ariaLabel = "Текст Markdown",
@@ -467,6 +469,9 @@ export default function MarkdownEditor({
 }: MarkdownEditorProps) {
   const host = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const [requestedFocus, setRequestedFocus] = useState(false);
+  const activate = !deferEditor || requestedFocus;
+  const pointer = useRef<{ x: number; y: number } | null>(null);
   const revealedRequest = useRef<string | null>(null);
   const onChangeRef = useRef(onChange);
   const onSaveRef = useRef(onSave);
@@ -489,7 +494,7 @@ export default function MarkdownEditor({
     });
   };
   useLayoutEffect(() => {
-    if (!host.current) return;
+    if (!host.current || !activate) return;
     const config = {
       doc: value,
       extensions: [
@@ -582,6 +587,11 @@ export default function MarkdownEditor({
       state,
     });
     viewRef.current = view;
+    if (requestedFocus) {
+      const position = pointer.current && view.posAtCoords(pointer.current);
+      if (position != null) view.dispatch({ selection: { anchor: position } });
+      view.focus();
+    }
     reportCursor(view.state);
     return () => {
       viewRef.current = null;
@@ -590,7 +600,7 @@ export default function MarkdownEditor({
     };
     // A mounted card owns one editor. Current callbacks and external values are synced separately.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [activate]);
 
   useLayoutEffect(() => {
     const view = viewRef.current;
@@ -675,6 +685,21 @@ export default function MarkdownEditor({
       onKeyDown={(event) => event.stopPropagation()}
       onKeyUp={(event) => event.stopPropagation()}
       onKeyPress={(event) => event.stopPropagation()}
-    />
+    >
+      {!activate && (
+        <div
+          className="board-markdown-source"
+          role="textbox"
+          aria-multiline="true"
+          aria-readonly={readOnly}
+          aria-label={ariaLabel}
+          tabIndex={0}
+          onPointerDown={(event) => {
+            pointer.current = { x: event.clientX, y: event.clientY };
+          }}
+          onFocus={() => setRequestedFocus(true)}
+        >{value}</div>
+      )}
+    </div>
   );
 }

@@ -108,6 +108,25 @@ describe("table snapshot rendering", () => {
     return bodyRows().map((row) => row.querySelector("td")?.textContent);
   }
 
+  it("keeps a full snapshot mounted in an already visited board card", async () => {
+    const observe = vi.fn();
+    vi.stubGlobal("IntersectionObserver", class { observe = observe; disconnect() {} });
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    const result = resultSet();
+    const rows: Cell[][] = [["A", "1"], ["B", "2"]];
+    const spec: TableSpec = { ...createTableSpec(result.columns), sort: { column: "name", direction: "desc" } };
+    vi.mocked(api).mockResolvedValue({ result, rows });
+    await act(async () => {
+      await import("../src/client/board/SnapshotTableGrid");
+      root.render(createElement("article", { "data-board-table-card": true },
+        createElement(TableView, { result, initialRows: rows, spec, boardGrid: true })));
+    });
+    expect(container.querySelector(".ag-root-wrapper")).not.toBeNull();
+    // Only the card observes the canvas. A second observer would clear its rows,
+    // destroy the grid and lose its native scroll position when it moves offscreen.
+    expect(observe.mock.calls.filter(([element]) => element.classList.contains("board-sql-table"))).toHaveLength(0);
+  });
+
   it("renders a saved pivot and its formatting in the board grid and allows read-only sorting", async () => {
     vi.stubGlobal(
       "ResizeObserver",

@@ -302,6 +302,56 @@ describe("board trackpad scrolling", () => {
     expect(observer.disconnect).toHaveBeenCalledOnce();
   });
 
+  it("preserves the note input while deferring its font measurement until the first visit", async () => {
+    const observer = installVisibilityObserver();
+    const note = { kind: "note", title: "Test", text: "Observation" } as const;
+    await render(note);
+    const input = host.querySelector<HTMLTextAreaElement>(".board-note-text")!;
+    expect(input.value).toBe("Observation");
+    expect(host.querySelector(".board-note-measure")).toBeNull();
+    const body = host.querySelector<HTMLElement>(".board-node-body")!;
+    await act(async () => observer.notify(body, true));
+    expect(host.querySelector(".board-note-text")).toBe(input);
+    expect(host.querySelector(".board-note-measure")).not.toBeNull();
+  });
+
+  it("initializes a moving board's editor only at its final visible position or on selection", async () => {
+    const observer = installVisibilityObserver();
+    const markdown = { kind: "markdown", title: "Report", text: "# Current" } as const;
+    await render(markdown);
+    const body = host.querySelector<HTMLElement>(".board-node-body")!;
+    const viewport = body.closest(".react-flow__viewport")!;
+    viewport.classList.add("board-camera-moving");
+    await act(async () => observer.notify(body, true));
+    expect(body.querySelector(".cm-editor")).toBeNull();
+    await act(async () => viewport.classList.remove("board-camera-moving"));
+    // The tab became hidden before the final intersection check.
+    await act(async () => observer.notify(body, false));
+    expect(body.querySelector(".cm-editor")).toBeNull();
+    viewport.classList.add("board-camera-moving");
+    await act(async () => observer.notify(body, true));
+    await render(markdown, "board", [], true);
+    const editor = body.querySelector(".cm-editor");
+    expect(editor).not.toBeNull();
+    await act(async () => viewport.classList.remove("board-camera-moving"));
+    await render(markdown);
+    expect(body.querySelector(".cm-editor")).toBe(editor);
+    expect(observer.watched.has(body)).toBe(false);
+  });
+
+  it("drops a pending editor visit when its canvas unmounts mid-gesture", async () => {
+    const observer = installVisibilityObserver();
+    await render({ kind: "markdown", title: "Closing tab", text: "# Current" });
+    const body = host.querySelector<HTMLElement>(".board-node-body")!;
+    const viewport = body.closest(".react-flow__viewport")!;
+    viewport.classList.add("board-camera-moving");
+    await act(async () => observer.notify(body, true));
+    await act(async () => root.render(null));
+    expect(observer.watched.size).toBe(0);
+    await act(async () => viewport.classList.remove("board-camera-moving"));
+    expect(observer.watched.size).toBe(0);
+  });
+
   it("opens an unvisited selection immediately and keeps its data after deselection", async () => {
     installVisibilityObserver();
     await render(chart);
@@ -316,9 +366,28 @@ describe("board trackpad scrolling", () => {
     expect(getResultRows).toHaveBeenCalledOnce();
   });
 
-  it("retains an already fetched table when it is switched to a chart outside the viewport", async () => {
+  it("defers unvisited tables, preserves their grid, and reads a new snapshot when a visited card changes", async () => {
+    const observer = installVisibilityObserver();
+    const table = { ...chart, view: "table" as const };
+    await render(table);
+    const body = host.querySelector<HTMLElement>(".board-node-body")!;
+    expect(getResultRows).not.toHaveBeenCalled();
+    await act(async () => observer.notify(body, false));
+    expect(host.querySelector(".ag-root-wrapper")).toBeNull();
+    await act(async () => observer.notify(body, true));
+    const grid = host.querySelector(".ag-root-wrapper");
+    expect(grid).not.toBeNull();
+    expect(observer.watched.has(body)).toBe(false);
+    await render({ ...table, title: "Renamed" });
+    expect(host.querySelector(".ag-root-wrapper")).toBe(grid);
+    expect(getResultRows).toHaveBeenCalledOnce();
+    await render({ ...table, resultSetId: "replacement" });
+    expect(getResultRows).toHaveBeenCalledWith("replacement", 0, 200);
+  });
+
+  it("opens a selected distant table and retains its snapshot when switched to a chart", async () => {
     installVisibilityObserver();
-    await render({ ...chart, view: "table" });
+    await render({ ...chart, view: "table" }, "board", [], true);
     expect(host.querySelector(".ag-root-wrapper")).not.toBeNull();
     await render(chart);
     expect(host.querySelector(".bk-legend")).not.toBeNull();
@@ -433,6 +502,16 @@ describe("board trackpad scrolling", () => {
     expect(flow.getViewport()).toEqual({ x: 0, y: -50, zoom: 1 });
     await wheel(".board-chart svg[role=img]", 40, -20);
     expect(flow.getViewport()).toEqual({ x: -20, y: -40, zoom: 1 });
+  });
+
+  it("promotes the moving viewport only for the duration of a canvas gesture", async () => {
+    await render(chart);
+    const viewport = host.querySelector(".react-flow__viewport")!;
+    expect(viewport.classList.contains("board-camera-moving")).toBe(false);
+    await wheel(".react-flow__pane", 0, 40);
+    expect(viewport.classList.contains("board-camera-moving")).toBe(true);
+    await vi.waitFor(() => expect(viewport.classList.contains("board-camera-moving")).toBe(false));
+    expect(flow.getViewport().y).toBeLessThan(0);
   });
 
   it("allows trackpad pinch zoom over a chart", async () => {

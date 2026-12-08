@@ -3483,7 +3483,7 @@ function Workspace({
                     </div>
                   </ViewportPortal>
                 )}
-                <AlignmentGuides guides={guides} />
+                {guides.length > 0 && <AlignmentGuides guides={guides} />}
                 <Background
                   variant={BackgroundVariant.Dots}
                   gap={24}
