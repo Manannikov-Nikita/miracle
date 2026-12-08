@@ -532,23 +532,82 @@ describe("project file tree", () => {
     expect(item("docs/guide.md")).toBeTruthy();
   });
 
-  it("retains expanded folders when refreshing and rejects the prior listing response", async () => {
+  it("keeps the current search results visible while refreshing them", async () => {
+    let files = ["docs/guide.md"];
+    vi.mocked(api).mockImplementation(async (url) =>
+      url.startsWith("/api/project/files?")
+        ? { files, truncated: false }
+        : rootTree,
+    );
+    await render({ filter: "guide" });
+    await act(async () => vi.advanceTimersByTime(180));
+    const row = item("docs/guide.md");
+    await act(async () => row.focus());
+
+    files = [];
+    await render({ revision: 1 });
+    expect(container.querySelector('[title="docs/guide.md"]')).toBe(row);
+    expect(document.activeElement).toBe(row);
+    expect(tree().textContent).not.toContain("Поиск…");
+    await act(async () => vi.advanceTimersByTime(180));
+    expect(tree().textContent).toContain("Файлы не найдены");
+
+    await render({ revision: 2 });
+    expect(tree().textContent).toContain("Файлы не найдены");
+    await render({ filter: "different" });
+    expect(tree().textContent).toContain("Поиск…");
+    expect(tree().textContent).not.toContain("Файлы не найдены");
+  });
+
+  it("keeps the focused file visible throughout a refresh and ignores superseded listings", async () => {
     await render();
     await click("docs");
+    const guide = item("docs/guide.md");
+    await act(async () => guide.focus());
     const stale = deferred<ProjectTree>();
     vi.mocked(api).mockImplementationOnce(() => stale.promise);
     await render({ revision: 1 });
+    expect(guide.isConnected).toBe(true);
+    expect(document.activeElement).toBe(guide);
+    expect(guide.getAttribute("aria-selected")).toBe("true");
+    expect(tree().textContent).not.toContain("Загрузка");
     const signal = vi
       .mocked(api)
       .mock.calls.filter(([url]) => url === "/api/project/tree?path=")
       .at(-1)?.[1]?.signal;
+    const updated = deferred<ProjectTree>();
+    vi.mocked(api)
+      .mockResolvedValueOnce(rootTree)
+      .mockImplementationOnce(() => updated.promise);
     await render({ revision: 2 });
+    expect(document.activeElement).toBe(guide);
     await act(async () =>
       stale.resolve({ path: "", entries: [], truncated: false }),
     );
+    await act(async () =>
+      updated.resolve({
+        ...docsTree,
+        entries: [
+          ...docsTree.entries,
+          { name: "new.md", path: "docs/new.md", kind: "file" },
+        ],
+      }),
+    );
     expect(signal?.aborted).toBe(true);
     expect(item("docs").getAttribute("aria-expanded")).toBe("true");
-    expect(item("docs/guide.md")).toBeTruthy();
+    expect(item("docs/guide.md")).toBe(guide);
+    expect(item("docs/new.md")).toBeTruthy();
+  });
+
+  it("reloads a previously collapsed folder on first expansion after a refresh", async () => {
+    await render();
+    await click("docs");
+    await click("docs");
+    await render({ revision: 1 });
+    vi.mocked(api).mockResolvedValueOnce({ ...docsTree, entries: [] });
+    await click("docs");
+    expect(tree().textContent).toContain("Папка пуста");
+    expect(tree().textContent).not.toContain("guide.md");
   });
 
   it("shows directory errors with a retry and reports unsupported file errors without opening a tab", async () => {
