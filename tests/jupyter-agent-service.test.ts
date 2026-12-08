@@ -71,6 +71,33 @@ async function setup() {
 }
 afterEach(() => vi.restoreAllMocks());
 
+it("preserves a chat's running kernel across a rename through another connection", async () => {
+  const { runtime, remote, connectionId, model } = await setup();
+  try {
+    const alias = await runtime.connect({
+      sshHost: "remote", baseUrl: "https://jupyter.example/user/alice", token: "secret",
+    });
+    const other = await runtime.connect({
+      sshHost: "remote", baseUrl: "https://jupyter.example/user/alice", token: "other",
+    });
+    const survivor = await runtime.agentKernel(connectionId, "chat", "ds", model.path);
+    const separate = await runtime.agentKernel(other.id, "chat", "ds", model.path);
+    const name = "renamed.ipynb";
+    remote.mockResolvedValueOnce({ ...model, writable: true })
+      .mockResolvedValueOnce({ ...model, writable: true, path: name });
+    await runtime.renameNotebook(alias.id, model.path, name, model.last_modified);
+    await expect(runtime.agentKernel(connectionId, "chat", "ds", model.path, false))
+      .rejects.toMatchObject({ statusCode: 404 });
+    expect(await runtime.agentKernel(connectionId, "chat", "ds", name)).toEqual(survivor);
+    expect(await runtime.agentKernel(other.id, "chat", "ds", model.path, false)).toEqual(separate);
+    await runtime.closeAgentKernel(connectionId, "chat", "ds", name);
+    expect(remote.mock.calls.filter(([path]) => path === "api/kernels")).toHaveLength(2);
+    expect(remote).toHaveBeenLastCalledWith("api/kernels/" + survivor.id, "DELETE");
+  } finally {
+    await runtime.close();
+  }
+});
+
 it("requires a user-opened connection, conceals credentials, and replays successful mutations once", async () => {
   const { runtime, agent, remote, connectionId, model } = await setup();
   try {

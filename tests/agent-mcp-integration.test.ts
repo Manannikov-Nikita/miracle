@@ -259,10 +259,12 @@ it("discovers authorized notebook actions while keeping SSH setup in the browser
 it("locks a notebook for MCP changes, protects browser saves and releases it on disconnect", async () => {
   const s = await open();
   const path = "reports/book.ipynb";
+  const previousPath = "reports/draft.ipynb";
   const model = {
     type: "notebook",
-    path,
-    name: "book.ipynb",
+    path: previousPath,
+    name: "draft.ipynb",
+    writable: true,
     last_modified: "t1",
     content: { nbformat: 4, nbformat_minor: 5, metadata: {}, cells: [] },
   };
@@ -273,7 +275,11 @@ it("locks a notebook for MCP changes, protects browser saves and releases it on 
     download: vi.fn(),
     json: async (target, method, body) => {
       if (target === "api/kernelspecs") return { kernelspecs: {} };
-      if (!target.startsWith("api/contents/" + path)) throw Error(target);
+      if (!target.startsWith("api/contents/" + model.path)) throw Error(target);
+      if (method === "PATCH") {
+        model.path = (body as { path: string }).path;
+        model.name = model.path.split("/").at(-1)!;
+      }
       if (method === "PUT") {
         model.content = (body as typeof model).content;
         model.last_modified = "t2";
@@ -300,6 +306,10 @@ it("locks a notebook for MCP changes, protects browser saves and releases it on 
       token: "second-user",
     });
     expect(other.fileScope).not.toBe(fileScope);
+    const renamed = await s.request("PATCH", "/api/jupyter/connections/" + peer.id + "/contents", {
+      path: previousPath, name: "book.ipynb", expectedLastModified: "t1",
+    });
+    expect(renamed).toEqual({ path, name: "book.ipynb", previousPath, previousLastModified: "t1", lastModified: "t1" });
     const target = { kind: "notebook", connectionId: id, id: path };
     const agent = await s.start();
     const receipt = await agent.mcp("jupyter_edit_cell", {
@@ -315,6 +325,7 @@ it("locks a notebook for MCP changes, protects browser saves and releases it on 
       expect.objectContaining({ target, turnId: agent.turn.id }),
     );
     const changes = new Set<string>();
+    const renames = new Set<string>();
     const controller = new AbortController();
     try {
       const events = await fetch(s.origin + "/api/events", {
@@ -335,14 +346,19 @@ it("locks a notebook for MCP changes, protects browser saves and releases it on 
         );
         buffer = frames.rest;
         cursor = frames.cursor;
-        for (const event of frames.events)
-          if (event.type === "jupyter.changed" && event.entityId)
-            changes.add(event.entityId);
+        for (const event of frames.events) {
+          if (event.type !== "jupyter.changed" || !event.entityId) continue;
+          if ("previousPath" in (event.data as object)) {
+            expect(event.data).toEqual(renamed);
+            renames.add(event.entityId);
+          } else changes.add(event.entityId);
+        }
       }
     } finally {
       controller.abort();
     }
     expect(changes).toEqual(new Set([id, peer.id]));
+    expect(renames).toEqual(new Set([id, peer.id]));
     const late = await connect();
     const snapshot = await s.request("GET", "/api/agent-work");
     for (const connectionId of [peer.id, late.id])
@@ -365,6 +381,15 @@ it("locks a notebook for MCP changes, protects browser saves and releases it on 
     expect((await save()).status).toBe(423);
     expect((await save(peer.id)).status).toBe(423);
     expect((await save(other.id)).status).toBe(409);
+    const rename = (source: string, name: string) => fetch(
+      s.origin + "/api/jupyter/connections/" + peer.id + "/contents",
+      {
+        method: "PATCH", headers: s.headers,
+        body: JSON.stringify({ path: source, name, expectedLastModified: "t2" }),
+      },
+    );
+    expect((await rename(path, "new.ipynb")).status).toBe(423);
+    expect((await rename("reports/other.ipynb", "book.ipynb")).status).toBe(423);
     await s.request("DELETE", "/api/jupyter/connections/" + late.id, {});
     expect((await save(peer.id)).status).toBe(423);
     await agent.mcp("end_entity_work", { entities: [target] });

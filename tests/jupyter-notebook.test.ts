@@ -631,6 +631,48 @@ describe("remote notebook lifecycle", () => {
       expect(await state.complete("prin", 4, true, signal)).toEqual(reply);
     });
   });
+  it.each([true, false])("verifies the renamed file before saving when the mtime changes (concurrent edit: %s)", async (concurrentEdit) => {
+    await open();
+    await act(async () => { state.editCell(0, "my draft"); });
+    const change = {
+      previousPath: model.path, previousLastModified: model.last_modified,
+      path: "data/renamed.ipynb", name: "renamed.ipynb", lastModified: "t2",
+    };
+    const server = {
+      ...model, path: change.path, name: change.name, last_modified: "t2",
+      content: concurrentEdit
+        ? { ...notebook, cells: notebook.cells.map((cell) => ({ ...cell, source: "another writer" })) }
+        : notebook,
+    };
+    const read = deferred<typeof server>();
+    call.mockReturnValueOnce(read.promise);
+    await act(async () => {
+      state.followRename(change);
+      expect(await state.save()).toBe(false);
+    });
+    expect(call.mock.lastCall?.[0]).toBe(base + "/contents?path=data%2Frenamed.ipynb");
+    expect(state.document?.last_modified).toBe(model.last_modified);
+    await act(async () => read.resolve(server));
+    expect(state.document?.content.cells[0].source).toBe("my draft");
+    if (concurrentEdit) {
+      expect(state.remoteNotice).toContain("изменилось на сервере");
+      expect(state.document?.last_modified).toBe(model.last_modified);
+      await act(async () => { expect(await state.save()).toBe(false); });
+      expect(call.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);
+      call.mockResolvedValueOnce(server);
+      await act(async () => { await state.reloadRemote(); });
+      expect(state.document?.content.cells[0].source).toBe("another writer");
+      expect(state.dirty).toBe(false);
+    } else {
+      expect(state.remoteNotice).toBe("");
+      expect(state.document?.last_modified).toBe("t2");
+      call.mockResolvedValueOnce({ lastModified: "t3" });
+      await act(async () => { expect(await state.save()).toBe(true); });
+      expect(JSON.parse(String(call.mock.lastCall?.[1]?.body))).toMatchObject({
+        path: change.path, expectedLastModified: "t2",
+      });
+    }
+  });
   it("reflects agent saves in clean notebooks, preserves dirty code until explicit refresh, and invalidates the directory on creation", async () => {
     await open();
     const newer = {

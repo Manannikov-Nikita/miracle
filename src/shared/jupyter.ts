@@ -79,8 +79,18 @@ export interface JupyterNotebook {
 export interface JupyterNotebookChange {
   path: string;
   lastModified?: string;
+  previousPath?: string;
+  previousLastModified?: string;
   created?: boolean;
   deleted?: boolean;
+}
+
+export interface JupyterNotebookRename {
+  path: string;
+  name: string;
+  lastModified: string;
+  previousPath: string;
+  previousLastModified: string;
 }
 
 export interface JupyterEntry {

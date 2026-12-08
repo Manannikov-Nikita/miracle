@@ -52,7 +52,7 @@ import AgentAssistant from "./agents/AgentAssistant";
 import { WorkspaceDocumentBody } from "./components/WorkspaceDocumentBody";
 import { WorkspaceCanvasTab, WorkspaceFileTab } from "./components/WorkspaceFileTab";
 import { useJupyterFileTabs } from "./jupyter/JupyterFileTabs";
-import type { JupyterFileTarget } from "../shared/jupyter";
+import type { JupyterFileTarget, JupyterNotebookRename } from "../shared/jupyter";
 import WorkspaceRail from "./components/WorkspaceRail";
 import WorkspaceColumn, {
   columnDragType,
@@ -80,8 +80,9 @@ import type { NotebookSearchNavigation } from "../shared/workspace-search";
 import { useJupyterProfiles } from "./jupyter/useJupyterProfiles";
 import { useNotebookTabs } from "./jupyter/useNotebookTabs";
 import { JupyterProjectSync } from "./jupyter/JupyterProjectSync";
-import { JupyterDirectory, type JupyterDirectoryCache } from "./jupyter/JupyterDirectory";
+import { applyJupyterDirectoryRename, JupyterDirectory, type JupyterDirectoryCache } from "./jupyter/JupyterDirectory";
 import { NotebookPane } from "./jupyter/NotebookPane";
+import { JupyterNotebookRenameDialog } from "./jupyter/JupyterNotebookRenameDialog";
 import { CanvasWorkspaceProvider, type CanvasWorkspace } from "./canvas-workspace";
 import {
   PANE_MIN_WIDTH,
@@ -133,15 +134,20 @@ export default function App() {
   const [workspaceId, setWorkspaceId] = useState("");
   const [initialEventCursor, setInitialEventCursor] = useState(0);
   const jupyterProfiles = useJupyterProfiles(workspaceId);
-  const notebooks = useNotebookTabs(workspaceId, jupyterProfiles.ready ? jupyterProfiles.profiles : undefined);
+  const notebooks = useNotebookTabs(
+    workspaceId,
+    jupyterProfiles.ready ? jupyterProfiles.profiles : undefined,
+    updateRenamedListing,
+  );
   const [lastEditor, setLastEditor] = useState<EditorGroup>(0);
   const selectedNotebook = notebooks.selected;
   const jupyter = notebooks.workspace(selectedNotebook[lastEditor]);
   const notebookTabs = (jupyter.connection ? notebooks.tabs : []).map(
-    ({ path, column }) => {
+    ({ key, path, column }) => {
       const editor = notebooks.editors.get(path);
       return {
         id: path,
+        key,
         path,
         column,
         name: editor?.document?.name ?? path.split("/").pop() ?? path,
@@ -249,6 +255,13 @@ export default function App() {
     useState<NotebookDirectoryListing>();
   const [notebookNavigation, setNotebookNavigation] =
     useState<NotebookSearchNavigation>();
+  const [renameTarget, setRenameTarget] = useState<{
+    workspaceId: string;
+    connectionId: string;
+    path: string;
+    lastModified?: string;
+    restoreFocus: (path: string) => void;
+  }>();
   const notebookContext = useMemo(
     () =>
       jupyter.connection
@@ -414,6 +427,7 @@ export default function App() {
     const scope = new AbortController();
     fileOpenScope.current = scope;
     pendingOpens.current = [];
+    setRenameTarget(undefined);
     return () => {
       scope.abort();
       for (const resolve of waitingForOpenRender.current.values()) resolve();
@@ -765,7 +779,34 @@ export default function App() {
   async function closeNotebook(id: string) {
     await notebooks.close(id);
   }
-  function notebookContent(path: string, column: EditorGroup, active: boolean) {
+  function showNotebookRename(
+    path: string,
+    lastModified: string | undefined,
+    restoreFocus: (path: string) => void,
+  ) {
+    if (!jupyter.connection) return;
+    setRenameTarget({
+      workspaceId,
+      connectionId: jupyter.connection.id,
+      path,
+      lastModified,
+      restoreFocus,
+    });
+  }
+  function updateRenamedListing(connectionId: string, change: JupyterNotebookRename): void {
+    if (connectionId !== jupyter.connection?.id) return;
+    const { path, name, previousPath } = change;
+    applyJupyterDirectoryRename(jupyterListings, change);
+    setNotebookDirectory((current) => {
+      if (current?.connectionId !== connectionId || !current.entries.some((entry) => entry.path === previousPath))
+        return current;
+      const entries = current.entries.map((entry) =>
+        entry.path === previousPath ? { path, name } : entry,
+      );
+      return { ...current, entries };
+    });
+  }
+  function notebookContent(path: string, key: string, column: EditorGroup, active: boolean) {
     const workspace = notebooks.workspace(path);
     if (!workspace.document)
       return workspace.error ? (
@@ -784,10 +825,11 @@ export default function App() {
       );
     return (
       <NotebookPane
-        key={path}
+        documentKey={key}
         workspace={workspace}
         active
         focusOnOpen={active && focusedPane === editorPanes[column]}
+        onRename={(trigger) => showNotebookRename(path, workspace.document?.last_modified, () => trigger.focus())}
         onOpenNotebook={(path, append) => { void openWorkspaceFile({ notebook: path }, append); }}
         searchNavigation={
           active && notebookNavigation?.target.path === path
@@ -1321,7 +1363,7 @@ export default function App() {
             .filter((item) => item.column === column)
             .map((item) => (
               <WorkspaceFileTab
-                key={item.id}
+                key={item.key}
                 notebook
                 path={item.path}
                 name={item.name}
@@ -1464,18 +1506,18 @@ export default function App() {
       reloadRequired={!!workspaceError}
     >
       {notebooks.controllers}
-      {notebookTabs.map(({ id, column }) => {
+      {notebookTabs.map(({ id, key, column }) => {
         const active =
           notebookActive(column) &&
           selectedNotebook[column] === id &&
           visiblePanes.includes(editorPanes[column]);
         return (
           <WorkspaceDocumentBody
-            key={JSON.stringify(["notebook", jupyter.connection?.id, id])}
+            key={JSON.stringify(["notebook", jupyter.connection?.id, key])}
             host={documentHosts[column]}
             active={active}
           >
-            {notebookContent(id, column, active)}
+            {notebookContent(id, key, column, active)}
           </WorkspaceDocumentBody>
         );
       })}
@@ -1495,6 +1537,7 @@ export default function App() {
       })}
       <JupyterProjectSync
         onDeleted={remote.markDeleted}
+        onRenamed={notebooks.applyRename}
         workspace={jupyter}
         otherWorkspaces={[...notebooks.editors.entries()]
           .filter(([path]) => path !== selectedNotebook[lastEditor])
@@ -1627,6 +1670,7 @@ export default function App() {
                     onDisconnect={() => remote.disconnect(jupyter.disconnect)}
                     onOpened={showNotebook}
                     onCreateNotebook={createNotebook}
+                    onRenameNotebook={(entry, restoreFocus) => showNotebookRename(entry.path, entry.last_modified, restoreFocus)}
                     onOpenNotebook={async (path, append) => {
                       await openWorkspaceFile({ notebook: path }, append);
                     }}
@@ -2007,6 +2051,17 @@ export default function App() {
         />
         <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
         <ShortcutHelp open={helpOpen} onOpenChange={setHelpOpen} />
+        {renameTarget && renameTarget.workspaceId === workspaceId && renameTarget.connectionId === jupyter.connection?.id && (
+          <JupyterNotebookRenameDialog
+            key={renameTarget.path}
+            path={renameTarget.path}
+            onClose={() => setRenameTarget(undefined)}
+            onRestoreFocus={renameTarget.restoreFocus}
+            onRename={async (name) => {
+              await notebooks.rename(renameTarget.path, name, renameTarget.lastModified);
+            }}
+          />
+        )}
         <Toasts
           items={toasts}
           onDismiss={(id) => setToasts((s) => s.filter((t) => t.id !== id))}

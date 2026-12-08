@@ -6,6 +6,7 @@ import {
   type JupyterEntry,
   type JupyterFileDocument,
   type JupyterKernelSpec,
+  type JupyterNotebookRename,
 } from "../shared/jupyter.js";
 import { problem, type ProjectStore } from "./project-store.js";
 import {
@@ -31,6 +32,10 @@ const kernelModel = z.object({
 const contentMetadata = z.object({
   path: z.string(),
   last_modified: z.string().min(1),
+});
+const notebookMetadata = contentMetadata.extend({
+  type: z.literal("notebook"),
+  writable: z.boolean(),
 });
 const fileMetadata = contentMetadata.extend({
   type: z.literal("file"),
@@ -94,15 +99,21 @@ interface MutationReceipt {
   promise: Promise<unknown>;
   done: boolean;
 }
+interface AgentKernel {
+  path: string | null;
+  name: string;
+  started: Promise<{ id: string }>;
+}
 interface Connection {
   search?: AbortController;
   receipts: Map<string, MutationReceipt>;
   sshHost: string;
+  fileScope: string;
   tunnel: JupyterTunnel;
   specs: JupyterKernelSpec[];
   kernels: Map<string, Kernel>;
   starting: Set<Promise<{ id: string }>>;
-  agentKernels: Map<string, Map<string, Promise<{ id: string }>>>;
+  agentKernels: Map<string, Set<AgentKernel>>;
   lastUsed: number;
 }
 
@@ -145,6 +156,7 @@ export class JupyterService {
         this.store?.work.registerNotebookConnection(id, fileScope);
         this.connections.set(id, {
           sshHost: input.sshHost,
+          fileScope,
           tunnel,
           specs: kernels,
           kernels: new Map(),
@@ -211,8 +223,9 @@ export class JupyterService {
       if (Date.now() - item.lastUsed > 4 * 60 * 60 * 1000)
         void this.disconnect(id).catch(() => {});
   }
-  getContents(connectionId: string, path: string) {
-    return this.connection(connectionId).tunnel.json(contentsPath(path));
+  getContents(connectionId: string, path: string, includeContent = true) {
+    const target = contentsPath(path) + (includeContent ? "" : "?content=0");
+    return this.connection(connectionId).tunnel.json(target);
   }
   async openFile(
     connectionId: string,
@@ -402,6 +415,68 @@ export class JupyterService {
     );
     return item.tunnel.json(contentsPath(created.path));
   }
+  async renameNotebook(
+    connectionId: string,
+    path: string,
+    name: string,
+    expectedLastModified: string,
+  ): Promise<JupyterNotebookRename> {
+    const item = this.connection(connectionId);
+    const source = contentsPath(path);
+    const stem = name.slice(0, -".ipynb".length).trim();
+    if (
+      !path.endsWith(".ipynb") || !name.endsWith(".ipynb") ||
+      !stem || stem === "." || stem === ".." ||
+      name.includes("/") || name.length > 255
+    )
+      throw problem(400, "Введите имя ноутбука с расширением .ipynb.");
+    const destination = path.slice(0, path.lastIndexOf("/") + 1) + name;
+    contentsPath(destination);
+    const paths = path === destination ? [path] : [path, destination];
+    const targets = paths.map((id) => ({
+      kind: "notebook" as const, connectionId, id,
+    }));
+    this.store?.work.check(targets);
+    return this.updateContents(item, paths, async () => {
+      const current = notebookMetadata.safeParse(
+        await item.tunnel.json(source + "?content=0"),
+      );
+      if (!current.success || current.data.path !== path)
+        throw problem(400, "Выберите ноутбук Jupyter.");
+      if (!current.data.writable)
+        throw problem(403, "Ноутбук Jupyter доступен только для чтения.");
+      if (current.data.last_modified !== expectedLastModified)
+        throw problem(409, "Ноутбук изменён на сервере. Обновите каталог перед переименованием.");
+      const result: JupyterNotebookRename = {
+        path: destination, name,
+        previousPath: path,
+        previousLastModified: current.data.last_modified,
+        lastModified: current.data.last_modified,
+      };
+      if (path === destination) return result;
+
+      this.connection(connectionId);
+      this.store?.work.check(targets);
+      const moved = notebookMetadata.safeParse(
+        await item.tunnel.json(source, "PATCH", { path: destination }),
+      );
+      if (!moved.success || moved.data.path !== destination)
+        throw problem(422, "Jupyter вернул некорректные данные переименованного ноутбука. Обновите каталог.");
+      result.lastModified = moved.data.last_modified;
+      for (const [id, peer] of this.connections) {
+        if (peer.fileScope !== item.fileScope) continue;
+        for (const kernels of peer.agentKernels.values()) {
+          for (const kernel of kernels) {
+            if (kernel.path === path) kernel.path = destination;
+            // A removed notebook's kernel can outlive its destination filename.
+            else if (kernel.path === destination) kernel.path = null;
+          }
+        }
+        this.store?.publish("jupyter.changed", id, result);
+      }
+      return result;
+    });
+  }
   async saveNotebook(
     connectionId: string,
     path: string,
@@ -445,17 +520,19 @@ export class JupyterService {
   }
   private async updateContents<T>(
     item: Connection,
-    path: string,
+    paths: string | string[],
     update: () => Promise<T>,
   ) {
-    const lockKey = JSON.stringify([item.tunnel.serverKey, path]);
-    if (this.saves.has(lockKey))
+    const keys = (Array.isArray(paths) ? paths : [paths]).map(
+      (path) => JSON.stringify([item.tunnel.serverKey, path]),
+    );
+    if (keys.some((key) => this.saves.has(key)))
       throw problem(409, "Изменение файла Jupyter уже выполняется.");
-    this.saves.add(lockKey);
+    for (const key of keys) this.saves.add(key);
     try {
       return await update();
     } finally {
-      this.saves.delete(lockKey);
+      for (const key of keys) this.saves.delete(key);
     }
   }
   async startKernel(
@@ -492,6 +569,25 @@ export class JupyterService {
       item.starting.delete(pending);
     }
   }
+  private agentKernelEntry(
+    connectionId: string,
+    chatId: string,
+    name: string,
+    path: string,
+    create = true,
+  ) {
+    const item = this.connection(connectionId);
+    const owned = item.agentKernels.get(chatId) ?? new Set<AgentKernel>();
+    let kernel = [...owned].find((entry) => entry.path === path && entry.name === name);
+    if (!kernel) {
+      if (!create)
+        throw problem(404, "Для этого чата и ноутбука ядро не запущено.");
+      kernel = { path, name, started: this.startKernel(connectionId, name, path, chatId) };
+      item.agentKernels.set(chatId, owned);
+      owned.add(kernel);
+    }
+    return { owned, kernel };
+  }
   async agentKernel(
     connectionId: string,
     chatId: string,
@@ -499,23 +595,11 @@ export class JupyterService {
     path: string,
     create = true,
   ) {
-    const item = this.connection(connectionId),
-      key = JSON.stringify([path, name]);
-    const owned =
-      item.agentKernels.get(chatId) ??
-      new Map<string, Promise<{ id: string }>>();
-    let pending = owned.get(key);
-    if (!pending) {
-      if (!create)
-        throw problem(404, "Для этого чата и ноутбука ядро не запущено.");
-      pending = this.startKernel(connectionId, name, path, chatId);
-      item.agentKernels.set(chatId, owned);
-      owned.set(key, pending);
-    }
+    const { owned, kernel } = this.agentKernelEntry(connectionId, chatId, name, path, create);
     try {
-      return await pending;
+      return await kernel.started;
     } catch (error) {
-      if (owned.get(key) === pending) owned.delete(key);
+      owned.delete(kernel);
       throw error;
     }
   }
@@ -525,17 +609,10 @@ export class JupyterService {
     name: string,
     path: string,
   ) {
-    const { id } = await this.agentKernel(
-      connectionId,
-      chatId,
-      name,
-      path,
-      false,
-    );
+    const { owned, kernel } = this.agentKernelEntry(connectionId, chatId, name, path, false);
+    const { id } = await kernel.started;
     await this.closeKernel(connectionId, id, chatId);
-    this.connection(connectionId)
-      .agentKernels.get(chatId)
-      ?.delete(JSON.stringify([path, name]));
+    owned.delete(kernel);
   }
   async execute(
     connectionId: string,
@@ -730,8 +807,8 @@ export class JupyterService {
         if (!pendingKernels) return;
         item.agentKernels.delete(chatId);
         await Promise.allSettled(
-          Array.from(pendingKernels.values(), async (pending) => {
-            const { id } = await pending;
+          Array.from(pendingKernels, async (kernel) => {
+            const { id } = await kernel.started;
             await this.closeKernel(connectionId, id, chatId);
           }),
         );

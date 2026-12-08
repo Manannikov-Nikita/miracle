@@ -45,6 +45,95 @@ function setup() {
 }
 afterEach(() => vi.restoreAllMocks());
 
+it("renames a notebook in its directory using only metadata and a native PATCH", async () => {
+  const { app, connect, remote } = setup();
+  try {
+    const { id } = await connect();
+    const url = `${endpoint}/${id}/contents`;
+    const path = "résultats/notes #1.ipynb";
+    const name = "сводка ?.ipynb";
+    const destination = "résultats/" + name;
+    const target = "api/contents/r%C3%A9sultats/notes%20%231.ipynb";
+    const old = { type: "notebook", path, writable: true, last_modified: "t1" };
+    const moved = { ...old, path: destination, last_modified: "t2" };
+    remote.mockResolvedValueOnce(old);
+    const metadata = await app.inject({ method: "GET", url, query: { path, content: "0" } });
+    expect(metadata.json()).toEqual(old);
+    expect(remote).toHaveBeenLastCalledWith(target + "?content=0");
+    remote.mockClear().mockResolvedValueOnce(old).mockResolvedValueOnce(moved);
+    const result = await app.inject({ method: "PATCH", url, payload: { path, name, expectedLastModified: "t1" } });
+    expect(result.statusCode).toBe(200);
+    expect(result.json()).toEqual({ path: destination, name, lastModified: "t2", previousPath: path, previousLastModified: "t1" });
+    expect(remote.mock.calls).toEqual([[target + "?content=0"], [target, "PATCH", { path: destination }]]);
+  } finally {
+    await app.close();
+  }
+});
+
+it("rejects unsafe names, stale revisions, wrong models, read-only notebooks and occupied destinations", async () => {
+  const { app, connect, remote } = setup();
+  try {
+    const { id } = await connect();
+    const path = "draft.ipynb";
+    const url = `${endpoint}/${id}/contents`;
+    const rename = (name = "new.ipynb") => app.inject({ method: "PATCH", url, payload: { path, name, expectedLastModified: "t1" } });
+    remote.mockClear();
+    for (const invalid of [".ipynb", "  .ipynb", "../new.ipynb", "a/b.ipynb", "a\\b.ipynb", "a\u0000.ipynb", "no-extension", "x".repeat(250) + ".ipynb"]) {
+      expect((await rename(invalid)).statusCode).toBe(400);
+    }
+    expect(remote).not.toHaveBeenCalled();
+    const old = { type: "notebook", path, writable: true, last_modified: "t1" };
+    remote.mockResolvedValueOnce({ ...old, type: "directory" });
+    expect((await rename()).statusCode).toBe(400);
+    remote.mockResolvedValueOnce({ ...old, last_modified: "t2" });
+    expect((await rename()).statusCode).toBe(409);
+    remote.mockResolvedValueOnce({ ...old, writable: false });
+    expect((await rename()).statusCode).toBe(403);
+    remote.mockResolvedValueOnce(old);
+    expect((await rename(path)).statusCode).toBe(200);
+    remote.mockResolvedValueOnce(old).mockRejectedValueOnce(Object.assign(Error("exists"), { statusCode: 409 }));
+    expect((await rename()).statusCode).toBe(409);
+    expect(remote.mock.calls.filter(([, method]) => method)).toEqual([["api/contents/draft.ipynb", "PATCH", { path: "new.ipynb" }]]);
+  } finally {
+    await app.close();
+  }
+});
+
+it("reserves both names during a rename and releases them after a remote conflict", async () => {
+  const { app, connect, remote } = setup();
+  const started = Promise.withResolvers<void>();
+  const response = Promise.withResolvers<unknown>();
+  try {
+    const first = await connect(), peer = await connect();
+    const path = "old.ipynb", name = "new.ipynb";
+    const old = { type: "notebook", path, writable: true, last_modified: "t1" };
+    const rename = () => app.inject({
+      method: "PATCH", url: `${endpoint}/${first.id}/contents`,
+      payload: { path, name, expectedLastModified: "t1" },
+    }).then((reply) => reply.statusCode);
+    remote.mockResolvedValueOnce(old).mockImplementationOnce(async () => {
+      started.resolve();
+      return response.promise;
+    });
+    const pending = rename();
+    await started.promise;
+    for (const candidate of [path, name]) {
+      const competing = await app.inject({
+        method: "PUT", url: `${endpoint}/${peer.id}/contents`,
+        payload: { path: candidate, expectedLastModified: "t1", content: { nbformat: 4, cells: [] } },
+      });
+      expect(competing.statusCode).toBe(409);
+    }
+    response.reject(Object.assign(Error("exists"), { statusCode: 409 }));
+    expect(await pending).toBe(409);
+    remote.mockResolvedValueOnce(old).mockResolvedValueOnce({ ...old, path: name });
+    expect(await rename()).toBe(200);
+  } finally {
+    response.resolve(null);
+    await app.close();
+  }
+});
+
 it("creates a named Jupyter file without overwriting an existing file", async () => {
   const { app, connect, remote } = setup();
   try {

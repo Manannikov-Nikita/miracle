@@ -8,6 +8,7 @@ import type {
   JupyterNotebook,
   JupyterNotebookModel,
   JupyterNotebookChange,
+  JupyterNotebookRename,
 } from "../../shared/jupyter";
 import { api } from "../api";
 import { useProjectSync } from "../agents/ProjectSync";
@@ -114,6 +115,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
       active: true,
       document: initial ?? null,
       savedContent: initial?.content ?? null,
+      verifyRenamedContent: false,
       version: 0,
       keys: initial?.content.cells.map<string>(() => crypto.randomUUID()) ?? [],
       openingPath: null as string | null,
@@ -150,6 +152,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
   }
   function replaceDocument(doc: JupyterNotebookModel | null) {
     scope.version++;
+    scope.verifyRenamedContent = false;
     scope.keys =
       doc && scope.document?.path === doc.path
         ? refreshedCellKeys(
@@ -241,19 +244,27 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     const editVersion = localEditVersion.current;
     void readNotebook(base, path, signal)
       .then((model) => {
-        if (signal.aborted || version !== scope.version) return;
+        if (signal.aborted || version !== scope.version || scope.document?.path !== path) return;
+        setCheckRemote(null);
         if (
-          model.last_modified === lastModified &&
+          (model.last_modified === lastModified || scope.verifyRenamedContent) &&
           JSON.stringify(model.content) === JSON.stringify(scope.savedContent)
         ) {
+          if (scope.verifyRenamedContent) {
+            scope.verifyRenamedContent = false;
+            setDocument({ ...scope.document, last_modified: model.last_modified });
+          }
           setRemoteNotice("");
         } else if (
+          scope.verifyRenamedContent ||
           dirty ||
           operation.current ||
           editVersion !== localEditVersion.current
         ) {
           setRemoteNotice(
-            "Ноутбук изменён на сервере. В редакторе остаются ваши правки.",
+            scope.verifyRenamedContent
+              ? "Содержимое переименованного ноутбука изменилось на сервере. Загрузите серверную версию перед сохранением."
+              : "Ноутбук изменён на сервере. В редакторе остаются ваши правки.",
           );
         } else {
           replaceDocument(model);
@@ -262,14 +273,12 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
         }
       })
       .catch((error) => {
-        if (!signal.aborted)
-          setRemoteNotice(
-            "Не удалось загрузить изменения ноутбука. " +
-              (error instanceof Error ? error.message : String(error)),
-          );
-      })
-      .finally(() => {
-        if (!signal.aborted) setCheckRemote(null);
+        if (signal.aborted || scope.document?.path !== path) return;
+        setCheckRemote(null);
+        setRemoteNotice(
+          "Не удалось загрузить изменения ноутбука. " +
+            (error instanceof Error ? error.message : String(error)),
+        );
       });
     return () => controller.abort();
   }, [checkRemote, connection?.id, path, lastModified, base, dirty, busy]);
@@ -288,6 +297,24 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
       setCheckRemote({ id, path: openPath });
   }
 
+  function followRename(change: JupyterNotebookRename) {
+    const doc = scope.document;
+    if (!doc || doc.path !== change.previousPath) return false;
+    // A native rename normally preserves the mtime. If it changed, another
+    // writer may have saved between the metadata check and the move.
+    scope.verifyRenamedContent ||= doc.last_modified !== change.previousLastModified ||
+      doc.last_modified !== change.lastModified;
+    setDocument({
+      ...doc,
+      name: change.name,
+      path: change.path,
+    });
+    setCheckRemote((pending) => scope.verifyRenamedContent || pending
+      ? { id: connectionId, path: change.path }
+      : null);
+    return true;
+  }
+
   async function reloadRemote() {
     const document = currentDocument(false);
     if (
@@ -301,7 +328,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
       return;
     return perform("reload", async () => {
       const model = await readNotebook(base, document.path);
-      if (!scope.active) return;
+      if (!scope.active || scope.document?.path !== document.path) return;
       replaceDocument(model);
       setSavedContent(model.content);
       setRemoteNotice("");
@@ -528,10 +555,11 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
       if (!scope.active) return;
       scope.automaticStartAfter = 0;
       setKernelName(name);
-      if (document.writable !== false && !agentEditing()) {
+      const current = scope.document;
+      if (current && current.writable !== false && !agentEditing()) {
         setDocument({
-          ...document,
-          content: withKernel(document.content, spec),
+          ...current,
+          content: withKernel(current.content, spec),
         });
       }
     });
@@ -860,6 +888,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     const document = currentDocument();
     if (!document || document.writable === false || operation.current)
       return false;
+    if (scope.verifyRenamedContent) return false;
     if (document.content === scope.savedContent) return true;
     return perform("save", async () => {
       const result = await api<{ lastModified: string }>(base + "/contents", {
@@ -871,8 +900,12 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
         }),
       });
       if (!scope.active) return;
-      setDocument({ ...document, last_modified: result.lastModified });
       setSavedContent(document.content);
+      if (scope.document?.path === document.path && !scope.verifyRenamedContent) {
+        setDocument({ ...document, last_modified: result.lastModified });
+      } else if (scope.document) {
+        setCheckRemote({ id: connectionId, path: scope.document.path });
+      }
     });
   }
 
@@ -887,6 +920,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     revision,
     remoteNotice,
     onRemoteChange,
+    followRename,
     reloadRemote,
     kernelName,
     kernelGeneration,

@@ -6,6 +6,7 @@ import {
   FastForward,
   FloppyDisk,
   Keyboard,
+  PencilSimple,
   Stop,
 } from "@phosphor-icons/react";
 import { IconButton, Modal, Spinner } from "../components/UI";
@@ -14,9 +15,11 @@ import type { NotebookWorkspace } from "./useJupyterNotebook";
 export function NotebookKernelToolbar({
   workspace,
   onHelp,
+  onRename,
 }: {
   workspace: NotebookWorkspace;
   onHelp: () => void;
+  onRename?: (trigger: HTMLButtonElement) => void;
 }) {
   const { connection, document, kernelName, busy, hasKernel, interrupting } =
     workspace;
@@ -105,6 +108,15 @@ export function NotebookKernelToolbar({
           {busy === "restart" ? <Spinner /> : <ArrowClockwise size={16} />}
         </IconButton>
         <div className="jupyter-notebook-actions">
+          {onRename && (
+            <IconButton
+              label="Переименовать ноутбук"
+              disabled={!!busy || !!workspace.agentWork || document.writable === false}
+              onClick={(event) => onRename(event.currentTarget)}
+            >
+              <PencilSimple size={16} />
+            </IconButton>
+          )}
           <IconButton
             label="Сохранить ноутбук"
             disabled={

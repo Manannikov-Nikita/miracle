@@ -35,6 +35,8 @@ import "./notebook.css";
 export function NotebookPane({
   workspace,
   active,
+  documentKey,
+  onRename,
   focusOnOpen = true,
   onOpenNotebook,
   searchNavigation,
@@ -42,6 +44,8 @@ export function NotebookPane({
 }: {
   workspace: NotebookWorkspace;
   active: boolean;
+  documentKey?: string;
+  onRename?: (trigger: HTMLButtonElement) => void;
   focusOnOpen?: boolean;
   onOpenNotebook?: (path: string, append?: boolean) => void;
   searchNavigation?: NotebookSearchNavigation;
@@ -77,9 +81,10 @@ export function NotebookPane({
           }}
         >
           <NotebookKernelToolbar
-            key={"kernel:" + connection.id + ":" + document.path}
+            key={"kernel:" + connection.id + ":" + (documentKey ?? document.path)}
             workspace={workspace}
             onHelp={openHelp}
+            onRename={onRename}
           />
           {workspace.agentWork && (
             <p className="jupyter-notice">
@@ -121,7 +126,7 @@ export function NotebookPane({
               </p>
             )}
           <NotebookCells
-            key={connection.id + ":" + document.path}
+            key={connection.id + ":" + (documentKey ?? document.path)}
             workspace={workspace}
             onHelp={openHelp}
             focusOnOpen={focusOnOpen}

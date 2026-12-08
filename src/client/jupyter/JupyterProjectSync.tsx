@@ -1,16 +1,21 @@
 import { useEffect, useRef } from "react";
 import { useProjectSync } from "../agents/ProjectSync";
-import type { JupyterNotebookChange } from "../../shared/jupyter";
+import type {
+  JupyterNotebookChange,
+  JupyterNotebookRename,
+} from "../../shared/jupyter";
 import type { NotebookWorkspace } from "./useJupyterNotebook";
 
 export function JupyterProjectSync({
   workspace,
   otherWorkspaces = [],
   onDeleted,
+  onRenamed,
   visible,
 }: {
   workspace: NotebookWorkspace;
   onDeleted?: (connectionId: string, path: string) => void;
+  onRenamed?: (connectionId: string, change: JupyterNotebookRename) => void;
   otherWorkspaces?: Pick<
     NotebookWorkspace,
     "connection" | "document" | "onRemoteChange" | "busy" | "dirty" | "save"
@@ -18,8 +23,8 @@ export function JupyterProjectSync({
   visible: boolean;
 }) {
   const sync = useProjectSync();
-  const latest = useRef({ workspace, otherWorkspaces, onDeleted });
-  latest.current = { workspace, otherWorkspaces, onDeleted };
+  const latest = useRef({ workspace, otherWorkspaces, onDeleted, onRenamed });
+  latest.current = { workspace, otherWorkspaces, onDeleted, onRenamed };
   const connectionId = workspace.connection?.id;
   const path = visible ? workspace.document?.path : undefined;
 
@@ -37,6 +42,23 @@ export function JupyterProjectSync({
       if (event.type !== "jupyter.changed" || event.entityId !== connectionId)
         return;
       const change = event.data as Partial<JupyterNotebookChange> | null;
+      if (
+        latest.current.onRenamed &&
+        change &&
+        typeof change.path === "string" &&
+        typeof change.previousPath === "string" &&
+        typeof change.lastModified === "string" &&
+        typeof change.previousLastModified === "string"
+      ) {
+        latest.current.onRenamed(connectionId, {
+          path: change.path,
+          name: change.path.split("/").at(-1)!,
+          previousPath: change.previousPath,
+          lastModified: change.lastModified,
+          previousLastModified: change.previousLastModified,
+        });
+        return;
+      }
       if (change && typeof change.path === "string")
         update({
           path: change.path,

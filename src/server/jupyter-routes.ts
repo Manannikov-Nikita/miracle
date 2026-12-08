@@ -36,9 +36,12 @@ export function registerJupyterRoutes(
     return { ok: true };
   });
   app.get(base + "/contents", async (req) => {
-    const { id } = params(req),
-      { path } = z.object({ path: pathInput.default("") }).parse(req.query);
-    return runtime.getContents(id, path);
+    const { id } = params(req);
+    const { path, content } = z.object({
+      path: pathInput.default(""),
+      content: z.enum(["0", "1"]).optional(),
+    }).parse(req.query);
+    return runtime.getContents(id, path, content !== "0");
   });
   app.get(base + "/files", async (req) => {
     const { id } = params(req);
@@ -113,6 +116,15 @@ export function registerJupyterRoutes(
     const { id } = params(req),
       { path } = z.object({ path: pathInput }).parse(req.body);
     return runtime.createNotebook(id, path);
+  });
+  app.patch(base + "/contents", async (req) => {
+    const { id } = params(req);
+    const { path, name, expectedLastModified } = z.object({
+      path: notebookPath,
+      name: z.string(),
+      expectedLastModified: z.string().min(1).max(128),
+    }).parse(req.body);
+    return runtime.renameNotebook(id, path, name, expectedLastModified);
   });
   app.put(base + "/contents", { bodyLimit: JUPYTER_MAX_BYTES }, async (req) => {
     const { id } = params(req);

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
@@ -16,7 +16,7 @@ import {
   Plus,
 } from "@phosphor-icons/react";
 import type { NotebookDirectoryListing } from "./notebook-search";
-import type { JupyterEntry, JupyterFileTarget } from "../../shared/jupyter";
+import type { JupyterEntry, JupyterFileTarget, JupyterNotebookRename } from "../../shared/jupyter";
 import { api, type ApiRequestError } from "../api";
 import { IconButton, Modal, Spinner } from "../components/UI";
 import { connectionPath, type NotebookWorkspace } from "./useJupyterNotebook";
@@ -24,10 +24,36 @@ import { fileOpenEvents } from "../file-open-events";
 import { startCatalogDrag } from "../catalog-drag";
 import { jupyterFileUrl } from "./jupyter-files";
 
-export type JupyterDirectoryCache = Map<
-  string,
-  { entries?: JupyterEntry[]; expanded?: ReadonlySet<string> }
->;
+interface DirectoryListing {
+  entries?: JupyterEntry[];
+  expanded?: ReadonlySet<string>;
+  onRename?: Set<(change: JupyterNotebookRename) => void>;
+}
+
+export type JupyterDirectoryCache = Map<string, DirectoryListing>;
+
+function compareEntries(a: JupyterEntry, b: JupyterEntry) {
+  return Number(b.type === "directory") - Number(a.type === "directory") || a.name.localeCompare(b.name);
+}
+
+function renamedEntries(entries: JupyterEntry[], change: JupyterNotebookRename) {
+  const source = entries.find((entry) => entry.path === change.previousPath);
+  if (!source && entries.some((entry) => entry.path === change.path)) return entries;
+  const renamed: JupyterEntry = {
+    type: "notebook", ...source, path: change.path, name: change.name, last_modified: change.lastModified,
+  };
+  return [...entries.filter((entry) => entry.path !== change.previousPath && entry.path !== change.path), renamed]
+    .sort(compareEntries);
+}
+
+export function applyJupyterDirectoryRename(cache: JupyterDirectoryCache, change: JupyterNotebookRename) {
+  if (change.path === change.previousPath) return;
+  const parent = change.previousPath.slice(0, Math.max(0, change.previousPath.lastIndexOf("/")));
+  const listing = cache.get(parent);
+  if (!listing) return;
+  if (listing.entries) listing.entries = renamedEntries(listing.entries, change);
+  for (const receive of listing.onRename ?? []) receive(change);
+}
 
 function forgetDirectory(cache: JupyterDirectoryCache, path: string) {
   const pending = [path];
@@ -51,6 +77,7 @@ interface DirectoryProps {
   onDisconnect?: () => Promise<boolean>;
   onOpened: () => void;
   onOpenNotebook?: (path: string, append?: boolean) => void | Promise<void>;
+  onRenameNotebook?: (entry: JupyterEntry, restoreFocus: (path: string) => void) => void;
   onCreateNotebook?: (path: string) => void | Promise<void>;
   onOpenBeside?: (path: string) => void;
   onOpenFile: (target: JupyterFileTarget, append?: boolean) => void | Promise<void>;
@@ -129,6 +156,7 @@ function DirectoryBranch(
     onDisconnect,
     onOpened,
     onOpenNotebook,
+    onRenameNotebook,
     onCreateNotebook,
     onOpenBeside,
     onOpenFile,
@@ -143,6 +171,28 @@ function DirectoryBranch(
     () => listingCache.get(path)?.expanded ?? new Set(),
   );
   const [entries, setEntries] = useState(() => listingCache.get(path)?.entries);
+  const section = useRef<HTMLElement>(null);
+  const pendingFocus = useRef<string | null>(null);
+  function focusNotebookRow(target: string) {
+    const row = Array.from(section.current?.querySelectorAll<HTMLButtonElement>(
+      'button[role="treeitem"]',
+    ) ?? []).find((item) => item.title === target);
+    row?.focus({ preventScroll: true });
+    return !!row;
+  }
+  function restoreRenameFocus(target: string) {
+    if (!section.current || focusNotebookRow(target)) return;
+    // The parent listing may still be fetching the renamed row.
+    pendingFocus.current = target;
+    section.current.closest<HTMLElement>('[role="tree"]')?.focus({ preventScroll: true });
+  }
+  useLayoutEffect(() => {
+    const target = pendingFocus.current;
+    if (target === null) return;
+    pendingFocus.current = null;
+    if (document.activeElement === section.current?.closest('[role="tree"]'))
+      focusNotebookRow(target);
+  }, [entries]);
   const revision = props.revisionFor(path);
   const [status, setStatus] = useState<"loading" | "ready" | "error">(
     "loading",
@@ -160,8 +210,15 @@ function DirectoryBranch(
     if (!id) return;
     const controller = new AbortController();
     const { signal } = controller;
-    const listing = listingCache.get(path) ?? {};
+    const listing: DirectoryListing = listingCache.get(path) ?? {};
     listingCache.set(path, listing);
+    // A GET already in flight can still contain the filename from before a rename.
+    let pendingRenames: JupyterNotebookRename[] | null = [];
+    function receiveRename(change: JupyterNotebookRename) {
+      pendingRenames?.push(change);
+      if (listing.entries) setEntries(listing.entries);
+    }
+    (listing.onRename ??= new Set()).add(receiveRename);
     setStatus("loading");
     setError("");
     void api<{ type: string; content: JupyterEntry[] }>(
@@ -181,12 +238,8 @@ function DirectoryBranch(
           )
         )
           throw new Error("Сервер не вернул каталог Jupyter.");
-        reportListing(path, model.content);
-        const sorted = [...model.content].sort(
-          (a, b) =>
-            Number(b.type === "directory") - Number(a.type === "directory") ||
-            a.name.localeCompare(b.name),
-        );
+        const sorted = (pendingRenames ?? []).reduce(renamedEntries, [...model.content].sort(compareEntries));
+        reportListing(path, sorted);
         const directories = new Set(
           sorted.filter((entry) => entry.type === "directory").map((entry) => entry.path),
         );
@@ -214,8 +267,12 @@ function DirectoryBranch(
         }
         setError(e instanceof Error ? e.message : String(e));
         setStatus("error");
-      });
-    return () => controller.abort();
+      })
+      .finally(() => { pendingRenames = null; });
+    return () => {
+      listing.onRename?.delete(receiveRename);
+      controller.abort();
+    };
   }, [id, path, revision, workspace.revision, reportListing, listingCache]);
 
   const shown =
@@ -268,6 +325,7 @@ function DirectoryBranch(
   const firstLoad = !!connection && status === "loading" && !entries;
   return (
     <section
+      ref={section}
       className={nested && firstLoad ? "jupyter-directory jupyter-directory-pending" : "jupyter-directory"}
       aria-label="Каталог Jupyter"
       aria-busy={!!id && status === "loading"}
@@ -371,6 +429,7 @@ function DirectoryBranch(
           {shown.map((entry) => {
             const directory = entry.type === "directory";
             const notebook = entry.type === "notebook";
+            const canRename = notebook && !!onRenameNotebook && entry.writable !== false && !busy;
             const Icon = directory ? Folder : notebook ? Notebook : File;
             const target = { connectionId: connection.id, path: entry.path };
             const openBeside =
@@ -416,6 +475,14 @@ function DirectoryBranch(
                             : "")
                         }
                         disabled={notebook && !!busy}
+                        aria-keyshortcuts={canRename ? "F2" : undefined}
+                        onKeyDownCapture={(event) => {
+                          if (event.key === "F2" && canRename && !event.repeat) {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            onRenameNotebook?.(entry, restoreRenameFocus);
+                          }
+                        }}
                         {...(directory
                           ? { onClick: () => void openEntry(entry) }
                           : fileOpenEvents(
@@ -462,6 +529,15 @@ function DirectoryBranch(
                         {openBeside && (
                           <ContextMenu.Item onSelect={openBeside}>
                             <Columns size={16} /> Открыть в соседней колонке
+                          </ContextMenu.Item>
+                        )}
+                        {notebook && onRenameNotebook && (
+                          <ContextMenu.Item
+                            disabled={!canRename}
+                            onSelect={() => onRenameNotebook(entry, restoreRenameFocus)}
+                          >
+                            <PencilSimple size={16} /> Переименовать…
+                            <span className="project-menu-shortcut">F2</span>
                           </ContextMenu.Item>
                         )}
                         {directory ? (
