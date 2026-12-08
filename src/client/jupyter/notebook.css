@@ -264,6 +264,21 @@
   padding: 4px 0 8px;
   border-top: 1px solid var(--border);
 }
+.jupyter-directory-pending {
+  position: relative;
+  padding: 0;
+  border: 0;
+}
+.jupyter-folder-loading {
+  position: absolute;
+  right: 12px;
+  bottom: 0;
+  line-height: 30px;
+  pointer-events: none;
+}
+.jupyter-directory-entry:has(+ [role="group"] > .jupyter-directory-pending) .project-file-row {
+  padding-right: 28px;
+}
 .jupyter-directory-heading,
 .jupyter-directory-toggle,
 .jupyter-tree-note {

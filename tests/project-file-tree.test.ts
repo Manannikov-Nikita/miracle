@@ -380,6 +380,46 @@ describe("project file tree", () => {
     ).toHaveLength(1);
   });
 
+  it("keeps a cold folder load inside its row, including when a refresh supersedes the request", async () => {
+    await render();
+    const folder = item("docs");
+    const sibling = item("README.md");
+    const first = deferred<ProjectTree>();
+    vi.mocked(api).mockImplementationOnce(() => first.promise);
+    await act(async () => folder.focus());
+    await click("docs");
+    expect(folder.getAttribute("aria-busy")).toBe("true");
+    expect(folder.nextElementSibling?.childElementCount).toBe(0);
+    expect(item("README.md")).toBe(sibling);
+
+    const fresh = deferred<ProjectTree>();
+    vi.mocked(api)
+      .mockResolvedValueOnce(rootTree)
+      .mockImplementationOnce(() => fresh.promise);
+    await render({ revision: 1 });
+    await act(async () => first.resolve({ ...docsTree, entries: [] }));
+    expect(folder.nextElementSibling?.childElementCount).toBe(0);
+    expect(document.activeElement).toBe(folder);
+    await act(async () => fresh.resolve(docsTree));
+    expect(item("docs/guide.md")).toBeTruthy();
+    expect(folder.getAttribute("aria-busy")).toBe("false");
+    expect(item("README.md")).toBe(sibling);
+  });
+
+  it("uses each listed file's document metadata without rescanning its siblings", async () => {
+    const entries = Array.from({ length: 64 }, (_, index) => ({
+      kind: "file" as const,
+      path: `file-${index}.sql`,
+      name: `file-${index}.sql`,
+      document: { kind: "query" as const, id: `query-${index}` },
+    }));
+    const scan = vi.spyOn(entries, "find");
+    vi.mocked(api).mockResolvedValueOnce({ ...rootTree, entries });
+    await render();
+    expect(item("file-63.sql").querySelector('[data-document-kind="query"]')).toBeTruthy();
+    expect(scan).not.toHaveBeenCalled();
+  });
+
   it.each(["exports", "reports"])("opens Parquet in the configured %s folder using its catalog name", async (exportFolder) => {
     const path = exportFolder + "/sales/Order File.parquet";
     const table = { schema: "sales", name: "Order File" };
@@ -604,10 +644,86 @@ describe("project file tree", () => {
     await click("docs");
     await click("docs");
     await render({ revision: 1 });
-    vi.mocked(api).mockResolvedValueOnce({ ...docsTree, entries: [] });
+    const fresh = deferred<ProjectTree>();
+    vi.mocked(api).mockImplementationOnce(() => fresh.promise);
     await click("docs");
+    expect(item("docs/guide.md")).toBeTruthy();
+    expect(tree().textContent).not.toContain("Загрузка");
+    await act(async () => fresh.resolve({ ...docsTree, entries: [] }));
     expect(tree().textContent).toContain("Папка пуста");
     expect(tree().textContent).not.toContain("guide.md");
+  });
+
+  it.each([false, true])(
+    "restores visible listings on remount and respects a truncated parent listing (%s) before discarding a late child",
+    async (truncated) => {
+      const view = {
+        listings: new Map<string, ProjectTree>(),
+        selected: "",
+        selectedDirectory: "",
+      };
+      await render({ view });
+      await click("docs");
+      await act(async () => item("docs/guide.md").focus());
+      await act(async () => root.unmount());
+      root = createRoot(container);
+      const parent = deferred<ProjectTree>();
+      const child = deferred<ProjectTree>();
+      vi.mocked(api)
+        .mockImplementationOnce(() => parent.promise)
+        .mockImplementationOnce(() => child.promise);
+      await render();
+      expect(item("README.md")).toBeTruthy();
+      expect(item("docs/guide.md").getAttribute("aria-selected")).toBe("true");
+      expect(tree().textContent).not.toContain("Загрузка");
+      await act(async () =>
+        parent.resolve({
+          ...rootTree,
+          truncated,
+          entries: rootTree.entries.filter((entry) => entry.path !== "docs"),
+        }),
+      );
+      await act(async () => child.resolve(docsTree));
+      expect(container.querySelector('[title="docs"]')).toBeNull();
+      expect(view.listings.has("docs")).toBe(truncated);
+      expect(
+        view.listings.get("")?.entries.some((entry) => entry.path === "docs"),
+      ).toBe(false);
+      expect(view.selected).toBe(truncated ? "docs/guide.md" : "");
+      expect(view.selectedDirectory).toBe(truncated ? "docs" : "");
+      expect(
+        JSON.parse(localStorage.getItem("miracle:project-tree:test-project")!),
+      ).toEqual(truncated ? ["docs"] : []);
+    },
+  );
+
+  it("retains rows across a temporary refresh error and clears them after a confirmed access denial", async () => {
+    const view = {
+      listings: new Map<string, ProjectTree>(),
+      selected: "",
+      selectedDirectory: "",
+    };
+    await render({ view });
+    await click("docs");
+    const guide = item("docs/guide.md");
+    await act(async () => guide.focus());
+    vi.mocked(api).mockRejectedValueOnce(
+      Object.assign(new Error("Service unavailable"), { status: 503 }),
+    );
+    await render({ revision: 1 });
+    expect(item("docs/guide.md")).toBe(guide);
+    expect(document.activeElement).toBe(guide);
+    expect(view.listings.has("")).toBe(true);
+    const retry = tree().querySelector<HTMLButtonElement>(
+      '[role="alert"] button',
+    )!;
+    vi.mocked(api).mockRejectedValueOnce(
+      Object.assign(new Error("Access denied"), { status: 403 }),
+    );
+    await act(async () => retry.click());
+    expect(guide.isConnected).toBe(false);
+    expect(view.listings.size).toBe(0);
+    expect(view.selected).toBe("");
   });
 
   it("shows directory errors with a retry and reports unsupported file errors without opening a tab", async () => {

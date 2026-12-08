@@ -34,6 +34,7 @@ import Connections from "./components/Connections";
 import Explorer, {
   type ExplorerKind,
   type ExplorerSourceView,
+  type ProjectExplorerView,
 } from "./components/Explorer";
 import SqlWorkspace, { type SqlSourceRequest } from "./components/SqlWorkspace";
 import type { SqlExplorerEditor, SqlExplorerTarget, SqlWorkspaceProps } from "./components/sql-workspace-types";
@@ -79,7 +80,7 @@ import type { NotebookSearchNavigation } from "../shared/workspace-search";
 import { useJupyterProfiles } from "./jupyter/useJupyterProfiles";
 import { useNotebookTabs } from "./jupyter/useNotebookTabs";
 import { JupyterProjectSync } from "./jupyter/JupyterProjectSync";
-import { JupyterDirectory } from "./jupyter/JupyterDirectory";
+import { JupyterDirectory, type JupyterDirectoryCache } from "./jupyter/JupyterDirectory";
 import { NotebookPane } from "./jupyter/NotebookPane";
 import { CanvasWorkspaceProvider, type CanvasWorkspace } from "./canvas-workspace";
 import {
@@ -295,6 +296,14 @@ export default function App() {
   const sourceViews = useMemo(
     () => new Map<string, ExplorerSourceView>(),
     [workspaceId],
+  );
+  const projectFileView = useMemo<ProjectExplorerView>(
+    () => ({ listings: new Map(), selected: "", selectedDirectory: "", scrollTop: 0 }),
+    [workspaceId],
+  );
+  const jupyterListings = useMemo<JupyterDirectoryCache>(
+    () => new Map(),
+    [workspaceId, jupyter.connection?.id],
   );
   useEffect(() => () => metadata.dispose(), [metadata]);
   const [explorer, setExplorer] = useState<ExplorerKind | null>("sources");
@@ -1572,6 +1581,7 @@ export default function App() {
                 key={workspaceId}
                 kind={explorer}
                 workspaceId={workspaceId}
+                fileView={projectFileView}
                 connections={connections}
                 activeConnectionId={connectionId}
                 onConnectionChange={setConnectionId}
@@ -1609,6 +1619,7 @@ export default function App() {
                   <JupyterDirectory
                     key={jupyter.connection?.id ?? "disconnected"}
                     workspace={jupyter}
+                    listingCache={jupyterListings}
                     workspaceId={workspaceId}
                     level={level}
                     filter={filter}

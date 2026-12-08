@@ -7,7 +7,7 @@ import { useNotebookTabs } from "../src/client/jupyter/useNotebookTabs";
 import type { NotebookWorkspace } from "../src/client/jupyter/useJupyterNotebook";
 import { searchNotebooks } from "../src/client/jupyter/notebook-search";
 import { NotebookPane } from "../src/client/jupyter/NotebookPane";
-import { JupyterDirectory } from "../src/client/jupyter/JupyterDirectory";
+import { JupyterDirectory, type JupyterDirectoryCache } from "../src/client/jupyter/JupyterDirectory";
 import { JupyterProjectSync } from "../src/client/jupyter/JupyterProjectSync";
 import {
   ProjectSync,
@@ -438,6 +438,84 @@ it("keeps the Jupyter directory when column focus changes and offers both open t
     expect(action).toBeDefined();
     await act(async () => action!.click());
     expect(beside).toHaveBeenCalledWith("reports/work.ipynb");
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+it("keeps the surrounding Jupyter rows steady on first expansion and shows cached children while reopening", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const folder = { type: "directory", path: "reports", name: "reports" };
+  const sibling = { type: "notebook", path: "z.ipynb", name: "z.ipynb" };
+  const file = { type: "file", path: "reports/a.sql", name: "a.sql" };
+  const added = { type: "file", path: "reports/b.sql", name: "b.sql" };
+  const first = Promise.withResolvers<unknown>();
+  const second = Promise.withResolvers<unknown>();
+  const returned = Promise.withResolvers<unknown>();
+  const request = vi
+    .mocked(api)
+    .mockReset()
+    .mockResolvedValueOnce({ type: "directory", content: [folder, sibling] })
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(second.promise)
+    .mockReturnValue(returned.promise);
+  const row = (path: string) =>
+    host.querySelector<HTMLButtonElement>(`[title="${path}"]`);
+  const listingCache: JupyterDirectoryCache = new Map();
+  const onListed = vi.fn();
+  const render = (key: number) =>
+    act(async () =>
+      root.render(
+        createElement(JupyterDirectory, {
+          key,
+          listingCache,
+          onListed,
+          workspace: { connection: { id: "c" } } as NotebookWorkspace,
+          filter: "",
+          onConnect: vi.fn(),
+          onOpenFile: vi.fn(),
+          onOpened: vi.fn(),
+        }),
+      ),
+    );
+  try {
+    await render(0);
+    const neighbor = row(sibling.path);
+    await act(async () => row(folder.path)!.click());
+    expect(host.querySelector(".jupyter-tree-note")).toBeNull();
+    expect(host.querySelector('[aria-busy="true"]')).toBeTruthy();
+    expect(row(sibling.path)).toBe(neighbor);
+    await act(async () =>
+      first.resolve({ type: "directory", content: [file] }),
+    );
+    await act(async () => row(folder.path)!.click());
+    expect(row(file.path)).toBeNull();
+    await act(async () => row(folder.path)!.click());
+    const cached = row(file.path);
+    expect(cached).toBeTruthy();
+    expect(request.mock.calls.map(([url]) => url.split("?").at(-1))).toEqual([
+      "path=",
+      "path=reports",
+      "path=reports",
+    ]);
+    await act(async () =>
+      second.resolve({ type: "directory", content: [added, file] }),
+    );
+    expect(row(file.path)).toBe(cached);
+    expect(row(added.path)).toBeTruthy();
+    expect(row(sibling.path)).toBe(neighbor);
+    await render(1);
+    expect(row(folder.path)?.getAttribute("aria-expanded")).toBe("true");
+    expect(row(file.path)).toBeTruthy();
+    expect(row(added.path)).toBeTruthy();
+    expect(onListed).toHaveBeenLastCalledWith({ connectionId: "c", entries: [sibling] });
+    await act(async () => returned.reject(Object.assign(new Error("denied"), { status: 422 })));
+    expect(row(file.path)).toBeNull();
+    expect(listingCache.size).toBe(0);
+    expect(onListed).toHaveBeenLastCalledWith({ connectionId: "c", entries: [] });
   } finally {
     await act(async () => root.unmount());
     host.remove();

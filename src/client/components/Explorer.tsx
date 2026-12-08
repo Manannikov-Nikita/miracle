@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -28,7 +29,7 @@ import { ErrorBox, IconButton } from "./UI";
 import type { MetadataStore } from "../metadata-store";
 import SourceSchemaTree, { type ExplorerSourceView } from "./SourceSchemaTree";
 import SearchHighlight from "./SearchHighlight";
-import ProjectFileTree, { type ProjectDocumentOpener } from "./ProjectFileTree";
+import ProjectFileTree, { type ProjectDocumentOpener, type ProjectFileTreeView } from "./ProjectFileTree";
 import { duckDBExportFolder } from "../../shared/query-exports";
 import { LOCAL_DUCKDB_ID } from "../../shared/local-duckdb";
 import type { ProjectTextFile } from "../../shared/project-files";
@@ -38,6 +39,9 @@ import type {
 } from "../project-file-drafts";
 export type { ExplorerSourceView } from "./SourceSchemaTree";
 export type ExplorerKind = "sources" | "queries" | "history";
+export interface ProjectExplorerView extends ProjectFileTreeView {
+  scrollTop: number;
+}
 export default function Explorer({
   kind,
   connections,
@@ -52,6 +56,7 @@ export default function Explorer({
   onNotify,
   onClose,
   workspaceId = "",
+  fileView,
   onOpenFile,
   onOpenFileBeside,
   remoteFiles,
@@ -73,6 +78,7 @@ export default function Explorer({
   onNotify: (m: string, t?: "error" | "success" | "info") => void;
   onClose?: () => void;
   workspaceId?: string;
+  fileView?: ProjectExplorerView;
   onOpenFile?: (file: ProjectTextFile, append?: boolean) => void;
   onOpenFileBeside?: (file: ProjectTextFile) => void;
   revealNotebookMount?: number;
@@ -91,9 +97,14 @@ export default function Explorer({
   const setFilter = (value: string) =>
     setFilters((current) => ({ ...current, [kind]: value }));
   const searchInput = useRef<HTMLInputElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (kind === "queries" && fileView && bodyRef.current)
+      bodyRef.current.scrollTop = fileView.scrollTop;
+  }, [kind, fileView]);
   const [fileActionsTarget, setFileActionsTarget] =
     useState<HTMLDivElement | null>(null);
-  const [treeRevision, setTreeRevision] = useState(0);
+  const [refreshRevision, setRefreshRevision] = useState(0);
   const [history, setHistory] = useState<QueryRun[]>([]);
   const localViews = useRef(new Map<string, ExplorerSourceView>());
   const views = sourceViews || localViews.current;
@@ -107,53 +118,43 @@ export default function Explorer({
     [metadata, metadataId],
   );
   const snapshot = useSyncExternalStore(subscribe, getSnapshot);
-  const [loading, setLoading] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const source = connections.find((c) => c.id === activeConnectionId);
-  async function reload() {
+  const listLoading =
+    kind === "sources"
+      ? snapshot.status === "loading"
+      : kind === "history" && historyLoading;
+  function reload() {
     if (kind === "sources") {
       if (activeConnectionId) metadata.refresh(activeConnectionId);
       return;
     }
-    if (kind === "queries") {
-      setTreeRevision((value) => value + 1);
-      return;
-    }
-    setLoading(true);
-    setError(null);
-    try {
-      if (kind === "history")
-        setHistory(await api<QueryRun[]>("/api/query-runs?limit=30"));
-    } catch (e) {
-      setError(e instanceof Error ? e : new Error(String(e)));
-    } finally {
-      setLoading(false);
-    }
+    setRefreshRevision((value) => value + 1);
   }
   useEffect(() => {
     if (source && kind === "sources") metadata.activate(source.id, source);
   }, [metadata, source, kind]);
   useEffect(() => {
     if (kind !== "history") return;
-    let valid = true;
-    setLoading(true);
+    const controller = new AbortController();
+    const { signal } = controller;
+    setHistoryLoading(true);
     setError(null);
-    const request = api<QueryRun[]>("/api/query-runs?limit=30").then(
-      (items) => {
-        if (valid) setHistory(items);
-      },
-    );
+    const request = api<QueryRun[]>("/api/query-runs?limit=30", {
+      signal,
+    }).then((items) => {
+      if (!signal.aborted) setHistory(items);
+    });
     void request
       .catch((e: Error) => {
-        if (valid) setError(e);
+        if (!signal.aborted) setError(e);
       })
       .finally(() => {
-        if (valid) setLoading(false);
+        if (!signal.aborted) setHistoryLoading(false);
       });
-    return () => {
-      valid = false;
-    };
-  }, [kind, queryRevision]);
+    return () => controller.abort();
+  }, [kind, queryRevision, refreshRevision]);
   const title =
     kind === "sources"
       ? "Источники данных"
@@ -228,18 +229,9 @@ export default function Explorer({
           <IconButton
             label="Обновить список"
             onClick={reload}
-            disabled={
-              kind === "sources" ? snapshot.status === "loading" : loading
-            }
+            disabled={listLoading}
           >
-            <ArrowClockwise
-              size={14}
-              className={
-                (kind === "sources" ? snapshot.status === "loading" : loading)
-                  ? "spin"
-                  : ""
-              }
-            />
+            <ArrowClockwise size={14} className={listLoading ? "spin" : ""} />
           </IconButton>
           {onClose && (
             <IconButton label="Закрыть обозреватель" onClick={onClose}>
@@ -248,7 +240,14 @@ export default function Explorer({
           )}
         </div>
       </div>
-      <div className="explorer-body">
+      <div
+        ref={bodyRef}
+        className="explorer-body"
+        onScroll={(event) => {
+          if (kind === "queries" && fileView)
+            fileView.scrollTop = event.currentTarget.scrollTop;
+        }}
+      >
         {kind === "history" && error && (
           <ErrorBox
             className="explorer-error"
@@ -311,10 +310,12 @@ export default function Explorer({
         )}
         {kind === "queries" && onOpenFile && (
           <ProjectFileTree
+            key={workspaceId}
+            view={fileView}
             exportFolder={duckDBExportFolder(connections)}
             workspaceId={workspaceId}
             filter={filter}
-            revision={treeRevision + fileRevision + queryRevision}
+            revision={refreshRevision + fileRevision + queryRevision}
             onOpenFile={onOpenFile}
             onOpenFileBeside={onOpenFileBeside}
             onOpenDocument={onOpenDocument}
@@ -376,12 +377,17 @@ export default function Explorer({
                 </div>
               </button>
             ))}
-            {!loading && !error && search && !visibleHistory.length && (
+            {historyLoading && (
+              <p className="explorer-empty-search" role="status">
+                Загрузка…
+              </p>
+            )}
+            {!historyLoading && !error && search && !visibleHistory.length && (
               <p className="explorer-empty-search" role="status">
                 Запуски не найдены
               </p>
             )}
-            {!loading && !error && !search && !history.length && (
+            {!historyLoading && !error && !search && !history.length && (
               <div className="explorer-placeholder">
                 <ClockCounterClockwise size={24} />
                 <p>
@@ -391,11 +397,6 @@ export default function Explorer({
               </div>
             )}
           </>
-        )}
-        {kind !== "sources" && loading && (
-          <p className="explorer-empty-search" role="status">
-            Загрузка…
-          </p>
         )}
       </div>
     </aside>
