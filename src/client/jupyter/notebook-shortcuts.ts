@@ -8,6 +8,17 @@ export function commandKey(event: KeyboardEvent): string {
     : event.key.toLowerCase();
 }
 
+export function isNotebookSaveShortcut(event: KeyboardEvent) {
+  return event.cancelable && !event.defaultPrevented && !event.isComposing && event.keyCode !== 229 &&
+    event.ctrlKey !== event.metaKey && !event.altKey && !event.shiftKey && commandKey(event) === "s";
+}
+
+export function saveNotebookFromKey(event: KeyboardEvent, save: () => unknown) {
+  event.preventDefault();
+  event.stopPropagation();
+  if (!event.repeat) save();
+}
+
 export function runCellMode(event: KeyboardEvent): RunCellMode | null {
   if (event.key !== "Enter") return null;
   const mod = event.ctrlKey || event.metaKey;

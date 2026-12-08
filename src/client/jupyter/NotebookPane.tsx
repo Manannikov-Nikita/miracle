@@ -17,7 +17,7 @@ import {
 } from "../../shared/workspace-search";
 import { IconButton, Modal, Spinner } from "../components/UI";
 import { NotebookOutputs } from "./NotebookOutputs";
-import { NotebookKernelToolbar } from "./NotebookKernelToolbar";
+import { NotebookKernelToolbar, NotebookSaveStatus } from "./NotebookKernelToolbar";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
 import { NotebookMarkdown } from "./NotebookMarkdown";
 import { PythonCellEditor } from "./PythonCellEditor";
@@ -25,6 +25,8 @@ import { sourceText, type NotebookWorkspace } from "./useJupyterNotebook";
 import {
   cellCommand,
   commandKey,
+  isNotebookSaveShortcut,
+  saveNotebookFromKey,
   isSplitCell,
   notebookShortcuts,
   runCellMode,
@@ -65,19 +67,9 @@ export function NotebookPane({
         <section
           className="jupyter-notebook"
           aria-label={document.path}
-          onKeyDown={(event) => {
-            if (
-              event.currentTarget.contains(event.target as Node) &&
-              !event.defaultPrevented &&
-              !event.nativeEvent.isComposing &&
-              !event.altKey &&
-              !event.shiftKey &&
-              (event.metaKey || event.ctrlKey) &&
-              commandKey(event.nativeEvent) === "s"
-            ) {
-              event.preventDefault();
-              void workspace.save();
-            }
+          onKeyDownCapture={(event) => {
+            if (event.currentTarget.contains(event.target as Node) && isNotebookSaveShortcut(event.nativeEvent))
+              saveNotebookFromKey(event.nativeEvent, workspace.save);
           }}
         >
           <NotebookKernelToolbar
@@ -134,6 +126,7 @@ export function NotebookPane({
             searchNavigation={searchNavigation}
             onSearchHandled={onSearchHandled}
           />
+          <NotebookSaveStatus workspace={workspace} />
           <Modal
             open={help}
             onOpenChange={setHelp}
@@ -222,6 +215,7 @@ function NotebookCells({
   const pendingDelete = useRef<{ key: string; time: number } | null>(null);
   const latest = useRef(workspace);
   latest.current = workspace;
+  const saveFromOutput = useCallback(() => { void latest.current.save(); }, []);
   const openNotebookHandler = useRef(onOpenNotebook);
   openNotebookHandler.current = onOpenNotebook;
   const openLinkedNotebook = useCallback(
@@ -717,6 +711,7 @@ function NotebookCells({
                 outputs={cell.outputs}
                 title={title}
                 location={markdownLocation}
+                onSave={saveFromOutput}
               />
             )}
           </article>

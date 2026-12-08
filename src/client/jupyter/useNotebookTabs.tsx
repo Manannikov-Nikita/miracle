@@ -275,47 +275,50 @@ export function useNotebookTabs(
       throw new Error(
         "Ноутбук с таким именем уже открыт. Выберите другое имя.",
       );
-    const base = connectionPath(connection.id) + "/contents";
-    const document = editorAt(path)?.document;
-    let version =
-      (document?.path === path && document.last_modified) ||
-      expectedLastModified;
-    if (!version) {
-      const params = new URLSearchParams({ path, content: "0" });
-      const metadata = await api<JupyterEntry>(base + "?" + params);
-      if (
-        metadata.type !== "notebook" ||
-        metadata.path !== path ||
-        !metadata.last_modified
-      )
-        throw new Error(
-          "Не удалось получить версию ноутбука. Обновите каталог Jupyter.",
-        );
-      version = metadata.last_modified;
-    }
-    if (!scope.active || scope.connection !== connection)
-      throw new Error("Соединение с Jupyter закрыто.");
-    const request: PendingRename = {
-      id: connection.id,
-      from: path,
-      to: target,
-      version,
-    };
-    pendingRenames.current.add(request);
-    try {
-      const change = await api<JupyterNotebookRename>(base, {
-        method: "PATCH",
-        body: JSON.stringify({ path, name, expectedLastModified: version }),
-      });
-      // The stream can deliver this rename and later changes before the HTTP
-      // response. Applying it again would move the tab back in time.
-      if (!request.confirmed) applyRename(connection.id, change);
-      return change;
-    } catch (error) {
-      if (request.confirmed) return request.confirmed;
-      throw error;
-    } finally {
-      pendingRenames.current.delete(request);
+    const connectionId = connection.id;
+    const base = connectionPath(connectionId) + "/contents";
+    const editor = editorAt(path);
+    if (editor?.document?.path === path) return editor.withRename(path, send);
+    return send(expectedLastModified);
+
+    async function send(version?: string) {
+      if (!version) {
+        const params = new URLSearchParams({ path, content: "0" });
+        const metadata = await api<JupyterEntry>(base + "?" + params);
+        if (
+          metadata.type !== "notebook" ||
+          metadata.path !== path ||
+          !metadata.last_modified
+        )
+          throw new Error(
+            "Не удалось получить версию ноутбука. Обновите каталог Jupyter.",
+          );
+        version = metadata.last_modified;
+      }
+      if (!scope.active || scope.connection !== connection)
+        throw new Error("Соединение с Jupyter закрыто.");
+      const request: PendingRename = {
+        id: connectionId,
+        from: path,
+        to: target,
+        version,
+      };
+      pendingRenames.current.add(request);
+      try {
+        const change = await api<JupyterNotebookRename>(base, {
+          method: "PATCH",
+          body: JSON.stringify({ path, name, expectedLastModified: version }),
+        });
+        // The stream can deliver this rename and later changes before the HTTP
+        // response. Applying it again would move the tab back in time.
+        if (!request.confirmed) applyRename(connectionId, change);
+        return change;
+      } catch (error) {
+        if (request.confirmed) return request.confirmed;
+        throw error;
+      } finally {
+        pendingRenames.current.delete(request);
+      }
     }
   }
   async function create(directory: string) {

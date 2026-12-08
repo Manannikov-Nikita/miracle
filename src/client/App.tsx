@@ -2,6 +2,7 @@ import {
   Fragment,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -82,6 +83,7 @@ import { useNotebookTabs } from "./jupyter/useNotebookTabs";
 import { JupyterProjectSync } from "./jupyter/JupyterProjectSync";
 import { applyJupyterDirectoryRename, JupyterDirectory, type JupyterDirectoryCache } from "./jupyter/JupyterDirectory";
 import { NotebookPane } from "./jupyter/NotebookPane";
+import { isNotebookSaveShortcut, saveNotebookFromKey } from "./jupyter/notebook-shortcuts";
 import { JupyterNotebookRenameDialog } from "./jupyter/JupyterNotebookRenameDialog";
 import { CanvasWorkspaceProvider, type CanvasWorkspace } from "./canvas-workspace";
 import {
@@ -394,6 +396,28 @@ export default function App() {
   });
   const { mode: paneMode, focusedPane } = paneView;
   const visiblePanes = orderedPanes(paneView);
+  const saveNotebookShortcut = useEffectEvent((event: KeyboardEvent) => {
+    if (!isNotebookSaveShortcut(event)) return;
+    const target = event.target instanceof Element ? event.target : document.activeElement;
+    // Notebook content handles its own capture phase, including editor and output keys.
+    if (!target || target.closest(".jupyter-notebook, [inert], [hidden]")) return;
+    if (document.querySelector('[role="dialog"]:not([data-state="closed"]), [role="alertdialog"], [role="menu"][data-state="open"], [role="listbox"][data-state="open"]')) return;
+    const tabPath = target.closest<HTMLElement>("[data-notebook-path]")?.dataset.notebookPath;
+    if (tabPath) {
+      saveNotebookFromKey(event, () => notebooks.editors.get(tabPath)?.save());
+      return;
+    }
+    if (target.closest('form, input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], .query-tab')) return;
+    const owner = target.closest<HTMLElement>(".pane-host")?.dataset.pane ?? focusedPane ?? visiblePanes[0];
+    const column = owner === "sql" ? 0 : owner === "secondary" ? 1 : undefined;
+    if (column === undefined || !visiblePanes.includes(editorPanes[column]) || !notebookActive(column)) return;
+    const path = selectedNotebook[column];
+    if (path) saveNotebookFromKey(event, () => notebooks.editors.get(path)?.save());
+  });
+  useLayoutEffect(() => {
+    window.addEventListener("keydown", saveNotebookShortcut, true);
+    return () => window.removeEventListener("keydown", saveNotebookShortcut, true);
+  }, []);
   const canvases = useCanvasTabs(workspaceId, paneView, setPaneView, selectCreatedInColumn);
   const sqlExplorer = useRef<SqlExplorerEditor | null>(null);
   const registerSqlExplorer = useCallback((editor: SqlExplorerEditor | null) => {

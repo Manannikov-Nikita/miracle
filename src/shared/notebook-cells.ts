@@ -1,7 +1,26 @@
-import type { JupyterCell } from "./jupyter.js";
+import type { JupyterCell, JupyterNotebook } from "./jupyter.js";
+import { jsonValuesEqual } from "./json-values.js";
 
 export const sourceText = (source: JupyterCell["source"]) =>
   Array.isArray(source) ? source.join("") : source;
+
+// Jupyter derives code-cell trust from its signature when reading the file.
+// Compare the saved nbformat fields independently of that flag and JSON key order.
+function savedCell(cell: JupyterCell) {
+  const metadata = cell.cell_type === "code" && typeof cell.metadata?.trusted === "boolean"
+    ? { ...cell.metadata, trusted: undefined }
+    : cell.metadata;
+  return { ...cell, source: sourceText(cell.source), metadata };
+}
+
+export function notebookContentsEqual(a: JupyterNotebook | null, b: JupyterNotebook | null) {
+  if (a === b) return true;
+  if (!a || !b || a.cells.length !== b.cells.length) return false;
+  const { cells: left, ...leftHeader } = a;
+  const { cells: right, ...rightHeader } = b;
+  return jsonValuesEqual(leftHeader, rightHeader) &&
+    left.every((cell, index) => jsonValuesEqual(savedCell(cell), savedCell(right[index])));
+}
 
 export function clearCellOutput(cell: JupyterCell): JupyterCell {
   return cell.cell_type === "code"

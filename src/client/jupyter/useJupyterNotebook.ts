@@ -23,6 +23,7 @@ import {
   mergedCell,
   splitNotebookCell,
   refreshedCellKeys,
+  notebookContentsEqual,
   newCell,
 } from "../../shared/notebook-cells";
 
@@ -42,6 +43,14 @@ type NotebookRun = {
   interrupt: Promise<boolean> | null;
   restart?: Promise<boolean>;
 };
+type NotebookWrite = {
+  path: string;
+  eventRevision?: string;
+  done: Promise<boolean>;
+  queued?: Promise<boolean>;
+};
+type SaveStatus = "saved" | "pending" | "saving" | "error";
+const AUTOSAVE_DELAY_MS = 850;
 
 function post(body: unknown): RequestInit {
   return { method: "POST", body: JSON.stringify(body) };
@@ -116,6 +125,12 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
       document: initial ?? null,
       savedContent: initial?.content ?? null,
       verifyRenamedContent: false,
+      checkingRemote: false,
+      remoteConflict: false,
+      write: null as NotebookWrite | null,
+      rename: null as Promise<JupyterNotebookRename> | null,
+      writeEchoes: new Set<string>(),
+      unconfirmedWrite: null as JupyterNotebookModel | null,
       version: 0,
       keys: initial?.content.cells.map<string>(() => crypto.randomUUID()) ?? [],
       openingPath: null as string | null,
@@ -153,6 +168,10 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
   function replaceDocument(doc: JupyterNotebookModel | null) {
     scope.version++;
     scope.verifyRenamedContent = false;
+    scope.remoteConflict = false;
+    scope.writeEchoes.clear();
+    scope.unconfirmedWrite = null;
+    setSaveError("");
     scope.keys =
       doc && scope.document?.path === doc.path
         ? refreshedCellKeys(
@@ -176,10 +195,17 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     message: string;
   } | null>(null);
   const [revision, setRevision] = useState(0);
-  const [checkRemote, setCheckRemote] = useState<{
+  const [saving, setSaving] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const [checkRemote, renderCheckRemote] = useState<{
     id: string;
     path: string;
   } | null>(null);
+  function setCheckRemote(check: { id: string; path: string } | null) {
+    scope.checkingRemote = check !== null;
+    renderCheckRemote(check);
+  }
   const [remoteNotice, setRemoteNotice] = useState("");
   const localEditVersion = useRef(0);
   const operation = useRef<symbol | null>(null);
@@ -191,6 +217,9 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     operation.current = null;
     setBusy("");
     setFailure(null);
+    setSaving(false);
+    setRenaming(false);
+    setSaveError("");
     setRemoteNotice("");
     setCheckRemote(null);
     renderDocument(scope.document);
@@ -229,14 +258,23 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
   // A command already captured by a shortcut or pending kernel request can run
   // before React renders the lock received on the event stream.
   function agentEditing() {
-    return !!findAgentWork(currentAgentWork(project), target);
+    const doc = scope.document;
+    return (
+      !!doc &&
+      !!findAgentWork(currentAgentWork(project), {
+        kind: "notebook",
+        connectionId,
+        id: doc.path,
+      })
+    );
   }
   useEffect(() => {
     if (
       !checkRemote ||
       connection?.id !== checkRemote.id ||
       path !== checkRemote.path ||
-      busy
+      busy ||
+      saving
     )
       return;
     const controller = new AbortController();
@@ -244,15 +282,45 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     const editVersion = localEditVersion.current;
     void readNotebook(base, path, signal)
       .then((model) => {
-        if (signal.aborted || version !== scope.version || scope.document?.path !== path) return;
-        setCheckRemote(null);
         if (
-          (model.last_modified === lastModified || scope.verifyRenamedContent) &&
-          JSON.stringify(model.content) === JSON.stringify(scope.savedContent)
+          signal.aborted ||
+          version !== scope.version ||
+          scope.document?.path !== path
+        )
+          return;
+        setCheckRemote(null);
+        const attempted = scope.unconfirmedWrite;
+        if (
+          attempted?.path === path &&
+          model.path === path &&
+          notebookContentsEqual(model.content, attempted.content)
         ) {
+          // A lost HTTP acknowledgement may follow a committed remote write.
+          // Only the confirmed snapshot becomes clean. Keep intervening edits.
+          scope.unconfirmedWrite = null;
+          scope.remoteConflict = false;
+          scope.verifyRenamedContent = false;
+          setSavedContent(attempted.content);
+          setDocument({
+            ...scope.document,
+            last_modified: model.last_modified,
+          });
+          setSaveError("");
+          setRemoteNotice("");
+          return;
+        }
+        if (
+          (model.last_modified === lastModified ||
+            scope.verifyRenamedContent) &&
+          notebookContentsEqual(model.content, scope.savedContent)
+        ) {
+          scope.remoteConflict = false;
           if (scope.verifyRenamedContent) {
             scope.verifyRenamedContent = false;
-            setDocument({ ...scope.document, last_modified: model.last_modified });
+            setDocument({
+              ...scope.document,
+              last_modified: model.last_modified,
+            });
           }
           setRemoteNotice("");
         } else if (
@@ -261,6 +329,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
           operation.current ||
           editVersion !== localEditVersion.current
         ) {
+          scope.remoteConflict = true;
           setRemoteNotice(
             scope.verifyRenamedContent
               ? "Содержимое переименованного ноутбука изменилось на сервере. Загрузите серверную версию перед сохранением."
@@ -281,20 +350,46 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
         );
       });
     return () => controller.abort();
-  }, [checkRemote, connection?.id, path, lastModified, base, dirty, busy]);
+  }, [
+    checkRemote,
+    connection?.id,
+    path,
+    lastModified,
+    base,
+    dirty,
+    busy,
+    saving,
+  ]);
 
   function onRemoteChange(id: string, change?: JupyterNotebookChange) {
     if (connection?.id !== id) return;
-    if (!change || change.created || change.deleted) setRevision((current) => current + 1);
+    if (!change || change.created || change.deleted)
+      setRevision((current) => current + 1);
     const openPath = scope.openingPath ?? scope.document?.path;
     if (change?.deleted && openPath === change.path) {
       setCheckRemote(null);
-      if (scope.document?.path === openPath) setDocument({ ...scope.document, writable: false });
-      setRemoteNotice("Ноутбук удалён на сервере. Содержимое открытой вкладки сохранено в редакторе.");
+      if (scope.document?.path === openPath)
+        setDocument({ ...scope.document, writable: false });
+      setRemoteNotice(
+        "Ноутбук удалён на сервере. Содержимое открытой вкладки сохранено в редакторе.",
+      );
       return;
     }
-    if (openPath && (!change || change.path === openPath))
-      setCheckRemote({ id, path: openPath });
+    if (!openPath || (change && change.path !== openPath)) return;
+    if (change?.lastModified && !change.created) {
+      if (
+        scope.writeEchoes.delete(
+          JSON.stringify([openPath, change.lastModified]),
+        )
+      )
+        return;
+      if (scope.write?.path === openPath) {
+        // The server normally broadcasts our PUT before HTTP acknowledges it.
+        scope.write.eventRevision = change.lastModified;
+        return;
+      }
+    }
+    setCheckRemote({ id, path: openPath });
   }
 
   function followRename(change: JupyterNotebookRename) {
@@ -302,20 +397,21 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     if (!doc || doc.path !== change.previousPath) return false;
     // A native rename normally preserves the mtime. If it changed, another
     // writer may have saved between the metadata check and the move.
-    scope.verifyRenamedContent ||= doc.last_modified !== change.previousLastModified ||
+    scope.verifyRenamedContent ||=
+      doc.last_modified !== change.previousLastModified ||
       doc.last_modified !== change.lastModified;
     setDocument({
       ...doc,
       name: change.name,
       path: change.path,
     });
-    setCheckRemote((pending) => scope.verifyRenamedContent || pending
-      ? { id: connectionId, path: change.path }
-      : null);
+    if (scope.verifyRenamedContent || scope.checkingRemote)
+      setCheckRemote({ id: connectionId, path: change.path });
     return true;
   }
 
   async function reloadRemote() {
+    if (scope.write) await scope.write.done;
     const document = currentDocument(false);
     if (
       !document ||
@@ -346,14 +442,23 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
 
-  function mayReplace() {
-    return (
-      !scope.document ||
-      scope.document.content === scope.savedContent ||
-      window.confirm(
-        "В ноутбуке есть несохранённые изменения. Закрыть его без сохранения?",
-      )
-    );
+  async function flushBeforeReplace() {
+    while (
+      scope.active &&
+      scope.document &&
+      scope.document.content !== scope.savedContent
+    ) {
+      if (!(await save())) {
+        return (
+          scope.active &&
+          window.confirm(
+            "Не удалось сохранить ноутбук. Закрыть его без сохранения изменений?",
+          )
+        );
+      }
+      // Input and kernel results can arrive during an earlier PUT.
+    }
+    return scope.active;
   }
 
   async function perform(
@@ -497,7 +602,8 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
   }
 
   async function closeNotebook() {
-    if (!currentDocument(false) || !mayReplace()) return false;
+    if (!currentDocument(false)) return false;
+    if (!(await flushBeforeReplace())) return false;
     return perform("close", async () => {
       await releaseKernel();
       if (!scope.active) return;
@@ -515,8 +621,8 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     initial?: JupyterNotebookModel,
   ) {
     if (!connection || operation.current) return false;
-    if (!create && document?.path === path) return true;
-    if (!mayReplace()) return false;
+    if (!create && scope.document?.path === path) return true;
+    if (scope.document && !(await flushBeforeReplace())) return false;
     scope.openingPath = create ? null : path;
     setCheckRemote(null);
     return perform(create ? "create" : "open", async () => {
@@ -801,7 +907,8 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
           };
           const updated = { ...content, metadata, cells };
           setDocument({ ...current, content: updated });
-          if (current.writable === false) setSavedContent(updated);
+          if (current.writable === false && content === scope.savedContent)
+            setSavedContent(updated);
           if (run.stopped) return false;
           if (kind === "runAll" && jupyterExecutionFailed(result)) {
             throw new Error(
@@ -884,43 +991,171 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     });
   }
 
-  async function save() {
-    const document = currentDocument();
-    if (!document || document.writable === false || operation.current)
-      return false;
-    if (scope.verifyRenamedContent) return false;
-    if (document.content === scope.savedContent) return true;
-    return perform("save", async () => {
-      const result = await api<{ lastModified: string }>(base + "/contents", {
+  // Contents writes use the notebook revision independently of kernel requests.
+  // An execute or run-all ticket can keep working while this snapshot is saved.
+  function writableSnapshot() {
+    if (
+      scope.rename ||
+      scope.verifyRenamedContent ||
+      scope.remoteConflict ||
+      scope.checkingRemote
+    )
+      return null;
+    return currentDocument(true, scope.run?.ticket);
+  }
+
+  async function save(): Promise<boolean> {
+    if (scope.rename) await scope.rename.catch(() => {});
+    const snapshot = writableSnapshot();
+    if (!snapshot) return false;
+    if (scope.write) {
+      // Multiple explicit saves join this write and flush only the latest draft.
+      const current = scope.write;
+      current.queued ??= current.done.then((ok) => ok && save());
+      return current.queued;
+    }
+    if (snapshot.content === scope.savedContent) return true;
+    setSaving(true);
+    setSaveError("");
+    const write: NotebookWrite = {
+      path: snapshot.path,
+      done: api<{ lastModified: string }>(base + "/contents", {
         method: "PUT",
         body: JSON.stringify({
-          path: document.path,
-          content: document.content,
-          expectedLastModified: document.last_modified,
+          path: snapshot.path,
+          content: snapshot.content,
+          expectedLastModified: snapshot.last_modified,
         }),
-      });
-      if (!scope.active) return;
-      setSavedContent(document.content);
-      if (scope.document?.path === document.path && !scope.verifyRenamedContent) {
-        setDocument({ ...document, last_modified: result.lastModified });
-      } else if (scope.document) {
-        setCheckRemote({ id: connectionId, path: scope.document.path });
-      }
-    });
+      })
+        .then((result) => {
+          if (!scope.active || scope.version !== version || !scope.document)
+            return false;
+          if (!result.lastModified)
+            throw new Error(
+              "Jupyter не подтвердил версию сохранённого ноутбука.",
+            );
+          scope.unconfirmedWrite = null;
+          setSavedContent(snapshot.content);
+          const current = scope.document;
+          if (current.path === snapshot.path && !scope.verifyRenamedContent) {
+            // Edits and execution output received during the PUT belong to the
+            // next write. Adopt only the revision from this response.
+            setDocument({ ...current, last_modified: result.lastModified });
+            if (write.eventRevision !== result.lastModified) {
+              // A disconnected event stream can miss echoes indefinitely.
+              if (scope.writeEchoes.size === 32)
+                scope.writeEchoes.delete(
+                  scope.writeEchoes.values().next().value!,
+                );
+              scope.writeEchoes.add(
+                JSON.stringify([current.path, result.lastModified]),
+              );
+              if (write.eventRevision)
+                setCheckRemote({ id: connectionId, path: current.path });
+            }
+          } else {
+            scope.verifyRenamedContent = true;
+            setCheckRemote({ id: connectionId, path: current.path });
+          }
+          return true;
+        })
+        .catch((error: unknown) => {
+          if (scope.active && scope.version === version && scope.document) {
+            const conflict = (error as { status?: number })?.status === 409;
+            // A revision rejection definitively excludes this PUT. An earlier
+            // network failure may still correspond to the version now on disk.
+            if (!conflict || !scope.unconfirmedWrite)
+              scope.unconfirmedWrite = snapshot;
+            setSaveError(
+              error instanceof Error ? error.message : String(error),
+            );
+            if (conflict || write.eventRevision) {
+              scope.remoteConflict = true;
+              setCheckRemote({ id: connectionId, path: scope.document.path });
+            }
+          }
+          return false;
+        })
+        .finally(() => {
+          if (scope.write === write) scope.write = null;
+          if (scope.active) setSaving(false);
+        }),
+    };
+    scope.write = write;
+    return write.done;
   }
+
+  function withRename(
+    path: string,
+    send: (revision: string) => Promise<JupyterNotebookRename>,
+  ) {
+    if (scope.rename)
+      throw new Error("Переименование ноутбука уже выполняется.");
+    setRenaming(true);
+    async function move() {
+      if (scope.write) await scope.write.done;
+      const current = scope.document;
+      if (!scope.active || current?.path !== path)
+        throw new Error("Ноутбук уже закрыт или переименован.");
+      return send(current.last_modified);
+    }
+    scope.rename = move().finally(() => {
+      scope.rename = null;
+      if (scope.active) setRenaming(false);
+    });
+    return scope.rename;
+  }
+  const canSave = !renaming && !!writableSnapshot();
+  const persistenceError =
+    saveError ||
+    (dirty && (scope.remoteConflict || scope.verifyRenamedContent)
+      ? remoteNotice
+      : "");
+  const status: SaveStatus = saving
+    ? "saving"
+    : persistenceError
+      ? "error"
+      : dirty
+        ? "pending"
+        : "saved";
+  const firstUnsavedAt = useRef<number | null>(null);
+  useEffect(() => {
+    if (!dirty) {
+      firstUnsavedAt.current = null;
+      return;
+    }
+    firstUnsavedAt.current ??= Date.now();
+    if (!canSave || saving || saveError) return;
+    const remaining = Math.max(0, firstUnsavedAt.current + 8_000 - Date.now());
+    const timer = window.setTimeout(
+      () => {
+        firstUnsavedAt.current = null;
+        void save();
+      },
+      Math.min(AUTOSAVE_DELAY_MS, remaining),
+    );
+    return () => window.clearTimeout(timer);
+  }, [scope, path, document?.content, dirty, saving, saveError, canSave]);
 
   return {
     connection,
     document,
     busy: transport.busy || busy,
     agentWork,
-    error: transport.failure?.message ?? failure?.message ?? "",
-    errorKind: transport.failure?.kind ?? failure?.kind,
+    error: transport.failure?.message ?? failure?.message ?? saveError,
+    errorKind:
+      transport.failure?.kind ??
+      failure?.kind ??
+      (saveError ? "save" : undefined),
+    saveStatus: status,
+    saveError: persistenceError,
+    canSave,
     dirty,
     revision,
     remoteNotice,
     onRemoteChange,
     followRename,
+    withRename,
     reloadRemote,
     kernelName,
     kernelGeneration,
@@ -928,7 +1163,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     runningCell,
     interrupting,
     connectionStatus: () => ({
-      busy: !!operation.current,
+      busy: !!operation.current || !!scope.write || !!scope.rename,
       dirtyPath:
         scope.document && scope.document.content !== scope.savedContent
           ? scope.document.path

@@ -73,6 +73,18 @@
   gap: 2px;
   margin-left: auto;
 }
+.jupyter-save-status {
+  gap: 12px;
+  white-space: nowrap;
+}
+.jupyter-save-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.jupyter-save-status [data-error] {
+  color: var(--danger);
+}
 .jupyter-kernel-list {
   max-height: min(45vh, 360px);
   overflow: auto;

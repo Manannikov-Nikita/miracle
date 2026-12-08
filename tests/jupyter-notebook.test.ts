@@ -93,6 +93,7 @@ describe("remote notebook lifecycle", () => {
   });
   afterEach(async () => {
     await act(async () => root.unmount());
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -134,6 +135,392 @@ describe("remote notebook lifecycle", () => {
   };
   const executions = () =>
     call.mock.calls.filter(([url]) => url.endsWith("/execute"));
+
+  it("debounces editing, keeps the editor writable during a PUT and serializes repeated Save commands", async () => {
+    await open();
+    vi.useFakeTimers();
+    const first = deferred<{ lastModified: string }>(),
+      second = deferred<{ lastModified: string }>();
+    call
+      .mockClear()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    await act(async () => state.editCell(0, "part"));
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    await act(async () => state.editCell(0, "first draft"));
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    expect(call).not.toHaveBeenCalled();
+    expect(state.saveStatus).toBe("pending");
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    expect(state.saveStatus).toBe("saving");
+    expect(state.busy).toBe("");
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(await state.disconnect()).toBe(false);
+    let saves!: Promise<boolean[]>;
+    await act(async () => {
+      state.editCell(0, "second draft");
+      saves = Promise.all([state.save(), state.save()]);
+      state.onRemoteChange("c1", { path: model.path, lastModified: "ack1" });
+    });
+    expect(call).toHaveBeenCalledTimes(1);
+    await act(async () => first.resolve({ lastModified: "ack1" }));
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(
+      call.mock.calls.map(([, options]) => {
+        const request = JSON.parse(String(options?.body));
+        return [
+          options?.method,
+          request.content.cells[0].source,
+          request.expectedLastModified,
+        ];
+      }),
+    ).toEqual([
+      ["PUT", "first draft", model.last_modified],
+      ["PUT", "second draft", "ack1"],
+    ]);
+    expect(state.document?.content.cells[0].source).toBe("second draft");
+    await act(async () => {
+      second.resolve({ lastModified: "ack2" });
+      expect(await saves).toEqual([true, true]);
+    });
+    await act(async () => {
+      state.onRemoteChange("c1", { path: model.path, lastModified: "ack2" });
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(state.saveStatus).toBe("saved");
+    expect(state.dirty).toBe(false);
+  });
+
+  it.each(["automatic", "explicit"])(
+    "checkpoints a long Run All with %s Save and persists the final error output on reopen",
+    async (mode) => {
+      await open(batchNotebook);
+      vi.useFakeTimers();
+      const pending = deferred<unknown>();
+      let stored = batchNotebook,
+        modified = model.last_modified,
+        writes = 0,
+        executions = 0;
+      call.mockImplementation(async (url, options) => {
+        if (options?.method === "PUT") {
+          const request = JSON.parse(String(options.body));
+          expect(request.expectedLastModified).toBe(modified);
+          stored = request.content;
+          modified = "revision-" + ++writes;
+          return { lastModified: modified };
+        }
+        if (url.endsWith("/kernels")) return { id: "running" };
+        if (url.endsWith("/execute"))
+          return ++executions === 1
+            ? { executionCount: 1, outputs: png }
+            : pending.promise;
+        if (url.includes("/contents?"))
+          return { ...model, content: stored, last_modified: modified };
+        return {};
+      });
+      let run!: Promise<boolean>;
+      await act(async () => {
+        run = state.runAllCells();
+      });
+      expect(state.runningCell).toBe(3);
+      expect(state.canSave).toBe(true);
+      await act(async () => {
+        if (mode === "explicit") expect(await state.save()).toBe(true);
+        else await vi.advanceTimersByTimeAsync(1_500);
+      });
+      expect(writes).toBe(1);
+      expect(stored.cells[1]).toMatchObject({
+        outputs: png,
+        execution_count: 1,
+      });
+      expect(state.busy).toBe("runAll");
+      const outputs = [
+        {
+          output_type: "error",
+          ename: "TypeError",
+          evalue: "bad",
+          traceback: ["line 1"],
+        },
+      ];
+      await act(async () => {
+        pending.resolve({ status: "error", executionCount: 2, outputs });
+        expect(await run).toBe(false);
+      });
+      await act(async () => vi.advanceTimersByTimeAsync(1_500));
+      expect(writes).toBe(2);
+      expect(state.errorKind).toBe("runAll");
+      expect(state.saveStatus).toBe("saved");
+      await act(async () => {
+        expect(await state.closeNotebook()).toBe(true);
+      });
+      await act(async () => {
+        expect(await state.openNotebook(model.path)).toBe(true);
+      });
+      expect(state.document?.content.cells[1]).toMatchObject({
+        outputs: png,
+        execution_count: 1,
+      });
+      expect(state.document?.content.cells[3]).toMatchObject({
+        outputs,
+        execution_count: 2,
+      });
+    },
+  );
+
+  it("retains a conflicting draft without retrying autosave until the server version is explicitly reloaded", async () => {
+    await open();
+    vi.useFakeTimers();
+    const remote = {
+      ...model,
+      last_modified: "new",
+      content: {
+        ...notebook,
+        cells: notebook.cells.map((cell) => ({
+          ...cell,
+          source: "another writer",
+        })),
+      },
+    };
+    call
+      .mockClear()
+      .mockRejectedValueOnce(
+        Object.assign(new Error("Конфликт версий"), { status: 409 }),
+      )
+      .mockResolvedValue(remote);
+    await act(async () => state.editCell(0, "draft"));
+    await act(async () => vi.advanceTimersByTimeAsync(2_000));
+    expect(state.document?.content.cells[0].source).toBe("draft");
+    expect(state.saveStatus).toBe("error");
+    expect(state.canSave).toBe(false);
+    await act(async () => {
+      state.editCell(0, "another draft");
+      expect(await state.save()).toBe(false);
+      await vi.advanceTimersByTimeAsync(20_000);
+    });
+    expect(
+      call.mock.calls.filter(([, init]) => init?.method === "PUT"),
+    ).toHaveLength(1);
+    await act(async () => {
+      await state.reloadRemote();
+    });
+    expect(state.document?.content.cells[0].source).toBe("another writer");
+    expect(state.saveStatus).toBe("saved");
+  });
+
+  it("saves continuous typing periodically and flushes the latest edit before closing", async () => {
+    await open();
+    vi.useFakeTimers();
+    call.mockClear().mockResolvedValue({ lastModified: "next" });
+    for (let i = 0; i < 22; i++) {
+      await act(async () => state.editCell(0, "typing " + i));
+      await act(async () => vi.advanceTimersByTimeAsync(400));
+    }
+    expect(
+      call.mock.calls.filter(([, init]) => init?.method === "PUT"),
+    ).toHaveLength(1);
+    await act(async () => {
+      expect(await state.closeNotebook()).toBe(true);
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(2_000));
+    expect(
+      call.mock.calls.filter(([, init]) => init?.method === "PUT"),
+    ).toHaveLength(2);
+    expect(
+      JSON.parse(String(call.mock.lastCall?.[1]?.body)).content.cells[0].source,
+    ).toBe("typing 21");
+    expect(window.confirm).not.toHaveBeenCalled();
+  });
+
+  it("flushes edits made while closing waits for a previous save, and keeps the tab on a refused discard", async () => {
+    await open();
+    const first = deferred<{ lastModified: string }>();
+    call
+      .mockClear()
+      .mockReturnValueOnce(first.promise)
+      .mockRejectedValueOnce(new Error("offline"));
+    vi.mocked(window.confirm).mockReturnValueOnce(false);
+    await act(async () => state.editCell(0, "first"));
+    let close!: Promise<boolean>;
+    await act(async () => {
+      close = state.closeNotebook();
+    });
+    await act(async () => state.editCell(0, "newer"));
+    await act(async () => {
+      first.resolve({ lastModified: "written" });
+      expect(await close).toBe(false);
+    });
+    expect(state.document?.content.cells[0].source).toBe("newer");
+    expect(state.dirty).toBe(true);
+    expect(state.saveStatus).toBe("error");
+    expect(JSON.parse(String(call.mock.lastCall?.[1]?.body))).toMatchObject({
+      expectedLastModified: "written",
+      content: { cells: [{ source: "newer" }, {}] },
+    });
+  });
+
+  it("recognizes a committed save after a lost response without discarding subsequent edits", async () => {
+    await open();
+    vi.useFakeTimers();
+    await act(async () => state.editCell(0, "sent"));
+    const server = {
+      ...model,
+      content: state.document!.content,
+      last_modified: "committed",
+    };
+    const reply = Promise.withResolvers<never>();
+    call
+      .mockClear()
+      .mockReturnValueOnce(reply.promise)
+      .mockResolvedValueOnce(server)
+      .mockResolvedValueOnce({ lastModified: "last" });
+    let saved!: Promise<boolean>;
+    await act(async () => {
+      saved = state.save();
+    });
+    await act(async () => {
+      state.editCell(0, "newer");
+      state.onRemoteChange("c1", {
+        path: model.path,
+        lastModified: "committed",
+      });
+      reply.reject(new Error("offline"));
+      await saved;
+    });
+    expect(state.saveStatus).toBe("pending");
+    expect(state.document?.content.cells[0].source).toBe("newer");
+    await act(async () => vi.advanceTimersByTimeAsync(1_500));
+    expect(
+      JSON.parse(String(call.mock.lastCall?.[1]?.body)).expectedLastModified,
+    ).toBe("committed");
+    expect(state.saveStatus).toBe("saved");
+  });
+
+  it("reconciles an earlier lost PUT when the retry of a newer draft conflicts without any project event", async () => {
+    await open();
+    vi.useFakeTimers();
+    await act(async () => state.editCell(0, "A"));
+    const stored = {
+      ...model,
+      content: state.document!.content,
+      last_modified: "t2",
+    };
+    const first = Promise.withResolvers<never>();
+    call
+      .mockClear()
+      .mockReturnValueOnce(first.promise)
+      .mockRejectedValueOnce(
+        Object.assign(new Error("conflict"), { status: 409 }),
+      )
+      .mockResolvedValueOnce(stored)
+      .mockResolvedValueOnce({ lastModified: "t3" });
+    let task!: Promise<boolean>;
+    await act(async () => {
+      task = state.save();
+    });
+    await act(async () => {
+      state.editCell(0, "B");
+      first.reject(new Error("offline"));
+      await task;
+    });
+    await act(async () => {
+      await state.save();
+    });
+    expect(state.saveStatus).toBe("pending");
+    expect(state.document?.content.cells[0].source).toBe("B");
+    await act(async () => vi.advanceTimersByTimeAsync(1_500));
+    const puts = call.mock.calls.filter(([, init]) => init?.method === "PUT");
+    expect(
+      puts.map(([, init]) => {
+        const request = JSON.parse(String(init?.body));
+        return [request.content.cells[0].source, request.expectedLastModified];
+      }),
+    ).toEqual([
+      ["A", model.last_modified],
+      ["B", model.last_modified],
+      ["B", "t2"],
+    ]);
+    expect(state.saveStatus).toBe("saved");
+  });
+
+  it("serializes rename with in-flight autosave and directs a queued Save to the renamed notebook", async () => {
+    await open();
+    vi.useFakeTimers();
+    const first = deferred<{ lastModified: string }>(),
+      patched = deferred<void>();
+    call
+      .mockClear()
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce({ lastModified: "t3" });
+    await act(async () => state.editCell(0, "A"));
+    await act(async () => vi.advanceTimersByTimeAsync(1_500));
+    const send = vi.fn(async (revision: string) => {
+      await patched.promise;
+      const change = {
+        previousPath: model.path,
+        previousLastModified: revision,
+        name: "next.ipynb",
+        path: "data/next.ipynb",
+        lastModified: revision,
+      };
+      state.followRename(change);
+      return change;
+    });
+    let done!: Promise<boolean>;
+    await act(async () => {
+      void state.withRename(model.path, send);
+      state.editCell(0, "B");
+      done = state.save();
+    });
+    expect(send).not.toHaveBeenCalled();
+    await act(async () => first.resolve({ lastModified: "t2" }));
+    expect(send).toHaveBeenCalledExactlyOnceWith("t2");
+    expect(call).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      patched.resolve();
+      expect(await done).toBe(true);
+    });
+    expect(JSON.parse(String(call.mock.lastCall?.[1]?.body))).toMatchObject({
+      path: "data/next.ipynb",
+      expectedLastModified: "t2",
+      content: { cells: [{ source: "B" }, {}] },
+    });
+    expect(state.saveStatus).toBe("saved");
+  });
+
+  it("suspends a pending autosave while an agent holds the notebook and resumes after checking its revision", async () => {
+    await open();
+    vi.useFakeTimers();
+    call
+      .mockClear()
+      .mockResolvedValueOnce(model)
+      .mockResolvedValueOnce({ lastModified: "saved" });
+    await act(async () => state.editCell(0, "draft"));
+    const target = { kind: "notebook", connectionId: "c1", id: model.path };
+    await act(async () =>
+      project.emit({
+        id: 1,
+        type: "agent.work",
+        data: {
+          locks: [{ target, chatId: "c", turnId: "t", startedAt: "now" }],
+        },
+      }),
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(12_000));
+    expect(call).not.toHaveBeenCalled();
+    expect(state.canSave).toBe(false);
+    await act(async () =>
+      project.emit({ id: 2, type: "agent.work", data: { locks: [] } }),
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(1_500));
+    expect(
+      call.mock.calls.map(([url, opts]) => [url, opts?.method ?? "GET"]),
+    ).toEqual([
+      [base + "/contents?path=" + encodeURIComponent(model.path), "GET"],
+      [base + "/contents", "PUT"],
+    ]);
+    expect(state.saveStatus).toBe("saved");
+  });
 
   it("runs only code in order on one kernel and updates results as each reply arrives", async () => {
     await open(batchNotebook);

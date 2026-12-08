@@ -119,15 +119,13 @@ export function NotebookKernelToolbar({
           )}
           <IconButton
             label="Сохранить ноутбук"
-            disabled={
-              !!busy ||
-              !!workspace.agentWork ||
-              !workspace.dirty ||
-              document.writable === false
-            }
+            title={workspace.saveStatus === "error" && workspace.canSave
+              ? "Повторить сохранение в Jupyter (⌘S / Ctrl+S)"
+              : "Сохранить в Jupyter (⌘S / Ctrl+S)"}
+            disabled={!workspace.canSave || !workspace.dirty}
             onClick={() => void workspace.save()}
           >
-            {busy === "save" ? <Spinner /> : <FloppyDisk size={16} />}
+            {workspace.saveStatus === "saving" ? <Spinner /> : <FloppyDisk size={16} />}
           </IconButton>
           <IconButton label="Сочетания клавиш ноутбука" onClick={onHelp}>
             <Keyboard size={16} />
@@ -213,5 +211,38 @@ export function NotebookKernelToolbar({
         )}
       </Modal>
     </>
+  );
+}
+
+export function NotebookSaveStatus({ workspace }: { workspace: NotebookWorkspace }) {
+  const { connection, document, dirty, canSave, saveStatus, saveError } = workspace;
+  if (!connection || !document) return null;
+  const labels = {
+    saved: "Сохранено в Jupyter",
+    pending: "Ожидает сохранения",
+    saving: "Сохраняется в Jupyter…",
+    error: "Ошибка сохранения",
+  };
+  let label = labels[saveStatus];
+  let description = "Изменения ячеек и результаты выполнения автоматически сохраняются в этот файл на сервере Jupyter.";
+  if (document.writable === false) {
+    label = dirty ? "Только чтение · есть изменения" : "Только чтение";
+    description = "Этот файл доступен только для чтения.";
+  } else if (saveStatus === "pending" && !canSave) {
+    label = "Сохранение приостановлено";
+  }
+  return (
+    <footer className="editor-status jupyter-save-status">
+      <span className="jupyter-save-path" title={connection.host + " · " + document.path}>
+        {document.path}
+      </span>
+      <span
+        role="status"
+        data-error={saveStatus === "error" || undefined}
+        title={saveError || description}
+      >
+        {label}
+      </span>
+    </footer>
   );
 }

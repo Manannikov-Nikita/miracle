@@ -3,7 +3,9 @@ import { describe, expect, it, vi } from "vitest";
 import { BOARD_IMAGE_MAX_BYTES } from "../src/shared/board-images";
 import { validateCanvasInsertion } from "../src/client/board/presentation-model";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createElement } from "react";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { JSDOM } from "jsdom";
 import {
   NotebookOutputs,
   OutputList,
@@ -40,6 +42,56 @@ const figure = {
   data: [{ type: "bar", x: ["A"], y: [3] }],
   layout: { title: { text: "Sales" } },
 };
+it("catches Save inside a focused Plotly frame and routes it only to its own notebook", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const save = vi.fn();
+  const { PlotlyOutput } = await import("../src/client/jupyter/PlotlyOutput");
+  let chart: JSDOM | undefined, receivingPort: MessagePort | undefined;
+  try {
+    await act(async () => root.render(createElement(PlotlyOutput, { figure, onSave: save })));
+    const frame = host.querySelector("iframe")!;
+    chart = new JSDOM(frame.srcdoc, {
+      runScripts: "dangerously",
+      beforeParse(child) {
+        Object.defineProperty(child, "MessageChannel", { value: MessageChannel });
+        Object.defineProperty(child, "parent", { value: {
+          postMessage(data: unknown, _origin: string, ports: MessagePort[]) {
+            receivingPort = ports[0];
+            window.dispatchEvent(Object.assign(new Event("message"), { data, source: frame.contentWindow, ports }));
+          },
+        } });
+      },
+    });
+    const press = (options?: KeyboardEventInit) => {
+      const event = new chart!.window.KeyboardEvent("keydown", {
+        key: "ы", code: "KeyS", metaKey: true, cancelable: true, ...options,
+      });
+      chart!.window.dispatchEvent(event);
+      return event;
+    };
+    frame.focus();
+    expect(press({ shiftKey: true }).defaultPrevented).toBe(false);
+    expect(press({ repeat: true }).defaultPrevented).toBe(true);
+    expect(press().defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    frame.blur();
+    const nextMessage = new Promise<void>((resolve) =>
+      receivingPort!.addEventListener("message", () => resolve(), { once: true }),
+    );
+    press();
+    await nextMessage;
+    expect(save).toHaveBeenCalledTimes(1);
+    await act(async () => root.render(createElement(PlotlyOutput, { figure })));
+    expect(host.querySelector("iframe")!.srcdoc).not.toContain("save-notebook");
+  } finally {
+    chart?.window.close();
+    await act(async () => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
 const dataFrame =
   '<div><table class="dataframe"><thead><tr><th></th><th>score</th></tr></thead><tbody><tr><th>0</th><td>12 &amp; 15</td></tr></tbody></table><p>1 rows × 1 columns</p></div>';
 const outputs = [

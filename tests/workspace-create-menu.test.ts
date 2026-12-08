@@ -790,6 +790,64 @@ it.each([{ leftTabs: [] }, { leftTabs: ["заметки.md"] }])(
   },
 );
 
+it("routes notebook saves from output, tabs and workspace focus to the owning column", async () => {
+  const fallback = globalThis.fetch;
+  const writes: string[] = [];
+  vi.stubGlobal("fetch", async (url: string, options?: RequestInit) => {
+    if (url === "/api/jupyter/connections" && options?.method === "POST")
+      return Response.json({ id: "qa", kernels: [{ name: "python", displayName: "Python" }] });
+    if (url === "/api/jupyter/connections/qa/contents" && options?.method === "PUT") {
+      writes.push(JSON.parse(String(options.body)).path);
+      return Response.json({ lastModified: String(writes.length) });
+    }
+    if (url.startsWith("/api/jupyter/connections/qa/contents?")) {
+      const path = new URL(url, "http://local").searchParams.get("path")!;
+      return Response.json({
+        type: "notebook", name: path, path, last_modified: "initial",
+        content: { nbformat: 4, metadata: {}, cells: [{
+          cell_type: "code", source: "1", metadata: {}, outputs: [{ output_type: "stream", name: "stdout", text: "1" }],
+        }] },
+      });
+    }
+    return fallback(url, options);
+  });
+  const directory = () => (
+    explorer.remoteFiles!("", 0) as ReactElement<ComponentProps<typeof JupyterDirectory>>
+  ).props;
+  await act(async () => { await directory().workspace.connect({ sshHost: "qa", baseUrl: "http://localhost:8888/" }); });
+  await act(async () => { await directory().onOpenNotebook!("left.ipynb", true); });
+  await act(async () => { directory().onOpenBeside!("right.ipynb"); });
+  const notebook = (column: number) => columns()[column].querySelector<HTMLElement>(".jupyter-notebook")!;
+  await vi.waitFor(() => expect(notebook(1)?.getAttribute("aria-label")).toBe("right.ipynb"));
+  const dirty = (column: number) => click(notebook(column).querySelector<HTMLElement>(".jupyter-add-cell")!);
+  await dirty(0);
+  await dirty(1);
+  const leftTab = named(columns()[0], '[role="tab"]', "left.ipynb");
+  expect((await pressTabShortcut(leftTab, "ы", "KeyS", "metaKey")).defaultPrevented).toBe(true);
+  expect(writes).toEqual(["left.ipynb"]);
+  const output = notebook(1).querySelector<HTMLElement>(".notebook-output-list pre")!;
+  output.addEventListener("keydown", (event) => event.stopPropagation(), { once: true });
+  expect((await pressTabShortcut(output, "s", "KeyS", "ctrlKey")).defaultPrevented).toBe(true);
+  expect(writes).toEqual(["left.ipynb", "right.ipynb"]);
+  await dirty(1);
+  const toolbar = notebook(1).querySelector<HTMLButtonElement>('[aria-label="Сочетания клавиш ноутбука"]')!;
+  expect((await pressTabShortcut(toolbar, "s", "KeyS", "metaKey", true)).defaultPrevented).toBe(true);
+  expect(writes).toHaveLength(2);
+  expect((await pressTabShortcut(document.body, "s", "KeyS", "ctrlKey")).defaultPrevented).toBe(true);
+  expect(writes).toEqual(["left.ipynb", "right.ipynb", "right.ipynb"]);
+  await dirty(1);
+  expect((await pressTabShortcut(toolbar, "s", "KeyS", "metaKey")).defaultPrevented).toBe(true);
+  expect(writes).toHaveLength(4);
+  await dirty(1);
+  await click(named(columns()[0], '[role="tab"]', "исходный.sql"));
+  await pressTabShortcut(sqlInputIn(0), "s", "KeyS", "ctrlKey");
+  expect(writes).toHaveLength(4);
+  await click(toolbar);
+  const closeHelp = dialog().querySelector<HTMLButtonElement>("button")!;
+  expect((await pressTabShortcut(closeHelp, "s", "KeyS", "metaKey")).defaultPrevented).toBe(false);
+  expect(writes).toHaveLength(4);
+});
+
 it("replaces successive notebooks in one column when the first read is delayed", async () => {
   const fallback = globalThis.fetch;
   const middleRead = Promise.withResolvers<void>();
