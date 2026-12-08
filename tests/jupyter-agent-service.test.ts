@@ -71,6 +71,61 @@ async function setup() {
 }
 afterEach(() => vi.restoreAllMocks());
 
+it("follows a native cell ID across moves and refuses missing, duplicated or stale positional references", async () => {
+  const { runtime, agent, model, connectionId, remote } = await setup();
+  const base = { connectionId, path: model.path };
+  try {
+    model.content.cells.unshift({ ...model.content.cells[0], id: "b", source: "first" });
+    const read = (cellId: string) => agent.agentAction("chat", { ...base, action: "read", cellId });
+    expect(await read("a")).toMatchObject({ cells: [{ cellId: "a", cellIndex: 1, source: "2+2" }] });
+    const edit = { ...base, action: "edit", cellId: "a", expectedLastModified: "t1", source: "updated" };
+    await expect(agent.agentAction("chat", { ...edit, cellIndex: 0, mutationId: "wrong" }))
+      .rejects.toMatchObject({ statusCode: 409 });
+    await expect(agent.agentAction("chat", { ...edit, cellId: "missing", mutationId: "missing" }))
+      .rejects.toMatchObject({ statusCode: 404 });
+    expect(await agent.agentAction("chat", { ...edit, mutationId: "by-id" }))
+      .toMatchObject({ cell: { cellId: "a", cellIndex: 1, source: "updated" } });
+    expect(model.content.cells[0].source).toBe("first");
+    model.content.cells[0].id = "a";
+    await expect(read("a")).rejects.toMatchObject({ statusCode: 409 });
+    Reflect.deleteProperty(model.content.cells[0], "id");
+    const old = "legacy:0:t2";
+    expect(await read(old)).toMatchObject({ cells: [{ cellId: old, source: "first" }] });
+    expect(await agent.agentAction("chat", { ...edit, cellId: old, expectedLastModified: "t2", mutationId: "legacy" }))
+      .toMatchObject({ cell: { cellId: "legacy:0:t3" } });
+    await expect(read(old)).rejects.toMatchObject({ statusCode: 404 });
+    expect(remote.mock.calls.filter(([url]) => url === "api/kernels")).toHaveLength(0);
+  } finally { await runtime.close(); }
+});
+
+it("saves completed execution alongside a sibling edit without rerunning Python or overwriting an external edit to the target", async () => {
+  const { runtime, agent, model, connectionId } = await setup();
+  const args = { action: "run", path: model.path, connectionId, cellId: "a", kernelName: "ds" };
+  const outputs = [{ output_type: "stream", text: "once" }];
+  const run = vi.spyOn(protocol, "executeRemoteCell");
+  model.content.cells.push({ ...model.content.cells[0], id: "sibling" });
+  try {
+    run.mockImplementationOnce(async () => {
+      model.content.cells[1].source = "sibling edit";
+      model.last_modified = "external";
+      return { executionCount: 1, outputs };
+    });
+    const receipt = await agent.agentAction("chat", { ...args, mutationId: "first", expectedLastModified: "t1" });
+    expect(receipt).toMatchObject({ status: "ok", cell: { cellId: "a", outputCount: 1 } });
+    expect(model.content.cells[1].source).toBe("sibling edit");
+    expect(model.content.cells[0].outputs).toEqual(outputs);
+    run.mockImplementationOnce(async () => {
+      model.content.cells[0].source = "target edit";
+      model.last_modified = "another edit";
+      return { executionCount: 2, outputs };
+    });
+    await expect(agent.agentAction("chat", { ...args, mutationId: "second", expectedLastModified: model.last_modified }))
+      .rejects.toMatchObject({ statusCode: 409 });
+    expect(model.content.cells[0]).toMatchObject({ source: "target edit", execution_count: 1 });
+    expect(run).toHaveBeenCalledTimes(2);
+  } finally { await runtime.close(); }
+});
+
 it("preserves a chat's running kernel across a rename through another connection", async () => {
   const { runtime, remote, connectionId, model } = await setup();
   try {

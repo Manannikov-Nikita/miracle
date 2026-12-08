@@ -471,15 +471,20 @@ it("keeps the editor source and long selections available on demand, including a
     },
   }));
   const selection = "y".repeat(525) + "exact tail";
+  const notebook = { connectionId: randomUUID(), path: "monthly.ipynb", cell: { id: "summary", index: 1 }};
+  const attachment = { connectionId: notebook.connectionId, path: "archive.ipynb" };
   const { turn, options } = await begin(first.id, "Use this SQL", {
     editorDocumentId: editor.id,
     selection,
+    jupyterNotebook: notebook,
+    jupyterNotebooks: [attachment],
   });
   const data = (prompt: string) =>
     JSON.parse(prompt.split("Project context (data):\n")[1].split("\n")[0]);
   expect(options.prompt).not.toContain("SENSITIVE_SOURCE");
   expect(options.prompt).not.toContain("exact tail");
   const initial = data(options.prompt);
+  expect(initial.targets).toMatchObject({ jupyterNotebook: notebook, jupyterNotebooks: [attachment] });
   expect(initial.editor).toMatchObject({
     id: editor.id,
     sqlLength: editor.sql.length,
@@ -510,8 +515,10 @@ it("keeps the editor source and long selections available on demand, including a
   await manager.steer(turn.id, {
     content: "Use this selection",
     clientRequestId: randomUUID(),
-    context: { selection: "s".repeat(650) },
+    context: { selection: "s".repeat(650), jupyterNotebook: { ...notebook, cell: { index: 2, id: "detail" } } },
   });
+  expect(data(steered[0]).targets.jupyterNotebook.cell).toEqual({ index: 2, id: "detail" });
+  expect(data(steered[0]).targets.jupyterNotebooks).toBeUndefined();
   const newRef = data(steered[0]).targets.selection.readWith.arguments
     .messageId;
   const original = manager.projectContext(manager.active!);

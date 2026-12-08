@@ -4,6 +4,23 @@ import { jsonValuesEqual } from "./json-values.js";
 export const sourceText = (source: JupyterCell["source"]) =>
   Array.isArray(source) ? source.join("") : source;
 
+// nbformat 4.0–4.4 did not require IDs. Bind positional references to the
+// revision they were observed in so a later read cannot select another cell.
+export function notebookCellId(cell: Pick<JupyterCell, "id">, index: number, lastModified: string) {
+  return cell.id && /^[A-Za-z0-9_-]{1,64}$/.test(cell.id)
+    ? cell.id
+    : `legacy:${index}:${lastModified}`;
+}
+
+export function notebookCellLockMatches(lockId: string, cellId: string) {
+  return notebookCellLockId(lockId) === notebookCellLockId(cellId);
+}
+
+export function notebookCellLockId(id: string) {
+  const position = /^legacy:(\d+):/.exec(id);
+  return position ? "legacy:" + position[1] : id;
+}
+
 // Jupyter derives code-cell trust from its signature when reading the file.
 // Compare the saved nbformat fields independently of that flag and JSON key order.
 function savedCell(cell: JupyterCell) {
@@ -13,13 +30,17 @@ function savedCell(cell: JupyterCell) {
   return { ...cell, source: sourceText(cell.source), metadata };
 }
 
+export function notebookCellsEqual(a: JupyterCell, b: JupyterCell) {
+  return jsonValuesEqual(savedCell(a), savedCell(b));
+}
+
 export function notebookContentsEqual(a: JupyterNotebook | null, b: JupyterNotebook | null) {
   if (a === b) return true;
   if (!a || !b || a.cells.length !== b.cells.length) return false;
   const { cells: left, ...leftHeader } = a;
   const { cells: right, ...rightHeader } = b;
   return jsonValuesEqual(leftHeader, rightHeader) &&
-    left.every((cell, index) => jsonValuesEqual(savedCell(cell), savedCell(right[index])));
+    left.every((cell, index) => notebookCellsEqual(cell, right[index]));
 }
 
 export function clearCellOutput(cell: JupyterCell): JupyterCell {

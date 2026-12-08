@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { jupyterActionSchemas } from "../jupyter-agent.js";
+import { jupyterActionSchemas, notebookCellSelector } from "../jupyter-agent.js";
 import { pinNotebookOutput } from "../jupyter-pin.js";
 import type { ActiveAgent, AgentManager } from "./manager.js";
 
@@ -19,7 +19,7 @@ const entries = [
   [
     "jupyter_read_notebook",
     "read",
-    "Read the saved notebook revision, cells, or one cell's source and output preview. Indices start at zero.",
+    "Read the saved revision and cells with their cellIds. Pass cellId for the exact cell's source and output preview; paged source uses UTF-16 offsets. Legacy cellIds expire when the file revision changes.",
     true,
   ],
   [
@@ -31,19 +31,19 @@ const entries = [
   [
     "jupyter_edit_cell",
     "edit",
-    "Edit a saved cell's source, preserving its last execution count and outputs, or append a Python cell at cellIndex equal to cell count. Read the current lastModified first.",
+    "Edit a saved cell's source by cellId without executing it, preserving outputs. Read current lastModified after claiming the cell. Alternatively pass a zero-based cellIndex, including cell count to append.",
     false,
   ],
   [
     "jupyter_manage_cell",
     "manage",
-    "Insert, delete, move, copy, change the type of, split, or merge saved notebook cells. Use zero-based indices, the current lastModified and one mutationId per change. mergeBelow keeps the first cell's type. Splits use UTF-16 offsets.",
+    "Insert, delete, move, copy, change the type of, split, or merge saved notebook cells. Supply cellId or zero-based cellIndex, the current lastModified and one mutationId per change. Claim the notebook for structural operations. mergeBelow keeps the first cell's type. Splits use UTF-16 offsets.",
     false,
   ],
   [
     "jupyter_run_cell",
     "run",
-    "Execute the specified saved Python cell on the remote kernel and save its outputs. Variables persist for this chat, path and kernel. Reuse mutationId for identical retries.",
+    "Execute the specified saved Python cell by cellId or zero-based cellIndex on the remote kernel and save its outputs. Variables persist for this chat, path and kernel. Reuse mutationId for identical retries.",
     false,
   ],
   [
@@ -76,7 +76,7 @@ const pin = z.strictObject({
   connectionId: z.uuid(),
   path: z.string().min(1).max(4096),
   expectedLastModified: z.string().min(1).max(128),
-  cellIndex: z.int().nonnegative(),
+  ...notebookCellSelector,
   boardId: z.uuid(),
   baseRevision: z.int().nonnegative(),
   mutationId: z.uuid(),
@@ -144,16 +144,20 @@ export async function callJupyterTool(
       service.agentAction(active.turn.chatId, input, controller.signal);
     if (name === "jupyter_pin_output") {
       const input = pin.parse(args);
-      const { connectionId, path, expectedLastModified, cellIndex } = input;
+      const { connectionId, path, expectedLastModified, cellId, cellIndex } = input;
       const model = await call({
         action: "output",
         connectionId,
         path,
         expectedLastModified,
         cellIndex,
+        cellId,
       });
       manager.store.work.assertActor();
-      return pinNotebookOutput(manager.store, manager.operations, model, input);
+      const selected = z.object({ cellIndex: z.int().nonnegative() }).parse(model);
+      return pinNotebookOutput(manager.store, manager.operations, model, {
+        ...input, cellIndex: cellIndex ?? selected.cellIndex,
+      });
     }
     const entry = entries.find(([toolName]) => toolName === name);
     if (!entry) throw new Error("Unknown Jupyter tool");

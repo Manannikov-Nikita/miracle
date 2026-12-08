@@ -22,6 +22,7 @@ import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
 import { NotebookMarkdown } from "./NotebookMarkdown";
 import { PythonCellEditor } from "./PythonCellEditor";
 import { sourceText, type NotebookWorkspace } from "./useJupyterNotebook";
+import { notebookCellId } from "../../shared/notebook-cells";
 import {
   cellCommand,
   commandKey,
@@ -198,10 +199,19 @@ function NotebookCells({
 }: NotebookCellsProps) {
   const notebook = workspace.document!;
   const cells = notebook.content.cells;
+  const cellIds = useMemo(() => {
+    const seen = new Set<string>(), repeated = new Set<string>();
+    const ids = cells.map((cell, index) => {
+      const id = notebookCellId(cell, index, notebook.last_modified);
+      if (seen.has(id)) repeated.add(id);
+      seen.add(id);
+      return id;
+    });
+    return repeated.size ? ids.map((id) => repeated.has(id) ? undefined : id) : ids;
+  }, [cells, notebook.last_modified]);
   const keys = workspace.cellKeys;
-  const [selectedKey, setSelectedKey] = useState(keys[0]);
   const [editing, setEditing] = useState(false);
-  const selected = Math.max(0, keys.indexOf(selectedKey));
+  const selected = Math.max(0, keys.indexOf(workspace.selectedCellKey ?? keys[0]));
   const [focusRequest, requestFocus] = useState<{
     index: number;
     edit: boolean;
@@ -243,13 +253,15 @@ function NotebookCells({
     const index = target.cellKey
       ? keys.indexOf(target.cellKey)
       : target.cellId
-        ? cells.findIndex((cell) => cell.id === target.cellId)
+        ? cellIds.indexOf(target.cellId)
         : (target.cellIndex ?? selected);
     const range =
       target.match && cells[index]
         ? resolveSearchMatch(sourceText(cells[index].source), target.match)
         : undefined;
     const missing =
+      ((target.cellKey !== undefined || target.cellId !== undefined || target.cellIndex !== undefined) &&
+        (index < 0 || index >= cells.length)) ||
       target.path !== notebook.path ||
       target.connectionId !== workspace.connection?.id ||
       (target.match !== undefined && !range) ||
@@ -304,7 +316,7 @@ function NotebookCells({
   async function run(index: number, mode: RunCellMode) {
     const current = latest.current;
     const cell = current.document?.content.cells[index];
-    if (!cell || current.busy || current.agentWork) return;
+    if (!cell || current.busy || current.agentWork || current.cellWorkAt(index, true)) return;
     if (mode === "next") {
       const advance = () => {
         if (index + 1 < current.cellKeys.length) focus(index + 1);
@@ -560,10 +572,11 @@ function NotebookCells({
         const title = notebook.name + " · ячейка " + (index + 1);
         const source = sourceText(cell.source);
         const isSelected = index === selected;
-        const sourceWritable = writable || (
+        const cellWork = workspace.cellWorkAt(index);
+        const sourceWritable = !cellWork && (writable || (
           workspace.busy === "execute" && workspace.runningCell !== index &&
           !workspace.agentWork && notebook.writable !== false
-        );
+        ));
         const markdown = cell.cell_type === "markdown";
         const showMarkdown =
           markdown &&
@@ -576,12 +589,13 @@ function NotebookCells({
             className="jupyter-cell"
             key={keys[index]}
             data-cell-index={index}
+            data-cell-id={cellIds[index]}
             tabIndex={isSelected ? 0 : -1}
             aria-label={"Ячейка " + (index + 1)}
             data-selected={isSelected}
             data-mode={isSelected && editing ? "edit" : "command"}
             onFocusCapture={(event) => {
-              setSelectedKey(keys[index]);
+              workspace.selectCellKey(keys[index]);
               setEditing(
                 event.target instanceof HTMLElement &&
                   event.target.matches(".cm-content, textarea"),
@@ -614,6 +628,7 @@ function NotebookCells({
                     ? "Markdown"
                     : cell.cell_type}
               </span>
+              {cellWork && <AgentWorkIndicator work={cellWork} />}
               {code && (
                 <>
                   <code aria-label="Номер выполнения">
@@ -628,6 +643,7 @@ function NotebookCells({
                     disabled={
                       !!workspace.busy ||
                       !!workspace.agentWork ||
+                      !!cellWork ||
                       !workspace.kernelName
                     }
                     onClick={() => void run(index, "stay")}
@@ -648,7 +664,7 @@ function NotebookCells({
                       : "Показать Markdown ") +
                     (index + 1)
                   }
-                  disabled={!!workspace.busy}
+                  disabled={!!workspace.busy || !!workspace.agentWork || !!cellWork}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => focus(index, showMarkdown)}
                 >

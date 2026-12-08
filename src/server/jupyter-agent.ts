@@ -2,13 +2,17 @@ import {
   asCellType,
   mergedCell,
   newCell,
+  notebookCellId,
+  notebookCellsEqual,
   sourceText,
   splitNotebookCell,
 } from "../shared/notebook-cells.js";
 import { z } from "zod";
+import { jsonValuesEqual } from "../shared/json-values.js";
 import { jupyterExecutionFailed } from "../shared/jupyter.js";
 import type { JupyterService } from "./jupyter-service.js";
 import { problem } from "./project-store.js";
+import type { NotebookCellTarget } from "../shared/agent-work.js";
 
 const connection = { connectionId: z.uuid() };
 const directory = { ...connection, path: z.string().max(4096).default("") };
@@ -17,6 +21,10 @@ const notebook = {
   path: z.string().min(1).max(4096).endsWith(".ipynb"),
 };
 const cellIndex = z.number().int().nonnegative();
+export const notebookCellSelector = {
+  cellId: z.string().min(1).max(200).optional().describe("Exact cellId from the notebook or a chat reference"),
+  cellIndex: cellIndex.optional(),
+};
 const revision = { expectedLastModified: z.string().min(1).max(128) };
 const mutation = { mutationId: z.string().min(1).max(160) };
 const paging = {
@@ -59,7 +67,7 @@ export const jupyterActionSchemas = {
     action: z.literal("read"),
     ...notebook,
     ...paging,
-    cellIndex: cellIndex.optional(),
+    ...notebookCellSelector,
     sourceOffset: z
       .number()
       .int()
@@ -86,7 +94,7 @@ export const jupyterActionSchemas = {
     ...notebook,
     ...revision,
     ...mutation,
-    cellIndex,
+    ...notebookCellSelector,
     source: z.string().max(1024 * 1024),
   }),
   manage: z.strictObject({
@@ -94,7 +102,7 @@ export const jupyterActionSchemas = {
     ...notebook,
     ...revision,
     ...mutation,
-    cellIndex,
+    ...notebookCellSelector,
     operation: structureOperation,
   }),
   run: z.strictObject({
@@ -102,7 +110,7 @@ export const jupyterActionSchemas = {
     ...kernel,
     ...revision,
     ...mutation,
-    cellIndex,
+    ...notebookCellSelector,
   }),
   complete: z.strictObject({
     action: z.literal("complete"),
@@ -122,7 +130,7 @@ export const jupyterActionSchemas = {
     action: z.literal("output"),
     ...notebook,
     ...revision,
-    cellIndex,
+    ...notebookCellSelector,
   }),
 };
 export const jupyterAgentActionSchema = z.discriminatedUnion("action", [
@@ -141,6 +149,7 @@ export const jupyterAgentActionSchema = z.discriminatedUnion("action", [
 ]);
 export type JupyterAgentAction = z.infer<typeof jupyterAgentActionSchema>;
 export interface JupyterAgentService {
+  validateCellTargets(targets: NotebookCellTarget[]): Promise<void>;
   agentAction(
     chatId: string,
     input: unknown,
@@ -219,6 +228,27 @@ function getCell(doc: Notebook, index: number) {
   if (!cell) throw problem(404, "Ячейка не найдена.");
   return cell;
 }
+function locateCells(doc: Notebook, requested: Set<string>) {
+  const cells = doc.content.cells;
+  const positions = new Map<string, number>();
+  for (let index = 0; index < cells.length; index++) {
+    const id = notebookCellId(cells[index], index, doc.last_modified);
+    if (!requested.has(id)) continue;
+    if (positions.has(id)) throw problem(409, "В ноутбуке повторяется идентификатор ячейки.");
+    positions.set(id, index);
+  }
+  if (positions.size !== requested.size)
+    throw problem(404, "Указанная ячейка отсутствует в этой версии ноутбука.", "ENTITY_NOT_FOUND");
+  return positions;
+}
+function selectedCellIndex(doc: Notebook, selector: { cellId?: string; cellIndex?: number }) {
+  const { cellId, cellIndex } = selector;
+  if (cellId === undefined) return cellIndex;
+  const match = locateCells(doc, new Set([cellId])).get(cellId)!;
+  if (cellIndex !== undefined && cellIndex !== match)
+    throw problem(409, "Позиция указанной ячейки изменилась. Прочитайте ячейку по идентификатору.");
+  return match;
+}
 function manageCells(
   doc: Notebook,
   index: number,
@@ -290,6 +320,7 @@ function cellSummary(
   if ((source.codePointAt(end - 1) ?? 0) > 0xffff) end++;
   return {
     cellIndex: index,
+    cellId: notebookCellId(cell, index, doc.last_modified),
     cellType: clipped(cell.cell_type, 64),
     source: source.slice(sourceOffset, end),
     sourceLength: source.length,
@@ -302,11 +333,11 @@ function cellSummary(
       : {}),
   };
 }
-function receipt(doc: Notebook, lastModified = doc.last_modified) {
+function receipt(doc: Notebook) {
   return {
     name: doc.name,
     path: doc.path,
-    lastModified,
+    lastModified: doc.last_modified,
     cellCount: doc.content.cells.length,
   };
 }
@@ -390,32 +421,29 @@ export function createJupyterAgentService(
         );
         return { ok: true };
     }
-    if (
-      action.action === "edit" ||
-      action.action === "manage" ||
-      action.action === "run"
-    )
-      runtime.claimNotebook(connectionId, path);
     const doc = notebookModel.parse(
       await runtime.getContents(connectionId, path),
     );
     ensureActive(signal);
+    if (doc.path !== path) throw problem(409, "Путь открытого ноутбука изменился.");
+    if (action.action !== "read") assertRevision(doc, action.expectedLastModified);
+    const index = selectedCellIndex(doc, action);
     if (action.action === "read") {
       if (
-        action.cellIndex === undefined &&
+        index === undefined &&
         (action.sourceOffset !== undefined || action.sourceLimit !== undefined)
       )
-        throw problem(400, "Для чтения фрагмента укажите индекс ячейки.");
+        throw problem(400, "Для чтения фрагмента укажите ячейку.");
       const offset = action.offset ?? 0;
       const cells =
-        action.cellIndex === undefined
+        index === undefined
           ? doc.content.cells
               .slice(offset, offset + Math.min(action.limit ?? 20, 40))
               .map((_, i) => cellSummary(doc, offset + i, false))
           : [
               cellSummary(
                 doc,
-                action.cellIndex,
+                index,
                 true,
                 action.sourceOffset,
                 action.sourceLimit,
@@ -424,14 +452,13 @@ export function createJupyterAgentService(
       return {
         ...receipt(doc),
         cells,
-        ...(action.cellIndex === undefined &&
+        ...(index === undefined &&
         offset + cells.length < doc.content.cells.length
           ? { nextOffset: offset + cells.length }
           : {}),
       };
     }
-    assertRevision(doc, action.expectedLastModified);
-    const index = action.cellIndex;
+    if (index === undefined) throw problem(400, "Укажите cellId или cellIndex.");
     if (action.action === "output") {
       const cell = getCell(doc, index);
       if (!cell.outputs?.length) throw problem(400, "У ячейки нет результата.");
@@ -443,11 +470,15 @@ export function createJupyterAgentService(
         outputs: cell.outputs,
       };
     }
+    if (doc.writable === false) throw problem(403, "Ноутбук открыт только для чтения.");
+    const currentCell = doc.content.cells[index];
+    const previousKernelspec = doc.content.metadata.kernelspec;
+    const changesStructure = action.action === "manage" && action.operation.kind !== "changeType";
+    const id = currentCell && !changesStructure ? notebookCellId(currentCell, index, doc.last_modified) : undefined;
+    runtime.claimNotebook(connectionId, path, id);
     let resultIndex: number | null = index;
     let status: "ok" | "error" | undefined;
     if (action.action === "manage") {
-      if (doc.writable === false)
-        throw problem(403, "Ноутбук открыт только для чтения.");
       const op = action.operation;
       if (
         (op.kind === "move" && op.toIndex === index) ||
@@ -483,9 +514,10 @@ export function createJupyterAgentService(
         chat,
         signal,
       );
-      cell.outputs = result.outputs;
       status = jupyterExecutionFailed(result) ? "error" : "ok";
-      cell.execution_count = result.executionCount;
+      doc.content.cells[index] = {
+        ...cell, outputs: result.outputs, execution_count: result.executionCount,
+      };
       const spec = runtime
         .listConnections()
         .find((c) => c.id === connectionId)
@@ -498,20 +530,57 @@ export function createJupyterAgentService(
         };
     }
     ensureActive(signal);
-    const saved = await runtime.saveNotebook(
-      connectionId,
-      path,
-      doc.content,
-      action.expectedLastModified,
-    );
+    const save = (model: Notebook) =>
+      runtime.saveNotebook(connectionId, path, model.content, model.last_modified);
+    let updated = doc;
+    let saved;
+    try {
+      saved = await save(doc);
+    } catch (error) {
+      // Other cells can be edited while Python is busy. Keep the completed
+      // output if the addressed cell is still exactly the one that was run.
+      if (action.action !== "run" || !id || id.startsWith("legacy:") ||
+          !(error instanceof Error && "code" in error && error.code === "REVISION_CONFLICT")) throw error;
+      const latest = notebookModel.parse(await runtime.getContents(connectionId, path));
+      ensureActive(signal);
+      if (latest.path !== path || latest.writable === false) throw error;
+      const next = selectedCellIndex(latest, { cellId: id });
+      if (next === undefined || !notebookCellsEqual(currentCell, latest.content.cells[next])) throw error;
+      const executed = doc.content.cells[index];
+      latest.content.cells[next] = {
+        ...latest.content.cells[next], outputs: executed.outputs, execution_count: executed.execution_count,
+      };
+      if (jsonValuesEqual(previousKernelspec, latest.content.metadata.kernelspec) &&
+          doc.content.metadata.kernelspec !== undefined)
+        latest.content.metadata.kernelspec = doc.content.metadata.kernelspec;
+      saved = await save(latest);
+      updated = latest;
+      resultIndex = next;
+    }
+    updated.last_modified = saved.lastModified;
     return {
-      ...receipt(doc, saved.lastModified),
+      ...receipt(updated),
       ...(status && { status }),
-      cell: resultIndex === null ? null : cellSummary(doc, resultIndex, true),
+      cell: resultIndex === null ? null : cellSummary(updated, resultIndex, true),
     };
   }
 
   return {
+    async validateCellTargets(targets) {
+      const groups = new Map<string, NotebookCellTarget[]>();
+      for (const target of targets) {
+        const key = JSON.stringify([target.connectionId, target.path]);
+        const group = groups.get(key);
+        if (group) group.push(target);
+        else groups.set(key, [target]);
+      }
+      for (const group of groups.values()) {
+        const { connectionId, path } = group[0];
+        const doc = notebookModel.parse(await runtime.getContents(connectionId, path));
+        if (doc.path !== path) throw problem(404, "Ноутбук не найден.", "ENTITY_NOT_FOUND");
+        locateCells(doc, new Set(group.map(({ id }) => id)));
+      }
+    },
     async agentAction(chatId, input, signal) {
       const action = jupyterAgentActionSchema.parse(input);
       if (!("mutationId" in action)) return perform(chatId, action, signal);

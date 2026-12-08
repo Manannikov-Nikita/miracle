@@ -22,6 +22,7 @@ const flow = vi.hoisted(() => ({
   deck: {} as ReactFlowProps,
   viewport: { x: 0, y: 0, zoom: 1 },
   fits: [] as string[][],
+  camera: undefined as Promise<boolean> | undefined,
 }));
 vi.mock("@xyflow/react", async (original) => {
   const actual = await original<typeof import("@xyflow/react")>();
@@ -30,7 +31,7 @@ vi.mock("@xyflow/react", async (original) => {
     getViewport: () => flow.viewport,
     setViewport: async (viewport: { x: number; y: number; zoom: number }) => {
       flow.viewport = viewport;
-      return true;
+      return flow.camera ?? true;
     },
     fitView: async (options?: { nodes?: { id: string }[] }) => {
       flow.fits.push(options?.nodes?.map((node) => node.id) ?? []);
@@ -140,6 +141,7 @@ describe("presentation workspace routing", () => {
     activate.mockClear();
     flow.viewport = { x: 0, y: 0, zoom: 1 };
     flow.fits = [];
+    flow.camera = undefined;
     vi.useFakeTimers();
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     missingElementFromPoint = !document.elementFromPoint;
@@ -725,6 +727,58 @@ describe("presentation workspace routing", () => {
     expect(
       flow.deck.nodes?.find((node) => node.id === "second-note")?.selected,
     ).not.toBe(true);
+  });
+
+  it("acknowledges exact focus only when the camera and selected slide are ready", async () => {
+    let apply!: (ok: boolean) => void;
+    flow.camera = new Promise((resolve) => { apply = resolve; });
+    const target = { kind: "presentation" as const, id: deck.id, revision: 0, nodeId: "second-note" };
+    const handle = registry.getCanvas("presentation")!;
+    let shown = false;
+    let completion!: Promise<void>;
+    await act(async () => {
+      completion = handle.openSearchResult!(target, { exact: true }).then(() => { shown = true; });
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(50));
+    expect(shown).toBe(false);
+    expect(handle.destination()?.slideId).toBe("second");
+    expect(flow.deck.nodes?.find((node) => node.id === "second-note")?.selected).toBe(true);
+    await act(async () => { apply(true); await completion; });
+    expect(shown).toBe(true);
+    expect(writes).toEqual([]);
+  });
+
+  it("rejects a blocked or cancelled exact focus without stealing keyboard focus later", async () => {
+    const target = { kind: "board" as const, id: board.id, revision: 0, nodeId: "source" };
+    const handle = registry.getCanvas("board")!;
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("data-state", "open");
+    dialog.tabIndex = 0;
+    document.body.append(dialog);
+    try {
+      dialog.focus();
+      let blocked!: Promise<unknown>;
+      await act(async () => {
+        blocked = handle.openSearchResult!(target, { exact: true }).catch((error) => error);
+      });
+      await act(async () => vi.advanceTimersByTimeAsync(50));
+      expect(await blocked).toMatchObject({ message: expect.stringContaining("диалог") });
+      expect(document.activeElement).toBe(dialog);
+      dialog.setAttribute("data-state", "closed");
+      const controller = new AbortController();
+      let apply!: (ok: boolean) => void;
+      flow.camera = new Promise((resolve) => { apply = resolve; });
+      let cancelled!: Promise<unknown>;
+      await act(async () => {
+        cancelled = handle.openSearchResult!(target, { exact: true, signal: controller.signal }).catch((error) => error);
+      });
+      await act(async () => vi.advanceTimersByTimeAsync(50));
+      controller.abort();
+      expect(await cancelled).toMatchObject({ name: "AbortError" });
+      await act(async () => { apply(true); await vi.advanceTimersByTimeAsync(50); });
+      expect(document.activeElement).toBe(dialog);
+    } finally { dialog.remove(); }
   });
 
   it("reuses a current board without replacing its local changes", async () => {

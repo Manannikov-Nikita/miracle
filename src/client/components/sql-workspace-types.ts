@@ -22,6 +22,8 @@ export interface SqlSourceRequest {
 export type SqlExplorerTarget =
   { file: ProjectTextFile } | { queryId: string } | { source: QuerySource };
 export interface SqlExplorerEditor {
+  windows(): Array<{ id: string; name: string; kind: "sql" | "markdown" | "file"; path?: string; column: SqlColumnId }>;
+  select(id: string, column: SqlColumnId): boolean;
   active(column: SqlColumnId): string | undefined;
   open(
     target: SqlExplorerTarget,

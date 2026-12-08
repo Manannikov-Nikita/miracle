@@ -175,6 +175,8 @@ export default function SqlWorkspace(p: Props) {
   useLayoutEffect(() => {
     let registered = true;
     p.onExplorerEditorChange?.({
+      windows: () => explorer.current?.windows() ?? [],
+      select: (id, column) => explorer.current?.select(id, column) ?? false,
       active: (column) => explorer.current?.active(column),
       close: (...args) =>
         explorer.current?.close(...args) ?? Promise.resolve(false),
@@ -1273,6 +1275,7 @@ function SqlColumn({
       className="sql-workspace"
       ref={section}
       data-editor-column={column}
+      data-agent-window={visibleId ? "editor:" + visibleId : undefined}
       onFocusCapture={() => p.columns?.onFocus(column)}
       onPointerDownCapture={() => p.columns?.onFocus(column)}
       aria-label="Редактор проекта"

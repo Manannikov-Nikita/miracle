@@ -4,6 +4,42 @@
   padding: 16px;
   background: var(--agent-surface);
 }
+.agent-walkthrough .agent-question-heading {
+  margin-bottom: 8px;
+}
+.agent-walkthrough-text,
+.agent-walkthrough-history li {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.agent-walkthrough-history {
+  color: var(--agent-muted);
+  font-size: 12px;
+}
+.agent-walkthrough-history summary {
+  cursor: pointer;
+}
+.agent-walkthrough-history li + li {
+  margin-top: 6px;
+}
+.agent-walkthrough-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.agent-walkthrough-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.agent-walkthrough-actions button:not(.agent-question-submit) {
+  background: transparent;
+  color: var(--agent-muted);
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+}
 .agent-question-heading {
   display: flex;
   align-items: center;

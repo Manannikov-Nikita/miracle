@@ -51,6 +51,7 @@ export async function searchRemoteNotebooks(
   directory: string,
   excludePath: string | undefined,
   signal: AbortSignal,
+  namesOnly = false,
 ) {
   contentsPath(directory);
   if (excludePath) contentsPath(excludePath);
@@ -183,6 +184,7 @@ export async function searchRemoteNotebooks(
           prepared,
         );
         if (hit) add(hit);
+        if (namesOnly) continue;
         if (
           notebooks.length >= limits.notebooks ||
           (child.size ?? 0) > limits.notebookBytes

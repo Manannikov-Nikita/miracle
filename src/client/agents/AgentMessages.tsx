@@ -3,13 +3,14 @@ import Markdown from "react-markdown";
 import { markdownRemarkPlugins, markdownRehypePlugins } from "../markdown-math";
 import "katex/dist/katex.min.css";
 import { CaretRight, ShieldCheck } from "@phosphor-icons/react";
-import type { AgentMessage } from "../../shared/agents";
+import type { AgentMessage, AgentNotebookReference } from "../../shared/agents";
 import type { AgentChatState } from "./useAgentChat";
 import AgentActivity from "./AgentActivity";
 import { transcriptTurns } from "./agent-transcript";
 import { AgentContextChips } from "./AgentFileMentions";
 import AgentMessageImages from "./AgentMessageImages";
 import AgentQuestion from "./AgentQuestion";
+import AgentWalkthrough from "./AgentWalkthrough";
 
 function MessageReferences({ context }: { context: unknown }) {
   if (!context || typeof context !== "object") return null;
@@ -22,6 +23,15 @@ function MessageReferences({ context }: { context: unknown }) {
     typeof target.path === "string"
       ? target.path
       : undefined;
+  const cell = target && typeof target === "object" && "cell" in target ? target.cell : undefined;
+  const notebookCell = cell && typeof cell === "object" && "id" in cell && typeof cell.id === "string" &&
+    "index" in cell && typeof cell.index === "number" && Number.isSafeInteger(cell.index) && cell.index >= 0
+    ? { id: cell.id, index: cell.index } : undefined;
+  const notebooks = Array.isArray(value.jupyterNotebooks) ? value.jupyterNotebooks.filter(
+    (ref): ref is AgentNotebookReference => ref && typeof ref.connectionId === "string" && typeof ref.path === "string",
+  ) : [];
+  const pinnedActive = notebooks.some((ref) => ref.path === notebookPath && target && typeof target === "object" &&
+    "connectionId" in target && ref.connectionId === target.connectionId);
   const filePaths = Array.isArray(value.filePaths)
     ? value.filePaths.filter((path): path is string => typeof path === "string")
     : [];
@@ -52,7 +62,9 @@ function MessageReferences({ context }: { context: unknown }) {
       : undefined;
   return (
     <AgentContextChips
-      notebookPath={notebookPath}
+      notebookPath={pinnedActive ? undefined : notebookPath}
+      notebooks={notebooks}
+      notebookCell={notebookCell}
       filePaths={filePaths}
       boardNodes={boardNodes}
       boardEdges={boardEdges}
@@ -276,6 +288,8 @@ export default function AgentMessages({ state }: { state: AgentChatState }) {
             data-turn-id={group.id}
           >
             {visibleMessages.map((message) => {
+              if (message.role === "walkthrough" && message.details?.walkthrough)
+                return <AgentWalkthrough key={message.id} message={message} state={state} />;
               if (message.role === "question")
                 return (
                   <AgentQuestion

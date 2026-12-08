@@ -7,8 +7,9 @@ import {
   Notebook,
   X,
 } from "@phosphor-icons/react";
-import type { AgentTargetContext } from "../../shared/agents";
+import { sameAgentNotebook, type AgentNotebookCell, type AgentNotebookReference, type AgentTargetContext } from "../../shared/agents";
 import { api } from "../api";
+import type { SearchResult } from "../../shared/workspace-search";
 import type { OpenEditorTab } from "./ProjectSync";
 
 type Mention = { start: number; end: number; query: string };
@@ -24,23 +25,29 @@ function fitDraft(field: HTMLTextAreaElement) {
 }
 
 interface Props {
+  notebookConnectionId?: string;
   draft: string;
   draftKey: string;
   onDraftChange: (value: string) => void;
   filePaths: string[];
   onFilesChange?: (paths: string[]) => void;
   editorTabs?: OpenEditorTab[];
+  notebooks?: AgentNotebookReference[];
+  onNotebooksChange?: (notebooks: AgentNotebookReference[]) => void;
   editorTarget?: OpenEditorTab;
   onEditorTargetChange?: (tab: OpenEditorTab | undefined) => void;
   onSubmit: () => void;
 }
 export default function AgentFileMentions({
+  notebookConnectionId,
   draft,
   draftKey,
   onDraftChange,
   filePaths,
   onFilesChange,
   editorTabs = [],
+  notebooks = [],
+  onNotebooksChange,
   editorTarget,
   onEditorTargetChange,
   onSubmit,
@@ -60,7 +67,7 @@ export default function AgentFileMentions({
   const restoreCaret = useRef<number | null>(null);
   const listId = `agent-file-options-${useId()}`;
   const mention =
-    focused && (onFilesChange || onEditorTargetChange)
+    focused && (onFilesChange || onEditorTargetChange || onNotebooksChange)
       ? mentionAt(draft, caret.start, caret.end)
       : null;
   const key = mention
@@ -70,13 +77,47 @@ export default function AgentFileMentions({
   const full = filePaths.length >= 20;
   const current = result?.key === key ? result : null;
   const query = mention?.query.trim().toLocaleLowerCase() || "";
+  const [remote, setRemote] = useState<{ key: string; tabs: OpenEditorTab[]; incomplete: boolean; error?: string }>();
+  const remoteKey = open && notebookConnectionId && query && onNotebooksChange && notebooks.length < 20
+    ? JSON.stringify([notebookConnectionId, query]) : "";
+  useEffect(() => {
+    if (!remoteKey || !notebookConnectionId) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const params = new URLSearchParams({ q: query, namesOnly: "1" });
+        const { items, incomplete } = await api<{ items: SearchResult[]; incomplete: boolean }>(
+          "/api/jupyter/connections/" + encodeURIComponent(notebookConnectionId) + "/search?" + params,
+          { signal: controller.signal },
+        );
+        const tabs = items.flatMap(({ target, title }) => target.kind === "notebook" && target.connectionId === notebookConnectionId
+          ? [{ id: JSON.stringify(["jupyter", notebookConnectionId, target.path]), name: title,
+              notebook: { connectionId: notebookConnectionId, path: target.path } }] : []);
+        if (!controller.signal.aborted) setRemote({ key: remoteKey, tabs, incomplete });
+      } catch {
+        if (!controller.signal.aborted)
+          setRemote({ key: remoteKey, tabs: [], incomplete: false, error: "Не удалось найти ноутбуки в Jupyter." });
+      }
+    }, 250);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [remoteKey, retry]);
+  const remoteMatches = remoteKey && remote?.key === remoteKey ? remote : undefined;
   const matchingTabs = editorTabs.filter(
     (tab) =>
+      !tab.notebook &&
       (tab.path
         ? !!onFilesChange && !full && !filePaths.includes(tab.path)
         : !!onEditorTargetChange && tab.id !== editorTarget?.id) &&
       `${tab.name} ${tab.path || ""}`.toLocaleLowerCase().includes(query),
   );
+  const localNotebooks = open && onNotebooksChange && notebooks.length < 20 ? editorTabs.filter((tab) =>
+    tab.notebook && !notebooks.some((ref) => sameAgentNotebook(ref, tab.notebook!)) &&
+    (tab.name + " " + tab.notebook.path).toLocaleLowerCase().includes(query)
+  ).slice(0, 100) : [];
+  const localIds = new Set(localNotebooks.map((tab) => tab.id));
+  const matchingNotebooks = [...localNotebooks, ...(remoteMatches?.tabs || []).filter(
+    (tab) => !localIds.has(tab.id) && tab.notebook && !notebooks.some((ref) => sameAgentNotebook(ref, tab.notebook!)),
+  )];
   const tabPaths = new Set(matchingTabs.map((tab) => tab.path));
   const files =
     full || !onFilesChange
@@ -88,6 +129,7 @@ export default function AgentFileMentions({
     { tab: OpenEditorTab; path?: string } | { path: string; tab?: undefined }
   )[] = [
     ...matchingTabs.map((tab) => ({ tab, path: tab.path })),
+    ...matchingNotebooks.map((tab) => ({ tab })),
     ...files.map((path) => ({ path })),
   ];
   const active = Math.min(selected, Math.max(0, options.length - 1));
@@ -162,7 +204,9 @@ export default function AgentFileMentions({
     setCaret({ start: field.selectionStart, end: field.selectionEnd });
   const choose = (option: (typeof options)[number]) => {
     if (!mention) return;
-    if (option.path) {
+    if (option.tab?.notebook) {
+      onNotebooksChange?.([...notebooks, option.tab.notebook]);
+    } else if (option.path) {
       if (full || filePaths.includes(option.path)) return;
       onFilesChange?.([...filePaths, option.path]);
       if (option.tab) onEditorTargetChange?.(option.tab);
@@ -193,9 +237,9 @@ export default function AgentFileMentions({
                   }
                   role="presentation"
                 >
-                  {(index === 0 || index === matchingTabs.length) && (
+                  {(index === 0 || index === matchingTabs.length || index === matchingTabs.length + matchingNotebooks.length) && (
                     <div className="agent-mention-section" role="presentation">
-                      {option.tab ? "Открытые вкладки" : "Файлы проекта"}
+                      {option.tab?.notebook ? "Ноутбуки Jupyter" : option.tab ? "Открытые вкладки" : "Файлы проекта"}
                     </div>
                   )}
                   <button
@@ -204,12 +248,12 @@ export default function AgentFileMentions({
                     tabIndex={-1}
                     id={`${listId}-${index}`}
                     aria-selected={index === active}
-                    title={option.path || option.tab?.name}
+                    title={option.tab?.notebook?.path || option.path || option.tab?.name}
                     onMouseDown={(e) => e.preventDefault()}
                     onMouseEnter={() => setSelected(index)}
                     onClick={() => choose(option)}
                   >
-                    {option.tab && !option.path ? (
+                    {option.tab?.notebook ? <Notebook size={16} /> : option.tab && !option.path ? (
                       <Code size={16} />
                     ) : (
                       <FileText size={16} />
@@ -217,7 +261,7 @@ export default function AgentFileMentions({
                     <span>{option.tab?.name || option.path}</span>
                     {option.tab && (
                       <small>
-                        {option.path ||
+                        {option.tab.notebook?.path || option.path ||
                           `SQL · вкладка ${editorTabs.indexOf(option.tab) + 1}`}
                       </small>
                     )}
@@ -241,9 +285,14 @@ export default function AgentFileMentions({
                 Повторить
               </button>
             </div>
-          ) : !options.length ? (
+          ) : !options.length && (!remoteKey || remoteMatches) ? (
             <p role="status">Файлы не найдены</p>
           ) : null}
+          {remoteKey && !remoteMatches && <p role="status">Ищем ноутбуки в Jupyter…</p>}
+          {remoteMatches?.error && <div className="agent-file-picker-error" role="status">{remoteMatches.error}
+            <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => setRetry((n) => n + 1)}>Повторить</button>
+          </div>}
+          {remoteMatches?.incomplete && <p className="agent-file-picker-hint">Поиск охватил часть каталога Jupyter.</p>}
           {current?.truncated && (
             <p className="agent-file-picker-hint">
               Уточните путь, чтобы найти другие файлы
@@ -320,6 +369,10 @@ export default function AgentFileMentions({
 
 export function AgentContextChips({
   notebookPath,
+  notebookCell,
+  onDismissCell,
+  notebooks = [],
+  onNotebooksChange,
   onDismissNotebook,
   filePaths,
   onFilesChange,
@@ -331,6 +384,10 @@ export function AgentContextChips({
   onDismissBoardEdge,
 }: {
   notebookPath?: string;
+  notebookCell?: AgentNotebookCell;
+  onDismissCell?: () => void;
+  notebooks?: AgentNotebookReference[];
+  onNotebooksChange?: (notebooks: AgentNotebookReference[]) => void;
   onDismissNotebook?: () => void;
   filePaths: string[];
   onFilesChange?: (paths: string[]) => void;
@@ -344,6 +401,7 @@ export function AgentContextChips({
   if (
     !filePaths.length &&
     !notebookPath &&
+    !notebooks.length &&
     !boardNodes.length &&
     !boardEdges.length &&
     !editorTarget
@@ -372,6 +430,32 @@ export function AgentContextChips({
           )}
         </span>
       )}
+      {notebookCell && (
+        <span className="agent-context-chip" title={notebookPath}>
+          <Code size={14} />
+          <span>Ячейка {notebookCell.index + 1}</span>
+          {onDismissCell && (
+            <button type="button" aria-label="Убрать выбранную ячейку" onClick={() => {
+              onDismissCell();
+              document.getElementById("agent-message")?.focus();
+            }}><X size={12} /></button>
+          )}
+        </span>
+      )}
+      {notebooks.map((notebook) => (
+        <span key={JSON.stringify([notebook.connectionId, notebook.path])} className="agent-context-chip" title={"Ноутбук Jupyter · " + notebook.path}>
+          <Notebook size={14} />
+          <span>Jupyter · {notebook.path}</span>
+          {onNotebooksChange && (
+            <button type="button" aria-label={"Убрать вложенный ноутбук " + notebook.path} onClick={() => {
+              onNotebooksChange(notebooks.filter((other) => !sameAgentNotebook(notebook, other)));
+              document.getElementById("agent-message")?.focus();
+            }}>
+              <X size={12} />
+            </button>
+          )}
+        </span>
+      ))}
       {editorTarget && !editorTarget.path && (
         <span
           className="agent-context-chip"

@@ -29,9 +29,10 @@ export function listPage(all: unknown[], args: unknown) {
     if (used + size > 8192) {
       if (items.length) break;
       // Preserve the entry identity when an unusually long name exhausts a page.
-      const fields = item as { id?: string; name?: string };
+      const fields = item as { id?: string; name?: string; windowId?: string; kind?: string };
       entry = {
         id: fields.id,
+        ...(fields.windowId ? { windowId: fields.windowId, kind: fields.kind } : {}),
         name: fields.name?.slice(0, 128),
         truncated: true,
       };

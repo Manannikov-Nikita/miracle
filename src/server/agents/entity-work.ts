@@ -14,6 +14,7 @@ import {
   type AgentWorkSnapshot,
   type AgentWorkTarget,
   type AgentWorkWorker,
+  type NotebookCellTarget,
 } from "../../shared/agent-work.js";
 import type { BoardDocument } from "../../shared/types.js";
 
@@ -22,6 +23,12 @@ const targetSchema = z.discriminatedUnion("kind", [
     kind: z.literal("notebook"),
     connectionId: z.uuid(),
     id: z.string().min(1).max(4096).endsWith(".ipynb"),
+  }),
+  z.strictObject({
+    kind: z.literal("notebook-cell"),
+    connectionId: z.uuid(),
+    path: z.string().min(1).max(4096).endsWith(".ipynb"),
+    id: z.string().min(1).max(200),
   }),
   z
     .object({ kind: z.enum(["editor", "query", "board"]), id: z.uuid() })
@@ -66,6 +73,17 @@ const failure = (statusCode: number, message: string, code: string) =>
   Object.assign(new Error(message), { statusCode, code });
 const owner = (work: Pick<AgentEntityWork, "turnId" | "worker">) =>
   work.worker?.id ?? work.turnId;
+const isNotebookTarget = (target: AgentWorkTarget): target is Extract<AgentWorkTarget, { connectionId: string }> =>
+  "connectionId" in target;
+const notebookPath = (target: Extract<AgentWorkTarget, { connectionId: string }>) =>
+  target.kind === "notebook" ? target.id : target.path;
+
+function locked(target: AgentWorkTarget): never {
+  throw Object.assign(
+    failure(423, "Агент работает с этим объектом. Дождитесь завершения работы", "ENTITY_AGENT_LOCKED"),
+    { target },
+  );
+}
 
 /** Ownership is server supplied, never accepted from a browser request body. */
 export class EntityWork {
@@ -88,6 +106,18 @@ export class EntityWork {
   }
   // The same Jupyter Contents API can be open in several browser windows.
   private readonly notebookServers = new Map<string, string>();
+  private readonly pendingNotebookWrites = new Set<string>();
+  private notebookWriteKey(id: string, path: string) {
+    return JSON.stringify([this.notebookServers.get(id), path]);
+  }
+  // Remote writes cannot share the SQLite transaction used to acquire a lock.
+  // Prevent a new claim between issuing the remote PUT/PATCH and receiving its reply.
+  async duringNotebookWrite<T>(connectionId: string, paths: string[], write: () => Promise<T>) {
+    const keys = paths.map((path) => this.notebookWriteKey(connectionId, path));
+    for (const key of keys) this.pendingNotebookWrites.add(key);
+    try { return await write(); }
+    finally { for (const key of keys) this.pendingNotebookWrites.delete(key); }
+  }
   notebookConnections(id: string) {
     const server = this.notebookServers.get(id);
     return [...this.notebookServers]
@@ -101,7 +131,7 @@ export class EntityWork {
     this.store.atomic(() => {
       const locks = this.held();
       const aliases = locks.flatMap((lock) =>
-        lock.target.kind === "notebook" && lock.target.connectionId === peer
+        isNotebookTarget(lock.target) && lock.target.connectionId === peer
           ? [{ ...lock, target: { ...lock.target, connectionId: id } }]
           : [],
       );
@@ -168,7 +198,7 @@ export class EntityWork {
     const add = (item: AgentWorkTarget) => result.set(agentWorkKey(item), item);
     target = this.canonical(target);
     add(target);
-    if (target.kind === "notebook") {
+    if (isNotebookTarget(target)) {
       const connections = this.notebookConnections(target.connectionId);
       if (validate && !connections.length)
         throw failure(
@@ -232,20 +262,32 @@ export class EntityWork {
     actor?: AgentWorkActor,
   ) {
     const keys = new Set(targets.map(agentWorkKey));
+    const notebooks = targets.filter(isNotebookTarget);
     const lock = held.find(
-      (item) =>
-        keys.has(agentWorkKey(item.target)) &&
-        (!actor || owner(item) !== owner(actor)),
+      (item) => {
+        if (actor && owner(item) === owner(actor)) return false;
+        const heldTarget = item.target;
+        return keys.has(agentWorkKey(heldTarget)) || (isNotebookTarget(heldTarget) &&
+          notebooks.some((target) => target.connectionId === heldTarget.connectionId &&
+            notebookPath(target) === notebookPath(heldTarget) &&
+            (target.kind === "notebook" || heldTarget.kind === "notebook")));
+      },
     );
-    if (lock)
-      throw Object.assign(
-        failure(
-          423,
-          "Агент работает с этим объектом. Дождитесь завершения работы",
-          "ENTITY_AGENT_LOCKED",
-        ),
-        { target: lock.target },
-      );
+    if (lock) locked(lock.target);
+  }
+  // A notebook PUT carries every cell. Content checks in JupyterService allow
+  // the user to save changes to a sibling while the agent holds a cell lock.
+  notebookSaveGuards(connectionId: string, path: string): NotebookCellTarget[] {
+    const actor = this.assertActor();
+    const cells: NotebookCellTarget[] = [];
+    for (const item of this.held()) {
+      const target = item.target;
+      if (!isNotebookTarget(target) || target.connectionId !== connectionId ||
+          notebookPath(target) !== path || (actor && owner(item) === owner(actor))) continue;
+      if (target.kind === "notebook") locked(target);
+      cells.push(target);
+    }
+    return cells;
   }
   private acquire(targets: AgentWorkTarget[], validate: boolean) {
     const actor = this.assertActor();
@@ -302,7 +344,21 @@ export class EntityWork {
   begin(targets: AgentWorkTarget[]) {
     if (!this.assertActor())
       throw failure(401, "Нужна активная задача агента", "AGENT_TASK_ENDED");
+    for (const target of targets)
+      if (isNotebookTarget(target) && this.pendingNotebookWrites.has(
+        this.notebookWriteKey(target.connectionId, notebookPath(target)),
+      )) throw failure(409, "Дождитесь сохранения ноутбука и повторите захват.", "NOTEBOOK_WRITE_PENDING");
     return this.store.atomic(() => this.acquire(targets, true));
+  }
+  claimNotebookMutation(target: Extract<AgentWorkTarget, { connectionId: string }>) {
+    const actor = this.assertActor();
+    // A broad claim already protects every cell. An implicit child lock must
+    // not survive release of the notebook after a batch edit or run-all.
+    if (target.kind === "notebook-cell" && actor && this.held().some((lock) =>
+      owner(lock) === owner(actor) && lock.target.kind === "notebook" &&
+      lock.target.connectionId === target.connectionId && lock.target.id === target.path,
+    )) return;
+    this.begin([target]);
   }
   /** Called inside the same transaction as the write, including after awaits. */
   write(targets: AgentWorkTarget[], dependencies: AgentWorkTarget[] = []) {
@@ -385,7 +441,7 @@ export class EntityWork {
     this.store.atomic(() => {
       const before = this.held();
       const locks = before.flatMap((lock) => {
-        if (lock.target.kind !== "notebook") return [lock];
+        if (!isNotebookTarget(lock.target)) return [lock];
         if (lock.target.connectionId === id) return [];
         const closedRoot = agentWorkKey({ ...lock.target, connectionId: id });
         if (!lock.roots?.includes(closedRoot)) return [lock];

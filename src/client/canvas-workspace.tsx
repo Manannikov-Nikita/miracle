@@ -42,7 +42,7 @@ export interface CanvasHandle {
   ): void;
   openSearchResult?(
     target: CanvasSearchTarget,
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; exact?: boolean },
   ): Promise<void>;
   ready?(): boolean;
   loading?(): boolean;

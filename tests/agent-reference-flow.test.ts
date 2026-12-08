@@ -469,3 +469,28 @@ it.each([false, true])(
     expect(sent[0].context.filePaths).not.toContain(notebook.path);
   },
 );
+
+it("keeps explicitly mentioned remote notebooks with the draft and snapshots the selected cell at send", async () => {
+  const active = { connectionId: "remote", path: "active.ipynb", cell: { id: "c2", index: 1 } };
+  const attached = { connectionId: "remote", path: "remote/data.ipynb" };
+  await act(async () => {
+    context = { ...context, jupyterNotebook: active };
+    project.register("notebooks", {
+      context: () => ({}), flush: async () => {},
+      editorTabs: () => [{ id: "remote-tab", name: "data.ipynb", notebook: attached }],
+    });
+  });
+  await type("Сравни @data");
+  await act(async () => host.querySelector<HTMLButtonElement>('[role="option"][title="remote/data.ipynb"]')!.click());
+  expect(host.querySelector(".agent-composer .agent-context-chips")?.textContent).toContain("Ячейка 2");
+  await act(async () => {
+    context = { ...context, jupyterNotebook: { ...active, cell: { id: "c1", index: 0 } } };
+    project.contextChanged();
+  });
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Отправить сообщение"]')!.click());
+  expect(sent[0].context).toMatchObject({
+    jupyterNotebook: { ...active, cell: { id: "c1", index: 0 } },
+    jupyterNotebooks: [attached], filePaths: [],
+  });
+  expect(host.querySelector(".agent-log .agent-context-chips")?.textContent).toContain("Ячейка 1");
+});

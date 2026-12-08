@@ -1,5 +1,7 @@
+import { agentFocusTargetSchema } from "../../shared/agent-windows.js";
 import { jupyterTools, isJupyterTool, callJupyterTool } from "./jupyter-tools.js";
 import { z } from "zod";
+import { walkthroughInput } from "./walkthrough.js";
 import { readResultPage, resultReadInput } from "./result-preview.js";
 import { queryReceipt, readDiagnostic } from "./tool-diagnostics.js";
 import { randomUUID } from "node:crypto";
@@ -182,11 +184,24 @@ const tool = (
   },
   annotations: { readOnlyHint, destructiveHint: false, openWorldHint: false },
 });
+const focusInput = agentFocusTargetSchema.extend({ messageId: z.uuid().optional() });
 export const miracleTools = [
+  tool(
+    "start_walkthrough",
+    "Present a narrated sequence in this chat. Use windowId from list_open_windows and exact object IDs. Give each target one plain-text explanation in the user's language. Send all ordered steps once. Miracle shows the first step, then the user advances with Next or ends the walkthrough. On a steer pass its messageId. Return after submitting.",
+    z.toJSONSchema(walkthroughInput, { io: "input" }).properties!,
+    ["steps"],
+    false,
+  ),
   ...jupyterTools,
+  tool("list_open_windows", "List live document tabs in the browser page that sent this message, with pane, visible column and focus. Use returned windowId for focus_window or start_walkthrough. Page with offset/limit. On a steer use its messageId.", { ...listProperties, messageId: id }),
+  {
+    ...tool("focus_window", "Show an already open tab to the user. For a canvas block or a notebook cell provide its exact ID. For a narrated sequence use start_walkthrough.", {}, [], false),
+    inputSchema: z.toJSONSchema(focusInput, { io: "input" }),
+  },
   tool(
     "begin_entity_work",
-    "Before reading an entity for editing, claim the exact entities you will work on. Use board-node/board-edge with boardId for blocks and links; board-slide with boardId and the slide id for slide metadata; board for the name and slide list/order. Slide deletion also touches its blocks and links. For a Jupyter notebook use kind notebook, connectionId, and the notebook path as id. File id is a project-relative path; claim before native file writes. Read fresh content after claiming. Locks remain until end_entity_work or task end.",
+    "Before reading an entity for editing, claim the exact entities you will work on. Use board-node/board-edge with boardId for blocks and links; board-slide with boardId and the slide id for slide metadata; board for the name and slide list/order. Slide deletion also touches its blocks and links. For a Jupyter cell use kind notebook-cell with connectionId, path, and cellId as id. For notebook structure use kind notebook, connectionId, and path as id. File id is a project-relative path; claim before native file writes. Read fresh content after claiming. Locks remain until end_entity_work or task end.",
     entityWorkProperties,
     ["entities"],
     false,
@@ -546,6 +561,9 @@ async function executeMiracleTool(
         .parse(args).response
     : undefined;
   switch (name) {
+    case "start_walkthrough":
+      result = await manager.startWalkthrough(active, args);
+      break;
     case "begin_entity_work":
     case "end_entity_work": {
       const { entities, response } = entityWorkInput.parse(args);
@@ -554,6 +572,10 @@ async function executeMiracleTool(
       );
       const wantLocks =
         response === "locks" || (response === undefined && !boardClaim);
+      if (name === "begin_entity_work") {
+        const cells = entities.filter((target) => target.kind === "notebook-cell");
+        if (cells.length) await services.jupyter.validateCellTargets(cells);
+      }
       const snapshot =
         name === "begin_entity_work"
           ? store.work.begin(entities)
@@ -589,6 +611,18 @@ async function executeMiracleTool(
         requestedCount: entities.length,
         heldByCaller,
       };
+      break;
+    }
+    case "list_open_windows":
+      result = listPage(await manager.windows.list(manager.browserViewForMessage(active, args.messageId), () => manager.isActive(active)), args);
+      break;
+    case "focus_window": {
+      const { messageId, ...target } = focusInput.parse(args);
+      const viewId = manager.browserViewForMessage(active, messageId);
+      if (viewId && manager.hasActiveWalkthrough(viewId, active.turn.chatId))
+        throw problem(409, "Показ уже идёт. Следующий шаг выбирает пользователь в чате.", "WALKTHROUGH_ACTIVE");
+      result = await manager.windows.focus(viewId, target, active.turn.id,
+        () => manager.isActive(active) && !(viewId && manager.hasActiveWalkthrough(viewId, active.turn.chatId)));
       break;
     }
     case "project_context":

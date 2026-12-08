@@ -1,4 +1,14 @@
+import { notebookCellLockId } from "./notebook-cells.js";
+
+export interface NotebookCellTarget {
+  kind: "notebook-cell";
+  connectionId: string;
+  path: string;
+  id: string;
+}
+
 export type AgentWorkTarget =
+  | NotebookCellTarget
   | { kind: "notebook"; connectionId: string; id: string }
   | { kind: "editor" | "query" | "file" | "board"; id: string }
   | {
@@ -52,6 +62,11 @@ export interface AgentWorkSnapshot {
 }
 
 export function agentWorkKey(target: AgentWorkTarget): string {
+  if (target.kind === "notebook-cell") {
+    // Legacy references expire on edits, but the same held position stays
+    // reserved until released, including across saves made by its own actor.
+    return JSON.stringify([target.kind, target.connectionId, target.path, notebookCellLockId(target.id)]);
+  }
   return JSON.stringify([
     target.kind,
     target.kind === "notebook"

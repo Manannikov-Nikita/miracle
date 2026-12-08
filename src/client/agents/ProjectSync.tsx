@@ -6,17 +6,22 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import type { AgentTargetContext, ProjectEvent } from "../../shared/agents";
+import type { AgentNotebookReference, AgentTargetContext, ProjectEvent } from "../../shared/agents";
 import type { AgentWorkSnapshot } from "../../shared/agent-work";
 import { api, openEventStream } from "../api";
 import { parseEventFrames } from "./events";
-export type OpenEditorTab = { id: string; name: string; path?: string };
+export type OpenEditorTab = {
+  id: string;
+  name: string;
+  path?: string;
+  notebook?: AgentNotebookReference;
+};
 type Surface = {
   context: () => AgentTargetContext;
   editorTabs?: () => OpenEditorTab[];
   flush: (
     context?: AgentTargetContext,
-  ) => Promise<void | { editorDocumentId: string }>;
+  ) => Promise<void | Pick<AgentTargetContext, "editorDocumentId" | "jupyterNotebook">>;
 };
 export class ProjectSync {
   private work: AgentWorkSnapshot = { revision: -1, locks: [] };
@@ -144,10 +149,13 @@ export class ProjectSync {
     );
     // The requested SQL may have become a separate draft during the save.
     // Follow that draft without sampling the newly focused tab or board.
-    const editor = saved.find((result) => result?.editorDocumentId);
-    return context.editorDocumentId && editor
-      ? { ...context, editorDocumentId: editor.editorDocumentId }
-      : context;
+    for (const result of saved) {
+      if (result?.editorDocumentId && context.editorDocumentId)
+        context.editorDocumentId = result.editorDocumentId;
+      if (result?.jupyterNotebook && context.jupyterNotebook)
+        context.jupyterNotebook = result.jupyterNotebook;
+    }
+    return context;
   }
 }
 export const ProjectSyncContext = createContext<ProjectSync | null>(null);

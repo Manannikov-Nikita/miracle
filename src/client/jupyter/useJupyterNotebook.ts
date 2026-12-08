@@ -15,7 +15,7 @@ import { useProjectSync } from "../agents/ProjectSync";
 import {
   currentAgentWork,
   findAgentWork,
-  useAgentWork,
+  useAgentWorkLocks,
 } from "../agents/useAgentWork";
 import {
   sourceText,
@@ -24,8 +24,12 @@ import {
   splitNotebookCell,
   refreshedCellKeys,
   notebookContentsEqual,
+  notebookCellsEqual,
+  notebookCellId,
+  notebookCellLockMatches,
   newCell,
 } from "../../shared/notebook-cells";
+import { jsonValuesEqual } from "../../shared/json-values";
 
 import {
   connectionPath,
@@ -115,6 +119,30 @@ function preferredKernel(kernels: JupyterKernelSpec[], model: JupyterNotebookMod
   return kernels.find((spec) => spec.name === preferred)?.name ?? kernels[0]?.name ?? "";
 }
 
+// Two writers can independently update different cells on the same saved notebook.
+// Only rebase when the ordered native IDs and notebook metadata still agree.
+function mergeSeparateCellEdits(base: JupyterNotebook, local: JupyterNotebook, remote: JupyterNotebook) {
+  const { cells: before, ...header } = base;
+  const { cells: mine, ...localHeader } = local;
+  const { cells: theirs, ...remoteHeader } = remote;
+  if (before.length !== mine.length || before.length !== theirs.length ||
+    !jsonValuesEqual(header, localHeader) || !jsonValuesEqual(header, remoteHeader)) return;
+  const cells: JupyterCell[] = [];
+  const seen = new Set<string>();
+  let localEdits = false, remoteEdits = false;
+  for (const [i, old] of before.entries()) {
+    if (!old.id || seen.has(old.id) || old.id !== mine[i].id || old.id !== theirs[i].id) return;
+    seen.add(old.id);
+    const changedHere = old !== mine[i] && !notebookCellsEqual(old, mine[i]);
+    const changedThere = !notebookCellsEqual(old, theirs[i]);
+    if (changedHere && changedThere) return;
+    localEdits ||= changedHere;
+    remoteEdits ||= changedThere;
+    cells.push(changedHere ? mine[i] : theirs[i]);
+  }
+  if (localEdits && remoteEdits) return { ...remote, cells };
+}
+
 export function useNotebookEditor(session: NotebookConnection, initial?: JupyterNotebookModel) {
   const { scope: transport } = session;
   const connection = transport.connection;
@@ -156,6 +184,14 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
   const [savedContent, renderSavedContent] = useState<JupyterNotebook | null>(
     scope.savedContent,
   );
+  const [selectedKey, selectCellKey] = useState<string>();
+  const selectedCellKey = selectedKey && scope.keys.includes(selectedKey) ? selectedKey : scope.keys[0];
+  function getCellReference(key = selectedCellKey) {
+    const index = key === undefined ? -1 : scope.keys.indexOf(key);
+    const doc = scope.document;
+    const cell = doc?.content.cells[index];
+    return doc && cell ? { index, id: notebookCellId(cell, index, doc.last_modified) } : undefined;
+  }
   function setSavedContent(content: JupyterNotebook | null) {
     scope.savedContent = content;
     renderSavedContent(content);
@@ -241,7 +277,26 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     path && connectionId
       ? { kind: "notebook" as const, connectionId, id: path }
       : undefined;
-  const agentWork = useAgentWork(target);
+  const locks = useAgentWorkLocks();
+  const agentWork = findAgentWork(locks, target);
+  const cellLocks = useMemo(() => locks.filter(({ target }) =>
+    target.kind === "notebook-cell" && target.connectionId === connectionId && target.path === path
+  ), [locks, connectionId, path]);
+  function cellWorkAt(index: number, current = false) {
+    const relevant = current ? currentAgentWork(project) : cellLocks;
+    const doc = scope.document;
+    const cell = doc?.content.cells[index];
+    if (!doc || !cell || !relevant.length) return undefined;
+    const id = notebookCellId(cell, index, doc.last_modified);
+    return relevant.find(({ target }) => target.kind === "notebook-cell" &&
+      target.connectionId === connectionId && target.path === doc.path && notebookCellLockMatches(target.id, id));
+  }
+  // An insertion or removal also moves every following cell to a different index.
+  function shiftsLockedCell(from: number) {
+    if (!currentAgentWork(project).some(({ target }) => target.kind === "notebook-cell" &&
+      target.connectionId === connectionId && target.path === scope.document?.path)) return false;
+    return scope.document?.content.cells.some((_, i) => i >= from && cellWorkAt(i, true));
+  }
   const previouslyLocked = useRef<typeof target>(undefined);
   useEffect(() => {
     const previous = previouslyLocked.current;
@@ -329,6 +384,17 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
           operation.current ||
           editVersion !== localEditVersion.current
         ) {
+          const merged = !scope.verifyRenamedContent && !operation.current && scope.savedContent &&
+            mergeSeparateCellEdits(scope.savedContent, scope.document.content, model.content);
+          if (merged) {
+            scope.remoteConflict = false;
+            scope.unconfirmedWrite = null;
+            setSavedContent(model.content);
+            setDocument({ ...model, content: merged });
+            setSaveError("");
+            setRemoteNotice("");
+            return;
+          }
           scope.remoteConflict = true;
           setRemoteNotice(
             scope.verifyRenamedContent
@@ -701,7 +767,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     const run = scope.run;
     const doc = currentDocument(true, run?.kind === "execute" && run.cellIndex !== index ? run.ticket : undefined),
       cell = doc?.content.cells[index];
-    if (!doc || !cell || sourceText(cell.source) === source) return;
+    if (!doc || !cell || cellWorkAt(index, true) || sourceText(cell.source) === source) return;
     const cells = [...doc.content.cells];
     cells[index] = { ...cell, source };
     setCells(doc, cells);
@@ -712,6 +778,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
       !doc ||
       !Number.isInteger(index) ||
       index < 0 ||
+      shiftsLockedCell(index) ||
       index > doc.content.cells.length
     )
       return false;
@@ -728,7 +795,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
   function deleteCell(index: number) {
     const doc = currentDocument(),
       cell = doc?.content.cells[index];
-    if (!doc || !cell) return false;
+    if (!doc || !cell || shiftsLockedCell(index)) return false;
     const cells = [...doc.content.cells],
       keys = [...scope.keys];
     scope.deleted.push({
@@ -747,7 +814,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
   function undoDeleteCell() {
     const doc = currentDocument();
     if (!doc) return null;
-    const last = scope.deleted.pop();
+    const last = scope.deleted.at(-1);
     if (!last) return null;
     const cells = [...doc.content.cells],
       keys = [...scope.keys];
@@ -759,6 +826,8 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
         : before >= 0
           ? before + 1
           : Math.min(last.index, cells.length);
+    if (shiftsLockedCell(index)) return null;
+    scope.deleted.pop();
     cells.splice(index, 0, last.cell);
     keys.splice(index, 0, last.key);
     setCells(doc, cells, keys);
@@ -785,7 +854,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
   function changeCellType(index: number, type: "code" | "markdown") {
     const doc = currentDocument(),
       cell = doc?.content.cells[index];
-    if (!doc || !cell) return false;
+    if (!doc || !cell || cellWorkAt(index, true)) return false;
     if (cell.cell_type !== type) {
       const cells = [...doc.content.cells];
       cells[index] = asCellType(cell, type);
@@ -796,7 +865,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
   function moveCell(index: number, direction: -1 | 1) {
     const doc = currentDocument(),
       to = index + direction;
-    if (!doc?.content.cells[index] || !doc.content.cells[to]) return false;
+    if (!doc?.content.cells[index] || !doc.content.cells[to] || cellWorkAt(index, true) || cellWorkAt(to, true)) return false;
     const cells = [...doc.content.cells],
       keys = [...scope.keys];
     [cells[index], cells[to]] = [cells[to], cells[index]];
@@ -807,7 +876,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
   function splitCell(index: number, pos: number) {
     const doc = currentDocument(),
       cell = doc?.content.cells[index];
-    if (!doc || !cell) return false;
+    if (!doc || !cell || shiftsLockedCell(index)) return false;
     const split = splitNotebookCell(cell, doc.content.nbformat_minor, pos);
     if (!split) return false;
     const cells = [...doc.content.cells],
@@ -821,7 +890,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     const doc = currentDocument(),
       first = doc?.content.cells[index],
       second = doc?.content.cells[index + 1];
-    if (!doc || !first || !second) return false;
+    if (!doc || !first || !second || shiftsLockedCell(index)) return false;
     const merged = mergedCell(first, second);
     if (!merged) {
       setFailure({
@@ -856,7 +925,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
         : doc.content.cells[onlyIndex]?.cell_type === "code"
           ? [onlyIndex]
           : [];
-    if (!indices.length) return false;
+    if (!indices.length || indices.some((index) => cellWorkAt(index, true))) return false;
     const kind = onlyIndex === undefined ? "runAll" : "execute";
     // At the last cell, navigation can append the next draft before the run locks the structure.
     onStart?.();
@@ -884,7 +953,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
         );
         const metadata = spec ? withKernel(doc.content, spec).metadata : doc.content.metadata;
         for (const index of indices) {
-          if (run.stopped || !ownsKernel()) return false;
+          if (run.stopped || !ownsKernel() || cellWorkAt(index, true)) return false;
           setRunningCell(index);
           run.executing = true;
           const result = await api<JupyterExecution>(
@@ -895,7 +964,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
           // A refused restart leaves this result valid. Wait until perform()
           // has restored the old ticket or confirmed the new generation.
           if (run.restart) await run.restart;
-          if (!ownsKernel()) return false;
+          if (!ownsKernel() || cellWorkAt(index, true)) return false;
           // Other cells can receive text edits while a single cell runs.
           const current = scope.document!;
           const content = current.content;
@@ -1142,6 +1211,11 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     document,
     busy: transport.busy || busy,
     agentWork,
+    cellWorkAt,
+    hasCellWork: cellLocks.length > 0,
+    selectedCellKey,
+    selectCellKey,
+    getCellReference,
     error: transport.failure?.message ?? failure?.message ?? saveError,
     errorKind:
       transport.failure?.kind ??

@@ -90,11 +90,12 @@ export function registerJupyterRoutes(
   });
   app.get(base + "/search", async (req, reply) => {
     const { id } = params(req);
-    const { q, path, excludePath } = z
+    const { q, path, excludePath, namesOnly } = z
       .object({
         q: z.string().trim().min(1).max(200),
         path: pathInput.default(""),
         excludePath: notebookPath.optional(),
+        namesOnly: z.literal("1").optional(),
       })
       .parse(req.query);
     const controller = new AbortController();
@@ -107,6 +108,7 @@ export function registerJupyterRoutes(
         path,
         excludePath,
         controller.signal,
+        namesOnly === "1",
       );
     } finally {
       reply.raw.off("close", cancel);

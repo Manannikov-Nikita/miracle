@@ -13,6 +13,14 @@ import type {
 import { api, json } from "../api";
 import { useProjectSync } from "./ProjectSync";
 import type { AgentContextUpdate } from "../../shared/agent-context";
+import type { WalkthroughAction } from "../../shared/agent-walkthrough";
+function latestMessage(current: AgentMessage, incoming: AgentMessage) {
+  const before = current.details?.walkthrough?.revision;
+  const after = incoming.details?.walkthrough?.revision;
+  return before !== undefined && after !== undefined && before > after
+    ? current
+    : incoming;
+}
 export function useAgentChat() {
   const project = useProjectSync();
   const [resolvedApprovals, setResolvedApprovals] = useState(
@@ -193,8 +201,13 @@ export function useAgentChat() {
         const messages = new Map(
           value.messages.map((message) => [message.id, message]),
         );
-        for (const message of current.messages)
-          messages.set(message.id, message);
+        for (const message of current.messages) {
+          const fetched = messages.get(message.id);
+          messages.set(
+            message.id,
+            fetched ? latestMessage(fetched, message) : message,
+          );
+        }
         return {
           ...value,
           chat,
@@ -281,12 +294,12 @@ export function useAgentChat() {
           setUnread(true);
         if (message.chatId === selectedRef.current)
           setConversation((current) =>
-            current
+            current?.chat.id === message.chatId
               ? {
                   ...current,
                   messages: current.messages.some((m) => m.id === message.id)
                     ? current.messages.map((m) =>
-                        m.id === message.id ? message : m,
+                        m.id === message.id ? latestMessage(m, message) : m,
                       )
                     : [...current.messages, message],
                 }
@@ -503,6 +516,35 @@ export function useAgentChat() {
     action,
     create,
     send,
+    interactWalkthrough: async (
+      message: AgentMessage,
+      action: WalkthroughAction,
+      viewId: string,
+    ) => {
+      const updated = await api<AgentMessage>(
+        `/api/chats/${message.chatId}/walkthroughs/${message.id}`,
+        {
+          method: "POST",
+          body: json({
+            action,
+            viewId,
+            revision: message.details!.walkthrough!.revision,
+          }),
+        },
+      );
+      if (!mounted.current || selectedRef.current !== updated.chatId) return;
+      messageEpoch.current++;
+      setConversation((current) =>
+        current?.chat.id === updated.chatId
+          ? {
+              ...current,
+              messages: current.messages.map((item) =>
+                item.id === updated.id ? latestMessage(item, updated) : item,
+              ),
+            }
+          : current,
+      );
+    },
     answerQuestion: (id: string, answers: Record<string, string[]>) =>
       action(async () => {
         const message = await api<AgentMessage>(`/api/agent-questions/${id}`, {

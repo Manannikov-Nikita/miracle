@@ -1,5 +1,7 @@
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { z } from "zod";
+import { notebookCellId, notebookCellLockId, notebookCellsEqual } from "../shared/notebook-cells.js";
+import type { NotebookCellTarget } from "../shared/agent-work.js";
 import {
   MAX_JUPYTER_TEXT_FILE_BYTES,
   type JupyterConnectionInput,
@@ -37,6 +39,38 @@ const notebookMetadata = contentMetadata.extend({
   type: z.literal("notebook"),
   writable: z.boolean(),
 });
+const cellShape = z.object({
+  id: z.string().optional(), cell_type: z.string(),
+  source: z.union([z.string(), z.array(z.string())]), metadata: z.record(z.string(), z.unknown()),
+}).passthrough();
+
+function assertGuardedCells(before: unknown, after: unknown, revision: string, guards: NotebookCellTarget[]) {
+  const cells = (value: unknown) =>
+    value && typeof value === "object" && "cells" in value && Array.isArray(value.cells)
+      ? value.cells as unknown[] : [];
+  const oldCells = cells(before);
+  const nextCells = cells(after);
+  const positions = (list: unknown[]) => {
+    const positions = new Map<string, number>();
+    for (const [index, cell] of list.entries()) {
+      const id = cell && typeof cell === "object" && "id" in cell && typeof cell.id === "string" ? cell.id : undefined;
+      const key = notebookCellLockId(notebookCellId({ id }, index, revision));
+      positions.set(key, positions.has(key) ? -1 : index);
+    }
+    return positions;
+  };
+  const oldPositions = positions(oldCells), nextPositions = positions(nextCells);
+  for (const guard of guards) {
+    const key = notebookCellLockId(guard.id);
+    const index = oldPositions.get(key) ?? -1;
+    const previous = cellShape.safeParse(oldCells[index]);
+    const updated = cellShape.safeParse(nextCells[index]);
+    if (index < 0 || !previous.success || !updated.success ||
+        nextPositions.get(key) !== index ||
+        !notebookCellsEqual(previous.data, updated.data))
+      throw problem(423, "Ячейку редактирует агент. Дождитесь завершения работы.", "ENTITY_AGENT_LOCKED");
+  }
+}
 const fileMetadata = contentMetadata.extend({
   type: z.literal("file"),
   size: z.number().int().nonnegative().nullish(),
@@ -106,6 +140,7 @@ interface AgentKernel {
 }
 interface Connection {
   search?: AbortController;
+  mentionSearch?: AbortController;
   receipts: Map<string, MutationReceipt>;
   sshHost: string;
   fileScope: string;
@@ -121,10 +156,15 @@ interface Connection {
 export class JupyterService {
   constructor(private readonly store?: ProjectStore) {}
 
-  claimNotebook(connectionId: string, path: string) {
+  claimNotebook(connectionId: string, path: string, cellId?: string) {
     this.connection(connectionId);
     contentsPath(path);
-    this.store?.work.begin([{ kind: "notebook", connectionId, id: path }]);
+    this.store?.work.claimNotebookMutation(cellId
+      ? { kind: "notebook-cell", connectionId, path, id: cellId }
+      : { kind: "notebook", connectionId, id: path });
+  }
+  private writeNotebook<T>(connectionId: string, paths: string[], write: () => Promise<T>) {
+    return this.store ? this.store.work.duringNotebookWrite(connectionId, paths, write) : write();
   }
 
   private readonly scopeKey = randomUUID();
@@ -201,6 +241,7 @@ export class JupyterService {
     this.connections.delete(id);
     this.store?.work.releaseNotebookConnection(id);
     item.search?.abort();
+    item.mentionSearch?.abort();
     for (const kernel of item.kernels.values()) kernel.completion?.abort();
     try {
       await Promise.allSettled(item.starting);
@@ -342,7 +383,7 @@ export class JupyterService {
       this.connection(connectionId);
       if (metadata.data.type === "notebook")
         this.store?.work.check([{ kind: "notebook", connectionId, id: path }]);
-      await item.tunnel.json(target, "DELETE");
+      await this.writeNotebook(connectionId, [path], () => item.tunnel.json(target, "DELETE"));
       for (const id of this.store?.work.notebookConnections(connectionId) ?? [])
         this.store?.publish("jupyter.changed", id, { path, deleted: true });
     });
@@ -389,11 +430,13 @@ export class JupyterService {
     path: string,
     excludePath: string | undefined,
     signal: AbortSignal,
+    namesOnly = false,
   ) {
     const item = this.connection(connectionId);
-    item.search?.abort();
+    const channel = namesOnly ? "mentionSearch" : "search";
+    item[channel]?.abort();
     const search = new AbortController();
-    item.search = search;
+    item[channel] = search;
     try {
       return await searchRemoteNotebooks(
         item.tunnel,
@@ -403,9 +446,10 @@ export class JupyterService {
         path,
         excludePath,
         AbortSignal.any([search.signal, signal]),
+        namesOnly,
       );
     } finally {
-      if (item.search === search) item.search = undefined;
+      if (item[channel] === search) item[channel] = undefined;
     }
   }
   async createNotebook(connectionId: string, path: string) {
@@ -458,7 +502,7 @@ export class JupyterService {
       this.connection(connectionId);
       this.store?.work.check(targets);
       const moved = notebookMetadata.safeParse(
-        await item.tunnel.json(source, "PATCH", { path: destination }),
+        await this.writeNotebook(connectionId, paths, () => item.tunnel.json(source, "PATCH", { path: destination })),
       );
       if (!moved.success || moved.data.path !== destination)
         throw problem(422, "Jupyter вернул некорректные данные переименованного ноутбука. Обновите каталог.");
@@ -485,31 +529,37 @@ export class JupyterService {
   ) {
     const item = this.connection(connectionId);
     const target = contentsPath(path);
-    const checkWork = () => this.store?.work.check([{ kind: "notebook", connectionId, id: path }]);
-    checkWork();
+    const guards = () => this.store?.work.notebookSaveGuards(connectionId, path) ?? [];
+    const hasGuardedCells = guards().length > 0;
     if (Buffer.byteLength(JSON.stringify(content)) >= JUPYTER_MAX_BYTES)
       throw problem(
         413,
         "Ноутбук с сохранёнными результатами превышает 16 МиБ.",
       );
     return this.updateContents(item, path, async () => {
-      const previous = contentMetadata.parse(
-        await item.tunnel.json(target + "?content=0"),
-      );
-      if (expectedLastModified !== previous.last_modified)
+      let previous = await item.tunnel.json(target + (hasGuardedCells ? "" : "?content=0"));
+      let currentGuards = guards();
+      if (!hasGuardedCells && currentGuards.length) {
+        previous = await item.tunnel.json(target);
+        currentGuards = guards();
+      }
+      const metadata = contentMetadata.parse(previous);
+      if (metadata.path !== path || expectedLastModified !== metadata.last_modified)
         throw problem(
           409,
           "Ноутбук изменён на сервере. Откройте его заново перед сохранением.",
+          "REVISION_CONFLICT",
         );
       // A claim or disconnect can arrive while the remote revision is being read.
       this.connection(connectionId);
-      checkWork();
+      if (currentGuards.length)
+        assertGuardedCells((previous as { content?: unknown }).content, content, metadata.last_modified, currentGuards);
       const saved = contentMetadata.parse(
-        await item.tunnel.json(target, "PUT", {
+        await this.writeNotebook(connectionId, [path], () => item.tunnel.json(target, "PUT", {
           type: "notebook",
           format: "json",
           content,
-        }),
+        })),
       );
       for (const id of this.store?.work.notebookConnections(connectionId) ?? [])
         this.store?.publish("jupyter.changed", id, {

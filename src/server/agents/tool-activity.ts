@@ -38,6 +38,7 @@ function resources(values: unknown[], fallback?: string) {
 }
 
 const listLabels: Record<string, string> = {
+  list_open_windows: "Открыто вкладок",
   list_connections: "Найдено подключений",
   list_editors: "Найдено документов SQL",
   list_queries: "Найдено запросов",

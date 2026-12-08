@@ -1175,7 +1175,7 @@ describe("remote notebook lifecycle", () => {
   });
   it("flushes only the referenced notebook and drops its agent target when the editor is hidden", async () => {
     await open();
-    const target = { connectionId: "c1", path: model.path };
+    const target = { connectionId: "c1", path: model.path, cell: { id: "markdown", index: 0 } };
     expect(project.context()).toEqual({ jupyterNotebook: target });
     await act(async () => {
       state.editCell(0, "local draft");
@@ -1201,6 +1201,48 @@ describe("remote notebook lifecycle", () => {
       root.render(createElement(Probe, { visible: false })),
     );
     expect(project.context()).toEqual({});
+  });
+
+  it("binds a sent legacy cell to the saved revision even when focus moves during the save", async () => {
+    await open({ ...notebook, nbformat_minor: 4, cells: notebook.cells.map(({ id, ...cell }) => cell) });
+    await act(async () => { state.selectCellKey(state.cellKeys[1]); state.editCell(1, "draft"); });
+    const write = deferred<{ lastModified: string }>();
+    call.mockReturnValueOnce(write.promise);
+    let prepared!: ReturnType<ProjectSync["prepare"]>;
+    await act(async () => { prepared = project.prepare(); state.selectCellKey(state.cellKeys[0]); });
+    await act(async () => write.resolve({ lastModified: "saved" }));
+    expect((await prepared).jupyterNotebook?.cell).toEqual({ index: 1, id: "legacy:1:saved" });
+    expect(project.context().jupyterNotebook?.cell).toEqual({ index: 0, id: "legacy:0:saved" });
+  });
+
+  it("guards claimed cell commands synchronously and keeps unrelated cells editable", async () => {
+    await open();
+    const captured = state;
+    await act(async () => {
+      project.emit({ id: 1, type: "agent.work", data: { locks: [{
+        target: { kind: "notebook-cell", connectionId: "c1", path: model.path, id: "data" },
+        chatId: "chat", turnId: "turn", startedAt: "now",
+      }] } });
+      captured.editCell(1, "attempt");
+      expect(captured.moveCell(0, 1)).toBe(false);
+      expect(captured.deleteCell(0)).toBe(false);
+      expect(await captured.runCell(1)).toBe(false);
+      captured.editCell(0, "my adjacent edit");
+    });
+    expect(state.document?.content.cells[0].source).toBe("my adjacent edit");
+    expect(state.document?.content.cells[1].source).toEqual(notebook.cells[1].source);
+    expect(state.cellWorkAt(1)?.target.kind).toBe("notebook-cell");
+    expect(state.cellWorkAt(0)).toBeUndefined();
+    call.mockResolvedValueOnce({ ...model, last_modified: "agent-write", content: {
+      ...notebook, cells: [notebook.cells[0], { ...notebook.cells[1], source: "agent edit" }],
+    } });
+    await act(async () => { state.onRemoteChange("c1", { path: model.path, lastModified: "agent-write" }); });
+    expect(state.remoteNotice).toBe("");
+    expect(state.dirty).toBe(true);
+    expect(state.document?.content.cells.map(cell => cell.source)).toEqual(["my adjacent edit", "agent edit"]);
+    call.mockResolvedValueOnce({ lastModified: "second-write" });
+    await act(async () => { expect(await state.save()).toBe(true); });
+    expect(JSON.parse(String(call.mock.lastCall?.[1]?.body)).expectedLastModified).toBe("agent-write");
   });
 
   it("creates an empty notebook in the selected remote directory and saves its first Python cell", async () => {

@@ -1751,6 +1751,26 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     }
   }
   const explorerEditor: SqlExplorerEditor = {
+    windows() {
+      const byId = new Map(files.map((file) => [file.id, file]));
+      const columnOf = (id: string): SqlColumnId => placementRef.current.secondary.includes(id) ? 1 : 0;
+      return [
+        ...sqlTabs.map((tab) => ({
+          id: tab.id, name: byId.get(tab.id)?.name ?? tab.name, kind: "sql" as const,
+          path: byId.get(tab.id)?.path ?? tab.projectPath, column: columnOf(tab.id),
+        })),
+        ...textFiles.map((file) => ({
+          id: file.id, name: file.name, path: file.path, column: columnOf(file.id),
+          kind: isMarkdownFile(file.path) ? "markdown" as const : "file" as const,
+        })),
+      ];
+    },
+    select(id, column) {
+      if (![...sqlTabs, ...textFiles].some((tab) => tab.id === id) ||
+          placementRef.current.secondary.includes(id) !== (column === 1)) return false;
+      selectExplorerDocument(id, column);
+      return true;
+    },
     active(column) {
       const layout = columns.current;
       if (

@@ -15,6 +15,7 @@ import "./jupyter-file.css";
 
 type Column = 0 | 1;
 type FileTab = {
+  windowKey: string;
   id: string;
   workspaceId: string;
   target: JupyterFileTarget;
@@ -151,7 +152,7 @@ export function useJupyterFileTabs(
         patch(id, { target, column });
       }
     } else {
-      const tab = { id, workspaceId, target, column, ...loaded };
+      const tab = { windowKey: crypto.randomUUID(), id, workspaceId, target, column, ...loaded };
       write([
         ...latest.current.filter((entry) => entry.workspaceId === workspaceId),
         tab,
@@ -261,6 +262,8 @@ export function useJupyterFileTabs(
   return {
     tabs: currentFiles.map((tab) => ({
       id: tab.id,
+      windowKey: tab.windowKey,
+      connectionId: tab.target.connectionId,
       path: tab.target.path,
       column: tab.column,
       dirty: isDirty(tab),

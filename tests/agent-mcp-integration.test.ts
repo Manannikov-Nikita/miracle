@@ -403,6 +403,77 @@ it("locks a notebook for MCP changes, protects browser saves and releases it on 
   }
 });
 
+it("claims one cell through MCP while another browser can save sibling edits through a connection alias", async () => {
+  const s = await open();
+  const path = "stats.ipynb";
+  const cell = (id: string) => ({ id, source: id, cell_type: "markdown", metadata: {} });
+  let version = 1;
+  const putStarted = Promise.withResolvers<void>();
+  const putResume = Promise.withResolvers<void>();
+  let delayPut = false;
+  const model = {
+    type: "notebook", path, name: path, writable: true, last_modified: "t1",
+    content: { nbformat: 4, nbformat_minor: 5, metadata: {}, cells: [cell("first"), cell("second")] },
+  };
+  const tunnel = vi.spyOn(ssh, "openJupyterTunnel").mockResolvedValue({
+    serverKey: "cell-test", close: async () => {}, channels: vi.fn(), download: vi.fn(),
+    json: async (target, method, body) => {
+      if (target === "api/kernelspecs") return { kernelspecs: {} };
+      if (!target.startsWith("api/contents/" + path)) throw Error(target);
+      if (method === "PUT") {
+        if (delayPut) {
+          putStarted.resolve();
+          await putResume.promise;
+        }
+        model.content = (body as typeof model).content;
+        model.last_modified = "t" + ++version;
+      }
+      return structuredClone(model);
+    },
+  });
+  try {
+    const connect = () => s.request("POST", "/api/jupyter/connections", { sshHost: "test", baseUrl: "https://jupyter.example" });
+    const { id: connectionId } = await connect();
+    const ref = { connectionId, path };
+    const target = { kind: "notebook-cell", ...ref, id: "second" };
+    const agent = await s.start();
+    const missing = await agent.mcpResponse("begin_entity_work", { entities: [{ ...target, id: "missing" }] });
+    expect((await missing.json()).result.isError).toBe(true);
+    expect((await s.request("GET", "/api/agent-work")).locks).toEqual([]);
+    await agent.mcp("begin_entity_work", { entities: [target] });
+    const peer = await connect();
+    expect((await s.request("GET", "/api/agent-work")).locks.map((item: any) => item.target))
+      .toEqual([target, { ...target, connectionId: peer.id }]);
+    const endpoint = s.origin + "/api/jupyter/connections/" + peer.id + "/contents";
+    const save = async (cells: typeof model.content.cells) => (await fetch(endpoint, {
+      method: "PUT", headers: s.headers,
+      body: JSON.stringify({ path, content: { ...model.content, cells }, expectedLastModified: model.last_modified }),
+    })).status;
+    expect(await save([cell("first"), { ...cell("second"), source: "overwrite" }])).toBe(423);
+    expect(await save([cell("second"), cell("first")])).toBe(423);
+    expect(await save([cell("first")])).toBe(423);
+    expect(await save([cell("first"), cell("second"), cell("second")])).toBe(423);
+    expect(await save([{ ...cell("first"), source: "browser" }, cell("second")])).toBe(200);
+    const read = await agent.mcp("jupyter_read_notebook", { ...ref, cellId: "second" });
+    const edited = await agent.mcp("jupyter_edit_cell", {
+      ...ref, cellId: "second", expectedLastModified: read.lastModified, source: "agent", mutationId: randomUUID(),
+    });
+    expect(edited.cell).toMatchObject({ cellId: "second", source: "agent" });
+    expect(model.content.cells.map((c) => c.source)).toEqual(["browser", "agent"]);
+    await agent.mcp("end_entity_work", { entities: [target] });
+    expect((await s.request("GET", "/api/agent-work")).locks).toEqual([]);
+    delayPut = true;
+    const pending = save([cell("first")]);
+    await putStarted.promise;
+    const claim = await agent.mcpResponse("begin_entity_work", { entities: [target] });
+    const failure = (await claim.json()).result;
+    expect(failure.isError).toBe(true);
+    expect(JSON.parse(failure.content[0].text)).toMatchObject({ code: "NOTEBOOK_WRITE_PENDING" });
+    putResume.resolve();
+    expect(await pending).toBe(200);
+  } finally { putResume.resolve(); s.release(); tunnel.mockRestore(); }
+});
+
 // Optional remote service; like tests/jupyter-integration.ts this creates a notebook.
 it.runIf(
   process.env.JUPYTER_SSH_HOST &&

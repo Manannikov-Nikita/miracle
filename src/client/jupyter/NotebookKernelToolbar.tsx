@@ -65,7 +65,8 @@ export function NotebookKernelToolbar({
         <IconButton
           label="Выполнить все ячейки"
           className="jupyter-run-all"
-          disabled={!!busy || !!workspace.agentWork || !canRun}
+          disabled={!!busy || !!workspace.agentWork || !canRun ||
+            (workspace.hasCellWork && document.content.cells.some((cell, i) => cell.cell_type === "code" && workspace.cellWorkAt(i)))}
           onClick={() => void workspace.runAllCells()}
         >
           {busy === "runAll" ? (
@@ -111,7 +112,7 @@ export function NotebookKernelToolbar({
           {onRename && (
             <IconButton
               label="Переименовать ноутбук"
-              disabled={!!busy || !!workspace.agentWork || document.writable === false}
+              disabled={!!busy || !!workspace.agentWork || workspace.hasCellWork || document.writable === false}
               onClick={(event) => onRename(event.currentTarget)}
             >
               <PencilSimple size={16} />

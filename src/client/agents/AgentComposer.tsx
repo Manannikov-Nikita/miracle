@@ -12,7 +12,7 @@ import {
   X,
 } from "@phosphor-icons/react";
 import type { AgentChatState } from "./useAgentChat";
-import type { AgentMessage, AgentTargetContext } from "../../shared/agents";
+import { sameAgentNotebook, type AgentMessage, type AgentNotebookReference, type AgentTargetContext } from "../../shared/agents";
 import { latestContextSnapshot } from "../../shared/agent-context";
 import AgentHistory from "./AgentHistory";
 import AgentFileMentions, { AgentContextChips } from "./AgentFileMentions";
@@ -31,6 +31,7 @@ function* contextHistory(messages: AgentMessage[]) {
 }
 
 export interface ComposerProps {
+  notebookConnectionId?: string;
   onOpenRun?: (id: string) => Promise<void>;
   state: AgentChatState;
   selectedProfile: string;
@@ -42,6 +43,9 @@ export interface ComposerProps {
   filePaths?: string[];
   onFilesChange?: (paths: string[]) => void;
   jupyterNotebook?: AgentTargetContext["jupyterNotebook"];
+  jupyterNotebooks?: AgentNotebookReference[];
+  onNotebooksChange?: (notebooks: AgentNotebookReference[]) => void;
+  onDismissCell?: () => void;
   onDismissNotebook?: () => void;
   editorTabs?: OpenEditorTab[];
   editorTarget?: OpenEditorTab;
@@ -56,6 +60,7 @@ export interface ComposerProps {
   onImageRemove?: (id: string) => void;
 }
 export default function AgentComposer({
+  notebookConnectionId,
   state,
   selectedProfile,
   onOpenRun,
@@ -67,6 +72,9 @@ export default function AgentComposer({
   filePaths = [],
   onFilesChange,
   jupyterNotebook,
+  jupyterNotebooks = [],
+  onNotebooksChange,
+  onDismissCell,
   onDismissNotebook,
   editorTabs = [],
   editorTarget,
@@ -183,7 +191,11 @@ export default function AgentComposer({
           </div>
         )}
         <AgentContextChips
-          notebookPath={jupyterNotebook?.path}
+          notebookPath={jupyterNotebook && !jupyterNotebooks.some((ref) => sameAgentNotebook(ref, jupyterNotebook)) ? jupyterNotebook.path : undefined}
+          notebookCell={jupyterNotebook?.cell}
+          notebooks={jupyterNotebooks}
+          onNotebooksChange={onNotebooksChange}
+          onDismissCell={onDismissCell}
           onDismissNotebook={onDismissNotebook}
           filePaths={filePaths}
           onFilesChange={onFilesChange}
@@ -221,12 +233,15 @@ export default function AgentComposer({
           </p>
         )}
         <AgentFileMentions
+          notebookConnectionId={notebookConnectionId}
           draft={draft}
           draftKey={state.selected || "new"}
           onDraftChange={onDraftChange}
           filePaths={filePaths}
           onFilesChange={onFilesChange}
           editorTabs={editorTabs}
+          notebooks={jupyterNotebooks}
+          onNotebooksChange={onNotebooksChange}
           editorTarget={editorTarget}
           onEditorTargetChange={onEditorTargetChange}
           onSubmit={submit}
