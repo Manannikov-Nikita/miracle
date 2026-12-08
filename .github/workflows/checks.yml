@@ -15,6 +15,9 @@ permissions:
 jobs:
   native:
     name: Native test and archive / ${{ matrix.target }}
+    concurrency:
+      group: native-${{ matrix.target }}-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     strategy:
       fail-fast: false
       matrix:
@@ -62,6 +65,8 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: native-${{ matrix.target }}
+          compression-level: 0
+          if-no-files-found: error
           path: |
             .local/releases/*.tar.gz
             .local/releases/*.sha256

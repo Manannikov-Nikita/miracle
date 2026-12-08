@@ -1,0 +1,13 @@
+#!/bin/sh
+# Only the explicit destination of Miracle's SSH tunnel uses the stand's key.
+previous=
+for argument do
+  if [ "$previous" = "--" ]; then
+    if [ "$argument" = "miracle-stand-local" ]; then
+      exec "$MIRACLE_STAND_SSH" -F "$MIRACLE_STAND_SSH_CONFIG" "$@"
+    fi
+    break
+  fi
+  previous=$argument
+done
+exec "$MIRACLE_STAND_SSH" "$@"
