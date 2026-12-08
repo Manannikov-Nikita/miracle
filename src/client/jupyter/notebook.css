@@ -73,6 +73,18 @@
   gap: 2px;
   margin-left: auto;
 }
+.jupyter-save-status {
+  gap: 12px;
+  white-space: nowrap;
+}
+.jupyter-save-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.jupyter-save-status [data-error] {
+  color: var(--danger);
+}
 .jupyter-kernel-list {
   max-height: min(45vh, 360px);
   overflow: auto;
@@ -263,6 +275,21 @@
 .jupyter-directory {
   padding: 4px 0 8px;
   border-top: 1px solid var(--border);
+}
+.jupyter-directory-pending {
+  position: relative;
+  padding: 0;
+  border: 0;
+}
+.jupyter-folder-loading {
+  position: absolute;
+  right: 12px;
+  bottom: 0;
+  line-height: 30px;
+  pointer-events: none;
+}
+.jupyter-directory-entry:has(+ [role="group"] > .jupyter-directory-pending) .project-file-row {
+  padding-right: 28px;
 }
 .jupyter-directory-heading,
 .jupyter-directory-toggle,
@@ -486,4 +513,22 @@
   display: block;
   color: var(--muted);
   font-size: 0.85em;
+}
+
+.cm-tooltip.miracle-python-signature {
+  z-index: 60;
+  max-width: min(620px, calc(100vw - 20px));
+  max-height: min(10em, 30vh);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  font: 12px/1.5 var(--mono, monospace);
+}
+.miracle-python-signature strong {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }

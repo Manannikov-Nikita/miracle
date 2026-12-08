@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import "./helpers/preload-monaco";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setImmediate as yieldIO } from "node:timers/promises";
 import { act, createElement } from "react";
@@ -294,7 +295,6 @@ async function render(
         onSourceConsumed() {},
         onSavedConsumed() {},
         onQueriesChanged() {},
-        onResult() {},
         onNotify: notify,
         onOpenConnections() {},
         onMaximize() {},
@@ -385,8 +385,7 @@ it.each([3, 0, 501])(
     for (const label of [
       "Развернуть результат",
       "Повторить запрос и сохранить результат в Parquet",
-      "Добавить результат на доску",
-      "Добавить результат в презентацию",
+      "Перенести результат",
       "Скопировать текущую страницу",
       "Скопировать таблицу в Markdown",
     ]) {
@@ -634,7 +633,7 @@ describe("SQL batch execution", () => {
     expect(container.textContent).toContain("Серия приостановлена");
     expect(container.textContent).toContain("Ошибка · 2026-10-02");
     expect(container.textContent).toContain("Engine unavailable");
-    expect(button("Добавить результат на доску").disabled).toBe(true);
+    expect(button("Перенести результат").disabled).toBe(true);
     expect(button("Закрыть вкладку date.sql").disabled).toBe(true);
     await act(async () => {
       harness.enter?.();
@@ -688,7 +687,7 @@ describe("SQL batch execution", () => {
     expect(container.querySelector(".result-table")?.textContent).toContain(
       "2026-10-02",
     );
-    expect(button("Добавить результат на доску").disabled).toBe(false);
+    expect(button("Перенести результат").disabled).toBe(false);
     expect(
       requests.filter(
         (r) => r.path === "/api/query-runs" && r.options.method === "POST",
@@ -723,7 +722,7 @@ describe("SQL batch execution", () => {
     await act(async () => button("Остановить").click());
     expect(container.textContent).toContain("Серия остановлена");
     expect(button("Продолжить")).toBeUndefined();
-    expect(button("Добавить результат на доску").disabled).toBe(false);
+    expect(button("Перенести результат").disabled).toBe(false);
   });
   it("opens a paused history entry as its existing run instead of starting a new one", async () => {
     await pauseRun();
@@ -776,7 +775,7 @@ describe("SQL batch execution", () => {
     await act(async () => vi.advanceTimersByTimeAsync(650));
     expect(container.textContent).toContain("Серия остановлена");
     expect(container.textContent).not.toContain("Останавливаем серию");
-    expect(button("Добавить результат на доску").disabled).toBe(false);
+    expect(button("Перенести результат").disabled).toBe(false);
   });
   it("reconciles a lost resume response without starting the query again", async () => {
     await render();
@@ -995,7 +994,7 @@ describe("SQL batch execution", () => {
       batch: { ...currentRun.batch!, completed: 2, succeeded: 2 },
     };
     await act(async () => vi.advanceTimersByTimeAsync(650));
-    expect(button("Добавить результат на доску").disabled).toBe(false);
+    expect(button("Перенести результат").disabled).toBe(false);
   });
   it("offers an explicit retry after a terminal result cannot be loaded", async () => {
     await render();
@@ -1084,7 +1083,7 @@ describe("SQL batch execution", () => {
         .querySelector('[role="progressbar"]')
         ?.getAttribute("aria-valuenow"),
     ).toBe("1");
-    expect(button("Добавить результат на доску").disabled).toBe(true);
+    expect(button("Перенести результат").disabled).toBe(true);
     currentRun = {
       ...currentRun,
       status: "failed",
@@ -1106,6 +1105,6 @@ describe("SQL batch execution", () => {
     await act(async () => vi.advanceTimersByTimeAsync(650));
     expect(container.textContent).toContain("2026-10-01");
     expect(container.textContent).toContain("результаты успешных дат");
-    expect(button("Добавить результат на доску").disabled).toBe(false);
+    expect(button("Перенести результат").disabled).toBe(false);
   });
 });

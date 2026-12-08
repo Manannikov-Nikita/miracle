@@ -18,9 +18,17 @@ export interface JupyterKernelSpec {
 
 export interface JupyterConnection {
   id: string;
+  /** Durable identity of a saved profile's current destination and credentials. */
+  profileScope?: string;
   /** Opaque project-runtime identity shared by connections to the same remote files. */
   fileScope: string;
   kernels: JupyterKernelSpec[];
+}
+
+// Jedi inserts the assignment as part of a keyword-argument completion, even
+// on kernels that omit the optional IPython type metadata.
+export function isJupyterKeywordArgument(text: string) {
+  return /^[\p{ID_Start}_][\p{ID_Continue}]*=$/u.test(text);
 }
 
 export interface JupyterCompletionItem {
@@ -36,10 +44,23 @@ export interface JupyterCompletion {
   items?: JupyterCompletionItem[];
 }
 
+export interface JupyterInspection {
+  /** Plain text supplied by the kernel for the object at the cursor. */
+  text: string | null;
+}
+
 export interface JupyterExecution {
   status?: "ok" | "error";
   executionCount: number | null;
   outputs: unknown[];
+}
+export interface JupyterCellExecution extends JupyterExecution {
+  cellId: string;
+  previousCellId: string;
+  previousLastModified: string;
+  lastModified: string;
+  source: string;
+  persisted: boolean;
 }
 
 export function jupyterExecutionFailed(result: JupyterExecution): boolean {
@@ -79,8 +100,18 @@ export interface JupyterNotebook {
 export interface JupyterNotebookChange {
   path: string;
   lastModified?: string;
+  previousPath?: string;
+  previousLastModified?: string;
   created?: boolean;
   deleted?: boolean;
+}
+
+export interface JupyterNotebookRename {
+  path: string;
+  name: string;
+  lastModified: string;
+  previousPath: string;
+  previousLastModified: string;
 }
 
 export interface JupyterEntry {

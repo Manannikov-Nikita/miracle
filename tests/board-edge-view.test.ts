@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { createPortal } from "react-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Position } from "@xyflow/react";
 import BoardEdgeView, {
@@ -12,13 +11,13 @@ import type { BoardEdge } from "../src/shared/types";
 const toolbarViewport = vi.hoisted(() =>
   vi.fn(() => ({ x: 0, y: 0, zoom: 1 })),
 );
+const zoomRead = vi.hoisted(() => vi.fn(() => [0, 0, 1]));
+const canvasRoot = vi.hoisted(() => vi.fn<() => HTMLElement>());
 
 vi.mock("@xyflow/react", async (original) => {
   const actual = await original<typeof import("@xyflow/react")>();
   return {
     ...actual,
-    EdgeLabelRenderer: ({ children }: { children: React.ReactNode }) =>
-      createPortal(children, document.body),
     useViewport: toolbarViewport,
     useReactFlow: () => ({
       screenToFlowPosition: (point: { x: number; y: number }) => point,
@@ -26,7 +25,8 @@ vi.mock("@xyflow/react", async (original) => {
       getInternalNode: () => undefined,
     }),
     useStore: (select: (state: unknown) => unknown) =>
-      select({ transform: [0, 0, 1], width: 800, height: 600 }),
+      select({ get transform() { return zoomRead(); }, get domNode() { return canvasRoot(); }, width: 800, height: 600 }),
+    useStoreApi: () => ({ getState: () => ({ transform: [0, 0, 1] }), subscribe: () => () => {} }),
   };
 });
 
@@ -45,7 +45,12 @@ describe("inline board edge editing", () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     host = document.createElement("div");
     document.body.append(host);
-    root = createRoot(host);
+    const graph = document.createElement("div");
+    const overlay = document.createElement("div");
+    overlay.className = "react-flow__edgelabel-renderer";
+    host.append(graph, overlay);
+    canvasRoot.mockReturnValue(host);
+    root = createRoot(graph);
     changes = [];
   });
   afterEach(async () => {
@@ -191,6 +196,31 @@ describe("inline board edge editing", () => {
     await click("Закрыть свойства стрелки");
     await act(async () => externalLabel!("Новая подпись"));
     expect(toolbarViewport).not.toHaveBeenCalled();
+  });
+  it("releases the zoom subscription and empty overlay after deselection", async () => {
+    await render();
+    await click("Закрыть свойства стрелки");
+    zoomRead.mockClear();
+    canvasRoot.mockClear();
+    await act(async () => externalLabel!(""));
+    expect(zoomRead).not.toHaveBeenCalled();
+    expect(canvasRoot).not.toHaveBeenCalled();
+    expect(host.querySelector(".react-flow__edge-path")).not.toBeNull();
+  });
+  it("reuses the canvas label host and locates its replacement after a remount", async () => {
+    const lookup = vi.spyOn(host, "querySelector");
+    const selector = ".react-flow__edgelabel-renderer";
+    const searches = () => lookup.mock.calls.filter(([value]) => value === selector);
+    await render();
+    expect(searches()).toHaveLength(1);
+    await act(async () => externalLabel!("Изменено"));
+    expect(searches()).toHaveLength(1);
+    const next = document.createElement("div");
+    next.className = selector.slice(1);
+    host.lastElementChild!.replaceWith(next);
+    await act(async () => externalLabel!("Ещё одна подпись"));
+    expect(searches()).toHaveLength(2);
+    expect(next.textContent).toContain("Ещё одна подпись");
   });
   it("does not save unchanged text on blur", async () => {
     await render();

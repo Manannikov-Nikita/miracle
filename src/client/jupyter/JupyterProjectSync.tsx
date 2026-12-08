@@ -1,25 +1,34 @@
 import { useEffect, useRef } from "react";
-import { useProjectSync } from "../agents/ProjectSync";
-import type { JupyterNotebookChange } from "../../shared/jupyter";
+import { useProjectSync, type OpenEditorTab } from "../agents/ProjectSync";
+import type {
+  JupyterNotebookChange,
+  JupyterNotebookRename,
+} from "../../shared/jupyter";
+import type { NotebookDirectoryListing } from "./notebook-search";
+import type { AgentTargetContext } from "../../shared/agents";
 import type { NotebookWorkspace } from "./useJupyterNotebook";
 
 export function JupyterProjectSync({
   workspace,
   otherWorkspaces = [],
   onDeleted,
+  onRenamed,
+  directory,
   visible,
 }: {
   workspace: NotebookWorkspace;
   onDeleted?: (connectionId: string, path: string) => void;
+  onRenamed?: (connectionId: string, change: JupyterNotebookRename) => void;
   otherWorkspaces?: Pick<
     NotebookWorkspace,
-    "connection" | "document" | "onRemoteChange" | "busy" | "dirty" | "save"
+    "connection" | "document" | "onRemoteChange" | "busy" | "dirty" | "save" | "cellKeys" | "getCellReference"
   >[];
+  directory?: NotebookDirectoryListing;
   visible: boolean;
 }) {
   const sync = useProjectSync();
-  const latest = useRef({ workspace, otherWorkspaces, onDeleted });
-  latest.current = { workspace, otherWorkspaces, onDeleted };
+  const latest = useRef({ workspace, otherWorkspaces, onDeleted, onRenamed, directory });
+  latest.current = { workspace, otherWorkspaces, onDeleted, onRenamed, directory };
   const connectionId = workspace.connection?.id;
   const path = visible ? workspace.document?.path : undefined;
 
@@ -37,6 +46,23 @@ export function JupyterProjectSync({
       if (event.type !== "jupyter.changed" || event.entityId !== connectionId)
         return;
       const change = event.data as Partial<JupyterNotebookChange> | null;
+      if (
+        latest.current.onRenamed &&
+        change &&
+        typeof change.path === "string" &&
+        typeof change.previousPath === "string" &&
+        typeof change.lastModified === "string" &&
+        typeof change.previousLastModified === "string"
+      ) {
+        latest.current.onRenamed(connectionId, {
+          path: change.path,
+          name: change.path.split("/").at(-1)!,
+          previousPath: change.previousPath,
+          lastModified: change.lastModified,
+          previousLastModified: change.previousLastModified,
+        });
+        return;
+      }
       if (change && typeof change.path === "string")
         update({
           path: change.path,
@@ -52,38 +78,65 @@ export function JupyterProjectSync({
     };
   }, [sync, connectionId]);
 
+  const cell = path ? workspace.getCellReference() : undefined;
+  const openPaths = JSON.stringify([workspace, ...otherWorkspaces].map(slot => slot.document?.path));
   useEffect(() => {
-    if (!sync || !connectionId || !path) return;
+    if (!sync) return;
     return sync.register("jupyter", {
-      context: () => ({ jupyterNotebook: { connectionId, path } }),
-      flush: async (context) => {
-        if (
-          context?.jupyterNotebook?.connectionId !== connectionId ||
-          context.jupyterNotebook.path !== path
-        )
-          return;
-        const current = [
-          latest.current.workspace,
-          ...latest.current.otherWorkspaces,
-        ].find(
-          (slot) =>
-            slot?.connection?.id === connectionId &&
-            slot.document?.path === path,
-        );
-        if (!current) throw new Error("Выбранный ноутбук уже закрыт.");
-        if (current.busy)
-          throw new Error(
-            "Дождитесь завершения операции с ноутбуком перед отправкой сообщения.",
-          );
-        if (current.dirty && !(await current.save())) {
-          throw new Error(
-            "Не удалось сохранить ноутбук " +
-              path +
-              " перед отправкой агенту. Проверьте черновик.",
-          );
+      context: () => path && connectionId ? { jupyterNotebook: { connectionId, path, cell } } : {},
+      editorTabs: () => {
+        if (!connectionId) return [];
+        const { workspace, otherWorkspaces, directory } = latest.current;
+        const tabs = new Map<string, OpenEditorTab>();
+        function add(path: string, name: string) {
+          if (!tabs.has(path)) tabs.set(path, {
+            id: JSON.stringify(["jupyter", connectionId, path]), name,
+            notebook: { connectionId: connectionId!, path },
+          });
         }
+        for (const { document } of [workspace, ...otherWorkspaces]) {
+          if (document) add(document.path, document.name);
+        }
+        if (directory?.connectionId === connectionId)
+          for (const entry of directory.entries) add(entry.path, entry.name);
+        return [...tabs.values()];
+      },
+      flush: async (context) => {
+        const active = context?.jupyterNotebook;
+        const notebooks = new Map(
+          [...(context?.jupyterNotebooks ?? []), ...(active ? [active] : [])]
+            .map(target => [JSON.stringify([target.connectionId, target.path]), target]),
+        );
+        let updated: AgentTargetContext["jupyterNotebook"];
+        for (const target of notebooks.values()) {
+          if (target.connectionId !== connectionId)
+            throw new Error("Подключитесь к Jupyter, чтобы отправить ноутбук " + target.path + ".");
+          const current = [latest.current.workspace, ...latest.current.otherWorkspaces].find(
+            slot => slot.document?.path === target.path && slot.connection?.id === connectionId);
+          if (!current) {
+            if (target === active) throw new Error("Выбранный ноутбук уже закрыт.");
+            continue;
+          }
+          if (current.busy && !["execute", "runAll"].includes(current.busy))
+            throw new Error("Дождитесь завершения операции с ноутбуком перед отправкой сообщения.");
+          const requested = target === active ? active.cell : undefined;
+          if (requested && current.document?.content.cells.some((cell, i) =>
+            i !== requested.index && cell.id === requested.id))
+            throw new Error("В ноутбуке повторяется идентификатор выбранной ячейки.");
+          const cellKey = requested && current.cellKeys[requested.index];
+          if (requested && (!cellKey || current.getCellReference(cellKey)?.id !== requested.id))
+            throw new Error("Выбранная ячейка изменилась. Выберите её ещё раз.");
+          if (current.dirty && !(await current.save()))
+            throw new Error("Не удалось сохранить ноутбук " + target.path + " перед отправкой агенту. Проверьте черновик.");
+          if (cellKey && active) {
+            const saved = current.getCellReference(cellKey);
+            if (!saved) throw new Error("Выбранная ячейка удалена.");
+            updated = { ...active, cell: saved };
+          }
+        }
+        if (updated) return { jupyterNotebook: updated };
       },
     });
-  }, [sync, connectionId, path]);
+  }, [sync, connectionId, path, cell?.id, cell?.index, openPaths, directory]);
   return null;
 }

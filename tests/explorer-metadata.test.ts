@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import Explorer from "../src/client/components/Explorer";
+import Explorer, { type ProjectExplorerView } from "../src/client/components/Explorer";
 import SourceSchemaTree from "../src/client/components/SourceSchemaTree";
 import type { Connection } from "../src/shared/types";
 import { api } from "../src/client/api";
@@ -92,11 +92,12 @@ describe("schema explorer", () => {
   let realStore: MetadataStore | undefined;
   let activeConnectionId: string;
   let views: Map<string, unknown>;
-  async function render(kind: "sources" | "queries" | "history" = "sources") {
+  async function render(kind: "sources" | "queries" | "history" = "sources", fileView?: ProjectExplorerView) {
     await act(async () => {
       root.render(
         createElement(Explorer, {
           kind,
+          fileView,
           connections,
           activeConnectionId,
           onConnectionChange: (id: string) => {
@@ -239,6 +240,60 @@ describe("schema explorer", () => {
       );
     },
   );
+
+  it("keeps the file list and its refresh control ready when leaving a pending history request", async () => {
+    let finishHistory!: () => void;
+    let historySignal: AbortSignal | null | undefined;
+    vi.mocked(api).mockImplementationOnce((_url, options) => {
+      historySignal = options?.signal;
+      return new Promise((resolve) => {
+        finishHistory = () => resolve([]);
+      });
+    });
+    const refresh = () =>
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Обновить список"]',
+      )!;
+    await render("history");
+    expect(refresh().disabled).toBe(true);
+    expect(container.querySelector('[role="status"]')?.textContent).toContain(
+      "Загрузка",
+    );
+
+    await render("queries");
+    expect(historySignal?.aborted).toBe(true);
+    expect(refresh().disabled).toBe(false);
+    expect(refresh().querySelector(".spin")).toBeNull();
+    expect(container.querySelector('[role="status"]')).toBeNull();
+    vi.mocked(api).mockClear();
+    await click("Обновить список");
+    expect(
+      vi
+        .mocked(api)
+        .mock.calls.filter(([url]) => url.startsWith("/api/project/tree")),
+    ).toHaveLength(1);
+    await act(async () => finishHistory());
+    expect(container.querySelector('[role="status"]')).toBeNull();
+  });
+
+  it("restores the file viewport without adopting scroll events from another sidebar panel", async () => {
+    const view: ProjectExplorerView = {
+      listings: new Map(), selected: "", selectedDirectory: "", scrollTop: 0,
+    };
+    await render("queries", view);
+    const body = container.querySelector<HTMLElement>(".explorer-body")!;
+    expect(body.matches(".explorer-files-body")).toBe(true);
+    body.scrollTop = 650;
+    body.dispatchEvent(new Event("scroll"));
+    expect(view.scrollTop).toBe(650);
+    await render("sources", view);
+    expect(body.matches(".explorer-files-body")).toBe(false);
+    body.scrollTop = 0;
+    body.dispatchEvent(new Event("scroll"));
+    await render("queries", view);
+    expect(body.matches(".explorer-files-body")).toBe(true);
+    expect(body.scrollTop).toBe(650);
+  });
 
   it.each(["queries", "history"] as const)(
     "shows a concise %s loading error with retained details and retry",

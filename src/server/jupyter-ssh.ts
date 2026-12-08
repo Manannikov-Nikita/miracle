@@ -271,7 +271,7 @@ export async function openJupyterTunnel(input: ConnectionInput) {
   }
   async function send(
     path: string,
-    method: "GET" | "POST" | "DELETE" | "PUT",
+    method: "GET" | "POST" | "DELETE" | "PUT" | "PATCH",
     data: unknown,
     signal: AbortSignal,
   ) {
@@ -301,6 +301,8 @@ export async function openJupyterTunnel(input: ConnectionInput) {
         404,
         "Ресурс Jupyter не найден. Проверьте путь к серверу или файлу.",
       );
+    if (method === "PATCH" && response.statusCode === 409)
+      throw problem(409, "Файл с таким именем уже существует в Jupyter.");
     throw problem(
       422,
       "Jupyter вернул HTTP " +
@@ -313,7 +315,7 @@ export async function openJupyterTunnel(input: ConnectionInput) {
     close,
     async json(
       path: string,
-      method: "GET" | "POST" | "DELETE" | "PUT" = "GET",
+      method: "GET" | "POST" | "DELETE" | "PUT" | "PATCH" = "GET",
       data?: unknown,
       read?: JupyterReadOptions,
     ) {

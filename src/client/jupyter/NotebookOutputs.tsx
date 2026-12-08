@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 import { DotsSixVertical } from "@phosphor-icons/react";
 import { boardImageUrl } from "../../shared/board-images";
 import {
@@ -19,10 +19,12 @@ export function OutputList({
   items,
   title,
   location,
+  onSave,
 }: {
   items: readonly DisplayOutput[];
   title: string;
   location?: NotebookMarkdownLocation;
+  onSave?: () => void;
 }) {
   return (
     <div className="notebook-output-list">
@@ -57,7 +59,7 @@ export function OutputList({
               />
             );
           case "plotly":
-            return <PlotlyOutput key={index} figure={item.figure} />;
+            return <PlotlyOutput key={index} figure={item.figure} onSave={onSave} />;
           case "table":
             return (
               <div className="notebook-output-table" key={index}>
@@ -90,14 +92,16 @@ export function OutputList({
   );
 }
 
-export function NotebookOutputs({
+export const NotebookOutputs = memo(function NotebookOutputs({
   outputs,
   title,
   location,
+  onSave,
 }: {
   outputs: readonly unknown[];
   title: string;
   location?: NotebookMarkdownLocation;
+  onSave?: () => void;
 }) {
   const items = useMemo(() => normalizeOutputs(outputs), [outputs]);
   if (items.length === 0) return null;
@@ -114,7 +118,7 @@ export function NotebookOutputs({
       >
         <DotsSixVertical size={17} aria-hidden="true" /> Вывод
       </div>
-      <OutputList title={title} items={items} location={location} />
+      <OutputList title={title} items={items} location={location} onSave={onSave} />
     </section>
   );
-}
+});

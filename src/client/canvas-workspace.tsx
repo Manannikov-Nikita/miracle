@@ -42,7 +42,7 @@ export interface CanvasHandle {
   ): void;
   openSearchResult?(
     target: CanvasSearchTarget,
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; exact?: boolean },
   ): Promise<void>;
   ready?(): boolean;
   loading?(): boolean;
@@ -234,17 +234,20 @@ export class CanvasWorkspace {
     await handle.openSearchResult(structuredClone(target), { signal });
     signal.throwIfAborted();
   }
-  async addResult(kind: BoardKind, result: ResultSet) {
-    const previous = this.getCanvas(kind);
+  async addResult(kind: BoardKind, result: ResultSet, boardId?: string) {
+    const previous = this.getCanvas(kind, boardId);
     let handle: CanvasHandle;
     let destination: CanvasDestination | null;
     if (this.callbacks.documentTabs) {
       // Capture the active slide before opening the tab changes focus. A newly
       // opened document must be loaded by its own controller before insertion.
       const captured = previous?.destination();
-      destination = captured ? structuredClone(captured) : null;
-      await this.open(kind, destination?.boardId);
-      handle = await this.waitForHandle(kind, destination?.boardId);
+      destination = captured && (!boardId || captured.boardId === boardId) ? structuredClone(captured) : null;
+      const targetId = boardId ?? destination?.boardId;
+      await this.open(kind, targetId);
+      handle = await this.waitForHandle(kind, targetId);
+      if (targetId && handle.destination()?.boardId !== targetId)
+        throw new Error("Выбранный документ недоступен.");
       destination ??= structuredClone(handle.destination());
     } else {
       handle = this.requireCanvas(kind);

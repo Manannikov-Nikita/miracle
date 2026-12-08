@@ -8,6 +8,8 @@
 
 [Выпуски](https://github.com/Manannikov-Nikita/miracle/releases) · [Установка](docs/local-installation.md) · [Руководство](docs/usage.md) · [Что проверено](docs/release-validation.md)
 
+**Кандидат 0.19.0** добавляет таблицы и графики SQL в Markdown, перенос результата в выбранную вкладку и сохранение каталога источника между запусками. [Изменения](.github/release-notes/0.19.0.md) · [Проверки кандидата](docs/release-validation-0.19.0-candidate.md).
+
 Miracle работает на вашем компьютере и открывается в браузере. Подключитесь к ClickHouse или Trino либо откройте выгрузки проекта во встроенном DuckDB, выполните SQL и соберите таблицы, графики и заметки на доске или слайдах презентации. Каждая папка запуска становится отдельным проектом; SQL-документы, снимки, доски, презентации и чаты агентов сохраняются в её `.miracle/`. Аккаунт, регистрация, PostgreSQL и Docker для запуска не нужны.
 
 **English:** Miracle is a personal local SQL workspace for ClickHouse and Trino. Run queries and turn result snapshots into charts, tables, and notes on boards and presentation slides. It serves a Russian-language browser interface on loopback, stores its workspace in SQLite, and ships with its own runtime.

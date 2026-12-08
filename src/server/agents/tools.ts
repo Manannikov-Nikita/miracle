@@ -1,10 +1,14 @@
+import { agentFocusTargetSchema } from "../../shared/agent-windows.js";
+import { agentObjectLinkInputSchema, formatAgentObjectLink } from "../../shared/agent-object-link.js";
 import { jupyterTools, isJupyterTool, callJupyterTool } from "./jupyter-tools.js";
 import { z } from "zod";
+import { toolAnnotations, toolInputSchema, type ToolAccess } from "./tool-schema.js";
+import { walkthroughInput } from "./walkthrough.js";
 import { readResultPage, resultReadInput } from "./result-preview.js";
 import { queryReceipt, readDiagnostic } from "./tool-diagnostics.js";
 import { randomUUID } from "node:crypto";
 import { listPage, listProperties } from "./list-page.js";
-import { readGuide, guideProperties } from "./guide-pages.js";
+import { createGuideReader } from "./guide-pages.js";
 import { presentationGuide } from "../presentation-guide.js";
 import { boardPatchInputSchema } from "../board-patch-schema.js";
 import { boardFrameSchema } from "../../shared/board-frames.js";
@@ -38,19 +42,17 @@ const boardAuthoringGuide = {
   frame: z.toJSONSchema(boardFrameSchema),
 };
 
+const slideGuide = createGuideReader(boardAuthoringGuide);
+const standardCharts = createGuideReader(chartGuide);
+const customCharts = createGuideReader(customChartGuide);
+const sourceProperties = toolInputSchema(sourceSchema).properties!;
 const string = { type: "string" };
 const integer = { type: "integer", minimum: 0 };
 const object = { type: "object" };
 const id = { type: "string", format: "uuid" };
 const kind = { type: "string", enum: ["board", "presentation"] };
 const mutation = { baseRevision: integer, mutationId: id };
-const entityWorkProperties = z.toJSONSchema(entityWorkInput, {
-  io: "input",
-  override: ({ jsonSchema }) => {
-    // The catalog already declares UUIDs through the standard JSON Schema format.
-    if (jsonSchema.format === "uuid") delete jsonSchema.pattern;
-  },
-}).properties!;
+const entityWorkProperties = toolInputSchema(entityWorkInput).properties!;
 const textPaging = {
   offset: integer,
   limit: { type: "integer", minimum: 1, maximum: 64000 },
@@ -163,14 +165,14 @@ const documentFields = {
   database: string,
   catalog: string,
   schema: string,
-  dateRange: object,
+  dateRange: sourceProperties.dateRange,
 };
 const tool = (
   name: string,
   description: string,
   properties: Record<string, unknown> = {},
   required: string[] = [],
-  readOnlyHint = true,
+  access: ToolAccess = "read",
 ) => ({
   name,
   description,
@@ -180,27 +182,53 @@ const tool = (
     required,
     additionalProperties: false,
   },
-  annotations: { readOnlyHint, destructiveHint: false, openWorldHint: false },
+  annotations: toolAnnotations(access, false),
+});
+const focusInput = agentFocusTargetSchema.extend({ messageId: z.uuid().optional() });
+const objectLinkInput = z.strictObject({
+  target: agentObjectLinkInputSchema,
+  label: z.string().max(512)
+    .transform((value) => value.replace(/[\s\x00-\x1f\x7f]+/g, " ").trim())
+    .pipe(z.string().min(1)),
 });
 export const miracleTools = [
+  {
+    ...tool(
+      "get_object_link",
+      "Format an inline Markdown link. Use exact IDs from reads (a saved query's id or an editor's queryId), project-relative file paths or connection-relative Jupyter paths. Lines are 1-based. Insert the returned markdown in your reply.",
+    ),
+    inputSchema: toolInputSchema(objectLinkInput),
+  },
+  tool(
+    "start_walkthrough",
+    "Present a narrated sequence in this chat. Use windowId from list_open_windows and exact object IDs. Give each target one plain-text explanation in the user's language. Send all ordered steps once. Miracle shows the first step, then the user advances with Next or ends the walkthrough. On a steer pass its messageId. Return after submitting.",
+    toolInputSchema(walkthroughInput).properties!,
+    ["steps"],
+    "write",
+  ),
   ...jupyterTools,
+  tool("list_open_windows", "List live document tabs in the browser page that sent this message, with pane, visible column and focus. Use returned windowId for focus_window or start_walkthrough. Page with offset/limit. On a steer use its messageId.", { ...listProperties, messageId: id }),
+  {
+    ...tool("focus_window", "Show an already open tab to the user. For a canvas block or a notebook cell provide its exact ID. For a narrated sequence use start_walkthrough.", {}, [], "write"),
+    inputSchema: toolInputSchema(focusInput),
+  },
   tool(
     "begin_entity_work",
-    "Before reading an entity for editing, claim the exact entities you will work on. Use board-node/board-edge with boardId for blocks and links; board-slide with boardId and the slide id for slide metadata; board for the name and slide list/order. Slide deletion also touches its blocks and links. For a Jupyter notebook use kind notebook, connectionId, and the notebook path as id. File id is a project-relative path; claim before native file writes. Read fresh content after claiming. Locks remain until end_entity_work or task end.",
+    "Before reading an entity for editing, claim the exact entities you will work on. Use board-node/board-edge with boardId for blocks and links; board-slide with boardId and the slide id for slide metadata; board for the name and slide list/order. Slide deletion also touches its blocks and links. For a Jupyter cell use kind notebook-cell with connectionId, path, and cellId as id. For notebook structure use kind notebook, connectionId, and path as id. File id is a project-relative path; claim before native file writes. Read fresh content after claiming. Locks remain until end_entity_work or task end.",
     entityWorkProperties,
     ["entities"],
-    false,
+    "write",
   ),
   tool(
     "end_entity_work",
     "Release the exact entities whose work is complete, including their linked aliases. Other work remains locked.",
     entityWorkProperties,
     ["entities"],
-    false,
+    "write",
   ),
   tool(
     "project_context",
-    "Read stable project/target IDs, or read a message's exact selection by messageId and character offset.",
+    "Without arguments returns the project and targets of the initiating message. The current message already includes its own references, including on a steer. With messageId returns only that message’s selected text, paged with offset/limit.",
     { messageId: id, ...textPaging },
   ),
   tool(
@@ -238,14 +266,14 @@ export const miracleTools = [
     "Create a SQL file in the project query folder and open its editor. Later edits persist to the same file. Required id UUID identifies this creation and deduplicates retries. Returns an id/revision receipt; use read_editor for SQL.",
     { id, ...documentFields, response: mutationResponse },
     ["id", "name", "sql", "connectionId"],
-    false,
+    "write",
   ),
   tool(
     "edit_editor",
     "Update SQL/document fields at expected revision. Stale versions fail; read again before retrying. mutationId must be a fresh UUID per operation.",
     { id, ...mutation, ...documentFields, response: mutationResponse },
     ["id", "baseRevision", "mutationId"],
-    false,
+    "destructive",
   ),
   tool(
     "list_queries",
@@ -263,18 +291,18 @@ export const miracleTools = [
     "Create/update a saved query. For update provide id and baseRevision. mutationId deduplicates retries.",
     { id, ...mutation, ...documentFields, response: mutationResponse },
     ["name", "sql", "connectionId", "mutationId"],
-    false,
+    "destructive",
   ),
   tool(
     "run_query",
-    "Start one read-only SQL query or date batch under normal limits. Wait via query_status, then read_result. Retrying the same mutationId never executes again.",
-    { ...documentFields, mutationId: id },
+    "Start one read-only SQL query or date batch. The receipt includes status and any resultSetId. For running or cancelling work wait via query_status({id,waitMs:10000}). Use the resultSetId directly for a chart or materialization; use read_result when you need rows. Reuse the mutationId for an identical retry.",
+    { ...sourceProperties, mutationId: id },
     ["sql", "connectionId", "mutationId"],
-    false,
+    "write",
   ),
   tool(
     "query_status",
-    "Read compact status. waitMs waits for completion or timeout (up to 10 seconds).",
+    "Read a run receipt by run id. waitMs waits for completion or timeout (up to 10 seconds). Use resultSetId for snapshot tools.",
     {
       id,
       waitMs: { type: "integer", minimum: 0, maximum: 10000 },
@@ -293,28 +321,28 @@ export const miracleTools = [
       schema: string,
     },
     ["sql", "connectionId", "path"],
-    false,
+    "write",
   ),
   tool(
     "cancel_query",
     "Cancel a query in this project.",
     { id },
     ["id"],
-    false,
+    "destructive",
   ),
   {
     ...tool(
       "read_result",
-      "Result preview defaults to 5 rows, 256 characters per cell and 8 KiB. Read all nextColumnOffset pages at the same row offset, then advance nextOffset. For a growing batch pass the first total as snapshotRowCount. mode detail raises the page budget to 64 KiB. truncatedCells lists absolute [row,column] coordinates, truncatedColumns absolute indices. For exact values use cell:{row,column,offset?,limit?} or column:{index,offset?,limit?}; concatenate json fragments by UTF-16 nextOffset and JSON.parse. Use materialize_result for aggregation over all rows.",
+      "Pass the resultSetId as id. Preview defaults to 5 rows, 256 characters per cell and 8 KiB. To reconstruct a whole preview, read nextColumnOffset pages at the same row offset before advancing nextOffset. For a growing batch pass the first total as snapshotRowCount. mode detail raises the page budget to 64 KiB. truncatedCells lists absolute [row,column] coordinates, truncatedColumns absolute indices. For exact values use cell:{row,column,offset?,limit?} or column:{index,offset?,limit?}; concatenate json fragments by UTF-16 nextOffset and JSON.parse. Use materialize_result for aggregation over all rows.",
     ),
-    inputSchema: z.toJSONSchema(resultReadInput, { io: "input" }),
+    inputSchema: toolInputSchema(resultReadInput),
   },
   tool(
     "materialize_result",
     "Create or reuse an expiring local DuckDB table for a saved resultSetId (id). Run SQL on the returned connectionId and table to aggregate stored rows without rerunning the source query.",
     { id },
     ["id"],
-    false,
+    "write",
   ),
   tool(
     "read_diagnostic",
@@ -362,7 +390,7 @@ export const miracleTools = [
       "Atomically move, place, align, distribute or resize blocks using the same painted geometry as the UI. Requires current baseRevision; retry conflicts after reading a fresh scene. Reuse mutationId only for retrying the identical operation. Returns compact changed geometry, never full board content.",
       {},
       [],
-      false,
+      "destructive",
     ),
     inputSchema: spatialInputSchema,
   },
@@ -378,7 +406,7 @@ export const miracleTools = [
       mutationId: id,
     },
     ["id", "name", "task", "mutationId"],
-    false,
+    "destructive",
   ),
   tool(
     "board_task_status",
@@ -390,7 +418,7 @@ export const miracleTools = [
     "Stop one managed board worker, revoke its capability and release reservations after its process and in-flight calls stop. Committed edits are retained. Other workers continue.",
     { taskId: id },
     ["taskId"],
-    false,
+    "destructive",
   ),
   tool(
     "create_board",
@@ -403,7 +431,7 @@ export const miracleTools = [
       response: mutationResponse,
     },
     ["name", "mutationId"],
-    false,
+    "write",
   ),
   {
     ...tool(
@@ -411,28 +439,28 @@ export const miracleTools = [
       "Apply operations atomically at the current board revision. New presentation nodes and edges require slideId. To edit a nested setting, read its complete value with read_board_items (dataFields), then supply the updated setting in patch.data. Clear obsolete edge points or handles with null. Guides: chart_guide, custom_chart_guide, presentation_guide.",
       {},
       [],
-      false,
+      "destructive",
     ),
     inputSchema: boardPatchInputSchema,
   },
   tool(
     "presentation_guide",
     "Slide layouts, canvas, grid, typography and board shapes/frames. List sections or read one.",
-    guideProperties,
+    slideGuide.properties,
   ),
   tool(
     "chart_guide",
     "Standard charts: binding, appearance, exact chart schema, examples and resizing. List sections or read one.",
-    guideProperties,
+    standardCharts.properties,
   ),
   tool(
     "custom_chart_guide",
     "Custom chart contract, runtime, examples and diagnostics. List sections or read one.",
-    guideProperties,
+    customCharts.properties,
   ),
   tool(
     "read_custom_chart_status",
-    "Read current browser diagnostics. Aggregate status covers all fresh observations; reports are paged (default 2/max 20). Pass an explicit limit for full messages. Follow nextOffset until null and inspect total. not_observed means no browser confirmation; rendered means initialization completed, not visual correctness.",
+    "Read current browser diagnostics. Aggregate status covers all fresh observations. For individual reports use nextOffset and an explicit limit (default 2/max 20) for full messages. not_observed means no browser confirmation; rendered means initialization completed, not visual correctness.",
     {
       id,
       nodeId: string,
@@ -446,7 +474,7 @@ export const miracleTools = [
     "Native Claude runtime permission callback; do not call as part of a task.",
     { tool_name: string, input: object },
     [],
-    false,
+    "write",
   ),
 ];
 
@@ -546,6 +574,19 @@ async function executeMiracleTool(
         .parse(args).response
     : undefined;
   switch (name) {
+    case "get_object_link": {
+      const { target, label } = objectLinkInput.parse(args);
+      const link = "connectionId" in target
+        ? { ...target, profileScope: services.jupyter.profileScopeForConnection(target.connectionId) }
+        : target;
+      // Escape CommonMark's ASCII punctuation so the label renders as plain text.
+      const escapedLabel = label.replace(/[!-/:-@[-`{-~]/g, "\\$&");
+      result = { markdown: `[${escapedLabel}](${formatAgentObjectLink(link)})` };
+      break;
+    }
+    case "start_walkthrough":
+      result = await manager.startWalkthrough(active, args);
+      break;
     case "begin_entity_work":
     case "end_entity_work": {
       const { entities, response } = entityWorkInput.parse(args);
@@ -554,10 +595,19 @@ async function executeMiracleTool(
       );
       const wantLocks =
         response === "locks" || (response === undefined && !boardClaim);
-      const snapshot =
-        name === "begin_entity_work"
-          ? store.work.begin(entities)
-          : store.work.end(entities);
+      let snapshot;
+      if (name === "begin_entity_work" && entities.some((target) => "connectionId" in target)) {
+        const cells = entities.filter((target) => target.kind === "notebook-cell");
+        const controller = new AbortController();
+        const controllers = (active.toolControllers ??= new Set());
+        controllers.add(controller);
+        try {
+          snapshot = await store.work.beginWhenIdle(entities, controller.signal,
+            cells.length ? () => services.jupyter.validateCellTargets(cells) : undefined);
+        } finally { controllers.delete(controller); }
+      } else {
+        snapshot = name === "begin_entity_work" ? store.work.begin(entities) : store.work.end(entities);
+      }
       const workerId = active.worker?.id;
       const locks = workerId
         ? snapshot.locks.filter((lock) => lock.worker?.id === workerId)
@@ -589,6 +639,18 @@ async function executeMiracleTool(
         requestedCount: entities.length,
         heldByCaller,
       };
+      break;
+    }
+    case "list_open_windows":
+      result = listPage(await manager.windows.list(manager.browserViewForMessage(active, args.messageId), () => manager.isActive(active)), args);
+      break;
+    case "focus_window": {
+      const { messageId, ...target } = focusInput.parse(args);
+      const viewId = manager.browserViewForMessage(active, messageId);
+      if (viewId && manager.hasActiveWalkthrough(viewId, active.turn.chatId))
+        throw problem(409, "Показ уже идёт. Следующий шаг выбирает пользователь в чате.", "WALKTHROUGH_ACTIVE");
+      result = await manager.windows.focus(viewId, target, active.turn.id,
+        () => manager.isActive(active) && !(viewId && manager.hasActiveWalkthrough(viewId, active.turn.chatId)));
       break;
     }
     case "project_context":
@@ -770,13 +832,13 @@ async function executeMiracleTool(
       break;
     }
     case "presentation_guide":
-      result = readGuide(boardAuthoringGuide, args);
+      result = slideGuide.read(args);
       break;
     case "custom_chart_guide":
-      result = readGuide(customChartGuide, args);
+      result = customCharts.read(args);
       break;
     case "chart_guide":
-      result = readGuide(chartGuide, args);
+      result = standardCharts.read(args);
       break;
     case "read_custom_chart_status": {
       const status = ops.customChartStatus(

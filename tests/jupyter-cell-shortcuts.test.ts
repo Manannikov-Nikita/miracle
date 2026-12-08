@@ -10,6 +10,8 @@ import {
   useJupyterNotebook,
   type NotebookWorkspace,
 } from "../src/client/jupyter/useJupyterNotebook";
+import * as cellModel from "../src/shared/notebook-cells";
+import { notebookCellId, sourceText } from "../src/shared/notebook-cells";
 import type { JupyterNotebook } from "../src/shared/jupyter";
 
 vi.mock("../src/client/api", () => ({ api: vi.fn() }));
@@ -33,6 +35,8 @@ let root: Root;
 let host: HTMLDivElement;
 let workspace: NotebookWorkspace;
 let saves: JupyterNotebook[];
+let stored: JupyterNotebook;
+let modified: string;
 let executions: string[];
 let executionGate: Promise<void> | undefined;
 function Pane({
@@ -62,6 +66,8 @@ beforeEach(async () => {
     getBoundingClientRect: { configurable: true, value: () => new DOMRect() },
   });
   saves = [];
+  stored = structuredClone(notebook);
+  modified = "initial";
   executions = [];
   executionGate = undefined;
   vi.mocked(api)
@@ -81,22 +87,29 @@ beforeEach(async () => {
           name: "analysis.ipynb",
           path: "analysis.ipynb",
           type: "notebook",
-          last_modified: "initial",
-          content: structuredClone(notebook),
+          last_modified: modified,
+          content: structuredClone(stored),
         };
       if (url === base + "/kernels/k1/interrupt") return {};
       const body = JSON.parse(String(init?.body));
       if (url === base + "/contents" && init?.method === "PUT") {
         saves.push(body.content);
-        return { lastModified: "save-" + saves.length };
+        stored = structuredClone(body.content);
+        return { lastModified: modified = "save-" + saves.length };
       }
       if (url === base + "/kernels") return { id: "k1" };
       if (url === base + "/kernels/k1/execute") {
-        executions.push(body.code);
+        const index = stored.cells.findIndex((cell, i) => notebookCellId(cell, i, modified) === body.cellId);
+        const source = sourceText(stored.cells[index].source);
+        executions.push(source);
         await executionGate;
+        const previousLastModified = modified;
+        modified = "output-" + executions.length;
+        const outputs = [{ output_type: "stream", name: "stdout", text: source }];
+        stored.cells[index] = { ...stored.cells[index], outputs, execution_count: executions.length };
         return {
-          executionCount: executions.length,
-          outputs: [{ output_type: "stream", name: "stdout", text: body.code }],
+          executionCount: executions.length, outputs, source, persisted: true,
+          previousLastModified, lastModified: modified, cellId: body.cellId, previousCellId: body.cellId,
         };
       }
       if (url === base + "/kernels/k1/complete")
@@ -140,6 +153,18 @@ function toolbarButton(label: string) {
   expect(found, label).toBeTruthy();
   return found!;
 }
+
+it("skips unchanged cell rows while typing and preserves the neighbouring editor", async () => {
+  const sibling = editor(1);
+  const reads = vi.spyOn(cellModel, "sourceText");
+  try {
+    await act(async () => workspace.editCell(0, "alpha edited"));
+    expect(reads).toHaveBeenCalledWith("alpha edited");
+    expect(reads).not.toHaveBeenCalledWith("beta");
+    expect(editor(1)).toBe(sibling);
+    expect(editor(0).state.doc.toString()).toBe("alpha edited");
+  } finally { reads.mockRestore(); }
+});
 
 it("shows the SSH host and kernel choices in a dialog and restores keyboard focus on Escape", async () => {
   const trigger = toolbarButton("Выбрать ядро Python");
@@ -226,7 +251,7 @@ it("enables kernel actions according to execution state and confirms loss of var
     await act(async () => toolbarButton("Остановить ядро").click());
     expect(toolbarButton("Остановить ядро").disabled).toBe(true);
     expect(toolbarButton("Перезапустить ядро").disabled).toBe(true);
-    expect(toolbarButton("Сохранить ноутбук").disabled).toBe(false);
+    expect(toolbarButton("Сохранить ноутбук").disabled).toBe(true);
   } finally {
     confirm.mockRestore();
   }
@@ -350,7 +375,7 @@ it("navigates in command mode and returns keyboard focus to the selected editor"
   expect(executions).toEqual([]);
 });
 
-it.each([{ ctrlKey: true }, { metaKey: true }])(
+it.each([{ ctrlKey: true }])(
   "runs once in place and saves from both modes with %o",
   async (modifier) => {
     await focusEditor(0);
@@ -358,7 +383,7 @@ it.each([{ ctrlKey: true }, { metaKey: true }])(
     expect(executions).toEqual(["alpha"]);
     expect(document.activeElement).toBe(editor(0).contentDOM);
     await press("s", modifier);
-    expect(saves[0].cells[0]).toMatchObject({
+    expect(stored.cells[0]).toMatchObject({
       source: "alpha",
       execution_count: 1,
     });
@@ -367,12 +392,43 @@ it.each([{ ctrlKey: true }, { metaKey: true }])(
     expect(executions).toEqual(["alpha", "alpha"]);
     expect(document.activeElement).toBe(cells()[0]);
     await press("s", modifier);
-    expect(saves[1].cells[0]).toMatchObject({
+    expect(stored.cells[0]).toMatchObject({
       source: "alpha",
       execution_count: 2,
     });
   },
 );
+
+it.each([{ metaKey: true }, { shiftKey: true }])("moves immediately and preserves edits while %o runs", async (modifier) => {
+  const pending = Promise.withResolvers<void>();
+  executionGate = pending.promise;
+  await focusEditor(0);
+  await press("Enter", modifier);
+  expect(workspace.busy).toBe("execute");
+  expect(document.activeElement).toBe(cells()[1]);
+  await press("Enter");
+  const next = editor(1);
+  expect(next.contentDOM.getAttribute("aria-readonly")).toBe("false");
+  await act(async () => next.dispatch({ changes: { from: 4, insert: " edited" } }));
+  await act(async () => pending.resolve());
+  expect(sources()).toEqual(["alpha", "beta edited"]);
+  expect(executions).toEqual(["alpha"]);
+  expect(document.activeElement).toBe(next.contentDOM);
+  expect(workspace.document!.content.cells[0].execution_count).toBe(1);
+});
+
+it("appends an editable cell before the final cell finishes", async () => {
+  const pending = Promise.withResolvers<void>();
+  executionGate = pending.promise;
+  await commandMode(1);
+  await press("Enter", { metaKey: true });
+  expect(workspace.busy).toBe("execute");
+  expect(document.activeElement).toBe(editor(2).contentDOM);
+  await act(async () => editor(2).dispatch({ changes: { from: 0, insert: "gamma" } }));
+  await act(async () => pending.resolve());
+  expect(sources()).toEqual(["alpha", "beta", "gamma"]);
+  expect(workspace.document!.content.cells[1].execution_count).toBe(1);
+});
 
 it("runs with Shift+Enter, selects the next cell and appends at the end", async () => {
   await focusEditor(0);
@@ -556,7 +612,7 @@ it("renders Markdown, edits its source and renders it again without running Pyth
   await act(async () => workspace.editCell(0, "## Итоги"));
   await press("Enter", { metaKey: true });
   expect(first.querySelector("h2")?.textContent).toBe("Итоги");
-  expect(document.activeElement).toBe(first);
+  expect(document.activeElement).toBe(cells()[1]);
   await act(async () => {
     first
       .querySelector("h2")!

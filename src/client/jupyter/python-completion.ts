@@ -11,9 +11,10 @@ import {
   localCompletionSource,
 } from "@codemirror/lang-python";
 import { syntaxTree } from "@codemirror/language";
-import type {
-  JupyterCompletion,
-  JupyterCompletionItem,
+import {
+  isJupyterKeywordArgument,
+  type JupyterCompletion,
+  type JupyterCompletionItem,
 } from "../../shared/jupyter";
 
 type Request = (
@@ -93,6 +94,8 @@ function completionType(
     case "keyword":
     case "method":
       return item.type;
+    case "param":
+      return "parameter";
     case "module":
       return "namespace";
     case "instance":
@@ -110,6 +113,7 @@ const descriptions = {
   namespace: "модуль",
   keyword: "ключевое слово",
   property: "атрибут",
+  parameter: "параметр",
   variable: "переменная",
   text: "ядро",
 };
@@ -187,6 +191,9 @@ export function pythonCompletions(request: Request) {
       const metadata = new Map(reply.items?.map((item) => [item.text, item]));
       const rest = suffixLength(context);
       const kernelSuffix = reply.cursorEnd - context.pos;
+      // IPython inserts the equals sign itself for keyword arguments. When
+      // replacing an existing name, consume its assignment but preserve the value.
+      const assignment = code.slice(context.pos + rest).match(/^[ \t]*=(?!=)/)?.[0].length ?? 0;
       let from = reply.cursorStart;
       const wordStart =
         context.matchBefore(/[\p{ID_Continue}]+$/u)?.from ?? context.pos;
@@ -205,17 +212,19 @@ export function pythonCompletions(request: Request) {
         const existing = known.get(label);
         if (!label || (existing && (!item || existing.type === "keyword")))
           continue;
-        const type = completionType(item, member);
+        const namedArgument = isJupyterKeywordArgument(label);
+        const type = namedArgument ? "parameter" : completionType(item, member);
+        const suffix = namedArgument ? rest + assignment : identifier.test(label) ? rest : 0;
         options.push(
           withSuffix(
             {
               label,
               type,
               detail: item?.signature ?? descriptions[type],
-              boost: label.startsWith("_") && !prefix.startsWith("_") ? -5 : 20,
+              boost: namedArgument ? 40 : label.startsWith("_") && !prefix.startsWith("_") ? -5 : 20,
               sortText: String(options.length).padStart(4, "0"),
             },
-            Math.max(kernelSuffix, identifier.test(label) ? rest : 0),
+            Math.max(kernelSuffix, suffix),
           ),
         );
       }

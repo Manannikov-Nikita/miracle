@@ -68,6 +68,22 @@ describe("shared Markdown editor", () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
+  it("keeps an unvisited card searchable and hands keyboard focus to the current editor", async () => {
+    await render({ deferEditor: true });
+    expect(container.querySelector(".cm-editor")).toBeNull();
+    const preview = container.querySelector<HTMLElement>('[role="textbox"]')!;
+    expect(preview.textContent).toBe(props.value);
+    await render({ value: "Updated by the agent" });
+    await act(async () => preview.focus());
+    const editor = view();
+    expect(editor.hasFocus).toBe(true);
+    expect(editor.state.doc.toString()).toBe(props.value);
+    await act(async () => editor.dispatch({ selection: { anchor: 5 } }));
+    await render({ deferEditor: false });
+    expect(view()).toBe(editor);
+    expect(editor.state.selection.main.head).toBe(5);
+  });
+
   it("shows skill metadata as exact editable source without Markdown widgets", async () => {
     const metadata = "---\nname: my_skill\ndescription: **literal** $x$\n---\n";
     const source = metadata + "# Body";

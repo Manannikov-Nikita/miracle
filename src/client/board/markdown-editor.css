@@ -24,6 +24,11 @@
   caret-color: var(--board-text, #eeeff0);
   overflow-wrap: anywhere;
 }
+.board-markdown-source {
+  padding: 14px 18px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .board-markdown-editor .cm-line {
   padding: 0;
 }

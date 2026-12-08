@@ -4,11 +4,53 @@ import {
   frameSelectionIds,
 } from "../../shared/board-frames";
 import type { AgentEntityWork } from "../../shared/agent-work";
-import type { BoardDocument } from "../../shared/types";
+import type { BoardDocument, BoardEdge } from "../../shared/types";
 import {
   boardChangedEntities,
   boardValuesEqual,
 } from "../../shared/board-merge";
+
+interface BoardWorkIndex {
+  nodes: ReadonlyMap<string, AgentEntityWork>;
+  edges: ReadonlyMap<string, AgentEntityWork>;
+  protectedNodes: ReadonlySet<string>;
+}
+
+const emptyBoardWork = {
+  nodes: new Map<string, AgentEntityWork>(),
+  edges: new Map<string, AgentEntityWork>(),
+  protectedNodes: new Set<string>(),
+};
+/** Render and event-time permissions share a projection of the current locks.
+ * A locked endpoint protects the edge and both endpoints from deletion,
+ * including edges to nodes outside the currently visible slide. */
+export function indexBoardWork(locks: AgentEntityWork[], boardId: string, edges: BoardEdge[]): BoardWorkIndex {
+  if (!locks.length) return emptyBoardWork;
+  const nodes = new Map<string, AgentEntityWork>();
+  const lockedEdges = new Map<string, AgentEntityWork>();
+  const protectedNodes = new Set<string>();
+  for (const work of locks) {
+    const target = work.target;
+    if (!("boardId" in target) || target.boardId !== boardId) continue;
+    if (target.kind === "board-node" && !nodes.has(target.id)) {
+      nodes.set(target.id, work);
+      protectedNodes.add(target.id);
+    } else if (target.kind === "board-edge" && !lockedEdges.has(target.id)) {
+      lockedEdges.set(target.id, work);
+    }
+  }
+  if (!nodes.size && !lockedEdges.size) return emptyBoardWork;
+  for (const edge of edges) {
+    const work = lockedEdges.get(edge.id) ??
+      (edge.source ? nodes.get(edge.source) : undefined) ??
+      (edge.target ? nodes.get(edge.target) : undefined);
+    if (!work) continue;
+    lockedEdges.set(edge.id, work);
+    if (edge.source) protectedNodes.add(edge.source);
+    if (edge.target) protectedNodes.add(edge.target);
+  }
+  return { nodes, edges: lockedEdges, protectedNodes };
+}
 
 export function nodeWork(
   locks: AgentEntityWork[],

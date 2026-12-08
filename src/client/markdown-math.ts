@@ -7,7 +7,7 @@ import { visit, SKIP } from "unist-util-visit";
 import { fromHtmlIsomorphic } from "hast-util-from-html-isomorphic";
 import type { Root as MarkdownRoot } from "mdast";
 import type { Root as HtmlRoot } from "hast";
-import { markdownBodySource } from "./markdown-frontmatter";
+import { markdownBodySource } from "../shared/markdown-frontmatter";
 
 const mathOptions: KatexOptions = {
   trust: false,

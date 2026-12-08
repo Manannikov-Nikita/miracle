@@ -146,6 +146,25 @@ it("isolates cookies by port and rejects an old instance header after a restart"
     dataDir: join(a.root, ".miracle"),
   });
 });
+it("tags chat snapshots with the durable cursor while preserving their JSON shapes", async () => {
+  const s = await open();
+  const before = (await s.request("GET", "/api/chats")).headers["x-miracle-event-cursor"];
+  const profile = (await s.request("POST", "/api/agent-profiles", {
+    name: "Test", provider: "codex", command: "codex",
+  })).json();
+  const chat = (await s.request("POST", "/api/chats", { profileId: profile.id })).json();
+  const list = await s.request("GET", "/api/chats");
+  const history = await s.request("GET", `/api/chats/${chat.id}`);
+  const state = await s.request("GET", "/api/agent-state");
+  const cursor = list.headers["x-miracle-event-cursor"];
+  expect(Number(cursor)).toBeGreaterThan(Number(before));
+  expect(history.headers["x-miracle-event-cursor"]).toBe(cursor);
+  expect(state.headers["x-miracle-event-cursor"]).toBe(cursor);
+  expect(list.json()).toEqual([chat]);
+  expect(history.json()).toEqual({ chat, messages: [], turns: [] });
+  expect(state.json()).toEqual({ activeTurn: null });
+});
+
 it("encrypts launch commands at rest and keeps chat provider fixed", async () => {
   const s = await open();
   const profile = await s.request("POST", "/api/agent-profiles", {
@@ -356,7 +375,7 @@ it("migrates existing chats with manual approvals and preserves the preference o
   // Recreate the actual version-four shape, including removal of later SQL
   // ownership storage and per-chat model settings.
   db.sqlite.exec(
-    "DROP TABLE IF EXISTS project_documents; DROP TABLE IF EXISTS agent_query_runs; DROP TABLE IF EXISTS agent_images; PRAGMA user_version=4",
+    "DROP TABLE markdown_result_refs; DROP TABLE connection_metadata_pages; DROP TABLE IF EXISTS project_documents; DROP TABLE IF EXISTS agent_query_runs; DROP TABLE IF EXISTS agent_images; PRAGMA user_version=4",
   );
   await s.app.close();
   const migrated = await open(s.root);
@@ -764,6 +783,8 @@ it.each([
   ).rows[0].value;
   expect(stored).not.toContain(token);
   expect(stored).not.toContain(target.sshHost);
+  const box = new SecretBox(loadKey(join(s.root, ".miracle"), false));
+  const persistedScope = JSON.parse(box.decrypt(stored)).profileScope;
   await s.app.close();
 
   const reopened = await open(s.root);
@@ -771,18 +792,25 @@ it.each([
   const item = url + "/" + profile.id;
   const connect = vi
     .spyOn(JupyterService.prototype, "connect")
-    .mockResolvedValue({ id: "live-session", kernels: [] });
+    .mockImplementation(async (_target, profileScope) => ({
+      id: "live-session", kernels: [], fileScope: "fixture", profileScope,
+    }));
   try {
+    const scope = async () => {
+      const response = await reopened.request("POST", item + "/connect");
+      expect(response.statusCode).toBe(200);
+      return response.json().profileScope;
+    };
+    const originalScope = await scope();
+    expect(originalScope).toMatch(/^[a-f0-9-]{36}$/);
+    expect(originalScope).toBe(persistedScope);
     expect(
       (
-        await reopened.request("PUT", item, { name: "Renamed", ...target })
+        await reopened.request("PUT", item, { name: "Renamed", ...target, baseUrl: baseUrl + "lab" })
       ).json(),
     ).toMatchObject({ name: "Renamed", hasToken: true });
-    expect((await reopened.request("POST", item + "/connect")).json()).toEqual({
-      id: "live-session",
-      kernels: [],
-    });
-    expect(connect).toHaveBeenLastCalledWith({ ...target, token });
+    expect(await scope()).toBe(originalScope);
+    expect(connect).toHaveBeenLastCalledWith({ ...target, baseUrl: baseUrl + "lab", token }, originalScope);
     expect(
       (
         await reopened.request("PUT", item, {
@@ -797,10 +825,14 @@ it.each([
         await reopened.request("PUT", item, { name, ...target, token: "" })
       ).json().hasToken,
     ).toBe(false);
-    expect((await reopened.request("POST", item + "/connect")).statusCode).toBe(
-      200,
-    );
-    expect(connect).toHaveBeenLastCalledWith({ ...target, token: "" });
+    const clearedScope = await scope();
+    expect(clearedScope).not.toBe(originalScope);
+    expect(connect).toHaveBeenLastCalledWith({ ...target, token: "" }, clearedScope);
+    const changed = await reopened.request("PUT", item, { ...target, name, sshHost: "other" });
+    expect(changed.statusCode).toBe(200);
+    const otherScope = await scope();
+    expect(otherScope).not.toBe(clearedScope);
+    expect(connect).toHaveBeenLastCalledWith({ ...target, sshHost: "other" }, otherScope);
     expect((await reopened.request("DELETE", item)).statusCode).toBe(200);
     expect((await reopened.request("GET", url)).json()).toEqual([]);
     expect((await reopened.request("POST", item + "/connect")).statusCode).toBe(
@@ -833,6 +865,13 @@ it.each([
       [key, stored],
     );
     const url = "/api/jupyter/profiles/" + id;
+    const connect = vi.spyOn(JupyterService.prototype, "connect").mockImplementation(async (_target, profileScope) =>
+      ({ id: "live-session", kernels: [], fileScope: "fixture", profileScope }));
+    try {
+      expect((await s.request("POST", url + "/connect")).json().profileScope).toBe(id);
+    } finally {
+      connect.mockRestore();
+    }
     const updated = {
       name: legacy.name,
       sshHost: legacy.sshHost,

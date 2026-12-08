@@ -29,7 +29,12 @@ export function QueryDuration({ run }: { run: QueryRun }) {
 }
 
 export function BatchRemainingTime({ run }: { run: QueryRun }) {
-  const now = useRunClock(run, run.status === "running");
+  const now = useRunClock(
+    run,
+    run.status === "running" &&
+      !!run.batch &&
+      run.batch.completed < run.batch.total,
+  );
   if (run.status !== "running" || !run.batch) return null;
   const remaining = batchRemainingMs(run, now);
   if (run.batch.completed >= run.batch.total) return null;

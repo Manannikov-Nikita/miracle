@@ -10,8 +10,8 @@ import SqlTableColumnEditor, {
 const evaluate = vi.hoisted(() => vi.fn());
 const editorMount = vi.hoisted(() => vi.fn());
 vi.mock("../src/client/api", () => ({ evaluateVisualTable: evaluate }));
-vi.mock("@monaco-editor/react", () => ({
-  default: ({ value, onChange, onMount, options }: any) => {
+vi.mock("../src/client/components/DeferredEditor", () => ({
+  DeferredEditor: ({ value, onChange, onMount, options }: any) => {
     editorMount(onMount);
     return createElement("textarea", {
       "aria-label": options.ariaLabel,

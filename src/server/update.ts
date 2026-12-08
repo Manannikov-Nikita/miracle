@@ -92,11 +92,37 @@ async function runInstaller(
     );
   });
 }
-async function responseText(response: HttpResponse, limit: number) {
-  if (!response.ok)
+async function responseText(
+  response: HttpResponse,
+  limit: number,
+  part: "Release metadata" | "Installer",
+  version?: string,
+) {
+  if (!response.ok) {
+    await response.body?.cancel();
+    const message = `${part} download failed (HTTP ${response.status}).`;
+    if (response.status !== 403 && response.status !== 429)
+      throw new Error(message);
+    const retry = response.headers.get("retry-after");
+    const reset = response.headers.get("x-ratelimit-reset");
+    let advice =
+      "Check your network or proxy access to GitHub and its release assets, then retry.";
+    if (retry && /^\d{1,9}$/.test(retry))
+      advice = `GitHub requested a pause. Retry in ${Number(retry)} seconds.`;
+    else if (
+      response.status === 429 ||
+      response.headers.get("x-ratelimit-remaining") === "0"
+    ) {
+      advice =
+        reset && /^\d{1,10}$/.test(reset)
+          ? `GitHub's rate limit was reached. Retry after ${new Date(Number(reset) * 1000).toISOString()}.`
+          : "GitHub's rate limit was reached. Wait before retrying.";
+    }
+    const page = `https://github.com/${repository}/releases${version ? `/tag/v${version}` : ""}`;
     throw new Error(
-      `Release download failed (HTTP ${response.status}); installation unchanged.`,
+      `${message} ${advice}\nFor manual installation, get install.sh, the archive for your platform and its .sha256 from the same release: ${page}`,
     );
+  }
   if (!response.body) throw new Error("Release response is empty.");
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -153,7 +179,9 @@ async function selectRelease(
     const url = `${releasesUrl}/${to ? `tags/v${to}` : "latest"}`;
     const response = await request(url, options);
     const target = publishedVersion(
-      JSON.parse(await responseText(response, 1_000_000)),
+      JSON.parse(
+        await responseText(response, 1_000_000, "Release metadata", to),
+      ),
       beta,
     );
     if (!target)
@@ -175,7 +203,7 @@ async function selectRelease(
       options,
     );
     const releases: unknown = JSON.parse(
-      await responseText(response, 4_000_000),
+      await responseText(response, 4_000_000, "Release metadata"),
     );
     if (!Array.isArray(releases) || releases.length > 100)
       throw new Error("Invalid Miracle releases metadata.");
@@ -245,6 +273,10 @@ async function performUpdate(
       "Run miracle update through the active installed miracle command. Source checkouts use the release installer.",
     );
   }
+  if (!check)
+    log(
+      `Checking GitHub for ${to ? `Miracle ${to}` : beta ? "stable and beta releases" : "the latest stable release"}…`,
+    );
   const release = await selectRelease(fetchRelease, input.currentVersion, {
     beta,
     to,
@@ -286,10 +318,11 @@ async function performUpdate(
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
   const installerUrl = `https://github.com/${repository}/releases/download/v${target}/install.sh`;
+  log(`Downloading installer for Miracle ${target}…`);
   const response = await fetchRelease(installerUrl, {
     signal: AbortSignal.timeout(30000),
   });
-  if (response.url) {
+  if (response.ok && response.url) {
     const finalUrl = new URL(response.url);
     if (
       finalUrl.protocol !== "https:" ||
@@ -301,7 +334,7 @@ async function performUpdate(
         "Unexpected release download destination; installation unchanged.",
       );
   }
-  const script = await responseText(response, 1_000_000);
+  const script = await responseText(response, 1_000_000, "Installer", target);
   if (
     !script.startsWith("#!/bin/sh\n") ||
     !script.split("\n").includes(`VERSION='${target}'`) ||

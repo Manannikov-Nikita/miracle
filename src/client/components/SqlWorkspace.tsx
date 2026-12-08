@@ -9,17 +9,13 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
-import Editor, { loader, type OnMount } from "@monaco-editor/react";
-import * as monaco from "monaco-editor/editor/editor.api.js";
-import "monaco-editor/languages/definitions/sql/register.js";
-import "monaco-editor/editor/contrib/suggest/browser/suggestController.js";
-import "monaco-editor/editor/contrib/snippet/browser/snippetController2.js";
-import "monaco-editor/features/wordOperations/register.js";
-import "monaco-editor/features/hover/register.js";
-import EditorWorker from "monaco-editor/editor/editor.worker.js?worker";
+import type { OnMount } from "@monaco-editor/react";
+import { DeferredEditor as Editor, loadedMonaco } from "./DeferredEditor";
+import type * as Monaco from "monaco-editor/editor/editor.api.js";
 import { Group, Panel, Separator, useGroupRef } from "react-resizable-panels";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
@@ -51,8 +47,9 @@ import type {
   SchemaTable,
   SqlFunctionCatalog,
 } from "../../shared/types";
+import { isMarkdownFile } from "../../shared/markdown-result";
 import { api, ApiRequestError, json } from "../api";
-import { resolveSearchMatch } from "../../shared/workspace-search";
+import { revealMonacoText } from "./text-editor-reveal";
 import ProjectTextEditor from "./ProjectTextEditor";
 import { describeError } from "../error-message";
 import type { EditorDocument } from "../../shared/agents";
@@ -64,7 +61,6 @@ import DateBatchDialog from "./DateBatchDialog";
 import SqlDocumentFind from "./SqlDocumentFind";
 import SqlQueryExport from "./SqlQueryExport";
 import {
-  completionColors,
   completionFont,
   completionFontSize,
   completionRowHeight,
@@ -83,8 +79,6 @@ import { sqlCompletionInput, sqlSuggestions } from "../sql-completion";
 import { duckDBExportFolder } from "../../shared/query-exports";
 import { LOCAL_DUCKDB_ID } from "../../shared/local-duckdb";
 import {
-  clickhouseSqlConfiguration,
-  clickhouseSqlLanguage,
   clickhouseSqlLanguageId,
   sqlLanguageForEngine,
 } from "../sql-highlighting";
@@ -95,46 +89,6 @@ export {
   type SqlDocumentDrop,
   type SqlWorkspaceColumns,
 } from "./sql-column-layout";
-(self as typeof self & { MonacoEnvironment?: unknown }).MonacoEnvironment = {
-  getWorker: () => new EditorWorker(),
-};
-loader.config({ monaco });
-monaco.languages.register({
-  id: clickhouseSqlLanguageId,
-  aliases: ["ClickHouse SQL"],
-});
-monaco.languages.setMonarchTokensProvider(
-  clickhouseSqlLanguageId,
-  clickhouseSqlLanguage,
-);
-monaco.languages.setLanguageConfiguration(
-  clickhouseSqlLanguageId,
-  clickhouseSqlConfiguration,
-);
-monaco.editor.defineTheme("miracle-dark", {
-  base: "vs-dark",
-  inherit: true,
-  rules: [
-    { token: "keyword", foreground: "B9CBC1" },
-    { token: "string", foreground: "D1C49A" },
-    { token: "number", foreground: "DDBB9D" },
-    { token: "comment", foreground: "92969D", fontStyle: "italic" },
-    { token: "operator", foreground: "B1BEC9" },
-  ],
-  colors: {
-    "editor.background": "#202225",
-    "editor.foreground": "#eeeff0",
-    "editorLineNumber.foreground": "#92969d",
-    "editorLineNumber.activeForeground": "#d4d7da",
-    "editor.lineHighlightBackground": "#27292d",
-    "editor.selectionBackground": "#40574b",
-    "editorCursor.foreground": "#b9d3c5",
-    "editorWidget.background": "#2b2d31",
-    "editorWidget.border": "#45484e",
-    ...completionColors,
-    "editorIndentGuide.background1": "#303338",
-  },
-});
 type Tab = EditorTab;
 const inactiveSqlTab: Tab = { id: "", name: "", sql: "", connectionId: "" };
 function isEditorLayout(
@@ -174,6 +128,8 @@ export default function SqlWorkspace(p: Props) {
   useLayoutEffect(() => {
     let registered = true;
     p.onExplorerEditorChange?.({
+      windows: () => explorer.current?.windows() ?? [],
+      select: (...args) => explorer.current?.select(...args) ?? false,
       active: (column) => explorer.current?.active(column),
       close: (...args) =>
         explorer.current?.close(...args) ?? Promise.resolve(false),
@@ -363,6 +319,13 @@ function SqlColumn({
   const activeTextFileRef = useRef(activeTextFile);
   activeTextFileRef.current = activeTextFile;
   const visibleId = activeTextFile?.id || active.id;
+  const linkReveal = visible && p.linkNavigation?.windowId === "editor:" + visibleId &&
+    !p.linkNavigation.signal.aborted ? p.linkNavigation : undefined;
+  const textReveal = linkReveal ?? (searchReveal?.documentId === visibleId &&
+    p.searchNavigation?.requestId === searchReveal.requestId
+    ? { requestId: searchReveal.requestId, match: searchReveal.target.match }
+    : undefined);
+  const finishTextReveal = linkReveal?.complete ?? finishSearchReveal;
   const activeWork = visibleId ? workForId(visibleId) : undefined;
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -413,9 +376,9 @@ function SqlColumn({
     () => undefined,
   );
 
-  const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
+  const editorRef = useRef<Monaco.editor.IStandaloneCodeEditor | null>(null);
   const [mountedSqlEditor, setMountedSqlEditor] =
-    useState<monaco.editor.IStandaloneCodeEditor | null>(null);
+    useState<Monaco.editor.IStandaloneCodeEditor | null>(null);
   useEffect(() => {
     if (
       !focusRequest ||
@@ -470,7 +433,8 @@ function SqlColumn({
   const restoreEditorFocus = useRef(false);
   const applyActiveSql = useRef(() => {});
   applyActiveSql.current = () => {
-    if (!active.id || activeTextFile) return;
+    const monaco = loadedMonaco();
+    if (!active.id || activeTextFile || !monaco) return;
     const editor = editorRef.current,
       model = editor?.getModel();
     if (
@@ -533,6 +497,20 @@ function SqlColumn({
   const group = useGroupRef();
   const editorPaneId = column === 0 ? "editor" : "secondary-editor";
   const resultsPaneId = column === 0 ? "results" : "secondary-results";
+  const layoutStorageKey = `miracle:editor-layout:${p.workspaceId}${column === 1 ? ":secondary" : ""}`;
+  const showSqlPanels = hasOpenDocuments && !activeTextFile;
+  const defaultLayout = useMemo(() => {
+    if (!showSqlPanels) return undefined;
+    let layout = { editor: 55, results: 45 };
+    try {
+      const saved = localStorage.getItem(layoutStorageKey);
+      if (saved) {
+        const stored: unknown = JSON.parse(saved);
+        if (isEditorLayout(stored)) layout = stored;
+      }
+    } catch {}
+    return { [editorPaneId]: layout.editor, [resultsPaneId]: layout.results };
+  }, [showSqlPanels, layoutStorageKey, editorPaneId, resultsPaneId]);
   const paneLayout = (editor: number, results: number) => ({
     [editorPaneId]: editor,
     [resultsPaneId]: results,
@@ -628,41 +606,23 @@ function SqlColumn({
     }
   }, [hasOpenDocuments]);
   revealSqlSearch.current = () => {
-    const request = searchReveal;
+    const request = textReveal;
+    const monaco = loadedMonaco();
     const editor = editorRef.current,
       model = editor?.getModel();
     if (
-      !request ||
-      p.searchNavigation?.requestId !== request.requestId ||
+      !request || !monaco ||
       searchRequestRevealed.current === request.requestId ||
       activeTextFile ||
-      visibleId !== request.documentId ||
       !editor ||
       !model ||
-      model.uri.toString() !== modelPath(request.documentId)
+      model.uri.toString() !== modelPath(visibleId)
     )
       return;
     searchRequestRevealed.current = request.requestId;
     if (group.current?.getLayout()[editorPaneId] === 0)
       group.current.setLayout(paneLayout(50, 50));
-    const match = request.target.match;
-    const range = match
-      ? resolveSearchMatch(model.getValue(), match)
-      : undefined;
-    if (range) {
-      const start = model.getPositionAt(range.start),
-        end = model.getPositionAt(range.end);
-      const selection = new monaco.Range(
-        start.lineNumber,
-        start.column,
-        end.lineNumber,
-        end.column,
-      );
-      editor.setSelection(selection);
-      editor.revealRangeInCenter(selection);
-    }
-    editor.focus();
-    finishSearchReveal(request.requestId, !match || Boolean(range));
+    finishTextReveal(request.requestId, revealMonacoText(editor, request));
   };
   useEffect(() => {
     if (searchReveal && visibleId !== searchReveal.documentId) {
@@ -670,7 +630,7 @@ function SqlColumn({
       return;
     }
     revealSqlSearch.current();
-  }, [searchReveal, visibleId, active.sql, active.externalSqlRevision]);
+  }, [searchReveal, linkReveal, visibleId, active.sql, active.externalSqlRevision]);
   useEffect(() => {
     if (connection?.id)
       p.metadata.activate(connection.id, {
@@ -704,6 +664,8 @@ function SqlColumn({
     };
   }, [connection?.id, completionMetadata]);
   useEffect(() => {
+    const monaco = loadedMonaco();
+    if (!mountedSqlEditor || !monaco) return;
     const provider = monaco.languages.registerCompletionItemProvider(
       ["sql", clickhouseSqlLanguageId],
       {
@@ -814,6 +776,7 @@ function SqlColumn({
     );
     return () => provider.dispose();
   }, [
+    mountedSqlEditor,
     connection,
     p.activeConnectionId,
     p.connections,
@@ -1021,7 +984,7 @@ function SqlColumn({
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  const mount: OnMount = (editor) => {
+  const mount: OnMount = (editor, monaco) => {
     editorRef.current = editor;
     setMountedSqlEditor(editor);
     editor.onDidDispose(() => {
@@ -1160,15 +1123,6 @@ function SqlColumn({
       setSaving(false);
     }
   }
-  let layout: Record<string, number> | undefined;
-  try {
-    const stored: unknown = JSON.parse(
-      localStorage.getItem(
-        `miracle:editor-layout:${p.workspaceId}${column === 1 ? ":secondary" : ""}`,
-      ) || "null",
-    );
-    if (isEditorLayout(stored)) layout = stored;
-  } catch {}
   const closingDeletedDraft = files.find(
     (file) => file.id === closeFileId && file.deleted,
   );
@@ -1272,6 +1226,7 @@ function SqlColumn({
       className="sql-workspace"
       ref={section}
       data-editor-column={column}
+      data-agent-window={visibleId ? "editor:" + visibleId : undefined}
       onFocusCapture={() => p.columns?.onFocus(column)}
       onPointerDownCapture={() => p.columns?.onFocus(column)}
       aria-label="Редактор проекта"
@@ -1404,22 +1359,17 @@ function SqlColumn({
           modelPath={modelPath(activeTextFile.id)}
           file={activeTextFile}
           markdownSnapshots={markdownSnapshots.current}
+          onInsertionCaret={position => shared.markdownCarets.current.set(activeTextFile.id, position)}
+          resultReveal={shared.resultReveal?.id === activeTextFile.id ? shared.resultReveal : undefined}
+          onResultRevealed={() => shared.setResultReveal(undefined)}
           saving={fileSaving.has(activeTextFile.id)}
           readOnly={readOnlyFiles.has(activeTextFile.id)}
           onChange={(content) =>
             shared.editTextFile(activeTextFile.id, content)
           }
           onSave={() => void saveProjectFile(activeTextFile.id)}
-          revealRequest={
-            searchReveal?.documentId === activeTextFile.id &&
-            p.searchNavigation?.requestId === searchReveal.requestId
-              ? {
-                  requestId: searchReveal.requestId,
-                  match: searchReveal.target.match,
-                }
-              : undefined
-          }
-          onRevealComplete={finishSearchReveal}
+          revealRequest={textReveal}
+          onRevealComplete={finishTextReveal}
         />
       ) : hasOpenDocuments ? (
         <>
@@ -1627,12 +1577,10 @@ function SqlColumn({
             />
           )}
           <Group
+            key={layoutStorageKey}
             orientation="vertical"
             groupRef={group}
-            defaultLayout={paneLayout(
-              layout?.editor ?? 55,
-              layout?.results ?? 45,
-            )}
+            defaultLayout={defaultLayout}
             onLayoutChanged={(sizes) => {
               const l = {
                 editor: sizes[editorPaneId],
@@ -1641,10 +1589,7 @@ function SqlColumn({
               // A hidden or not-yet-registered group may briefly report no usable
               // sizes. Keep the last real layout for the next SQL tab mount.
               if (!isEditorLayout(l)) return;
-              localStorage.setItem(
-                `miracle:editor-layout:${p.workspaceId}${column === 1 ? ":secondary" : ""}`,
-                JSON.stringify(l),
-              );
+              localStorage.setItem(layoutStorageKey, JSON.stringify(l));
               setResultExpanded((l.results || 0) > 0);
               setResultMaximized(l.editor === 0);
             }}
@@ -1800,7 +1745,14 @@ function SqlColumn({
                       <ResultCanvasActions
                         result={result}
                         disabled={Boolean(activeRun?.batch && unfinished)}
-                        onBoardFallback={p.onResult}
+                        targets={[
+                          ...(p.resultCanvases ?? []),
+                          ...shared.textFiles.filter((file) => !file.deleted && isMarkdownFile(file.path)).map((file) => ({
+                            kind: "markdown" as const, id: file.id, name: file.name, path: file.path,
+                            disabled: fileSaving.has(file.id) || readOnlyFiles.has(file.id) || pathMutating(file.path) || Boolean(workForId(file.id)),
+                          })),
+                        ]}
+                        onMarkdown={shared.insertResultIntoFile}
                         onNotify={p.onNotify}
                       />
                     )}

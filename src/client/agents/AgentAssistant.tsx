@@ -14,6 +14,7 @@ import AgentChatView from "./AgentChatView";
 import { ErrorBox, Spinner } from "../components/UI";
 import AgentProfiles from "./AgentProfiles";
 import { useAgentChat } from "./useAgentChat";
+import { sameAgentNotebook, type AgentNotebookReference } from "../../shared/agents";
 import {
   useProjectSync,
   useProjectTargetContext,
@@ -27,6 +28,7 @@ import "./agent-images.css";
 import { waitingForAnswer } from "./AgentQuestion";
 import { ThinkingOrb } from "thinking-orbs";
 export default function AgentAssistant({
+  notebookConnectionId,
   onOpenRun,
   composerRef,
   docked = false,
@@ -34,6 +36,7 @@ export default function AgentAssistant({
   onDockChange,
   onDockFocus,
 }: {
+  notebookConnectionId?: string;
   composerRef?: Ref<{ open: () => void }>;
   onOpenRun?: (id: string) => Promise<void>;
   docked?: boolean;
@@ -60,6 +63,21 @@ export default function AgentAssistant({
     [profileId, setProfileId] = useState("");
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [files, setFiles] = useState<Record<string, string[]>>({});
+  const [notebooks, setNotebooks] = useState<Record<string, AgentNotebookReference[]>>({});
+  useEffect(() => project?.subscribe((event) => {
+    if (event.type !== "jupyter.changed" || !event.entityId || !event.data || typeof event.data !== "object") return;
+    const change = event.data as { previousPath?: string; path?: string };
+    if (!change.previousPath || !change.path) return;
+    const from = { connectionId: event.entityId, path: change.previousPath };
+    const to = { connectionId: event.entityId, path: change.path };
+    setNotebooks((drafts) => {
+      const next = { ...drafts };
+      for (const [key, refs] of Object.entries(drafts))
+        if (refs.some((ref) => sameAgentNotebook(ref, from)))
+          next[key] = refs.filter((ref) => !sameAgentNotebook(ref, to)).map((ref) => sameAgentNotebook(ref, from) ? to : ref);
+      return next;
+    });
+  }), [project]);
   const [editorTargets, setEditorTargets] = useState<
     Record<string, OpenEditorTab | undefined>
   >({});
@@ -83,6 +101,7 @@ export default function AgentAssistant({
       context.slideId,
       context.jupyterNotebook?.connectionId,
       context.jupyterNotebook?.path,
+      context.jupyterNotebook?.cell?.id,
       (context.boardNodes || []).map((node) => node.id),
       (context.boardEdges || []).map((edge) => edge.id),
     ]);
@@ -93,7 +112,9 @@ export default function AgentAssistant({
     return {
       jupyterNotebook: omitted.includes("jupyter")
         ? undefined
-        : context.jupyterNotebook,
+        : omitted.includes("jupyter-cell") && context.jupyterNotebook
+          ? { ...context.jupyterNotebook, cell: undefined }
+          : context.jupyterNotebook,
       boardNodes: (context.boardNodes || []).filter(
         (node) => !omitted.includes(`node:${node.id}`),
       ),
@@ -185,12 +206,14 @@ export default function AgentAssistant({
       return;
     const current = project?.context() || targetContext;
     const filePaths = [...(files[draftKey] || [])];
+    const attachedNotebooks = notebooks[draftKey] || [];
     const editorTarget = editorTargets[draftKey];
     const references = {
       // Explicitly override editor focus captured by ProjectSync.prepare().
       editorDocumentId: editorTarget?.path ? undefined : editorTarget?.id,
       selection: undefined,
       filePaths,
+      jupyterNotebooks: attachedNotebooks.length ? attachedNotebooks : undefined,
       boardId: current.boardId,
       slideId: current.slideId,
       ...currentReferences(current),
@@ -201,6 +224,7 @@ export default function AgentAssistant({
       boardId: references.boardId,
       slideId: references.slideId,
       jupyterNotebook: references.jupyterNotebook,
+      jupyterNotebooks: references.jupyterNotebooks,
       editorTarget: editorTarget
         ? { id: editorTarget.id, path: editorTarget.path }
         : undefined,
@@ -226,6 +250,7 @@ export default function AgentAssistant({
             [id]: items[draftKey] || content,
           }));
           setFiles((items) => ({ ...items, [id]: filePaths }));
+          setNotebooks((items) => ({ ...items, [id]: attachedNotebooks }));
           setEditorTargets((items) => ({ ...items, [id]: editorTarget }));
           imageDraft.move(id, images);
           // Creating a chat only moves this draft. Keep its omitted targets
@@ -260,6 +285,12 @@ export default function AgentAssistant({
         ...(createdId ? { [createdId]: [] } : {}),
       }));
       setDismissed({ key: "", ids: [] });
+      setNotebooks((items) => {
+        const next = { ...items };
+        for (const key of [draftKey, ...(createdId ? [createdId] : [])])
+          next[key] = (items[key] || []).filter((item) => !attachedNotebooks.some((sent) => sameAgentNotebook(item, sent)));
+        return next;
+      });
       setEditorTargets((items) => {
         const next = { ...items };
         for (const key of [draftKey, ...(createdId ? [createdId] : [])])
@@ -311,6 +342,7 @@ export default function AgentAssistant({
         createPortal(
           <aside
             id="agent-panel"
+            data-agent-window="chat"
             className={
               docked ? "agent-panel agent-panel-docked" : "agent-panel"
             }
@@ -412,12 +444,16 @@ export default function AgentAssistant({
                     );
                   }}
                   editorTabs={editorTabs}
+                  notebookConnectionId={notebookConnectionId}
                   editorTarget={editorTargets[draftKey]}
                   onEditorTargetChange={(tab) =>
                     setEditorTargets((items) => ({ ...items, [draftKey]: tab }))
                   }
                   {...currentReferences(targetContext)}
+                  jupyterNotebooks={notebooks[draftKey]}
+                  onNotebooksChange={(refs) => setNotebooks((items) => ({ ...items, [draftKey]: refs }))}
                   onDismissNotebook={() => dismissReference("jupyter")}
+                  onDismissCell={() => dismissReference("jupyter-cell")}
                   onDismissBoardNode={(id) => dismissReference(`node:${id}`)}
                   onDismissBoardEdge={(id) => dismissReference(`edge:${id}`)}
                   onSettings={() => setSettings(true)}
@@ -466,7 +502,7 @@ export default function AgentAssistant({
                       initialProfileId={
                         state.conversation?.chat.profileId || selectedProfile
                       }
-                      onChanged={state.refresh}
+                      onChanged={state.refreshProfiles}
                       onBusyChange={setSettingsBusy}
                     />
                   </div>

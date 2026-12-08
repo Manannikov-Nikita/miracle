@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-import { act, createElement, type ComponentProps } from "react";
+import { act, createElement, useState, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ProjectFileTree from "../src/client/components/ProjectFileTree";
-import { JupyterDirectory } from "../src/client/jupyter/JupyterDirectory";
+import { applyJupyterDirectoryRename, JupyterDirectory, type JupyterDirectoryCache } from "../src/client/jupyter/JupyterDirectory";
+import { JupyterNotebookRenameDialog } from "../src/client/jupyter/JupyterNotebookRenameDialog";
+import type { JupyterEntry } from "../src/shared/jupyter";
 import type { NotebookWorkspace } from "../src/client/jupyter/useJupyterNotebook";
 import { api } from "../src/client/api";
 import type { ProjectTreeEntry } from "../src/shared/project-files";
@@ -467,4 +469,145 @@ it("confirms a remote file deletion in the mounted Jupyter tree and refreshes th
   expect(onDeleted).toHaveBeenCalledWith({ connectionId: "c", path });
   expect(container.querySelector('[title="remote note.txt"]')).toBeNull();
   expect(deleted).not.toHaveBeenCalled();
+});
+
+it("renames a remote notebook by menu or F2 and preserves its new row through stale and failed directory reads", async () => {
+  const original: JupyterEntry = {
+    name: "work.ipynb",
+    path: "reports/work.ipynb",
+    type: "notebook",
+    writable: true,
+  };
+  const readonly: JupyterEntry = {
+    ...original,
+    name: "read.ipynb",
+    path: "reports/read.ipynb",
+    writable: false,
+  };
+  const refreshed = Promise.withResolvers<unknown>();
+  const listingCache: JupyterDirectoryCache = new Map();
+  let refresh!: () => void;
+  const renamed = Promise.withResolvers<void>();
+  const rename = vi
+    .fn<(name: string) => Promise<void>>()
+    .mockRejectedValueOnce(new Error("Имя уже занято"))
+    .mockReturnValueOnce(renamed.promise);
+  vi.mocked(api)
+    .mockReset()
+    .mockResolvedValueOnce({ type: "directory", content: [original, readonly] })
+    .mockReturnValueOnce(refreshed.promise)
+    .mockRejectedValue(Object.assign(new Error("Service unavailable"), { status: 503 }));
+  function Harness() {
+    const [target, setTarget] = useState<{
+      path: string;
+      restoreFocus: (path: string) => void;
+    }>();
+    const [revision, setRevision] = useState(0);
+    refresh = () => setRevision((value) => value + 1);
+    return createElement(
+      "div",
+      { role: "tree", tabIndex: 0 },
+      createElement(JupyterDirectory, {
+        listingCache,
+        workspace: {
+          connection: { id: "c", host: "lab" },
+          revision,
+        } as NotebookWorkspace,
+        directoryPath: "reports",
+        onOpened: vi.fn(),
+        onOpenFile: vi.fn(),
+        onConnect: vi.fn(),
+        filter: "",
+        onRenameNotebook: (entry, restoreFocus) =>
+          setTarget({ path: entry.path, restoreFocus }),
+      }),
+      target &&
+        createElement(JupyterNotebookRenameDialog, {
+          path: target.path,
+          onClose: () => setTarget(undefined),
+          onRestoreFocus: target.restoreFocus,
+          onRename: async (name) => {
+            await rename(name);
+            applyJupyterDirectoryRename(listingCache, {
+              name, path: "reports/" + name, previousPath: target.path,
+              previousLastModified: "t1", lastModified: "t2",
+            });
+          },
+        }),
+    );
+  }
+  await act(async () => root.render(createElement(Harness)));
+  await context(row(readonly.path));
+  expect(menuItem("Переименовать").getAttribute("aria-disabled")).toBe("true");
+  await act(async () =>
+    menuItem("Переименовать").dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    ),
+  );
+  await context(row(original.path));
+  await click(menuItem("Переименовать"));
+  const input = () => dialog().querySelector("input")!;
+  expect(document.activeElement).toBe(input());
+  expect(
+    input().value.slice(input().selectionStart!, input().selectionEnd!),
+  ).toBe("work");
+  await click(button("Отмена"));
+  await vi.waitFor(() =>
+    expect(document.activeElement).toBe(row(original.path)),
+  );
+  await act(async () =>
+    row(original.path).dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "F2",
+        bubbles: true,
+        cancelable: true,
+      }),
+    ),
+  );
+  const typeName = async (value: string) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )!.set!.call(input(), value);
+      input().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+  await typeName("../rename");
+  await click(button("Переименовать"));
+  expect(dialog().querySelector('[role="alert"]')?.textContent).toContain(
+    "без пути",
+  );
+  expect(rename).not.toHaveBeenCalled();
+  await typeName("итог.1");
+  await click(button("Переименовать"));
+  expect(rename).toHaveBeenLastCalledWith("итог.1.ipynb");
+  expect(dialog().querySelector('[role="alert"]')?.textContent).toBe(
+    "Имя уже занято",
+  );
+  expect(document.activeElement).toBe(input());
+  await typeName("итог.2.ipynb");
+  await click(button("Переименовать"));
+  expect(rename).toHaveBeenLastCalledWith("итог.2.ipynb");
+  expect(button("Переименовать").disabled).toBe(true);
+  await act(async () => refresh());
+  expect(api).toHaveBeenCalledTimes(2);
+  await act(async () => renamed.resolve());
+  expect(dialog()).toBeNull();
+  const finalPath = "reports/итог.2.ipynb";
+  await vi.waitFor(() => expect(document.activeElement).toBe(row(finalPath)));
+  expect(container.querySelector(`[title="${original.path}"]`)).toBeNull();
+  expect(api).toHaveBeenCalledTimes(2);
+  await act(async () =>
+    refreshed.resolve({
+      type: "directory",
+      content: [original, readonly],
+    }),
+  );
+  expect(document.activeElement).toBe(row(finalPath));
+  await act(async () => refresh());
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe("Service unavailable");
+  expect(document.activeElement).toBe(row(finalPath));
+  expect(container.querySelector(`[title="${original.path}"]`)).toBeNull();
+  expect(moved).not.toHaveBeenCalled();
 });

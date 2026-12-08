@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { jupyterActionSchemas } from "../jupyter-agent.js";
+import { toolAnnotations, toolInputSchema, type ToolAccess } from "./tool-schema.js";
+import { jupyterActionSchemas, notebookCellSelector } from "../jupyter-agent.js";
 import { pinNotebookOutput } from "../jupyter-pin.js";
 import type { ActiveAgent, AgentManager } from "./manager.js";
 
@@ -7,68 +8,68 @@ const entries = [
   [
     "jupyter_list_connections",
     "connections",
-    "List active SSH Jupyter connections and remote Python kernels available in this Miracle project.",
-    true,
+    "List active SSH Jupyter connections and their available kernel specifications. Use an attached path or jupyter_list_files to locate notebooks.",
+    "read",
   ],
   [
     "jupyter_list_files",
     "list",
-    "List a remote Jupyter directory. Paths are relative to the connection root.",
-    true,
+    "List a remote Jupyter directory at a connection-relative path. Response includes entries and total; continue at offset + entries.length.",
+    "read",
   ],
   [
     "jupyter_read_notebook",
     "read",
-    "Read the saved notebook revision, cells, or one cell's source and output preview. Indices start at zero.",
-    true,
+    "Read the saved revision and cells with their cellIds. Pass cellId for the exact cell's source and output preview; paged source uses UTF-16 offsets. Legacy cellIds expire when the file revision changes.",
+    "read",
   ],
   [
     "jupyter_create_notebook",
     "create",
     "Create a notebook in a remote directory. Use a fresh mutationId and reuse it only for identical retries.",
-    false,
+    "write",
   ],
   [
     "jupyter_edit_cell",
     "edit",
-    "Edit a saved cell's source, preserving its last execution count and outputs, or append a Python cell at cellIndex equal to cell count. Read the current lastModified first.",
-    false,
+    "Edit a saved cell's source by cellId without executing it, preserving outputs. Read current lastModified after claiming the cell. Alternatively pass a zero-based cellIndex, including cell count to append.",
+    "destructive",
   ],
   [
     "jupyter_manage_cell",
     "manage",
-    "Insert, delete, move, copy, change the type of, split, or merge saved notebook cells. Use zero-based indices, the current lastModified and one mutationId per change. mergeBelow keeps the first cell's type. Splits use UTF-16 offsets.",
-    false,
+    "Insert, delete, move, copy, change the type of, split, or merge saved notebook cells. Supply cellId or zero-based cellIndex, the current lastModified and one mutationId per change. For changeType claim the selected cell. For insert, delete, move, copy, split or mergeBelow claim the entire notebook. mergeBelow keeps the first cell's type. Splits use UTF-16 offsets.",
+    "destructive",
   ],
   [
     "jupyter_run_cell",
     "run",
-    "Execute the specified saved Python cell on the remote kernel and save its outputs. Variables persist for this chat, path and kernel. Reuse mutationId for identical retries.",
-    false,
+    "Run one saved Python cell on the chat kernel and save its outputs. Same-cell runs queue across users and agents. For a standalone run release your cell edit lock. Pass the lastModified from your latest read or write receipt as expectedLastModified. For research that depends on outputs across steps, claim the whole notebook before starting. On a stale revision read the cell again. Reuse mutationId only for identical retries.",
+    "destructive",
   ],
   [
     "jupyter_complete",
     "complete",
     "Request completions from this chat's remote Python kernel. cursorPos is a UTF-16 offset.",
-    false,
+    "destructive",
   ],
   [
     "jupyter_interrupt_kernel",
     "interrupt",
     "Interrupt this chat's current execution for the notebook and kernel.",
-    false,
+    "destructive",
   ],
   [
     "jupyter_restart_kernel",
     "restart",
     "Restart this chat's active notebook kernel, clearing Python variables. Preserve saved cells and outputs. Reuse the mutationId for identical retries.",
-    false,
+    "destructive",
   ],
   [
     "jupyter_close_kernel",
     "close",
     "Shut down this chat's notebook kernel and release its in-memory Python variables.",
-    false,
+    "destructive",
   ],
 ] as const;
 
@@ -76,7 +77,7 @@ const pin = z.strictObject({
   connectionId: z.uuid(),
   path: z.string().min(1).max(4096),
   expectedLastModified: z.string().min(1).max(128),
-  cellIndex: z.int().nonnegative(),
+  ...notebookCellSelector,
   boardId: z.uuid(),
   baseRevision: z.int().nonnegative(),
   mutationId: z.uuid(),
@@ -88,9 +89,9 @@ function tool(
   name: string,
   description: string,
   schema: z.ZodType,
-  readOnlyHint: boolean,
+  access: ToolAccess,
 ) {
-  const { properties, required } = z.toJSONSchema(schema, { io: "input" });
+  const { properties, required } = toolInputSchema(schema);
   return {
     name,
     description,
@@ -100,28 +101,24 @@ function tool(
       required: required ?? [],
       additionalProperties: false,
     },
-    annotations: {
-      readOnlyHint,
-      destructiveHint: !readOnlyHint,
-      openWorldHint: true,
-    },
+    annotations: toolAnnotations(access, true),
   };
 }
 
 export const jupyterTools = [
-  ...entries.map(([name, action, description, readOnly]) =>
+  ...entries.map(([name, action, description, access]) =>
     tool(
       name,
       description,
       (jupyterActionSchemas[action] as z.ZodObject).omit({ action: true }),
-      readOnly,
+      access,
     ),
   ),
   tool(
     "jupyter_pin_output",
     "Copy one saved notebook cell's outputs to a board at (x,y). Run the cell first if the snapshot must reflect edited code. Pass the current notebook timestamp and board revision. Tables become native editable board tables. Mixed output returns nodeIds in display order; mutationId identifies the first card.",
     pin,
-    false,
+    "write",
   ),
 ];
 
@@ -144,16 +141,20 @@ export async function callJupyterTool(
       service.agentAction(active.turn.chatId, input, controller.signal);
     if (name === "jupyter_pin_output") {
       const input = pin.parse(args);
-      const { connectionId, path, expectedLastModified, cellIndex } = input;
+      const { connectionId, path, expectedLastModified, cellId, cellIndex } = input;
       const model = await call({
         action: "output",
         connectionId,
         path,
         expectedLastModified,
         cellIndex,
+        cellId,
       });
       manager.store.work.assertActor();
-      return pinNotebookOutput(manager.store, manager.operations, model, input);
+      const selected = z.object({ cellIndex: z.int().nonnegative() }).parse(model);
+      return pinNotebookOutput(manager.store, manager.operations, model, {
+        ...input, cellIndex: cellIndex ?? selected.cellIndex,
+      });
     }
     const entry = entries.find(([toolName]) => toolName === name);
     if (!entry) throw new Error("Unknown Jupyter tool");

@@ -1,10 +1,16 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Database, migrate } from "../src/server/db.js";
+import { ProjectStore } from "../src/server/project-store.js";
+import { SecretBox } from "../src/server/secrets.js";
 import * as ssh from "../src/server/jupyter-ssh.js";
 import * as protocol from "../src/server/jupyter-kernel.js";
 import { JupyterService } from "../src/server/jupyter-service.js";
 import { createJupyterAgentService } from "../src/server/jupyter-agent.js";
 
-async function setup() {
+async function setup(store?: ProjectStore) {
   const name = "Untitled.ipynb";
   const model = {
     type: "notebook",
@@ -60,7 +66,7 @@ async function setup() {
     channels: vi.fn<ssh.JupyterTunnel["channels"]>(),
     serverKey: "remote",
   });
-  const runtime = new JupyterService();
+  const runtime = new JupyterService(store);
   const agent = createJupyterAgentService(runtime);
   const { id: connectionId } = await runtime.connect({
     sshHost: "remote",
@@ -70,6 +76,178 @@ async function setup() {
   return { runtime, agent, model, remote, connectionId };
 }
 afterEach(() => vi.restoreAllMocks());
+
+it.each(["browser", "agent"])("holds a %s execution through the output write before admitting a same-cell run from the other kernel", async (first) => {
+  const { runtime, agent, model, connectionId } = await setup();
+  const { path } = model;
+  const uiKernel = await runtime.startKernel(connectionId, "ds", path);
+  const atPut = Promise.withResolvers<void>();
+  const releasePut = Promise.withResolvers<void>();
+  const save = runtime.saveNotebook.bind(runtime);
+  vi.spyOn(runtime, "saveNotebook").mockImplementationOnce(async (...args) => {
+    atPut.resolve();
+    await releasePut.promise;
+    return save(...args);
+  });
+  const dispatch = vi.spyOn(runtime, "duringNotebookExecution");
+  const python = vi.spyOn(protocol, "executeRemoteCell").mockImplementation(async (_tunnel, id) => {
+    if (python.mock.calls.length === 2) expect(model.content.cells[0].outputs).toHaveLength(1);
+    return { executionCount: 1, outputs: [{ output_type: "stream", text: id }] };
+  });
+  const browser = () => runtime.runBrowserCell(connectionId, uiKernel.id, { path, cellId: "a", mutationId: "browser" });
+  const mcp = () => agent.agentAction("chat", { action: "run", path, connectionId, kernelName: "ds",
+    cellId: "a", mutationId: "agent", expectedLastModified: "t1" });
+  try {
+    const active = first === "browser" ? browser() : mcp();
+    await atPut.promise;
+    const waiting = first === "browser" ? expect(mcp()).rejects.toMatchObject({ statusCode: 409 }) :
+      expect(browser()).resolves.toMatchObject({ persisted: true, previousLastModified: "t2", lastModified: "t3" });
+    await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(2));
+    expect(python).toHaveBeenCalledTimes(1);
+    releasePut.resolve();
+    await active;
+    await waiting;
+    expect(python).toHaveBeenCalledTimes(first === "browser" ? 1 : 2);
+    expect(model.content.cells[0].outputs).toEqual([{ output_type: "stream", text: uiKernel.id }]);
+  } finally { releasePut.resolve(); await runtime.close(); }
+});
+
+it("runs the newly saved source of a legacy cell queued during an edit, accepts its own subsequent output revisions, and refuses an unknown revision", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "miracle-queued-cell-"));
+  const db = new Database(join(dir, ".miracle"));
+  migrate(db, () => {});
+  const store = new ProjectStore(db, new SecretBox(Buffer.alloc(32)), {
+    projectRoot: dir, dataDir: db.dataDir, workspaceId: crypto.randomUUID(), instanceId: crypto.randomUUID(),
+  });
+  const { runtime, agent, model, connectionId } = await setup(store);
+  const actor = { turnId: crypto.randomUUID(), chatId: "chat", isActive: () => true };
+  const { path } = model;
+  model.content.nbformat_minor = 4;
+  Reflect.deleteProperty(model.content.cells[0], "id");
+  const cellId = "legacy:0:t1";
+  const target = { path, cellId };
+  const kernel = await runtime.startKernel(connectionId, "ds", path);
+  const python = vi.spyOn(protocol, "executeRemoteCell").mockResolvedValue({ executionCount: 1, outputs: [] });
+  try {
+    await store.work.runAs(actor, () => runtime.claimNotebook(connectionId, path, cellId));
+    const first = runtime.runBrowserCell(connectionId, kernel.id, { ...target, mutationId: "queued" });
+    const second = runtime.runBrowserCell(connectionId, kernel.id, { ...target, mutationId: "queued-twice" });
+    await store.work.runAs(actor, () => agent.agentAction("chat", { ...target, connectionId, action: "edit",
+      expectedLastModified: "t1", source: "updated()", mutationId: "edit" }));
+    expect(python).not.toHaveBeenCalled();
+    store.work.releaseTurn(actor.turnId);
+    await expect(first).resolves.toMatchObject({
+      source: "updated()", previousLastModified: "t2", previousCellId: "legacy:0:t2", cellId: "legacy:0:t3", persisted: true,
+    });
+    await expect(second).resolves.toMatchObject({ source: "updated()", previousLastModified: "t3", cellId: "legacy:0:t4" });
+    expect(python.mock.calls.map(([, , code]) => code)).toEqual(["updated()", "updated()"]);
+    model.last_modified = "external-reorder";
+    await expect(runtime.runBrowserCell(connectionId, kernel.id, { ...target, mutationId: "unsafe" }))
+      .rejects.toMatchObject({ statusCode: 404 });
+    expect(python).toHaveBeenCalledTimes(2);
+  } finally {
+    store.work.releaseTurn(actor.turnId);
+    await runtime.close();
+    store.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("returns ephemeral output for read-only notebooks and never sends it to the Contents API", async () => {
+  const { runtime, model, remote, connectionId } = await setup();
+  Object.assign(model, { writable: false });
+  const outputs = [{ output_type: "stream", text: "read-only" }];
+  vi.spyOn(protocol, "executeRemoteCell").mockResolvedValue({ executionCount: 3, outputs });
+  try {
+    const kernel = await runtime.startKernel(connectionId, "ds", model.path);
+    const result = await runtime.runBrowserCell(connectionId, kernel.id, { path: model.path, cellId: "a", mutationId: "readonly" });
+    expect(result).toMatchObject({ previousLastModified: "t1", lastModified: "t1", source: "2+2", outputs, persisted: false });
+    expect(remote.mock.calls.filter(([, method]) => method === "PUT")).toHaveLength(0);
+  } finally { await runtime.close(); }
+});
+
+it("follows a native cell ID across moves and refuses missing, duplicated or stale positional references", async () => {
+  const { runtime, agent, model, connectionId, remote } = await setup();
+  const base = { connectionId, path: model.path };
+  try {
+    model.content.cells.unshift({ ...model.content.cells[0], id: "b", source: "first" });
+    const read = (cellId: string) => agent.agentAction("chat", { ...base, action: "read", cellId });
+    expect(await read("a")).toMatchObject({ cells: [{ cellId: "a", cellIndex: 1, source: "2+2" }] });
+    const edit = { ...base, action: "edit", cellId: "a", expectedLastModified: "t1", source: "updated" };
+    await expect(agent.agentAction("chat", { ...edit, cellIndex: 0, mutationId: "wrong" }))
+      .rejects.toMatchObject({ statusCode: 409 });
+    await expect(agent.agentAction("chat", { ...edit, cellId: "missing", mutationId: "missing" }))
+      .rejects.toMatchObject({ statusCode: 404 });
+    expect(await agent.agentAction("chat", { ...edit, mutationId: "by-id" }))
+      .toMatchObject({ cell: { cellId: "a", cellIndex: 1, source: "updated" } });
+    expect(model.content.cells[0].source).toBe("first");
+    model.content.cells[0].id = "a";
+    await expect(read("a")).rejects.toMatchObject({ statusCode: 409 });
+    Reflect.deleteProperty(model.content.cells[0], "id");
+    const old = "legacy:0:t2";
+    expect(await read(old)).toMatchObject({ cells: [{ cellId: old, source: "first" }] });
+    expect(await agent.agentAction("chat", { ...edit, cellId: old, expectedLastModified: "t2", mutationId: "legacy" }))
+      .toMatchObject({ cell: { cellId: "legacy:0:t3" } });
+    await expect(read(old)).rejects.toMatchObject({ statusCode: 404 });
+    expect(remote.mock.calls.filter(([url]) => url === "api/kernels")).toHaveLength(0);
+  } finally { await runtime.close(); }
+});
+
+it("saves completed execution alongside a sibling edit without rerunning Python or overwriting an external edit to the target", async () => {
+  const { runtime, agent, model, connectionId } = await setup();
+  const args = { action: "run", path: model.path, connectionId, cellId: "a", kernelName: "ds" };
+  const outputs = [{ output_type: "stream", text: "once" }];
+  const run = vi.spyOn(protocol, "executeRemoteCell");
+  model.content.cells.push({ ...model.content.cells[0], id: "sibling" });
+  try {
+    run.mockImplementationOnce(async () => {
+      model.content.cells[1].source = "sibling edit";
+      model.last_modified = "external";
+      return { executionCount: 1, outputs };
+    });
+    const receipt = await agent.agentAction("chat", { ...args, mutationId: "first", expectedLastModified: "t1" });
+    expect(receipt).toMatchObject({ status: "ok", cell: { cellId: "a", outputCount: 1 } });
+    expect(model.content.cells[1].source).toBe("sibling edit");
+    expect(model.content.cells[0].outputs).toEqual(outputs);
+    run.mockImplementationOnce(async () => {
+      model.content.cells[0].source = "target edit";
+      model.last_modified = "another edit";
+      return { executionCount: 2, outputs };
+    });
+    await expect(agent.agentAction("chat", { ...args, mutationId: "second", expectedLastModified: model.last_modified }))
+      .rejects.toMatchObject({ statusCode: 409 });
+    expect(model.content.cells[0]).toMatchObject({ source: "target edit", execution_count: 1 });
+    expect(run).toHaveBeenCalledTimes(2);
+  } finally { await runtime.close(); }
+});
+
+it("preserves a chat's running kernel across a rename through another connection", async () => {
+  const { runtime, remote, connectionId, model } = await setup();
+  try {
+    const alias = await runtime.connect({
+      sshHost: "remote", baseUrl: "https://jupyter.example/user/alice", token: "secret",
+    });
+    const other = await runtime.connect({
+      sshHost: "remote", baseUrl: "https://jupyter.example/user/alice", token: "other",
+    });
+    const survivor = await runtime.agentKernel(connectionId, "chat", "ds", model.path);
+    const separate = await runtime.agentKernel(other.id, "chat", "ds", model.path);
+    const name = "renamed.ipynb";
+    remote.mockResolvedValueOnce({ ...model, writable: true })
+      .mockResolvedValueOnce({ ...model, writable: true, path: name });
+    await runtime.renameNotebook(alias.id, model.path, name, model.last_modified);
+    await expect(runtime.agentKernel(connectionId, "chat", "ds", model.path, false))
+      .rejects.toMatchObject({ statusCode: 404 });
+    expect(await runtime.agentKernel(connectionId, "chat", "ds", name)).toEqual(survivor);
+    expect(await runtime.agentKernel(other.id, "chat", "ds", model.path, false)).toEqual(separate);
+    await runtime.closeAgentKernel(connectionId, "chat", "ds", name);
+    expect(remote.mock.calls.filter(([path]) => path === "api/kernels")).toHaveLength(2);
+    expect(remote).toHaveBeenLastCalledWith("api/kernels/" + survivor.id, "DELETE");
+  } finally {
+    await runtime.close();
+  }
+});
 
 it("requires a user-opened connection, conceals credentials, and replays successful mutations once", async () => {
   const { runtime, agent, remote, connectionId, model } = await setup();

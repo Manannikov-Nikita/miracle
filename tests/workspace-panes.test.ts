@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import App from "../src/client/App";
+import { saveCanvasTabs } from "../src/client/canvas-tabs";
 import { api } from "../src/client/api";
 import type { SqlSourceRequest } from "../src/client/components/SqlWorkspace";
 import type { SqlWorkspaceColumns } from "../src/client/components/sql-column-layout";
@@ -92,31 +93,15 @@ vi.mock("../src/client/components/SqlWorkspace", async () => {
   };
 });
 vi.mock("../src/client/board/BoardWorkspace", async () => {
-  const { createElement, useEffect } = await import("react");
+  const { createElement } = await import("react");
   return {
     default: ({
       kind = "board",
       active,
-      documentId,
-      onDocumentChange,
     }: {
       kind?: "board" | "presentation";
       active?: boolean;
-      documentId?: string;
-      onDocumentChange?: (doc: {
-        id: string;
-        kind: string;
-        name: string;
-      }) => void;
     }) => {
-      useEffect(() => {
-        if (!documentId)
-          onDocumentChange?.({
-            id: kind + "-example",
-            kind,
-            name: kind === "board" ? "Расходы" : "План запуска",
-          });
-      }, [documentId, kind]);
       return createElement("section", {
         "data-testid": kind + "-content",
         "data-active": active,
@@ -164,6 +149,14 @@ describe("independent workspace panes on desktop", () => {
       removeItem: (key: string) => storage.delete(key),
       clear: () => storage.clear(),
     });
+    saveCanvasTabs("pane-workspace", {
+      tabs: [
+        { id: "board-example", kind: "board", slot: "board", name: "Расходы" },
+        { id: "presentation-example", kind: "presentation", slot: "presentation", name: "План запуска" },
+      ],
+      selected: { board: "board-example", presentation: "presentation-example" },
+      library: {},
+    });
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
@@ -198,6 +191,7 @@ describe("independent workspace panes on desktop", () => {
     expect(Boolean(pane("board").closest("[hidden]"))).toBe(!sql && !board);
   }
   async function settle() {
+    await act(() => vi.dynamicImportSettled());
     await act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
   }
 

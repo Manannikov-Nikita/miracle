@@ -1,29 +1,35 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import Ajv2020 from "ajv/dist/2020";
 import { miracleTools } from "../src/server/agents/tools";
 import { chartGuide } from "../src/server/chart-guide";
-import { readGuide } from "../src/server/agents/guide-pages";
+import { sourceSchema } from "../src/server/validation";
+import { customChartGuide } from "../src/server/custom-chart-guide";
+import { createGuideReader } from "../src/server/agents/guide-pages";
+
+const reader = createGuideReader(chartGuide);
 
 it("keeps the catalog lightweight and exposes the exact chart schema on demand", () => {
   const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
   const patch = miracleTools.find((tool) => tool.name === "board_patch")!;
   expect(size(patch)).toBeLessThan(9_000);
-  const index = readGuide(chartGuide, {});
+  const notebook = miracleTools.find(tool => tool.name === "jupyter_read_notebook")!;
+  expect(notebook.inputSchema.properties!.connectionId).toEqual({ type: "string", format: "uuid" });
+  const index = reader.read({});
   expect(size(index)).toBeLessThan(1_500);
   expect(index).toMatchObject({
     sections: expect.arrayContaining(["schema", "controls"]),
   });
-  expect(readGuide(chartGuide, { section: "schema" })).toEqual({
+  expect(reader.read({ section: "schema" })).toEqual({
     schema: chartGuide.schema,
   });
-  expect(() => readGuide(chartGuide, { section: "toString" })).toThrow();
+  expect(() => reader.read({ section: "toString" })).toThrow();
 });
 
 it("reconstructs the full guide from bounded, parseable JSON text pages", () => {
   let offset = 0;
   let json = "";
   for (;;) {
-    const page = readGuide(chartGuide, { section: "all", offset, limit: 500 });
+    const page = reader.read({ section: "all", offset, limit: 500 });
     if (!("json" in page)) throw Error("missing text page");
     expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(8192);
     json += page.json;
@@ -32,6 +38,28 @@ it("reconstructs the full guide from bounded, parseable JSON text pages", () => 
     offset = page.nextOffset;
   }
   expect(JSON.parse(json)).toEqual(chartGuide);
+});
+
+it("publishes the live guide topics so callers can skip the index request", () => {
+  for (const [name, guide] of [["chart_guide", chartGuide], ["custom_chart_guide", customChartGuide]] as const) {
+    const tool = miracleTools.find(tool => tool.name === name)!;
+    expect(tool.inputSchema.properties!.section).toMatchObject({ enum: [...Object.keys(guide), "all"] });
+  }
+  const toJSON = vi.fn(() => "x".repeat(12_000));
+  const large = createGuideReader({ contract: { toJSON } });
+  for (let offset = 0; offset < 12_000; offset += 1024) large.read({ section: "contract", offset });
+  expect(toJSON).toHaveBeenCalledTimes(1);
+});
+
+it("advertises the SQL source accepted by run_query, including date batch fields", () => {
+  const tool = miracleTools.find(tool => tool.name === "run_query")!;
+  const validate = new Ajv2020({ strict: false, validateFormats: false }).compile(tool.inputSchema);
+  const uuid = "00000000-0000-4000-8000-000000000001";
+  const request = { connectionId: uuid, mutationId: uuid, sql: "select 1" };
+  const dateRange = { startDate: "2026-01-01", endDate: "2026-01-03", granularity: "day", retries: 0 };
+  for (const example of [request, { ...request, dateRange }, { ...request, dateRange: {} }, { ...request, sql: "" }])
+    expect(validate(example)).toBe(sourceSchema.safeParse(example).success);
+  expect(validate({ ...request, name: "ignored" })).toBe(false);
 });
 
 it("advertises only the fields accepted by each board operation", () => {

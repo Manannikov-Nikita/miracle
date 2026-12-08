@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type DragEvent,
@@ -41,7 +42,9 @@ import ProjectFileContextMenu, {
 import ProjectFileActionDialog, {
   type ProjectFileOperation,
 } from "./ProjectFileActionDialog";
-import { api } from "../api";
+import { api, type ApiRequestError } from "../api";
+import { isSqlProjectFile } from "../project-file-drafts";
+import { prepareSqlEditor } from "./DeferredEditor";
 import { DEFAULT_EXPORT_FOLDER } from "../../shared/query-exports";
 import { LOCAL_DUCKDB_ID, localTableSql } from "../../shared/local-duckdb";
 import type { QuerySource } from "../../shared/types";
@@ -73,7 +76,18 @@ export type ProjectDocumentOpener = (
   append?: boolean,
 ) => Promise<void>;
 
-type DirectoryState = { tree?: ProjectTree; loading?: boolean; error?: Error };
+export interface ProjectFileTreeView {
+  listings: Map<string, ProjectTree>;
+  selected: string;
+  selectedDirectory: string;
+}
+
+type DirectoryState = {
+  tree?: ProjectTree;
+  stale?: boolean;
+  loading?: boolean;
+  error?: Error;
+};
 type SearchState = {
   files: string[];
   documents?: Record<string, ProjectDocumentRef>;
@@ -82,8 +96,17 @@ type SearchState = {
   error?: string;
 };
 
+function cachedDirectories(
+  listings: Map<string, ProjectTree>,
+): Record<string, DirectoryState> {
+  return Object.fromEntries(
+    Array.from(listings, ([path, tree]) => [path, { tree, stale: true }]),
+  );
+}
+
 export default function ProjectFileTree({
   workspaceId,
+  view,
   exportFolder = DEFAULT_EXPORT_FOLDER,
   filter,
   revision,
@@ -100,6 +123,7 @@ export default function ProjectFileTree({
   actionsTarget,
 }: {
   workspaceId: string;
+  view?: ProjectFileTreeView;
   exportFolder?: string;
   filter: string;
   revision: number;
@@ -192,11 +216,27 @@ export default function ProjectFileTree({
       return new Set();
     }
   });
-  const [directories, setDirectories] = useState<
-    Record<string, DirectoryState>
-  >({});
-  const [selected, setSelected] = useState("");
-  const [selectedDirectory, setSelectedDirectory] = useState("");
+  const [listings] = useState(
+    () => view?.listings ?? new Map<string, ProjectTree>(),
+  );
+  const [directories, setDirectories] = useState(
+    () => cachedDirectories(listings),
+  );
+  const [selection, setSelection] = useState(() => ({
+    selected: view?.selected ?? "",
+    selectedDirectory: view?.selectedDirectory ?? "",
+  }));
+  const { selected, selectedDirectory } = selection;
+  useLayoutEffect(() => {
+    if (view) Object.assign(view, selection);
+  }, [selection, view]);
+  function rememberSelection(path: string, directory: string) {
+    setSelection((previous) =>
+      previous.selected === path && previous.selectedDirectory === directory
+        ? previous
+        : { selected: path, selectedDirectory: directory },
+    );
+  }
   const [creatingIn, setCreatingIn] = useState<string | null>(null);
   const [createKind, setCreateKind] = useState<"file" | "directory">("file");
   const [newName, setNewName] = useState("");
@@ -268,8 +308,8 @@ export default function ProjectFileTree({
       setRenaming(null);
     openRequest.current?.abort();
     setOpening("");
-    setSelected(path);
-    setSelectedDirectory(
+    rememberSelection(
+      path,
       isDirectory ? path : path.slice(0, Math.max(0, path.lastIndexOf("/"))),
     );
   }
@@ -292,8 +332,7 @@ export default function ProjectFileTree({
     for (let index = 0; index < segments.length; index++) {
       const path = segments.slice(0, index + 1).join("/");
       next.add(path);
-      if (!directories[path]?.tree && !directories[path]?.loading)
-        void load(path);
+      loadIfNeeded(path);
     }
     setExpanded(next);
     setNewName("");
@@ -341,8 +380,8 @@ export default function ProjectFileTree({
       setCreatingIn(null);
       void load(directory);
       if (selectionRevision.current === selectionAtStart) {
-        setSelected(file.path);
-        setSelectedDirectory(
+        rememberSelection(
+          file.path,
           createKind === "directory" ? file.path : directory,
         );
         if (createKind === "file") {
@@ -590,20 +629,114 @@ export default function ProjectFileTree({
         `/api/project/tree?path=${encodeURIComponent(path)}`,
         { signal: controller.signal },
       );
-      if (!controller.signal.aborted && version === generation.current)
-        setDirectories((state) => ({ ...state, [path]: { tree } }));
+      if (!controller.signal.aborted && version === generation.current) {
+        const kinds = new Map(
+          tree.entries.map((entry) => [entry.path, entry.kind]),
+        );
+        const prefix = path ? path + "/" : "";
+        const missing = (
+          candidate: string,
+          expected: ProjectTreeEntry["kind"] = "directory",
+        ) => {
+          if (candidate === path || !candidate.startsWith(prefix)) return false;
+          const end = candidate.indexOf("/", prefix.length);
+          const child = end < 0 ? candidate : candidate.slice(0, end);
+          const kind = kinds.get(child);
+          return kind
+            ? kind !== (end < 0 ? expected : "directory")
+            : !tree.truncated;
+        };
+        const removed = discardListings(missing);
+        discardExpansion(missing);
+        listings.set(path, tree);
+        setSelection((current) =>
+          missing(
+            current.selected,
+            current.selected === current.selectedDirectory
+              ? "directory"
+              : "file",
+          )
+            ? { selected: path, selectedDirectory: path }
+            : current,
+        );
+        setDirectories((state) => {
+          const next = { ...state, [path]: { tree } };
+          for (const key of removed) delete next[key];
+          return next;
+        });
+      }
     } catch (error) {
-      if (!controller.signal.aborted && version === generation.current)
-        setDirectories((state) => ({
-          ...state,
-          [path]: {
-            error: error instanceof Error ? error : new Error(String(error)),
-          },
-        }));
+      if (!controller.signal.aborted && version === generation.current) {
+        const failure =
+          error instanceof Error ? error : new Error(String(error));
+        const { status, code } = failure as Partial<ApiRequestError>;
+        const target =
+          code === "WORKSPACE_CHANGED" || code === "INSTANCE_CHANGED"
+            ? ""
+            : path;
+        const invalidate =
+          !!status && status < 500 && status !== 408 && status !== 429;
+        const removed = invalidate
+          ? discardListings((candidate) => !target || within(candidate, target))
+          : [];
+        const tree = listings.get(target);
+        if (invalidate) {
+          const parent = target.slice(0, Math.max(0, target.lastIndexOf("/")));
+          discardExpansion(
+            (key) => key !== target && (!target || within(key, target)),
+          );
+          setSelection((current) =>
+            !target || within(current.selected, target)
+              ? { selected: parent, selectedDirectory: parent }
+              : current,
+          );
+        }
+        setDirectories((state) => {
+          const next = { ...state };
+          for (const key of removed) delete next[key];
+          next[target] = { tree, stale: true, error: failure };
+          return next;
+        });
+      }
     } finally {
       if (requests.current.get(path) === controller)
         requests.current.delete(path);
     }
+  }
+
+  function discardListings(matches: (path: string) => boolean) {
+    const removed = new Set<string>();
+    for (const path of listings.keys()) {
+      if (!matches(path)) continue;
+      listings.delete(path);
+      removed.add(path);
+    }
+    // A child response can arrive after its parent reported the folder gone.
+    for (const [path, controller] of requests.current) {
+      if (!matches(path)) continue;
+      controller.abort();
+      requests.current.delete(path);
+      removed.add(path);
+    }
+    return removed;
+  }
+
+  function discardExpansion(matches: (path: string) => boolean) {
+    setExpanded((current) => {
+      let next: Set<string> | undefined;
+      for (const path of current) {
+        if (!matches(path)) continue;
+        next ??= new Set(current);
+        next.delete(path);
+      }
+      return next ?? current;
+    });
+  }
+
+  function loadIfNeeded(path: string) {
+    const state = directories[path];
+    if ((!state?.tree || state.stale) && !requests.current.has(path))
+      void load(path);
   }
 
   useEffect(() => {
@@ -630,14 +763,8 @@ export default function ProjectFileTree({
     generation.current++;
     requests.current.forEach((request) => request.abort());
     requests.current.clear();
-    // Keep on-screen rows mounted during reload. Collapsed folders reload on demand.
-    setDirectories((previous) =>
-      Object.fromEntries(
-        Object.entries(previous).filter(
-          ([path]) => path === "" || expanded.has(path),
-        ),
-      ),
-    );
+    // Closed folders keep their last snapshot until they are opened and revalidated.
+    setDirectories(cachedDirectories(listings));
     void load("");
     expanded.forEach((path) => void load(path));
     return () => {
@@ -696,8 +823,7 @@ export default function ProjectFileTree({
     if (next.has(path)) next.delete(path);
     else {
       next.add(path);
-      if (!directories[path]?.tree && !directories[path]?.loading)
-        void load(path);
+      loadIfNeeded(path);
     }
     setExpanded(next);
   }
@@ -720,11 +846,11 @@ export default function ProjectFileTree({
     } else {
       addedOpens.current.add(controller);
     }
-    setSelected(path);
-    setSelectedDirectory(path.slice(0, Math.max(0, path.lastIndexOf("/"))));
+    rememberSelection(path, path.slice(0, Math.max(0, path.lastIndexOf("/"))));
     setOpening(path);
     try {
       let document = documentAt(path);
+      if (document?.kind === "query" || isSqlProjectFile(path)) prepareSqlEditor();
       if (!document && onOpenDocument && projectDocumentFileKind(path)) {
         const resolved = await api<{ document: ProjectDocumentRef | null }>(
           "/api/project/document/open",
@@ -919,6 +1045,7 @@ export default function ProjectFileTree({
     cancelCreate();
     try {
       const result = await onMoveFile(input);
+      listings.clear();
       if (!mounted.current) return;
       onClearFilter?.();
       const nextExpanded = new Set(
@@ -934,8 +1061,8 @@ export default function ProjectFileTree({
       );
       refreshTree(nextExpanded);
       if (selectionRevision.current === selectionAtStart) {
-        setSelected(result.path);
-        setSelectedDirectory(
+        rememberSelection(
+          result.path,
           entry.kind === "directory" ? result.path : input.directory,
         );
       }
@@ -985,19 +1112,18 @@ export default function ProjectFileTree({
     cancelCreate();
     try {
       const result = await onDeleteFile({ path: entry.path });
+      listings.clear();
       if (!mounted.current) return;
       onClearFilter?.();
       refreshTree(
         new Set([...expanded].filter((path) => !within(path, result.path))),
       );
-      if (within(selected, result.path)) {
-        const parent = result.path.slice(
-          0,
-          Math.max(0, result.path.lastIndexOf("/")),
-        );
-        setSelected(parent);
-        setSelectedDirectory(parent);
-      }
+      const parent = result.path.slice(0, Math.max(0, result.path.lastIndexOf("/")));
+      setSelection((current) =>
+        within(current.selected, result.path)
+          ? { selected: parent, selectedDirectory: parent }
+          : current,
+      );
       onNotify(
         `${entry.kind === "directory" ? "Папка" : "Файл"} ${entry.name} ${entry.kind === "directory" ? "удалена" : "удалён"}`,
         "success",
@@ -1068,10 +1194,10 @@ export default function ProjectFileTree({
     path: string,
     name: string,
     level: number,
+    document: ProjectDocumentRef | undefined,
     fullPath = false,
   ) {
     if (renaming?.path === path) return renameRow(renaming, level, fullPath);
-    const document = documentAt(path);
     const Icon = document
       ? documentIcons[document.kind]
       : /\.sql$/i.test(name)
@@ -1151,7 +1277,7 @@ export default function ProjectFileTree({
     return (
       <>
         {newFileRow(path, level)}
-        {state?.loading && !state.tree && (
+        {!path && state?.loading && !state.tree && (
           <p className="project-tree-note" role="status">
             Загрузка…
           </p>
@@ -1170,7 +1296,12 @@ export default function ProjectFileTree({
         )}
         {state?.tree?.entries.map((entry) =>
           entry.kind === "file" ? (
-            fileRow(entry.path, entry.name, level)
+            fileRow(
+              entry.path,
+              entry.name,
+              level,
+              entry.document ?? searchResult.documents?.[entry.path],
+            )
           ) : (
             <div key={entry.path} role="none">
               {renaming?.path === entry.path ? (
@@ -1181,6 +1312,9 @@ export default function ProjectFileTree({
                   role="treeitem"
                   aria-level={level}
                   aria-expanded={expanded.has(entry.path)}
+                  aria-busy={
+                    expanded.has(entry.path) && !!directories[entry.path]?.loading
+                  }
                   aria-selected={selected === entry.path}
                   className={`project-file-row project-folder-row ${selected === entry.path ? "selected" : ""}${dropPath === entry.path ? " project-drop-active" : ""}`}
                   {...dropTarget(entry.path)}
@@ -1247,6 +1381,13 @@ export default function ProjectFileTree({
                     <Folder size={15} aria-hidden="true" />
                   )}
                   <span className="project-file-name">{entry.name}</span>
+                  {expanded.has(entry.path) &&
+                    directories[entry.path]?.loading &&
+                    !directories[entry.path]?.tree && (
+                      <span className="project-folder-loading" aria-hidden="true">
+                        …
+                      </span>
+                    )}
                 </button>
               )}
               {expanded.has(entry.path) && (
@@ -1358,7 +1499,13 @@ export default function ProjectFileTree({
                 </p>
               )}
               {searchResult.files.map((path) =>
-                fileRow(path, path.split("/").at(-1)!, 1, true),
+                fileRow(
+                  path,
+                  path.split("/").at(-1)!,
+                  1,
+                  documentAt(path),
+                  true,
+                ),
               )}
               {!searchResult.loading &&
                 !searchResult.error &&

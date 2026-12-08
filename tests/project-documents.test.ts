@@ -13,6 +13,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { retention } from "../src/server/db";
+import { formatMarkdownResult } from "../src/shared/markdown-result";
 import { buildApp } from "../src/server/app";
 
 let root: string;
@@ -56,6 +58,29 @@ beforeEach(async () => {
 afterEach(async () => {
   await app.close();
   rmSync(root, { recursive: true, force: true });
+});
+
+it("keeps a Markdown snapshot through restart and folder moves until the last saved block is removed", async () => {
+  const id = randomUUID();
+  const note = formatMarkdownResult({resultSetId: id,view:"chart",chart:{kind:"line",x:"c0",y:["c1"],legend:true}});
+  const content = "# Sales\n\n" + note + "\n";
+  const db = app.miracle.db;
+  db.query("INSERT INTO result_sets(id,columns,row_count,byte_count,source,created_at) VALUES(?1,?2,1,16,?3,'2000-01-01')",
+    [id,[{id:"c0",name:"month",type:"String"},{id:"c1",name:"sales",type:"Int32"}],{connectionId:randomUUID(),sql:"SELECT 1"}]);
+  db.query("INSERT INTO result_chunks(result_set_id,chunk_index,rows) VALUES(?1,0,?2)", [id,[["Jan",42]]]);
+  mkdirSync(join(root,"reports"));
+  const file = await request("POST","/api/project/file",{directory:"reports", name:"sales.md"});
+  await request("PUT","/api/project/file?path=reports/sales.md",{content,baseRevision:file.revision,insertedResultId:id});
+  await request("POST","/api/project/file/move",{path:"reports",directory:"",name:"archive"});
+  await app.close();
+  await open();
+  retention(app.miracle.db);
+  const reopened = await request("GET","/api/project/file?path=archive/sales.md");
+  expect(reopened.content).toBe(content);
+  expect((await request("GET","/api/result-sets/"+id+"/rows")).rows).toEqual([["Jan",42]]);
+  await request("PUT","/api/project/file?path=archive/sales.md",{content:"# Sales",baseRevision:reopened.revision});
+  retention(app.miracle.db);
+  await request("GET","/api/result-sets/"+id,undefined,404);
 });
 
 it("creates editable board and slide files directly from the project tree", async () => {
@@ -289,7 +314,7 @@ it("materializes legacy boards after upgrade, restores missing document files an
     [id, "Legacy", board],
   );
   app.miracle.db.sqlite.exec(
-    "DROP TABLE project_documents; PRAGMA user_version=8",
+    "DROP TABLE markdown_result_refs; DROP TABLE connection_metadata_pages; DROP TABLE project_documents; PRAGMA user_version=8",
   );
   await app.close();
   await open();

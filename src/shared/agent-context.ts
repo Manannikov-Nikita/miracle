@@ -53,3 +53,44 @@ export interface AgentContextUpdate {
   messageId: string;
   contextUsage: AgentContextSnapshot | null;
 }
+
+/** Read newest first. An explicit null marks a reset of the native context. */
+export function latestContextSnapshot(
+  history: Iterable<AgentContextSnapshot | null | undefined>,
+): AgentContextSnapshot | undefined {
+  let estimate: AgentContextSnapshot | undefined;
+  let measured: AgentContextSnapshot | undefined;
+  let model: string | undefined;
+  let window: number | undefined;
+  for (const snapshot of history) {
+    if (snapshot === undefined) continue;
+    if (snapshot === null) break;
+    if (snapshot.provider !== "claude") return measured ?? estimate ?? snapshot;
+    if (model && snapshot.model !== model) {
+      if (snapshot.model || snapshot.usedTokens !== undefined) break;
+      continue;
+    }
+    model ??= snapshot.model;
+    if (snapshot.model && snapshot.contextWindow)
+      window ??= snapshot.contextWindow;
+    if (snapshot.usedTokens !== undefined && snapshot.usedTokens > 0) {
+      measured ??= snapshot;
+    } else if (!estimate) {
+      // Older versions saved zero-input Claude placeholders on real requests.
+      // Keep the observed content as a fallback while looking for a real sample.
+      estimate =
+        snapshot.usedTokens === 0
+          ? {
+              ...snapshot,
+              usedTokens: undefined,
+              categories: undefined,
+              tokenDetails: undefined,
+            }
+          : snapshot;
+    }
+    if (measured && (measured.contextWindow || !measured.model))
+      return measured;
+    if (measured && window) return { ...measured, contextWindow: window };
+  }
+  return measured ?? estimate;
+}

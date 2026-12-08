@@ -36,6 +36,8 @@ export function legacyCanvasTabs(): CanvasTabs {
 }
 const storageKey = (workspaceId: string) =>
   `miracle:canvas-tabs:${workspaceId}`;
+export const selectedCanvasKey = (workspaceId: string, kind: BoardKind) =>
+  `miracle:selected-${kind}:${workspaceId}`;
 export function readCanvasTabs(workspaceId: string): CanvasTabs {
   try {
     const raw = JSON.parse(

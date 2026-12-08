@@ -39,6 +39,23 @@ afterEach(async () => {
   host.remove();
   vi.unstubAllGlobals();
 });
+it("reads chart rows once for two visible plots and keeps the request alive when one closes", async () => {
+  const resultSet = { ...result, id: "shared-chart-rows" };
+  const read = Promise.withResolvers<Response>();
+  vi.mocked(api).mockReturnValue(read.promise);
+  const plot = (key: string) =>
+    createElement(Preview, { key, result: resultSet, mode: "chart" });
+  await act(async () =>
+    root.render(createElement(Fragment, {}, plot("document"), plot("board"))),
+  );
+  expect(api).toHaveBeenCalledTimes(1);
+  await act(async () =>
+    root.render(createElement(Fragment, {}, null, plot("board"))),
+  );
+  expect(vi.mocked(api).mock.calls[0][1]?.signal?.aborted).toBe(false);
+  await act(async () => read.resolve({ rows: [[12]], result: resultSet }));
+  expect(host.textContent).toBe("1");
+});
 it("shares the complete table snapshot between the histogram and inspector and ignores an older /chart response", async () => {
   const snapshot = { ...result, id: "histogram-shared" };
   const chartRead = Promise.withResolvers<Response>(),

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import "./helpers/preload-monaco";
 import { act, createElement, Fragment, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
@@ -379,6 +380,13 @@ it("moves an open remote file with its draft intact and keeps it when opening an
     expect(host.querySelector("textarea")).toBe(editor);
     expect(editor.value).toBe("unsaved draft");
     expect(editor.readOnly).toBe(false);
+    await act(async () => remote.markDeleted(connectionId, path));
+    await act(async () => {
+      await expect(remote.openFromExplorer(target, 0, signal)).rejects.toThrow("удалён");
+    });
+    expect(remote.tabs).toEqual([{ ...moved, deleted: true }]);
+    expect(editor.value).toBe("unsaved draft");
+    expect(vi.mocked(api)).toHaveBeenCalledTimes(2);
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

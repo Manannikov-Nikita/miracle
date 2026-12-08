@@ -22,7 +22,6 @@ import {
   Database,
   isSupportedWorkspaceSchema,
   validateDocumentSchema,
-  WORKSPACE_SCHEMA_VERSION,
 } from "./db.js";
 import { DatabaseSync } from "node:sqlite";
 import { explorerPath } from "./project-files.js";
@@ -52,7 +51,7 @@ function validate(db: Database, dataDir: string) {
   );
   if (!isSupportedWorkspaceSchema(version))
     throw new Error("Unsupported workspace schema");
-  if (version === WORKSPACE_SCHEMA_VERSION) validateDocumentSchema(db);
+  if (version >= 10) validateDocumentSchema(db, version);
   const checks = db.sqlite.prepare("PRAGMA integrity_check").all();
   if (
     checks.length !== 1 ||
@@ -193,7 +192,7 @@ export async function backupWorkspace(
     stage = staging(destination);
     db.sqlite.prepare("VACUUM INTO ?").run(join(stage, "miracle.sqlite"));
     chmodSync(join(stage, "miracle.sqlite"), 0o600);
-    if (schemaVersion === WORKSPACE_SCHEMA_VERSION)
+    if (schemaVersion >= 10)
       snapshotDocumentEdits(db, stage, projectRoot);
     copyFileSync(
       join(dataDir, "encryption.key"),
@@ -263,7 +262,7 @@ export async function restoreWorkspace(
     const schemaVersion = validate(db, stage);
     if (schemaVersion !== manifest.schemaVersion)
       throw new Error("Backup schema version does not match its manifest");
-    if (schemaVersion === WORKSPACE_SCHEMA_VERSION)
+    if (schemaVersion >= 10)
       db.query(
         "INSERT OR REPLACE INTO app_settings(key,value) VALUES('project-documents-restored','1')",
       );

@@ -12,6 +12,13 @@ import {
   type AgentToolServices,
 } from "../src/server/agents/manager";
 import { startAgentTurn } from "../src/server/agents/adapter";
+import { callMiracleTool } from "../src/server/agents/tools";
+import type { AgentWindow } from "../src/shared/agent-windows";
+import { formatAgentObjectLink } from "../src/shared/agent-object-link";
+import { unified } from "unified";
+import remarkParse from "remark-parse";
+import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
 
 vi.mock("../src/server/agents/adapter", () => ({ startAgentTurn: vi.fn() }));
 let root: string,
@@ -94,6 +101,234 @@ async function start() {
 }
 const pendingQuestion = () =>
   store.conversation(chatId).messages.find((m) => m.role === "question")!;
+
+const viewId = randomUUID();
+const boardWindow: AgentWindow = {
+  windowId: "board/sales",
+  documentId: "sales",
+  name: "Sales",
+  kind: "board",
+  pane: "board",
+  visible: true,
+  focused: true,
+};
+const walkthroughSteps = [
+  {
+    target: { windowId: boardWindow.windowId, nodeId: "volume" },
+    text: "Объём продаж",
+  },
+  {
+    target: { windowId: boardWindow.windowId, nodeId: "profit" },
+    text: "Прибыль",
+  },
+];
+async function openWalkthrough() {
+  manager.start(chatId, { ...input(), context: { browserViewId: viewId } });
+  await Promise.resolve();
+  vi.spyOn(manager.windows, "list").mockResolvedValue([boardWindow]);
+  const active = manager.active!;
+  await callMiracleTool(manager, active, "start_walkthrough", {
+    steps: walkthroughSteps,
+  });
+  return store
+    .conversation(chatId)
+    .messages.find((m) => m.role === "walkthrough")!;
+}
+
+it("returns a single inline Markdown link without an open browser or focus request", async () => {
+  await start();
+  const active = manager.active!;
+  const list = vi.spyOn(manager.windows, "list");
+  const focus = vi.spyOn(manager.windows, "focus");
+  const tool = manager.availableTools(active).find((entry) => entry.name === "get_object_link");
+  expect(tool?.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: false });
+  const label = "Plan [1](other) `code` <b>\n$x$ &amp; **bold**";
+  const target = { kind: "file", path: "reports/Q(1) & notes.md", line: 4 } as const;
+  const result = await callMiracleTool(manager, active, "get_object_link", { label, target }) as { markdown: string };
+  const tree = unified().use(remarkParse).use(remarkGfm).use(remarkMath).parse(result.markdown);
+  expect(tree.children).toMatchObject([{
+    type: "paragraph",
+    children: [{
+      type: "link",
+      url: formatAgentObjectLink(target),
+      children: [{ type: "text", value: label.replace("\n", " ") }],
+    }],
+  }]);
+  await expect(callMiracleTool(manager, active, "get_object_link", {
+    label: "missing target",
+    target: { kind: "board", windowId: boardWindow.windowId },
+  })).rejects.toThrow();
+  expect(list).not.toHaveBeenCalled();
+  expect(focus).not.toHaveBeenCalled();
+});
+
+it("uses the saved Jupyter profile associated with the connection when building a link", async () => {
+  const connectionId = randomUUID();
+  const profileScope = randomUUID();
+  const lookup = vi.fn((_id: string): string | undefined => profileScope);
+  manager.services.jupyter = {
+    profileScopeForConnection: lookup,
+    validateCellTargets: vi.fn(),
+    agentAction: vi.fn(),
+    closeChat: vi.fn(),
+  };
+  await start();
+  const active = manager.active!;
+  const target = { kind: "notebook", connectionId, path: "sales.ipynb", cellId: "revenue" } as const;
+  const link = (value: object) => callMiracleTool(manager, active, "get_object_link", { target: value, label: "Revenue" });
+  await expect(link(target)).resolves.toEqual({ markdown: `[Revenue](${formatAgentObjectLink({ ...target, profileScope })})` });
+  expect(lookup).toHaveBeenCalledWith(connectionId);
+  lookup.mockReturnValue(undefined);
+  await expect(link(target)).resolves.toEqual({ markdown: `[Revenue](${formatAgentObjectLink(target)})` });
+  await expect(link({ ...target, profileScope })).rejects.toThrow();
+  expect(manager.services.jupyter.agentAction).not.toHaveBeenCalled();
+});
+
+it("waits for the reader between steps even with auto approval and across completed turns", async () => {
+  const message = await openWalkthrough();
+  const active = manager.active!;
+  expect(message.details!.walkthrough).toMatchObject({
+    status: "active",
+    index: 0,
+    revision: 0,
+  });
+  expect(manager.availableTools(active).map((t) => t.name)).not.toContain(
+    "advance_walkthrough",
+  );
+  await expect(
+    callMiracleTool(manager, active, "focus_window", {
+      windowId: boardWindow.windowId,
+    }),
+  ).rejects.toThrow();
+  vi.mocked(manager.windows.list).mockRejectedValue(
+    new Error("Browser closed"),
+  );
+  await callMiracleTool(manager, active, "start_walkthrough", {
+    steps: walkthroughSteps,
+  });
+  expect(manager.windows.list).toHaveBeenCalledTimes(1);
+  await expect(
+    callMiracleTool(manager, active, "start_walkthrough", {
+      steps: walkthroughSteps.slice(1),
+    }),
+  ).rejects.toThrow();
+  expect(
+    store.conversation(chatId).messages.filter((m) => m.role === "walkthrough"),
+  ).toHaveLength(1);
+  finish();
+  await active.completion;
+  expect(store.turn(active.turn.id).status).toBe("completed");
+  const click = (revision: number) =>
+    manager.walkthroughs.interact(chatId, message.id, {
+      viewId,
+      action: "next",
+      revision,
+    });
+  expect(click(0).content).toBe("Прибыль");
+  expect(click(0).details!.walkthrough).toMatchObject({
+    index: 1,
+    revision: 1,
+    status: "active",
+  });
+  expect(
+    store.conversation(chatId).messages.find((m) => m.id === message.id)!
+      .content,
+  ).toBe("Прибыль");
+  expect(click(1).details!.walkthrough).toMatchObject({
+    index: 1,
+    revision: 2,
+    status: "completed",
+  });
+  expect(manager.hasActiveWalkthrough(viewId, chatId)).toBe(false);
+});
+
+it("resumes in a different browser only by user action and rejects other chats", async () => {
+  const message = await openWalkthrough();
+  const newView = randomUUID();
+  const action = { viewId: newView, revision: 0, action: "next" };
+  expect(() =>
+    manager.walkthroughs.interact(chatId, message.id, action),
+  ).toThrow();
+  expect(() =>
+    manager.walkthroughs.interact(randomUUID(), message.id, {
+      ...action,
+      action: "resume",
+    }),
+  ).toThrow();
+  const resumed = manager.walkthroughs.interact(chatId, message.id, {
+    ...action,
+    action: "resume",
+  });
+  expect(resumed.details!.walkthrough).toMatchObject({
+    viewId: newView,
+    index: 0,
+    revision: 1,
+  });
+  expect(
+    manager.walkthroughs.interact(chatId, message.id, { ...action, viewId })
+      .details!.walkthrough!.index,
+  ).toBe(0);
+  expect(() =>
+    manager.walkthroughs.interact(chatId, message.id, {
+      ...action,
+      viewId,
+      revision: 1,
+    }),
+  ).toThrow();
+  const stopped = manager.walkthroughs.interact(chatId, message.id, {
+    ...action,
+    revision: 1,
+    action: "stop",
+  });
+  expect(stopped.details!.walkthrough).toMatchObject({
+    status: "stopped",
+    index: 0,
+  });
+});
+
+it("cancels the walkthrough when its owning task is interrupted", async () => {
+  const message = await openWalkthrough();
+  await manager.cancel(message.turnId!);
+  expect(
+    store.conversation(chatId).messages.find((m) => m.id === message.id)!
+      .details!.walkthrough!.status,
+  ).toBe("stopped");
+});
+
+it("scopes retries to the exact user message that requested the walkthrough", async () => {
+  const first = await openWalkthrough();
+  const active = manager.active!;
+  const anotherViewId = randomUUID();
+  await manager.steer(active.turn.id, {
+    ...input("Show the same walkthrough here"),
+    context: { browserViewId: anotherViewId },
+  });
+  const steerMessage = store
+    .conversation(chatId)
+    .messages.find((m) => m.details?.steer)!;
+  const args = { messageId: steerMessage.id, steps: walkthroughSteps };
+  await expect(manager.startWalkthrough(active, args)).rejects.toMatchObject({
+    code: "WALKTHROUGH_ACTIVE",
+  });
+  await expect(
+    manager.startWalkthrough(active, { ...args, messageId: randomUUID() }),
+  ).rejects.toMatchObject({ code: "WINDOW_MESSAGE_UNAVAILABLE" });
+  manager.walkthroughs.interact(chatId, first.id, {
+    viewId,
+    action: "stop",
+    revision: 0,
+  });
+  const receipt = await manager.startWalkthrough(active, args);
+  expect(receipt.messageId).not.toBe(first.id);
+  const next = store
+    .conversation(chatId)
+    .messages.find((m) => m.id === receipt.messageId);
+  expect(next?.details?.walkthrough?.viewId).toBe(anotherViewId);
+  expect(
+    (await manager.startWalkthrough(active, { steps: walkthroughSteps }))
+      .status,
+  ).toBe("stopped");
+});
 
 it("waits for an actual question answer even with auto approval and deduplicates answer retries", async () => {
   const turn = await start();

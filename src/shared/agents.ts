@@ -1,5 +1,6 @@
 import type { DateRangeOptions } from "./date-batch.js";
 import type { AgentContextSnapshot } from "./agent-context.js";
+import type { AgentWalkthrough } from "./agent-walkthrough.js";
 import type {
   AgentQuestionRequest,
   AgentSubagent,
@@ -69,8 +70,20 @@ export interface AgentChat {
 }
 export type AgentTurnStatus =
   "running" | "waiting" | "completed" | "cancelled" | "failed" | "interrupted";
+export interface AgentNotebookReference {
+  connectionId: string;
+  path: string;
+}
+export interface AgentNotebookCell {
+  id: string;
+  index: number;
+}
+export const sameAgentNotebook = (a: AgentNotebookReference, b: AgentNotebookReference) =>
+  a.connectionId === b.connectionId && a.path === b.path;
 export interface AgentTargetContext {
-  jupyterNotebook?: { connectionId: string; path: string };
+  browserViewId?: string;
+  jupyterNotebook?: AgentNotebookReference & { cell?: AgentNotebookCell };
+  jupyterNotebooks?: AgentNotebookReference[];
   editorDocumentId?: string;
   boardId?: string;
   slideId?: string;
@@ -92,10 +105,11 @@ export interface AgentMessage {
   id: string;
   chatId: string;
   turnId?: string;
-  role: "user" | "assistant" | "action" | "system" | "approval" | "question";
+  role: "user" | "assistant" | "action" | "system" | "approval" | "question" | "walkthrough";
   content: string;
   details?: Record<string, unknown> & {
     question?: AgentQuestionRequest;
+    walkthrough?: AgentWalkthrough;
     subagent?: AgentSubagent;
     contextUsage?: AgentContextSnapshot | null;
   };

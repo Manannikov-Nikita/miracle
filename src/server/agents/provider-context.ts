@@ -67,7 +67,9 @@ export function claudeContextUsage(
   const cacheRead = usage.cache_read_input_tokens ?? 0;
   if (!tokenCount(cacheCreation) || !tokenCount(cacheRead)) return;
   const usedTokens = usage.input_tokens + cacheCreation + cacheRead;
-  if (!tokenCount(usedTokens)) return;
+  // Every root request includes a user prompt. Claude can replay unfinished
+  // accounting with all three input counters at zero, even during tool use.
+  if (!tokenCount(usedTokens) || usedTokens === 0) return;
   return {
     provider: "claude",
     usedTokens,

@@ -1,3 +1,4 @@
+import { isMarkdownFile } from "../shared/markdown-result.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { ProjectStore, problem } from "./project-store.js";
@@ -13,6 +14,7 @@ import {
 } from "./project-files.js";
 import { MAX_PROJECT_FILE_BYTES } from "../shared/project-files.js";
 import { ProjectFileEditors } from "./project-file-editors.js";
+import { syncMarkdownResultRefs, moveMarkdownResultRefs } from "./markdown-result-refs.js";
 import { assertProjectGitIdle } from "./project-git.js";
 
 export function registerProjectRoutes(
@@ -76,7 +78,10 @@ export function registerProjectRoutes(
     const { path } = z
       .object({ path: z.string().min(1).max(4096) })
       .parse(req.query);
-    return readProjectFile(store.context, path, bindFileEditor);
+    const file = readProjectFile(store.context, path, bindFileEditor);
+    if (isMarkdownFile(file.path))
+      store.atomic(() => syncMarkdownResultRefs(store.db, file.path, file.content));
+    return file;
   });
   app.post("/api/project/file", async (req, reply) => {
     need(req);
@@ -119,6 +124,7 @@ export function registerProjectRoutes(
       moveProjectFile(store.context, input, (from, to, descendants) => {
         store.work.checkProjectFileEntries([from, to], descendants);
         store.documents?.move(from, to);
+        moveMarkdownResultRefs(store.db, from, to);
       }),
     );
     fileEditors.move(moved.from, moved.path);
@@ -134,6 +140,7 @@ export function registerProjectRoutes(
       deleteProjectEntry(store.context, input, (path, descendants) => {
         store.work.checkProjectFileEntries([path], descendants);
         store.documents?.remove(path);
+        moveMarkdownResultRefs(store.db, path);
       }),
     );
     fileEditors.move(removed.path);
@@ -152,12 +159,22 @@ export function registerProjectRoutes(
         .object({
           content: z.string().max(MAX_PROJECT_FILE_BYTES),
           baseRevision: z.string().regex(/^[0-9a-f]{64}$/),
+          insertedResultId: z.uuid().optional(),
         })
         .parse(req.body);
       store.work.check([{ kind: "file", id: path }]);
       if (store.documents?.edit(path, input.baseRevision, input.content))
         return readProjectFile(store.context, path, bindFileEditor);
-      return saveProjectFile(store.context, path, input, bindFileEditor);
+      if (!isMarkdownFile(path))
+        return saveProjectFile(store.context, path, input, bindFileEditor);
+      return store.atomic(() => {
+        syncMarkdownResultRefs(store.db, path, input.content);
+        if (input.insertedResultId && !store.db.query(
+          "SELECT 1 FROM markdown_result_refs WHERE path=?1 AND result_set_id=?2", [path,input.insertedResultId]
+        ).rowCount)
+          throw problem(409, "Не удалось закрепить снимок. Проверьте доступность результата и незакрытые блоки Markdown.", "RESULT_NOT_EMBEDDED");
+        return saveProjectFile(store.context, path, input, bindFileEditor);
+      });
     },
   );
   app.get("/api/editor-documents", async (req) => {
@@ -279,8 +296,9 @@ export function registerProjectRoutes(
       modelRequests.delete(controller);
     }
   });
-  app.get("/api/chats", async (req) => {
+  app.get("/api/chats", async (req, reply) => {
     need(req);
+    reply.header("X-Miracle-Event-Cursor", store.eventCursor());
     return store.chats();
   });
   app.post("/api/chats", async (req, reply) => {
@@ -289,12 +307,14 @@ export function registerProjectRoutes(
     reply.code(201);
     return value;
   });
-  app.get("/api/chats/:id", async (req) => {
+  app.get("/api/chats/:id", async (req, reply) => {
     need(req);
+    reply.header("X-Miracle-Event-Cursor", store.eventCursor());
     return store.conversation(id(req));
   });
-  app.get("/api/agent-state", async (req) => {
+  app.get("/api/agent-state", async (req, reply) => {
     need(req);
+    reply.header("X-Miracle-Event-Cursor", store.eventCursor());
     return { activeTurn: store.activeTurn() };
   });
   app.get("/api/agent-work", async (req) => {

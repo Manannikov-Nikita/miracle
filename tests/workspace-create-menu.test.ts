@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-import { act, createElement, Profiler, useEffect, useLayoutEffect, useRef, type ComponentProps, type ReactNode } from "react";
+import "./helpers/preload-monaco";
+import { act, createElement, Profiler, useLayoutEffect, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
 import App from "../src/client/App";
+import { openAgentObjectLink } from "../src/client/agents/AgentWindowBridge";
 import type { ReactElement } from "react";
 import type { JupyterDirectory } from "../src/client/jupyter/JupyterDirectory";
 import type Explorer from "../src/client/components/Explorer";
@@ -25,6 +27,7 @@ let realCanvas = false;
 let renderJupyterDirectory = false;
 let explorer: ComponentProps<typeof Explorer>;
 const flushCanvas = vi.fn(async () => {});
+const mountCanvas = vi.fn();
 let observeCommit: (() => void) | undefined;
 let delayedCanvas:
   { id: string; ready: Promise<void>; mounted: () => void } | undefined;
@@ -46,19 +49,10 @@ vi.mock("../src/client/board/BoardFlow", () => ({
 }));
 vi.mock("../src/client/board/BoardWorkspace", async (original) => {
   const { default: RealBoardWorkspace } = await original<typeof import("../src/client/board/BoardWorkspace")>();
-  function StubWorkspace({ documentId, kind = "board", onDocumentsChanged }: ComponentProps<typeof BoardWorkspace>) {
+  function StubWorkspace({ documentId, kind = "board" }: ComponentProps<typeof BoardWorkspace>) {
     const registry = useCanvasWorkspace();
-    const reportCatalog = useRef(onDocumentsChanged);
-    reportCatalog.current = onDocumentsChanged;
-    useEffect(() => {
-      if (documentId) return;
-      let active = true;
-      void fetch(kind === "board" ? "/api/boards" : "/api/boards?kind=presentation")
-        .then((response) => response.json())
-        .then((documents) => { if (active) reportCatalog.current?.(documents); });
-      return () => { active = false; };
-    }, [documentId, kind]);
     useLayoutEffect(() => {
+      mountCanvas(documentId);
       if (!documentId) return;
       const pending = delayedCanvas?.id === documentId ? delayedCanvas : undefined;
       let ready = !pending;
@@ -223,6 +217,7 @@ beforeEach(async () => {
       ),
     ),
   );
+  await act(() => vi.dynamicImportSettled());
   await vi.waitFor(() => expect(tabNames(0)).toEqual(["исходный.sql"]));
   expect(tabNames(1)).toEqual([initialBoard.name]);
 });
@@ -256,6 +251,57 @@ function hasVisibleSql(column: HTMLElement) {
     (element) => !element.closest("[hidden],[inert]"),
   );
 }
+
+it("opens a linked Markdown line in a new tab and reuses it across columns with its draft intact", async () => {
+  const file = { path: "docs/notes.md", name: "notes.md", content: "first\nsecond", revision: "r1", size: 12, updatedAt: "now" };
+  const fallback = fetch;
+  const reads = vi.fn(() => Response.json(file));
+  vi.stubGlobal("CSS", { escape: (id: string) => id.replace(/[^\w-]/g, (char) => "\\" + char) });
+  vi.stubGlobal("fetch", (path: string, options?: RequestInit) =>
+    path === "/api/project/file?path=docs%2Fnotes.md" ? reads() : fallback(path, options));
+  const rects = vi.spyOn(Element.prototype, "getClientRects").mockImplementation(() => [new DOMRect(0, 0, 500, 300)] as unknown as DOMRectList);
+  Object.defineProperties(Range.prototype, {
+    getClientRects: { configurable: true, value: () => [] },
+    getBoundingClientRect: { configurable: true, value: () => new DOMRect() },
+  });
+  const follow = async (target: { line?: number } = { line: 2 }) => {
+    let result!: Promise<void>;
+    await act(async () => {
+      result = openAgentObjectLink({ kind: "file", path: file.path, ...target });
+      void result.catch(() => {});
+    });
+    await act(() => vi.dynamicImportSettled());
+    await result;
+  };
+  try {
+    await follow();
+    expect(tabNames(0)).toEqual(["исходный.sql", "notes.md"]);
+    expect(tabNames(1)).toEqual([initialBoard.name]);
+    const view = EditorView.findFromDOM(columns()[0].querySelector<HTMLElement>(".cm-editor")!)!;
+    expect(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to)).toBe("second");
+    await act(async () => view.dispatch({ changes: { from: 6, to: 12, insert: "unsaved" } }));
+    await click(named(columns()[1], '[role="tab"]', initialBoard.name));
+    await follow();
+    expect(tabNames(0)).toEqual(["исходный.sql", "notes.md"]);
+    expect(tabNames(1)).toEqual([initialBoard.name]);
+    expect(reads).toHaveBeenCalledOnce();
+    expect(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to)).toBe("unsaved");
+    expect(document.activeElement).toBe(view.contentDOM);
+    const composer = document.createElement("button");
+    composer.id = "agent-panel";
+    host.append(composer);
+    for (let click = 0; click < 2; click++) {
+      await act(async () => composer.focus());
+      await follow({});
+      expect(document.activeElement).toBe(view.contentDOM);
+      expect(view.state.doc.toString()).toBe("first\nunsaved");
+    }
+  } finally {
+    rects.mockRestore();
+    Reflect.deleteProperty(Range.prototype, "getClientRects");
+    Reflect.deleteProperty(Range.prototype, "getBoundingClientRect");
+  }
+});
 function recordFrames<T>(read: () => T) {
   const frames = [read()];
   observeCommit = () => {
@@ -380,6 +426,7 @@ it.each(["saved secondary editor", "new project"] as const)(
     const saved = scenario === "saved secondary editor";
     const [existing] = await (await fetch("/api/editor-documents")).json();
     await act(async () => root.unmount());
+    mountCanvas.mockClear();
     localStorage.clear();
     if (saved) {
       localStorage.setItem(
@@ -421,6 +468,7 @@ it.each(["saved secondary editor", "new project"] as const)(
       await vi.waitFor(() => expect(columns()).toHaveLength(0));
       const empty = host.querySelector<HTMLElement>(".workbench-empty")!;
       for (const action of emptyActions) named(empty, "button", action.label);
+      expect(mountCanvas).not.toHaveBeenCalled();
     }
     expect(created).toEqual([]);
   },
@@ -789,6 +837,64 @@ it.each([{ leftTabs: [] }, { leftTabs: ["заметки.md"] }])(
     await vi.waitFor(expectMovedBoard);
   },
 );
+
+it("routes notebook saves from output, tabs and workspace focus to the owning column", async () => {
+  const fallback = globalThis.fetch;
+  const writes: string[] = [];
+  vi.stubGlobal("fetch", async (url: string, options?: RequestInit) => {
+    if (url === "/api/jupyter/connections" && options?.method === "POST")
+      return Response.json({ id: "qa", kernels: [{ name: "python", displayName: "Python" }] });
+    if (url === "/api/jupyter/connections/qa/contents" && options?.method === "PUT") {
+      writes.push(JSON.parse(String(options.body)).path);
+      return Response.json({ lastModified: String(writes.length) });
+    }
+    if (url.startsWith("/api/jupyter/connections/qa/contents?")) {
+      const path = new URL(url, "http://local").searchParams.get("path")!;
+      return Response.json({
+        type: "notebook", name: path, path, last_modified: "initial",
+        content: { nbformat: 4, metadata: {}, cells: [{
+          cell_type: "code", source: "1", metadata: {}, outputs: [{ output_type: "stream", name: "stdout", text: "1" }],
+        }] },
+      });
+    }
+    return fallback(url, options);
+  });
+  const directory = () => (
+    explorer.remoteFiles!("", 0) as ReactElement<ComponentProps<typeof JupyterDirectory>>
+  ).props;
+  await act(async () => { await directory().workspace.connect({ sshHost: "qa", baseUrl: "http://localhost:8888/" }); });
+  await act(async () => { await directory().onOpenNotebook!("left.ipynb", true); });
+  await act(async () => { directory().onOpenBeside!("right.ipynb"); });
+  const notebook = (column: number) => columns()[column].querySelector<HTMLElement>(".jupyter-notebook")!;
+  await vi.waitFor(() => expect(notebook(1)?.getAttribute("aria-label")).toBe("right.ipynb"));
+  const dirty = (column: number) => click(notebook(column).querySelector<HTMLElement>(".jupyter-add-cell")!);
+  await dirty(0);
+  await dirty(1);
+  const leftTab = named(columns()[0], '[role="tab"]', "left.ipynb");
+  expect((await pressTabShortcut(leftTab, "ы", "KeyS", "metaKey")).defaultPrevented).toBe(true);
+  expect(writes).toEqual(["left.ipynb"]);
+  const output = notebook(1).querySelector<HTMLElement>(".notebook-output-list pre")!;
+  output.addEventListener("keydown", (event) => event.stopPropagation(), { once: true });
+  expect((await pressTabShortcut(output, "s", "KeyS", "ctrlKey")).defaultPrevented).toBe(true);
+  expect(writes).toEqual(["left.ipynb", "right.ipynb"]);
+  await dirty(1);
+  const toolbar = notebook(1).querySelector<HTMLButtonElement>('[aria-label="Сочетания клавиш ноутбука"]')!;
+  expect((await pressTabShortcut(toolbar, "s", "KeyS", "metaKey", true)).defaultPrevented).toBe(true);
+  expect(writes).toHaveLength(2);
+  expect((await pressTabShortcut(document.body, "s", "KeyS", "ctrlKey")).defaultPrevented).toBe(true);
+  expect(writes).toEqual(["left.ipynb", "right.ipynb", "right.ipynb"]);
+  await dirty(1);
+  expect((await pressTabShortcut(toolbar, "s", "KeyS", "metaKey")).defaultPrevented).toBe(true);
+  expect(writes).toHaveLength(4);
+  await dirty(1);
+  await click(named(columns()[0], '[role="tab"]', "исходный.sql"));
+  await pressTabShortcut(sqlInputIn(0), "s", "KeyS", "ctrlKey");
+  expect(writes).toHaveLength(4);
+  await click(toolbar);
+  const closeHelp = dialog().querySelector<HTMLButtonElement>("button")!;
+  expect((await pressTabShortcut(closeHelp, "s", "KeyS", "metaKey")).defaultPrevented).toBe(false);
+  expect(writes).toHaveLength(4);
+});
 
 it("replaces successive notebooks in one column when the first read is delayed", async () => {
   const fallback = globalThis.fetch;

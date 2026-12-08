@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import AgentChatView from "../src/client/agents/AgentChatView";
 import type { AgentChatState } from "../src/client/agents/useAgentChat";
+import type { AgentMessage } from "../src/shared/agents";
 
 let root: Root, host: HTMLDivElement;
 beforeEach(() => {
@@ -62,7 +63,10 @@ it("follows growing activity only while the reader is at the bottom", async () =
     scrollHeight: { value: 900 },
     clientHeight: { value: 400 },
   });
-  state.conversation!.messages.push({
+  const append = (message: AgentMessage) => {
+    state.conversation!.messages = [...state.conversation!.messages, message];
+  };
+  append({
     id: "a",
     chatId: "chat",
     turnId: "turn",
@@ -76,7 +80,7 @@ it("follows growing activity only while the reader is at the bottom", async () =
   await act(async () =>
     host.querySelector<HTMLButtonElement>(".agent-activity-trigger")!.click(),
   );
-  state.conversation!.messages.push({
+  append({
     id: "another",
     chatId: "chat",
     turnId: "turn",
@@ -89,7 +93,7 @@ it("follows growing activity only while the reader is at the bottom", async () =
   expect(log.scrollTop).toBe(900);
   log.scrollTop = 200;
   await act(async () => log.dispatchEvent(new Event("scroll")));
-  state.conversation!.messages.push({
+  append({
     id: "b",
     chatId: "chat",
     turnId: "turn",

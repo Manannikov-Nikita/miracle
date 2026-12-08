@@ -45,6 +45,95 @@ function setup() {
 }
 afterEach(() => vi.restoreAllMocks());
 
+it("renames a notebook in its directory using only metadata and a native PATCH", async () => {
+  const { app, connect, remote } = setup();
+  try {
+    const { id } = await connect();
+    const url = `${endpoint}/${id}/contents`;
+    const path = "résultats/notes #1.ipynb";
+    const name = "сводка ?.ipynb";
+    const destination = "résultats/" + name;
+    const target = "api/contents/r%C3%A9sultats/notes%20%231.ipynb";
+    const old = { type: "notebook", path, writable: true, last_modified: "t1" };
+    const moved = { ...old, path: destination, last_modified: "t2" };
+    remote.mockResolvedValueOnce(old);
+    const metadata = await app.inject({ method: "GET", url, query: { path, content: "0" } });
+    expect(metadata.json()).toEqual(old);
+    expect(remote).toHaveBeenLastCalledWith(target + "?content=0");
+    remote.mockClear().mockResolvedValueOnce(old).mockResolvedValueOnce(moved);
+    const result = await app.inject({ method: "PATCH", url, payload: { path, name, expectedLastModified: "t1" } });
+    expect(result.statusCode).toBe(200);
+    expect(result.json()).toEqual({ path: destination, name, lastModified: "t2", previousPath: path, previousLastModified: "t1" });
+    expect(remote.mock.calls).toEqual([[target + "?content=0"], [target, "PATCH", { path: destination }]]);
+  } finally {
+    await app.close();
+  }
+});
+
+it("rejects unsafe names, stale revisions, wrong models, read-only notebooks and occupied destinations", async () => {
+  const { app, connect, remote } = setup();
+  try {
+    const { id } = await connect();
+    const path = "draft.ipynb";
+    const url = `${endpoint}/${id}/contents`;
+    const rename = (name = "new.ipynb") => app.inject({ method: "PATCH", url, payload: { path, name, expectedLastModified: "t1" } });
+    remote.mockClear();
+    for (const invalid of [".ipynb", "  .ipynb", "../new.ipynb", "a/b.ipynb", "a\\b.ipynb", "a\u0000.ipynb", "no-extension", "x".repeat(250) + ".ipynb"]) {
+      expect((await rename(invalid)).statusCode).toBe(400);
+    }
+    expect(remote).not.toHaveBeenCalled();
+    const old = { type: "notebook", path, writable: true, last_modified: "t1" };
+    remote.mockResolvedValueOnce({ ...old, type: "directory" });
+    expect((await rename()).statusCode).toBe(400);
+    remote.mockResolvedValueOnce({ ...old, last_modified: "t2" });
+    expect((await rename()).statusCode).toBe(409);
+    remote.mockResolvedValueOnce({ ...old, writable: false });
+    expect((await rename()).statusCode).toBe(403);
+    remote.mockResolvedValueOnce(old);
+    expect((await rename(path)).statusCode).toBe(200);
+    remote.mockResolvedValueOnce(old).mockRejectedValueOnce(Object.assign(Error("exists"), { statusCode: 409 }));
+    expect((await rename()).statusCode).toBe(409);
+    expect(remote.mock.calls.filter(([, method]) => method)).toEqual([["api/contents/draft.ipynb", "PATCH", { path: "new.ipynb" }]]);
+  } finally {
+    await app.close();
+  }
+});
+
+it("reserves both names during a rename and releases them after a remote conflict", async () => {
+  const { app, connect, remote } = setup();
+  const started = Promise.withResolvers<void>();
+  const response = Promise.withResolvers<unknown>();
+  try {
+    const first = await connect(), peer = await connect();
+    const path = "old.ipynb", name = "new.ipynb";
+    const old = { type: "notebook", path, writable: true, last_modified: "t1" };
+    const rename = () => app.inject({
+      method: "PATCH", url: `${endpoint}/${first.id}/contents`,
+      payload: { path, name, expectedLastModified: "t1" },
+    }).then((reply) => reply.statusCode);
+    remote.mockResolvedValueOnce(old).mockImplementationOnce(async () => {
+      started.resolve();
+      return response.promise;
+    });
+    const pending = rename();
+    await started.promise;
+    for (const candidate of [path, name]) {
+      const competing = await app.inject({
+        method: "PUT", url: `${endpoint}/${peer.id}/contents`,
+        payload: { path: candidate, expectedLastModified: "t1", content: { nbformat: 4, cells: [] } },
+      });
+      expect(competing.statusCode).toBe(409);
+    }
+    response.reject(Object.assign(Error("exists"), { statusCode: 409 }));
+    expect(await pending).toBe(409);
+    remote.mockResolvedValueOnce(old).mockResolvedValueOnce({ ...old, path: name });
+    expect(await rename()).toBe(200);
+  } finally {
+    response.resolve(null);
+    await app.close();
+  }
+});
+
 it("creates a named Jupyter file without overwriting an existing file", async () => {
   const { app, connect, remote } = setup();
   try {
@@ -793,7 +882,7 @@ it("serializes saves from two tabs connected to the same remote notebook", async
   }
 });
 
-it("prioritizes execution over stale completions without interrupting Python", async () => {
+it("lets inspection coexist with completion and cancels both when running Python", async () => {
   const { app, connect, remote } = setup();
   try {
     const { id } = await connect();
@@ -843,8 +932,24 @@ it("prioritizes execution over stale completions without interrupting Python", a
           payload: { code: "df.", cursorPos: 3 },
         })
         .then((r) => r.statusCode);
+    const inspect = () => app.inject({
+      method: "POST", url: base + "/owned/inspect", payload: { code: "fn(", cursorPos: 2 },
+    }).then(reply => reply.statusCode);
+    const inspected = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const pending = [...inspected];
+    vi.spyOn(kernelProtocol, "inspectRemoteCell").mockImplementation(async (_t, _id, _code, _pos, _s, signal) => {
+      pending.shift()!.resolve();
+      return new Promise((_res, reject) => signal.addEventListener("abort",
+        () => reject(Object.assign(Error("cancelled"), { statusCode: 409 })), { once: true }));
+    });
     const stale = complete();
     await completionStarted;
+    const first = inspect();
+    await inspected[0].promise;
+    const second = inspect();
+    await inspected[1].promise;
+    expect(await first).toBe(409);
+    expect(vi.mocked(kernelProtocol.completeRemoteCell).mock.calls[0][5].aborted).toBe(false);
     const execute = app
       .inject({
         method: "POST",
@@ -853,15 +958,109 @@ it("prioritizes execution over stale completions without interrupting Python", a
       })
       .then((r) => r.statusCode);
     await executionStarted;
-    const busy = await complete();
+    expect(await complete()).toBe(409);
+    expect(await inspect()).toBe(409);
     finishExecution();
     expect(await execute).toBe(200);
     expect(await stale).toBe(409);
-    expect(busy).toBe(409);
+    expect(await second).toBe(409);
     expect(
       remote.mock.calls.some(([path]) => path.endsWith("/interrupt")),
     ).toBe(false);
   } finally {
     await app.close();
   }
+});
+
+it("queues addressed launches, joins duplicate HTTP requests and cancels only the waiting cell", async () => {
+  const { app, connect, remote } = setup();
+  const admitted = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  try {
+    const { id } = await connect();
+    const path = "work.ipynb";
+    const base = `${endpoint}/${id}/kernels`;
+    const model = {
+      type: "notebook", name: path, path, writable: true, last_modified: "v1",
+      content: { nbformat: 4, nbformat_minor: 5, metadata: {}, cells: ["one", "two"].map(id =>
+        ({ id, cell_type: "code", source: "print(1)", metadata: {}, execution_count: null, outputs: [] })) },
+    };
+    remote.mockImplementation(async (url, method) => {
+      if (url === "api/kernels" && method === "POST") return { id: "py" };
+      if (url === "api/kernels/py" && method === "DELETE") return {};
+      if (!url.startsWith("api/contents/work.ipynb")) throw Error("Unexpected call " + url);
+      if (method === "PUT") { model.last_modified = "v2"; }
+      return model;
+    });
+    const python = vi.spyOn(kernelProtocol, "executeRemoteCell").mockImplementation(async () => {
+      admitted.resolve(); await finish.promise;
+      return { outputs: [], executionCount: 1 };
+    });
+    await app.inject({ method: "POST", url: base, payload: { path, name: "analysis" } });
+    const run = (cellId: string, mutationId: string, target = path) => app.inject({
+      method: "POST", url: base + "/py/execute", payload: { path: target, cellId, mutationId },
+    }).then(reply => reply);
+    const status = (request: string, method: "GET" | "DELETE" = "GET") => app.inject({
+      method, url: base + "/py/executions/" + request,
+    });
+    expect((await run("one", "bad-path", "else.ipynb")).statusCode).toBe(409);
+    const interrupt = (mutationId: string) => app.inject({
+      method: "POST", url: base + "/py/interrupt", payload: { mutationId },
+    });
+    const first = run("one", "a");
+    await admitted.promise;
+    const duplicate = run("one", "a"), second = run("two", "b");
+    expect((await run("two", "a")).statusCode).toBe(409);
+    await vi.waitFor(async () => { expect((await status("b")).json()).toEqual({ status: "queued" }); });
+    expect((await interrupt("b")).json()).toEqual({ interrupted: false });
+    expect((await status("a", "DELETE")).json()).toEqual({ cancelled: false });
+    expect((await status("b", "DELETE")).json()).toEqual({ cancelled: true });
+    expect((await second).statusCode).toBe(409);
+    finish.resolve();
+    const result = await first;
+    expect(result.statusCode).toBe(200);
+    expect(result.json()).toMatchObject({ cellId: "one", source: "print(1)", previousLastModified: "v1", lastModified: "v2", persisted: true });
+    expect((await interrupt("a")).json()).toEqual({ interrupted: false });
+    expect((await duplicate).json()).toEqual(result.json());
+    expect((await run("one", "a")).json()).toEqual(result.json());
+    expect((await status("b")).json()).toEqual({ status: "cancelled" });
+    await status("early", "DELETE");
+    expect((await run("one", "early")).statusCode).toBe(409);
+    expect(python).toHaveBeenCalledTimes(1);
+    expect(remote.mock.calls.filter(([, method]) => method === "PUT")).toHaveLength(1);
+  } finally { finish.resolve(); await app.close(); }
+});
+
+it("discards the completed output when a kernel restarts before its notebook PUT", async () => {
+  const { app, connect, remote } = setup();
+  const reading = Promise.withResolvers<void>(), finishRead = Promise.withResolvers<void>();
+  try {
+    const { id } = await connect();
+    const base = `${endpoint}/${id}/kernels`;
+    const path = "slow.ipynb";
+    const model = {
+      type: "notebook", path, name: path, writable: true, last_modified: "v1",
+      content: { nbformat: 4, nbformat_minor: 5, metadata: {}, cells: [
+        { id: "one", cell_type: "code", source: "1", metadata: {}, outputs: [], execution_count: null },
+      ] },
+    };
+    remote.mockImplementation(async (url, method) => {
+      if (url === "api/kernels" || url === "api/kernels/py/restart") return { id: "py" };
+      if (url === "api/kernels/py" && method === "DELETE") return {};
+      if (url === "api/contents/slow.ipynb?content=0") {
+        reading.resolve(); await finishRead.promise;
+      }
+      return model;
+    });
+    vi.spyOn(kernelProtocol, "executeRemoteCell").mockResolvedValue({ outputs: [], executionCount: 1 });
+    await app.inject({ method: "POST", url: base, payload: { path, name: "analysis" } });
+    const run = app.inject({
+      method: "POST", url: base + "/py/execute", payload: { path, cellId: "one", mutationId: "run" },
+    }).then(reply => reply.statusCode);
+    await reading.promise;
+    expect((await app.inject({ method: "POST", url: base + "/py/restart" })).statusCode).toBe(200);
+    finishRead.resolve();
+    expect(await run).toBe(409);
+    expect(remote.mock.calls.some(([, method]) => method === "PUT")).toBe(false);
+  } finally { finishRead.resolve(); await app.close(); }
 });

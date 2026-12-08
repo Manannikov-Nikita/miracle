@@ -8,10 +8,22 @@ export function commandKey(event: KeyboardEvent): string {
     : event.key.toLowerCase();
 }
 
+export function isNotebookSaveShortcut(event: KeyboardEvent) {
+  return event.cancelable && !event.defaultPrevented && !event.isComposing && event.keyCode !== 229 &&
+    event.ctrlKey !== event.metaKey && !event.altKey && !event.shiftKey && commandKey(event) === "s";
+}
+
+export function saveNotebookFromKey(event: KeyboardEvent, save: () => unknown) {
+  event.preventDefault();
+  event.stopPropagation();
+  if (!event.repeat) save();
+}
+
 export function runCellMode(event: KeyboardEvent): RunCellMode | null {
   if (event.key !== "Enter") return null;
   const mod = event.ctrlKey || event.metaKey;
-  if (mod && !event.altKey && !event.shiftKey) return "stay";
+  if (mod && !event.altKey && !event.shiftKey)
+    return event.metaKey ? "next" : "stay";
   if (!mod && event.shiftKey && !event.altKey) return "next";
   if (!mod && !event.shiftKey && event.altKey) return "insert";
   return null;
@@ -74,10 +86,11 @@ export const notebookShortcuts = [
   ["Переместить ячейку вверх / вниз", "Ctrl+Shift+↑ / ↓"],
   ["Объединить с ячейкой ниже", "Shift+M"],
   ["Разделить текст по курсору", "Ctrl+Shift+−"],
-  ["Выполнить ячейку", "Ctrl / ⌘ + Enter"],
-  ["Выполнить и перейти к следующей", "Shift+Enter"],
+  ["Выполнить ячейку", "Ctrl+Enter"],
+  ["Выполнить и сразу перейти к следующей", "⌘+Enter / Shift+Enter"],
   ["Выполнить и добавить ячейку снизу", "Alt / Option + Enter"],
   ["Подсказки Python / принять подсказку", "Ctrl+Space / Tab или Enter"],
+  ["Параметры функции или конструктора", "Shift+Tab внутри вызова"],
   ["Сохранить ноутбук", "Ctrl / ⌘ + S"],
   ["Сочетания клавиш ноутбука", "H"],
 ] as const;

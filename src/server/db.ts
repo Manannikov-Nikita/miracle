@@ -7,11 +7,12 @@ import {
   boardImagesSchema,
   agentQueryRunsSchema,
   projectSchema,
+  workspace11Schema,
   projectDocumentSchema,
   agentModelSettingsMigration,
 } from "./project-schema.js";
 const timestamp = "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))";
-export const WORKSPACE_SCHEMA_VERSION = 10;
+export const WORKSPACE_SCHEMA_VERSION = 11;
 // Schema 9 shipped exclusively in 0.12.0-beta.1 with an incompatible layout.
 export const isSupportedWorkspaceSchema = (version: number) =>
   Number.isInteger(version) &&
@@ -120,7 +121,11 @@ export class Database {
     }
   }
 }
-export function validateDocumentSchema(db: Database) {
+export function validateDocumentSchema(db: Database, version = WORKSPACE_SCHEMA_VERSION) {
+  if (version >= 11) {
+    db.sqlite.prepare("SELECT path,result_set_id FROM markdown_result_refs LIMIT 0");
+    db.sqlite.prepare("SELECT connection_id,page_key,saved_at,payload FROM connection_metadata_pages LIMIT 0");
+  }
   // A declared current version must include its native document bindings.
   db.sqlite.prepare(
     "SELECT id,kind,title,path,previous_path,checksum,raw_text,source_hash,pending FROM project_documents LIMIT 0",
@@ -137,6 +142,11 @@ export function migrate(db: Database, initialize?: () => void) {
   if (version > WORKSPACE_SCHEMA_VERSION)
     throw new Error("Workspace schema is newer than this version of Miracle");
   if (version === WORKSPACE_SCHEMA_VERSION) return validateDocumentSchema(db);
+  if (version === 10) {
+    validateDocumentSchema(db, version);
+    db.transaction(() => db.sqlite.exec(workspace11Schema));
+    return;
+  }
   if (version >= 4 && version <= 8) {
     db.transaction(() => {
       if (version === 4)
@@ -147,7 +157,7 @@ export function migrate(db: Database, initialize?: () => void) {
       if (version < 6) db.sqlite.exec(agentQueryRunsSchema);
       if (version < 7) db.sqlite.exec(agentModelSettingsMigration);
       db.sqlite.exec(
-        `${boardImagesSchema} ${projectDocumentSchema} PRAGMA user_version=10;`,
+        `${boardImagesSchema} ${projectDocumentSchema} ${workspace11Schema}`,
       );
     });
     return;
@@ -191,7 +201,7 @@ export function migrate(db: Database, initialize?: () => void) {
 export function retention(db: Database) {
   db.transaction(() => {
     db.query(
-      "DELETE FROM result_sets WHERE created_at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours') AND NOT EXISTS (SELECT 1 FROM board_result_refs b WHERE b.result_set_id=result_sets.id) AND NOT EXISTS (SELECT 1 FROM query_runs q WHERE q.result_set_id=result_sets.id AND q.status IN ('running','cancelling','paused'))",
+      "DELETE FROM result_sets WHERE created_at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours') AND NOT EXISTS (SELECT 1 FROM board_result_refs b WHERE b.result_set_id=result_sets.id) AND NOT EXISTS (SELECT 1 FROM markdown_result_refs m WHERE m.result_set_id=result_sets.id) AND NOT EXISTS (SELECT 1 FROM query_runs q WHERE q.result_set_id=result_sets.id AND q.status IN ('running','cancelling','paused'))",
     );
     db.query(
       "DELETE FROM query_runs WHERE started_at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-30 days') AND status NOT IN ('running','cancelling','paused')",

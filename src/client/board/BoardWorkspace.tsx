@@ -40,6 +40,7 @@ import {
   MiniMap,
   ViewportPortal,
   useReactFlow,
+  getViewportForBounds,
   type NodeChange,
   type EdgeChange,
   type Connection as FlowConnection,
@@ -120,7 +121,6 @@ import { useAgentWorkLocks } from "../agents/useAgentWork";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
 import {
   boardWork,
-  edgeWork,
   nodeWork,
   slideDeletionWork,
   slideWork,
@@ -288,6 +288,7 @@ function Workspace({
   };
   const emptyCollection = store.ready && !board && store.list.length === 0;
   const agentLocks = useAgentWorkLocks();
+  const workIndex = store.getWorkIndex(board);
   const presentation = kind === "presentation";
   const canvasName = presentation ? "Презентация" : "Доска";
   const [slideSelections, setSlideSelections] = useState<
@@ -410,14 +411,14 @@ function Workspace({
                       }
                     : displayed;
                 return node.type === "artifact" &&
-                  nodeWork(agentLocks, board.id, node.id)
+                  workIndex?.nodes.has(node.id)
                   ? {
                       ...node,
                       draggable: false,
                       connectable: false,
                       deletable: false,
                     }
-                  : node.type === "artifact" && !store.canRemoveNode(node.id)
+                  : node.type === "artifact" && workIndex?.protectedNodes.has(node.id)
                     ? { ...node, deletable: false }
                     : node;
               }),
@@ -429,7 +430,7 @@ function Workspace({
       visibleContent,
       previewNodes,
       selectedIds,
-      agentLocks,
+      workIndex,
       presentation,
     ],
   );
@@ -550,6 +551,7 @@ function Workspace({
     signal: AbortSignal;
     selectionSequence: number;
     slideId?: string;
+    acknowledge?(error?: Error): void;
     dispose(): void;
   } | null>(null);
   const hasSelection =
@@ -943,7 +945,7 @@ function Workspace({
       canvas.clientHeight,
     );
     lastFittedSlide.current = fitted;
-    void flow.setViewport(fitted);
+    return flow.setViewport(fitted);
   }, [flow]);
   const previousCamera = useRef<string | null>(null);
   const rememberedSelections = useRef(
@@ -1057,13 +1059,20 @@ function Workspace({
       signal,
       selectionSequence,
       slideId: requestedSlide,
+      acknowledge,
     } = searchReveal;
     let frame = 0;
     let applying = false;
-    const finish = () => {
+    let disposed = false;
+    const finish = (error?: Error) => {
+      if (disposed) return;
       setSearchReveal((current) => (current === searchReveal ? null : current));
       searchReveal.dispose();
+      acknowledge?.(error);
     };
+    const blocked = () => Array.from(document.querySelectorAll(
+      'dialog[open],[role="dialog"]:not([data-state="closed"]),[role="alertdialog"]:not([data-state="closed"])',
+    )).some((dialog) => !dialog.closest("[hidden],[inert]"));
     const reveal = () => {
       frame = 0;
       if (applying) return;
@@ -1072,7 +1081,11 @@ function Workspace({
         store.current.current?.id !== target.id ||
         store.selectionSequence() !== selectionSequence
       ) {
-        finish();
+        finish(new Error("Переход к объекту отменён."));
+        return;
+      }
+      if (acknowledge && blocked()) {
+        finish(new Error("Закройте диалог, чтобы показать объект."));
         return;
       }
       // The opening dialog must relinquish focus before the canvas takes it.
@@ -1097,10 +1110,27 @@ function Workspace({
       const edge = target.edgeId
         ? current.document.edges.find((item) => item.id === target.edgeId)
         : undefined;
+      const object = node ?? edge;
+      if (acknowledge && ((target.nodeId && !node) || (target.edgeId && !edge) ||
+          (presentation && object && object.slideId !== requestedSlide))) {
+        finish(new Error("Выбранный объект изменился или больше не доступен."));
+        return;
+      }
       setSelected(node?.id ?? null);
       selectNodes(new Set(node ? [node.id] : []));
       setSelectedEdge(edge?.id ?? null);
-      if (node) {
+      let camera: Promise<boolean> | undefined;
+      if (node && acknowledge) {
+        // fitView queues a move until React Flow measures its nodes. An exact
+        // request can be cancelled in the meantime, so move the camera directly.
+        const bounds = canvasRef.current!.getBoundingClientRect();
+        const { x, y, right, bottom } = getNodeVisualBounds(node);
+        const viewport = getViewportForBounds(
+          { x, y, width: Math.max(1, right - x), height: Math.max(1, bottom - y) },
+          bounds.width, bounds.height, presentation ? 0.01 : 0.15, 1, boardFitOptions.padding,
+        );
+        camera = flow.setViewport(viewport);
+      } else if (node) {
         void flow.fitView({
           ...boardFitOptions,
           nodes: [{ id: node.id }],
@@ -1128,7 +1158,7 @@ function Workspace({
         if (points.length) {
           const left = Math.min(...points.map((point) => point.x));
           const top = Math.min(...points.map((point) => point.y));
-          void flow.fitBounds(
+          camera = flow.fitBounds(
             {
               x: left,
               y: top,
@@ -1144,7 +1174,22 @@ function Workspace({
             { padding: 0.2, duration: 0 },
           );
         }
-      } else if (requestedSlide) fitSlide();
+      } else if (requestedSlide) camera = fitSlide();
+      if (acknowledge) {
+        void Promise.resolve(camera).then((applied) => {
+          if (disposed) return;
+          if (!applied || signal.aborted || blocked() || !visibleCanvasBounds() ||
+              store.current.current?.id !== target.id || store.selectionSequence() !== selectionSequence ||
+              slideRef.current !== requestedSlide || (target.nodeId && !selectionRef.current.has(target.nodeId)) ||
+              (target.edgeId && selectedEdgeRef.current?.id !== target.edgeId)) {
+            finish(new Error("Не удалось показать выбранный объект."));
+            return;
+          }
+          workspaceRef.current?.focus({ preventScroll: true });
+          finish();
+        }, (error) => finish(error instanceof Error ? error : new Error("Не удалось переместить камеру.")));
+        return;
+      }
       if (!signal.aborted) workspaceRef.current?.focus({ preventScroll: true });
       finish();
     };
@@ -1166,6 +1211,7 @@ function Workspace({
     signal.addEventListener("abort", schedule, { once: true });
     schedule();
     return () => {
+      disposed = true;
       cancelAnimationFrame(frame);
       resize?.disconnect();
       dialogs.disconnect();
@@ -1524,7 +1570,7 @@ function Workspace({
   const registryHandle = useRef<CanvasHandle | null>(null);
   const openSearchResult = async (
     requested: CanvasSearchTarget,
-    options: { signal?: AbortSignal } = {},
+    options: { signal?: AbortSignal; exact?: boolean } = {},
   ) => {
     searchNavigation.current?.controller.abort();
     searchNavigation.current?.dispose();
@@ -1532,11 +1578,15 @@ function Workspace({
     const signal = options.signal
       ? AbortSignal.any([controller.signal, options.signal])
       : controller.signal;
+    const deadline = options.exact ? setTimeout(() => {
+      controller.abort(new Error("Не удалось показать объект в отведённое время."));
+    }, 8000) : undefined;
     const cancelOnInteraction = (event: Event) => {
       const element = event.target instanceof Element ? event.target : null;
       if (!element?.closest('[role="dialog"]')) controller.abort();
     };
     const dispose = () => {
+      clearTimeout(deadline);
       window.removeEventListener("pointerdown", cancelOnInteraction, true);
       window.removeEventListener("keydown", cancelOnInteraction, true);
       if (searchNavigation.current?.controller === controller)
@@ -1558,7 +1608,8 @@ function Workspace({
         (documentId && requested.id !== documentId)
       )
         throw new Error("Документ принадлежит другой панели.");
-      const saved = await api<Board>(
+      const open = store.current.current;
+      const saved = options.exact && open?.id === requested.id ? open : await api<Board>(
         `/api/boards/${encodeURIComponent(requested.id)}`,
         { signal },
       );
@@ -1576,7 +1627,7 @@ function Workspace({
       } else {
         // Apply the fresh saved revision through the same merge used by SSE;
         // do not replace an open draft or reset its history by reselecting it.
-        store.receive(saved);
+        if (saved !== open) store.receive(saved);
       }
       const current = store.current.current;
       if (!current || current.id !== requested.id)
@@ -1605,6 +1656,8 @@ function Workspace({
             !resolveSearchMatch(savedText, requested.match) ||
             currentText === undefined ||
             !resolveSearchMatch(currentText, requested.match)));
+      if (options.exact && (missing || (requested.slideId && requested.slideId !== requestedSlide)))
+        throw new Error("Выбранный объект больше не доступен на этой доске или слайде.");
       const target = missing
         ? { kind: requested.kind, id: requested.id, revision: current.revision }
         : requested;
@@ -1621,13 +1674,24 @@ function Workspace({
         : (destinationSlide ?? fallbackSlide);
       if (targetSlide) selectSlide(targetSlide);
       check(expectedSequence);
-      setSearchReveal({
+      const request = {
         target,
         signal,
         selectionSequence: expectedSequence,
         slideId: targetSlide,
         dispose,
-      });
+      };
+      if (options.exact) {
+        await new Promise<void>((resolve, reject) => {
+          const abort = () => reject(signal.reason);
+          signal.addEventListener("abort", abort, { once: true });
+          setSearchReveal({ ...request, acknowledge(error) {
+            signal.removeEventListener("abort", abort);
+            if (error) reject(error);
+            else resolve();
+          } });
+        });
+      } else setSearchReveal(request);
     } catch (error) {
       dispose();
       throw error;
@@ -2675,8 +2739,7 @@ function Workspace({
       frameSurfaces,
       canEditNode: store.canEditNode,
       canRemoveNode: store.canRemoveNode,
-      nodeWork: (id: string) =>
-        board ? nodeWork(agentLocks, board.id, id) : undefined,
+      nodeWork: (id: string) => workIndex?.nodes.get(id),
       resizeStart,
       resize,
       shapeTransformStart,
@@ -2706,7 +2769,7 @@ function Workspace({
     }),
     [
       board?.id,
-      agentLocks,
+      workIndex,
       editable,
       presentation,
       slide?.background,
@@ -3201,13 +3264,8 @@ function Workspace({
                     data: {
                       edge: e,
                       gestureScope: `${workspaceId}:${cameraId}`,
-                      editable: store.canEditEdge(e.id),
-                      work: edgeWork(
-                        agentLocks,
-                        board.id,
-                        e.id,
-                        board.document,
-                      ),
+                      editable: !workIndex?.edges.has(e.id),
+                      work: workIndex?.edges.get(e.id),
                       editing: editingEdge === e.id,
                       onSelect: () => selectEdge(e.id),
                       onEdit: () => {
@@ -3425,7 +3483,7 @@ function Workspace({
                     </div>
                   </ViewportPortal>
                 )}
-                <AlignmentGuides guides={guides} />
+                {guides.length > 0 && <AlignmentGuides guides={guides} />}
                 <Background
                   variant={BackgroundVariant.Dots}
                   gap={24}

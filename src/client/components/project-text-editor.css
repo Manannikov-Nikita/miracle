@@ -26,3 +26,7 @@
 .project-markdown-file .md-preview-h1 {
   font-size: 1.9em;
 }
+.result-destinations { max-height: min(440px, var(--radix-dropdown-menu-content-available-height)); max-width: min(420px, 90vw); overflow: auto; }
+.result-destinations [role="menuitem"] span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: inherit; margin: 0; font: inherit; }
+.result-destinations [role="menuitem"] svg { flex: none; }
+.result-destinations [data-radix-collection-item][data-disabled] { opacity: .5; }

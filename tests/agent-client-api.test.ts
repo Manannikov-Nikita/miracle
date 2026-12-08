@@ -31,6 +31,17 @@ describe("client instance-bound local session", () => {
     });
     expect(fetch).toHaveBeenCalledOnce();
   });
+  it("reads a successful snapshot cursor without changing the JSON payload", async () => {
+    const fetch = vi.fn().mockResolvedValue(new Response("[]", {
+      headers: { "X-Miracle-Event-Cursor": "72" },
+    }));
+    vi.stubGlobal("fetch", fetch);
+    const { api } = await import("../src/client/api");
+    const onEventCursor = vi.fn();
+    expect(await api("/api/chats", { onEventCursor })).toEqual([]);
+    expect(onEventCursor).toHaveBeenCalledWith(72);
+    expect(fetch.mock.calls[0][1]).not.toHaveProperty("onEventCursor");
+  });
   it("binds JSON requests and fetch-SSE to the opened workspace and server instance", async () => {
     const fetch = vi
       .fn()

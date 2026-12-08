@@ -45,7 +45,7 @@ export function WorkspaceFileTab({
           ? Notebook
           : FileText;
   return (
-    <div className={`query-tab ${active ? "active" : ""}`}>
+    <div className={`query-tab ${active ? "active" : ""}`} data-notebook-path={notebook ? path : undefined}>
       <button
         role="tab"
         aria-selected={active}

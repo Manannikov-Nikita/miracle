@@ -1,3 +1,4 @@
+import { metadataCacheSchema } from "./metadata-cache.js";
 export const projectDocumentSchema = `
 CREATE TABLE project_documents(
   id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL,
@@ -20,6 +21,12 @@ export const agentModelSettingsMigration = `
 ALTER TABLE agent_chats ADD COLUMN model_settings_json TEXT CHECK(model_settings_json IS NULL OR json_valid(model_settings_json));
 ALTER TABLE agent_chats ADD COLUMN native_session_reset INTEGER NOT NULL DEFAULT 0 CHECK(native_session_reset IN (0,1));
 `;
+export const workspace11Schema = `
+CREATE TABLE markdown_result_refs(path TEXT NOT NULL, result_set_id TEXT NOT NULL REFERENCES result_sets(id) ON DELETE RESTRICT, PRIMARY KEY(path,result_set_id));
+CREATE INDEX markdown_refs_result ON markdown_result_refs(result_set_id);
+${metadataCacheSchema}
+PRAGMA user_version=11;
+`;
 export const projectSchema = `
 CREATE TABLE editor_documents(id TEXT PRIMARY KEY,document TEXT NOT NULL CHECK(json_valid(document)),revision INTEGER NOT NULL DEFAULT 1,updated_at TEXT NOT NULL);
 CREATE TABLE project_events(id INTEGER PRIMARY KEY AUTOINCREMENT,type TEXT NOT NULL,entity_id TEXT,payload TEXT NOT NULL CHECK(json_valid(payload)));
@@ -37,5 +44,5 @@ ${agentQueryRunsSchema}
 ${agentModelSettingsMigration}
 ${boardImagesSchema}
 ${projectDocumentSchema}
-PRAGMA user_version=10;
+${workspace11Schema}
 `;

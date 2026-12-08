@@ -5,6 +5,14 @@ import { createRoot, type Root } from "react-dom/client";
 import type { AgentMessage, AgentTurn } from "../src/shared/agents";
 import AgentMessages from "../src/client/agents/AgentMessages";
 import type { AgentChatState } from "../src/client/agents/useAgentChat";
+import { openAgentObjectLink } from "../src/client/agents/AgentWindowBridge";
+
+import { markdownRemarkPlugins } from "../src/client/markdown-math";
+
+vi.mock("../src/client/agents/AgentWindowBridge", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../src/client/agents/AgentWindowBridge")>(),
+  openAgentObjectLink: vi.fn(),
+}));
 
 const message = (
   id: string,
@@ -69,6 +77,29 @@ describe("agent transcript", () => {
     await act(async () => root.render(createElement(AgentMessages, { state })));
   };
 
+  it("only parses changed Markdown when the composer rerenders or an answer streams", async () => {
+    const parsed: string[] = [];
+    const countParses = () => (_tree: unknown, file: { value: unknown }) => { parsed.push(String(file.value)); };
+    markdownRemarkPlugins.push(countParses);
+    try {
+      const messages = Array.from({ length: 40 }, (_, i) =>
+        message(String(i), "assistant", "Answer **" + i + "**"));
+      await render(messages);
+      expect(parsed).toHaveLength(40);
+      parsed.length = 0;
+      // A new composer draft rerenders the transcript with the same saved messages.
+      await render(messages);
+      const duringTyping = parsed.length;
+      parsed.length = 0;
+      const updated = [...messages.slice(0, -1), { ...messages.at(-1)!, content: "Answer **39** continued" }];
+      await render(updated);
+      expect({ duringTyping, duringStream: parsed.length }).toEqual({ duringTyping: 0, duringStream: 1 });
+      expect(host.textContent).toContain("39 continued");
+    } finally {
+      markdownRemarkPlugins.splice(markdownRemarkPlugins.indexOf(countParses), 1);
+    }
+  });
+
   it("renders safe inline and display math while preserving Markdown code examples", async () => {
     await render(
       [
@@ -87,6 +118,46 @@ describe("agent transcript", () => {
     expect(
       [...host.querySelectorAll("code")].map((code) => code.textContent),
     ).toEqual(["$code$", "$example$\n"]);
+  });
+
+  it("opens a streamed object link in the workspace and keeps it accessible in saved history", async () => {
+    const markdown = "[**План**](miracle://object?kind=file&path=notes%2Fplan.md&line=12)";
+    const renderAnswer = (content: string, status: AgentTurn["status"] = "running") =>
+      render([message("answer", "assistant", content)], status);
+    await renderAnswer(markdown.slice(0, -1));
+    expect(host.querySelector(".agent-markdown [role=link]")).toBeNull();
+    await renderAnswer(markdown);
+    const link = host.querySelector<HTMLButtonElement>(".agent-markdown button[role=link]");
+    expect(link?.textContent).toBe("План");
+    expect(link!.querySelector("strong")).not.toBeNull();
+    link!.focus();
+    await renderAnswer(markdown + " готов.", "completed");
+    expect(document.activeElement).toBe(link);
+    expect(host.querySelector("a[href^='miracle:']")).toBeNull();
+    vi.mocked(openAgentObjectLink).mockRejectedValueOnce(new Error("Файл удалён."));
+    await act(async () => link!.click());
+    expect(openAgentObjectLink).toHaveBeenCalledWith({ kind: "file", path: "notes/plan.md", line: 12 });
+    expect(host.querySelector(".agent-markdown [role=status]")?.textContent).toContain("Файл удалён.");
+    vi.mocked(openAgentObjectLink).mockResolvedValueOnce(undefined);
+    await act(async () => link!.click());
+    expect(host.querySelector(".agent-markdown [role=status]")).toBeNull();
+  });
+
+  it("keeps ordinary Markdown links, ignores invalid object targets and renders code literally", async () => {
+    await render([message("answer", "assistant", [
+      "[Справка](https://example.com/help)",
+      "[Нет цели](miracle://object?kind=file)",
+      "[Запрещённая схема](javascript:alert%281%29)",
+      "`[Пример](miracle://object?kind=file&path=plan.md)`",
+    ].join("\n\n"))], "completed");
+    const content = host.querySelector(".agent-markdown")!;
+    const links = content.querySelectorAll("a[href], [role=link], button");
+    expect(links).toHaveLength(1);
+    expect(links[0]?.getAttribute("href")).toBe("https://example.com/help");
+    expect(links[0]?.getAttribute("target")).toBe("_blank");
+    expect(links[0]?.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(content.textContent).toContain("Нет цели");
+    expect(content.querySelector("code")?.textContent).toContain("miracle://object");
   });
 
   it("keeps file and chart references visible in saved user messages without removal controls", async () => {

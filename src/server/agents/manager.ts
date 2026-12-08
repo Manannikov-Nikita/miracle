@@ -1,3 +1,4 @@
+import { AgentWindows, requireAgentWindowTarget } from "./windows.js";
 import type { JupyterAgentService } from "../jupyter-agent.js";
 import {
   createHash,
@@ -50,16 +51,19 @@ import {
 } from "./interactions.js";
 import {
   compactTargets,
+  notebookInstructions,
   promptSelection,
   sessionInstructions,
 } from "./prompt.js";
 import { ContextAccounting, contextSnapshot } from "./context-usage.js";
 import { estimateContextText } from "./context-tokenizer.js";
+import { Walkthroughs, walkthroughInput } from "./walkthrough.js";
 import { miracleTools } from "./tools.js";
-import type {
-  AgentContextEstimates,
-  AgentContextSnapshot,
-  AgentContextUsage,
+import {
+  latestContextSnapshot,
+  type AgentContextEstimates,
+  type AgentContextSnapshot,
+  type AgentContextUsage,
 } from "../../shared/agent-context.js";
 import {
   appendWorkerSummary,
@@ -118,6 +122,7 @@ const targetIdentity = (context: AgentTargetContext) =>
   JSON.stringify({
     editorDocumentId: context.editorDocumentId,
     jupyterNotebook: context.jupyterNotebook,
+    jupyterNotebooks: context.jupyterNotebooks?.length ? context.jupyterNotebooks : undefined,
     boardId: context.boardId,
     slideId: context.slideId,
     selection: context.selection,
@@ -140,6 +145,10 @@ interface PendingQuestion {
   nativeId?: string;
   resolve?: (answers: Record<string, string[]> | null) => void;
 }
+const notebookReference = z.object({
+  connectionId: z.uuid(),
+  path: z.string().min(1).max(4096),
+});
 const agentInputSchema = z
   .object({
     content: z.string().trim().max(100000),
@@ -147,8 +156,12 @@ const agentInputSchema = z
     clientRequestId: z.uuid(),
     context: z
       .object({
+        browserViewId: z.uuid().optional(),
         editorDocumentId: z.uuid().optional(),
-        jupyterNotebook: z.object({ connectionId: z.uuid(), path: z.string().min(1).max(4096) }).optional(),
+        jupyterNotebook: notebookReference.extend({
+          cell: z.object({ id: z.string().min(1).max(200), index: z.int().nonnegative() }).optional(),
+        }).optional(),
+        jupyterNotebooks: z.array(notebookReference).max(20).optional(),
         boardId: z.uuid().optional(),
         slideId: z.string().min(1).max(200).optional(),
         selection: z.string().max(100000).optional(),
@@ -203,7 +216,10 @@ export interface ActiveAgent {
   flushTimer?: ReturnType<typeof setTimeout>;
 }
 export class AgentManager {
+  readonly windows = new AgentWindows((viewId, requestId, turnId) =>
+    this.store.publish("agent.window.request", viewId, { requestId, turnId }));
   active?: ActiveAgent;
+  readonly walkthroughs: Walkthroughs;
   private closing = false;
   private workers?: BoardWorkers;
   constructor(
@@ -212,6 +228,7 @@ export class AgentManager {
     readonly services: AgentToolServices,
     private origin: () => string,
   ) {
+    this.walkthroughs = new Walkthroughs(store);
     store.work.releaseTurn();
     for (const row of store.db.query(
       "SELECT id,chat_id FROM agent_messages WHERE json_extract(details_json,'$.steer.status')='sending'",
@@ -245,6 +262,7 @@ export class AgentManager {
     for (const row of store.db.query(
       "SELECT id,chat_id FROM agent_turns WHERE status IN ('running','waiting')",
     ).rows) {
+      this.walkthroughs.stopTurn(row.chat_id, row.id);
       store.db.query(
         "UPDATE agent_turns SET status='interrupted',finished_at=?2,error='Сервер был остановлен' WHERE id=?1",
         [row.id, now()],
@@ -750,6 +768,16 @@ export class AgentManager {
     }
     return editor;
   }
+  browserViewForMessage(active: ActiveAgent, messageId?: unknown): string | undefined {
+    if (messageId === undefined || messageId === active.rootMessageId) return active.turn.context.browserViewId;
+    const row = this.store.db.query(
+      `SELECT json_extract(details_json,'$.context.browserViewId') AS viewId FROM agent_messages
+       WHERE id=?1 AND turn_id=?2 AND role='user' AND json_extract(details_json,'$.steer.status') IN ('sending','accepted')`,
+      [z.uuid().parse(messageId), active.turn.id],
+    ).rows[0];
+    if (!row) throw problem(404, "Сообщение для показа не найдено в текущей задаче.", "WINDOW_MESSAGE_UNAVAILABLE");
+    return row.viewId ?? undefined;
+  }
   projectContext(active: ActiveAgent) {
     return {
       ...this.store.context,
@@ -806,9 +834,13 @@ export class AgentManager {
     const context: Record<string, unknown> = {
       targets: {
         filePaths: targets.filePaths?.length ? targets.filePaths : undefined,
+        jupyterNotebook: targets.jupyterNotebook,
+        jupyterNotebooks: targets.jupyterNotebooks?.length ? targets.jupyterNotebooks : undefined,
         selection: promptSelection(targets.selection, messageId),
       },
     };
+    if (mode === "steer")
+      context.windowTools = { messageId, instruction: "Pass this messageId to list_open_windows, focus_window and start_walkthrough for this request." };
     if (targets.editorDocumentId) {
       const { sql, updatedAt, ...editor } = this.store.editor(
         targets.editorDocumentId,
@@ -854,11 +886,13 @@ export class AgentManager {
       instructions.push(
         "Keep tool output bounded. For saved rows use read_result or materialize_result.",
       );
+    if (targets.jupyterNotebook || targets.jupyterNotebooks?.length)
+      instructions.push(notebookInstructions);
     if (targets.boardId)
       instructions.push(
         newSession
           ? boardAgentInstructions
-          : "Inspect selected IDs with read_board_scene/read_board_items and the relevant guide sections.",
+          : "Use read_board_items for selected content, read_board_scene for geometry and the relevant guide section for authoring settings.",
       );
     const header = instructions.join("\n");
     const project = JSON.stringify(context);
@@ -880,6 +914,7 @@ export class AgentManager {
     error?: string,
   ) {
     const terminal = !["running", "waiting"].includes(status);
+    if (terminal && status !== "completed") this.walkthroughs.stopTurn(active.turn.chatId, active.turn.id);
     this.store.db.query(
       "UPDATE agent_turns SET status=?2,error=?3,finished_at=?4 WHERE id=?1",
       [active.turn.id, status, error, terminal ? now() : null],
@@ -1173,6 +1208,12 @@ export class AgentManager {
         active.contextSessionKey = resumeSessionId
           ? hash(resumeSessionId)
           : undefined;
+        const previous =
+          provider === "claude" && active.contextSessionKey
+            ? latestContextSnapshot(
+                this.store.contextHistory(active.turn.chatId, active.contextSessionKey),
+              )
+            : undefined;
         active.contextDelivered = false;
         active.contextAccounting = this.startAccounting(
           active,
@@ -1189,6 +1230,10 @@ export class AgentManager {
           prompt: prompt.text,
           images: this.imagesForTurn(active, fallback),
           resumeSessionId,
+          resumedClaudeContext:
+            previous?.provider === "claude" && previous.model
+              ? { model: previous.model, contextWindow: previous.contextWindow }
+              : undefined,
           mcp: { url: `${this.origin()}/agent/mcp`, token: active.token },
           onEvent: (event) => {
             if (
@@ -1419,6 +1464,24 @@ export class AgentManager {
     return active.worker
       ? miracleTools.filter(({ name }) => workerTools.has(name))
       : miracleTools;
+  }
+  hasActiveWalkthrough(viewId: string | undefined, chatId: string) {
+    return this.walkthroughs.hasActive(viewId, chatId);
+  }
+  async startWalkthrough(active: ActiveAgent, input: unknown) {
+    const { steps, messageId } = walkthroughInput.parse(input);
+    const viewId = this.browserViewForMessage(active, messageId);
+    const sourceMessageId = messageId ?? active.rootMessageId;
+    const previous = this.walkthroughs.checkStart(active.turn, sourceMessageId, steps);
+    if (previous) return previous;
+    const windows = await this.windows.list(viewId, () => this.isActive(active));
+    for (const step of steps) requireAgentWindowTarget(windows, step.target);
+    if (!viewId || !this.isActive(active) || active.worker)
+      throw problem(409, "Показ больше недоступен", "WALKTHROUGH_INACTIVE");
+    // Keep preceding assistant text on its original side of the walkthrough.
+    this.flush(active);
+    active.assistant = undefined;
+    return this.walkthroughs.start(active.turn, sourceMessageId, viewId, steps);
   }
   authorizeTool(active: ActiveAgent, name: string, input: unknown) {
     const worker = active.worker;
@@ -1722,6 +1785,7 @@ export class AgentManager {
       active = this.active;
     if (!active || active.turn.id !== id) return turn;
     active.cancelled = true;
+    this.walkthroughs.stopTurn(turn.chatId, turn.id);
     const stopWorkers = this.workers?.stopAll();
     this.revokeInteractions(active);
     for (const runId of active.runIds) this.services.cancel(runId);

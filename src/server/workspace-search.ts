@@ -226,10 +226,18 @@ export async function searchWorkspace(
       await setImmediate();
     }
   }
+  // Registered files already contributed their searchable document fields above.
+  // Keep this snapshot scoped to one search so moving or unbinding a file is visible.
+  const registeredPaths = store.documents
+    ? new Set<string>(
+        store.db
+          .query("SELECT path FROM project_documents")
+          .rows.map((row) => row.path),
+      )
+    : undefined;
   const scan = await scanProjectTextFiles(
     store.context,
     (file) => {
-      if (store.documents?.lookup(file.path)) return;
       const extension = extname(file.path).toLowerCase();
       const group: SearchGroupKey =
         extension === ".sql"
@@ -254,6 +262,7 @@ export async function searchWorkspace(
       );
     },
     signal,
+    registeredPaths,
   );
   return response(scan.incomplete);
 }

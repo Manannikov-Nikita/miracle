@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import "./helpers/preload-monaco";
 import { act, createElement, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { EditorView } from "@codemirror/view";
@@ -63,6 +64,7 @@ describe("Markdown project files", () => {
         ),
       ),
     );
+    await act(() => vi.dynamicImportSettled());
   }
   function view() {
     return EditorView.findFromDOM(

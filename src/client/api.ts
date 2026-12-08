@@ -80,7 +80,8 @@ export function openLocalSession(): Promise<LocalSession> {
   }
   return sessionRefresh;
 }
-async function request<T>(path: string, options: RequestInit): Promise<T> {
+type ApiOptions = RequestInit & { onEventCursor?: (cursor: number) => void };
+async function request<T>(path: string, { onEventCursor, ...options }: ApiOptions): Promise<T> {
   // A different data directory may reuse the same origin. Keep this tab bound
   // to its original workspace until reload, including after a failed refresh.
   if (workspaceChanged) throw workspaceChanged;
@@ -117,11 +118,15 @@ async function request<T>(path: string, options: RequestInit): Promise<T> {
       data?.code,
       typeof data?.details === "string" ? data.details : undefined,
     );
+  if (onEventCursor) {
+    const header = response.headers.get("X-Miracle-Event-Cursor");
+    if (header !== null && /^\d+$/.test(header)) onEventCursor(Number(header));
+  }
   return data as T;
 }
 export async function api<T>(
   path: string,
-  options: RequestInit = {},
+  options: ApiOptions = {},
 ): Promise<T> {
   try {
     return await request<T>(path, options);

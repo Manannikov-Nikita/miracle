@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 import { act, createElement, useState } from "react";
-import { createPortal } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Position } from "@xyflow/react";
@@ -9,16 +8,24 @@ import BoardEdgeView, {
 } from "../src/client/board/BoardEdgeView";
 import type { BoardEdge } from "../src/shared/types";
 
-const flow = vi.hoisted(() => ({ nodes: [] as any[] }));
+const flow = vi.hoisted(() => ({
+  nodes: [] as any[], zoom: 2,
+  listeners: new Set<(state: { transform: number[] }) => void>(),
+}));
 vi.mock("@xyflow/react", async (original) => {
   const actual = await original<typeof import("@xyflow/react")>();
   return {
     ...actual,
-    EdgeLabelRenderer: ({ children }: { children: React.ReactNode }) =>
-      createPortal(children, document.body),
     useViewport: () => ({ x: 100, y: 50, zoom: 2 }),
     useStore: (select: (state: unknown) => unknown) =>
-      select({ transform: [100, 50, 2], width: 1000, height: 700 }),
+      select({ transform: [100, 50, flow.zoom], domNode: document.body, width: 1000, height: 700 }),
+    useStoreApi: () => ({
+      getState: () => ({ transform: [100, 50, flow.zoom] }),
+      subscribe: (listener: (state: { transform: number[] }) => void) => {
+        flow.listeners.add(listener);
+        return () => flow.listeners.delete(listener);
+      },
+    }),
     useReactFlow: () => ({
       screenToFlowPosition: ({ x, y }: { x: number; y: number }) => ({
         x: (x - 100) / 2,
@@ -49,10 +56,16 @@ describe("board arrow gestures", () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     host = document.createElement("div");
     document.body.append(host);
-    root = createRoot(host);
+    const graph = document.createElement("div");
+    const overlay = document.createElement("div");
+    overlay.className = "react-flow__edgelabel-renderer";
+    host.append(graph, overlay);
+    root = createRoot(graph);
     changes = [];
     nextOwnerChanges = [];
     flow.nodes = [];
+    flow.zoom = 2;
+    flow.listeners.clear();
     // jsdom has no SVG geometry API. This fixture is the exact measured
     // straight segment rendered by XYFlow, with world-space arc length.
     Object.defineProperty(SVGElement.prototype, "getTotalLength", {
@@ -174,6 +187,20 @@ describe("board arrow gestures", () => {
     await pointer(window, "pointermove", 801, 451);
     await pointer(window, "pointerup", 801, 451);
     expect(changes).toEqual([]);
+  });
+  it("cancels the active gesture when camera zoom changes without moving the arrow", async () => {
+    await render();
+    expect(flow.listeners.size).toBe(0);
+    await pointer(line(), "pointerdown", 800, 450);
+    await pointer(window, "pointermove", 850, 450);
+    expect(flow.listeners.size).toBe(1);
+    await act(async () => {
+      flow.zoom = 1;
+      for (const listener of flow.listeners) listener({ transform: [100, 50, 1] });
+    });
+    await pointer(window, "pointerup", 850, 450);
+    expect(changes).toEqual([]);
+    expect(flow.listeners.size).toBe(0);
   });
   it.each(["Escape", "pointercancel", "blur"])(
     "cancels the preview on %s",

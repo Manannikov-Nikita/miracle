@@ -10,33 +10,70 @@ type Api = {
   editor: Pick<typeof Monaco.editor, "setModelMarkers">;
   MarkerSeverity: Pick<typeof Monaco.MarkerSeverity, "Error" | "Warning">;
 };
+type Options = () => Parameters<typeof validateSql>[1];
+type Model = Monaco.editor.ITextModel;
+type View = { editor: Editor; getOptions: Options };
+type ModelValidation = {
+  views: Set<View>;
+  hasMarkers: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+};
+// Monaco stores markers per model and owner, including across split views.
+const validations = new WeakMap<Model, ModelValidation>();
 
 /** Local advisory markers. Never mutates the buffer or initiates a query. */
 export function attachSqlDiagnostics(
   editor: Editor,
   api: Api,
-  getOptions: () => Parameters<typeof validateSql>[1],
+  getOptions: Options,
 ) {
-  let model: Monaco.editor.ITextModel | null = null;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  const view = { editor, getOptions };
+  let model: Model | null = null;
   let disposed = false;
-  const clear = (target: Monaco.editor.ITextModel | null) => {
-    if (target && !target.isDisposed())
-      api.editor.setModelMarkers(target, owner, []);
+  const clear = (target: Model, state: ModelValidation) => {
+    if (!state.hasMarkers) return;
+    state.hasMarkers = false;
+    if (!target.isDisposed()) api.editor.setModelMarkers(target, owner, []);
+  };
+  const leave = () => {
+    if (!model) return;
+    const state = validations.get(model);
+    if (!state) return;
+    state.views.delete(view);
+    if (state.views.size) return;
+    clearTimeout(state.timer);
+    clear(model, state);
+    validations.delete(model);
   };
   const refresh = () => {
     if (disposed) return;
-    clearTimeout(timer);
-    const next = editor.getModel();
-    if (model !== next) clear(model);
-    model = next;
-    clear(model);
-    if (!model || model.isDisposed()) return;
-    const target = model;
-    timer = setTimeout(() => {
-      if (disposed || target.isDisposed() || editor.getModel() !== target)
-        return;
-      const diagnostics = validateSql(target.getValue(), getOptions());
+    const target = editor.getModel();
+    if (target !== model) {
+      leave();
+      model = target;
+    }
+    if (!target || target.isDisposed()) return;
+    const state = validations.get(target) ?? {
+      views: new Set<View>(),
+      hasMarkers: false,
+      timer: undefined,
+    };
+    if (!state.views.has(view)) {
+      state.views.add(view);
+      if (state.views.size > 1) return;
+      validations.set(target, state);
+    }
+    clear(target, state);
+    clearTimeout(state.timer);
+    state.timer = setTimeout(() => {
+      if (target.isDisposed()) return;
+      const current = state.views.has(view)
+        ? view
+        : state.views.values().next().value;
+      if (!current || current.editor.getModel() !== target) return;
+      const diagnostics = validateSql(target.getValue(), current.getOptions());
+      if (!diagnostics.length) return;
+      state.hasMarkers = true;
       api.editor.setModelMarkers(
         target,
         owner,
@@ -62,8 +99,7 @@ export function attachSqlDiagnostics(
   const dispose = () => {
     if (disposed) return;
     disposed = true;
-    clearTimeout(timer);
-    clear(model);
+    leave();
     for (const subscription of subscriptions) subscription.dispose();
   };
   const subscriptions = [

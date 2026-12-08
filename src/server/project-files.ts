@@ -479,7 +479,8 @@ function readText(context: FileContext, path: string) {
     if (!info.isFile() || info.dev !== current.dev || info.ino !== current.ino)
       throw conflict();
     if (info.size > MAX_PROJECT_FILE_BYTES) throw tooLarge();
-    const buffer = Buffer.alloc(MAX_PROJECT_FILE_BYTES + 1);
+    // One extra byte detects growth without reserving the file limit for every edit.
+    const buffer = Buffer.alloc(info.size + 1);
     let length = 0;
     while (length < buffer.length) {
       const count = readSync(
@@ -492,9 +493,11 @@ function readText(context: FileContext, path: string) {
       if (!count) break;
       length += count;
     }
-    if (length > MAX_PROJECT_FILE_BYTES) throw tooLarge();
     const after = fstatSync(fd);
+    if (after.size > MAX_PROJECT_FILE_BYTES || length > MAX_PROJECT_FILE_BYTES)
+      throw tooLarge();
     if (
+      length !== info.size ||
       info.size !== after.size ||
       info.mtimeMs !== after.mtimeMs ||
       info.ctimeMs !== after.ctimeMs
@@ -555,6 +558,7 @@ export async function scanProjectTextFiles(
   context: FileContext,
   visit: (file: ProjectTextFile) => void,
   signal?: AbortSignal,
+  excludedFiles?: ReadonlySet<string>,
 ): Promise<{ incomplete: boolean }> {
   const { root, data, allowed } = scope(context);
   const dataIdentity = await lstat(data).catch(() => undefined);
@@ -677,7 +681,7 @@ export async function scanProjectTextFiles(
               entry.name.toLowerCase() !== ".codegraph"
             )
               directories.push(relativePath);
-          } else if (entry.isFile()) {
+          } else if (entry.isFile() && !excludedFiles?.has(relativePath)) {
             let task: Promise<void>;
             task = read(relativePath)
               .catch((error: unknown) => {

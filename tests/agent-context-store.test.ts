@@ -59,6 +59,24 @@ function lastEventId() {
   return store.since(0).at(-1)!.id;
 }
 
+it("loads profile, chat and turn collections without a SELECT per item", () => {
+  const chats = Array.from({ length: 60 }, () => chat());
+  const ids = Array.from({ length: 120 }, () => turn(chats[0].id));
+  const reads = vi.spyOn(db, "query");
+  const profiles = store.profiles();
+  const profileReads = reads.mock.calls.length;
+  reads.mockClear();
+  const listed = store.chats();
+  const listReads = reads.mock.calls.length;
+  reads.mockClear();
+  const conversation = store.conversation(chats[0].id);
+  const historyReads = reads.mock.calls.length;
+  expect(profiles).toHaveLength(60);
+  expect(listed).toHaveLength(60);
+  expect(conversation.turns.map(turn => turn.id)).toEqual(ids);
+  expect({ profileReads, listReads, historyReads }).toEqual({ profileReads: 1, listReads: 1, historyReads: 3 });
+});
+
 it("merges telemetry into the originating user message without changing transcript, references, or chat order", () => {
   const first = chat();
   const turnId = turn(first.id);

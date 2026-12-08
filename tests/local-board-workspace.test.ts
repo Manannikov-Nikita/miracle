@@ -154,6 +154,71 @@ describe("personal board drafts and revisions", () => {
     );
   }
 
+  it("restores pinned tabs with one catalogue read and starts each addressed read immediately", async () => {
+    const savedFetch = fetch;
+    let finish!: () => void;
+    const gate = new Promise<void>((resolve) => { finish = resolve; });
+    const read = vi.fn(async (path: RequestInfo | URL, options?: RequestInit) => {
+      if (path === "/api/boards") await gate;
+      return savedFetch(path, options);
+    });
+    vi.stubGlobal("fetch", read);
+    async function renderTabs(ids: string[]) {
+      await act(async () => root.render(createElement(
+        ProjectSyncContext.Provider, { value: project },
+        ids.map(id => createElement(Workspace, { key: id, id: "workspace-a", pinnedId: id })),
+      )));
+    }
+    await renderTabs(["first", "second"]);
+    expect(read.mock.calls.map(([path]) => path).sort()).toEqual([
+      "/api/boards", "/api/boards/first", "/api/boards/second",
+    ]);
+    const catalogSignal = read.mock.calls.find(([path]) => path === "/api/boards")![1]!.signal!;
+    await renderTabs(["second"]);
+    expect(catalogSignal.aborted).toBe(false);
+    await act(async () => finish());
+    expect(host.textContent).toContain("Second");
+
+    boards[0].name = "Renamed";
+    await renderTabs(["first", "second"]);
+    expect(read.mock.calls.filter(([path]) => path === "/api/boards")).toHaveLength(2);
+    expect(host.textContent).toContain("Renamed");
+  });
+
+  it("reports catalogue access failure without publishing a parallel document response", async () => {
+    const savedFetch = fetch;
+    let deny!: (response: Response) => void;
+    const catalogue = new Promise<Response>(resolve => { deny = resolve; });
+    vi.stubGlobal("fetch", (path: RequestInfo | URL, options?: RequestInit) =>
+      path === "/api/boards" ? catalogue : savedFetch(path, options));
+    notify.mockClear();
+    await open("workspace-a", "first");
+    expect(store.board).toBeNull();
+    await act(async () => deny(response({ error: "Access denied" }, 403)));
+    expect(store.board).toBeNull();
+    expect(store.ready).toBe(false);
+    expect(notify).toHaveBeenCalledExactlyOnceWith("Access denied", "error");
+  });
+
+  it("keeps a board update received during a parallel pinned open", async () => {
+    const savedFetch = fetch;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    vi.stubGlobal("fetch", async (path: RequestInfo | URL, options?: RequestInit) => {
+      const snapshot = await savedFetch(path, options);
+      if (path === "/api/boards") await gate;
+      return snapshot;
+    });
+    await open("workspace-a", "first");
+    const updated = { ...boards[0], revision: boards[0].revision + 1, name: "Latest" };
+    await act(async () => project.emit({
+      id: 8, type: "board.updated", data: updated,
+    }));
+    await act(async () => release());
+    expect(store.board).toEqual(updated);
+    expect(store.list.find(item => item.id === updated.id)?.name).toBe("Latest");
+  });
+
   it("keeps a named tab bound to its board when a sibling is opened, created or deleted", async () => {
     localStorage.setItem("miracle:selected-board:workspace-a", "first");
     await open("workspace-a", "second");

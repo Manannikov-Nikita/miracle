@@ -6,6 +6,8 @@ import {
   ProjectSync,
   ProjectSyncContext,
 } from "../src/client/agents/ProjectSync";
+import { indexBoardWork } from "../src/client/board/agent-work";
+import type { AgentEntityWork } from "../src/shared/agent-work";
 import { useBoard } from "../src/client/board/useBoard";
 import type { Board, BoardDocument } from "../src/shared/types";
 
@@ -26,6 +28,25 @@ const response = (body: unknown) =>
   new Response(JSON.stringify(body), {
     headers: { "Content-Type": "application/json" },
   });
+
+it("indexes direct and endpoint claims once, preserving first-owner precedence and protecting incident nodes", () => {
+  const claim = (kind: "board-node" | "board-edge", id: string, boardId = "board"): AgentEntityWork => ({
+    target: { kind, id, boardId }, turnId: id, chatId: "chat", startedAt: "now",
+  });
+  const a = claim("board-node", "a"), b = claim("board-node", "b"), edge = claim("board-edge", "e1");
+  const claims = [a, b, edge, { ...a, turnId: "duplicate" }, claim("board-node", "d", "elsewhere")];
+  const edges = [
+    { id: "e1", source: "a", target: "b" },
+    { id: "e2", source: "a", target: "c" },
+    { id: "e3", source: "b", target: "a" },
+    { id: "free", sourcePoint: { x: 0, y: 1 }, target: "d" },
+  ];
+  const work = indexBoardWork(claims, "board", edges);
+  expect([...work.nodes]).toEqual([["a", a], ["b", b]]);
+  expect([...work.edges]).toEqual([["e1", edge], ["e2", a], ["e3", b]]);
+  expect([...work.protectedNodes]).toEqual(["a", "b", "c"]);
+  expect(indexBoardWork([], "board", edges).protectedNodes.size).toBe(0);
+});
 
 describe("independent edits during agent work", () => {
   let project: ProjectSync, root: Root, host: HTMLDivElement;

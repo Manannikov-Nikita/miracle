@@ -12,6 +12,19 @@ export function registerAgentRoutes(
 ) {
   const id = (req: FastifyRequest) =>
     z.uuid().parse((req.params as { id: string }).id);
+  const windowRequest = z.object({ viewId: z.uuid(), id: z.uuid() });
+  app.get("/api/agent-windows/:viewId/requests/:id", async (req, reply) => {
+    need(req);
+    const { viewId, id } = windowRequest.parse(req.params);
+    reply.header("Cache-Control", "no-store");
+    return manager.windows.action(viewId, id);
+  });
+  app.post("/api/agent-windows/:viewId/requests/:id", { bodyLimit: 4 * 1024 * 1024 }, async (req, reply) => {
+    need(req);
+    const { viewId, id } = windowRequest.parse(req.params);
+    manager.windows.reply(viewId, id, req.body);
+    return reply.code(204).send();
+  });
   app.patch("/api/chats/:id", async (req) => {
     need(req);
     return manager.updateChat(id(req), req.body);
@@ -53,6 +66,11 @@ export function registerAgentRoutes(
   app.post("/api/agent-questions/:id", async (req) => {
     need(req);
     return manager.answerQuestion(id(req), req.body);
+  });
+  app.post("/api/chats/:chatId/walkthroughs/:messageId", async (req) => {
+    need(req);
+    const { chatId, messageId } = z.object({ chatId: z.uuid(), messageId: z.uuid() }).parse(req.params);
+    return manager.walkthroughs.interact(chatId, messageId, req.body);
   });
   app.post("/api/agent-approvals/:id", async (req) => {
     need(req);

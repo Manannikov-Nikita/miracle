@@ -14,6 +14,7 @@ import Fastify from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Database, migrate } from "../src/server/db";
 import { ProjectStore } from "../src/server/project-store";
+import { ProjectDocuments } from "../src/server/project-documents";
 import { SecretBox } from "../src/server/secrets";
 import { WorkspaceOperations } from "../src/server/workspace-operations";
 import { scanProjectTextFiles } from "../src/server/project-files";
@@ -37,7 +38,11 @@ import { createEmptyVisualTable } from "../src/shared/visual-table";
 
 vi.mock("node:fs/promises", async (original) => {
   const actual = await original<typeof fs>();
-  return { ...actual, opendir: vi.fn(actual.opendir) };
+  return {
+    ...actual,
+    opendir: vi.fn(actual.opendir),
+    open: vi.fn(actual.open),
+  };
 });
 
 let root: string;
@@ -58,6 +63,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.mocked(fs.opendir).mockReset();
+  vi.mocked(fs.open).mockClear();
   store.close();
   db.close();
   rmSync(root, { recursive: true, force: true });
@@ -239,6 +245,42 @@ it("ranks names and paths first, deduplicates documents and counts past the resu
   ]);
   expect(group.items[0].target.match).toBeUndefined();
   expect(response.incomplete).toBe(false);
+});
+
+it("searches registered documents once and rereads external files on the next search", async () => {
+  store.documents = new ProjectDocuments(
+    store,
+    new WorkspaceOperations(store, async () => {}),
+  );
+  const id = randomUUID();
+  const path = "queries/saved.sql";
+  db.query("INSERT INTO queries(id,name,source) VALUES(?1,?2,?3)", [
+    id,
+    "Saved",
+    { connectionId: randomUUID(), sql: "SELECT 'needle';" },
+  ]);
+  db.query(
+    "INSERT INTO project_documents(id,kind,title,path) VALUES(?1,'query','Saved',?2)",
+    [id, path],
+  );
+  const managed = file(path, "SELECT 'needle in a disk copy';");
+  const plain = file("plain.sql", "SELECT 1;");
+  const queries = vi.spyOn(db, "query");
+  expect((await items("needle")).map((item) => item.key)).toEqual([
+    `query:${id}`,
+  ]);
+  expect(vi.mocked(fs.open).mock.calls.map(([file]) => file)).toEqual([plain]);
+  expect(
+    queries.mock.calls.filter(([sql]) =>
+      sql.includes("FROM project_documents"),
+    ),
+  ).toHaveLength(1);
+  db.query("DELETE FROM project_documents WHERE id=?1", [id]);
+  writeFileSync(managed, "SELECT 'external change';");
+  writeFileSync(plain, "SELECT 'external change';");
+  expect(
+    (await items("external change")).map((item) => item.key).sort(),
+  ).toEqual(["file:plain.sql", `file:${path}`]);
 });
 
 it("ranks meaningful word coverage above partial titles regardless of word order", async () => {

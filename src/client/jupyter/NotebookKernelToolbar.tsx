@@ -6,6 +6,7 @@ import {
   FastForward,
   FloppyDisk,
   Keyboard,
+  PencilSimple,
   Stop,
 } from "@phosphor-icons/react";
 import { IconButton, Modal, Spinner } from "../components/UI";
@@ -14,9 +15,11 @@ import type { NotebookWorkspace } from "./useJupyterNotebook";
 export function NotebookKernelToolbar({
   workspace,
   onHelp,
+  onRename,
 }: {
   workspace: NotebookWorkspace;
   onHelp: () => void;
+  onRename?: (trigger: HTMLButtonElement) => void;
 }) {
   const { connection, document, kernelName, busy, hasKernel, interrupting } =
     workspace;
@@ -29,7 +32,9 @@ export function NotebookKernelToolbar({
   const current = connection.kernels.find((spec) => spec.name === kernelName);
   const label = current?.displayName || kernelName || "Нет ядер Python";
   const executing = busy === "execute" || busy === "runAll";
-  const stopLabel = executing ? "Прервать выполнение" : "Остановить ядро";
+  const stopLabel = executing
+    ? workspace.runningCell === null ? "Отменить очередь" : "Прервать выполнение"
+    : "Остановить ядро";
   const canRun =
     kernelName &&
     document.content.cells.some((cell) => cell.cell_type === "code");
@@ -62,7 +67,7 @@ export function NotebookKernelToolbar({
         <IconButton
           label="Выполнить все ячейки"
           className="jupyter-run-all"
-          disabled={!!busy || !!workspace.agentWork || !canRun}
+          disabled={!!busy || !canRun}
           onClick={() => void workspace.runAllCells()}
         >
           {busy === "runAll" ? (
@@ -105,17 +110,24 @@ export function NotebookKernelToolbar({
           {busy === "restart" ? <Spinner /> : <ArrowClockwise size={16} />}
         </IconButton>
         <div className="jupyter-notebook-actions">
+          {onRename && (
+            <IconButton
+              label="Переименовать ноутбук"
+              disabled={!!busy || !!workspace.agentWork || workspace.hasCellWork || document.writable === false}
+              onClick={(event) => onRename(event.currentTarget)}
+            >
+              <PencilSimple size={16} />
+            </IconButton>
+          )}
           <IconButton
             label="Сохранить ноутбук"
-            disabled={
-              !!busy ||
-              !!workspace.agentWork ||
-              !workspace.dirty ||
-              document.writable === false
-            }
+            title={workspace.saveStatus === "error" && workspace.canSave
+              ? "Повторить сохранение в Jupyter (⌘S / Ctrl+S)"
+              : "Сохранить в Jupyter (⌘S / Ctrl+S)"}
+            disabled={!workspace.canSave || !workspace.dirty}
             onClick={() => void workspace.save()}
           >
-            {busy === "save" ? <Spinner /> : <FloppyDisk size={16} />}
+            {workspace.saveStatus === "saving" ? <Spinner /> : <FloppyDisk size={16} />}
           </IconButton>
           <IconButton label="Сочетания клавиш ноутбука" onClick={onHelp}>
             <Keyboard size={16} />
@@ -201,5 +213,38 @@ export function NotebookKernelToolbar({
         )}
       </Modal>
     </>
+  );
+}
+
+export function NotebookSaveStatus({ workspace }: { workspace: NotebookWorkspace }) {
+  const { connection, document, dirty, canSave, saveStatus, saveError } = workspace;
+  if (!connection || !document) return null;
+  const labels = {
+    saved: "Сохранено в Jupyter",
+    pending: "Ожидает сохранения",
+    saving: "Сохраняется в Jupyter…",
+    error: "Ошибка сохранения",
+  };
+  let label = labels[saveStatus];
+  let description = "Изменения ячеек и результаты выполнения автоматически сохраняются в этот файл на сервере Jupyter.";
+  if (document.writable === false) {
+    label = dirty ? "Только чтение · есть изменения" : "Только чтение";
+    description = "Этот файл доступен только для чтения.";
+  } else if (saveStatus === "pending" && !canSave) {
+    label = "Сохранение приостановлено";
+  }
+  return (
+    <footer className="editor-status jupyter-save-status">
+      <span className="jupyter-save-path" title={connection.host + " · " + document.path}>
+        {document.path}
+      </span>
+      <span
+        role="status"
+        data-error={saveStatus === "error" || undefined}
+        title={saveError || description}
+      >
+        {label}
+      </span>
+    </footer>
   );
 }

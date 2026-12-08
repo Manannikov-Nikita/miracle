@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   visualTableErrorMessage,
   type VisualTableResult,
@@ -29,7 +29,10 @@ export function useVisualTableEvaluation(
   offset: number,
   rangeColumns?: string[],
 ) {
-  const key = JSON.stringify([table, offset, rangeColumns]);
+  const key = useMemo(
+    () => JSON.stringify([table, offset, rangeColumns]),
+    [table, offset, rangeColumns],
+  );
   const scope = table.sourceResultSetId ?? "manual";
   const latest = useRef(table);
   latest.current = table;

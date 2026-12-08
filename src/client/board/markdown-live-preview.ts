@@ -1,17 +1,27 @@
-import { EditorState, Text, type ChangeSpec } from "@codemirror/state";
-import { parser, GFM } from "@lezer/markdown";
+import type { MarkdownResult } from "../../shared/markdown-result";
+import {
+  ChangeSet,
+  EditorState,
+  Text,
+  type ChangeSpec,
+} from "@codemirror/state";
+import {
+  parseMarkdownPreview,
+  resultAtMarkdownNode,
+} from "../../shared/markdown-result-blocks";
+export {
+  markdownParser,
+  parseMarkdownPreview,
+} from "../../shared/markdown-result-blocks";
 import type { SyntaxNode, Tree } from "@lezer/common";
 import { defaultUrlTransform } from "react-markdown";
 import { markdownMathRanges, type MarkdownMathRange } from "../markdown-math";
 import {
-  markdownBodySource,
   markdownFrontmatterEnd,
-} from "../markdown-frontmatter";
+  markdownFrontmatterClosed,
+} from "../../shared/markdown-frontmatter";
 
 export const MAX_MARKDOWN_LENGTH = 200000;
-export const markdownParser = parser.configure(GFM);
-export const parseMarkdownPreview = (source: string) =>
-  markdownParser.parse(markdownBodySource(source));
 export type PreviewPart = {
   kind:
     | "hide"
@@ -19,12 +29,14 @@ export type PreviewPart = {
     | "line"
     | "marker"
     | "link"
+    | "result"
     | "table"
     | "rule"
     | "image"
     | "math";
   from: number;
   to: number;
+  result?: MarkdownResult;
   className?: string;
   text?: string;
   href?: string;
@@ -57,6 +69,7 @@ export function planMarkdownPreview(
   source: string,
   active: Set<number>,
   tree: Tree = parseMarkdownPreview(source),
+  allowResults = false,
 ): PreviewPart[] {
   const doc = Text.of(source.split("\n"));
   const parts: PreviewPart[] = [];
@@ -123,6 +136,13 @@ export function planMarkdownPreview(
     }
     if (name === "FencedCode" || name === "CodeBlock" || name === "Table") {
       if (activeNode(node)) return;
+      if (allowResults) {
+        const result = resultAtMarkdownNode(source, node);
+        if (result) {
+          parts.push({ kind: "result", from: node.from, to: node.to, result });
+          return;
+        }
+      }
       if (name === "Table") {
         parts.push({ kind: "table", from: node.from, to: node.to });
       } else {
@@ -327,6 +347,48 @@ export function externalDocumentChange(
     newEnd--;
   }
   return { from, to: oldEnd, insert: after.slice(from, newEnd) };
+}
+
+/** Map a remembered caret through concurrent draft edits or back to the last disk revision. */
+export function mapMarkdownPosition(before: string, after: string, at: number) {
+  const offset = Math.max(0, Math.min(before.length, at));
+  return before === after
+    ? offset
+    : ChangeSet.of(externalDocumentChange(before, after), before.length).mapPos(
+        offset,
+        1,
+      );
+}
+
+export function markdownResultPosition(source: string, caret = source.length) {
+  const metadataEnd = markdownFrontmatterEnd(source);
+  if (
+    metadataEnd === source.length &&
+    metadataEnd &&
+    !markdownFrontmatterClosed(source)
+  )
+    throw new Error(
+      "Закройте метаданные Markdown отдельной строкой --- или ... перед вставкой результата.",
+    );
+  const at = Math.max(metadataEnd, Math.min(source.length, Math.max(0, caret)));
+  let node = parseMarkdownPreview(source).resolveInner(at, -1);
+  while (node.parent && node.parent.name !== "Document") node = node.parent;
+  if (node.name === "FencedCode") {
+    const closed =
+      node.lastChild?.name === "CodeMark" && node.lastChild.from > node.from;
+    return closed ? node.to : node.from;
+  }
+  // These blocks contain Markdown with a different syntax. Keep their source intact.
+  return [
+    "Table",
+    "CodeBlock",
+    "Blockquote",
+    "BulletList",
+    "OrderedList",
+    "HTMLBlock",
+  ].includes(node.name)
+    ? node.to
+    : at;
 }
 
 export const limitMarkdownLength = EditorState.transactionFilter.of(

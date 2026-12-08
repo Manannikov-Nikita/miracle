@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto";
-import type {
-  JupyterCompletion,
-  JupyterCompletionItem,
-  JupyterExecution,
+import { stripVTControlCharacters } from "node:util";
+import {
+  isJupyterKeywordArgument,
+  type JupyterCompletion,
+  type JupyterCompletionItem,
+  type JupyterExecution,
+  type JupyterInspection,
 } from "../shared/jupyter.js";
 import { problem } from "./project-store.js";
 import { JUPYTER_MAX_BYTES, type JupyterTunnel } from "./jupyter-ssh.js";
@@ -121,7 +124,7 @@ export class CellExecution {
 
 interface ShellRequest<T> {
   id: string;
-  type: "execute_request" | "complete_request";
+  type: "execute_request" | "complete_request" | "inspect_request";
   content: Record<string, unknown>;
   timeoutMs: number;
   timeoutMessage: string;
@@ -290,6 +293,23 @@ export function executeRemoteCell(
   });
 }
 
+function boundedMatches(matches: string[]) {
+  const limit = 500;
+  if (matches.length <= limit) return matches;
+  // IPython mixes callable arguments with hundreds of global names. Keep the
+  // kernel's ordering within both groups, including on kernels without metadata.
+  const parameters: string[] = [], others: string[] = [];
+  for (const match of matches) {
+    if (isJupyterKeywordArgument(match)) {
+      parameters.push(match);
+      if (parameters.length === limit) break;
+    } else if (others.length < limit) {
+      others.push(match);
+    }
+  }
+  return parameters.concat(others.slice(0, limit - parameters.length));
+}
+
 function completionItems(metadata: unknown, matches: string[]) {
   if (
     !metadata ||
@@ -325,15 +345,7 @@ function completionItems(metadata: unknown, matches: string[]) {
   return items;
 }
 
-export function completeRemoteCell(
-  tunnel: JupyterTunnel,
-  kernelId: string,
-  code: string,
-  cursorPos: number,
-  session: string,
-  signal: AbortSignal,
-  waitForReady = false,
-): Promise<JupyterCompletion> {
+function kernelCursorPosition(code: string, cursorPos: number) {
   // CodeMirror uses UTF-16 offsets; Jupyter 5.2+ uses Unicode code points.
   if (
     !Number.isInteger(cursorPos) ||
@@ -343,8 +355,20 @@ export function completeRemoteCell(
       /[\uDC00-\uDFFF]/.test(code.charAt(cursorPos)))
   )
     throw problem(400, "Недопустимая позиция курсора.");
+  return Array.from(code.slice(0, cursorPos)).length;
+}
+
+export function completeRemoteCell(
+  tunnel: JupyterTunnel,
+  kernelId: string,
+  code: string,
+  cursorPos: number,
+  session: string,
+  signal: AbortSignal,
+  waitForReady = false,
+): Promise<JupyterCompletion> {
+  const position = kernelCursorPosition(code, cursorPos);
   const points = Array.from(code);
-  const position = Array.from(code.slice(0, cursorPos)).length;
   return requestKernel(tunnel, kernelId, session + "-completion", {
     id: randomUUID(),
     type: "complete_request",
@@ -380,7 +404,7 @@ export function completeRemoteCell(
         end > points.length
       )
         throw problem(422, "Ядро вернуло некорректные подсказки.");
-      const candidates = matches.slice(0, 500) as string[];
+      const candidates = boundedMatches(matches);
       const items = completionItems(message.content?.metadata, candidates);
       return {
         matches: candidates,
@@ -388,6 +412,40 @@ export function completeRemoteCell(
         cursorStart: points.slice(0, start).join("").length,
         cursorEnd: points.slice(0, end).join("").length,
       };
+    },
+  });
+}
+
+export function inspectRemoteCell(
+  tunnel: JupyterTunnel,
+  kernelId: string,
+  code: string,
+  cursorPos: number,
+  session: string,
+  signal: AbortSignal,
+  waitForReady = false,
+): Promise<JupyterInspection> {
+  const position = kernelCursorPosition(code, cursorPos);
+  return requestKernel(tunnel, kernelId, session + "-inspect", {
+    id: randomUUID(),
+    type: "inspect_request",
+    waitForReady,
+    content: { code, cursor_pos: position, detail_level: 0 },
+    signal,
+    timeoutMs: waitForReady ? 23_000 : 8_000,
+    timeoutMessage: "Ядро не успело подготовить подсказку по параметрам.",
+    maxBytes: 2 * 1024 * 1024,
+    receive(message) {
+      if (message.channel !== "shell" || message.header?.msg_type !== "inspect_reply") return;
+      const { status, found, data } = message.content ?? {};
+      if (status !== "ok" || typeof found !== "boolean")
+        throw problem(422, "Ядро вернуло некорректную подсказку по параметрам.");
+      if (!found || !data || typeof data !== "object" || !("text/plain" in data))
+        return { text: null };
+      const plain = data["text/plain"];
+      const text = typeof plain === "string" ? plain :
+        Array.isArray(plain) && plain.every(line => typeof line === "string") ? plain.join("") : "";
+      return { text: stripVTControlCharacters(text).slice(0, 32 * 1024).trim() || null };
     },
   });
 }

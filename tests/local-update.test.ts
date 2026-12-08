@@ -92,6 +92,55 @@ async function installerFixture() {
   return { ...f, payload, probe, registry, install };
 }
 describe("release updater", () => {
+  it("reports the GitHub rate-limit reset and the official release page before any activation", async () => {
+    const f = await fixture();
+    f.fetchRelease.mockResolvedValue(
+      new Response(null, {
+        status: 403,
+        headers: {
+          "x-ratelimit-remaining": "0",
+          "x-ratelimit-reset": "1893456000",
+        },
+      }),
+    );
+    await expect(
+      updateInstallation(
+        {
+          installRoot: f.root,
+          packageRoot: f.packageRoot,
+          currentVersion: f.current,
+          args: ["--to", "0.4.0"],
+        },
+        { fetch: f.fetchRelease, run: f.run, log: f.log },
+      ),
+    ).rejects.toThrow(
+      /metadata.*HTTP 403.*rate limit.*2030-01-01.*github\.com\/Manannikov-Nikita\/miracle\/releases\/tag\/v0\.4\.0/is,
+    );
+    expect(f.run).not.toHaveBeenCalled();
+  });
+  it("explains an installer download denial without assuming a rate limit", async () => {
+    const f = await fixture();
+    const original = f.fetchRelease.getMockImplementation()!;
+    f.fetchRelease.mockImplementation(async (url) =>
+      url.includes("api.github.com")
+        ? original(url)
+        : new Response(null, { status: 403 }),
+    );
+    await expect(
+      updateInstallation(
+        {
+          installRoot: f.root,
+          packageRoot: f.packageRoot,
+          currentVersion: f.current,
+          args: [],
+        },
+        { fetch: f.fetchRelease, run: f.run, log: f.log },
+      ),
+    ).rejects.toThrow(
+      /installer.*HTTP 403.*proxy.*github\.com\/Manannikov-Nikita\/miracle\/releases\/tag\/v0\.4\.0/is,
+    );
+    expect(f.run).not.toHaveBeenCalled();
+  });
   it("checks without writing, launching the installer or accessing project storage", async () => {
     const f = await fixture();
     const before = await readdir(f.root);

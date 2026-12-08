@@ -19,23 +19,41 @@ bin=${MIRACLE_BIN_DIR:-$HOME/.local/bin}
 asset="miracle-$VERSION-$os-$arch.tar.gz"
 temporary=$(mktemp -d "${TMPDIR:-/tmp}/miracle-install.XXXXXXXX")
 trap 'rm -rf "$temporary"' EXIT HUP INT TERM
+download() {
+ name=$1
+ destination=$2
+ printf 'Downloading %s…\n' "$name" >&2
+ meter=--silent
+ if [ -t 2 ] && [ -z "${CI:-}" ] && [ "${TERM:-}" != dumb ]; then meter=--progress-bar; fi
+ if ! status=$(curl "$meter" --show-error --fail --location --retry 3 --proto '=https' --proto-redir '=https' --write-out '%{http_code}' -o "$destination" "$base/$name"); then
+  case "$status" in
+   403|429)
+    printf 'Release download failed for %s (HTTP %s).\n' "$name" "$status" >&2
+    fail "Check network or proxy access to GitHub release assets and retry later. For offline installation, download install.sh, $asset and $asset.sha256 from https://github.com/$REPOSITORY/releases/tag/v$VERSION and run the installer with MIRACLE_ARCHIVE set to the downloaded archive path.";;
+   *) fail "Release download failed for $name. Check the connection and retry.";;
+  esac
+ fi
+}
 if [ -n "${MIRACLE_ARCHIVE:-}" ]; then
  cp "$MIRACLE_ARCHIVE" "$temporary/$asset" || fail 'Could not read manual archive.'
  cp "${MIRACLE_CHECKSUM_FILE:-$MIRACLE_ARCHIVE.sha256}" "$temporary/checksum" || fail 'Manual archive requires its .sha256 file.'
 else
  base="https://github.com/$REPOSITORY/releases/download/v$VERSION"
- curl -fL --retry 3 "$base/$asset" -o "$temporary/$asset" || fail 'Release download failed; existing installation is unchanged.'
- curl -fL --retry 3 "$base/$asset.sha256" -o "$temporary/checksum" || fail 'Checksum download failed; existing installation is unchanged.'
+ download "$asset" "$temporary/$asset"
+ download "$asset.sha256" "$temporary/checksum"
 fi
+printf 'Verifying SHA-256 for %s…\n' "$asset" >&2
 expected=$(awk 'NR==1 {print $1}' "$temporary/checksum")
 case "$expected" in *[!a-fA-F0-9]*|'') fail 'Invalid release checksum.';; esac
 [ "${#expected}" -eq 64 ] || fail 'Invalid release checksum.'
 if command -v sha256sum >/dev/null 2>&1; then actual=$(sha256sum "$temporary/$asset" | awk '{print $1}'); else actual=$(shasum -a 256 "$temporary/$asset" | awk '{print $1}'); fi
 [ "$expected" = "$actual" ] || fail 'Release checksum mismatch; existing installation is unchanged.'
+printf 'Checking and extracting %s…\n' "$asset" >&2
 # Reject traversal and link entries before extraction. Release payloads contain regular files/directories only.
 tar -tzf "$temporary/$asset" > "$temporary/entries" || fail 'Release archive is invalid.'
 awk -v top="miracle-$VERSION-$os-$arch" 'BEGIN{bad=0} /^\// || /(^|\/)\.\.($|\/)/ {bad=1} {if ($0!=top && index($0,top "/")!=1) bad=1} END{exit bad}' "$temporary/entries" || fail 'Unsafe release archive paths.'
 tar -tvzf "$temporary/$asset" | awk 'substr($0,1,1)!="-" && substr($0,1,1)!="d" {bad=1} END{exit bad}' || fail 'Release archive contains unsupported links.'
 tar -xzf "$temporary/$asset" -C "$temporary" || fail 'Release extraction failed; existing installation is unchanged.'
 payload="$temporary/miracle-$VERSION-$os-$arch"
+printf 'Installing Miracle %s…\n' "$VERSION" >&2
 "$payload/runtime/bin/node" "$payload/install.mjs" "$payload" "$root" "$bin" "$@"

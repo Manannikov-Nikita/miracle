@@ -4,6 +4,7 @@ import {
   mergedCell,
   refreshedCellKeys,
   newCell,
+  notebookContentsEqual,
 } from "../src/shared/notebook-cells";
 import type { JupyterCell } from "../src/shared/jupyter";
 
@@ -15,6 +16,21 @@ const markdown: JupyterCell = {
   attachments: { "figure.png": { "image/png": "cG5n" } },
 };
 describe("Jupyter cell commands", () => {
+  it("recognizes the saved notebook returned by Jupyter and detects a competing edit", () => {
+    const cell = { ...newCell(5), source: ["print(1)\n", "print(2)"], metadata: { tags: ["analysis"] } };
+    const written = { cells: [cell], nbformat: 4, nbformat_minor: 5, metadata: { custom: 1 } };
+    const read = {
+      metadata: { custom: 1 }, nbformat_minor: 5, nbformat: 4,
+      cells: [{ ...cell, source: "print(1)\nprint(2)", metadata: { trusted: true, tags: ["analysis"] } }],
+    };
+    expect(notebookContentsEqual(written, read)).toBe(true);
+    for (const edit of [
+      { source: "print(3)" }, { metadata: { tags: ["personal"] } },
+      { execution_count: 7 }, { outputs: [{ output_type: "stream", text: "3" }] },
+    ]) {
+      expect(notebookContentsEqual(written, { ...read, cells: [{ ...read.cells[0], ...edit }] })).toBe(false);
+    }
+  });
   it("roundtrips attachments across code and Markdown without invalid nbformat fields", () => {
     const code = asCellType(markdown, "code");
     expect(code).not.toHaveProperty("attachments");

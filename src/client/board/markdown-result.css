@@ -1,0 +1,57 @@
+.md-result {
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0.5em 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  overflow: hidden;
+  white-space: normal;
+  font: 13px/1.4 var(--font-sans, sans-serif);
+}
+.md-result-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.md-result-toolbar strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+.md-result-toolbar small {
+  color: var(--muted);
+  margin-right: auto;
+}
+.md-result-toolbar button[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--hover);
+}
+.md-result-body {
+  height: clamp(200px, 30vh, 360px);
+  min-width: 0;
+  overflow: hidden;
+  position: relative;
+}
+.md-result-settings {
+  container-type: inline-size;
+  min-width: 0;
+  max-height: 360px;
+  overflow: auto;
+  padding: 10px;
+}
+.md-result-settings .board-chart-settings {
+  max-width: 32rem;
+}
+.md-result-settings .board-legend-positions {
+  max-width: 17rem;
+}
+@container (max-width: 245px) {
+  .md-result-settings .board-legend-positions {
+    grid-template-columns: repeat(4, minmax(0, 2rem));
+  }
+  .md-result-settings .board-chart-metric {
+    flex-wrap: wrap;
+  }
+}

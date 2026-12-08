@@ -5,10 +5,12 @@ import { createPortal } from "react-dom";
 export function WorkspaceDocumentBody({
   host,
   active,
+  windowId,
   children,
 }: {
   host: HTMLElement | null;
   active: boolean;
+  windowId?: string;
   children: ReactNode;
 }) {
   const [mount] = useState(() => {
@@ -32,9 +34,11 @@ export function WorkspaceDocumentBody({
     }
   }, [mount, host]);
   useLayoutEffect(() => {
+    if (windowId) mount.dataset.agentWindow = windowId;
+    else delete mount.dataset.agentWindow;
     mount.hidden = !active;
     mount.inert = !active;
-  }, [mount, active]);
+  }, [mount, active, windowId]);
   useLayoutEffect(() => () => mount.remove(), [mount]);
   return createPortal(children, mount);
 }

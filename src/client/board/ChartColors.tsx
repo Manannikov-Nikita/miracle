@@ -18,7 +18,7 @@ import {
   chartSeriesColor,
   chartSeriesColorKey,
 } from "../../shared/chart-appearance";
-import { api } from "../api";
+import { acquireTableSnapshot } from "./tableSnapshot";
 import { Select } from "../components/Select";
 import { chartSeries } from "./model";
 import ColorPicker from "../colors/ColorPicker";
@@ -170,23 +170,24 @@ export default function ChartColors({
   useEffect(() => {
     if (!needsRows || !result.id || snapshot?.id === result.id) return;
     const resultId = result.id;
-    const controller = new AbortController();
+    const read = acquireTableSnapshot(resultId, "chart");
+    let active = true;
     setError(undefined);
-    api<{ rows: Cell[][] }>(
-      `/api/result-sets/${encodeURIComponent(result.id)}/chart`,
-      { signal: controller.signal },
-    )
+    read.promise
       .then(({ rows }) => {
-        if (!controller.signal.aborted) setSnapshot({ id: resultId, rows });
+        if (active) setSnapshot({ id: resultId, rows });
       })
       .catch((cause: unknown) => {
-        if (!controller.signal.aborted)
+        if (active)
           setError({
             id: resultId,
             message: cause instanceof Error ? cause.message : String(cause),
           });
       });
-    return () => controller.abort();
+    return () => {
+      active = false;
+      read.release();
+    };
   }, [needsRows, result.id, snapshot?.id, retry]);
   const prepared = useMemo(() => {
     if (preparedSeries !== undefined) return { series: preparedSeries };

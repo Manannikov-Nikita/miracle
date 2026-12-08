@@ -272,8 +272,34 @@ exec "$MIRACLE_INSTALL_ROOT/versions/$miracle_version/runtime/bin/node" "$MIRACL
   const pointer = join(root, `.current-version-${process.pid}`);
   await writeFile(pointer, version + "\n", { mode: 0o600 });
   await rename(pointer, join(root, "current-version"));
+  if (process.stdout.isTTY && process.env.TERM !== "dumb" && !process.env.CI) {
+    // The three stepped bars follow the mark on the Miracle app icon.
+    const mark = [
+      "      ████",
+      "     ████   ▓▓▓▓",
+      "    ████   ▓▓▓▓   ▒▒▒▒",
+      "   ████   ▓▓▓▓   ▒▒▒▒",
+      "  ████   ▓▓▓▓",
+      " ████",
+    ].join("\n");
+    console.log(
+      process.env.NO_COLOR === undefined
+        ? `\x1b[38;2;161;201;185m${mark}\x1b[0m\n`
+        : mark + "\n",
+    );
+  }
   console.log(
-    `Miracle ${version} installed.\nCommand: ${join(bin, "miracle")}\nNew project data: .miracle in the current project directory`,
+    `Miracle ${version} installed.
+Command: ${join(bin, "miracle")}
+
+From your project directory:
+  miracle open            Open the workspace in your browser
+  miracle status          Show its address and status
+  miracle stop            Stop this project
+  miracle update --check  Check for a newer release
+  miracle --help          List all commands and options
+
+New project data: .miracle in the current project directory`,
   );
   for (const [dataDir, port] of legacyWorkspaces) {
     console.log(

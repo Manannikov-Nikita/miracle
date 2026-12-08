@@ -1,6 +1,7 @@
 import { useContext, useLayoutEffect, useState, type RefObject } from "react";
 
 import { CanvasChartDetailContext } from "./board-chart-overview";
+import { afterCameraMove } from "./after-camera-move";
 
 type Watcher = {
   observer: IntersectionObserver;
@@ -31,34 +32,42 @@ function watch(
   }
   watcher.targets.set(element, change);
   watcher.observer.observe(element);
-  return () => {
-    watcher.targets.delete(element);
-    watcher.observer.unobserve(element);
-    if (!watcher.targets.size) {
-      watcher.observer.disconnect();
-      canvases.delete(root);
-    }
+  return {
+    recheck() {
+      watcher.observer.unobserve(element);
+      watcher.observer.observe(element);
+    },
+    stop() {
+      watcher.targets.delete(element);
+      watcher.observer.unobserve(element);
+      if (!watcher.targets.size) {
+        watcher.observer.disconnect();
+        canvases.delete(root);
+      }
+    },
   };
 }
 
-export function useCanvasChartViewport(
+export function useCanvasCardViewport(
   content: RefObject<HTMLDivElement | null>,
-  sharedCanvasChart: boolean,
+  surface: "chart" | "table" | "editor" | undefined,
   eager: boolean,
   scope: string,
 ) {
   const detail = useContext(CanvasChartDetailContext);
-  const restore = detail.phase === "restore" ? detail : undefined;
+  const chart = surface === "chart";
+  const restore = chart && detail.phase === "restore" ? detail : undefined;
   const [promoted, setPromoted] = useState<typeof detail>();
   const [visitedScope, setVisitedScope] = useState<string | null>(
     eager ? scope : null,
   );
+  // Tables and editors keep their mounted grid, draft, focus and scroll after
+  // the first visit. Only charts need subsequent visibility or zoom changes.
+  const observe = chart || (!!surface && !eager && visitedScope !== scope);
   useLayoutEffect(() => {
     const body = content.current;
-    if (!sharedCanvasChart) {
-      body?.removeAttribute("data-chart-away");
-      return;
-    }
+    if (!chart) body?.removeAttribute("data-chart-away");
+    if (!observe) return;
     const root = body?.closest(".react-flow");
     if (!body || !root || typeof IntersectionObserver !== "function") {
       setVisitedScope(scope);
@@ -67,27 +76,43 @@ export function useCanvasChartViewport(
     }
     // Re-observe after a zoom-in. Last frame's intersection can belong to the
     // fit-to-board camera and would promote every previously visible chart.
-    return watch(root, body, (near) => {
-      body.toggleAttribute("data-chart-away", !near);
-      if (near) {
-        setVisitedScope(scope);
-        if (restore) setPromoted(restore);
+    const viewport = surface === "editor" ? body.closest(".react-flow__viewport") : null;
+    let cancelWait: (() => void) | undefined;
+    const subscription = watch(root, body, (near) => {
+      if (chart) body.toggleAttribute("data-chart-away", !near);
+      if (!near) {
+        cancelWait?.();
+        cancelWait = undefined;
+        return;
       }
+      if (viewport?.classList.contains("board-camera-moving")) {
+        // A fast pan can cross many editors. Recheck the final geometry
+        // before mounting one, including when its tab was hidden mid-gesture.
+        cancelWait ??= afterCameraMove(viewport, () => {
+          cancelWait = undefined;
+          subscription.recheck();
+        });
+        return;
+      }
+      setVisitedScope(scope);
+      if (restore) setPromoted(restore);
     });
-  }, [content, scope, sharedCanvasChart, restore]);
+    return () => {
+      cancelWait?.();
+      subscription.stop();
+    };
+  }, [content, scope, surface, chart, observe, restore]);
   useLayoutEffect(() => {
     if (eager) setVisitedScope(scope);
   }, [eager, scope]);
-  // An offscreen visit never unmounts a running chart, drops hidden series,
-  // repeats its snapshot request, or changes the active keyboard/legend target.
   return {
     mount:
-      !sharedCanvasChart ||
+      !surface ||
       eager ||
       visitedScope === scope ||
       typeof IntersectionObserver !== "function",
     overview:
-      sharedCanvasChart &&
+      chart &&
       (detail.phase === "overview" ||
         (detail.phase === "restore" &&
           typeof IntersectionObserver === "function" &&

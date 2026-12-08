@@ -361,6 +361,20 @@ describe("project Git controls", () => {
     );
   });
 
+  it("shares the active read when focus and visibility events arrive together", async () => {
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const request = deferred<GitStatus>();
+    nextStatus = request.promise;
+    await render();
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(api).toHaveBeenCalledTimes(1);
+    await act(async () => request.resolve(fixture({ branch: "ready" })));
+    expect(button("Git проекта").title).toContain("ready");
+  });
+
   it("polls only while the document is visible and refreshes on focus", async () => {
     vi.useFakeTimers();
     const visibility = vi

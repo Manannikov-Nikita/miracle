@@ -523,3 +523,112 @@ it.each([
     expect(editor.state.doc.toString()).toBe("x = 1\ny = 2");
   },
 );
+
+it("inserts an IPython keyword parameter over the complete name and keeps its existing value", async () => {
+  const value = "report(quaity=12)";
+  const cursor = value.indexOf("ity");
+  await render({
+    value,
+    onComplete: async () => ({
+      matches: ["quarter", "quantity="], cursorStart: value.indexOf("qua"), cursorEnd: cursor,
+      items: [{ text: "quantity=", type: "param" }],
+    }),
+  });
+  const editor = view();
+  editor.focus();
+  editor.dispatch({ selection: { anchor: cursor } });
+  startCompletion(editor);
+  await vi.waitFor(() => expect(selectedCompletion(editor.state)?.label).toBe("quantity="));
+  expect(selectedCompletion(editor.state)?.detail).toBe("параметр");
+  await new Promise(resolve => setTimeout(resolve, 90));
+  expect(acceptCompletion(editor)).toBe(true);
+  expect(editor.state.doc.toString()).toBe("report(quantity=12)");
+  expect(editor.state.selection.main.head).toBe("report(quantity=".length);
+});
+
+it("shows kernel parameters automatically and updates the active parameter locally for positional and named arguments", async () => {
+  const inspect = vi.fn(async () => ({
+    text: "Signature: sales.report(\n    region,\n    quantity: int = 1,\n    *,\n    currency='RUB',\n)\nDocstring: Build a report.",
+  }));
+  await render({ value: "sales.report", onInspect: inspect, onCommandMode: vi.fn() });
+  const editor = view();
+  editor.focus();
+  editor.dispatch({ selection: { anchor: 12 } });
+  type(editor, "(");
+  const tip = () => document.querySelector(".miracle-python-signature");
+  await vi.waitFor(() => expect(tip()?.querySelector("strong")?.textContent).toBe("region"));
+  expect(inspect).toHaveBeenCalledWith("sales.report", 12, false, expect.any(AbortSignal));
+  type(editor, "[1, 2], ");
+  await vi.waitFor(() => expect(tip()?.querySelector("strong")?.textContent).toBe("quantity: int = 1"));
+  type(editor, "currency=");
+  await vi.waitFor(() => expect(tip()?.querySelector("strong")?.textContent).toBe("currency='RUB'"));
+  expect(inspect).toHaveBeenCalledTimes(1);
+  key(editor, "Escape");
+  await vi.waitFor(() => expect(tip()).toBeNull());
+  expect(props.onCommandMode).not.toHaveBeenCalled();
+  key(editor, "Tab", { shiftKey: true });
+  await vi.waitFor(() => expect(tip()?.textContent).toContain("sales.report(region, quantity: int = 1, *, currency='RUB')"));
+  expect(inspect).toHaveBeenLastCalledWith("sales.report", 12, true, expect.any(AbortSignal));
+  editor.dispatch({ selection: { anchor: editor.state.doc.length } });
+  await vi.waitFor(() => expect(tip()).toBeNull());
+});
+
+it("uses the innermost call, restores the outer one and drops a late response from a closed call", async () => {
+  const delayed = Promise.withResolvers<{ text: string }>();
+  const inspect = vi.fn(async (callee: string) => callee === "inner"
+    ? delayed.promise : { text: "Signature: outer(a, b)" });
+  await render({ value: "outer(1, inner())", onInspect: inspect });
+  const editor = view();
+  editor.focus();
+  editor.dispatch({ selection: { anchor: 15 } });
+  await vi.waitFor(() => expect(inspect).toHaveBeenCalledTimes(1));
+  editor.dispatch({ selection: { anchor: 16 } });
+  const tip = () => document.querySelector(".miracle-python-signature");
+  await vi.waitFor(() => expect(tip()?.querySelector("strong")?.textContent).toBe("b"));
+  delayed.resolve({ text: "Signature: inner(wrong)" });
+  await Promise.resolve();
+  expect(tip()?.textContent).toBe("outer(a, b)");
+  await render({ kernelGeneration: 1 });
+  await vi.waitFor(() => expect(tip()).toBeNull());
+});
+
+it.each([
+  ["def add(x, y: int = 2):\n    return x + y\nadd(1, )", "y: int = 2", "add(x, y: int = 2)"],
+  ["class Basket:\n    def __init__(self, /, size=1, *, color='blue'): pass\nBasket(color=)", "color='blue'", "Basket(size=1, *, color='blue')"],
+])("shows the current cell's unexecuted definition without requesting a kernel signature", async (value, active, expected) => {
+  const inspect = vi.fn(async () => null);
+  await render({ value, onInspect: inspect });
+  const editor = view();
+  editor.focus();
+  editor.dispatch({ selection: { anchor: value.length - 1 } });
+  const tip = () => document.querySelector(".miracle-python-signature");
+  await vi.waitFor(() => expect(tip()?.querySelector("strong")?.textContent).toBe(active));
+  expect(tip()?.textContent).toBe(expected);
+  expect(inspect).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["Basket(", "Init signature: Basket(size=1, *, color='blue')", "size=1"],
+  ["echo(", "Docstring:\nprint(value, ..., sep=' ', end='\\n', file=sys.stdout, flush=False)\nPrint objects.", "value"],
+  ["range(1, 3, ", "Init signature: range(self, /, *args, **kwargs)\nDocstring:\nrange(stop) -> range object\nrange(start, stop[, step]) -> range object", "[step]"],
+])("recognizes builtin or constructor signatures for %s", async (value, text, active) => {
+  await render({ value, onInspect: async () => ({ text }) });
+  const editor = view();
+  editor.focus();
+  editor.dispatch({ selection: { anchor: value.length } });
+  await vi.waitFor(() => expect(document.querySelector(".miracle-python-signature strong")?.textContent).toBe(active));
+});
+
+it.each(["# sales(", 'value = "sales(', "def sales(", "class Basket(", "factory().method("])(
+  "leaves Shift+Tab to indentation outside an inspectable call: %s", async value => {
+    const inspect = vi.fn(async () => null);
+    await render({ value, onInspect: inspect });
+    const editor = view();
+    editor.focus();
+    editor.dispatch({ selection: { anchor: value.length } });
+    key(editor, "Tab", { shiftKey: true });
+    await new Promise(resolve => setTimeout(resolve, 180));
+    expect(inspect).not.toHaveBeenCalled();
+    expect(document.querySelector(".miracle-python-signature")).toBeNull();
+  },
+);

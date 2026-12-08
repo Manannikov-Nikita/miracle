@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   flexRender,
@@ -25,7 +25,7 @@ export function cellText(value: Cell | undefined): string {
   if (typeof value === "object") return JSON.stringify(value);
   return String(value);
 }
-export default function ResultTable({
+function ResultTable({
   result,
   actionsTarget,
   onNotify,
@@ -328,3 +328,5 @@ export default function ResultTable({
     </div>
   );
 }
+
+export default memo(ResultTable);

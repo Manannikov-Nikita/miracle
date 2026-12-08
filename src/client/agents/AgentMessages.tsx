@@ -1,15 +1,21 @@
-import { useId, useState } from "react";
-import Markdown from "react-markdown";
+import { memo, useId, useState, type ReactNode } from "react";
+import Markdown, { defaultUrlTransform, type Components } from "react-markdown";
 import { markdownRemarkPlugins, markdownRehypePlugins } from "../markdown-math";
 import "katex/dist/katex.min.css";
 import { CaretRight, ShieldCheck } from "@phosphor-icons/react";
-import type { AgentMessage } from "../../shared/agents";
+import type { AgentMessage, AgentNotebookReference } from "../../shared/agents";
+import {
+  parseAgentObjectLink,
+  type AgentObjectLink,
+} from "../../shared/agent-object-link";
 import type { AgentChatState } from "./useAgentChat";
 import AgentActivity from "./AgentActivity";
 import { transcriptTurns } from "./agent-transcript";
 import { AgentContextChips } from "./AgentFileMentions";
 import AgentMessageImages from "./AgentMessageImages";
 import AgentQuestion from "./AgentQuestion";
+import AgentWalkthrough from "./AgentWalkthrough";
+import { openAgentObjectLink } from "./AgentWindowBridge";
 
 function MessageReferences({ context }: { context: unknown }) {
   if (!context || typeof context !== "object") return null;
@@ -22,6 +28,15 @@ function MessageReferences({ context }: { context: unknown }) {
     typeof target.path === "string"
       ? target.path
       : undefined;
+  const cell = target && typeof target === "object" && "cell" in target ? target.cell : undefined;
+  const notebookCell = cell && typeof cell === "object" && "id" in cell && typeof cell.id === "string" &&
+    "index" in cell && typeof cell.index === "number" && Number.isSafeInteger(cell.index) && cell.index >= 0
+    ? { id: cell.id, index: cell.index } : undefined;
+  const notebooks = Array.isArray(value.jupyterNotebooks) ? value.jupyterNotebooks.filter(
+    (ref): ref is AgentNotebookReference => ref && typeof ref.connectionId === "string" && typeof ref.path === "string",
+  ) : [];
+  const pinnedActive = notebooks.some((ref) => ref.path === notebookPath && target && typeof target === "object" &&
+    "connectionId" in target && ref.connectionId === target.connectionId);
   const filePaths = Array.isArray(value.filePaths)
     ? value.filePaths.filter((path): path is string => typeof path === "string")
     : [];
@@ -52,7 +67,9 @@ function MessageReferences({ context }: { context: unknown }) {
       : undefined;
   return (
     <AgentContextChips
-      notebookPath={notebookPath}
+      notebookPath={pinnedActive ? undefined : notebookPath}
+      notebooks={notebooks}
+      notebookCell={notebookCell}
       filePaths={filePaths}
       boardNodes={boardNodes}
       boardEdges={boardEdges}
@@ -61,26 +78,80 @@ function MessageReferences({ context }: { context: unknown }) {
   );
 }
 
-function MessageContent({ content }: { content: string }) {
+function ObjectLink({
+  target,
+  children,
+}: {
+  target: AgentObjectLink;
+  children: ReactNode;
+}) {
+  const [error, setError] = useState("");
+  const errorId = useId();
+  async function open() {
+    setError("");
+    try {
+      await openAgentObjectLink(target);
+    } catch (reason) {
+      if (reason instanceof Error && reason.name === "AbortError") return;
+      setError(
+        reason instanceof Error && reason.message
+          ? reason.message
+          : "Не удалось открыть объект.",
+      );
+    }
+  }
+  return (
+    <>
+      <button
+        type="button"
+        role="link"
+        className="agent-object-link"
+        aria-describedby={error ? errorId : undefined}
+        onClick={open}
+      >
+        {children}
+      </button>
+      {error && (
+        <span id={errorId} role="status" className="agent-object-link-error">
+          {error}
+        </span>
+      )}
+    </>
+  );
+}
+
+const messageComponents: Components = {
+  img: ({ alt }) => <span>{alt || "Изображение"}</span>,
+  a: ({ children, href = "" }) => {
+    const target = parseAgentObjectLink(href);
+    if (target)
+      return <ObjectLink key={href} target={target}>{children}</ObjectLink>;
+    const safeHref = defaultUrlTransform(href);
+    if (!safeHref) return <>{children}</>;
+    return (
+      <a href={safeHref} target="_blank" rel="noopener noreferrer">
+        {children}
+      </a>
+    );
+  },
+};
+
+const MessageContent = memo(function MessageContent({ content }: { content: string }) {
   return (
     <div className="agent-markdown">
       <Markdown
         remarkPlugins={markdownRemarkPlugins}
         rehypePlugins={markdownRehypePlugins}
-        components={{
-          img: ({ alt }) => <span>{alt || "Изображение"}</span>,
-          a: ({ children, href }) => (
-            <a href={href} target="_blank" rel="noopener noreferrer">
-              {children}
-            </a>
-          ),
-        }}
+        urlTransform={(url, key, node) =>
+          node.tagName === "a" && key === "href" ? url : defaultUrlTransform(url)
+        }
+        components={messageComponents}
       >
         {content}
       </Markdown>
     </div>
   );
-}
+});
 
 function SteerReceipt({ value }: { value: unknown }) {
   if (!value) return null;
@@ -276,6 +347,8 @@ export default function AgentMessages({ state }: { state: AgentChatState }) {
             data-turn-id={group.id}
           >
             {visibleMessages.map((message) => {
+              if (message.role === "walkthrough" && message.details?.walkthrough)
+                return <AgentWalkthrough key={message.id} message={message} state={state} />;
               if (message.role === "question")
                 return (
                   <AgentQuestion

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import Editor from "@monaco-editor/react";
-import * as monaco from "monaco-editor/editor/editor.api.js";
+import { deferredDocument } from "./DeferredContent";
+import { DeferredEditor as Editor, loadedMonaco } from "./DeferredEditor";
+import type * as Monaco from "monaco-editor/editor/editor.api.js";
 import { FloppyDisk } from "@phosphor-icons/react";
 import { ensureFileLanguage } from "../file-highlighting";
 import {
@@ -9,9 +10,7 @@ import {
   type ProjectFileDraft,
 } from "../project-file-drafts";
 import { IconButton, Spinner } from "./UI";
-import MarkdownEditor, {
-  type MarkdownEditorSnapshot,
-} from "../board/MarkdownEditor";
+import type { MarkdownEditorSnapshot } from "../board/MarkdownEditor";
 import { MAX_PROJECT_FILE_BYTES } from "../../shared/project-files";
 import "./project-text-editor.css";
 import {
@@ -21,10 +20,10 @@ import {
 } from "../agents/useAgentWork";
 import { useProjectSync } from "../agents/ProjectSync";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
-import {
-  resolveSearchMatch,
-  type TextSearchRevealRequest,
-} from "../../shared/workspace-search";
+import type { TextSearchRevealRequest } from "../../shared/workspace-search";
+import { revealMonacoText } from "./text-editor-reveal";
+
+const MarkdownEditor = deferredDocument(() => import("../board/MarkdownEditor").then(module => module.default));
 
 export default function ProjectTextEditor({
   workspaceId,
@@ -37,6 +36,9 @@ export default function ProjectTextEditor({
   revealRequest,
   onRevealComplete,
   markdownSnapshots,
+  onInsertionCaret,
+  resultReveal,
+  onResultRevealed,
 }: {
   workspaceId: string;
   file: ProjectFileDraft;
@@ -48,6 +50,9 @@ export default function ProjectTextEditor({
   revealRequest?: TextSearchRevealRequest;
   onRevealComplete?: (requestId: string, found: boolean) => void;
   markdownSnapshots?: Map<string, MarkdownEditorSnapshot>;
+  onInsertionCaret?: (position: number) => void;
+  resultReveal?: {position: number};
+  onResultRevealed?: () => void;
 }) {
   const project = useProjectSync();
   const work = useAgentWork(
@@ -74,13 +79,14 @@ export default function ProjectTextEditor({
   const modelLanguage = ready ? language : "plaintext";
   const [cursor, setCursor] = useState({ lineNumber: 1, column: 1 });
   const [editor, setEditor] =
-    useState<monaco.editor.IStandaloneCodeEditor | null>(null);
+    useState<Monaco.editor.IStandaloneCodeEditor | null>(null);
   const syncModel = useRef<
-    (editor: monaco.editor.IStandaloneCodeEditor) => void
+    (editor: Monaco.editor.IStandaloneCodeEditor) => void
   >(() => {});
   syncModel.current = (editor) => {
     const model = editor.getModel();
-    if (!model) return;
+    const monaco = loadedMonaco();
+    if (!model || !monaco) return;
     monaco.editor.setModelLanguage(model, modelLanguage);
     if (model.getValue() === file.content) return;
     applyingDraft.current = true;
@@ -99,7 +105,9 @@ export default function ProjectTextEditor({
   const revealedRequest = useRef<string | null>(null);
   useEffect(() => {
     const model = editor?.getModel();
+    const monaco = loadedMonaco();
     if (
+      !monaco ||
       isMarkdown ||
       !editor ||
       !model ||
@@ -109,24 +117,8 @@ export default function ProjectTextEditor({
     )
       return;
     revealedRequest.current = revealRequest.requestId;
-    const match = revealRequest.match;
-    const range = match
-      ? resolveSearchMatch(model.getValue(), match)
-      : undefined;
-    if (range) {
-      const start = model.getPositionAt(range.start),
-        end = model.getPositionAt(range.end);
-      const selection = new monaco.Range(
-        start.lineNumber,
-        start.column,
-        end.lineNumber,
-        end.column,
-      );
-      editor.setSelection(selection);
-      editor.revealRangeInCenter(selection);
-    }
-    editor.focus();
-    onRevealComplete?.(revealRequest.requestId, !match || Boolean(range));
+    const found = revealMonacoText(editor, revealRequest);
+    onRevealComplete?.(revealRequest.requestId, found);
   }, [
     editor,
     isMarkdown,
@@ -159,7 +151,7 @@ export default function ProjectTextEditor({
     let mounted = true;
     void ensureFileLanguage().then(() => {
       if (mounted) setReady(true);
-    });
+    }).catch(() => { /* Keep the editable plaintext model if tokenizers are unavailable. */ });
     return () => {
       mounted = false;
     };
@@ -203,6 +195,10 @@ export default function ProjectTextEditor({
               ariaLabel={`Редактор файла ${file.path}`}
               onSave={saveFile}
               onCursorChange={setCursor}
+              onInsertionCaret={onInsertionCaret}
+              resultReveal={resultReveal}
+              onResultRevealed={onResultRevealed}
+              allowResultEmbeds
               maxLength={MAX_PROJECT_FILE_BYTES}
               revealRequest={revealRequest}
               onRevealComplete={onRevealComplete}
@@ -223,7 +219,7 @@ export default function ProjectTextEditor({
             onChange={(value) => change(value ?? "")}
             saveViewState
             keepCurrentModel
-            onMount={(editor) => {
+            onMount={(editor, monaco) => {
               syncModel.current(editor);
               setEditor(editor);
               const saveAction = editor.addAction({

@@ -252,6 +252,7 @@ it.each([
       `miracle:view:${workspaceId}`,
       JSON.stringify({ paneMode, explorer: null, focusedPane: kind }),
     );
+    localStorage.setItem(`miracle:selected-${kind}:${workspaceId}`, second.id);
     const host = document.createElement("div");
     document.body.append(host);
     let root = createRoot(host);
@@ -294,6 +295,8 @@ it.each([
 
     try {
       await act(async () => root.render(createElement(App)));
+      await act(() => vi.dynamicImportSettled());
+      expect(canvas(second.id)).toBeDefined();
       const chooser = [
         ...host.querySelectorAll<HTMLButtonElement>("button"),
       ].find(

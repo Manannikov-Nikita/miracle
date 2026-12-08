@@ -415,6 +415,9 @@ export class ProjectStore {
     const r = this.db.query("SELECT * FROM agent_profiles WHERE id=?1", [id])
       .rows[0];
     if (!r) throw problem(404, "Профиль агента не найден");
+    return this.profileRow(r);
+  }
+  private profileRow(r: Record<string, any>): AgentProfile {
     const profile = {
       id: r.id,
       name: r.name,
@@ -428,8 +431,8 @@ export class ProjectStore {
   }
   profiles(): AgentProfile[] {
     return this.db
-      .query("SELECT id FROM agent_profiles ORDER BY created_at")
-      .rows.map((r) => this.profile(r.id));
+      .query("SELECT * FROM agent_profiles ORDER BY created_at")
+      .rows.map((row) => this.profileRow(row));
   }
   trustProfile(id: string): AgentProfile {
     const p = this.profile(id);
@@ -489,6 +492,9 @@ export class ProjectStore {
     const r = this.db.query("SELECT * FROM agent_chats WHERE id=?1", [id])
       .rows[0];
     if (!r) throw problem(404, "Чат не найден");
+    return this.chatRow(r);
+  }
+  private chatRow(r: Record<string, any>): AgentChat {
     return {
       id: r.id,
       title: r.title,
@@ -508,8 +514,8 @@ export class ProjectStore {
   }
   chats(): AgentChat[] {
     return this.db
-      .query("SELECT id FROM agent_chats ORDER BY updated_at DESC")
-      .rows.map((r) => this.chat(r.id));
+      .query("SELECT * FROM agent_chats ORDER BY updated_at DESC")
+      .rows.map((row) => this.chatRow(row));
   }
   createChat(input: unknown): AgentChat {
     const b = z
@@ -602,6 +608,9 @@ export class ProjectStore {
     const r = this.db.query("SELECT * FROM agent_turns WHERE id=?1", [id])
       .rows[0];
     if (!r) throw problem(404, "Задача не найдена");
+    return this.turnRow(r);
+  }
+  private turnRow(r: Record<string, any>): AgentTurn {
     return {
       id: r.id,
       chatId: r.chat_id,
@@ -666,9 +675,26 @@ export class ProjectStore {
         createdAt: r.created_at,
       }));
     const turns = this.db
-      .query("SELECT id FROM agent_turns WHERE chat_id=?1 ORDER BY rowid", [id])
-      .rows.map((r) => this.turn(r.id));
+      .query("SELECT * FROM agent_turns WHERE chat_id=?1 ORDER BY rowid", [id])
+      .rows.map((row) => this.turnRow(row));
     return { chat, messages, turns };
+  }
+  *contextHistory(
+    chatId: string,
+    sessionKey: string,
+  ): Generator<AgentContextSnapshot> {
+    const records = this.db.sqlite
+      .prepare(
+        `SELECT json_extract(details_json,'$.contextUsage') AS usage,
+              json_extract(details_json,'$.contextCheckpoint.sessionKey') AS session
+       FROM agent_messages WHERE chat_id=? AND role='user'
+       AND json_type(details_json,'$.contextUsage') IS NOT NULL ORDER BY rowid DESC`,
+      )
+      .iterate(chatId);
+    for (const row of records) {
+      if (!row.usage || (row.session && row.session !== sessionKey)) break;
+      yield JSON.parse(String(row.usage));
+    }
   }
   setContextUsage(
     chatId: string,

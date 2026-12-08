@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import "./helpers/preload-monaco";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setImmediate as yieldIO } from "node:timers/promises";
 import { act, createElement, type ComponentProps } from "react";
@@ -170,7 +171,6 @@ describe("chart source SQL tabs", () => {
       onSourceConsumed: vi.fn(),
       onSavedConsumed: vi.fn(),
       onQueriesChanged: vi.fn(),
-      onResult: vi.fn(),
       onNotify: vi.fn(),
       onOpenConnections: vi.fn(),
       onMaximize: vi.fn(),
@@ -1020,6 +1020,30 @@ describe("chart source SQL tabs", () => {
       await clickResultLayout("Развернуть результат");
       expect(panelLayout()).toEqual({ editor: 0, results: 100 });
     });
+  });
+  it("restores the latest SQL panel sizes after visiting a Markdown tab", async () => {
+    await withMeasuredPanels(async () => {
+      await render();
+      await clickResultLayout("Развернуть результат");
+      await openProjectFile("notes.md", "# Notes");
+      await clickTab("query_1.sql");
+      expect(panelLayout()).toEqual({ editor: 0, results: 100 });
+    });
+  });
+  it("uses the current project's own SQL panel sizes", async () => {
+    localStorage.setItem(
+      "miracle:editor-layout:source-tab-test",
+      JSON.stringify({ editor: 70, results: 30 }),
+    );
+    localStorage.setItem(
+      "miracle:editor-layout:another-project",
+      JSON.stringify({ editor: 35, results: 65 }),
+    );
+    await render();
+    expect(panelLayout()).toEqual({ editor: 70, results: 30 });
+    props = { ...props, workspaceId: "another-project" };
+    await render();
+    expect(panelLayout()).toEqual({ editor: 35, results: 65 });
   });
   const projectFile = (path: string, content = "# Notes") => ({
     path,
@@ -2919,6 +2943,43 @@ describe("chart source SQL tabs", () => {
         expect(container.textContent).toContain("Ваш черновик сохранён");
     },
   );
+  it.each(["before", "after"])(
+    "refreshes restored Markdown once when the event stream opens %s the file subscription",
+    async (timing) => {
+      await openProjectFile("clean.md", "# Old");
+      await openProjectFile("draft.md", "# Old");
+      await editSql("# My draft");
+      await act(async () => root.unmount());
+      root = createRoot(container);
+      props.fileToOpen = null;
+
+      const reads: string[] = [];
+      const updated = "# Fresh\n\n| Result |\n| --- |\n| 42 |";
+      const backend = vi.mocked(fetch).getMockImplementation()!;
+      vi.mocked(fetch).mockImplementation(async (url, options) => {
+        if (String(url).startsWith("/api/project/file?")) {
+          const path = new URL(String(url), "http://localhost").searchParams.get("path")!;
+          reads.push(path);
+          return Response.json({ ...projectFile(path, updated), revision: "disk-v2" });
+        }
+        return backend(url, options);
+      });
+      const sync = new ProjectSync();
+      if (timing === "before") sync.rehydrate();
+      await renderPane(sync);
+      await readyEditor();
+      if (timing === "after") await act(async () => sync.rehydrate());
+
+      expect(editorValue()).toBe("# My draft");
+      await clickTab("clean.md");
+      expect(editorValue()).toBe(updated);
+      expect(reads.sort()).toEqual(["clean.md", "draft.md"]);
+      expect(projectDrafts().find((file) => file.path === "draft.md")).toMatchObject({
+        content: "# My draft", savedContent: "# Old", revision: "disk-v1",
+      });
+    },
+  );
+
   it.each(["clean", "dirty", "removed"])(
     "refreshes native files after a Git branch switch and preserves %s drafts",
     async (state) => {

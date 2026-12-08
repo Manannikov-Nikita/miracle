@@ -264,7 +264,6 @@ describe("board clipboard", () => {
           createElement(ResultCanvasActions, {
             result,
             disabled: false,
-            onBoardFallback() {},
             onNotify: notify,
           }),
         ),
