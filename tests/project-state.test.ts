@@ -356,7 +356,7 @@ it("migrates existing chats with manual approvals and preserves the preference o
   // Recreate the actual version-four shape, including removal of later SQL
   // ownership storage and per-chat model settings.
   db.sqlite.exec(
-    "DROP TABLE IF EXISTS project_documents; DROP TABLE IF EXISTS agent_query_runs; DROP TABLE IF EXISTS agent_images; PRAGMA user_version=4",
+    "DROP TABLE markdown_result_refs; DROP TABLE connection_metadata_pages; DROP TABLE IF EXISTS project_documents; DROP TABLE IF EXISTS agent_query_runs; DROP TABLE IF EXISTS agent_images; PRAGMA user_version=4",
   );
   await s.app.close();
   const migrated = await open(s.root);

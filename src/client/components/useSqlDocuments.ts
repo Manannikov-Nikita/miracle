@@ -1,3 +1,5 @@
+import { mapMarkdownPosition, markdownResultPosition } from "../board/markdown-live-preview";
+import { formatMarkdownResult, insertMarkdownResult, isMarkdownFile, type MarkdownResult } from "../../shared/markdown-result";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as monaco from "monaco-editor/editor/editor.api.js";
 import type {
@@ -109,6 +111,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
         file.content !== file.savedContent,
     );
   });
+  const restoredFiles = useRef(files);
   const filesRef = useRef(files);
   filesRef.current = files;
   const modelIds = useRef(new Map<string, string>());
@@ -118,12 +121,15 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     [p.workspaceId],
   );
   const markdownSnapshots = useRef(new Map<string, MarkdownEditorSnapshot>());
+  const markdownCarets = useRef(new Map<string, number>());
+  const [resultReveal, setResultReveal] = useState<{id:string; position:number}>();
   const previousFileIds = useRef<string[]>([]);
   useEffect(() => {
     const ids = new Set(files.map(({ id }) => id));
     for (const id of previousFileIds.current) {
       if (!ids.has(id)) {
         markdownSnapshots.current.delete(id);
+        markdownCarets.current.delete(id);
         monaco.editor.getModel?.(monaco.Uri.parse(modelPath(id)))?.dispose();
       }
     }
@@ -1289,6 +1295,8 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     return () => p.onFileDeleterChange?.(null);
   }, [p.onFileDeleterChange, deleteProjectFile]);
   useEffect(() => {
+    const restored = restoredFiles.current;
+    restoredFiles.current = [];
     if (!projectSync) return;
     let previous = currentAgentWork(projectSync);
     const unsubscribe = projectSync.subscribeWork?.((snapshot) => {
@@ -1306,6 +1314,14 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     const reconnect = projectSync.onReconnect(() => {
       for (const file of filesRef.current) void refreshFile.current(file.id);
     });
+    // The event stream can open while SqlWorkspace is still loading editor documents.
+    // Only reconcile Markdown recovered from storage. Explicit file opens already read disk.
+    if (projectSync.hasRehydrated) {
+      for (const file of restored) {
+        if (isMarkdownFile(file.path) && file.path !== p.fileToOpen?.path)
+          void refreshFile.current(file.id);
+      }
+    }
     const gitChanged = projectSync.subscribe((event) => {
       if (event.type !== "git.changed") return;
       const action = (event.data as { action?: string })?.action;
@@ -1322,17 +1338,26 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   async function saveProjectFile(
     id: string,
     notifyFailure = false,
+    append?: MarkdownResult,
   ): Promise<boolean> {
     if (closingEditorTabs.current.has(id) || workForId(id)) return false;
     const file = filesRef.current.find((file) => file.id === id);
     if (
       !file ||
       file.deleted ||
+      (append && (!isMarkdownFile(file.path) || readOnlyFilesRef.current.has(id))) ||
       fileSavingRef.current.has(id) ||
       pathMutating(file.path)
     )
       return false;
-    const content = projectDraftContent(file, tabsRef.current);
+    // Transfer only the new block to disk. Keep other local edits as a draft.
+    const at = append ? markdownResultPosition(file.content, markdownCarets.current.get(id)) : 0;
+    const original = file.content;
+    function transferred(source: string, block: MarkdownResult) {
+      const position = source === original ? at : markdownResultPosition(source, mapMarkdownPosition(original, source, at));
+      return {content: insertMarkdownResult(source, block, position), position};
+    }
+    const content = append ? transferred(file.savedContent, append).content : projectDraftContent(file, tabsRef.current);
     const write = { id };
     fileSavingRef.current.set(id, write);
     setFileSaving(new Set(fileSavingRef.current.keys()));
@@ -1346,10 +1371,12 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
         `/api/project/file?path=${encodeURIComponent(file.path)}`,
         {
           method: "PUT",
-          body: json({ content, baseRevision: file.revision }),
+          body: json({ content, baseRevision: file.revision, insertedResultId: append?.resultSetId }),
         },
       );
       // Edits made during the request stay dirty against the acknowledged disk content.
+      const draft = filesRef.current.find(latest => latest.id === write.id);
+      const inserted = append && draft ? transferred(draft.content, append) : undefined;
       filesRef.current = filesRef.current.map((latest) =>
         latest.id === write.id
           ? {
@@ -1358,12 +1385,19 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
               size: saved.size,
               updatedAt: saved.updatedAt,
               savedContent: saved.content,
+              content: inserted?.content ?? latest.content,
             }
           : latest,
       );
       setFiles(filesRef.current);
       p.onProjectFileSaved?.();
-      p.onNotify(`Файл ${file.name} сохранён`, "success");
+      p.onNotify(append ? `Результат добавлен в ${file.name}` : `Файл ${file.name} сохранён`, "success");
+      if (append && inserted) {
+        const fence = formatMarkdownResult(append);
+        const end = inserted.content.indexOf(fence, inserted.position) + fence.length;
+        setResultReveal({id:write.id,position:Math.min(end + 1, inserted.content.length)});
+        return true;
+      }
       const latest = filesRef.current.find((item) => item.id === write.id);
       return Boolean(
         latest &&
@@ -1371,10 +1405,11 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       );
     } catch (error) {
       const message =
-        error instanceof ApiRequestError && error.status === 409
+        error instanceof ApiRequestError && error.status === 409 && error.code !== "RESULT_NOT_EMBEDDED"
           ? "Файл изменён на диске. Ваш черновик сохранён в браузере. Загрузите версию с диска или скачайте свой черновик."
           : describeError(error).details;
       setFileErrors((errors) => ({ ...errors, [write.id]: message }));
+      if (append) throw new Error(message);
       if (notifyFailure) p.onNotify(message, "error");
       return false;
     } finally {
@@ -1383,6 +1418,11 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       if (pendingFileRefresh.current.delete(write.id))
         void refreshFile.current(write.id);
     }
+  }
+  async function insertResultIntoFile(id: string, result: ResultSet) {
+    if (!await saveProjectFile(id, false, {resultSetId: result.id, view: "table"}))
+      throw new Error("Файл недоступен для записи. Проверьте выбранную вкладку.");
+    if (filesRef.current.some(file => file.id === id)) openDocument(id, true);
   }
   async function reloadProjectFile(id: string) {
     const file = filesRef.current.find((item) => item.id === id);
@@ -1889,9 +1929,13 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   return {
     explorerEditor,
     editTextFile,
+    insertResultIntoFile,
     editorOverlays,
     modelPath,
     markdownSnapshots,
+    markdownCarets,
+    resultReveal,
+    setResultReveal,
     files,
     readOnlyFiles,
     pathMutating,

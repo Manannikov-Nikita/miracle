@@ -37,6 +37,9 @@ export default function ProjectTextEditor({
   revealRequest,
   onRevealComplete,
   markdownSnapshots,
+  onInsertionCaret,
+  resultReveal,
+  onResultRevealed,
 }: {
   workspaceId: string;
   file: ProjectFileDraft;
@@ -48,6 +51,9 @@ export default function ProjectTextEditor({
   revealRequest?: TextSearchRevealRequest;
   onRevealComplete?: (requestId: string, found: boolean) => void;
   markdownSnapshots?: Map<string, MarkdownEditorSnapshot>;
+  onInsertionCaret?: (position: number) => void;
+  resultReveal?: {position: number};
+  onResultRevealed?: () => void;
 }) {
   const project = useProjectSync();
   const work = useAgentWork(
@@ -203,6 +209,10 @@ export default function ProjectTextEditor({
               ariaLabel={`Редактор файла ${file.path}`}
               onSave={saveFile}
               onCursorChange={setCursor}
+              onInsertionCaret={onInsertionCaret}
+              resultReveal={resultReveal}
+              onResultRevealed={onResultRevealed}
+              allowResultEmbeds
               maxLength={MAX_PROJECT_FILE_BYTES}
               revealRequest={revealRequest}
               onRevealComplete={onRevealComplete}

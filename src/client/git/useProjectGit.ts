@@ -33,6 +33,7 @@ export function useProjectGit(
   const [busy, setBusy] = useState(false);
   const current = useRef<GitStatus | null>(null);
   const pending = useRef(false);
+  const activeRead = useRef<number | null>(null);
   const sequence = useRef(0);
   const mounted = useRef(true);
   const checkoutChanged = useRef(onCheckoutChanged);
@@ -42,39 +43,62 @@ export function useProjectGit(
     setStatus(next);
   }, []);
 
-  const refresh = useCallback(async () => {
-    if (pending.current) return;
-    const request = ++sequence.current;
-    setLoading(true);
-    try {
-      const next = checkedStatus(await api<GitStatus>("/api/project/git"));
-      if (!mounted.current || sequence.current !== request) return;
-      const previous = current.current;
-      const checkoutMoved =
-        previous?.state === "ready" &&
-        next.state === "ready" &&
-        (previous.root !== next.root ||
-          previous.branch !== next.branch ||
-          previous.head !== next.head);
-      apply(next);
-      setError("");
-      if (checkoutMoved) await checkoutChanged.current();
-    } catch (cause) {
-      if (mounted.current && sequence.current === request)
-        setError(errorText(cause));
-    } finally {
-      if (mounted.current && sequence.current === request) setLoading(false);
-    }
-  }, [apply]);
+  const refresh = useCallback(
+    async (background = false) => {
+      if (
+        pending.current ||
+        (background && activeRead.current === sequence.current)
+      )
+        return;
+      const request = ++sequence.current;
+      activeRead.current = request;
+      if (!background || !current.current) setLoading(true);
+      try {
+        const next = checkedStatus(await api<GitStatus>("/api/project/git"));
+        if (!mounted.current || sequence.current !== request) return;
+        const previous = current.current;
+        const checkoutMoved =
+          previous?.state === "ready" &&
+          next.state === "ready" &&
+          (previous.root !== next.root ||
+            previous.branch !== next.branch ||
+            previous.head !== next.head);
+        if (
+          !background ||
+          !previous ||
+          previous.revision !== next.revision ||
+          previous.state !== next.state ||
+          previous.message !== next.message ||
+          previous.canMutate !== next.canMutate ||
+          previous.mutationBlockedReason !== next.mutationBlockedReason ||
+          checkoutMoved
+        )
+          apply(next);
+        setError("");
+        if (checkoutMoved) await checkoutChanged.current();
+      } catch (cause) {
+        if (mounted.current && sequence.current === request)
+          setError(errorText(cause));
+      } finally {
+        if (activeRead.current === request) activeRead.current = null;
+        if (mounted.current && sequence.current === request) setLoading(false);
+      }
+    },
+    [apply],
+  );
 
   useEffect(() => {
     mounted.current = true;
     const visibleRefresh = () => {
-      if (document.visibilityState === "visible") void refresh();
+      if (document.visibilityState === "visible") void refresh(true);
     };
     const fromOtherControl = (event: Event) => {
       const detail = (event as CustomEvent<{ workspaceId: string }>).detail;
-      if (detail?.workspaceId === workspaceId) visibleRefresh();
+      if (
+        detail?.workspaceId === workspaceId &&
+        document.visibilityState === "visible"
+      )
+        void refresh();
     };
     void refresh();
     const timer = window.setInterval(visibleRefresh, 10_000);

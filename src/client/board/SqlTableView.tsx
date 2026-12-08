@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -102,16 +103,18 @@ export default function SqlTableView(props: Props) {
     props.spec.sourceResultSetId,
     props.spec.sort,
   ]);
-  const spec =
-    !canAuthor && allowReaderSort && readerSort?.scope === sortScope
+  const spec = useMemo(
+    () => !canAuthor && allowReaderSort && readerSort?.scope === sortScope
       ? { ...props.spec, sort: readerSort.sort }
-      : props.spec;
+      : props.spec,
+    [canAuthor, allowReaderSort, readerSort, sortScope, props.spec],
+  );
   const [expanded, setExpanded] = useState(false);
   const [showSql, setShowSql] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
   const [offset, setOffset] = useState(0);
   const layout = props.layout;
-  const barColumns = spec.columns
+  const barColumns = useMemo(() => spec.columns
     .filter((column) => {
       const options = layout?.columns?.[column.id];
       return (
@@ -120,7 +123,7 @@ export default function SqlTableView(props: Props) {
         column.type === "number"
       );
     })
-    .map((column) => column.id);
+    .map((column) => column.id), [spec.columns, layout?.columns]);
   const evaluation = useVisualTableEvaluation(
     spec,
     offset,

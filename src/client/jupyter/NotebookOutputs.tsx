@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 import { DotsSixVertical } from "@phosphor-icons/react";
 import { boardImageUrl } from "../../shared/board-images";
 import {
@@ -90,7 +90,7 @@ export function OutputList({
   );
 }
 
-export function NotebookOutputs({
+export const NotebookOutputs = memo(function NotebookOutputs({
   outputs,
   title,
   location,
@@ -117,4 +117,4 @@ export function NotebookOutputs({
       <OutputList title={title} items={items} location={location} />
     </section>
   );
-}
+});

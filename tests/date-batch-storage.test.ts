@@ -121,8 +121,13 @@ function legacySix(path: string) {
   `);
   return db;
 }
-function legacyEight(path: string) {
+function legacyTen(path: string) {
   const db = fresh(path);
+  db.sqlite.exec("DROP TABLE markdown_result_refs; DROP TABLE connection_metadata_pages; PRAGMA user_version=10;");
+  return db;
+}
+function legacyEight(path: string) {
+  const db = legacyTen(path);
   db.sqlite.exec("DROP TABLE project_documents; PRAGMA user_version=8;");
   return db;
 }
@@ -288,7 +293,7 @@ describe("date batch storage migration", () => {
 });
 
 describe("versioned workspace backups", () => {
-  it.each([1, 2, 3, 4, 5, 6, 7, 8, 10])(
+  it.each([1, 2, 3, 4, 5, 6, 7, 8, 10, 11])(
     "preserves version %i on backup/restore, then permits upgrading old backups",
     async (schemaVersion) => {
       const root = makeRoot();
@@ -310,7 +315,7 @@ describe("versioned workspace backups", () => {
                       ? legacySeven(path)
                       : schemaVersion === 8
                         ? legacyEight(path)
-                        : fresh(path);
+                        : schemaVersion === 10 ? legacyTen(path) : fresh(path);
       if (schemaVersion >= 2)
         db.query(
           "INSERT INTO query_runs(id,status,source,batch) VALUES('batch','interrupted','{}',?1)",

@@ -170,7 +170,6 @@ describe("chart source SQL tabs", () => {
       onSourceConsumed: vi.fn(),
       onSavedConsumed: vi.fn(),
       onQueriesChanged: vi.fn(),
-      onResult: vi.fn(),
       onNotify: vi.fn(),
       onOpenConnections: vi.fn(),
       onMaximize: vi.fn(),
@@ -2919,6 +2918,43 @@ describe("chart source SQL tabs", () => {
         expect(container.textContent).toContain("Ваш черновик сохранён");
     },
   );
+  it.each(["before", "after"])(
+    "refreshes restored Markdown once when the event stream opens %s the file subscription",
+    async (timing) => {
+      await openProjectFile("clean.md", "# Old");
+      await openProjectFile("draft.md", "# Old");
+      await editSql("# My draft");
+      await act(async () => root.unmount());
+      root = createRoot(container);
+      props.fileToOpen = null;
+
+      const reads: string[] = [];
+      const updated = "# Fresh\n\n| Result |\n| --- |\n| 42 |";
+      const backend = vi.mocked(fetch).getMockImplementation()!;
+      vi.mocked(fetch).mockImplementation(async (url, options) => {
+        if (String(url).startsWith("/api/project/file?")) {
+          const path = new URL(String(url), "http://localhost").searchParams.get("path")!;
+          reads.push(path);
+          return Response.json({ ...projectFile(path, updated), revision: "disk-v2" });
+        }
+        return backend(url, options);
+      });
+      const sync = new ProjectSync();
+      if (timing === "before") sync.rehydrate();
+      await renderPane(sync);
+      await readyEditor();
+      if (timing === "after") await act(async () => sync.rehydrate());
+
+      expect(editorValue()).toBe("# My draft");
+      await clickTab("clean.md");
+      expect(editorValue()).toBe(updated);
+      expect(reads.sort()).toEqual(["clean.md", "draft.md"]);
+      expect(projectDrafts().find((file) => file.path === "draft.md")).toMatchObject({
+        content: "# My draft", savedContent: "# Old", revision: "disk-v1",
+      });
+    },
+  );
+
   it.each(["clean", "dirty", "removed"])(
     "refreshes native files after a Git branch switch and preserves %s drafts",
     async (state) => {

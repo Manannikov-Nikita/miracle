@@ -39,6 +39,8 @@ const emptySnapshot = (): MetadataSnapshot => ({
 const EMPTY = emptySnapshot();
 interface Scope {
   discovered: boolean;
+  tableList?: SchemaTable[];
+  snapshot?: SchemaMetadata;
   scope: MetadataSchema;
   tables: Map<string, SchemaTable>;
   status: Status;
@@ -68,6 +70,8 @@ interface Entry {
   jobs: Map<string, Job>;
   snapshot: MetadataSnapshot;
   functions?: SqlFunctionCatalog;
+  tables?: SchemaTable[];
+  refreshBarrier?: Promise<unknown>;
 }
 interface Job {
   entry: Entry;
@@ -83,7 +87,10 @@ const message = (error: unknown) =>
   describeError(error).details || String(error);
 
 /** One store belongs to one workspace. It outlives both Explorer and editor mounts. */
-export function createMetadataStore(request: Request) {
+export function createMetadataStore(
+  request: Request,
+  refreshCache?: (id: string, signal: AbortSignal) => Promise<unknown>,
+) {
   const entries = new Map<string, Entry>();
   const listeners = new Map<string, Set<() => void>>();
   const queue: Job[] = [];
@@ -138,26 +145,63 @@ export function createMetadataStore(request: Request) {
   }
   function publish(entry: Entry) {
     if (!current(entry)) return;
-    const schemas = [...entry.scopes.values()]
-      .filter((s) => s.discovered)
-      .map((s) => ({
-        ...s.scope,
-        tables: [...s.tables.values()],
-        status: s.status,
-        error: s.error,
-        complete: s.complete,
-        nextCursor: s.nextCursor,
-        columnsComplete: s.columnsComplete,
-        columnsError: s.columnsError,
-      }));
+    const previous = entry.snapshot;
+    const next: SchemaMetadata[] = [];
+    let tablesChanged = false;
+    for (const scope of entry.scopes.values()) {
+      if (!scope.discovered) continue;
+      const tables = (scope.tableList ??= [...scope.tables.values()]);
+      let value = scope.snapshot;
+      if (
+        !value ||
+        value.tables !== tables ||
+        value.status !== scope.status ||
+        value.error !== scope.error ||
+        value.complete !== scope.complete ||
+        value.nextCursor !== scope.nextCursor ||
+        value.columnsComplete !== scope.columnsComplete ||
+        value.columnsError !== scope.columnsError
+      ) {
+        value = scope.snapshot = {
+          ...scope.scope,
+          tables,
+          status: scope.status,
+          error: scope.error,
+          complete: scope.complete,
+          nextCursor: scope.nextCursor,
+          columnsComplete: scope.columnsComplete,
+          columnsError: scope.columnsError,
+        };
+      }
+      if (previous.schemas[next.length]?.tables !== tables)
+        tablesChanged = true;
+      next.push(value);
+    }
+    const schemas =
+      next.length === previous.schemas.length &&
+      next.every((s, i) => previous.schemas[i] === s)
+        ? previous.schemas
+        : next;
+    if (tablesChanged || schemas.length !== previous.schemas.length)
+      entry.tables = undefined;
+    const background = entry.jobs.size > 0;
+    const complete =
+      entry.schemasComplete &&
+      schemas.every((s) => s.complete && s.columnsComplete);
+    if (
+      schemas === previous.schemas &&
+      previous.status === entry.status &&
+      previous.error === entry.error &&
+      previous.background === background &&
+      previous.complete === complete
+    )
+      return;
     entry.snapshot = {
       schemas,
       status: entry.status,
       error: entry.error,
-      background: entry.jobs.size > 0,
-      complete:
-        entry.schemasComplete &&
-        schemas.every((s) => s.complete && s.columnsComplete),
+      background,
+      complete,
     };
     for (const listener of listeners.get(entry.id) || []) listener();
   }
@@ -200,7 +244,7 @@ export function createMetadataStore(request: Request) {
             scan(job.entry);
             publish(job.entry);
           }
-          drain();
+          drain(background);
         });
     }
     backgroundSoon();
@@ -263,6 +307,8 @@ export function createMetadataStore(request: Request) {
     url: string,
     previous?: string,
   ): Promise<MetadataPage<T>> {
+    if (entry.refreshBarrier) await entry.refreshBarrier;
+    entry.controller.signal.throwIfAborted();
     const value = await request<MetadataPage<T>>(url, {
       signal: entry.controller.signal,
     });
@@ -326,9 +372,12 @@ export function createMetadataStore(request: Request) {
               ...(existing?.columns ? { columns: existing.columns } : {}),
             });
           }
+          scope.tableList = undefined;
           scope.started = true;
           scope.nextCursor = result.nextCursor;
           scope.complete = result.nextCursor === undefined;
+          if (scope.complete && !scope.tables.size)
+            scope.columnsComplete = true;
           scope.status = "ready";
         } catch (error) {
           if (current(entry)) {
@@ -343,7 +392,10 @@ export function createMetadataStore(request: Request) {
     );
   }
   function mergeColumns(scope: Scope, items: MetadataColumn[]) {
-    if (items.length) scope.discovered = true;
+    if (items.length) {
+      scope.discovered = true;
+      scope.tableList = undefined;
+    }
     const touched = new Set<string>();
     for (const column of items) {
       let columns = scope.columns.get(column.table);
@@ -388,6 +440,7 @@ export function createMetadataStore(request: Request) {
           scope.columnsComplete = result.nextCursor === undefined;
           scope.columnsError = undefined;
           if (scope.columnsComplete) {
+            scope.tableList = undefined;
             for (const [name, table] of scope.tables) {
               if (!table.columns)
                 scope.tables.set(name, { ...table, columns: [] });
@@ -406,14 +459,39 @@ export function createMetadataStore(request: Request) {
   }
   function scan(entry: Entry) {
     if (!entry.warm || !current(entry)) return;
-    if (!entry.schemasComplete && entry.status !== "error")
+    // Keep at most one background request per connection. Building a queued job
+    // and publishing a new catalog for every unopened schema is quadratic.
+    if ([...entry.jobs.values()].some((job) => job.priority === "background"))
+      return;
+    if (
+      !entry.schemasComplete &&
+      entry.status !== "error" &&
+      entry.status !== "loading"
+    ) {
       void schemasPage(entry, "background").catch(() => {});
+      return;
+    }
     for (const scope of entry.scopes.values()) {
-      if (!scope.discovered) continue;
-      if (!scope.complete && scope.status !== "error")
-        void tablesPage(entry, scope, "background").catch(() => {});
-      else if (scope.complete && !scope.columnsComplete && !scope.columnsError)
-        void columnsPage(entry, scope).catch(() => {});
+      if (
+        !scope.discovered ||
+        scope.complete ||
+        scope.status === "error" ||
+        scope.status === "loading"
+      )
+        continue;
+      void tablesPage(entry, scope, "background").catch(() => {});
+      return;
+    }
+    for (const scope of entry.scopes.values()) {
+      if (
+        !scope.discovered ||
+        !scope.complete ||
+        scope.columnsComplete ||
+        scope.columnsError
+      )
+        continue;
+      void columnsPage(entry, scope).catch(() => {});
+      return;
     }
   }
   function ensureSchemas(id: string) {
@@ -458,7 +536,9 @@ export function createMetadataStore(request: Request) {
       return id ? entryFor(id).snapshot : EMPTY;
     },
     getTables(id: string) {
-      return id ? entryFor(id).snapshot.schemas.flatMap((s) => s.tables) : [];
+      if (!id) return [];
+      const entry = entryFor(id);
+      return (entry.tables ??= entry.snapshot.schemas.flatMap((s) => s.tables));
     },
     subscribe(id: string, listener: () => void) {
       let set = listeners.get(id);
@@ -514,6 +594,7 @@ export function createMetadataStore(request: Request) {
               ...item,
               ...scope.tables.get(item.name),
             });
+          scope.tableList = undefined;
           scope.lookedUp.add(table.name);
           publish(entry);
         },
@@ -523,7 +604,7 @@ export function createMetadataStore(request: Request) {
       const entry = entryFor(id);
       const scope = scopeFor(entry, table);
       if (scope.loadedColumns.has(table.name)) return Promise.resolve();
-      scope.columnErrors.delete(table.name);
+      if (scope.columnErrors.delete(table.name)) scope.snapshot = undefined;
       return schedule(
         entry,
         `table-columns:${metadataTableKey(table)}`,
@@ -549,10 +630,13 @@ export function createMetadataStore(request: Request) {
                 ...scope.tables.get(table.name)!,
                 columns: [],
               });
+            scope.tableList = undefined;
             scope.loadedColumns.add(table.name);
           } catch (error) {
-            if (current(entry))
+            if (current(entry)) {
               scope.columnErrors.set(table.name, message(error));
+              scope.snapshot = undefined;
+            }
             throw error;
           } finally {
             publish(entry);
@@ -582,6 +666,9 @@ export function createMetadataStore(request: Request) {
     refresh(id: string) {
       const context = entries.get(id)?.context;
       invalidate(id);
+      const entry = entryFor(id);
+      entry.refreshBarrier = refreshCache?.(id, entry.controller.signal);
+      entry.refreshBarrier?.catch(() => {}); // The next page reports refresh errors in its snapshot.
       activate(id, context);
     },
     dispose() {

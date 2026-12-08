@@ -179,7 +179,30 @@ async function main() {
     return console.log(version);
   if (["--help", "help", "-h"].includes(command))
     return console.log(
-      `Miracle ${version}\nUsage: miracle [open|start|serve|stop|status|backup DIRECTORY|restore DIRECTORY|update]\n  --port N          Local port (default: choose a free port)\n  --project-dir PATH Project directory (default: current directory)\n  --data-dir PATH   Storage override (default: PROJECT/.miracle)\n  status --json     Machine-readable state\n  update --check    Check for a newer release (stable by default)\n  update --beta     Allow numbered beta releases for this update\n  update --to X.Y.Z[-beta.N] Install a specific release (betas require --beta)\n  --version         Installed version\n`,
+      `Miracle ${version}
+Usage: miracle [command] [options]
+
+Project
+  open                Start or reopen the workspace in a browser (default)
+  start               Start the workspace in the background
+  serve               Run the workspace in the foreground
+  status [--json]     Show its status and address
+  stop                Stop the workspace
+  backup DIRECTORY    Back up a stopped workspace
+  restore DIRECTORY   Restore a backup into fresh project storage
+
+Installation
+  update              Install the latest stable release
+    --check           Check availability without installing
+    --beta            Include numbered beta releases
+    --to VERSION      Choose X.Y.Z or X.Y.Z-beta.N (betas require --beta)
+  --version           Print the installed version
+  --help              Show this list
+
+Project options
+  --port N            Local port (default: choose a free port)
+  --project-dir PATH  Project directory (default: current directory)
+  --data-dir PATH     Storage directory (default: PROJECT/.miracle)`,
     );
   if (process.platform === "win32")
     throw new Error("On Windows, run Miracle inside a WSL2 Linux terminal.");

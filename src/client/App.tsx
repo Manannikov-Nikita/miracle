@@ -13,7 +13,6 @@ import type {
   Connection,
   QueryDocument,
   QueryRun,
-  ResultSet,
 } from "../shared/types";
 import { catalogDragType, readCatalogDrag, type CatalogFile } from "./catalog-drag";
 import { duckDBExportFolder } from "../shared/query-exports";
@@ -287,7 +286,12 @@ export default function App() {
   const [workspaceError, setWorkspaceError] = useState<ApiRequestError>();
   const [connections, setConnections] = useState<Connection[]>([]);
   const [connectionId, setConnectionId] = useState("");
-  const metadata = useMemo(() => createMetadataStore(api), [workspaceId]);
+  const metadata = useMemo(
+    () => createMetadataStore(api, (id, signal) =>
+      api(`/api/connections/${encodeURIComponent(id)}/metadata/refresh`, { method: "POST", signal }),
+    ),
+    [workspaceId],
+  );
   const sourceViews = useMemo(
     () => new Map<string, ExplorerSourceView>(),
     [workspaceId],
@@ -359,10 +363,6 @@ export default function App() {
         projectFilesChanged,
       );
   }, [projectFilesChanged]);
-  const [incomingResult, setIncomingResult] = useState<{
-    result: ResultSet;
-    documentId?: string;
-  } | null>(null);
   const [boardHost, setBoardHost] = useState<HTMLDivElement | null>(null);
   const [deckHost, setDeckHost] = useState<HTMLDivElement | null>(null);
   const [narrow, setNarrow] = useState(() => window.innerWidth < 1024);
@@ -1353,13 +1353,6 @@ export default function App() {
     documentId?: string,
   ) {
     const selected = canvases.layout.selected[slot] === (documentId ?? null);
-    const receivesResult =
-      kind === "board" &&
-      selected &&
-      visiblePanes.includes(slot) &&
-      (incomingResult?.documentId
-        ? incomingResult.documentId === documentId
-        : canvases.preferred("board")?.id === documentId);
     return (
       <WorkspaceDocumentBody
         key={documentId ? "canvas:" + documentId : "library:" + slot + kind}
@@ -1387,8 +1380,6 @@ export default function App() {
             focusPane(slot);
             agentComposer.current?.open();
           }}
-          incomingResult={receivesResult ? incomingResult?.result : null}
-          onIncomingConsumed={() => setIncomingResult(null)}
           onOpenSource={(source, name) => {
             setSourceToOpen({ source, name });
             showSql();
@@ -1932,14 +1923,7 @@ export default function App() {
                                       onQueriesChanged={() =>
                                         setQueryRevision((r) => r + 1)
                                       }
-                                      onResult={(r) => {
-                                        setIncomingResult({
-                                          result: r,
-                                          documentId:
-                                            canvases.preferred("board")?.id,
-                                        });
-                                        void canvases.open("board");
-                                      }}
+                                      resultCanvases={canvases.layout.tabs}
                                       onNotify={notify}
                                       onOpenConnections={() =>
                                         setConnectionsOpen(true)

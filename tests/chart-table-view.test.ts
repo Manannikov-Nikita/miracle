@@ -21,6 +21,8 @@ import {
 } from "../src/shared/visual-table";
 import * as clipboard from "../src/client/clipboard-text";
 import { defaultChart } from "../src/client/board/model";
+import MarkdownResultBlock from "../src/client/board/MarkdownResultBlock";
+import { chartTableData } from "../src/client/board/chartTableModel";
 
 vi.mock("../src/client/api", () => ({
   api: vi.fn(),
@@ -105,6 +107,23 @@ async function render(table: TableSpec, onMetadata = vi.fn()) {
     ),
   );
 }
+it("keeps a selected pivot metric when reopening a Markdown chart", async () => {
+  const table: TableSpec = {
+    ...createTableSpec(result.columns),
+    reshape: { kind: "pivot", rows: ["jan"], column: "city", value: "feb" },
+  };
+  const columns = chartTableData(result.columns, rows, table).columns;
+  const metric = columns[2];
+  const saved = { ...chart, x: columns[0].id, y: [metric.id] };
+  const onChange = vi.fn();
+  await act(async () => root.render(createElement(MarkdownResultBlock, {
+    block: { resultSetId: result.id, view: "chart", table, chart: saved },
+    readOnly: false, onChange, onSource: vi.fn(),
+  })));
+  expect(host.querySelector(".bk-legend")?.textContent).toContain(metric.name);
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Построить график"]')!.click());
+  expect(onChange.mock.lastCall?.[0].chart.y).toEqual([metric.id]);
+});
 const pointValues = () =>
   [...host.querySelectorAll(".bk-value")].map((node) =>
     Number(node.textContent),

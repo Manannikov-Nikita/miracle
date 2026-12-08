@@ -338,7 +338,6 @@ beforeEach(async () => {
     onSourceConsumed: vi.fn(),
     onSavedConsumed: vi.fn(),
     onQueriesChanged: vi.fn(),
-    onResult: vi.fn(),
     onNotify: vi.fn(),
     onOpenConnections: vi.fn(),
     onMaximize: vi.fn(),

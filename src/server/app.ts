@@ -66,6 +66,7 @@ import { getQueryExportSettings } from "./query-export-settings.js";
 import { assertReadOnly } from "./sql.js";
 import { TrinoAuthManager } from "./trinoAuth.js";
 import { registerMetadataRoutes, readPage } from "./metadata.js";
+import { createMetadataCache } from "./metadata-cache.js";
 import { AgentManager } from "./agents/manager.js";
 import { registerAgentRoutes } from "./agents/routes.js";
 import {
@@ -681,6 +682,7 @@ export async function buildApp(
       reply.code(201);
       return connectionDto(r);
     });
+    const metadataCache = createMetadataCache(db);
     app.patch("/api/connections/:id", async (req) => {
       need(req);
       const id = uuid(req);
@@ -709,6 +711,7 @@ export async function buildApp(
           encryptedTrinoOptions(b),
         ],
       ).rows[0];
+      metadataCache.connectionChanged(id);
       if (trinoAuth.changed(old, b))
         trinoAuth.invalidate(`saved:${id}`, authSessionId);
       if (authSessionId) trinoAuth.promote(b, authSessionId, `saved:${id}`);
@@ -737,6 +740,7 @@ export async function buildApp(
       const id = uuid(req);
       if (!db.query("DELETE FROM connections WHERE id=?1", [id]).rowCount)
         throw err(404, "Подключение не найдено");
+      metadataCache.connectionChanged(id);
       trinoAuth.invalidate(`saved:${id}`);
       return { ok: true };
     });
@@ -763,7 +767,7 @@ export async function buildApp(
       if (!table) throw err(404, "Таблица не найдена в папке экспорта DuckDB");
       return table;
     });
-    registerMetadataRoutes(app, { need, connection });
+    registerMetadataRoutes(app, { need, connection, cache: metadataCache });
     app.get("/api/connections/:id/schema", async (req) => {
       need(req);
       const c = await connection(uuid(req));
@@ -1700,6 +1704,7 @@ export async function buildApp(
     const cleaner = setInterval(() => {
       try {
         retention(db);
+        metadataCache.prune();
         snapshotTables.prune();
       } catch (e) {
         app.log.error(e);

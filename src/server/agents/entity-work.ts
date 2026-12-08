@@ -1,9 +1,12 @@
+import { isMarkdownFile } from "../../shared/markdown-result.js";
+import { syncMarkdownResultRefs, moveMarkdownResultRefs } from "../markdown-result-refs.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
 import type { ProjectStore } from "../project-store.js";
 import {
   projectEntryWorkMatcher,
   projectFileWorkPath,
+  readProjectFile,
 } from "../project-files.js";
 import {
   agentWorkKey,
@@ -334,6 +337,23 @@ export class EntityWork {
       actor,
     );
   }
+  // Native agent edits bypass the browser save route. Record result references
+  // before releasing a Markdown file, including automatic release at turn end.
+  private syncReleasedFiles(before: HeldWork[], remaining: HeldWork[]) {
+    const heldFiles = new Set(remaining.flatMap(({target}) => target.kind === "file" ? [target.id] : []));
+    for (const {target} of before) {
+      if (target.kind !== "file" || !isMarkdownFile(target.id) || heldFiles.has(target.id)) continue;
+      heldFiles.add(target.id);
+      let file;
+      try {
+        file = readProjectFile(this.store.context, target.id);
+      } catch (error) {
+        if ((error as {code?: string}).code === "FILE_NOT_FOUND") moveMarkdownResultRefs(this.store.db, target.id);
+        continue;
+      }
+      syncMarkdownResultRefs(this.store.db, file.path, file.content);
+    }
+  }
   end(targets: AgentWorkTarget[]) {
     const actor = this.assertActor();
     if (!actor)
@@ -353,8 +373,10 @@ export class EntityWork {
         const roots = lock.roots?.filter((root) => !keys.has(root));
         return roots?.length ? [{ ...lock, roots }] : [];
       });
-      if (JSON.stringify(locks) !== JSON.stringify(before))
+      if (JSON.stringify(locks) !== JSON.stringify(before)) {
+        this.syncReleasedFiles(before, locks);
         this.store.publish("agent.work", undefined, { locks });
+      }
       return this.snapshot();
     });
   }
@@ -384,8 +406,10 @@ export class EntityWork {
     return this.store.atomic(() => {
       const before = this.held();
       const locks = before.filter((lock) => !matches(lock));
-      if (locks.length !== before.length)
+      if (locks.length !== before.length) {
+        this.syncReleasedFiles(before, locks);
         this.store.publish("agent.work", undefined, { locks });
+      }
     });
   }
 }

@@ -65,56 +65,73 @@ export default function SourceSchemaTree({
     });
   const view = views.get(source.id)!;
   const search = filter.trim();
-  const { groups, columnHits } = useMemo(() => {
-    const columnHits = new Map<
-      SchemaTable,
-      NonNullable<SchemaTable["columns"]>
-    >();
-    if (!search)
-      return {
-        groups: snapshot.schemas.map((scope) => ({
-          scope,
-          tables: scope.tables,
-        })),
-        columnHits,
-      };
+  // Completed schemas retain their table arrays while other schemas stream.
+  // Re-rank only the changed schema for an active search.
+  const rankSchema = useMemo(() => {
     const query = prepareSearchQuery(search);
     const score = (name: string, path = false) =>
       relevanceScore(nameRelevance(name, query, path));
-    const groups = snapshot.schemas
-      .map((scope) => {
-        const hits = rankSearchItems(scope.tables, (table) => {
-          const columns = rankSearchItems(table.columns || [], (column) =>
-            Math.max(
-              score(column.name),
-              score(`${column.name} ${column.type}`, true),
-            ),
-          );
-          if (columns.length)
-            columnHits.set(
-              table,
-              columns.map((hit) => hit.item),
-            );
-          return Math.max(
-            score(table.name),
-            score(tableLabel(table), true),
-            columns[0]?.score || 0,
-          );
-        });
-        return {
-          scope,
-          tables: hits.map((hit) => hit.item),
-          score: Math.max(
-            score(scope.schema),
-            score(schemaLabel(scope), true),
-            hits[0]?.score || 0,
+    function rankTables(tables: SchemaTable[]) {
+      const columnHits = new Map<
+        SchemaTable,
+        NonNullable<SchemaTable["columns"]>
+      >();
+      const hits = rankSearchItems(tables, (table) => {
+        const columns = rankSearchItems(table.columns || [], (column) =>
+          Math.max(
+            score(column.name),
+            score(`${column.name} ${column.type}`, true),
           ),
-        };
-      })
-      .filter((group) => group.score > 0)
-      .sort((a, b) => b.score - a.score);
-    return { groups, columnHits };
-  }, [snapshot.schemas, search]);
+        );
+        if (columns.length)
+          columnHits.set(
+            table,
+            columns.map((hit) => hit.item),
+          );
+        return Math.max(
+          score(table.name),
+          score(tableLabel(table), true),
+          columns[0]?.score || 0,
+        );
+      });
+      return {
+        tables: hits.map((hit) => hit.item),
+        bestScore: hits[0]?.score || 0,
+        columnHits,
+      };
+    }
+    const cache = new WeakMap<SchemaTable[], ReturnType<typeof rankTables>>();
+    return (scope: SchemaMetadata) => {
+      let result = cache.get(scope.tables);
+      if (!result) {
+        result = rankTables(scope.tables);
+        cache.set(scope.tables, result);
+      }
+      return {
+        scope,
+        ...result,
+        score: Math.max(
+          score(scope.schema),
+          score(schemaLabel(scope), true),
+          result.bestScore,
+        ),
+      };
+    };
+  }, [search]);
+  const groups = useMemo(
+    () =>
+      search
+        ? snapshot.schemas
+            .map(rankSchema)
+            .filter((group) => group.score > 0)
+            .sort((a, b) => b.score - a.score)
+        : snapshot.schemas.map((scope) => ({
+            scope,
+            tables: scope.tables,
+            columnHits: undefined,
+          })),
+    [snapshot.schemas, search, rankSchema],
+  );
   const schemaLimit = view.limits.schemas || pageSize;
   const searchLimit = view.limits[`search:${search}`] || pageSize;
   const searchCount = groups.reduce(
@@ -235,265 +252,271 @@ export default function SourceSchemaTree({
           </button>
         </div>
       )}
-      {groups.slice(0, schemaLimit).map(({ scope, tables }, index) => {
-        const key = metadataSchemaKey(scope);
-        const label = schemaLabel(scope);
-        const expanded = Boolean(search) || view.expandedSchemas.has(key);
-        const limit = search ? searchRemaining : view.limits[key] || pageSize;
-        const visible = tables.slice(0, limit);
-        if (search)
-          searchRemaining = Math.max(0, searchRemaining - visible.length);
-        const catalogHeading =
-          scope.catalog &&
-          (index === 0 || groups[index - 1].scope.catalog !== scope.catalog);
-        return (
-          <div className="schema-tree-group" key={key}>
-            {catalogHeading && (
-              <div className="schema-catalog" title={scope.catalog}>
-                <SearchHighlight
-                  text={scope.catalog!}
-                  query={filter}
-                  searchText={label}
-                />
-              </div>
-            )}
-            <button
-              className="schema-tree-item"
-              aria-label={`Схема ${label}`}
-              aria-expanded={expanded}
-              onClick={() => toggleSchema(scope)}
-              title={label}
-            >
-              {expanded ? <CaretDown size={11} /> : <CaretRight size={11} />}
-              <Database size={14} />
-              <span>
-                <SearchHighlight
-                  text={scope.schema}
-                  query={filter}
-                  searchText={label}
-                  textOffset={label.length - scope.schema.length}
-                />
-              </span>
-              <small>
-                {scope.status === "idle"
-                  ? ""
-                  : `${scope.tables.length}${scope.complete ? "" : "+"}`}
-              </small>
-            </button>
-            {expanded && (
-              <div className="schema-tables">
-                {scope.status === "loading" && !scope.tables.length && (
-                  <div className="explorer-loading" role="status">
-                    <Spinner /> Загружаем таблицы…
-                  </div>
-                )}
-                {scope.error && (
-                  <ErrorBox
-                    className="explorer-error"
-                    error={scope.error}
-                    context="connection"
-                    engine={source.engine}
-                    title="Не удалось загрузить таблицы схемы."
-                    actions={
-                      <button
-                        type="button"
-                        className="text-button"
-                        onClick={() =>
-                          void metadata
-                            .retrySchema(source.id, scope)
-                            .catch(() => {})
-                        }
-                      >
-                        Повторить
-                      </button>
-                    }
+      {groups
+        .slice(0, schemaLimit)
+        .map(({ scope, tables, columnHits }, index) => {
+          const key = metadataSchemaKey(scope);
+          const label = schemaLabel(scope);
+          const expanded = Boolean(search) || view.expandedSchemas.has(key);
+          const limit = search ? searchRemaining : view.limits[key] || pageSize;
+          const visible = expanded ? tables.slice(0, limit) : [];
+          if (search)
+            searchRemaining = Math.max(0, searchRemaining - visible.length);
+          const catalogHeading =
+            scope.catalog &&
+            (index === 0 || groups[index - 1].scope.catalog !== scope.catalog);
+          return (
+            <div className="schema-tree-group" key={key}>
+              {catalogHeading && (
+                <div className="schema-catalog" title={scope.catalog}>
+                  <SearchHighlight
+                    text={scope.catalog!}
+                    query={filter}
+                    searchText={label}
                   />
-                )}
-                {scope.columnsError && (
-                  <ErrorBox
-                    className="explorer-error"
-                    error={scope.columnsError}
-                    context="connection"
-                    engine={source.engine}
-                    title="Не все столбцы доступны для поиска."
-                    actions={
-                      <button
-                        type="button"
-                        className="text-button"
-                        onClick={() =>
-                          void metadata
-                            .retrySchema(source.id, scope)
-                            .catch(() => {})
-                        }
-                      >
-                        Повторить загрузку
-                      </button>
-                    }
+                </div>
+              )}
+              <button
+                className="schema-tree-item"
+                aria-label={`Схема ${label}`}
+                aria-expanded={expanded}
+                onClick={() => toggleSchema(scope)}
+                title={label}
+              >
+                {expanded ? <CaretDown size={11} /> : <CaretRight size={11} />}
+                <Database size={14} />
+                <span>
+                  <SearchHighlight
+                    text={scope.schema}
+                    query={filter}
+                    searchText={label}
+                    textOffset={label.length - scope.schema.length}
                   />
-                )}
-                {visible.map((table) => {
-                  const tableKey = metadataTableKey(table);
-                  const matchingColumns = columnHits.get(table) || [];
-                  const tableExpanded = view.expandedTables.has(tableKey);
-                  const columns = tableExpanded
-                    ? table.columns
-                    : matchingColumns;
-                  const columnLimit = search
-                    ? Math.min(
-                        searchColumnsRemaining,
-                        view.limits[tableKey] || pageSize,
-                      )
-                    : view.limits[tableKey] || pageSize;
-                  const visibleColumns = columns?.slice(0, columnLimit);
-                  if (search)
-                    searchColumnsRemaining -= visibleColumns?.length || 0;
-                  const columnError = metadata.getColumnError(source.id, table);
-                  return (
-                    <div key={tableKey}>
-                      <button
-                        className="table-tree-item"
-                        aria-label={`Таблица ${tableLabel(table)}`}
-                        aria-expanded={
-                          tableExpanded || matchingColumns.length > 0
-                        }
-                        title={tableLabel(table)}
-                        onClick={() => toggleTable(table)}
-                        onDoubleClick={() => openTable(table)}
-                      >
-                        <span>
-                          {tableExpanded || matchingColumns.length ? (
-                            <CaretDown size={11} />
-                          ) : (
-                            <CaretRight size={11} />
-                          )}
-                        </span>
-                        <Table size={14} />
-                        <span>
-                          <SearchHighlight
-                            text={table.name}
-                            query={filter}
-                            searchText={tableLabel(table)}
-                            textOffset={
-                              tableLabel(table).length - table.name.length
-                            }
-                          />
-                        </span>
-                      </button>
-                      {(tableExpanded || matchingColumns.length > 0) && (
-                        <div className="columns-tree">
-                          {columns ? (
-                            visibleColumns!.map((column, columnIndex) => (
-                              <div
-                                key={`${column.name}-${columnIndex}`}
-                                className="source-column"
-                                title={`${column.name}: ${column.type}`}
-                              >
-                                <span>
-                                  {/int|decimal|float|double|numeric/i.test(
-                                    column.type,
-                                  ) ? (
-                                    <Hash size={12} />
-                                  ) : (
-                                    <TextT size={12} />
-                                  )}
-                                </span>
-                                <span>
-                                  <SearchHighlight
-                                    text={column.name}
-                                    query={filter}
-                                    searchText={`${column.name} ${column.type}`}
-                                  />
-                                </span>
-                                <small>
-                                  <SearchHighlight
-                                    text={column.type}
-                                    query={filter}
-                                    searchText={`${column.name} ${column.type}`}
-                                    textOffset={column.name.length + 1}
-                                  />
-                                </small>
-                              </div>
-                            ))
-                          ) : !columnError ? (
-                            <div role="status">
-                              <Spinner /> Загрузка…
-                            </div>
-                          ) : null}
-                          {columnError && (
-                            <ErrorBox
-                              className="column-error"
-                              error={columnError}
-                              context="connection"
-                              engine={source.engine}
-                              title="Не удалось загрузить все столбцы."
-                              actions={
-                                <button
-                                  type="button"
-                                  className="text-button"
-                                  onClick={() =>
-                                    void metadata
-                                      .loadColumns(source.id, table)
-                                      .catch(() => {})
-                                  }
-                                >
-                                  Повторить
-                                </button>
+                </span>
+                <small>
+                  {scope.status === "idle"
+                    ? ""
+                    : `${scope.tables.length}${scope.complete ? "" : "+"}`}
+                </small>
+              </button>
+              {expanded && (
+                <div className="schema-tables">
+                  {scope.status === "loading" && !scope.tables.length && (
+                    <div className="explorer-loading" role="status">
+                      <Spinner /> Загружаем таблицы…
+                    </div>
+                  )}
+                  {scope.error && (
+                    <ErrorBox
+                      className="explorer-error"
+                      error={scope.error}
+                      context="connection"
+                      engine={source.engine}
+                      title="Не удалось загрузить таблицы схемы."
+                      actions={
+                        <button
+                          type="button"
+                          className="text-button"
+                          onClick={() =>
+                            void metadata
+                              .retrySchema(source.id, scope)
+                              .catch(() => {})
+                          }
+                        >
+                          Повторить
+                        </button>
+                      }
+                    />
+                  )}
+                  {scope.columnsError && (
+                    <ErrorBox
+                      className="explorer-error"
+                      error={scope.columnsError}
+                      context="connection"
+                      engine={source.engine}
+                      title="Не все столбцы доступны для поиска."
+                      actions={
+                        <button
+                          type="button"
+                          className="text-button"
+                          onClick={() =>
+                            void metadata
+                              .retrySchema(source.id, scope)
+                              .catch(() => {})
+                          }
+                        >
+                          Повторить загрузку
+                        </button>
+                      }
+                    />
+                  )}
+                  {visible.map((table) => {
+                    const tableKey = metadataTableKey(table);
+                    const matchingColumns = columnHits?.get(table) || [];
+                    const tableExpanded = view.expandedTables.has(tableKey);
+                    const columns = tableExpanded
+                      ? table.columns
+                      : matchingColumns;
+                    const columnLimit = search
+                      ? Math.min(
+                          searchColumnsRemaining,
+                          view.limits[tableKey] || pageSize,
+                        )
+                      : view.limits[tableKey] || pageSize;
+                    const visibleColumns = columns?.slice(0, columnLimit);
+                    if (search)
+                      searchColumnsRemaining -= visibleColumns?.length || 0;
+                    const columnError = metadata.getColumnError(
+                      source.id,
+                      table,
+                    );
+                    return (
+                      <div key={tableKey}>
+                        <button
+                          className="table-tree-item"
+                          aria-label={`Таблица ${tableLabel(table)}`}
+                          aria-expanded={
+                            tableExpanded || matchingColumns.length > 0
+                          }
+                          title={tableLabel(table)}
+                          onClick={() => toggleTable(table)}
+                          onDoubleClick={() => openTable(table)}
+                        >
+                          <span>
+                            {tableExpanded || matchingColumns.length ? (
+                              <CaretDown size={11} />
+                            ) : (
+                              <CaretRight size={11} />
+                            )}
+                          </span>
+                          <Table size={14} />
+                          <span>
+                            <SearchHighlight
+                              text={table.name}
+                              query={filter}
+                              searchText={tableLabel(table)}
+                              textOffset={
+                                tableLabel(table).length - table.name.length
                               }
                             />
-                          )}
-                          {columns?.length === 0 && !columnError && (
-                            <div>Нет доступных столбцов</div>
-                          )}
-                          {columns &&
-                            columns.length > (visibleColumns?.length || 0) && (
-                              <button
-                                className="metadata-more text-button"
-                                onClick={() => {
-                                  changeLimit(tableKey);
-                                  if (search) changeLimit(`search:${search}`);
-                                }}
-                              >
-                                Показать ещё столбцы
-                              </button>
+                          </span>
+                        </button>
+                        {(tableExpanded || matchingColumns.length > 0) && (
+                          <div className="columns-tree">
+                            {columns ? (
+                              visibleColumns!.map((column, columnIndex) => (
+                                <div
+                                  key={`${column.name}-${columnIndex}`}
+                                  className="source-column"
+                                  title={`${column.name}: ${column.type}`}
+                                >
+                                  <span>
+                                    {/int|decimal|float|double|numeric/i.test(
+                                      column.type,
+                                    ) ? (
+                                      <Hash size={12} />
+                                    ) : (
+                                      <TextT size={12} />
+                                    )}
+                                  </span>
+                                  <span>
+                                    <SearchHighlight
+                                      text={column.name}
+                                      query={filter}
+                                      searchText={`${column.name} ${column.type}`}
+                                    />
+                                  </span>
+                                  <small>
+                                    <SearchHighlight
+                                      text={column.type}
+                                      query={filter}
+                                      searchText={`${column.name} ${column.type}`}
+                                      textOffset={column.name.length + 1}
+                                    />
+                                  </small>
+                                </div>
+                              ))
+                            ) : !columnError ? (
+                              <div role="status">
+                                <Spinner /> Загрузка…
+                              </div>
+                            ) : null}
+                            {columnError && (
+                              <ErrorBox
+                                className="column-error"
+                                error={columnError}
+                                context="connection"
+                                engine={source.engine}
+                                title="Не удалось загрузить все столбцы."
+                                actions={
+                                  <button
+                                    type="button"
+                                    className="text-button"
+                                    onClick={() =>
+                                      void metadata
+                                        .loadColumns(source.id, table)
+                                        .catch(() => {})
+                                    }
+                                  >
+                                    Повторить
+                                  </button>
+                                }
+                              />
                             )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-                {!search &&
-                  (visible.length < tables.length ||
-                    (!scope.complete &&
-                      scope.status !== "loading" &&
-                      !scope.error)) && (
-                    <button
-                      className="metadata-more text-button"
-                      aria-label={`Показать ещё таблицы в ${label}`}
-                      onClick={() => {
-                        changeLimit(key);
-                        if (
-                          !scope.complete &&
-                          view.limits[key] > scope.tables.length
-                        )
-                          void metadata
-                            .loadMoreTables(source.id, scope)
-                            .catch(() => {});
-                      }}
-                    >
-                      Показать ещё
-                      {scope.complete
-                        ? ` · ${tables.length - visible.length}`
-                        : ""}
-                    </button>
+                            {columns?.length === 0 && !columnError && (
+                              <div>Нет доступных столбцов</div>
+                            )}
+                            {columns &&
+                              columns.length >
+                                (visibleColumns?.length || 0) && (
+                                <button
+                                  className="metadata-more text-button"
+                                  onClick={() => {
+                                    changeLimit(tableKey);
+                                    if (search) changeLimit(`search:${search}`);
+                                  }}
+                                >
+                                  Показать ещё столбцы
+                                </button>
+                              )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                  {!search &&
+                    (visible.length < tables.length ||
+                      (!scope.complete &&
+                        scope.status !== "loading" &&
+                        !scope.error)) && (
+                      <button
+                        className="metadata-more text-button"
+                        aria-label={`Показать ещё таблицы в ${label}`}
+                        onClick={() => {
+                          changeLimit(key);
+                          if (
+                            !scope.complete &&
+                            view.limits[key] > scope.tables.length
+                          )
+                            void metadata
+                              .loadMoreTables(source.id, scope)
+                              .catch(() => {});
+                        }}
+                      >
+                        Показать ещё
+                        {scope.complete
+                          ? ` · ${tables.length - visible.length}`
+                          : ""}
+                      </button>
+                    )}
+                  {!tables.length && scope.complete && !search && (
+                    <div className="metadata-hint">Нет доступных таблиц</div>
                   )}
-                {!tables.length && scope.complete && !search && (
-                  <div className="metadata-hint">Нет доступных таблиц</div>
-                )}
-              </div>
-            )}
-          </div>
-        );
-      })}
+                </div>
+              )}
+            </div>
+          );
+        })}
       {groups.length > schemaLimit && (
         <button
           className="metadata-more text-button"

@@ -49,6 +49,70 @@ function fixture() {
   return { root, installation, bin, pointer, install, launch };
 }
 
+it("prints the command guide after activation and keeps piped output plain", () => {
+  const f = fixture();
+  const result = f.install("0.19.0");
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toContain("Miracle 0.19.0 installed.");
+  for (const command of ["open", "status", "stop", "update --check", "--help"])
+    expect(result.stdout).toContain("miracle " + command);
+  expect(result.stdout).not.toContain("\x1b[");
+  expect(result.stdout).not.toContain("████");
+});
+
+it.each(["archive", "checksum"])(
+  "reports a 403 on the %s before touching an installation",
+  (denied) => {
+    const f = fixture();
+    const script = join(f.root, "install.sh");
+    writeFileSync(
+      script,
+      readFileSync("release/install.sh", "utf8")
+        .replaceAll("__VERSION__", "0.19.0")
+        .replaceAll("__REPOSITORY__", "owner/miracle"),
+    );
+    const tools = join(f.root, "tools");
+    mkdirSync(tools);
+    writeFileSync(
+      join(tools, "curl"),
+      `#!/bin/sh
+case "$*" in *--silent*) ;; *) exit 99;; esac
+while [ "$1" != "-o" ]; do shift; done
+case "$3" in
+  *.sha256) ;;
+  *) if [ "$MIRACLE_TEST_DENIED" = checksum ]; then printf archive > "$2"; printf 200; exit 0; fi;;
+esac
+printf 403
+exit 22
+`,
+      { mode: 0o755 },
+    );
+    const result = spawnSync("/bin/sh", [script], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: tools + ":" + process.env.PATH,
+        MIRACLE_INSTALL_ROOT: f.installation,
+        MIRACLE_BIN_DIR: f.bin,
+        MIRACLE_TEST_DENIED: denied,
+        MIRACLE_ARCHIVE: "",
+        CI: "1",
+      },
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(
+      denied === "archive"
+        ? /tar\.gz \(HTTP 403\)/
+        : /tar\.gz\.sha256 \(HTTP 403\)/,
+    );
+    expect(result.stderr).toContain(
+      "https://github.com/owner/miracle/releases/tag/v0.19.0",
+    );
+    expect(result.stderr).toContain("MIRACLE_ARCHIVE");
+    expect(existsSync(f.installation)).toBe(false);
+  },
+);
+
 it.each([
   { version: "0.12.0-beta.1", args: [] },
   { version: "0.12.0-beta.1", args: ["--beta", "--beta"] },

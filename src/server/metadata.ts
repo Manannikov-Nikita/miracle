@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import type { MetadataCache } from "./metadata-cache.js";
 import type {
   MetadataColumn,
   MetadataPage,
@@ -204,8 +205,16 @@ export function registerMetadataRoutes(
   options: {
     need: (request: FastifyRequest) => void;
     connection: (id: string) => Promise<EngineConnection>;
+    cache: MetadataCache;
   },
 ) {
+  app.post("/api/connections/:id/metadata/refresh", async (req) => {
+    options.need(req);
+    const id = z.object({ id: z.uuid() }).parse(req.params).id;
+    const c = await options.connection(id);
+    if (c.engine !== "duckdb") options.cache.invalidate(id);
+    return { ok: true };
+  });
   for (const kind of ["schemas", "tables", "columns"] as const) {
     app.get(`/api/connections/:id/metadata/${kind}`, async (req, reply) => {
       options.need(req);
@@ -218,14 +227,18 @@ export function registerMetadataRoutes(
       req.raw.once("aborted", abort);
       reply.raw.once("close", disconnected);
       try {
+        const reader = options.cache.reader(id);
         const connection = await options.connection(id);
-        return await readPage(
-          connection,
-          id,
-          kind,
+        const query = (kind === "schemas" ? paging : scopedPaging).parse(
           req.query,
-          controller.signal,
         );
+        const fetch = () =>
+          readPage(connection, id, kind, query, controller.signal);
+        // Only persist the standard explorer pages. DuckDB mounts live project
+        // files and temporary snapshots, so it must follow their current state.
+        if (connection.engine === "duckdb" || query.limit !== undefined)
+          return await fetch();
+        return await reader.read(JSON.stringify([kind, query]), fetch);
       } catch (error) {
         if (error instanceof z.ZodError) throw error;
         if (error instanceof Error && "statusCode" in error) throw error;

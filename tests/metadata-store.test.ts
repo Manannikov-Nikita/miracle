@@ -386,3 +386,21 @@ describe("large source introspection", () => {
     store.dispose();
   });
 });
+
+it("keeps unchanged schemas and the table list stable while another schema loads", async () => {
+  const { request } = fixture();
+  const store = createMetadataStore(request);
+  await store.ensureSchemas("a");
+  await store.loadTables("a", scope);
+  const schema = store
+    .getSnapshot("a")
+    .schemas.find((s) => s.schema === "demo")!;
+  const tables = store.getTables("a");
+  expect(store.getTables("a")).toBe(tables);
+  await store.loadTables("a", { schema: "closed" });
+  expect(store.getSnapshot("a").schemas.find((s) => s.schema === "demo")).toBe(
+    schema,
+  );
+  expect(store.getTables("a")).not.toBe(tables);
+  store.dispose();
+});

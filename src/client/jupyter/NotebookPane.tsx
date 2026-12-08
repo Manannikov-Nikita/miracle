@@ -3,6 +3,7 @@ import {
   useEffect,
   useEffectEvent,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -225,11 +226,12 @@ function NotebookCells({
     },
     [],
   );
-  const markdownLocation = {
+  const connectionId = workspace.connection!.id;
+  const markdownLocation = useMemo(() => ({
     path: notebook.path,
-    connectionId: workspace.connection!.id,
+    connectionId,
     onOpen: openLinkedNotebook,
-  };
+  }), [notebook.path, connectionId, openLinkedNotebook]);
   const writable =
     !workspace.busy && !workspace.agentWork && notebook.writable !== false;
 
@@ -304,6 +306,16 @@ function NotebookCells({
     const current = latest.current;
     const cell = current.document?.content.cells[index];
     if (!cell || current.busy || current.agentWork) return;
+    if (mode === "next") {
+      const advance = () => {
+        if (index + 1 < current.cellKeys.length) focus(index + 1);
+        else if (current.document?.writable !== false) insert(index + 1, true);
+        else if (cell.cell_type === "markdown") focus(index);
+      };
+      if (cell.cell_type === "code") await current.runCell(index, advance);
+      else advance();
+      return;
+    }
     const origin = group.current?.querySelector<HTMLElement>(
       '[data-cell-index="' + index + '"]',
     );
@@ -320,9 +332,7 @@ function NotebookCells({
       latest.current.cellKeys[index] !== originKey
     )
       return;
-    const length = latest.current.document?.content.cells.length ?? 0;
-    if (mode === "next" && index + 1 < length) focus(index + 1);
-    else if (latest.current.document?.writable !== false)
+    if (latest.current.document?.writable !== false)
       insert(index + 1, true);
     else if (cell.cell_type === "markdown") focus(index);
   }
@@ -551,6 +561,10 @@ function NotebookCells({
         const title = notebook.name + " · ячейка " + (index + 1);
         const source = sourceText(cell.source);
         const isSelected = index === selected;
+        const sourceWritable = writable || (
+          workspace.busy === "execute" && workspace.runningCell !== index &&
+          !workspace.agentWork && notebook.writable !== false
+        );
         const markdown = cell.cell_type === "markdown";
         const showMarkdown =
           markdown &&
@@ -651,7 +665,7 @@ function NotebookCells({
               <PythonCellEditor
                 value={source}
                 label={"Исходный текст ячейки " + (index + 1)}
-                readOnly={!writable}
+                readOnly={!sourceWritable}
                 onChange={(value) => workspace.editCell(index, value)}
                 onRun={(mode) => void run(index, mode)}
                 onCommandMode={() => focus(index)}
@@ -669,7 +683,7 @@ function NotebookCells({
               <NotebookTextarea
                 aria-label={"Исходный текст ячейки " + (index + 1)}
                 spellCheck={false}
-                readOnly={!writable}
+                readOnly={!sourceWritable}
                 rows={2}
                 value={source}
                 onChange={(event) =>

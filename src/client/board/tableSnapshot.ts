@@ -36,6 +36,7 @@ function trim() {
 function acquireRows(
   id: string,
   load: (signal: AbortSignal) => Promise<Snapshot>,
+  keepIdle = true,
 ) {
   let entry = cache.get(id);
   if (!entry) {
@@ -74,8 +75,8 @@ function acquireRows(
       if (released) return;
       released = true;
       own.refs--;
-      if (!own.refs && !own.done) {
-        own.controller.abort();
+      if (!own.refs && (!own.done || !keepIdle)) {
+        if (!own.done) own.controller.abort();
         if (cache.get(id) === own) cache.delete(id);
       }
       trim();
@@ -83,11 +84,15 @@ function acquireRows(
   };
 }
 
-export function acquireTableSnapshot(id: string) {
-  return acquireRows(id, (signal) =>
-    api<Snapshot>(`/api/result-sets/${encodeURIComponent(id)}/table`, {
-      signal,
-    }),
+export function acquireTableSnapshot(
+  id: string,
+  view: "table" | "chart" = "table",
+) {
+  const url = `/api/result-sets/${encodeURIComponent(id)}/${view}`;
+  return acquireRows(
+    url,
+    (signal) => api<Snapshot>(url, { signal }),
+    view === "table",
   );
 }
 

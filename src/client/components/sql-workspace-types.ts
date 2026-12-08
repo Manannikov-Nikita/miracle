@@ -3,7 +3,6 @@ import type {
   QuerySource,
   QueryRun,
   QueryDocument,
-  ResultSet,
 } from "../../shared/types";
 import type { ProjectTextFile } from "../../shared/project-files";
 import type { TextSearchNavigationRequest } from "../../shared/workspace-search";
@@ -63,7 +62,7 @@ export interface SqlWorkspaceProps {
   onSourceConsumed: () => void;
   onSavedConsumed: () => void;
   onQueriesChanged: () => void;
-  onResult: (r: ResultSet) => void;
+  resultCanvases?: import("../canvas-tabs").CanvasTab[];
   onNotify: (m: string, t?: "error" | "success" | "info") => void;
   onOpenConnections: () => void;
   onMaximize: (column?: SqlColumnId) => void;

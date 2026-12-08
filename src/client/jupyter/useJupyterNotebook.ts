@@ -34,6 +34,7 @@ export { connectionPath } from "./useJupyterConnection";
 
 type NotebookRun = {
   kind: "execute" | "runAll";
+  cellIndex?: number;
   ticket: symbol;
   stopped: boolean;
   executing: boolean;
@@ -538,7 +539,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
 
   // Keep the command target synchronous: a keyboard chord or a run-followed-by-
   // insert may issue two operations before React commits the next render.
-  function currentDocument(writable = true) {
+  function currentDocument(writable = true, allowedTicket?: symbol) {
     const doc = scope.document;
     if (
       !doc ||
@@ -547,7 +548,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
       transport.busy ||
       transport.connection?.id !== scope.connectionId ||
       scope.version !== version ||
-      operation.current ||
+      (operation.current && operation.current !== allowedTicket) ||
       (writable && (doc.writable === false || agentEditing()))
     )
       return null;
@@ -563,7 +564,8 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     setDocument({ ...doc, content: { ...doc.content, cells } });
   }
   function editCell(index: number, source: string) {
-    const doc = currentDocument(),
+    const run = scope.run;
+    const doc = currentDocument(true, run?.kind === "execute" && run.cellIndex !== index ? run.ticket : undefined),
       cell = doc?.content.cells[index];
     if (!doc || !cell || sourceText(cell.source) === source) return;
     const cells = [...doc.content.cells];
@@ -702,7 +704,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     setCells(doc, cells, keys);
     return true;
   }
-  async function runCells(onlyIndex?: number) {
+  async function runCells(onlyIndex?: number, onStart?: () => void) {
     const doc = currentDocument(false);
     if (
       !doc ||
@@ -722,9 +724,12 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
           : [];
     if (!indices.length) return false;
     const kind = onlyIndex === undefined ? "runAll" : "execute";
+    // At the last cell, navigation can append the next draft before the run locks the structure.
+    onStart?.();
     return perform(kind, async (ticket) => {
       const run: NotebookRun = {
         kind,
+        cellIndex: onlyIndex,
         ticket,
         stopped: false,
         executing: false,
@@ -743,29 +748,32 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
         const spec = connection.kernels.find(
           (item) => item.name === kernelName,
         );
-        let content = spec ? withKernel(doc.content, spec) : doc.content;
+        const metadata = spec ? withKernel(doc.content, spec).metadata : doc.content.metadata;
         for (const index of indices) {
           if (run.stopped || !ownsKernel()) return false;
           setRunningCell(index);
           run.executing = true;
           const result = await api<JupyterExecution>(
             `${base}/kernels/${encodeURIComponent(kernel)}/execute`,
-            post({ code: sourceText(content.cells[index].source) }),
+            post({ code: sourceText(doc.content.cells[index].source) }),
           );
           run.executing = false;
           // A refused restart leaves this result valid. Wait until perform()
           // has restored the old ticket or confirmed the new generation.
           if (run.restart) await run.restart;
           if (!ownsKernel()) return false;
+          // Other cells can receive text edits while a single cell runs.
+          const current = scope.document!;
+          const content = current.content;
           const cells = [...content.cells];
           cells[index] = {
             ...cells[index],
             outputs: result.outputs,
             execution_count: result.executionCount,
           };
-          content = { ...content, cells };
-          setDocument({ ...doc, content });
-          if (doc.writable === false) setSavedContent(content);
+          const updated = { ...content, metadata, cells };
+          setDocument({ ...current, content: updated });
+          if (current.writable === false) setSavedContent(updated);
           if (run.stopped) return false;
           if (kind === "runAll" && jupyterExecutionFailed(result)) {
             throw new Error(
@@ -912,7 +920,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     splitCell,
     cellKeys: scope.keys,
     canUndoDelete: scope.deleted.length > 0,
-    runCell: (index: number) => runCells(index),
+    runCell: (index: number, onStart?: () => void) => runCells(index, onStart),
     runAllCells: () => runCells(),
     restartKernel,
     shutdownKernel,

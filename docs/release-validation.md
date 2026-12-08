@@ -1,5 +1,7 @@
 # Проверка Miracle 0.18.5
 
+Локальные проверки следующей версии собраны в [отчёте о кандидате 0.19.0](release-validation-0.19.0-candidate.md).
+
 Стабильный выпуск опубликован 08.12.2026 в 12:02 МСК. Тег `v0.18.5` указывает на `9c7686d86a6e8fb09c97ad9ec3b42f9c594a3276`. [Выпуск 0.18.5](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.18.5) · [Релизный PR #45](https://github.com/Manannikov-Nikita/miracle/pull/45) · [Проверки 0.18.4](release-validation-0.18.4-public.md).
 
 ## Опубликованные файлы

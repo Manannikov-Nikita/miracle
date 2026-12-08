@@ -51,6 +51,10 @@ export class ProjectSync {
   private surfaces = new Map<string, Surface>();
   private listeners = new Set<(event: ProjectEvent) => void>();
   private rehydrators = new Set<() => void>();
+  private receivedReconnect = false;
+  get hasRehydrated() {
+    return this.receivedReconnect;
+  }
   private contextListeners = new Set<(context: AgentTargetContext) => void>();
   private editorTabListeners = new Set<(tabs: OpenEditorTab[]) => void>();
   register(name: string, surface: Surface) {
@@ -120,6 +124,7 @@ export class ProjectSync {
     for (const fn of this.listeners) fn(event);
   }
   rehydrate() {
+    this.receivedReconnect = true;
     void this.hydrateWork().catch(() => {});
     for (const fn of this.rehydrators) fn();
   }

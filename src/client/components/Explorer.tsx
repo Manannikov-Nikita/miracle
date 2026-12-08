@@ -97,13 +97,14 @@ export default function Explorer({
   const [history, setHistory] = useState<QueryRun[]>([]);
   const localViews = useRef(new Map<string, ExplorerSourceView>());
   const views = sourceViews || localViews.current;
+  const metadataId = kind === "sources" ? activeConnectionId : "";
   const subscribe = useCallback(
-    (listener: () => void) => metadata.subscribe(activeConnectionId, listener),
-    [metadata, activeConnectionId],
+    (listener: () => void) => metadata.subscribe(metadataId, listener),
+    [metadata, metadataId],
   );
   const getSnapshot = useCallback(
-    () => metadata.getSnapshot(activeConnectionId),
-    [metadata, activeConnectionId],
+    () => metadata.getSnapshot(metadataId),
+    [metadata, metadataId],
   );
   const snapshot = useSyncExternalStore(subscribe, getSnapshot);
   const [loading, setLoading] = useState(false);

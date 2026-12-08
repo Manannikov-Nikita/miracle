@@ -229,6 +229,23 @@ describe("canvas destination routing", () => {
     expect(registry.getCanvas("presentation")).toBe(next);
   });
 
+  it.each(["board","presentation"] as const)("routes a menu transfer into the named inactive %s tab", async (kind) => {
+    const { handle } = setup();
+    const writes: string[] = [];
+    const registry = new CanvasWorkspace({documentTabs:true,onOpen(){},onTransfer(){}});
+    for (const id of ["active","inactive"]) {
+      registry.register(kind,{
+        ...handle,
+        active: () => id === "active",
+        visible: () => id === "active",
+        destination: () => ({kind,boardId:id,...(kind==="presentation"?{slideId:"slide-"+id}:{})}),
+        insertResult: async (_result, dest) => { writes.push([dest?.boardId,dest?.slideId].filter(Boolean).join("/")); }
+      },id);
+    }
+    await registry.addResult(kind,result,"inactive");
+    expect(writes).toEqual([kind === "presentation" ? "inactive/slide-inactive" : "inactive"]);
+  });
+
   it("uses the active named canvas for results and the presentation under the pointer for drops", async () => {
     const { handle } = setup();
     const writes: string[] = [];

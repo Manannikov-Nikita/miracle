@@ -16,7 +16,7 @@ describe("SQL result destinations", () => {
     await cleanup();
     vi.unstubAllGlobals();
   });
-  it("offers both canvases and inserts only into the chosen destination", async () => {
+  it("lists open canvases and Markdown files and inserts only into the chosen destination", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     const host = document.createElement("div");
     document.body.append(host);
@@ -26,6 +26,7 @@ describe("SQL result destinations", () => {
       host.remove();
     };
     const inserted: CanvasDestination[] = [];
+    const onMarkdown = vi.fn(async () => {});
     function Content() {
       const registry = useCanvasWorkspace()!;
       for (const kind of ["board", "presentation"] as const)
@@ -45,7 +46,21 @@ describe("SQL result destinations", () => {
       return createElement(ResultCanvasActions, {
         result: { id: "r" } as ResultSet,
         disabled: false,
-        onBoardFallback: () => {},
+        targets: [
+          { kind: "board", id: "board-doc", name: "Inventory" },
+          {
+            kind: "presentation",
+            id: "presentation-doc",
+            name: "Quarterly slides",
+          },
+          {
+            kind: "markdown",
+            id: "file-1",
+            name: "report.md",
+            path: "reports/report.md",
+          },
+        ],
+        onMarkdown,
         onNotify: () => {},
       });
     }
@@ -60,23 +75,28 @@ describe("SQL result destinations", () => {
         }),
       ),
     );
-    await act(async () =>
-      host
-        .querySelector<HTMLButtonElement>(
-          '[aria-label="Добавить результат в презентацию"]',
-        )!
-        .click(),
-    );
+    const trigger = host.querySelector<HTMLButtonElement>(
+      '[aria-label="Перенести результат"]',
+    )!;
+    async function choose(label: string) {
+      await act(async () =>
+        trigger.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+        ),
+      );
+      const item = [
+        ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ].find((item) => item.textContent === label);
+      expect(item).toBeTruthy();
+      await act(async () => item!.click());
+    }
+    await choose("Quarterly slides");
     expect(inserted).toEqual([
       { kind: "presentation", boardId: "presentation-doc", slideId: "slide" },
     ]);
-    await act(async () =>
-      host
-        .querySelector<HTMLButtonElement>(
-          '[aria-label="Добавить результат на доску"]',
-        )!
-        .click(),
-    );
+    await choose("Inventory");
     expect(inserted[1]).toEqual({ kind: "board", boardId: "board-doc" });
+    await choose("reports/report.md");
+    expect(onMarkdown).toHaveBeenCalledWith("file-1", { id: "r" });
   });
 });

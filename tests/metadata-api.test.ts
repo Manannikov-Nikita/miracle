@@ -8,12 +8,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "../src/server/app.js";
+import { createMetadataStore } from "../src/client/metadata-store.js";
 
 const dataDir = mkdtempSync(join(tmpdir(), "miracle-metadata-"));
 const statements: string[] = [];
 const answers: { names: string[]; rows: unknown[][] }[] = [];
 let stalled: (() => void) | undefined;
 let cancellations = 0;
+let offline = false;
 const remote = createServer(async (req, res) => {
   let sql = "";
   for await (const part of req) sql += part;
@@ -22,6 +24,10 @@ const remote = createServer(async (req, res) => {
     return res.end("");
   }
   statements.push(sql);
+  if (offline) {
+    res.statusCode = 503;
+    return res.end("Synthetic warehouse offline");
+  }
   if (stalled) {
     stalled();
     return;
@@ -50,7 +56,7 @@ let cookie = "",
   trino = "";
 const request = (
   url: string,
-  method: "GET" | "POST" = "GET",
+  method: "GET" | "POST" | "PATCH" | "DELETE" = "GET",
   payload?: unknown,
 ) =>
   app.inject({
@@ -93,6 +99,17 @@ beforeAll(async () => {
     else trino = response.json().id;
   }
 });
+async function restartApp() {
+  await app.close();
+  app = await buildApp({
+    dataDir,
+    serveStatic: false,
+    appOrigin: "http://127.0.0.1:5178",
+  });
+  const session = await request("/api/session");
+  cookie = String(session.headers["set-cookie"]).split(";")[0]!;
+  csrf = session.json().csrfToken;
+}
 beforeEach(() => {
   statements.length = 0;
   answers.length = 0;
@@ -387,4 +404,95 @@ it("reads Trino function metadata once per name and preserves window and aggrega
     ],
     aggregateCombinators: [],
   });
+});
+
+it("restores remote catalog pages after server restart and refetches after manual refresh or credential edits", async () => {
+  const base = `/api/connections/${clickhouse}/metadata`;
+  const tables = base + "/tables?schema=persistent";
+  const names = { names: ["name"], rows: [["orders"]] };
+  answers.push(names);
+  const original = await request(tables);
+  expect(original.statusCode, original.body).toBe(200);
+  expect(statements).toHaveLength(1);
+  await restartApp();
+  expect((await request(tables)).json()).toEqual(original.json());
+  expect(statements).toHaveLength(1);
+
+  const refreshed = await request(base + "/refresh", "POST");
+  expect(refreshed.statusCode, refreshed.body).toBe(200);
+  answers.push({ names: ["name"], rows: [["new_orders"]] });
+  expect((await request(tables)).json().items[0].name).toBe("new_orders");
+  const edited = await request(`/api/connections/${clickhouse}`, "PATCH", {
+    password: "changed",
+  });
+  expect(edited.statusCode, edited.body).toBe(200);
+  answers.push({ names: ["name"], rows: [] });
+  expect((await request(tables)).json().items).toEqual([]);
+  expect(statements).toHaveLength(3);
+});
+
+it("reopens a paginated catalog with 1005 tables and 2010 columns in a fresh store while the source is offline", async () => {
+  const created = await request("/api/connections", "POST", {
+    name: "Synthetic warehouse",
+    engine: "clickhouse",
+    username: "reader",
+    url: `http://127.0.0.1:${(remote.address() as { port: number }).port}/clickhouse`,
+  });
+  const id = created.json().id;
+  expect(created.statusCode).toBe(201);
+  const tables = Array.from({ length: 1005 }, (_, i) => [
+    "events_" + String(i).padStart(4, "0"),
+  ]);
+  const columns = tables.flatMap(([t]) => [
+    [t, "region", "String", 1],
+    [t, "event_count", "UInt64", 2],
+  ]);
+  answers.push({ names: ["name"], rows: [["warehouse"]] });
+  for (let i = 0; i < tables.length; i += 500)
+    answers.push({ names: ["name"], rows: tables.slice(i, i + 501) });
+  for (let i = 0; i < columns.length; i += 1000)
+    answers.push({
+      names: ["table", "name", "type", "position"],
+      rows: columns.slice(i, i + 1001),
+    });
+  async function load() {
+    const store = createMetadataStore(async <T>(path: string) => {
+      const res = await request(path);
+      if (res.statusCode !== 200) throw Error(res.body);
+      return res.json<T>();
+    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        store.subscribe(id, () => {
+          const snap = store.getSnapshot(id);
+          const failure =
+            snap.error || snap.schemas.find((s) => s.error || s.columnsError);
+          if (failure) reject(Error(JSON.stringify(failure)));
+          if (snap.complete && !snap.background) resolve();
+        });
+        store.activate(id);
+      });
+      const result = store.getTables(id);
+      expect(result.length).toBe(1005);
+      expect(result.reduce((n, t) => n + (t.columns?.length ?? 0), 0)).toBe(
+        2010,
+      );
+      expect(result.at(-1)).toMatchObject({
+        name: "events_1004",
+        columns: [{ name: "region" }, { name: "event_count" }],
+      });
+    } finally {
+      store.dispose();
+    }
+  }
+  await load();
+  expect(statements).toHaveLength(7);
+  await restartApp();
+  offline = true;
+  try {
+    await load();
+    expect(statements).toHaveLength(7);
+  } finally {
+    offline = false;
+  }
 });

@@ -1,4 +1,8 @@
-import { useLayoutEffect, useRef } from "react";
+import {
+  formatMarkdownResult,
+  type MarkdownResult,
+} from "../../shared/markdown-result";
+import { lazy, Suspense, useLayoutEffect, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import ReactMarkdown from "react-markdown";
 import {
@@ -11,6 +15,7 @@ import {
   Annotation,
   Compartment,
   EditorState,
+  Facet,
   StateEffect,
   StateField,
   Transaction,
@@ -238,6 +243,89 @@ class TableWidget extends WidgetType {
   }
 }
 
+const MarkdownResultBlock = lazy(() => import("./MarkdownResultBlock"));
+const resultEmbeds = Facet.define<boolean, boolean>({
+  combine: (values) => values.includes(true),
+});
+const resultWidgets = new WeakMap<
+  HTMLElement,
+  { root: Root; observer: ResizeObserver }
+>();
+class ResultWidget extends WidgetType {
+  constructor(
+    readonly block: MarkdownResult,
+    readonly from: number,
+    readonly source: string,
+    readonly readOnly: boolean,
+  ) {
+    super();
+  }
+  eq(other: ResultWidget) {
+    return (
+      this.from === other.from &&
+      this.source === other.source &&
+      this.readOnly === other.readOnly
+    );
+  }
+  toDOM(view: EditorView) {
+    const dom = document.createElement("div");
+    const observer = new ResizeObserver(() => {
+      if (view.dom.isConnected) view.requestMeasure();
+    });
+    observer.observe(dom);
+    resultWidgets.set(dom, { root: createRoot(dom), observer });
+    this.updateDOM(dom, view);
+    return dom;
+  }
+  updateDOM(dom: HTMLElement, view: EditorView) {
+    const widget = resultWidgets.get(dom);
+    if (!widget) return false;
+    const valid = () =>
+      !view.state.readOnly &&
+      dom.isConnected &&
+      view.state.doc.sliceString(this.from, this.from + this.source.length) ===
+        this.source;
+    widget.root.render(
+      <Suspense fallback={<span role="status">Загрузка снимка…</span>}>
+        <MarkdownResultBlock
+          key={this.block.resultSetId}
+          block={this.block}
+          readOnly={this.readOnly}
+          onChange={(next) => {
+            if (valid())
+              view.dispatch({
+                changes: {
+                  from: this.from,
+                  to: this.from + this.source.length,
+                  insert: formatMarkdownResult(next),
+                },
+                userEvent: "input",
+              });
+          }}
+          onSource={() => {
+            if (!valid()) return;
+            view.dispatch({
+              selection: { anchor: this.from + this.source.indexOf("\n") + 1 },
+              effects: focusPreview.of(true),
+            });
+            view.focus();
+          }}
+        />
+      </Suspense>,
+    );
+    return true;
+  }
+  destroy(dom: HTMLElement) {
+    const widget = resultWidgets.get(dom);
+    resultWidgets.delete(dom);
+    widget?.observer.disconnect();
+    if (widget) queueMicrotask(() => widget.root.unmount());
+  }
+  ignoreEvent() {
+    return true;
+  }
+}
+
 function decorationsFor(
   state: EditorState,
   focused: boolean,
@@ -248,6 +336,7 @@ function decorationsFor(
     source,
     activeSourceLines(state, focused),
     tree,
+    state.facet(resultEmbeds),
   ).map((part: PreviewPart) => {
     if (part.kind === "line")
       return Decoration.line({ class: part.className }).range(part.from);
@@ -261,6 +350,16 @@ function decorationsFor(
     if (part.kind === "image")
       return Decoration.replace({
         widget: new ImageWidget(part.href, part.text ?? "", part.from),
+      }).range(part.from, part.to);
+    if (part.kind === "result" && part.result)
+      return Decoration.replace({
+        block: true,
+        widget: new ResultWidget(
+          part.result,
+          part.from,
+          source.slice(part.from, part.to),
+          state.readOnly,
+        ),
       }).range(part.from, part.to);
     if (part.kind === "table")
       return Decoration.replace({
@@ -339,6 +438,10 @@ export type MarkdownEditorProps = {
   onSave?: () => void;
   onCursorChange?: (position: { lineNumber: number; column: number }) => void;
   maxLength?: number;
+  allowResultEmbeds?: boolean;
+  onInsertionCaret?: (position: number) => void;
+  resultReveal?: { position: number };
+  onResultRevealed?: () => void;
   revealRequest?: TextSearchRevealRequest;
   onRevealComplete?: (requestId: string, found: boolean) => void;
   initialSnapshot?: MarkdownEditorSnapshot;
@@ -353,6 +456,10 @@ export default function MarkdownEditor({
   onSave,
   onCursorChange,
   maxLength = MAX_MARKDOWN_LENGTH,
+  allowResultEmbeds = false,
+  onInsertionCaret,
+  resultReveal,
+  onResultRevealed,
   revealRequest,
   onRevealComplete,
   initialSnapshot,
@@ -364,6 +471,8 @@ export default function MarkdownEditor({
   const onChangeRef = useRef(onChange);
   const onSaveRef = useRef(onSave);
   const onCursorChangeRef = useRef(onCursorChange);
+  const insertionCaretRef = useRef(onInsertionCaret);
+  insertionCaretRef.current = onInsertionCaret;
   const maxLengthRef = useRef(maxLength);
   const readOnlyCompartment = useRef(new Compartment());
   const labelCompartment = useRef(new Compartment());
@@ -410,6 +519,7 @@ export default function MarkdownEditor({
             ? []
             : transaction,
         ),
+        resultEmbeds.of(allowResultEmbeds),
         previewField,
         EditorView.lineWrapping,
         labelCompartment.current.of(
@@ -448,8 +558,11 @@ export default function MarkdownEditor({
             )
           )
             onChangeRef.current(update.state.doc.toString());
-          if (update.docChanged || update.selectionSet)
+          if (update.docChanged || update.selectionSet) {
             reportCursor(update.state);
+            if (update.view.hasFocus)
+              insertionCaretRef.current?.(update.state.selection.main.to);
+          }
         }),
       ],
     };
@@ -528,6 +641,19 @@ export default function MarkdownEditor({
     view.focus();
     onRevealComplete?.(revealRequest.requestId, !match || Boolean(range));
   }, [revealRequest, value, onRevealComplete]);
+
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    if (!view || !resultReveal) return;
+    const at = Math.min(resultReveal.position, view.state.doc.length);
+    // Keep the new block rendered while bringing it and its following caret into view.
+    view.dispatch({
+      selection: { anchor: at },
+      effects: EditorView.scrollIntoView(at, { y: "center" }),
+    });
+    insertionCaretRef.current?.(at);
+    onResultRevealed?.();
+  }, [resultReveal, onResultRevealed]);
 
   useLayoutEffect(() => {
     viewRef.current?.dispatch({

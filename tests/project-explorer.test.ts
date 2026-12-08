@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import Fastify from "fastify";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as files from "../src/server/project-files";
 import { registerProjectRoutes } from "../src/server/project-routes";
 import { problem, ProjectStore } from "../src/server/project-store";
@@ -710,6 +710,32 @@ it("does not read or save binary, corrupt UTF-8, or oversized files", () => {
     }),
   ).toThrow(expect.objectContaining({ statusCode: 415 }));
   expect(readFileSync(path, "utf8")).toBe("unchanged");
+});
+
+it("allocates buffers sized for the file and detects growth during the read", () => {
+  const path = file("notes.md", "tiny");
+  const original = Buffer.alloc;
+  const allocate = vi.spyOn(Buffer, "alloc");
+  try {
+    expect(files.readProjectFile(context(), "notes.md").content).toBe("tiny");
+    expect(allocate.mock.calls.map(([size]) => size)).toEqual([5]);
+    allocate.mockImplementationOnce((size) => {
+      writeFileSync(path, "updated concurrently");
+      return original(size);
+    });
+    expect(() => files.readProjectFile(context(), "notes.md")).toThrow(
+      expect.objectContaining({ code: "FILE_REVISION_CONFLICT" }),
+    );
+    allocate.mockImplementationOnce((size) => {
+      writeFileSync(path, original(2 * 1024 * 1024 + 1, 65));
+      return original(size);
+    });
+    expect(() => files.readProjectFile(context(), "notes.md")).toThrow(
+      expect.objectContaining({ code: "FILE_TOO_LARGE" }),
+    );
+  } finally {
+    allocate.mockRestore();
+  }
 });
 
 it("blocks traversal, directory files, internal data, and symbolic links for explorer reads and writes", async () => {

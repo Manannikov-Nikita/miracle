@@ -51,6 +51,7 @@ import type {
   SchemaTable,
   SqlFunctionCatalog,
 } from "../../shared/types";
+import { isMarkdownFile } from "../../shared/markdown-result";
 import { api, ApiRequestError, json } from "../api";
 import { resolveSearchMatch } from "../../shared/workspace-search";
 import ProjectTextEditor from "./ProjectTextEditor";
@@ -1404,6 +1405,9 @@ function SqlColumn({
           modelPath={modelPath(activeTextFile.id)}
           file={activeTextFile}
           markdownSnapshots={markdownSnapshots.current}
+          onInsertionCaret={position => shared.markdownCarets.current.set(activeTextFile.id, position)}
+          resultReveal={shared.resultReveal?.id === activeTextFile.id ? shared.resultReveal : undefined}
+          onResultRevealed={() => shared.setResultReveal(undefined)}
           saving={fileSaving.has(activeTextFile.id)}
           readOnly={readOnlyFiles.has(activeTextFile.id)}
           onChange={(content) =>
@@ -1800,7 +1804,14 @@ function SqlColumn({
                       <ResultCanvasActions
                         result={result}
                         disabled={Boolean(activeRun?.batch && unfinished)}
-                        onBoardFallback={p.onResult}
+                        targets={[
+                          ...(p.resultCanvases ?? []),
+                          ...shared.textFiles.filter((file) => !file.deleted && isMarkdownFile(file.path)).map((file) => ({
+                            kind: "markdown" as const, id: file.id, name: file.name, path: file.path,
+                            disabled: fileSaving.has(file.id) || readOnlyFiles.has(file.id) || pathMutating(file.path) || Boolean(workForId(file.id)),
+                          })),
+                        ]}
+                        onMarkdown={shared.insertResultIntoFile}
                         onNotify={p.onNotify}
                       />
                     )}

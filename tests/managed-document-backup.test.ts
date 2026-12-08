@@ -7,6 +7,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import { buildApp } from "../src/server/app.js";
 import {
@@ -58,80 +59,94 @@ afterEach(async () => {
     rmSync(path, { recursive: true, force: true });
 });
 
-it("recovers offline native edits and preserves colliding destination files even with custom storage", async () => {
-  const source = project(),
-    sourceData = join(project(), "storage");
-  const { app, request } = await start(source, sourceData);
-  const connectionId = (await request("GET", "/api/connections"))[0].id;
-  const sql = await request("POST", "/api/queries", {
-    name: "Costs",
-    connectionId,
-    sql: "select 1",
-  });
-  const board = await request("POST", "/api/boards", { name: "Plan" });
-  const unchanged = await request("POST", "/api/queries", {
-    name: "Sales",
-    connectionId,
-    sql: "select 42",
-  });
-  await app.close();
-  const sqlPath = "queries/Costs.sql",
-    boardPath = "boards/Plan.board.json",
-    salesPath = "queries/Sales.sql";
-  const nativeSql = "-- внешний редактор\r\nselect 12\r\n";
-  const nativeBoard =
-    JSON.stringify(
-      {
-        ...board.document,
-        viewport: { x: 12, y: 15, zoom: 1 },
-        externalMetadata: { label: "kept" },
-      },
-      null,
-      4,
-    ) + "\n";
-  writeFileSync(join(source, sqlPath), nativeSql);
-  writeFileSync(join(source, boardPath), nativeBoard);
-  const backup = join(project(), "backup");
-  await backupWorkspace(sourceData, backup, source);
-  // A later disk edit must not change the backup.
-  writeFileSync(join(source, sqlPath), "select 99");
-  const target = project();
-  mkdirSync(join(target, "queries"));
-  mkdirSync(join(target, "boards"));
-  for (const path of [sqlPath, boardPath, salesPath])
-    writeFileSync(join(target, path), "Existing " + path);
-  const targetData = join(project(), "restored");
-  await restoreWorkspace(backup, targetData);
-  const restored = await start(target, targetData);
-  expect((await restored.request("GET", "/api/queries/" + sql.id)).sql).toBe(
-    nativeSql,
-  );
-  expect(
-    (await restored.request("GET", "/api/queries/" + unchanged.id)).sql,
-  ).toBe("select 42");
-  expect(
-    (await restored.request("GET", "/api/boards/" + board.id)).document
-      .viewport,
-  ).toEqual({ x: 12, y: 15, zoom: 1 });
-  for (const path of [sqlPath, boardPath, salesPath])
-    expect(readFileSync(join(target, path), "utf8")).toBe("Existing " + path);
-  for (const [id, expected] of [
-    [sql.id, nativeSql],
-    [board.id, nativeBoard],
-    [unchanged.id, "select 42"],
-  ]) {
-    const path = restored.app.miracle.db.query(
-      "SELECT path FROM project_documents WHERE id=?1",
-      [id],
-    ).rows[0].path;
-    expect(readFileSync(join(target, path), "utf8")).toBe(expected);
-  }
-  expect(
-    restored.app.miracle.db.query(
-      "SELECT name FROM sqlite_schema WHERE name='project_document_restore'",
-    ).rowCount,
-  ).toBe(0);
-});
+it.each([10, 11])(
+  "recovers offline native edits from schema %i and preserves colliding destination files with custom storage",
+  async (version) => {
+    const source = project(),
+      sourceData = join(project(), "storage");
+    const { app, request } = await start(source, sourceData);
+    const connectionId = (await request("GET", "/api/connections"))[0].id;
+    const sql = await request("POST", "/api/queries", {
+      name: "Costs",
+      connectionId,
+      sql: "select 1",
+    });
+    const board = await request("POST", "/api/boards", { name: "Plan" });
+    const unchanged = await request("POST", "/api/queries", {
+      name: "Sales",
+      connectionId,
+      sql: "select 42",
+    });
+    await app.close();
+    if (version === 10) {
+      const historical = new DatabaseSync(join(sourceData, "miracle.sqlite"));
+      try {
+        historical.exec(`DROP TRIGGER IF EXISTS clear_connection_metadata;
+        DROP TABLE connection_metadata_pages;
+        DROP TABLE markdown_result_refs;
+        PRAGMA user_version=10;`);
+      } finally {
+        historical.close();
+      }
+    }
+    const sqlPath = "queries/Costs.sql",
+      boardPath = "boards/Plan.board.json",
+      salesPath = "queries/Sales.sql";
+    const nativeSql = "-- внешний редактор\r\nselect 12\r\n";
+    const nativeBoard =
+      JSON.stringify(
+        {
+          ...board.document,
+          viewport: { x: 12, y: 15, zoom: 1 },
+          externalMetadata: { label: "kept" },
+        },
+        null,
+        4,
+      ) + "\n";
+    writeFileSync(join(source, sqlPath), nativeSql);
+    writeFileSync(join(source, boardPath), nativeBoard);
+    const backup = join(project(), "backup");
+    await backupWorkspace(sourceData, backup, source);
+    // A later disk edit must not change the backup.
+    writeFileSync(join(source, sqlPath), "select 99");
+    const target = project();
+    mkdirSync(join(target, "queries"));
+    mkdirSync(join(target, "boards"));
+    for (const path of [sqlPath, boardPath, salesPath])
+      writeFileSync(join(target, path), "Existing " + path);
+    const targetData = join(project(), "restored");
+    await restoreWorkspace(backup, targetData);
+    const restored = await start(target, targetData);
+    expect((await restored.request("GET", "/api/queries/" + sql.id)).sql).toBe(
+      nativeSql,
+    );
+    expect(
+      (await restored.request("GET", "/api/queries/" + unchanged.id)).sql,
+    ).toBe("select 42");
+    expect(
+      (await restored.request("GET", "/api/boards/" + board.id)).document
+        .viewport,
+    ).toEqual({ x: 12, y: 15, zoom: 1 });
+    for (const path of [sqlPath, boardPath, salesPath])
+      expect(readFileSync(join(target, path), "utf8")).toBe("Existing " + path);
+    for (const [id, expected] of [
+      [sql.id, nativeSql],
+      [board.id, nativeBoard],
+      [unchanged.id, "select 42"],
+    ]) {
+      const path = restored.app.miracle.db.query(
+        "SELECT path FROM project_documents WHERE id=?1",
+        [id],
+      ).rows[0].path;
+      expect(readFileSync(join(target, path), "utf8")).toBe(expected);
+    }
+    expect(
+      restored.app.miracle.db.query(
+        "SELECT name FROM sqlite_schema WHERE name='project_document_restore'",
+      ).rowCount,
+    ).toBe(0);
+  },
+);
 
 it("restores SQL beside custom SQLite storage occupying the original query directory", async () => {
   const source = project();

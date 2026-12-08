@@ -29,3 +29,8 @@ export function markdownBodySource(source: string): string {
     ? source.slice(0, end).replace(/[^\r\n]/g, " ") + source.slice(end)
     : source;
 }
+
+/** Used when a detected metadata header consumes the complete document. */
+export function markdownFrontmatterClosed(source: string): boolean {
+  return /\n(?:---|\.\.\.)[ \t]*\r?(?:\n)?$/.test(source);
+}

@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Cell, ResultSet, TableSpec } from "../../shared/types";
 import type { VisualTableSpec } from "../../shared/visual-table";
-import { api } from "../api";
 import { chartTableData } from "./chartTableModel";
 import {
   acquireTableSnapshot,
@@ -56,17 +55,11 @@ export function useChartTableData(
     const read =
       source === "visual"
         ? acquireVisualTableSnapshot(grid!)
-        : source === "table"
-          ? acquireTableSnapshot(resultId!)
-          : undefined;
-    const controller = new AbortController();
-    const pending =
-      read?.promise ??
-      api<{ rows: Cell[][] }>(
-        `/api/result-sets/${encodeURIComponent(resultId!)}/chart`,
-        { signal: controller.signal },
-      );
-    pending
+        : acquireTableSnapshot(
+            resultId!,
+            source === "table" ? "table" : "chart",
+          );
+    read.promise
       .then(({ rows }) => {
         if (live) setSnapshot({ id: sourceKey, source, rows });
       })
@@ -80,8 +73,7 @@ export function useChartTableData(
       });
     return () => {
       live = false;
-      controller.abort();
-      read?.release();
+      read.release();
     };
   }, [resultId, sourceKey, source, needsRows, attempt]);
   const prepared = useMemo(() => {

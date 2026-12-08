@@ -350,7 +350,7 @@ it("navigates in command mode and returns keyboard focus to the selected editor"
   expect(executions).toEqual([]);
 });
 
-it.each([{ ctrlKey: true }, { metaKey: true }])(
+it.each([{ ctrlKey: true }])(
   "runs once in place and saves from both modes with %o",
   async (modifier) => {
     await focusEditor(0);
@@ -373,6 +373,37 @@ it.each([{ ctrlKey: true }, { metaKey: true }])(
     });
   },
 );
+
+it.each([{ metaKey: true }, { shiftKey: true }])("moves immediately and preserves edits while %o runs", async (modifier) => {
+  const pending = Promise.withResolvers<void>();
+  executionGate = pending.promise;
+  await focusEditor(0);
+  await press("Enter", modifier);
+  expect(workspace.busy).toBe("execute");
+  expect(document.activeElement).toBe(cells()[1]);
+  await press("Enter");
+  const next = editor(1);
+  expect(next.contentDOM.getAttribute("aria-readonly")).toBe("false");
+  await act(async () => next.dispatch({ changes: { from: 4, insert: " edited" } }));
+  await act(async () => pending.resolve());
+  expect(sources()).toEqual(["alpha", "beta edited"]);
+  expect(executions).toEqual(["alpha"]);
+  expect(document.activeElement).toBe(next.contentDOM);
+  expect(workspace.document!.content.cells[0].execution_count).toBe(1);
+});
+
+it("appends an editable cell before the final cell finishes", async () => {
+  const pending = Promise.withResolvers<void>();
+  executionGate = pending.promise;
+  await commandMode(1);
+  await press("Enter", { metaKey: true });
+  expect(workspace.busy).toBe("execute");
+  expect(document.activeElement).toBe(editor(2).contentDOM);
+  await act(async () => editor(2).dispatch({ changes: { from: 0, insert: "gamma" } }));
+  await act(async () => pending.resolve());
+  expect(sources()).toEqual(["alpha", "beta", "gamma"]);
+  expect(workspace.document!.content.cells[1].execution_count).toBe(1);
+});
 
 it("runs with Shift+Enter, selects the next cell and appends at the end", async () => {
   await focusEditor(0);
@@ -556,7 +587,7 @@ it("renders Markdown, edits its source and renders it again without running Pyth
   await act(async () => workspace.editCell(0, "## Итоги"));
   await press("Enter", { metaKey: true });
   expect(first.querySelector("h2")?.textContent).toBe("Итоги");
-  expect(document.activeElement).toBe(first);
+  expect(document.activeElement).toBe(cells()[1]);
   await act(async () => {
     first
       .querySelector("h2")!
