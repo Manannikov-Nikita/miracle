@@ -1,129 +1,49 @@
-import { execFile, spawn } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { execFile, fork, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, openSync } from "node:fs";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { createServer } from "node:net";
 import { delimiter, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
+import { parseArgs, promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
+import { standDocker } from "./test-stand/docker.mjs";
 import { startJupyter } from "./test-stand/jupyter.mjs";
 
 const run = promisify(execFile);
 const repo = resolve(fileURLToPath(new URL("../", import.meta.url)));
 const root = join(repo, ".local", "test-stand");
 const stateFile = join(root, "running.json");
-const args = process.argv.slice(2);
-const byDistrict = args.includes("--by-district");
-const project = join(root, byDistrict ? "project-districts" : "project");
-const workspace = join(root, byDistrict ? "workspace-districts" : "workspace");
+const { values, positionals } = parseArgs({
+  allowPositionals: true,
+  options: {
+    offline: { type: "boolean" },
+    connectors: { type: "boolean" },
+    "by-district": { type: "boolean" },
+    json: { type: "boolean" },
+    "if-id": { type: "string" },
+  },
+});
+const command = positionals[0] ?? "start";
 if (
-  args.some(
-    (arg) =>
-      !["start", "stop", "--connectors", "--offline", "--by-district"].includes(
-        arg,
-      ),
-  ) ||
-  (args.includes("--connectors") && args.includes("--offline"))
+  positionals.length > 1 ||
+  !["start", "stop", "status"].includes(command) ||
+  (values.offline && values.connectors) ||
+  (values.json && command !== "status") ||
+  (values["if-id"] !== undefined &&
+    (command !== "stop" || !/^[0-9a-f]{32}$/.test(values["if-id"])))
 )
   throw new Error(
-    "Usage: npm run stand [-- [--by-district] [--offline | --connectors]], or npm run stand:stop",
+    "Usage: stand [start [--by-district] [--offline | --connectors] | status [--json] | stop [--if-id ID]]",
   );
-const composeArgs = [
-  "compose",
-  "--project-name",
-  "miracle-stand-" +
-    createHash("sha256").update(repo).digest("hex").slice(0, 10),
-  "--profile",
-  "test",
-];
-const composeEnv = {
-  ...process.env,
-  MIRACLE_CLICKHOUSE_PORT: "0",
-  MIRACLE_TRINO_PORT: "0",
-};
-const compose = (argv, options) =>
-  run("docker", [...composeArgs, ...argv], {
-    env: composeEnv,
-    cwd: repo,
-    ...options,
-  });
+const byDistrict = Boolean(values["by-district"]);
+const offline = Boolean(values.offline);
+const project = join(root, byDistrict ? "project-districts" : "project");
+const workspace = join(root, byDistrict ? "workspace-districts" : "workspace");
 const controller = new AbortController();
 const { signal } = controller;
-let dockerUsed = false;
-
-async function connectors() {
-  if (args.includes("--offline")) return [];
-  try {
-    let endpoint = process.env.DOCKER_HOST;
-    if (process.env.DOCKER_CONTEXT || !endpoint) {
-      const context = process.env.DOCKER_CONTEXT
-        ? [process.env.DOCKER_CONTEXT]
-        : [];
-      const result = await run(
-        "docker",
-        [
-          "context",
-          "inspect",
-          ...context,
-          "--format",
-          "{{.Endpoints.docker.Host}}",
-        ],
-        { signal },
-      );
-      endpoint = result.stdout.trim();
-    }
-    if (!endpoint.startsWith("unix://"))
-      throw new Error("A local Docker Unix socket is required.");
-    // Pin the verified socket for startup and shutdown even if the user's context changes.
-    delete composeEnv.DOCKER_CONTEXT;
-    composeEnv.DOCKER_HOST = endpoint;
-    dockerUsed = true;
-    await compose(
-      ["up", "-d", "--wait", "--wait-timeout", "180", "clickhouse", "trino"],
-      { signal },
-    );
-    const url = async (service, port) => {
-      const { stdout } = await compose(["port", service, port], { signal });
-      if (!/^127\.0\.0\.1:\d+$/.test(stdout.trim()))
-        throw new Error("Unexpected address for " + service);
-      return "http://" + stdout.trim();
-    };
-    return [
-      {
-        name: "ClickHouse · demo",
-        engine: "clickhouse",
-        url: await url("clickhouse", "8123"),
-        database: "demo",
-        username: "miracle_reader",
-        password: "miracle_reader_local",
-      },
-      {
-        name: "Trino · TPC-H",
-        engine: "trino",
-        url: await url("trino", "8080"),
-        username: "miracle_reader",
-        catalog: "tpch",
-        schema: "tiny",
-      },
-    ];
-  } catch (error) {
-    // A failed Compose up may already have started one engine in this stand.
-    if (dockerUsed)
-      await compose(["stop", "clickhouse", "trino"]).catch(() => {});
-    dockerUsed = false;
-    signal.throwIfAborted();
-    const reason = error.stderr?.trim().split("\n").at(-1) || error.message;
-    if (args.includes("--connectors"))
-      throw new Error("ClickHouse/Trino: " + reason);
-    console.warn(
-      "ClickHouse/Trino unavailable; continuing with DuckDB, SQLite and Jupyter. " +
-        reason,
-    );
-    return [];
-  }
-}
+const docker = standDocker(repo, root);
 
 async function freePort(preferred = 0) {
   const probe = createServer();
@@ -152,6 +72,9 @@ async function readState() {
     if (error.code === "ENOENT") return;
     throw error;
   }
+}
+function notifyCaller(message) {
+  if (process.connected) process.send?.(message, () => {});
 }
 async function recordState() {
   const temp = stateFile + ".tmp";
@@ -200,8 +123,11 @@ async function start() {
     .filter(Boolean)
     .join(delimiter);
   state.byDistrict = byDistrict;
+  state.offline = offline;
+  state.connectors = false;
   state.origin = origin;
   await recordState();
+  notifyCaller({ type: "miracle-stand", role: "owner", id: state.id });
   const apiPort = await freePort();
   const target = "http://127.0.0.1:" + apiPort;
   const { createServer: createVite } = await import("vite");
@@ -244,9 +170,11 @@ async function start() {
     { cwd: repo, signal },
   );
   if (generated.stdout.trim()) console.log(generated.stdout.trim());
-  // Keep the optional Docker download parallel with local Jupyter initialization.
-  preparedConnectors = connectors();
-  preparedConnectors.catch(() => {});
+  // Provision the engines and Jupyter concurrently; a failed engine cancels startup.
+  preparedConnectors = offline
+    ? Promise.resolve([])
+    : docker.start(state.id, signal);
+  preparedConnectors.catch((error) => controller.abort(error));
   const profile = await startJupyter({
     root,
     project,
@@ -299,6 +227,17 @@ async function start() {
       ? await request("PATCH", "/api/connections/" + saved.id, input)
       : await request("POST", "/api/connections", input);
     await request("POST", "/api/connections/" + connection.id + "/test", {});
+    // Query the seeded table through Miracle's own engine without adding a run to the user's history.
+    const { engineMetadata } = await import("../src/server/connectors.ts");
+    const table =
+      input.engine === "clickhouse" ? "demo.sales" : "tpch.tiny.orders";
+    const result = await engineMetadata(
+      input,
+      "SELECT count(*) FROM " + table,
+      { maxRows: 1, signal },
+    );
+    if (!(Number(result.rows[0]?.[0]) > 0))
+      throw new Error(input.name + " returned no fixture data from " + table);
   }
   const profiles = await request("GET", "/api/jupyter/profiles");
   const old = profiles.find((p) => p.sshHost === profile.sshHost);
@@ -325,7 +264,7 @@ async function start() {
   }
   signal.throwIfAborted();
   state.phase = "ready";
-  state.connectors = external.length > 0;
+  state.connectors = external.length === 2;
   await recordState();
   console.log(
     `Stand ready: ${origin}\nDuckDB · SQLite · Jupyter (Python)${external.length ? " · ClickHouse · Trino" : ""}\nCtrl+C or npm run stand:stop`,
@@ -336,23 +275,52 @@ async function start() {
     );
 }
 
+function printStatus(current) {
+  console.log(
+    values.json
+      ? JSON.stringify(current)
+      : `Stand ${current.phase}${current.origin ? ": " + current.origin : "."}`,
+  );
+}
+
+async function currentOwner(lock) {
+  for (let n = 0; n < 100; n++) {
+    const owner = await readState();
+    if (owner?.origin && /^[0-9a-f]{32}$/.test(owner.id)) return owner;
+    if (takeLock(lock)) return;
+    await delay(50);
+  }
+  throw new Error("Stand is initializing. Retry shortly.");
+}
+
 async function main() {
+  if (command === "status" && !existsSync(join(root, "stand.lock.sqlite")))
+    return printStatus({ phase: "stopped" });
+  signal.throwIfAborted();
   await mkdir(root, { recursive: true, mode: 0o700 });
   const lock = new DatabaseSync(join(root, "stand.lock.sqlite"));
   try {
-    if (!takeLock(lock)) {
-      let owner;
-      for (let n = 0; n < 100 && !owner?.origin; n++) {
-        owner = await readState();
-        if (!owner?.origin) await delay(50);
-      }
-      if (!owner?.origin || !/^[0-9a-f]{32}$/.test(owner.id))
-        throw new Error("Stand is initializing. Retry shortly.");
-      if (args.includes("stop")) {
+    let owner = takeLock(lock) ? undefined : await currentOwner(lock);
+    if (command === "status") {
+      if (owner) return printStatus(owner);
+      const pending = await docker.pending();
+      return printStatus({
+        phase: pending ? "cleanup_required" : "stopped",
+        id: pending?.id,
+      });
+    }
+    if (owner) {
+      if (command === "stop") {
+        if (values["if-id"] && values["if-id"] !== owner.id)
+          return console.log("The requested stand has stopped.");
         await writeFile(stopFile(owner.id), "", { mode: 0o600 });
         for (let n = 0; n < 1200; n++) {
-          if (takeLock(lock) || (await readState())?.id !== owner.id)
+          if (takeLock(lock)) {
+            await docker.down(owner.id);
             return console.log("Stand stopped.");
+          }
+          if ((await readState())?.id !== owner.id)
+            return console.log("The requested stand has stopped.");
           await delay(100);
         }
         throw new Error("Still waiting for the stand to stop.");
@@ -361,17 +329,51 @@ async function main() {
         throw new Error(
           `The ${owner.byDistrict ? "district" : "standard"} project is already running at ${owner.origin}. Run npm run stand:stop before switching projects.`,
         );
+      // A legacy ready instance has only the connectors flag. During startup,
+      // use the requested mode and wait until the owner actually reports readiness.
+      const ownerId = owner.id;
+      notifyCaller({ type: "miracle-stand", role: "borrower", id: ownerId });
+      while (owner.phase === "starting") {
+        signal.throwIfAborted();
+        if (!offline && owner.offline === true) break;
+        await delay(200);
+        const update = await readState();
+        if (takeLock(lock) || update?.id !== ownerId)
+          throw new Error("The stand stopped before it became ready.");
+        owner = update;
+      }
       if (
-        args.includes("--connectors") &&
-        owner.phase === "ready" &&
-        !owner.connectors
+        !offline &&
+        (owner.offline === true ||
+          (owner.phase === "ready" && !owner.connectors))
       )
         throw new Error(
-          `The stand is running offline. Use npm run stand:stop, then npm run stand -- ${byDistrict ? "--by-district " : ""}--connectors.`,
+          `The stand is running offline. Run npm run stand:stop, then npm run stand${byDistrict ? " -- --by-district" : ""}.`,
         );
-      return console.log(`Stand ${owner.phase}: ${owner.origin}`);
+      if (owner.phase !== "ready") throw new Error("Stand is " + owner.phase);
+      if (offline && owner.connectors)
+        throw new Error(
+          "The full stand is running. Stop it before switching to --offline.",
+        );
+      return printStatus(owner);
     }
-    if (args.includes("stop")) return console.log("Stand is stopped.");
+    // A previous interrupted Compose command may leave managed containers behind.
+    // Retry removal using the original daemon before reporting a completed stop.
+    const expectedId = command === "stop" ? values["if-id"] : undefined;
+    await docker.down(expectedId);
+    // A previous shutdown can have removed its services on retry, leaving only
+    // the local status and stop request from before Docker became available.
+    const previous = await readState();
+    if (previous && (!expectedId || expectedId === previous.id)) {
+      if (/^[0-9a-f]{32}$/.test(previous.id))
+        await rm(stopFile(previous.id), { force: true });
+      await rm(stateFile, { force: true });
+    }
+    if (command === "stop")
+      return console.log(
+        expectedId ? "The requested stand has stopped." : "Stand is stopped.",
+      );
+    signal.throwIfAborted();
     const stop = () => controller.abort();
     for (const name of ["SIGINT", "SIGTERM"]) process.once(name, stop);
     const poll = setInterval(() => {
@@ -387,6 +389,10 @@ async function main() {
     } finally {
       clearInterval(poll);
       stop();
+      if (state.origin) {
+        state.phase = "stopping";
+        await recordState();
+      }
       await Promise.allSettled([
         api?.close(),
         vite?.close(),
@@ -398,7 +404,7 @@ async function main() {
         await done;
         clearTimeout(force);
       }
-      if (dockerUsed) await compose(["stop", "clickhouse", "trino"]);
+      await docker.down(state.id);
       await rm(stopFile(state.id), { force: true });
       await rm(stateFile, { force: true });
     }
@@ -407,7 +413,41 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error(error.message);
-  process.exitCode = 1;
-});
+// Keep the lock and the actual services in a separate process group. If the
+// invoking terminal or release check disappears, IPC closes and the owner
+// performs the same cleanup as an explicit stop before another start can win.
+async function supervise() {
+  const child = fork(fileURLToPath(import.meta.url), process.argv.slice(2), {
+    detached: true,
+    stdio: ["inherit", "inherit", "inherit", "ipc"],
+    env: { ...process.env, MIRACLE_STAND_OWNER: "1" },
+  });
+  const stop = () => {
+    if (child.connected) child.disconnect();
+  };
+  for (const name of ["SIGINT", "SIGTERM"]) process.once(name, stop);
+  child.on("message", notifyCaller);
+  if (process.send) {
+    process.once("disconnect", stop);
+    if (!process.connected) stop();
+  }
+  const code = await new Promise((ok, fail) => {
+    child.once("error", fail);
+    child.once("exit", (code) => ok(code ?? 1));
+  });
+  process.exitCode = code;
+}
+const isOwner = process.env.MIRACLE_STAND_OWNER === "1" && process.send;
+if (isOwner) {
+  process.once("disconnect", () => controller.abort());
+  if (!process.connected) controller.abort();
+}
+const task = command === "start" && !isOwner ? supervise() : main();
+task
+  .catch((error) => {
+    console.error(error.message);
+    process.exitCode = 1;
+  })
+  .finally(() => {
+    if (process.connected) process.disconnect();
+  });
