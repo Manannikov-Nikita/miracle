@@ -954,3 +954,96 @@ it("prioritizes execution over stale completions without interrupting Python", a
     await app.close();
   }
 });
+
+it("queues addressed launches, joins duplicate HTTP requests and cancels only the waiting cell", async () => {
+  const { app, connect, remote } = setup();
+  const admitted = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  try {
+    const { id } = await connect();
+    const path = "work.ipynb";
+    const base = `${endpoint}/${id}/kernels`;
+    const model = {
+      type: "notebook", name: path, path, writable: true, last_modified: "v1",
+      content: { nbformat: 4, nbformat_minor: 5, metadata: {}, cells: ["one", "two"].map(id =>
+        ({ id, cell_type: "code", source: "print(1)", metadata: {}, execution_count: null, outputs: [] })) },
+    };
+    remote.mockImplementation(async (url, method) => {
+      if (url === "api/kernels" && method === "POST") return { id: "py" };
+      if (url === "api/kernels/py" && method === "DELETE") return {};
+      if (!url.startsWith("api/contents/work.ipynb")) throw Error("Unexpected call " + url);
+      if (method === "PUT") { model.last_modified = "v2"; }
+      return model;
+    });
+    const python = vi.spyOn(kernelProtocol, "executeRemoteCell").mockImplementation(async () => {
+      admitted.resolve(); await finish.promise;
+      return { outputs: [], executionCount: 1 };
+    });
+    await app.inject({ method: "POST", url: base, payload: { path, name: "analysis" } });
+    const run = (cellId: string, mutationId: string, target = path) => app.inject({
+      method: "POST", url: base + "/py/execute", payload: { path: target, cellId, mutationId },
+    }).then(reply => reply);
+    const status = (request: string, method: "GET" | "DELETE" = "GET") => app.inject({
+      method, url: base + "/py/executions/" + request,
+    });
+    expect((await run("one", "bad-path", "else.ipynb")).statusCode).toBe(409);
+    const interrupt = (mutationId: string) => app.inject({
+      method: "POST", url: base + "/py/interrupt", payload: { mutationId },
+    });
+    const first = run("one", "a");
+    await admitted.promise;
+    const duplicate = run("one", "a"), second = run("two", "b");
+    expect((await run("two", "a")).statusCode).toBe(409);
+    await vi.waitFor(async () => { expect((await status("b")).json()).toEqual({ status: "queued" }); });
+    expect((await interrupt("b")).json()).toEqual({ interrupted: false });
+    expect((await status("a", "DELETE")).json()).toEqual({ cancelled: false });
+    expect((await status("b", "DELETE")).json()).toEqual({ cancelled: true });
+    expect((await second).statusCode).toBe(409);
+    finish.resolve();
+    const result = await first;
+    expect(result.statusCode).toBe(200);
+    expect(result.json()).toMatchObject({ cellId: "one", source: "print(1)", previousLastModified: "v1", lastModified: "v2", persisted: true });
+    expect((await interrupt("a")).json()).toEqual({ interrupted: false });
+    expect((await duplicate).json()).toEqual(result.json());
+    expect((await run("one", "a")).json()).toEqual(result.json());
+    expect((await status("b")).json()).toEqual({ status: "cancelled" });
+    await status("early", "DELETE");
+    expect((await run("one", "early")).statusCode).toBe(409);
+    expect(python).toHaveBeenCalledTimes(1);
+    expect(remote.mock.calls.filter(([, method]) => method === "PUT")).toHaveLength(1);
+  } finally { finish.resolve(); await app.close(); }
+});
+
+it("discards the completed output when a kernel restarts before its notebook PUT", async () => {
+  const { app, connect, remote } = setup();
+  const reading = Promise.withResolvers<void>(), finishRead = Promise.withResolvers<void>();
+  try {
+    const { id } = await connect();
+    const base = `${endpoint}/${id}/kernels`;
+    const path = "slow.ipynb";
+    const model = {
+      type: "notebook", path, name: path, writable: true, last_modified: "v1",
+      content: { nbformat: 4, nbformat_minor: 5, metadata: {}, cells: [
+        { id: "one", cell_type: "code", source: "1", metadata: {}, outputs: [], execution_count: null },
+      ] },
+    };
+    remote.mockImplementation(async (url, method) => {
+      if (url === "api/kernels" || url === "api/kernels/py/restart") return { id: "py" };
+      if (url === "api/kernels/py" && method === "DELETE") return {};
+      if (url === "api/contents/slow.ipynb?content=0") {
+        reading.resolve(); await finishRead.promise;
+      }
+      return model;
+    });
+    vi.spyOn(kernelProtocol, "executeRemoteCell").mockResolvedValue({ outputs: [], executionCount: 1 });
+    await app.inject({ method: "POST", url: base, payload: { path, name: "analysis" } });
+    const run = app.inject({
+      method: "POST", url: base + "/py/execute", payload: { path, cellId: "one", mutationId: "run" },
+    }).then(reply => reply.statusCode);
+    await reading.promise;
+    expect((await app.inject({ method: "POST", url: base + "/py/restart" })).statusCode).toBe(200);
+    finishRead.resolve();
+    expect(await run).toBe(409);
+    expect(remote.mock.calls.some(([, method]) => method === "PUT")).toBe(false);
+  } finally { finishRead.resolve(); await app.close(); }
+});

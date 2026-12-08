@@ -10,6 +10,7 @@ import {
   useJupyterNotebook,
   type NotebookWorkspace,
 } from "../src/client/jupyter/useJupyterNotebook";
+import { notebookCellId, sourceText } from "../src/shared/notebook-cells";
 import type { JupyterNotebook } from "../src/shared/jupyter";
 
 vi.mock("../src/client/api", () => ({ api: vi.fn() }));
@@ -33,6 +34,8 @@ let root: Root;
 let host: HTMLDivElement;
 let workspace: NotebookWorkspace;
 let saves: JupyterNotebook[];
+let stored: JupyterNotebook;
+let modified: string;
 let executions: string[];
 let executionGate: Promise<void> | undefined;
 function Pane({
@@ -62,6 +65,8 @@ beforeEach(async () => {
     getBoundingClientRect: { configurable: true, value: () => new DOMRect() },
   });
   saves = [];
+  stored = structuredClone(notebook);
+  modified = "initial";
   executions = [];
   executionGate = undefined;
   vi.mocked(api)
@@ -81,22 +86,29 @@ beforeEach(async () => {
           name: "analysis.ipynb",
           path: "analysis.ipynb",
           type: "notebook",
-          last_modified: "initial",
-          content: structuredClone(notebook),
+          last_modified: modified,
+          content: structuredClone(stored),
         };
       if (url === base + "/kernels/k1/interrupt") return {};
       const body = JSON.parse(String(init?.body));
       if (url === base + "/contents" && init?.method === "PUT") {
         saves.push(body.content);
-        return { lastModified: "save-" + saves.length };
+        stored = structuredClone(body.content);
+        return { lastModified: modified = "save-" + saves.length };
       }
       if (url === base + "/kernels") return { id: "k1" };
       if (url === base + "/kernels/k1/execute") {
-        executions.push(body.code);
+        const index = stored.cells.findIndex((cell, i) => notebookCellId(cell, i, modified) === body.cellId);
+        const source = sourceText(stored.cells[index].source);
+        executions.push(source);
         await executionGate;
+        const previousLastModified = modified;
+        modified = "output-" + executions.length;
+        const outputs = [{ output_type: "stream", name: "stdout", text: source }];
+        stored.cells[index] = { ...stored.cells[index], outputs, execution_count: executions.length };
         return {
-          executionCount: executions.length,
-          outputs: [{ output_type: "stream", name: "stdout", text: body.code }],
+          executionCount: executions.length, outputs, source, persisted: true,
+          previousLastModified, lastModified: modified, cellId: body.cellId, previousCellId: body.cellId,
         };
       }
       if (url === base + "/kernels/k1/complete")
@@ -226,7 +238,7 @@ it("enables kernel actions according to execution state and confirms loss of var
     await act(async () => toolbarButton("Остановить ядро").click());
     expect(toolbarButton("Остановить ядро").disabled).toBe(true);
     expect(toolbarButton("Перезапустить ядро").disabled).toBe(true);
-    expect(toolbarButton("Сохранить ноутбук").disabled).toBe(false);
+    expect(toolbarButton("Сохранить ноутбук").disabled).toBe(true);
   } finally {
     confirm.mockRestore();
   }
@@ -358,7 +370,7 @@ it.each([{ ctrlKey: true }])(
     expect(executions).toEqual(["alpha"]);
     expect(document.activeElement).toBe(editor(0).contentDOM);
     await press("s", modifier);
-    expect(saves[0].cells[0]).toMatchObject({
+    expect(stored.cells[0]).toMatchObject({
       source: "alpha",
       execution_count: 1,
     });
@@ -367,7 +379,7 @@ it.each([{ ctrlKey: true }])(
     expect(executions).toEqual(["alpha", "alpha"]);
     expect(document.activeElement).toBe(cells()[0]);
     await press("s", modifier);
-    expect(saves[1].cells[0]).toMatchObject({
+    expect(stored.cells[0]).toMatchObject({
       source: "alpha",
       execution_count: 2,
     });

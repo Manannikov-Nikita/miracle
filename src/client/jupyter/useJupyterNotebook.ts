@@ -3,7 +3,7 @@ import { jupyterExecutionFailed } from "../../shared/jupyter";
 import type {
   JupyterCell,
   JupyterCompletion,
-  JupyterExecution,
+  JupyterCellExecution,
   JupyterKernelSpec,
   JupyterNotebook,
   JupyterNotebookModel,
@@ -38,12 +38,24 @@ import {
 } from "./useJupyterConnection";
 export { connectionPath } from "./useJupyterConnection";
 
+type CellRun = {
+  key: string;
+  id: string;
+  status: "preparing" | "queued" | "running";
+  batch: boolean;
+  legacyEpoch: number;
+  kernelId?: string;
+  sent: boolean;
+  cancelled: boolean;
+};
+type CellRequest = { path: string; cellId: string; mutationId: string };
 type NotebookRun = {
   kind: "execute" | "runAll";
-  cellIndex?: number;
   ticket: symbol;
   stopped: boolean;
-  executing: boolean;
+  jobs: Map<string, CellRun>;
+  batches: number;
+  runAll: boolean;
   interrupt: Promise<boolean> | null;
   restart?: Promise<boolean>;
 };
@@ -159,6 +171,8 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
       rename: null as Promise<JupyterNotebookRename> | null,
       writeEchoes: new Set<string>(),
       unconfirmedWrite: null as JupyterNotebookModel | null,
+      rejectedWriteAt: undefined as string | undefined,
+      legacyEpoch: 0,
       version: 0,
       keys: initial?.content.cells.map<string>(() => crypto.randomUUID()) ?? [],
       openingPath: null as string | null,
@@ -175,6 +189,9 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
       automaticStartAfter: 0,
       starting: null as Promise<string> | null,
       run: null as NotebookRun | null,
+      unconfirmedRuns: new Map<string, CellRequest>(),
+      wake: new Set<() => void>(),
+      checkingRevision: undefined as string | undefined,
     }),
     [transport, connectionId, initial],
   );
@@ -207,6 +224,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     scope.remoteConflict = false;
     scope.writeEchoes.clear();
     scope.unconfirmedWrite = null;
+    scope.rejectedWriteAt = undefined;
     setSaveError("");
     scope.keys =
       doc && scope.document?.path === doc.path
@@ -225,6 +243,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
   const kernelGeneration = scope.kernelGeneration;
   const [busy, setBusy] = useState("");
   const [runningCell, setRunningCell] = useState<number | null>(null);
+  const [queuedCells, setQueuedCells] = useState<number[]>([]);
   const [interrupting, setInterrupting] = useState(false);
   const [failure, setFailure] = useState<{
     kind: string;
@@ -237,9 +256,11 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
   const [checkRemote, renderCheckRemote] = useState<{
     id: string;
     path: string;
+    revision?: string;
   } | null>(null);
-  function setCheckRemote(check: { id: string; path: string } | null) {
+  function setCheckRemote(check: { id: string; path: string; revision?: string } | null) {
     scope.checkingRemote = check !== null;
+    scope.checkingRevision = check?.revision;
     renderCheckRemote(check);
   }
   const [remoteNotice, setRemoteNotice] = useState("");
@@ -261,14 +282,19 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     renderDocument(scope.document);
     renderSavedContent(scope.savedContent);
     setRunningCell(null);
+    setQueuedCells([]);
     setHasKernel(false);
     setInterrupting(false);
     setKernelName(initialKernel);
     return () => {
       scope.active = false;
+      for (const wake of scope.wake) wake();
       scope.run = null;
     };
   }, [scope]);
+  // A local draft may have to wait for a claim or remote refresh before it
+  // can be saved and submitted. Wake those jobs when the editor changes.
+  useEffect(() => { for (const wake of scope.wake) wake(); });
 
   const path = document?.path;
   const lastModified = document?.last_modified;
@@ -323,12 +349,25 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
       })
     );
   }
+  function lockedDraft(doc: JupyterNotebookModel) {
+    if (agentEditing()) return true;
+    const saved = scope.savedContent;
+    if (!saved) return false;
+    return currentAgentWork(project).some(({ target }) => {
+      if (target.kind !== "notebook-cell" || target.connectionId !== connectionId || target.path !== doc.path)
+        return false;
+      const index = saved.cells.findIndex((cell, i) =>
+        notebookCellLockMatches(target.id, notebookCellId(cell, i, doc.last_modified)));
+      const previous = saved.cells[index], current = doc.content.cells[index];
+      return !previous || !current || (previous !== current && !notebookCellsEqual(previous, current));
+    });
+  }
   useEffect(() => {
     if (
       !checkRemote ||
       connection?.id !== checkRemote.id ||
       path !== checkRemote.path ||
-      busy ||
+      (busy && !scope.run) ||
       saving
     )
       return;
@@ -353,6 +392,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
           // A lost HTTP acknowledgement may follow a committed remote write.
           // Only the confirmed snapshot becomes clean. Keep intervening edits.
           scope.unconfirmedWrite = null;
+          scope.rejectedWriteAt = undefined;
           scope.remoteConflict = false;
           scope.verifyRenamedContent = false;
           setSavedContent(attempted.content);
@@ -370,6 +410,10 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
           notebookContentsEqual(model.content, scope.savedContent)
         ) {
           scope.remoteConflict = false;
+          if (scope.rejectedWriteAt && scope.rejectedWriteAt !== model.last_modified) {
+            scope.rejectedWriteAt = undefined;
+            setSaveError("");
+          }
           if (scope.verifyRenamedContent) {
             scope.verifyRenamedContent = false;
             setDocument({
@@ -381,10 +425,10 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
         } else if (
           scope.verifyRenamedContent ||
           dirty ||
-          operation.current ||
+          (operation.current && !scope.run) ||
           editVersion !== localEditVersion.current
         ) {
-          const merged = !scope.verifyRenamedContent && !operation.current && scope.savedContent &&
+          const merged = !scope.verifyRenamedContent && (!operation.current || scope.run) && scope.savedContent &&
             mergeSeparateCellEdits(scope.savedContent, scope.document.content, model.content);
           if (merged) {
             scope.remoteConflict = false;
@@ -402,7 +446,12 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
               : "Ноутбук изменён на сервере. В редакторе остаются ваши правки.",
           );
         } else {
-          replaceDocument(model);
+          if (scope.run) {
+            // Refresh cell identities without invalidating the kernel or queued commands.
+            if (!notebookContentsEqual(scope.savedContent, model.content)) scope.legacyEpoch++;
+            scope.keys = refreshedCellKeys(scope.document.content.cells, scope.keys, model.content.cells);
+            setDocument(model);
+          } else replaceDocument(model);
           setSavedContent(model.content);
           setRemoteNotice("");
         }
@@ -443,6 +492,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     }
     if (!openPath || (change && change.path !== openPath)) return;
     if (change?.lastModified && !change.created) {
+      if (change.lastModified === scope.document?.last_modified && !scope.verifyRenamedContent) return;
       if (
         scope.writeEchoes.delete(
           JSON.stringify([openPath, change.lastModified]),
@@ -455,7 +505,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
         return;
       }
     }
-    setCheckRemote({ id, path: openPath });
+    setCheckRemote({ id, path: openPath, revision: change?.lastModified });
   }
 
   function followRename(change: JupyterNotebookRename) {
@@ -664,6 +714,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
       method: "DELETE",
     });
     scope.kernelId = "";
+    scope.unconfirmedRuns.clear();
     if (scope.active) setHasKernel(false);
   }
 
@@ -765,15 +816,16 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
   }
   function editCell(index: number, source: string) {
     const run = scope.run;
-    const doc = currentDocument(true, run?.kind === "execute" && run.cellIndex !== index ? run.ticket : undefined),
+    const doc = currentDocument(true, run && !run.jobs.has(scope.keys[index]) ? run.ticket : undefined),
       cell = doc?.content.cells[index];
     if (!doc || !cell || cellWorkAt(index, true) || sourceText(cell.source) === source) return;
     const cells = [...doc.content.cells];
     cells[index] = { ...cell, source };
     setCells(doc, cells);
   }
-  function insertCell(index: number, template?: JupyterCell) {
-    const doc = currentDocument();
+  function insertCell(index: number, template?: JupyterCell, afterRun = false) {
+    const append = afterRun && index === scope.document?.content.cells.length;
+    const doc = currentDocument(true, append ? scope.run?.ticket : undefined);
     if (
       !doc ||
       !Number.isInteger(index) ||
@@ -907,121 +959,272 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     setCells(doc, cells, keys);
     return true;
   }
-  async function runCells(onlyIndex?: number, onStart?: () => void) {
-    const doc = currentDocument(false);
-    if (
-      !doc ||
-      !kernelName ||
-      !connection ||
-      !currentRuntime() ||
-      agentEditing()
-    )
-      return false;
-    const indices =
-      onlyIndex === undefined
-        ? doc.content.cells.flatMap((cell, index) =>
-            cell.cell_type === "code" ? [index] : [],
-          )
-        : doc.content.cells[onlyIndex]?.cell_type === "code"
-          ? [onlyIndex]
-          : [];
-    if (!indices.length || indices.some((index) => cellWorkAt(index, true))) return false;
-    const kind = onlyIndex === undefined ? "runAll" : "execute";
-    // At the last cell, navigation can append the next draft before the run locks the structure.
-    onStart?.();
-    return perform(kind, async (ticket) => {
-      const run: NotebookRun = {
-        kind,
-        cellIndex: onlyIndex,
-        ticket,
-        stopped: false,
-        executing: false,
-        interrupt: null,
-      };
-      scope.run = run;
-      setRunningCell(indices[0]);
-      try {
-        const kernel = await ensureKernel(doc.path, kernelName);
-        const ownsKernel = () =>
-          currentRuntime() &&
-          !agentEditing() &&
-          kernel === scope.kernelId &&
-          operation.current === ticket &&
-          scope.run === run;
-        const spec = connection.kernels.find(
-          (item) => item.name === kernelName,
-        );
-        const metadata = spec ? withKernel(doc.content, spec).metadata : doc.content.metadata;
-        for (const index of indices) {
-          if (run.stopped || !ownsKernel() || cellWorkAt(index, true)) return false;
-          setRunningCell(index);
-          run.executing = true;
-          const result = await api<JupyterExecution>(
-            `${base}/kernels/${encodeURIComponent(kernel)}/execute`,
-            post({ code: sourceText(doc.content.cells[index].source) }),
-          );
-          run.executing = false;
-          // A refused restart leaves this result valid. Wait until perform()
-          // has restored the old ticket or confirmed the new generation.
-          if (run.restart) await run.restart;
-          if (!ownsKernel() || cellWorkAt(index, true)) return false;
-          // Other cells can receive text edits while a single cell runs.
-          const current = scope.document!;
-          const content = current.content;
-          const cells = [...content.cells];
-          cells[index] = {
-            ...cells[index],
-            outputs: result.outputs,
-            execution_count: result.executionCount,
-          };
-          const updated = { ...content, metadata, cells };
-          setDocument({ ...current, content: updated });
-          if (current.writable === false && content === scope.savedContent)
-            setSavedContent(updated);
-          if (run.stopped) return false;
-          if (kind === "runAll" && jupyterExecutionFailed(result)) {
-            throw new Error(
-              `Выполнение остановлено из-за ошибки в ячейке ${index + 1}.`,
-            );
-          }
-        }
-        return true;
-      } finally {
-        run.executing = false;
-        if (run.interrupt) await run.interrupt;
-        if (scope.run === run) scope.run = null;
+  function publishRuns(run: NotebookRun) {
+    if (!scope.active || scope.run !== run) return;
+    const queued: number[] = [];
+    let running: number | null = null;
+    for (const job of run.jobs.values()) {
+      if (job.cancelled) continue;
+      const index = scope.keys.indexOf(job.key);
+      if (index < 0) continue;
+      if (job.status === "running") running = index;
+      else queued.push(index);
+    }
+    setQueuedCells(queued);
+    setRunningCell(running);
+    run.kind = run.runAll ? "runAll" : "execute";
+    if (operation.current === run.ticket) setBusy(run.kind);
+  }
+
+  useEffect(() => {
+    if (!project || !connectionId) return;
+    const unsubscribe = project.subscribe((event) => {
+      if (event.type !== "jupyter.execution" || event.entityId !== connectionId) return;
+      const data = event.data as { mutationId?: string; kernelId?: string; status?: string };
+      const run = scope.run;
+      if (!run || data.kernelId !== scope.kernelId) return;
+      const job = [...run.jobs.values()].find((item) => item.id === data.mutationId);
+      if (job && (data.status === "queued" || data.status === "running")) {
+        job.status = data.status;
+        publishRuns(run);
       }
     });
+    const reconnect = project.onReconnect(() => {
+      const run = scope.run;
+      if (!run) return;
+      for (const job of run.jobs.values()) {
+        if (!job.sent || !job.kernelId) continue;
+        void api<{ status: string }>(executionUrl(job)).then(({ status }) => {
+          if (scope.run === run && run.jobs.get(job.key) === job && (status === "queued" || status === "running")) {
+            job.status = status;
+            publishRuns(run);
+          }
+        }).catch(() => {});
+      }
+    });
+    return () => { unsubscribe(); reconnect(); };
+  }, [scope, project, connectionId]);
+
+  function executionUrl(job: CellRun) {
+    return base + "/kernels/" + encodeURIComponent(job.kernelId!) + "/executions/" + encodeURIComponent(job.id);
+  }
+
+  // The addressed endpoint has already committed the output. Advance the saved
+  // baseline as well as the live view so autosave only sends subsequent edits.
+  function receiveExecution(job: CellRun, result: JupyterCellExecution, sentPath: string) {
+    const doc = scope.document;
+    if (!doc || doc.path !== sentPath) return;
+    const index = scope.keys.indexOf(job.key);
+    const cell = doc.content.cells[index], saved = scope.savedContent;
+    if (!cell || !saved) return;
+    if (result.persisted && doc.last_modified === result.lastModified) return;
+    if (doc.last_modified !== result.previousLastModified || !saved.cells[index] ||
+        notebookCellId(saved.cells[index], index, doc.last_modified) !== result.previousCellId ||
+        sourceText(saved.cells[index].source) !== result.source) {
+      setCheckRemote({ id: connectionId, path: doc.path });
+      return;
+    }
+    const withOutput = (content: JupyterNotebook) => {
+      const cells = [...content.cells];
+      cells[index] = { ...cells[index], outputs: result.outputs, execution_count: result.executionCount };
+      return { ...content, cells };
+    };
+    const baseline = withOutput(saved);
+    if (scope.checkingRevision === result.lastModified) setCheckRemote(null);
+    setSavedContent(baseline);
+    setDocument({
+      ...doc, last_modified: result.lastModified,
+      content: doc.content === saved ? baseline : withOutput(doc.content),
+    });
+  }
+
+  async function executeQueuedCell(run: NotebookRun, job: CellRun) {
+    const valid = () => scope.active && scope.run === run && operation.current === run.ticket &&
+      !run.stopped && !job.cancelled && currentRuntime();
+    const before = scope.document!;
+    const kernel = await ensureKernel(before.path, kernelName);
+    const outstanding = scope.unconfirmedRuns.get(job.key);
+    while (!outstanding && valid()) {
+      const current = scope.document;
+      if (!current) return false;
+      if (scope.checkingRemote || (current.content !== scope.savedContent && lockedDraft(current))) {
+        // Waiting is event driven. No polling of either Jupyter or the kernel.
+        let wake!: () => void;
+        await new Promise<void>((resolve) => { wake = resolve; scope.wake.add(wake); });
+        scope.wake.delete(wake);
+        continue;
+      }
+      if (scope.remoteConflict || scope.verifyRenamedContent)
+        throw new Error("Проверьте изменения ноутбука на сервере перед выполнением.");
+      if (current.content === scope.savedContent && !scope.write) break;
+      if (!(await save())) {
+        if (scope.checkingRemote || (scope.document && lockedDraft(scope.document))) continue;
+        throw new Error("Не удалось сохранить ноутбук перед выполнением ячейки.");
+      }
+    }
+    if (!valid()) return false;
+    const doc = scope.document!;
+    const index = scope.keys.indexOf(job.key);
+    const cell = doc.content.cells[index];
+    if (!cell || cell.cell_type !== "code" || (!cell.id && scope.legacyEpoch !== job.legacyEpoch))
+      throw new Error("Ячейка больше не доступна для выполнения.");
+    const request = outstanding ?? { path: doc.path, cellId: notebookCellId(cell, index, doc.last_modified), mutationId: job.id };
+    job.kernelId = kernel;
+    job.sent = true;
+    job.status = agentEditing() || cellWorkAt(index, true) ||
+      [...run.jobs.values()].some((other) => other !== job && other.sent)
+      ? "queued" : "running";
+    publishRuns(run);
+    const submit = async () => {
+      const result = await api<JupyterCellExecution>(base + "/kernels/" + encodeURIComponent(kernel) + "/execute", post(request));
+      if (!result?.lastModified || result.persisted === undefined)
+        throw new TypeError("Сервер не подтвердил версию результата ячейки.");
+      return result;
+    };
+    let result: JupyterCellExecution;
+    try {
+      try {
+        result = await submit();
+      } catch (error) {
+        if (!(error instanceof TypeError) || !valid()) throw error;
+        result = await submit();
+      }
+      scope.unconfirmedRuns.delete(job.key);
+    } catch (error) {
+      if (error instanceof TypeError && scope.kernelId === kernel && scope.kernelGeneration === kernelGeneration) {
+        // The request may already have reached Python. Rejoin it even if the
+        // user edits this cell or its legacy revision changes while offline.
+        scope.unconfirmedRuns.set(job.key, request);
+        throw new Error("Нет подтверждения запуска. Восстановите соединение и нажмите «Выполнить», чтобы получить результат.");
+      }
+      scope.unconfirmedRuns.delete(job.key);
+      throw error;
+    }
+    if (run.restart) await run.restart;
+    if (!scope.active || scope.run !== run || scope.kernelGeneration !== kernelGeneration || job.cancelled) return false;
+    receiveExecution(job, result, request.path);
+    if (jupyterExecutionFailed(result) && job.batch && !run.stopped)
+      throw new Error(`Выполнение остановлено из-за ошибки в ячейке ${index + 1}.`);
+    return !run.stopped;
+  }
+
+  async function runCells(onlyIndex?: number, onStart?: () => void) {
+    const previous = scope.run;
+    const doc = currentDocument(false, previous?.ticket);
+    if (!doc || !kernelName || !currentRuntime() || previous?.stopped ||
+        (onlyIndex === undefined && previous)) return false;
+    const indices = onlyIndex === undefined
+      ? doc.content.cells.flatMap((cell, index) => cell.cell_type === "code" ? [index] : [])
+      : doc.content.cells[onlyIndex]?.cell_type === "code" ? [onlyIndex] : [];
+    const keys = indices.map((index) => scope.keys[index]);
+    if (!keys.length || keys.some((key) => previous?.jobs.has(key))) return false;
+    // At the last cell, navigation can append the next draft before the run locks the structure.
+    onStart?.();
+    const run: NotebookRun = previous ?? {
+      kind: "execute", ticket: Symbol("execute"), stopped: false, jobs: new Map(),
+      batches: 0, runAll: false, interrupt: null,
+    };
+    scope.run = run;
+    operation.current = run.ticket;
+    run.batches++;
+    if (onlyIndex === undefined) run.runAll = true;
+    const batch = keys.map((key) => {
+      const job: CellRun = {
+        key, id: scope.unconfirmedRuns.get(key)?.mutationId ?? crypto.randomUUID(), sent: false, status: "preparing", cancelled: false,
+        batch: onlyIndex === undefined, legacyEpoch: scope.legacyEpoch,
+      };
+      run.jobs.set(key, job);
+      return job;
+    });
+    setFailure(null);
+    publishRuns(run);
+    try {
+      let completed = false;
+      for (const job of batch) {
+        if (run.stopped || scope.run !== run) return false;
+        if (job.cancelled) continue;
+        try {
+          if (await executeQueuedCell(run, job)) completed = true;
+          else if (!job.cancelled) return false;
+        } catch (error) {
+          if ((error as {code?: string})?.code !== "NOTEBOOK_EXECUTION_CANCELLED" && !job.cancelled) throw error;
+        }
+        if (run.jobs.get(job.key) === job) run.jobs.delete(job.key);
+        publishRuns(run);
+      }
+      return completed;
+    } catch (error) {
+      if (scope.active && scope.run === run && !run.stopped)
+        setFailure({ kind: onlyIndex === undefined ? "runAll" : "execute",
+          message: error instanceof Error ? error.message : String(error) });
+      return false;
+    } finally {
+      for (const job of batch)
+        if (run.jobs.get(job.key) === job) run.jobs.delete(job.key);
+      if (run.interrupt) await run.interrupt;
+      run.batches--;
+      if (onlyIndex === undefined) run.runAll = false;
+      if (scope.active && scope.run === run) {
+        publishRuns(run);
+        if (!run.batches && operation.current === run.ticket) {
+          scope.run = null;
+          operation.current = null;
+          setBusy("");
+          setInterrupting(false);
+        }
+      }
+    }
+  }
+
+  async function cancelQueuedJob(run: NotebookRun, job: CellRun) {
+    if (job.cancelled) return true;
+    if (job.sent) {
+      const { cancelled } = await api<{ cancelled: boolean }>(executionUrl(job), { method: "DELETE" });
+      if (!cancelled) return false;
+    }
+    job.cancelled = true;
+    if (run.jobs.get(job.key) === job) run.jobs.delete(job.key);
+    for (const wake of scope.wake) wake();
+    publishRuns(run);
+    return true;
+  }
+  async function cancelQueuedCell(index: number) {
+    const run = scope.run, job = run?.jobs.get(scope.keys[index]);
+    if (!run || !job) return;
+    try {
+      await cancelQueuedJob(run, job);
+    } catch (error) {
+      if (scope.run === run) setFailure({ kind: "execute", message: String(error) });
+    }
   }
 
   async function interrupt(): Promise<boolean> {
     const run = scope.run;
-    if (!currentRuntime() || !run || operation.current !== run.ticket)
-      return false;
+    if (!currentRuntime() || !run || operation.current !== run.ticket) return false;
     if (run.interrupt) return run.interrupt;
     run.stopped = true;
     setInterrupting(true);
-    if (!run.executing) return true;
-    run.interrupt = api(
-      `${base}/kernels/${encodeURIComponent(scope.kernelId)}/interrupt`,
-      { method: "POST" },
-    )
-      .then(() => true)
-      .catch((e) => {
-        run.interrupt = null;
-        if (
-          scope.active &&
-          scope.run === run &&
-          operation.current === run.ticket
-        ) {
-          setInterrupting(false);
-          setFailure({
-            kind: "interrupt",
-            message: e instanceof Error ? e.message : String(e),
-          });
-        }
-        return false;
-      });
+    for (const wake of scope.wake) wake();
+    const stop = async () => {
+      await Promise.all([...run.jobs.values()].map(async (job) => {
+        const kernel = job.kernelId;
+        if (!job.sent || !kernel) { await cancelQueuedJob(run, job); return; }
+        const signal = () => api<{ interrupted: boolean }>(
+          base + "/kernels/" + encodeURIComponent(kernel) + "/interrupt", post({ mutationId: job.id }),
+        );
+        if (job.status === "running" && (await signal()).interrupted !== false) return;
+        if (!(await cancelQueuedJob(run, job))) await signal();
+      }));
+      return true;
+    };
+    run.interrupt = stop().catch((error) => {
+      run.interrupt = null;
+      if (scope.active && scope.run === run) {
+        setInterrupting(false);
+        setFailure({ kind: "interrupt", message: error instanceof Error ? error.message : String(error) });
+      }
+      return false;
+    });
     return run.interrupt;
   }
 
@@ -1044,6 +1247,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
         method: "POST",
       });
       scope.kernelGeneration++;
+      scope.unconfirmedRuns.clear();
       if (scope.run === run) scope.run = null;
     });
     if (run) run.restart = restart;
@@ -1067,7 +1271,8 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
       scope.rename ||
       scope.verifyRenamedContent ||
       scope.remoteConflict ||
-      scope.checkingRemote
+      scope.checkingRemote ||
+      (scope.document && scope.document.content !== scope.savedContent && lockedDraft(scope.document))
     )
       return null;
     return currentDocument(true, scope.run?.ticket);
@@ -1104,6 +1309,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
               "Jupyter не подтвердил версию сохранённого ноутбука.",
             );
           scope.unconfirmedWrite = null;
+          scope.rejectedWriteAt = undefined;
           setSavedContent(snapshot.content);
           const current = scope.document;
           if (current.path === snapshot.path && !scope.verifyRenamedContent) {
@@ -1131,6 +1337,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
         .catch((error: unknown) => {
           if (scope.active && scope.version === version && scope.document) {
             const conflict = (error as { status?: number })?.status === 409;
+            if (conflict) scope.rejectedWriteAt = snapshot.last_modified;
             // A revision rejection definitively excludes this PUT. An earlier
             // network failure may still correspond to the version now on disk.
             if (!conflict || !scope.unconfirmedWrite)
@@ -1235,6 +1442,8 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     kernelGeneration,
     hasKernel,
     runningCell,
+    queuedCells,
+    cancelQueuedCell,
     interrupting,
     connectionStatus: () => ({
       busy: !!operation.current || !!scope.write || !!scope.rename,

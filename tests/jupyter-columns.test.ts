@@ -56,6 +56,7 @@ it("shares one SSH connection while isolating two notebooks, edits, concurrent r
         },
       };
     }
+    if (init?.method === "PUT") return {lastModified: "saved"};
     if (url.endsWith("/kernels"))
       return {
         id:
@@ -65,12 +66,13 @@ it("shares one SSH connection while isolating two notebooks, edits, concurrent r
       };
     if (url.endsWith("/k-left/execute")) {
       started.resolve();
-      return leftRun.promise;
+      const output = await leftRun.promise as object;
+      return { ...output, persisted: true, source: "draft left", previousCellId: "first", cellId: "first", previousLastModified: "saved", lastModified: "left-output" };
     }
     if (url.endsWith("/k-right/execute"))
       return {
         status: "ok",
-        executionCount: 8,
+        executionCount: 8, persisted: true, source: "draft right", previousCellId: "first", cellId: "first", previousLastModified: "saved", lastModified: "right-output",
         outputs: [{ output_type: "stream", text: "right!" }],
       };
     return { ok: true };
@@ -156,6 +158,7 @@ it("shares one SSH connection while isolating two notebooks, edits, concurrent r
       leftRun.resolve({ status: "ok", executionCount: 3, outputs: [] });
       await first;
     });
+    await act(async () => { editors[1].editCell(0, "another draft"); });
     await act(async () => {
       expect(await editors[1].disconnect()).toBe(false);
     });
@@ -170,7 +173,7 @@ it("shares one SSH connection while isolating two notebooks, edits, concurrent r
       source: "draft left",
       execution_count: 3,
     });
-    expect(editors[0].dirty).toBe(true);
+    expect(editors[0].dirty).toBe(false);
     expect(request).toHaveBeenCalledWith(base + "/kernels/k-right", {
       method: "DELETE",
     });
@@ -815,7 +818,7 @@ it("retries an already-open failed notebook before replacing the selected tab", 
   }
 });
 
-it("follows a rename during execution, preserving the draft, kernel and column across the HTTP reply and project event", async () => {
+it("follows a rename during run preparation, saving the draft and executing its cell at the new path", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const root = createRoot(document.createElement("div")),
     project = new ProjectSync();
@@ -933,7 +936,7 @@ it("follows a rename during execution, preserving the draft, kernel and column a
     expect(tabs.workspace(path)).toMatchObject({
       dirty: true,
       hasKernel: true,
-      runningCell: 0,
+      queuedCells: [0],
       cellKeys: originalCellKeys,
       document: {
         path,
@@ -952,7 +955,8 @@ it("follows a rename during execution, preserving the draft, kernel and column a
     expect(tabs.workspace(null).revision).toBe(revision);
     expect(renamed).toHaveBeenCalledExactlyOnceWith("c", change);
     await act(async () => {
-      execution.resolve({ status: "ok", executionCount: 7, outputs: [] });
+      execution.resolve({ status: "ok", executionCount: 7, outputs: [], source: "working draft", persisted: true,
+        previousCellId: "legacy:0:saved", cellId: "legacy:0:result", previousLastModified: "saved", lastModified: "result" });
       expect(await run).toBe(true);
     });
     await act(async () => {
@@ -965,13 +969,14 @@ it("follows a rename during execution, preserving the draft, kernel and column a
         content: expect.objectContaining({
           cells: [
             expect.objectContaining({
-              execution_count: 7,
               source: "working draft",
             }),
           ],
         }),
       }),
     );
+    expect(tabs.workspace(path).document?.content.cells[0].execution_count).toBe(7);
+    expect(tabs.workspace(path).dirty).toBe(false);
     expect(reads).toEqual(["left.ipynb", previousPath]);
     await act(async () => {
       expect(await tabs.close(path)).toBe(true);

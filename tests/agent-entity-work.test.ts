@@ -855,3 +855,155 @@ it("acknowledges committed high-fanout claims and releases without sending unrel
     locks: [{ target: target(first.id, "private-worker-node") }],
   });
 });
+
+const notebookPath = "reports/analysis.ipynb";
+const notebookActor = (turnId: string) => ({ turnId, chatId: "chat-" + turnId, isActive: () => true });
+const notebookTarget = (id?: string, connection = connectionId) => id === undefined
+  ? { kind: "notebook" as const, connectionId: connection, id: notebookPath }
+  : { kind: "notebook-cell" as const, connectionId: connection, path: notebookPath, id };
+const tickAdmission = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+it("retains a browser's cell reservation through persistence before admitting a queued claim and protecting the next invocation", async () => {
+  const work = store.work;
+  const peer = randomUUID();
+  work.registerNotebookConnection(connectionId, "remote");
+  work.registerNotebookConnection(peer, "remote");
+  const actor = notebookActor("agent");
+  const done = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  const events: string[] = [];
+  const first = work.duringNotebookExecution(connectionId, notebookPath, "a", "python-a", undefined, async () => {
+    expect(work.notebookSaveGuards(connectionId, notebookPath)).toEqual([]);
+    events.push("python finished");
+    started.resolve();
+    await done.promise;
+    events.push("output saved");
+  });
+  await started.promise;
+  expect(work.notebookSaveGuards(peer, notebookPath)).toEqual([notebookTarget("a", peer)]);
+  expect(() => work.check([notebookTarget(undefined, peer)])).toThrow();
+  const claim = work.runAs(actor, async () => {
+    await work.claimNotebookMutation(notebookTarget("a", peer));
+    events.push("agent editing");
+  });
+  const third = work.duringNotebookExecution(peer, notebookPath, "a", "python-b", undefined,
+    async () => { events.push("next run"); });
+  await tickAdmission();
+  expect(events).toEqual(["python finished"]);
+  done.resolve();
+  await Promise.all([first, claim]);
+  expect(events).toEqual(["python finished", "output saved", "agent editing"]);
+  await tickAdmission();
+  expect(events).not.toContain("next run");
+  work.runAs(actor, () => work.end([notebookTarget("a", peer)]));
+  await third;
+  expect(events.at(-1)).toBe("next run");
+});
+
+it("runs a free sibling past a parked cell on the same kernel and admits its holder's upgrade and exclusive run", async () => {
+  const work = store.work, actor = notebookActor("editor");
+  work.registerNotebookConnection(connectionId, "remote");
+  await work.runAs(actor, () => work.beginWhenIdle([notebookTarget("a")]));
+  const events: string[] = [];
+  const run = (cell: string, label: string) => work.duringNotebookExecution(
+    connectionId, notebookPath, cell, "same-kernel", undefined, async () => { events.push(label); });
+  const parked = run("a", "parked");
+  await run("b", "sibling");
+  await expect(work.runAs(actor, () => run("a", "not admitted"))).rejects.toMatchObject({ code: "NOTEBOOK_CELL_EDIT_HELD" });
+  await work.runAs(actor, () => work.beginWhenIdle([notebookTarget()]));
+  const other = run("b", "other");
+  await work.runAs(actor, () => run("a", "owner"));
+  expect(events).toEqual(["sibling", "owner"]);
+  work.runAs(actor, () => work.end([notebookTarget(), notebookTarget("a")]));
+  await Promise.all([parked, other]);
+  expect(events).toEqual(["sibling", "owner", "parked", "other"]);
+});
+
+it("serializes unaddressed raw execution with the whole notebook and releases parked invocations on cancellation or disconnect", async () => {
+  const work = store.work, alias = randomUUID(), actor = notebookActor("editor");
+  work.registerNotebookConnection(connectionId, "remote");
+  work.registerNotebookConnection(alias, "remote");
+  const gate = Promise.withResolvers<void>();
+  const began = Promise.withResolvers<void>();
+  const raw = work.duringNotebookExecution(connectionId, notebookPath, undefined, "raw", undefined, async () => {
+    began.resolve(); await gate.promise;
+  });
+  await began.promise;
+  expect(() => work.notebookSaveGuards(alias, notebookPath)).toThrow();
+  let called = false;
+  const handler = async () => { called = true; };
+  const cancel = new AbortController();
+  const stop = work.duringNotebookExecution(connectionId, notebookPath, "x", "k1", cancel.signal, handler);
+  cancel.abort();
+  await expect(stop).rejects.toMatchObject({ name: "AbortError" });
+  const gone = work.duringNotebookExecution(alias, notebookPath, "y", "k2", undefined, handler);
+  work.releaseNotebookConnection(alias);
+  await expect(gone).rejects.toMatchObject({ code: "NOTEBOOK_DISCONNECTED" });
+  const ended = work.runAs(actor, () => work.beginWhenIdle([notebookTarget()]));
+  work.releaseTurn(actor.turnId);
+  await expect(ended).rejects.toMatchObject({ code: "AGENT_TASK_ENDED" });
+  gate.resolve();
+  await raw;
+  expect(called).toBe(false);
+  expect(work.snapshot().locks).toEqual([]);
+});
+
+it("refuses a circular notebook upgrade and admits the earlier claimant when the other owner releases", async () => {
+  const work = store.work, a = notebookActor("left"), b = notebookActor("right");
+  work.registerNotebookConnection(connectionId, "remote");
+  await work.runAs(a, () => work.beginWhenIdle([notebookTarget("a")]));
+  await work.runAs(b, () => work.beginWhenIdle([notebookTarget("b")]));
+  const upgrade = work.runAs(a, () => work.beginWhenIdle([notebookTarget()]));
+  await expect(work.runAs(b, () => work.beginWhenIdle([notebookTarget()])))
+    .rejects.toMatchObject({ code: "NOTEBOOK_CLAIM_DEADLOCK" });
+  work.releaseTurn(b.turnId);
+  await upgrade;
+  expect(work.snapshot().locks).toContainEqual(expect.objectContaining({ target: notebookTarget(), turnId: a.turnId }));
+});
+
+it("releases a claim's validation barrier at turn end even if the remote read does not respond", async () => {
+  const work = store.work, actor = notebookActor("slow validator");
+  work.registerNotebookConnection(connectionId, "remote");
+  const validation = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  const claim = work.runAs(actor, () => work.beginWhenIdle([notebookTarget("a")], undefined, () => {
+    started.resolve();
+    return validation.promise;
+  }));
+  await started.promise;
+  const invoked = vi.fn(async () => {});
+  const next = work.duringNotebookExecution(connectionId, notebookPath, "a", "kernel", undefined, invoked);
+  work.releaseTurn(actor.turnId);
+  await expect(claim).rejects.toMatchObject({ code: "AGENT_TASK_ENDED" });
+  await next;
+  expect(invoked).toHaveBeenCalledOnce();
+  validation.resolve();
+  await tickAdmission();
+  expect(work.snapshot().locks).toEqual([]);
+});
+
+it("retains a cancelled active kernel's reservation until it finishes cleanup and preserves FIFO among remaining runnable invocations", async () => {
+  const work = store.work, peer = randomUUID();
+  work.registerNotebookConnection(connectionId, "remote");
+  work.registerNotebookConnection(peer, "remote");
+  const cleanup = Promise.withResolvers<void>(), started = Promise.withResolvers<void>();
+  let active!: AbortSignal;
+  const run = work.duringNotebookExecution(connectionId, notebookPath, "a", "remote-kernel", undefined, async (signal) => {
+    active = signal;
+    started.resolve();
+    await cleanup.promise;
+    signal.throwIfAborted();
+  });
+  await started.promise;
+  const order: string[] = [];
+  const first = work.duringNotebookExecution(peer, notebookPath, "b", "remote-kernel", undefined, async () => { order.push("first"); });
+  const second = work.duringNotebookExecution(peer, notebookPath, "b", "another-kernel", undefined, async () => { order.push("second"); });
+  work.releaseNotebookConnection(connectionId);
+  expect(active.aborted).toBe(true);
+  await tickAdmission();
+  expect(order).toEqual([]);
+  cleanup.resolve();
+  await expect(run).rejects.toMatchObject({ code: "NOTEBOOK_DISCONNECTED" });
+  await Promise.all([first, second]);
+  expect(order).toEqual(["first", "second"]);
+});

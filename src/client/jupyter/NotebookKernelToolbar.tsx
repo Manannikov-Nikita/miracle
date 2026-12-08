@@ -32,7 +32,9 @@ export function NotebookKernelToolbar({
   const current = connection.kernels.find((spec) => spec.name === kernelName);
   const label = current?.displayName || kernelName || "Нет ядер Python";
   const executing = busy === "execute" || busy === "runAll";
-  const stopLabel = executing ? "Прервать выполнение" : "Остановить ядро";
+  const stopLabel = executing
+    ? workspace.runningCell === null ? "Отменить очередь" : "Прервать выполнение"
+    : "Остановить ядро";
   const canRun =
     kernelName &&
     document.content.cells.some((cell) => cell.cell_type === "code");
@@ -65,8 +67,7 @@ export function NotebookKernelToolbar({
         <IconButton
           label="Выполнить все ячейки"
           className="jupyter-run-all"
-          disabled={!!busy || !!workspace.agentWork || !canRun ||
-            (workspace.hasCellWork && document.content.cells.some((cell, i) => cell.cell_type === "code" && workspace.cellWorkAt(i)))}
+          disabled={!!busy || !canRun}
           onClick={() => void workspace.runAllCells()}
         >
           {busy === "runAll" ? (

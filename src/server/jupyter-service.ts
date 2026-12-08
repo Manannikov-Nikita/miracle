@@ -18,6 +18,10 @@ import {
   type JupyterTunnel,
 } from "./jupyter-ssh.js";
 import { completeRemoteCell, executeRemoteCell } from "./jupyter-kernel.js";
+import { BrowserExecutions, type BrowserCellRequest } from "./jupyter-browser-executions.js";
+import { runBrowserNotebookCell } from "./jupyter-agent.js";
+import { recordGuardedNotebookSave } from "./jupyter-cell-revisions.js";
+import { NotebookExecution } from "./agents/notebook-execution.js";
 import { searchRemoteNotebooks } from "./jupyter-search.js";
 
 const specs = z.object({
@@ -68,7 +72,7 @@ function assertGuardedCells(before: unknown, after: unknown, revision: string, g
     if (index < 0 || !previous.success || !updated.success ||
         nextPositions.get(key) !== index ||
         !notebookCellsEqual(previous.data, updated.data))
-      throw problem(423, "Ячейку редактирует агент. Дождитесь завершения работы.", "ENTITY_AGENT_LOCKED");
+      throw problem(423, "Ячейка занята. Дождитесь завершения работы и повторите сохранение.", "ENTITY_AGENT_LOCKED");
   }
 }
 const fileMetadata = contentMetadata.extend({
@@ -102,11 +106,14 @@ function rasterPreview(bytes: Buffer) {
 const kernelUrl = (id: string) => "api/kernels/" + encodeURIComponent(id);
 
 interface Kernel {
+  path: string | null;
+  lifetime: AbortController;
+  browser: BrowserExecutions<Awaited<ReturnType<typeof runBrowserNotebookCell>>>;
   name: string;
   needsReady: boolean;
   session: string;
   chatId?: string;
-  execution?: { controller: AbortController; sent: boolean };
+  execution?: { controller: AbortController; sent: boolean; browserMutationId?: string };
   completion?: AbortController;
   control?: Promise<unknown>;
   closing?: Promise<void>;
@@ -156,20 +163,63 @@ interface Connection {
 export class JupyterService {
   constructor(private readonly store?: ProjectStore) {}
 
-  claimNotebook(connectionId: string, path: string, cellId?: string) {
+  claimNotebook(connectionId: string, path: string, cellId?: string, signal?: AbortSignal) {
     this.connection(connectionId);
     contentsPath(path);
-    this.store?.work.claimNotebookMutation(cellId
+    return this.store?.work.claimNotebookMutation(cellId
       ? { kind: "notebook-cell", connectionId, path, id: cellId }
-      : { kind: "notebook", connectionId, id: path });
+      : { kind: "notebook", connectionId, id: path }, signal);
   }
   private writeNotebook<T>(connectionId: string, paths: string[], write: () => Promise<T>) {
     return this.store ? this.store.work.duringNotebookWrite(connectionId, paths, write) : write();
   }
 
+  notebookFileScope(connectionId: string) { return this.connection(connectionId).fileScope; }
+
+  // Standalone route instances have no project claims but still serialize kernel work.
+  private readonly localExecutions = new NotebookExecution(() => [], () => false);
+
+  duringNotebookExecution<T>(connectionId: string, path: string, cellId: string | undefined, kernelKey: string,
+    signal: AbortSignal | undefined, run: (signal: AbortSignal) => Promise<T>) {
+    const item = this.connection(connectionId);
+    const kernel = item.kernels.get(kernelKey);
+    if (!kernel || kernel.path !== path) throw problem(409, "Ядро не связано с этим ноутбуком.");
+    assertKernelReady(kernel);
+    const active = signal ? AbortSignal.any([signal, kernel.lifetime.signal]) : kernel.lifetime.signal;
+    if (this.store) return this.store.work.duringNotebookExecution(connectionId, path, cellId, kernelKey, active, run);
+    return this.localExecutions.during({
+      targets: [{ notebook: JSON.stringify([item.fileScope, path]), cell: cellId && notebookCellLockId(cellId) }],
+      kernel: JSON.stringify([item.fileScope, kernelKey]), connections: [connectionId],
+    }, active, run);
+  }
+
+  runBrowserCell(connectionId: string, id: string, request: BrowserCellRequest) {
+    const { kernel } = this.kernel(connectionId, id);
+    if (kernel.path !== request.path) throw problem(409, "Ядро не связано с этим ноутбуком.");
+    return kernel.browser.run(request, (signal, running) =>
+      runBrowserNotebookCell(this, connectionId, id, request, signal, running),
+      status => this.store?.publish("jupyter.execution", connectionId, { ...request, kernelId: id, status }));
+  }
+
+  browserExecutionStatus(connectionId: string, id: string, mutationId: string) {
+    return this.kernel(connectionId, id).kernel.browser.status(mutationId);
+  }
+  cancelBrowserExecution(connectionId: string, id: string, mutationId: string) {
+    return this.kernel(connectionId, id).kernel.browser.cancel(mutationId);
+  }
+
+  executeBrowserCode(connectionId: string, id: string, code: string) {
+    const { kernel } = this.kernel(connectionId, id);
+    // Older clients send arbitrary code without a cell identity. Reserve the entire file.
+    if (!kernel.path) throw problem(409, "Откройте ноутбук заново перед запуском.");
+    if (kernel.execution) throw problem(409, "Дождитесь завершения текущей ячейки.");
+    return this.duringNotebookExecution(connectionId, kernel.path, undefined, id, undefined,
+      signal => this.execute(connectionId, id, code, undefined, signal));
+  }
+
   private readonly scopeKey = randomUUID();
   private connections = new Map<string, Connection>();
-  private saves = new Set<string>();
+  private saves = new Map<string, Promise<void>>();
   private opening = 0;
 
   async connect(input: JupyterConnectionInput) {
@@ -239,6 +289,7 @@ export class JupyterService {
     const item = this.connections.get(id);
     if (!item) return;
     this.connections.delete(id);
+    for (const kernel of item.kernels.values()) kernel.lifetime.abort(problem(409, "Подключение Jupyter закрыто."));
     this.store?.work.releaseNotebookConnection(id);
     item.search?.abort();
     item.mentionSearch?.abort();
@@ -384,8 +435,11 @@ export class JupyterService {
       if (metadata.data.type === "notebook")
         this.store?.work.check([{ kind: "notebook", connectionId, id: path }]);
       await this.writeNotebook(connectionId, [path], () => item.tunnel.json(target, "DELETE"));
-      for (const id of this.store?.work.notebookConnections(connectionId) ?? [])
+      for (const [id, peer] of this.connections) {
+        if (peer.fileScope !== item.fileScope) continue;
+        if (metadata.data.type === "notebook") this.moveKernelPaths(peer, path, null);
         this.store?.publish("jupyter.changed", id, { path, deleted: true });
+      }
     });
   }
   async saveFile(
@@ -509,23 +563,36 @@ export class JupyterService {
       result.lastModified = moved.data.last_modified;
       for (const [id, peer] of this.connections) {
         if (peer.fileScope !== item.fileScope) continue;
-        for (const kernels of peer.agentKernels.values()) {
-          for (const kernel of kernels) {
-            if (kernel.path === path) kernel.path = destination;
-            // A removed notebook's kernel can outlive its destination filename.
-            else if (kernel.path === destination) kernel.path = null;
-          }
-        }
+        this.moveKernelPaths(peer, path, destination);
         this.store?.publish("jupyter.changed", id, result);
       }
       return result;
     });
   }
+  // A kernel can outlive a file. Never run old queued requests against a
+  // replacement notebook later created at that same path.
+  private moveKernelPaths(peer: Connection, previous: string, destination: string | null) {
+    for (const kernel of peer.kernels.values()) {
+      if (kernel.path !== previous && (!destination || kernel.path !== destination)) continue;
+      kernel.path = kernel.path === previous ? destination : null;
+      kernel.lifetime.abort(problem(409, "Путь ноутбука изменился. Проверьте ячейку перед запуском."));
+      kernel.lifetime = new AbortController();
+    }
+    for (const entries of peer.agentKernels.values()) {
+      for (const kernel of entries) {
+        if (kernel.path === previous) kernel.path = destination;
+        else if (destination && kernel.path === destination) kernel.path = null;
+      }
+    }
+  }
+
   async saveNotebook(
     connectionId: string,
     path: string,
     content: unknown,
     expectedLastModified: string,
+    waitForWrite = false,
+    signal?: AbortSignal,
   ) {
     const item = this.connection(connectionId);
     const target = contentsPath(path);
@@ -537,6 +604,7 @@ export class JupyterService {
         "Ноутбук с сохранёнными результатами превышает 16 МиБ.",
       );
     return this.updateContents(item, path, async () => {
+      signal?.throwIfAborted();
       let previous = await item.tunnel.json(target + (hasGuardedCells ? "" : "?content=0"));
       let currentGuards = guards();
       if (!hasGuardedCells && currentGuards.length) {
@@ -550,7 +618,8 @@ export class JupyterService {
           "Ноутбук изменён на сервере. Откройте его заново перед сохранением.",
           "REVISION_CONFLICT",
         );
-      // A claim or disconnect can arrive while the remote revision is being read.
+      // A claim, kernel restart or disconnect can arrive during the remote read.
+      signal?.throwIfAborted();
       this.connection(connectionId);
       if (currentGuards.length)
         assertGuardedCells((previous as { content?: unknown }).content, content, metadata.last_modified, currentGuards);
@@ -561,28 +630,35 @@ export class JupyterService {
           content,
         })),
       );
+      recordGuardedNotebookSave(this, item.fileScope, path, expectedLastModified, saved.last_modified, currentGuards);
       for (const id of this.store?.work.notebookConnections(connectionId) ?? [])
         this.store?.publish("jupyter.changed", id, {
           path, lastModified: saved.last_modified,
         });
       return { ok: true, lastModified: saved.last_modified };
-    });
+    }, waitForWrite);
   }
   private async updateContents<T>(
     item: Connection,
     paths: string | string[],
     update: () => Promise<T>,
+    waitForWrite = false,
   ) {
     const keys = (Array.isArray(paths) ? paths : [paths]).map(
       (path) => JSON.stringify([item.tunnel.serverKey, path]),
     );
-    if (keys.some((key) => this.saves.has(key)))
+    const pending = keys.flatMap(key => this.saves.get(key) ?? []);
+    if (!waitForWrite && pending.length)
       throw problem(409, "Изменение файла Jupyter уже выполняется.");
-    for (const key of keys) this.saves.add(key);
+    let release!: () => void;
+    const finished = new Promise<void>(resolve => { release = resolve; });
+    for (const key of keys) this.saves.set(key, finished);
     try {
+      if (pending.length) await Promise.all(pending);
       return await update();
     } finally {
-      for (const key of keys) this.saves.delete(key);
+      release();
+      for (const key of keys) if (this.saves.get(key) === finished) this.saves.delete(key);
     }
   }
   async startKernel(
@@ -604,7 +680,9 @@ export class JupyterService {
       if (item.kernels.has(result.id))
         throw problem(422, "Jupyter вернул уже используемое ядро.");
       item.kernels.set(result.id, {
-        name,
+        name, path,
+        lifetime: new AbortController(),
+        browser: new BrowserExecutions(),
         needsReady: true,
         session: randomUUID(),
         chatId,
@@ -676,7 +754,7 @@ export class JupyterService {
     if (signal?.aborted) throw problem(409, "Выполнение отменено.");
     if (kernel.execution)
       throw problem(409, "Дождитесь завершения текущей ячейки.");
-    const execution = { controller: new AbortController(), sent: false };
+    const execution = { controller: new AbortController(), sent: false, browserMutationId: kernel.browser.currentId() };
     const session = kernel.session;
     kernel.execution = execution;
     kernel.completion?.abort();
@@ -749,6 +827,12 @@ export class JupyterService {
       if (kernel.completion === completion) kernel.completion = undefined;
     }
   }
+  async interruptBrowserCell(connectionId: string, id: string, mutationId: string) {
+    const { kernel } = this.kernel(connectionId, id);
+    if (kernel.execution?.browserMutationId !== mutationId) return { interrupted: false };
+    await this.interrupt(connectionId, id);
+    return { interrupted: true };
+  }
   async interrupt(connectionId: string, id: string, chatId?: string) {
     const { item, kernel } = this.kernel(connectionId, id, chatId);
     return controlKernel(kernel, () => {
@@ -771,6 +855,8 @@ export class JupyterService {
       );
       if (!result.success || result.data.id !== id)
         throw problem(422, "Jupyter не подтвердил перезапуск выбранного ядра.");
+      kernel.lifetime.abort(problem(409, "Ядро перезапущено. Запустите ячейку повторно."));
+      kernel.lifetime = new AbortController();
       kernel.session = randomUUID();
       kernel.needsReady = true;
       kernel.execution?.controller.abort();
@@ -800,6 +886,7 @@ export class JupyterService {
         ))
           throw error;
       }
+      kernel.lifetime.abort(problem(409, "Ядро остановлено."));
       kernel.session = randomUUID();
       kernel.execution?.controller.abort();
       item.kernels.delete(id);

@@ -9,7 +9,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type TextareaHTMLAttributes,
 } from "react";
-import { PencilSimple, Play, Plus } from "@phosphor-icons/react";
+import { PencilSimple, Play, Plus, X } from "@phosphor-icons/react";
 import { EditorView } from "@codemirror/view";
 import {
   resolveSearchMatch,
@@ -310,17 +310,17 @@ function NotebookCells({
     requestFocus(null);
   }, [focusRequest, keys]);
 
-  function insert(index: number, edit = false) {
-    if (latest.current.insertCell(index)) focus(index, edit);
+  function insert(index: number, edit = false, afterRun = false) {
+    if (latest.current.insertCell(index, undefined, afterRun)) focus(index, edit);
   }
   async function run(index: number, mode: RunCellMode) {
     const current = latest.current;
     const cell = current.document?.content.cells[index];
-    if (!cell || current.busy || current.agentWork || current.cellWorkAt(index, true)) return;
+    if (!cell || (current.busy && current.busy !== "execute" && current.busy !== "runAll")) return;
     if (mode === "next") {
       const advance = () => {
         if (index + 1 < current.cellKeys.length) focus(index + 1);
-        else if (current.document?.writable !== false) insert(index + 1, true);
+        else if (current.document?.writable !== false) insert(index + 1, true, true);
         else if (cell.cell_type === "markdown") focus(index);
       };
       if (cell.cell_type === "code") await current.runCell(index, advance);
@@ -573,8 +573,11 @@ function NotebookCells({
         const source = sourceText(cell.source);
         const isSelected = index === selected;
         const cellWork = workspace.cellWorkAt(index);
+        const queued = workspace.queuedCells.includes(index);
+        const running = workspace.runningCell === index;
+        const executing = workspace.busy === "execute" || workspace.busy === "runAll";
         const sourceWritable = !cellWork && (writable || (
-          workspace.busy === "execute" && workspace.runningCell !== index &&
+          executing && !running && !queued &&
           !workspace.agentWork && notebook.writable !== false
         ));
         const markdown = cell.cell_type === "markdown";
@@ -633,17 +636,23 @@ function NotebookCells({
                 <>
                   <code aria-label="Номер выполнения">
                     [
-                    {workspace.runningCell === index
+                    {running
                       ? "*"
                       : (cell.execution_count ?? " ")}
                     ]
                   </code>
+                  {queued && <span role="status">В очереди</span>}
+                  {queued ? (
+                    <IconButton label={"Отменить запуск ячейки " + (index + 1)}
+                      onClick={() => void workspace.cancelQueuedCell(index)}>
+                      <X size={14} />
+                    </IconButton>
+                  ) : (
                   <IconButton
                     label={"Выполнить ячейку " + (index + 1)}
                     disabled={
-                      !!workspace.busy ||
-                      !!workspace.agentWork ||
-                      !!cellWork ||
+                      (!!workspace.busy && !executing) ||
+                      running ||
                       !workspace.kernelName
                     }
                     onClick={() => void run(index, "stay")}
@@ -654,6 +663,7 @@ function NotebookCells({
                       <Play size={14} weight="fill" />
                     )}
                   </IconButton>
+                  )}
                 </>
               )}
               {markdown && (

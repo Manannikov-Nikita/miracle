@@ -43,7 +43,7 @@ const entries = [
   [
     "jupyter_run_cell",
     "run",
-    "Execute the specified saved Python cell by cellId or zero-based cellIndex on the remote kernel and save its outputs. Variables persist for this chat, path and kernel. Reuse mutationId for identical retries.",
+    "Run one saved Python cell on the chat kernel and save its outputs. Same-cell runs queue across users and agents. For a standalone run, finish your cell edit lock and read the revision first. For research that depends on outputs across steps, claim the whole notebook before starting. On a stale revision read the cell again. Reuse mutationId only for identical retries.",
     false,
   ],
   [

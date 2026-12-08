@@ -148,12 +148,30 @@ export function registerJupyterRoutes(
         .parse(req.body);
     return runtime.startKernel(id, name, path);
   });
+  const executionId = z.string().min(1).max(160);
+  const executionInput = z.union([
+    z.strictObject({ path: notebookPath, cellId: z.string().min(1).max(200), mutationId: executionId }),
+    z.strictObject({ code: z.string().max(1024 * 1024) }),
+  ]);
   app.post(base + "/kernels/:kid/execute", async (req) => {
-    const { id, kid } = params(req),
-      { code } = z
-        .object({ code: z.string().max(1024 * 1024) })
-        .parse(req.body);
-    return runtime.execute(id, kid, code);
+    const { id, kid } = params(req);
+    const input = executionInput.parse(req.body);
+    return "code" in input
+      ? runtime.executeBrowserCode(id, kid, input.code)
+      : runtime.runBrowserCell(id, kid, input);
+  });
+  const execution = base + "/kernels/:kid/executions/:mutationId";
+  function executionParams(req: FastifyRequest) {
+    need(req);
+    return z.object({ id: z.string(), kid: z.string(), mutationId: executionId }).parse(req.params);
+  }
+  app.get(execution, async (req) => {
+    const { id, kid, mutationId } = executionParams(req);
+    return runtime.browserExecutionStatus(id, kid, mutationId);
+  });
+  app.delete(execution, async (req) => {
+    const { id, kid, mutationId } = executionParams(req);
+    return runtime.cancelBrowserExecution(id, kid, mutationId);
   });
   app.post(base + "/kernels/:kid/complete", async (req, reply) => {
     const { id, kid } = params(req),
@@ -180,6 +198,8 @@ export function registerJupyterRoutes(
   });
   app.post(base + "/kernels/:kid/interrupt", async (req) => {
     const { id, kid } = params(req);
+    const input = z.strictObject({ mutationId: executionId.optional() }).parse(req.body ?? {});
+    if (input.mutationId) return runtime.interruptBrowserCell(id, kid, input.mutationId);
     await runtime.interrupt(id, kid);
     return { ok: true };
   });

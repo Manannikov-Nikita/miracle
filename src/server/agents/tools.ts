@@ -572,14 +572,19 @@ async function executeMiracleTool(
       );
       const wantLocks =
         response === "locks" || (response === undefined && !boardClaim);
-      if (name === "begin_entity_work") {
+      let snapshot;
+      if (name === "begin_entity_work" && entities.some((target) => "connectionId" in target)) {
         const cells = entities.filter((target) => target.kind === "notebook-cell");
-        if (cells.length) await services.jupyter.validateCellTargets(cells);
+        const controller = new AbortController();
+        const controllers = (active.toolControllers ??= new Set());
+        controllers.add(controller);
+        try {
+          snapshot = await store.work.beginWhenIdle(entities, controller.signal,
+            cells.length ? () => services.jupyter.validateCellTargets(cells) : undefined);
+        } finally { controllers.delete(controller); }
+      } else {
+        snapshot = name === "begin_entity_work" ? store.work.begin(entities) : store.work.end(entities);
       }
-      const snapshot =
-        name === "begin_entity_work"
-          ? store.work.begin(entities)
-          : store.work.end(entities);
       const workerId = active.worker?.id;
       const locks = workerId
         ? snapshot.locks.filter((lock) => lock.worker?.id === workerId)

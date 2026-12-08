@@ -4,16 +4,18 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { NotebookOutputs } from "../src/client/jupyter/NotebookOutputs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "../src/client/api";
 import { useJupyterNotebook } from "../src/client/jupyter/useJupyterNotebook";
 import {
   ProjectSync,
   ProjectSyncContext,
 } from "../src/client/agents/ProjectSync";
 import { JupyterProjectSync } from "../src/client/jupyter/JupyterProjectSync";
-import type { JupyterNotebook } from "../src/shared/jupyter";
+import type { JupyterExecution, JupyterNotebook } from "../src/shared/jupyter";
 
-vi.mock("../src/client/api", () => ({ api: vi.fn() }));
+const call = vi.hoisted(() => vi.fn());
+vi.mock("../src/client/api", async () => ({
+  api: (await import("./jupyter-execution-fixture")).storedExecutions(call),
+}));
 
 const base = "/api/jupyter/connections/c1";
 const notebook: JupyterNotebook = {
@@ -59,7 +61,7 @@ describe("remote notebook lifecycle", () => {
   let root: ReturnType<typeof createRoot>;
   let state: ReturnType<typeof useJupyterNotebook>;
   let project: ProjectSync;
-  const call = vi.mocked(api);
+
   function Probe({
     visible = true,
     workspaceId = "workspace",
@@ -136,6 +138,128 @@ describe("remote notebook lifecycle", () => {
   const executions = () =>
     call.mock.calls.filter(([url]) => url.endsWith("/execute"));
 
+  function claim(id?: string) {
+    const target = id ? { kind: "notebook-cell", connectionId: "c1", path: model.path, id }
+      : { kind: "notebook", connectionId: "c1", id: model.path };
+    project.emit({ id: 1, type: "agent.work", data: { locks: [{ target, chatId: "agent", turnId: "turn", startedAt: "now" }] } });
+  }
+  function executionStatus(mutationId: string, status: string) {
+    project.emit({ id: 2, type: "jupyter.execution", entityId: "c1", data: { mutationId, kernelId: "sales", status } });
+  }
+
+  it("queues a claimed cell by ID and runs its sibling, then shows the result from the source saved by the agent", async () => {
+    await open(batchNotebook);
+    const first = deferred<JupyterExecution>(), second = deferred<JupyterExecution>();
+    call.mockResolvedValueOnce({ id: "sales" }).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    let waiting!: Promise<boolean>, sibling!: Promise<boolean>;
+    await act(async () => {
+      claim("data");
+      waiting = state.runCell(1);
+      expect(await state.runCell(1)).toBe(false);
+      expect(await state.runAllCells()).toBe(false);
+    });
+    expect(state.queuedCells).toEqual([1]);
+    await act(async () => { sibling = state.runCell(3); });
+    const requests = executions().map(([, init]) => JSON.parse(init.body));
+    expect(requests).toEqual([
+      { path: model.path, cellId: "data", mutationId: expect.any(String) },
+      { path: model.path, cellId: "two", mutationId: expect.any(String) },
+    ]);
+    await act(async () => executionStatus(requests[1].mutationId, "running"));
+    expect(state.runningCell).toBe(3);
+    await act(async () => { second.resolve({ executionCount: 1, outputs: [] }); expect(await sibling).toBe(true); });
+    const updated = { ...state.document!, last_modified: "edited",
+      content: { ...state.document!.content, cells: state.document!.content.cells.map((cell, index) =>
+        index === 1 ? { ...cell, source: "print('new source')" } : cell) } };
+    call.mockResolvedValueOnce(updated);
+    await act(async () => {
+      state.onRemoteChange("c1", { path: model.path, lastModified: "edited" });
+      project.emit({ id: 3, type: "agent.work", data: { locks: [] } });
+    });
+    await act(async () => { executionStatus(requests[0].mutationId, "running"); });
+    expect(state.queuedCells).toEqual([]);
+    await act(async () => {
+      first.resolve({ executionCount: 2, outputs: [{ output_type: "stream", name: "stdout", text: "new source" }] });
+      expect(await waiting).toBe(true);
+    });
+    expect(state.document!.content.cells[1]).toMatchObject({ source: "print('new source')", execution_count: 2 });
+    expect(state.dirty).toBe(false);
+    expect(call.mock.calls.filter(([, init]) => init?.method === "PUT")).toHaveLength(0);
+  });
+
+  it("silently cancels a whole-notebook queued request if its POST returns 409 before DELETE acknowledges", async () => {
+    await open();
+    const posted = deferred<unknown>(), ack = deferred<{ cancelled: boolean }>();
+    call.mockResolvedValueOnce({ id: "sales" }).mockReturnValueOnce(posted.promise).mockReturnValueOnce(ack.promise);
+    let run!: Promise<boolean>, cancel!: Promise<void>;
+    await act(async () => { claim(); run = state.runCell(1); });
+    expect(state.runningCell).toBeNull();
+    expect(state.queuedCells).toEqual([1]);
+    const { mutationId } = JSON.parse(executions()[0][1].body);
+    await act(async () => { cancel = state.cancelQueuedCell(1); });
+    expect(call.mock.lastCall).toEqual([base + "/kernels/sales/executions/" + mutationId, { method: "DELETE" }]);
+    await act(async () => {
+      posted.resolve(Promise.reject(Object.assign(new Error("cancelled"), { status: 409, code: "NOTEBOOK_EXECUTION_CANCELLED" })));
+      expect(await run).toBe(false);
+    });
+    expect(state.error).toBe("");
+    await act(async () => { ack.resolve({ cancelled: true }); await cancel; });
+    expect(state.queuedCells).toEqual([]);
+    expect(state.error).toBe("");
+  });
+
+  it("saves a claimed dirty cell only after release and submits its ID after the save", async () => {
+    await open();
+    call.mockResolvedValueOnce({ id: "sales" });
+    let run!: Promise<boolean>;
+    await act(async () => {
+      state.editCell(1, "local draft");
+      claim("data");
+      run = state.runCell(1);
+    });
+    expect(state.queuedCells).toEqual([1]);
+    expect(executions()).toHaveLength(0);
+    expect(call.mock.calls.filter(([, init]) => init?.method === "PUT")).toHaveLength(0);
+    call.mockResolvedValueOnce({ lastModified: "saved" }).mockResolvedValueOnce({ executionCount: 1, outputs: [] });
+    await act(async () => { project.emit({ id: 4, type: "agent.work", data: { locks: [] } }); });
+    expect(await run).toBe(true);
+    expect(state.document!.content.cells[1]).toMatchObject({ source: "local draft", execution_count: 1 });
+    expect(state.dirty).toBe(false);
+  });
+
+  it.each([true, false])("continues Run All past an individually cancelled cell and reports a later failure (%s)", async (fail) => {
+    await open(batchNotebook);
+    const first = deferred<JupyterExecution>();
+    call.mockResolvedValueOnce({ id: "sales" }).mockReturnValueOnce(first.promise);
+    if (fail) call.mockRejectedValueOnce(new Error("kernel failure"));
+    else call.mockResolvedValueOnce({ executionCount: 2, outputs: [] });
+    let run!: Promise<boolean>;
+    await act(async () => { run = state.runAllCells(); });
+    await act(async () => { await state.cancelQueuedCell(3); });
+    expect(state.queuedCells).toEqual([4]);
+    await act(async () => {
+      first.resolve({ executionCount: 1, outputs: [] });
+      expect(await run).toBe(!fail);
+    });
+    expect(executions().map(([, init]) => JSON.parse(init.body).cellId)).toEqual(["data", "three"]);
+    expect(state.error).toBe(fail ? "kernel failure" : "");
+  });
+
+  it("rejoins the original request after repeated lost acknowledgements and allocates a fresh ID after a receipt", async () => {
+    await open();
+    call.mockResolvedValueOnce({ id: "sales" }).mockRejectedValueOnce(new TypeError("offline"))
+      .mockRejectedValueOnce(new TypeError("offline")).mockResolvedValueOnce({ executionCount: 1, outputs: [] })
+      .mockResolvedValueOnce({ executionCount: 2, outputs: [] });
+    await act(async () => { expect(await state.runCell(1)).toBe(false); });
+    expect(state.error).toContain("Нет подтверждения");
+    await act(async () => { expect(await state.runCell(1)).toBe(true); });
+    await act(async () => { expect(await state.runCell(1)).toBe(true); });
+    const requests = executions().map(([, init]) => JSON.parse(init.body));
+    expect(requests).toHaveLength(4);
+    expect(requests.slice(0, 3)).toEqual([requests[0], requests[0], requests[0]]);
+    expect(requests[3].mutationId).not.toBe(requests[0].mutationId);
+  });
+
   it("debounces editing, keeps the editor writable during a PUT and serializes repeated Save commands", async () => {
     await open();
     vi.useFakeTimers();
@@ -211,10 +335,18 @@ describe("remote notebook lifecycle", () => {
           return { lastModified: modified };
         }
         if (url.endsWith("/kernels")) return { id: "running" };
-        if (url.endsWith("/execute"))
-          return ++executions === 1
-            ? { executionCount: 1, outputs: png }
-            : pending.promise;
+        if (url.endsWith("/execute")) {
+          const { cellId } = JSON.parse(String(options?.body));
+          const index = stored.cells.findIndex((cell) => cell.id === cellId);
+          const result = (++executions === 1 ? { executionCount: 1, outputs: png } : await pending.promise) as JupyterExecution;
+          const previousLastModified = modified;
+          const cells = [...stored.cells];
+          cells[index] = { ...cells[index], outputs: result.outputs, execution_count: result.executionCount };
+          stored = { ...stored, cells };
+          modified = "output-" + executions;
+          return { ...result, previousLastModified, lastModified: modified, persisted: true,
+            cellId, previousCellId: cellId, source: cells[index].source };
+        }
         if (url.includes("/contents?"))
           return { ...model, content: stored, last_modified: modified };
         return {};
@@ -229,7 +361,7 @@ describe("remote notebook lifecycle", () => {
         if (mode === "explicit") expect(await state.save()).toBe(true);
         else await vi.advanceTimersByTimeAsync(1_500);
       });
-      expect(writes).toBe(1);
+      expect(writes).toBe(0);
       expect(stored.cells[1]).toMatchObject({
         outputs: png,
         execution_count: 1,
@@ -248,7 +380,7 @@ describe("remote notebook lifecycle", () => {
         expect(await run).toBe(false);
       });
       await act(async () => vi.advanceTimersByTimeAsync(1_500));
-      expect(writes).toBe(2);
+      expect(writes).toBe(0);
       expect(state.errorKind).toBe("runAll");
       expect(state.saveStatus).toBe("saved");
       await act(async () => {
@@ -539,7 +671,7 @@ describe("remote notebook lifecycle", () => {
     expect(state.busy).toBe("runAll");
     expect(state.runningCell).toBe(3);
     expect(state.document!.content.cells[1].outputs).toEqual(png);
-    expect(state.dirty).toBe(true);
+    expect(state.dirty).toBe(false);
     expect(executions()).toHaveLength(2);
     await act(async () => {
       second.resolve({ executionCount: 2, outputs: [] });
@@ -548,10 +680,10 @@ describe("remote notebook lifecycle", () => {
     expect(
       executions().map(([url, opts]) => [
         url,
-        JSON.parse(String(opts?.body)).code,
+        JSON.parse(String(opts?.body)).cellId,
       ]),
     ).toEqual(
-      ["x = 40", "x += 2", "print(x)"].map((code) => [
+      ["data", "two", "three"].map((code) => [
         base + "/kernels/sales/execute",
         code,
       ]),
@@ -584,7 +716,7 @@ describe("remote notebook lifecycle", () => {
       });
       expect(state.document!.content.cells[4]).toEqual(batchNotebook.cells[4]);
       expect(state.errorKind).toBe("runAll");
-      expect(state.dirty).toBe(true);
+      expect(state.dirty).toBe(false);
     },
   );
   it("stops during kernel startup without submitting the first cell or creating a second kernel", async () => {
@@ -639,6 +771,8 @@ describe("remote notebook lifecycle", () => {
     expect(
       call.mock.calls.filter(([url]) => url.endsWith("/interrupt")),
     ).toHaveLength(1);
+    expect(JSON.parse(call.mock.calls.find(([url]) => url.endsWith("/interrupt"))![1].body))
+      .toEqual({ mutationId: JSON.parse(executions()[0][1].body).mutationId });
     expect(state.dirty).toBe(false);
   });
   it("restarts a hung execution on the same kernel and ignores late replies while a new execution runs", async () => {
@@ -714,7 +848,7 @@ describe("remote notebook lifecycle", () => {
       await state.complete("imp", 3, false, new AbortController().signal),
     ).toBeNull();
     expect(state.document).toBe(snapshot);
-    expect(state.dirty).toBe(true);
+    expect(state.dirty).toBe(false);
     expect(state.hasKernel).toBe(false);
     call
       .mockResolvedValueOnce({ id: "fresh" })
@@ -755,7 +889,7 @@ describe("remote notebook lifecycle", () => {
     });
     expect(state.document!.content.cells[1].outputs).toEqual(png);
     expect(executions()).toHaveLength(1);
-    expect(state.dirty).toBe(true);
+    expect(state.dirty).toBe(false);
     expect(state.busy).toBe("");
   });
   it.each([true, false])(
@@ -789,7 +923,7 @@ describe("remote notebook lifecycle", () => {
         refused ? png : [],
       );
       expect(state.errorKind).toBe(refused ? "restart" : undefined);
-      expect(state.dirty).toBe(refused);
+      expect(state.dirty).toBe(false);
       expect(state.busy).toBe("");
       expect(executions()).toHaveLength(1);
     },
@@ -870,31 +1004,18 @@ describe("remote notebook lifecycle", () => {
     await act(async () => {
       state.editCell(1, "x = 2");
     });
-    call.mockResolvedValueOnce({ executionCount: 2, outputs: [] });
-    await act(async () => {
-      await state.runCell(1);
-    });
-    expect(
-      call.mock.calls.filter(([url]) => url.endsWith("/kernels")),
-    ).toHaveLength(1);
+    const previousRevision = state.document!.last_modified;
+    call.mockResolvedValueOnce({ lastModified: "save-edit" })
+      .mockResolvedValueOnce({ executionCount: 2, outputs: [] });
+    await act(async () => { expect(await state.runCell(1)).toBe(true); });
+    expect(call.mock.calls.filter(([url]) => url.endsWith("/kernels"))).toHaveLength(1);
     expect(call.mock.lastCall?.[0]).toBe(base + "/kernels/k1/execute");
-    expect(state.dirty).toBe(true);
-    call.mockResolvedValueOnce({ ok: true, lastModified: "2026-12-02" });
-    await act(async () => {
-      await state.save();
+    const put = call.mock.calls.filter(([,init]) => init?.method === "PUT").at(-1)!;
+    expect(JSON.parse(String(put[1].body))).toMatchObject({
+      path: model.path, expectedLastModified: previousRevision, content: { metadata: { custom: true } },
     });
-    const saved = JSON.parse(String(call.mock.lastCall?.[1]?.body));
-    expect(saved).toMatchObject({
-      path: model.path,
-      expectedLastModified: model.last_modified,
-      content: { metadata: { custom: true } },
-    });
-    expect(saved.content.cells[0]).toEqual(notebook.cells[0]);
-    expect(saved.content.cells[1]).toMatchObject({
-      source: "x = 2",
-      execution_count: 2,
-      outputs: [],
-    });
+    expect(state.document!.content.cells[0]).toEqual(notebook.cells[0]);
+    expect(state.document!.content.cells[1]).toMatchObject({source: "x = 2", execution_count: 2, outputs: []});
     expect(state.dirty).toBe(false);
   });
   it("keeps the previous run visible when source is edited, saved, and reloaded", async () => {
@@ -1137,7 +1258,7 @@ describe("remote notebook lifecycle", () => {
         },
       });
       old.editCell(0, "should be ignored");
-      expect(await old.runAllCells()).toBe(false);
+      // A submitted run may wait for the claim; edits and explicit Save remain protected.
       expect(await old.save()).toBe(false);
     });
     expect(state.agentWork?.target).toEqual(target);
@@ -1226,7 +1347,7 @@ describe("remote notebook lifecycle", () => {
       captured.editCell(1, "attempt");
       expect(captured.moveCell(0, 1)).toBe(false);
       expect(captured.deleteCell(0)).toBe(false);
-      expect(await captured.runCell(1)).toBe(false);
+      expect(captured.cellWorkAt(1, true)?.target.kind).toBe("notebook-cell");
       captured.editCell(0, "my adjacent edit");
     });
     expect(state.document?.content.cells[0].source).toBe("my adjacent edit");
@@ -1329,11 +1450,14 @@ describe("remote notebook lifecycle", () => {
     });
     call
       .mockResolvedValueOnce({ id: "new" })
+      .mockResolvedValueOnce({ lastModified: "changed-kernel" })
       .mockResolvedValueOnce({ executionCount: 1, outputs: [] });
     await act(async () => {
       await state.runCell(1);
     });
     expect(call.mock.lastCall?.[0]).toBe(base + "/kernels/new/execute");
+    await act(async () => state.editCell(0, "a new unsaved edit"));
+    call.mockRejectedValueOnce(new Error("offline"));
     vi.mocked(window.confirm).mockReturnValueOnce(false);
     await act(async () => {
       await state.closeNotebook();

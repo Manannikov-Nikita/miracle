@@ -41,6 +41,14 @@ export interface JupyterExecution {
   executionCount: number | null;
   outputs: unknown[];
 }
+export interface JupyterCellExecution extends JupyterExecution {
+  cellId: string;
+  previousCellId: string;
+  previousLastModified: string;
+  lastModified: string;
+  source: string;
+  persisted: boolean;
+}
 
 export function jupyterExecutionFailed(result: JupyterExecution): boolean {
   return (

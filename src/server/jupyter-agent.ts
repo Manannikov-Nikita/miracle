@@ -9,7 +9,8 @@ import {
 } from "../shared/notebook-cells.js";
 import { z } from "zod";
 import { jsonValuesEqual } from "../shared/json-values.js";
-import { jupyterExecutionFailed } from "../shared/jupyter.js";
+import { jupyterExecutionFailed, type JupyterCellExecution } from "../shared/jupyter.js";
+import { executionCellId, recordNotebookCellsInPlace } from "./jupyter-cell-revisions.js";
 import type { JupyterService } from "./jupyter-service.js";
 import { problem } from "./project-store.js";
 import type { NotebookCellTarget } from "../shared/agent-work.js";
@@ -346,10 +347,91 @@ function assertRevision(doc: Notebook, expected: string) {
     throw problem(
       409,
       "Ноутбук изменён на сервере. Прочитайте его перед повторной операцией.",
+      "REVISION_CONFLICT",
     );
 }
 function ensureActive(signal?: AbortSignal) {
   if (signal?.aborted) throw problem(409, "Действие с ноутбуком отменено.");
+}
+
+async function readNotebook(runtime: JupyterService, connectionId: string, path: string, signal?: AbortSignal) {
+  const doc = notebookModel.parse(await runtime.getContents(connectionId, path));
+  ensureActive(signal);
+  if (doc.path !== path) throw problem(409, "Путь открытого ноутбука изменился.");
+  return doc;
+}
+
+type AgentCellRun = {
+  chatId: string; kernelName: string; expectedLastModified: string; cellIndex?: number;
+};
+
+function executeNotebookCell(
+  runtime: JupyterService, connectionId: string, path: string, cellId: string, kernelId: string,
+  agent: AgentCellRun | undefined, signal?: AbortSignal, onRunning?: () => void,
+) {
+  return runtime.duringNotebookExecution(connectionId, path, cellId, kernelId, signal, async (admitted) => {
+    const fileScope = runtime.notebookFileScope(connectionId);
+    let doc = await readNotebook(runtime, connectionId, path, admitted);
+    if (agent) {
+      assertRevision(doc, agent.expectedLastModified);
+      if (doc.writable === false) throw problem(403, "Ноутбук открыт только для чтения.");
+    }
+    const target = agent ? cellId : executionCellId(runtime, connectionId, path, cellId, doc.last_modified);
+    let index = selectedCellIndex(doc, { cellId: target, cellIndex: agent?.cellIndex })!;
+    const cell = getCell(doc, index);
+    if (cell.cell_type !== "code") throw problem(400, "Выберите ячейку Python.");
+    const source = sourceText(cell.source);
+    if (source.length > 1024 * 1024) throw problem(413, "Код ячейки превышает допустимый размер.");
+    onRunning?.();
+    const result = await runtime.execute(connectionId, kernelId, source, agent?.chatId, admitted);
+    ensureActive(admitted);
+    const initialSpec = doc.content.metadata.kernelspec;
+    const spec = agent && runtime.listConnections().find((conn) => conn.id === connectionId)
+      ?.kernels.find((kernel) => kernel.name === agent.kernelName);
+    for (;;) {
+      const previousLastModified = doc.last_modified;
+      const previousCellId = notebookCellId(doc.content.cells[index], index, previousLastModified);
+      const persisted = doc.writable !== false;
+      if (persisted) {
+        doc.content.cells[index] = {
+          ...doc.content.cells[index], outputs: result.outputs, execution_count: result.executionCount,
+        };
+        if (spec && jsonValuesEqual(initialSpec, doc.content.metadata.kernelspec)) {
+          doc.content.metadata.kernelspec = { name: spec.name, display_name: spec.displayName, language: "python" };
+        }
+        try {
+          const saved = await runtime.saveNotebook(connectionId, path, doc.content, previousLastModified, true, admitted);
+          recordNotebookCellsInPlace(runtime, fileScope, path, previousLastModified, saved.lastModified, doc.content.cells.length);
+          doc.last_modified = saved.lastModified;
+        } catch (error) {
+          if (!(error instanceof Error && "code" in error && error.code === "REVISION_CONFLICT")) throw error;
+          // Merge only the completed cell's output. No retry may re-execute Python.
+          const latest = await readNotebook(runtime, connectionId, path, admitted);
+          if (latest.writable === false || latest.last_modified === previousLastModified) throw error;
+          const resolved = executionCellId(runtime, connectionId, path, previousCellId, latest.last_modified);
+          if (resolved.startsWith("legacy:") && resolved === previousCellId) throw error;
+          const latestIndex = selectedCellIndex(latest, { cellId: resolved })!;
+          if (!notebookCellsEqual(cell, getCell(latest, latestIndex))) throw error;
+          doc = latest;
+          index = latestIndex;
+          continue;
+        }
+      }
+      const execution: JupyterCellExecution = {
+        ...result, source, previousCellId, cellId: notebookCellId(doc.content.cells[index], index, doc.last_modified),
+        previousLastModified, lastModified: doc.last_modified, persisted,
+      };
+      return { execution, doc, index };
+    }
+  });
+}
+
+export async function runBrowserNotebookCell(
+  runtime: JupyterService, connectionId: string, kernelId: string,
+  input: { path: string; cellId: string; mutationId: string }, signal?: AbortSignal, onRunning?: () => void,
+): Promise<JupyterCellExecution> {
+  const { execution } = await executeNotebookCell(runtime, connectionId, input.path, input.cellId, kernelId, undefined, signal, onRunning);
+  return execution;
 }
 
 export function createJupyterAgentService(
@@ -421,11 +503,20 @@ export function createJupyterAgentService(
         );
         return { ok: true };
     }
-    const doc = notebookModel.parse(
-      await runtime.getContents(connectionId, path),
-    );
-    ensureActive(signal);
-    if (doc.path !== path) throw problem(409, "Путь открытого ноутбука изменился.");
+    if (action.action === "run") {
+      const current = await readNotebook(runtime, connectionId, path, signal);
+      assertRevision(current, action.expectedLastModified);
+      if (current.writable === false) throw problem(403, "Ноутбук открыт только для чтения.");
+      const position = selectedCellIndex(current, action);
+      if (position === undefined) throw problem(400, "Укажите cellId или cellIndex.");
+      const cellId = notebookCellId(getCell(current, position), position, current.last_modified);
+      const kernel = await runtime.agentKernel(connectionId, chat, action.kernelName, path);
+      const { execution, doc, index } = await executeNotebookCell(runtime, connectionId, path, cellId, kernel.id, {
+        chatId: chat, kernelName: action.kernelName, expectedLastModified: action.expectedLastModified, cellIndex: action.cellIndex,
+      }, signal);
+      return { ...receipt(doc), status: jupyterExecutionFailed(execution) ? "error" : "ok", cell: cellSummary(doc, index, true) };
+    }
+    const doc = await readNotebook(runtime, connectionId, path, signal);
     if (action.action !== "read") assertRevision(doc, action.expectedLastModified);
     const index = selectedCellIndex(doc, action);
     if (action.action === "read") {
@@ -472,12 +563,19 @@ export function createJupyterAgentService(
     }
     if (doc.writable === false) throw problem(403, "Ноутбук открыт только для чтения.");
     const currentCell = doc.content.cells[index];
-    const previousKernelspec = doc.content.metadata.kernelspec;
+    const previousCount = doc.content.cells.length;
     const changesStructure = action.action === "manage" && action.operation.kind !== "changeType";
     const id = currentCell && !changesStructure ? notebookCellId(currentCell, index, doc.last_modified) : undefined;
-    runtime.claimNotebook(connectionId, path, id);
+    await runtime.claimNotebook(connectionId, path, id, signal);
+    ensureActive(signal);
+    async function unchangedCell() {
+      // Regular writes check the base revision in saveNotebook. A no-op can
+      // also have waited behind a queued run, so verify its receipt's revision.
+      const current = await readNotebook(runtime, connectionId, path, signal);
+      assertRevision(current, doc.last_modified);
+      return { ...receipt(current), cell: cellSummary(current, index!, true) };
+    }
     let resultIndex: number | null = index;
-    let status: "ok" | "error" | undefined;
     if (action.action === "manage") {
       const op = action.operation;
       if (
@@ -485,83 +583,25 @@ export function createJupyterAgentService(
         (op.kind === "changeType" &&
           doc.content.cells[index]?.cell_type === op.cellType)
       )
-        return { ...receipt(doc), cell: cellSummary(doc, index, true) };
+        return unchangedCell();
       resultIndex = manageCells(doc, index, op);
     } else if (action.action === "edit") {
       const existing = doc.content.cells[index];
       if (existing && sourceText(existing.source) === action.source)
-        return { ...receipt(doc), cell: cellSummary(doc, index, true) };
+        return unchangedCell();
       if (index === doc.content.cells.length)
         doc.content.cells.push(newCell(doc.content.nbformat_minor));
       getCell(doc, index).source = action.source;
-    } else {
-      const cell = getCell(doc, index);
-      if (cell.cell_type !== "code")
-        throw problem(400, "Выберите ячейку Python.");
-      const code = sourceText(cell.source);
-      if (code.length > 1024 * 1024)
-        throw problem(413, "Код ячейки превышает допустимый размер.");
-      const { id } = await runtime.agentKernel(
-        connectionId,
-        chat,
-        action.kernelName,
-        path,
-      );
-      const result = await runtime.execute(
-        connectionId,
-        id,
-        code,
-        chat,
-        signal,
-      );
-      status = jupyterExecutionFailed(result) ? "error" : "ok";
-      doc.content.cells[index] = {
-        ...cell, outputs: result.outputs, execution_count: result.executionCount,
-      };
-      const spec = runtime
-        .listConnections()
-        .find((c) => c.id === connectionId)
-        ?.kernels.find((k) => k.name === action.kernelName);
-      if (spec)
-        doc.content.metadata.kernelspec = {
-          name: spec.name,
-          display_name: spec.displayName,
-          language: "python",
-        };
     }
-    ensureActive(signal);
-    const save = (model: Notebook) =>
-      runtime.saveNotebook(connectionId, path, model.content, model.last_modified);
-    let updated = doc;
-    let saved;
-    try {
-      saved = await save(doc);
-    } catch (error) {
-      // Other cells can be edited while Python is busy. Keep the completed
-      // output if the addressed cell is still exactly the one that was run.
-      if (action.action !== "run" || !id || id.startsWith("legacy:") ||
-          !(error instanceof Error && "code" in error && error.code === "REVISION_CONFLICT")) throw error;
-      const latest = notebookModel.parse(await runtime.getContents(connectionId, path));
-      ensureActive(signal);
-      if (latest.path !== path || latest.writable === false) throw error;
-      const next = selectedCellIndex(latest, { cellId: id });
-      if (next === undefined || !notebookCellsEqual(currentCell, latest.content.cells[next])) throw error;
-      const executed = doc.content.cells[index];
-      latest.content.cells[next] = {
-        ...latest.content.cells[next], outputs: executed.outputs, execution_count: executed.execution_count,
-      };
-      if (jsonValuesEqual(previousKernelspec, latest.content.metadata.kernelspec) &&
-          doc.content.metadata.kernelspec !== undefined)
-        latest.content.metadata.kernelspec = doc.content.metadata.kernelspec;
-      saved = await save(latest);
-      updated = latest;
-      resultIndex = next;
+    const fileScope = runtime.notebookFileScope(connectionId);
+    const saved = await runtime.saveNotebook(connectionId, path, doc.content, doc.last_modified, true, signal);
+    if (!changesStructure) {
+      recordNotebookCellsInPlace(runtime, fileScope, path, doc.last_modified, saved.lastModified, previousCount);
     }
-    updated.last_modified = saved.lastModified;
+    doc.last_modified = saved.lastModified;
     return {
-      ...receipt(updated),
-      ...(status && { status }),
-      cell: resultIndex === null ? null : cellSummary(updated, resultIndex, true),
+      ...receipt(doc),
+      cell: resultIndex === null ? null : cellSummary(doc, resultIndex, true),
     };
   }
 
