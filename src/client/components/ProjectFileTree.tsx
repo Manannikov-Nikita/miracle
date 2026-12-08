@@ -630,7 +630,14 @@ export default function ProjectFileTree({
     generation.current++;
     requests.current.forEach((request) => request.abort());
     requests.current.clear();
-    setDirectories({});
+    // Keep on-screen rows mounted during reload. Collapsed folders reload on demand.
+    setDirectories((previous) =>
+      Object.fromEntries(
+        Object.entries(previous).filter(
+          ([path]) => path === "" || expanded.has(path),
+        ),
+      ),
+    );
     void load("");
     expanded.forEach((path) => void load(path));
     return () => {
@@ -654,9 +661,12 @@ export default function ProjectFileTree({
   );
 
   useEffect(() => {
+    setSearchResult({ files: [], truncated: false, loading: !!search });
+  }, [workspaceId, search]);
+
+  useEffect(() => {
     if (!search) return;
     const controller = new AbortController();
-    setSearchResult({ files: [], truncated: false, loading: true });
     const timer = setTimeout(() => {
       void api<SearchState>(
         `/api/project/files?q=${encodeURIComponent(search)}`,
@@ -678,7 +688,7 @@ export default function ProjectFileTree({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [search, revision]);
+  }, [workspaceId, search, revision]);
 
   function toggle(path: string) {
     select(path, true);

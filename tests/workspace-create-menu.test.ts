@@ -22,13 +22,17 @@ import { editorApi } from "./helpers/editor-api";
 // Keep the real App, column menus, SQL editor lifecycle and document tabs.
 // Geometry, Monaco workers and canvas drawing are outside this interaction.
 let realCanvas = false;
+let renderJupyterDirectory = false;
 let explorer: ComponentProps<typeof Explorer>;
 const flushCanvas = vi.fn(async () => {});
 let observeCommit: (() => void) | undefined;
 let delayedCanvas:
   { id: string; ready: Promise<void>; mounted: () => void } | undefined;
 vi.mock("../src/client/components/Explorer", () => ({
-  default: (props: ComponentProps<typeof Explorer>) => { explorer = props; return null; },
+  default: (props: ComponentProps<typeof Explorer>) => {
+    explorer = props;
+    return renderJupyterDirectory ? props.remoteFiles?.("", 1) : null;
+  },
 }));
 vi.mock("../src/client/agents/AgentAssistant", () => ({ default: () => null }));
 vi.mock("../src/client/agents/ProjectSync", async (original) => ({
@@ -85,15 +89,19 @@ vi.mock("@monaco-editor/react", () => ({
   default: () => createElement("textarea", { "aria-label": "SQL в редакторе" }),
   loader: { config() {} },
 }));
-vi.mock("monaco-editor/editor/editor.api.js", () => ({
-  editor: { defineTheme() {} },
-  languages: {
-    register() {},
-    setMonarchTokensProvider() {},
-    setLanguageConfiguration() {},
-    registerCompletionItemProvider: () => ({ dispose() {} }),
-  },
-}));
+vi.mock("monaco-editor/editor/editor.api.js", async () => {
+  const { jupyterMonaco } = await import("./helpers/jupyter-monaco");
+  return {
+    ...jupyterMonaco,
+    editor: { ...jupyterMonaco.editor, defineTheme() {}, getModel: () => undefined },
+    languages: {
+      register() {},
+      setMonarchTokensProvider() {},
+      setLanguageConfiguration() {},
+      registerCompletionItemProvider: () => ({ dispose() {} }),
+    },
+  };
+});
 vi.mock("monaco-editor/languages/definitions/sql/register.js", () => ({}));
 vi.mock(
   "monaco-editor/editor/contrib/suggest/browser/suggestController.js",
@@ -224,6 +232,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
   realCanvas = false;
+  renderJupyterDirectory = false;
   localStorage.clear();
   Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
   vi.unstubAllGlobals();
@@ -816,6 +825,66 @@ it("replaces successive notebooks in one column when the first read is delayed",
 });
 
 const newBoard = { id: "new-empty-board", name: "Новая доска" };
+
+it("keeps the Jupyter create dialog above the current editor until the new file opens", async () => {
+  renderJupyterDirectory = true;
+  const fallback = globalThis.fetch;
+  const pending = Promise.withResolvers<void>();
+  const file = (name: string) => ({ name, path: name, type: "file" });
+  const first = file("old.py");
+  const next = file("new.py");
+  let created = false;
+  let readingNewFile = false;
+  vi.stubGlobal("fetch", async (url: string, options: RequestInit = {}) => {
+    if (url === "/api/jupyter/connections" && options.method === "POST")
+      return Response.json({ id: "qa", kernels: [] });
+    if (url === "/api/jupyter/connections/qa/contents?path=")
+      return Response.json({
+        type: "directory", content: created ? [first, next] : [first],
+      });
+    if (url === "/api/jupyter/connections/qa/files" && options.method === "POST") {
+      created = true;
+      return Response.json(next);
+    }
+    if (url.startsWith("/api/jupyter/connections/qa/files?")) {
+      const path = new URL(url, "http://localhost").searchParams.get("path")!;
+      if (path === next.path) {
+        readingNewFile = true;
+        await pending.promise;
+      }
+      return Response.json({
+        path, name: path, kind: "text", content: "", writable: true, lastModified: "t1",
+      });
+    }
+    return fallback(url, options);
+  });
+  const directory = explorer.remoteFiles!("", 1) as ReactElement<ComponentProps<typeof JupyterDirectory>>;
+  await act(async () => {
+    await directory.props.workspace.connect({ sshHost: "qa", baseUrl: "http://localhost:8888/" });
+  });
+  await click(named(host, '[role="treeitem"]', first.name));
+  const previous = host.querySelector(".jupyter-file-editor")!;
+  expect(previous).toBeTruthy();
+  await key(named(host, "button", "Создать в Jupyter"), "Enter");
+  await click(named(document, '[role="menuitem"]', "Новый файл…"));
+  const form = dialog().querySelector("form")!;
+  const input = form.querySelector("input")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, next.name);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => form.requestSubmit());
+  expect(readingNewFile).toBe(true);
+  expect(form.isConnected).toBe(true);
+  expect(input.disabled).toBe(true);
+  expect(previous.closest("[hidden]")).toBeNull();
+  await act(async () => pending.resolve());
+  expect(form.isConnected).toBe(false);
+  expect(previous.isConnected).toBe(true);
+  expect(previous.closest("[hidden]")).not.toBeNull();
+  expect(tabNames(0)).toEqual([first.name, next.name]);
+  expect(host.querySelector(".workspace-document-body:not([hidden]) .project-file-path")?.textContent).toBe(next.path);
+});
 
 function renderedBoards() {
   return [...host.querySelectorAll(".board-workspace")]

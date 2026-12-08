@@ -1625,11 +1625,15 @@ export default function App() {
                     onDisconnect={() => remote.disconnect(jupyter.disconnect)}
                     onOpened={showNotebook}
                     onCreateNotebook={createNotebook}
-                    onOpenNotebook={(path, append) => { void openWorkspaceFile({ notebook: path }, append); }}
+                    onOpenNotebook={async (path, append) => {
+                      await openWorkspaceFile({ notebook: path }, append);
+                    }}
                     onOpenBeside={(path) =>
                       void openNotebook(path, otherGroup(lastEditor), true)
                     }
-                    onOpenFile={(file, append) => { void openWorkspaceFile({ remote: file }, append); }}
+                    onOpenFile={async (file, append) => {
+                      await openWorkspaceFile({ remote: file }, append);
+                    }}
                     onOpenFileBeside={(file) =>
                       openRemoteFile(file, otherGroup(lastEditor), true)
                     }

@@ -14,7 +14,7 @@ import {
   useJupyterConnection,
   type NotebookConnection,
 } from "./useJupyterConnection";
-import { readNotebook, useNotebookEditor, withConnection } from "./useJupyterNotebook";
+import { readNotebook, useNotebookEditor, validateNotebook, withConnection } from "./useJupyterNotebook";
 
 type Column = 0 | 1;
 type Editor = ReturnType<typeof useNotebookEditor>;
@@ -32,10 +32,10 @@ const NotebookController = memo(function NotebookController({
   initial?: JupyterNotebookModel;
   publish: (path: string, editor: Editor) => void;
 }) {
-  const editor = useNotebookEditor(session);
+  const editor = useNotebookEditor(session, initial);
   useLayoutEffect(() => publish(path, editor));
   useEffect(() => {
-    void editor.openNotebook(path, initial);
+    if (!initial) void editor.openNotebook(path);
   }, [path, initial]);
   return null;
 });
@@ -144,6 +144,7 @@ export function useNotebookTabs(workspaceId: string, profiles?: readonly Jupyter
         },
       );
       if (scope.active && scope.connection === connection) {
+        validateNotebook(model);
         setRevision((r) => r + 1);
         return model;
       }

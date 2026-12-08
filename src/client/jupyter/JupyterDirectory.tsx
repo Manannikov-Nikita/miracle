@@ -32,10 +32,10 @@ interface DirectoryProps {
   onConnect: () => void;
   onDisconnect?: () => Promise<boolean>;
   onOpened: () => void;
-  onOpenNotebook?: (path: string, append?: boolean) => void;
+  onOpenNotebook?: (path: string, append?: boolean) => void | Promise<void>;
   onCreateNotebook?: (path: string) => void | Promise<void>;
   onOpenBeside?: (path: string) => void;
-  onOpenFile: (target: JupyterFileTarget, append?: boolean) => void;
+  onOpenFile: (target: JupyterFileTarget, append?: boolean) => void | Promise<void>;
   onDeleted?: (target: JupyterFileTarget) => void;
   onOpenFileBeside?: (target: JupyterFileTarget) => void;
   onListed?: (directory: NotebookDirectoryListing) => void;
@@ -43,6 +43,40 @@ interface DirectoryProps {
 }
 
 export function JupyterDirectory(props: DirectoryProps) {
+  const { workspaceId, directoryPath = "", onListed } = props;
+  const id = props.workspace.connection?.id;
+  const [treeRevision, setTreeRevision] = useState(0);
+  const [directoryRevisions, setDirectoryRevisions] = useState(
+    () => new Map<string, number>(),
+  );
+  function refresh(directory?: string) {
+    if (directory === undefined) {
+      setTreeRevision((previous) => previous + 1);
+    } else {
+      setDirectoryRevisions((current) =>
+        new Map(current).set(directory, (current.get(directory) ?? 0) + 1),
+      );
+    }
+  }
+  useEffect(() => {
+    if (id) onListed?.({ connectionId: id, entries: [] });
+  }, [workspaceId, id, directoryPath, onListed]);
+  return (
+    <DirectoryBranch
+      key={JSON.stringify([workspaceId, id, directoryPath])}
+      {...props}
+      refresh={refresh}
+      revisionFor={(path) => treeRevision + (directoryRevisions.get(path) ?? 0)}
+    />
+  );
+}
+
+function DirectoryBranch(
+  props: DirectoryProps & {
+    refresh: (directory?: string) => void;
+    revisionFor: (path: string) => number;
+  },
+) {
   const {
     workspaceId = "",
     level = 1,
@@ -58,10 +92,11 @@ export function JupyterDirectory(props: DirectoryProps) {
     onOpenFileBeside,
     onListed,
     filter,
+    refresh,
   } = props;
   const [expandedFolders, setExpandedFolders] = useState(new Set<string>());
-  const [entries, setEntries] = useState<JupyterEntry[]>([]);
-  const [revision, setRevision] = useState(0);
+  const [entries, setEntries] = useState<JupyterEntry[]>();
+  const revision = props.revisionFor(path);
   const [status, setStatus] = useState<"loading" | "ready" | "error">(
     "loading",
   );
@@ -80,8 +115,6 @@ export function JupyterDirectory(props: DirectoryProps) {
     const { signal } = controller;
     setStatus("loading");
     setError("");
-    setEntries([]);
-    onListed?.({ connectionId: id, entries: [] });
     void api<{ type: string; content: JupyterEntry[] }>(
       connectionPath(id) + "/contents?path=" + encodeURIComponent(path),
       { signal },
@@ -121,12 +154,10 @@ export function JupyterDirectory(props: DirectoryProps) {
     return () => controller.abort();
   }, [id, path, revision, workspace.revision, onListed]);
 
-  const shown = entries.filter((entry) =>
-    entry.name.toLowerCase().includes(filter.trim().toLowerCase()),
-  );
-  const refresh = () => {
-    setRevision((value) => value + 1);
-  };
+  const shown =
+    entries?.filter((entry) =>
+      entry.name.toLowerCase().includes(filter.trim().toLowerCase()),
+    ) ?? [];
   async function remove() {
     if (!id || !deleteEntry?.last_modified || deleting) return;
     const target = { connectionId: id, path: deleteEntry.path };
@@ -142,7 +173,7 @@ export function JupyterDirectory(props: DirectoryProps) {
       await api(url, { method: "DELETE" });
       setDeleteEntry(undefined);
       props.onDeleted?.(target);
-      refresh();
+      refresh(path);
     } catch (reason) {
       setDeleteError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -152,7 +183,7 @@ export function JupyterDirectory(props: DirectoryProps) {
   async function createNotebook(directory: string) {
     if (onCreateNotebook) await onCreateNotebook(directory);
     else if (await workspace.createNotebook(directory)) onOpened();
-    refresh();
+    refresh(directory);
   }
   async function openEntry(entry: JupyterEntry, append = false) {
     if (entry.type === "directory")
@@ -163,8 +194,8 @@ export function JupyterDirectory(props: DirectoryProps) {
         return next;
       });
     else if (entry.type === "file" && id)
-      onOpenFile({ connectionId: id, path: entry.path }, append);
-    else if (onOpenNotebook) onOpenNotebook(entry.path, append);
+      await onOpenFile({ connectionId: id, path: entry.path }, append);
+    else if (onOpenNotebook) await onOpenNotebook(entry.path, append);
     else if (await workspace.openNotebook(entry.path)) onOpened();
   }
   return (
@@ -212,7 +243,7 @@ export function JupyterDirectory(props: DirectoryProps) {
               <IconButton
                 label="Обновить каталог Jupyter"
                 disabled={status === "loading"}
-                onClick={refresh}
+                onClick={() => refresh()}
               >
                 <ArrowClockwise size={14} />
               </IconButton>
@@ -236,7 +267,7 @@ export function JupyterDirectory(props: DirectoryProps) {
       )}
       {connection && (
         <>
-          {status === "loading" && (
+          {status === "loading" && !entries && (
             <div className="jupyter-tree-note" role="status">
               <Spinner /> Загрузка каталога…
             </div>
@@ -253,7 +284,7 @@ export function JupyterDirectory(props: DirectoryProps) {
               {workspace.error}
             </p>
           )}
-          {status === "ready" && !shown.length && (
+          {status !== "error" && entries && !shown.length && (
             <p className="jupyter-tree-note">
               {entries.length ? "Совпадений нет" : "Пустая папка"}
             </p>
@@ -402,7 +433,7 @@ export function JupyterDirectory(props: DirectoryProps) {
                 </div>
                 {directory && expandedFolders.has(entry.path) && (
                   <div role="group">
-                    <JupyterDirectory
+                    <DirectoryBranch
                       {...props}
                       directoryPath={entry.path}
                       level={level + 1}
@@ -471,8 +502,10 @@ export function JupyterDirectory(props: DirectoryProps) {
               setExpandedFolders(
                 (previous) => new Set([...previous, createIn]),
               );
-            refresh();
-            void openEntry(entry, true);
+            refresh(createIn);
+            return openEntry(entry, true).catch((reason) =>
+              setError(reason instanceof Error ? reason.message : String(reason)),
+            );
           }}
         />
       )}
@@ -489,7 +522,7 @@ function JupyterNameDialog({
   connectionId: string;
   directory: string;
   onClose: () => void;
-  onCreated: (entry: JupyterEntry) => void;
+  onCreated: (entry: JupyterEntry) => Promise<void>;
 }) {
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
@@ -510,6 +543,7 @@ function JupyterNameDialog({
         onSubmit={async (event) => {
           event.preventDefault();
           if (busy) return;
+          const form = event.currentTarget;
           if (
             name === "." ||
             name === ".." ||
@@ -529,8 +563,9 @@ function JupyterNameDialog({
                 body: JSON.stringify({ path }),
               },
             );
-            onClose();
-            onCreated(entry);
+            // A connection switch can dismiss this dialog while the POST is in flight.
+            if (form.isConnected) await onCreated(entry);
+            if (form.isConnected) onClose();
           } catch (error) {
             setError(error instanceof Error ? error.message : String(error));
           } finally {
