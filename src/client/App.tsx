@@ -1499,7 +1499,6 @@ export default function App() {
               canvasKind={doc.kind}
               path={doc.name}
               name={doc.name}
-              dirty={false}
               active={pane === tab && canvases.layout.selected[tab] === doc.id}
               onSelect={() => canvases.openDocument(doc, doc.kind, tab)}
               onClose={() => canvases.close(doc.id)}

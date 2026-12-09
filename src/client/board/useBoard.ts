@@ -1,6 +1,6 @@
 import { reconcileFrameNodes } from "../../shared/board-frames";
 import { boardKind } from "../../shared/presentation";
-import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import type {
   Board,
   BoardDocument,
@@ -42,6 +42,9 @@ function contentKey(value: unknown) {
         )
       : part,
   );
+}
+function differsFromSaved(document: BoardDocument, baseline: string) {
+  return !baseline || canvasKey(document) !== canvasKey(JSON.parse(baseline));
 }
 function canvasKey({ viewport: _, ...content }: BoardDocument) {
   return contentKey(content);
@@ -136,12 +139,7 @@ export function useBoard(
   const addressedWrites = useRef(new Map<string, AddressedWrite>());
   const recordedInsertions = useRef(new WeakSet<Inserted>());
   const saved = useRef("");
-  const dirty = useCallback(
-    (document: BoardDocument) =>
-      !saved.current ||
-      canvasKey(document) !== canvasKey(JSON.parse(saved.current)),
-    [],
-  );
+  const dirty = useCallback((document: BoardDocument) => differsFromSaved(document, saved.current), []);
   const history = useRef<HistoryEntry[]>([]);
   const future = useRef<HistoryEntry[]>([]);
   const [parkedDrafts, setParkedDrafts] = useState<ParkedDraft[]>([]);
@@ -1262,6 +1260,12 @@ export function useBoard(
         : { before: value.document, after },
     );
   };
+  const tabDocument = board?.document;
+  const baseline = saved.current;
+  const hasChanges = useMemo(
+    () => !!tabDocument && differsFromSaved(tabDocument, baseline),
+    [tabDocument, baseline],
+  );
   const undo = () => travel(true);
   const redo = () => travel(false);
   return {
@@ -1273,9 +1277,11 @@ export function useBoard(
     loading,
     ready: !loading && collectionLoaded && (!!board || !list.length),
     state,
+    hasChanges,
+    saving: saving.current,
     manualSavePending:
       autosaveInterval === null && !!board && !loading && !conflict &&
-      !saving.current && dirty(board.document),
+      !saving.current && hasChanges,
     conflict,
     editable: true,
     getWorkIndex,

@@ -1037,6 +1037,14 @@ svg {
   background: var(--muted);
   border-radius: 50%;
 }
+.board-tab-save {
+  display: grid;
+  place-items: center;
+  align-self: stretch;
+  min-width: 20px;
+}
+.board-tab-save[data-save-state="conflict"] .unsaved-dot { background: var(--danger); }
+.board-tab-save[data-save-state="saving"] .unsaved-dot { opacity: 0.6; }
 .query-tabs > .icon-button {
   margin: 0 7px;
 }

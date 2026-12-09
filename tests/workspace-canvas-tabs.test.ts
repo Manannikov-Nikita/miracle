@@ -3,17 +3,26 @@ import { act, createElement, Fragment, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import type { ReactFlowProps } from "@xyflow/react";
+import { ProjectSync, ProjectSyncContext } from "../src/client/agents/ProjectSync";
+import type { ProjectDocumentOpener } from "../src/client/components/ProjectFileTree";
 import App from "../src/client/App";
 import type { Board, BoardKind } from "../src/shared/types";
 
 vi.mock("../src/client/agents/AgentAssistant", () => ({ default: () => null }));
-vi.mock("../src/client/components/Explorer", () => ({ default: () => null }));
+vi.mock("../src/client/components/Explorer", () => ({
+  default: ({ onOpenDocument }: { onOpenDocument: ProjectDocumentOpener }) =>
+    records.filter(entry => entry.kind === "board").map(entry => createElement("button", {
+      key: entry.id, "data-explorer-board": entry.id,
+      onClick: (event: { altKey: boolean }) => void onOpenDocument(entry, false, new AbortController().signal, event.altKey),
+    }, entry.name)),
+}));
 vi.mock("../src/client/components/SqlWorkspace", () => ({
   default: () => null,
 }));
 vi.mock("../src/client/agents/ProjectSync", async (original) => ({
   ...(await original<typeof import("../src/client/agents/ProjectSync")>()),
-  ProjectSyncProvider: ({ children }: { children: ReactNode }) => children,
+  ProjectSyncProvider: ({ children }: { children: ReactNode }) =>
+    createElement(ProjectSyncContext.Provider, { value: projectEvents }, children),
 }));
 // Keep the actual canvas document loader and controls. jsdom has no layout
 // geometry, so represent each canvas's rendered nodes without React Flow.
@@ -63,6 +72,7 @@ vi.mock("@xyflow/react", async (original) => {
   };
 });
 
+const projectEvents = new ProjectSync();
 const workspaceId = "real-canvas-tabs";
 const records = [
   { kind: "board", id: "board-traffic", name: "Трафик" },
@@ -182,7 +192,9 @@ it.each([
     const changed: { id: string; name: string }[] = [];
     const deleted: string[] = [];
     let rejectDocumentSaves = false;
+    let conflictOnSave = false;
     let pendingRead: Promise<void> | undefined;
+    let pendingWrite: Promise<void> | undefined;
     const summaries = (target: BoardKind) =>
       [...library.values()]
         .filter((entry) => entry.document.kind === target)
@@ -231,6 +243,8 @@ it.each([
           entry.name = patch.name;
         }
         if (patch.document) {
+          if (pendingWrite) await pendingWrite;
+          if (conflictOnSave) return Response.json({ error: "Revision conflict" }, { status: 409 });
           if (rejectDocumentSaves)
             return Response.json(
               { error: "Запись временно недоступна" },
@@ -248,9 +262,10 @@ it.each([
       setItem: (key: string, value: string) => storage.set(key, value),
       removeItem: (key: string) => storage.delete(key),
     });
+    localStorage.setItem("miracle.autosave.boards", "manual");
     localStorage.setItem(
       `miracle:view:${workspaceId}`,
-      JSON.stringify({ paneMode, explorer: null, focusedPane: kind }),
+      JSON.stringify({ paneMode, explorer: kind === "board" ? "queries" : null, focusedPane: kind }),
     );
     localStorage.setItem(`miracle:selected-${kind}:${workspaceId}`, second.id);
     const host = document.createElement("div");
@@ -273,6 +288,16 @@ it.each([
       name: string,
       action: "click" | "Alt+click" | "Alt+Enter" = "click",
     ) => {
+      if (kind === "board") {
+        const current = position.querySelector<HTMLElement>('.board-workspace:not([hidden])');
+        if (current) await act(async () => { current.dispatchEvent(new Event("pointerdown", { bubbles: true })); });
+        const board = records.find(entry => entry.name === name)!;
+        const item = host.querySelector<HTMLElement>(`[data-explorer-board="${board.id}"]`)!;
+        await act(async () => { item.dispatchEvent(new MouseEvent("click", {
+          bubbles: true, altKey: action === "Alt+click",
+        })); });
+        return;
+      }
       await openMenu(named(position, "button", openLabel));
       const item = named(document, '[role="menuitem"]', name);
       if (action === "click") return click(item);
@@ -297,18 +322,7 @@ it.each([
       await act(async () => root.render(createElement(App)));
       await act(() => vi.dynamicImportSettled());
       expect(canvas(second.id)).toBeDefined();
-      const chooser = [
-        ...host.querySelectorAll<HTMLButtonElement>("button"),
-      ].find(
-        (button) =>
-          !button.closest("[hidden], [inert]") &&
-          button.getAttribute("aria-label") === openLabel,
-      );
-      expect(
-        chooser,
-        "the current canvas exposes its saved documents by name",
-      ).toBeDefined();
-      await selectFromLibrary(chooser!.closest(".pane-host")!, first.name);
+      await selectFromLibrary(column(second.name), first.name);
       const read = Promise.withResolvers<void>();
       pendingRead = read.promise;
       await selectFromLibrary(column(first.name), second.name);
@@ -349,6 +363,36 @@ it.each([
 
       await click(tab(first.name));
       expect(canvas(first.id)).toBeDefined();
+      if (kind === "board") {
+        const saveDot = (name: string) => tab(name).parentElement!.querySelector<HTMLButtonElement>(".board-tab-save");
+        expect(saveDot(first.name)).toBeNull();
+        await click(column(first.name).querySelector<HTMLElement>(`[data-move-node="${first.id}-note"]`)!);
+        expect(saveDot(first.name)?.dataset.saveState).toBe("dirty");
+        await click(tab(second.name));
+        expect(saveDot(first.name)?.dataset.saveState).toBe("dirty");
+        expect(saveDot(second.name)).toBeNull();
+        conflictOnSave = true;
+        await click(saveDot(first.name)!);
+        expect(saveDot(first.name)?.dataset.saveState).toBe("conflict");
+        expect(saveDot(first.name)?.disabled).toBe(true);
+        expect(saveDot(second.name)).toBeNull();
+        conflictOnSave = false;
+        await click(tab(first.name));
+        await click(named(column(first.name), "button", "Загрузить серверную"));
+        expect(saveDot(first.name)).toBeNull();
+        await click(column(first.name).querySelector<HTMLElement>(`[data-move-node="${first.id}-note"]`)!);
+        await click(tab(second.name));
+        const ack = Promise.withResolvers<void>();
+        pendingWrite = ack.promise;
+        await click(saveDot(first.name)!);
+        expect(saveDot(first.name)?.dataset.saveState).toBe("saving");
+        expect(saveDot(first.name)?.disabled).toBe(true);
+        expect(tab(second.name).getAttribute("aria-selected")).toBe("true");
+        await act(async () => ack.resolve());
+        pendingWrite = undefined;
+        expect(saveDot(first.name)).toBeNull();
+        expect(library.get(first.id)!.document.nodes[0].position).toEqual({ x: 318, y: 404 });
+      }
       await click(tab(second.name));
       const beforeDrag = canvas(second.id);
       const original = column(second.name);
@@ -410,23 +454,33 @@ it.each([
       expect(canvas(second.id)).toBeDefined();
 
       const renamed = second.name + " — новая редакция";
-      await openMenu(named(column(second.name), "button", actionsLabel));
-      await click(named(document, '[role="menuitem"]', renameLabel));
-      const form = document.querySelector<HTMLFormElement>(
-        '[role="dialog"] form',
-      )!;
-      const input = form.querySelector<HTMLInputElement>("input")!;
-      await act(async () => {
-        Object.getOwnPropertyDescriptor(
-          HTMLInputElement.prototype,
-          "value",
-        )!.set!.call(input, renamed);
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-      });
-      await click(
-        form.querySelector<HTMLButtonElement>('button[type="submit"]')!,
-      );
-      expect(changed).toEqual([{ id: second.id, name: renamed }]);
+      if (kind === "board") {
+        // Renames from the project explorer reach open boards via the project stream.
+        const entry = library.get(second.id)!;
+        entry.name = renamed;
+        entry.revision++;
+        await act(async () => projectEvents.emit({
+          id: 1, type: "board.updated", entityId: second.id, data: structuredClone(entry),
+        }));
+      } else {
+        await openMenu(named(column(second.name), "button", actionsLabel));
+        await click(named(document, '[role="menuitem"]', renameLabel));
+        const form = document.querySelector<HTMLFormElement>(
+          '[role="dialog"] form',
+        )!;
+        const input = form.querySelector<HTMLInputElement>("input")!;
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(
+            HTMLInputElement.prototype,
+            "value",
+          )!.set!.call(input, renamed);
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        await click(
+          form.querySelector<HTMLButtonElement>('button[type="submit"]')!,
+        );
+        expect(changed).toEqual([{ id: second.id, name: renamed }]);
+      }
       expect(tab(renamed).getAttribute("aria-selected")).toBe("true");
       expect(tab(first.name)).toBeDefined();
       expect(canvas(second.id)).toBeDefined();

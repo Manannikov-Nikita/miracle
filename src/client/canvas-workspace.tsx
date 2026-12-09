@@ -26,7 +26,10 @@ export type CanvasDestination = {
   slideId?: string;
 };
 type Point = { x: number; y: number };
+export type BoardTabSaveState = "clean" | "dirty" | "saving" | "conflict";
 export interface CanvasHandle {
+  tabSaveState?(): BoardTabSaveState;
+  save?(): Promise<void>;
   flush?(): Promise<void>;
   acceptsToolPoint?(point: Point): boolean;
   toolAppearance?(tool: CanvasTool): {
@@ -97,6 +100,10 @@ export class CanvasWorkspace {
       this.changed();
     };
   }
+  subscribe = (notify: () => void) => {
+    this.listeners.add(notify);
+    return () => { this.listeners.delete(notify); };
+  };
   changed() {
     for (const { kind, handle } of this.canvases.values())
       if (handle.active?.()) this.preferred.set(kind, handle);

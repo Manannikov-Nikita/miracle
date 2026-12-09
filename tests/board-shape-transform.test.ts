@@ -165,7 +165,7 @@ describe("shape transform gestures in the board workspace", () => {
     vi.unstubAllGlobals();
   });
 
-  async function open() {
+  async function open(documentId?: string) {
     await act(async () =>
       root.render(
         createElement(
@@ -173,6 +173,7 @@ describe("shape transform gestures in the board workspace", () => {
           { value: project },
           createElement(BoardWorkspace, {
             workspaceId: "workspace",
+            documentId,
             onOpenSource() {},
             onNotify: notify,
           }),
@@ -197,15 +198,6 @@ describe("shape transform gestures in the board workspace", () => {
   }
   async function end(cancelled = false) {
     await act(async () => flow.actions!.shapeTransformEnd!("shape", cancelled));
-  }
-  async function selectBoard(id: string) {
-    await act(async () => {
-      const select = host.querySelector<HTMLSelectElement>(
-        '[aria-label="Выбрать доску"]',
-      )!;
-      select.value = id;
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
   }
   async function lock(id: string, eventId = 10) {
     await act(async () =>
@@ -494,13 +486,13 @@ describe("shape transform gestures in the board workspace", () => {
   });
 
   it("does not apply events from the previous board to an identical node id", async () => {
-    await open();
+    await open("first");
     expect(await start()).toBe(true);
     const previousActions = flow.actions!;
     await act(async () =>
       previousActions.shapeTransform!("shape", { rotation: 120 }),
     );
-    await selectBoard("second");
+    await open("second");
     expect(flow.actions!.boardId).toBe("second");
     expect(node().data.shape!.rotation).toBe(90);
     await act(async () => {

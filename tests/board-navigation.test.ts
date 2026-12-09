@@ -170,7 +170,7 @@ describe("board navigation is local view state", () => {
     expect(boards[0].document.nodes[0].data.title).toBe("Default interval");
   });
 
-  it("offers a manual save button and a scoped save shortcut when autosave is off", async () => {
+  it("keeps the board canvas free of the document toolbar and saves with its scoped shortcut", async () => {
     await open();
     await act(async () => {
       saveAutosaveInterval("boards", null);
@@ -178,21 +178,15 @@ describe("board navigation is local view state", () => {
     });
     await act(async () => vi.advanceTimersByTimeAsync(15_000));
     expect(patches).toEqual([]);
-    const save = host.querySelector<HTMLButtonElement>('[aria-label="Сохранить"]')!;
-    expect(save).not.toBeNull();
-    await act(async () => save.click());
-    expect(patches).toHaveLength(1);
-    expect(boards[0].document.nodes[0].data.title).toBe("Manual version");
+    expect(host.querySelector(".board-header")).toBeNull();
     expect(host.querySelector('[aria-label="Сохранить"]')).toBeNull();
-
-    await act(async () => flow.actions!.update("note", { title: "Shortcut version" }));
     const event = new KeyboardEvent("keydown", {
       key: "s", metaKey: true, bubbles: true, cancelable: true,
     });
     await act(async () => host.querySelector(".board-workspace")!.dispatchEvent(event));
     expect(event.defaultPrevented).toBe(true);
-    expect(patches).toHaveLength(2);
-    expect(boards[0].document.nodes[0].data.title).toBe("Shortcut version");
+    expect(patches).toHaveLength(1);
+    expect(boards[0].document.nodes[0].data.title).toBe("Manual version");
   });
 
   function equalSpacingFixture() {
@@ -515,7 +509,7 @@ describe("board navigation is local view state", () => {
     expect(patches).toEqual([]);
   });
 
-  it("keeps a board creation error in its dialog with collapsed details and a retry", async () => {
+  it("keeps the recovery copy dialog and its error details available after a board conflict", async () => {
     await open();
     const originalFetch = globalThis.fetch;
     vi.stubGlobal("fetch", (path: string, options: RequestInit = {}) =>
@@ -534,11 +528,17 @@ describe("board navigation is local view state", () => {
           )
         : originalFetch(path, options),
     );
+    await act(async () => flow.actions!.update("note", { title: "Local edit" }));
+    const remote = structuredClone(boards[0]);
+    remote.revision++;
+    remote.document.nodes[0].data.title = "Remote edit";
     await act(async () =>
-      host
-        .querySelector<HTMLButtonElement>('[aria-label="Создать доску"]')!
-        .click(),
+      project.emit({ id: 4, type: "board.updated", data: remote }),
     );
+    const copy = [...host.querySelectorAll<HTMLButtonElement>(".board-conflict button")]
+      .find(button => button.textContent === "Сохранить копию");
+    expect(copy).toBeDefined();
+    await act(async () => copy!.click());
     const dialog = document.querySelector('[role="dialog"]')!;
     await act(async () =>
       dialog
@@ -548,7 +548,7 @@ describe("board navigation is local view state", () => {
         ),
     );
     const alert = dialog.querySelector('[role="alert"]');
-    expect(alert?.textContent).toContain("Не удалось создать доску");
+    expect(alert?.textContent).toContain("Не удалось сохранить копию");
     const details = alert?.querySelector<HTMLDetailsElement>("details");
     expect(details).not.toBeNull();
     expect(details?.open).toBe(false);
@@ -556,7 +556,7 @@ describe("board navigation is local view state", () => {
       "SQLITE_BUSY: board write locked",
     );
     expect(dialog.querySelector<HTMLInputElement>("input")?.value).toBe(
-      "Новая доска",
+      "first — копия",
     );
     expect(
       dialog.querySelector<HTMLButtonElement>('button[type="submit"]')

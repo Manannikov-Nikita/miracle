@@ -290,7 +290,6 @@ function Workspace({
   const agentLocks = useAgentWorkLocks();
   const workIndex = store.getWorkIndex(board);
   const presentation = kind === "presentation";
-  const canvasName = presentation ? "Презентация" : "Доска";
   const [slideSelections, setSlideSelections] = useState<
     Record<string, string>
   >({});
@@ -1697,7 +1696,10 @@ function Workspace({
       throw error;
     }
   };
+  const tabSaveState = store.conflict ? "conflict" : store.saving ? "saving" : store.hasChanges ? "dirty" : "clean";
   registryHandle.current = {
+    tabSaveState: () => tabSaveState,
+    save: store.save,
     flush: store.flush,
     openSearchResult,
     acceptsToolPoint: (point) => {
@@ -1750,6 +1752,8 @@ function Workspace({
       registry?.register(
         kind,
         {
+          tabSaveState: () => registryHandle.current!.tabSaveState!(),
+          save: () => registryHandle.current!.save!(),
           flush: () => registryHandle.current!.flush!(),
           openSearchResult: (...args) =>
             registryHandle.current!.openSearchResult!(...args),
@@ -1778,7 +1782,7 @@ function Workspace({
   );
   useEffect(() => {
     registry?.changed();
-  }, [registry, store.ready, store.loading, active, board?.id]);
+  }, [registry, store.ready, store.loading, active, board?.id, tabSaveState]);
   const addResult = useCallback(
     async (result: ResultSet, position?: { x: number; y: number }) => {
       if (!editable) return;
@@ -3565,16 +3569,16 @@ function Workspace({
                     {editable
                       ? presentation
                         ? "Соберите графики и заметки на слайдах, чтобы показать результаты анализа."
-                        : "Соберите графики, таблицы и заметки в одном месте."
+                        : "Создайте доску в проводнике проекта."
                       : "Здесь появятся материалы рабочего пространства."}
                   </p>
-                  {editable && (
+                  {presentation && editable && (
                     <button
                       className="board-empty-create"
                       onClick={() => openDialog("new")}
                     >
                       <Plus size={16} aria-hidden="true" />
-                      {presentation ? "Создать презентацию" : "Создать доску"}
+                      Создать презентацию
                     </button>
                   )}
                 </>
@@ -3584,7 +3588,11 @@ function Workspace({
                   <strong>
                     {presentation ? "Выберите презентацию" : "Выберите доску"}
                   </strong>
-                  <p>Откройте нужный документ из списка вверху слева.</p>
+                  <p>
+                    {presentation
+                      ? "Откройте нужный документ из списка вверху слева."
+                      : "Откройте нужный документ в проводнике проекта."}
+                  </p>
                 </>
               ) : (
                 <>
@@ -3598,199 +3606,177 @@ function Workspace({
               )}
             </div>
           )}
-          <div
-            className={`board-header nodrag nopan nowheel nokey${store.list.length ? "" : " board-header-empty"}`}
-            role="group"
-            aria-label={
-              presentation ? "Презентация и сохранение" : "Доска и сохранение"
-            }
-          >
-            {(!onOpenDocument || !board) && (
-              <span className="board-heading">{canvasName}</span>
-            )}
-            <AgentWorkIndicator
-              work={board ? boardWork(agentLocks, board.id) : undefined}
-              compact
-            />
-            {store.list.length > 0 &&
-              (onOpenDocument ? (
+          {presentation ? (
+            <div
+              className={`board-header nodrag nopan nowheel nokey${store.list.length ? "" : " board-header-empty"}`}
+              role="group"
+              aria-label="Презентация и сохранение"
+            >
+              {(!onOpenDocument || !board) && (
+                <span className="board-heading">Презентация</span>
+              )}
+              <AgentWorkIndicator
+                work={board ? boardWork(agentLocks, board.id) : undefined}
+                compact
+              />
+              {store.list.length > 0 &&
+                (onOpenDocument ? (
+                  <DropdownMenu.Root>
+                    <DropdownMenu.Trigger asChild>
+                      <button
+                        className="board-header-icon"
+                        title="Открыть презентацию"
+                        aria-label="Открыть презентацию"
+                      >
+                        <FolderOpen size={17} />
+                      </button>
+                    </DropdownMenu.Trigger>
+                    <DropdownMenu.Portal>
+                      <DropdownMenu.Content
+                        className="dropdown-menu board-actions-menu"
+                        align="start"
+                        sideOffset={4}
+                      >
+                        {store.list.map((item) => (
+                          <DropdownMenu.Item
+                            key={item.id}
+                            onClick={(event) => {
+                              // Radix translates keyboard selection to a plain click.
+                              const append = event.altKey || (event.detail === 0 && altPressed.current);
+                              onOpenDocument(summary(item, kind), append);
+                            }}
+                          >
+                            {item.name}
+                          </DropdownMenu.Item>
+                        ))}
+                      </DropdownMenu.Content>
+                    </DropdownMenu.Portal>
+                  </DropdownMenu.Root>
+                ) : (
+                  <Select
+                    side="bottom"
+                    aria-label="Выбрать презентацию"
+                    value={board?.id ?? ""}
+                    placeholder="Выберите презентацию"
+                    onValueChange={(selectedId) => {
+                      void store.save().then(() => store.select(selectedId));
+                    }}
+                    options={store.list.map((b) => ({
+                      value: b.id,
+                      label: b.name,
+                    }))}
+                  />
+                ))}
+              {slide && (
+                <button
+                  className="board-header-icon presentation-show-button"
+                  title="Начать показ (Shift+F5)"
+                  aria-keyshortcuts="Shift+F5"
+                  aria-label="Начать показ"
+                  disabled={!canStartShow}
+                  onClick={(event) => void startShow(event.currentTarget)}
+                >
+                  <ProjectorScreen size={18} aria-hidden="true" />
+                </button>
+              )}
+              {slide && (
+                <button
+                  className="board-header-icon"
+                  title="Режим ведущего"
+                  aria-label="Режим ведущего"
+                  disabled={!canStartShow}
+                  onClick={(event) => void startShow(event.currentTarget, true)}
+                >
+                  <PresentationChart size={18} aria-hidden="true" />
+                </button>
+              )}
+              {slide && (
                 <DropdownMenu.Root>
                   <DropdownMenu.Trigger asChild>
                     <button
                       className="board-header-icon"
+                      aria-label="Экспорт презентации"
                       title={
-                        presentation ? "Открыть презентацию" : "Открыть доску"
+                        exporting ? "Подготовка файла…" : "Экспорт презентации"
                       }
-                      aria-label={
-                        presentation ? "Открыть презентацию" : "Открыть доску"
-                      }
+                      disabled={exporting || store.loading}
                     >
-                      <FolderOpen size={17} />
+                      <DownloadSimple size={18} aria-hidden="true" />
                     </button>
                   </DropdownMenu.Trigger>
                   <DropdownMenu.Portal>
                     <DropdownMenu.Content
-                      className="dropdown-menu board-actions-menu"
-                      align="start"
-                      sideOffset={4}
+                      className="dropdown-menu"
+                      align="end"
+                      sideOffset={8}
                     >
-                      {store.list.map((item) => (
+                      {(
+                        [
+                          ["pptx", "PowerPoint (.pptx)"],
+                          ["pdf", "Печать / PDF"],
+                          ["html", "Автономная презентация (.html)"],
+                          ["png", "Текущий слайд (.png)"],
+                        ] as const
+                      ).map(([format, label]) => (
                         <DropdownMenu.Item
-                          key={item.id}
-                          onClick={(event) => {
-                            // Radix translates keyboard selection to a plain click.
-                            const append = event.altKey || (event.detail === 0 && altPressed.current);
-                            onOpenDocument(summary(item, kind), append);
-                          }}
+                          key={format}
+                          disabled={
+                            format !== "png" &&
+                            !board?.document.slides?.some((item) => !item.skipped)
+                          }
+                          onSelect={() => void exportDeck(format)}
                         >
-                          {item.name}
+                          {label}
                         </DropdownMenu.Item>
                       ))}
                     </DropdownMenu.Content>
                   </DropdownMenu.Portal>
                 </DropdownMenu.Root>
-              ) : (
-                <Select
-                  side="bottom"
-                  aria-label={
-                    presentation ? "Выбрать презентацию" : "Выбрать доску"
-                  }
-                  value={board?.id ?? ""}
-                  placeholder={
-                    presentation ? "Выберите презентацию" : "Выберите доску"
-                  }
-                  onValueChange={(selectedId) => {
-                    void store.save().then(() => store.select(selectedId));
-                  }}
-                  options={store.list.map((b) => ({
-                    value: b.id,
-                    label: b.name,
-                  }))}
-                />
-              ))}
-            {slide && (
-              <button
-                className="board-header-icon presentation-show-button"
-                title="Начать показ (Shift+F5)"
-                aria-keyshortcuts="Shift+F5"
-                aria-label="Начать показ"
-                disabled={!canStartShow}
-                onClick={(event) => void startShow(event.currentTarget)}
-              >
-                <ProjectorScreen size={18} aria-hidden="true" />
-              </button>
-            )}
-            {slide && (
-              <button
-                className="board-header-icon"
-                title="Режим ведущего"
-                aria-label="Режим ведущего"
-                disabled={!canStartShow}
-                onClick={(event) => void startShow(event.currentTarget, true)}
-              >
-                <PresentationChart size={18} aria-hidden="true" />
-              </button>
-            )}
-            {slide && (
-              <DropdownMenu.Root>
-                <DropdownMenu.Trigger asChild>
+              )}
+              {editable && store.list.length > 0 && (
+                <>
                   <button
+                    onClick={() => openDialog("new")}
+                    title="Создать презентацию"
+                    aria-label="Создать презентацию"
                     className="board-header-icon"
-                    aria-label="Экспорт презентации"
-                    title={
-                      exporting ? "Подготовка файла…" : "Экспорт презентации"
-                    }
-                    disabled={exporting || store.loading}
                   >
-                    <DownloadSimple size={18} aria-hidden="true" />
+                    <Plus size={17} aria-hidden="true" />
                   </button>
-                </DropdownMenu.Trigger>
-                <DropdownMenu.Portal>
-                  <DropdownMenu.Content
-                    className="dropdown-menu"
-                    align="end"
-                    sideOffset={8}
-                  >
-                    {(
-                      [
-                        ["pptx", "PowerPoint (.pptx)"],
-                        ["pdf", "Печать / PDF"],
-                        ["html", "Автономная презентация (.html)"],
-                        ["png", "Текущий слайд (.png)"],
-                      ] as const
-                    ).map(([format, label]) => (
-                      <DropdownMenu.Item
-                        key={format}
-                        disabled={
-                          format !== "png" &&
-                          !board?.document.slides?.some((item) => !item.skipped)
-                        }
-                        onSelect={() => void exportDeck(format)}
-                      >
-                        {label}
-                      </DropdownMenu.Item>
-                    ))}
-                  </DropdownMenu.Content>
-                </DropdownMenu.Portal>
-              </DropdownMenu.Root>
-            )}
-            {editable && store.list.length > 0 && (
-              <>
-                <button
-                  onClick={() => openDialog("new")}
-                  title={presentation ? "Создать презентацию" : "Создать доску"}
-                  aria-label={
-                    presentation ? "Создать презентацию" : "Создать доску"
-                  }
-                  className="board-header-icon"
-                >
-                  <Plus size={17} aria-hidden="true" />
-                </button>
-                {board && (
-                  <DropdownMenu.Root>
-                    <DropdownMenu.Trigger asChild>
-                      <button
-                        ref={boardMenuTrigger}
-                        className="board-header-icon"
-                        title={
-                          presentation
-                            ? "Действия с презентацией"
-                            : "Действия с доской"
-                        }
-                        aria-label={
-                          presentation
-                            ? "Действия с презентацией"
-                            : "Действия с доской"
-                        }
-                      >
-                        <DotsThree size={19} weight="bold" aria-hidden="true" />
-                      </button>
-                    </DropdownMenu.Trigger>
-                    <DropdownMenu.Portal>
-                      <DropdownMenu.Content
-                        className="dropdown-menu"
-                        align="end"
-                        side="bottom"
-                        sideOffset={12}
-                        collisionPadding={8}
-                        onCloseAutoFocus={(event) => {
-                          if (dialog) event.preventDefault();
-                        }}
-                        onKeyDown={(event) => event.stopPropagation()}
-                        onKeyUp={(event) => event.stopPropagation()}
-                      >
-                        <DropdownMenu.Item
-                          disabled={!store.canRename()}
-                          onSelect={() =>
-                            openDialog("rename", boardMenuTrigger.current)
-                          }
+                  {board && (
+                    <DropdownMenu.Root>
+                      <DropdownMenu.Trigger asChild>
+                        <button
+                          ref={boardMenuTrigger}
+                          className="board-header-icon"
+                          title="Действия с презентацией"
+                          aria-label="Действия с презентацией"
                         >
-                          <PencilSimple size={16} aria-hidden="true" />
-                          {presentation
-                            ? "Переименовать презентацию"
-                            : "Переименовать доску"}
-                        </DropdownMenu.Item>
-                        {presentation && (
+                          <DotsThree size={19} weight="bold" aria-hidden="true" />
+                        </button>
+                      </DropdownMenu.Trigger>
+                      <DropdownMenu.Portal>
+                        <DropdownMenu.Content
+                          className="dropdown-menu"
+                          align="end"
+                          side="bottom"
+                          sideOffset={12}
+                          collisionPadding={8}
+                          onCloseAutoFocus={(event) => {
+                            if (dialog) event.preventDefault();
+                          }}
+                          onKeyDown={(event) => event.stopPropagation()}
+                          onKeyUp={(event) => event.stopPropagation()}
+                        >
+                          <DropdownMenu.Item
+                            disabled={!store.canRename()}
+                            onSelect={() =>
+                              openDialog("rename", boardMenuTrigger.current)
+                            }
+                          >
+                            <PencilSimple size={16} aria-hidden="true" />
+                            Переименовать презентацию
+                          </DropdownMenu.Item>
                           <DropdownMenu.Item
                             disabled={!store.ready || !!dialog}
                             onSelect={() =>
@@ -3799,43 +3785,43 @@ function Workspace({
                           >
                             Дублировать презентацию
                           </DropdownMenu.Item>
-                        )}
-                        <DropdownMenu.Separator />
-                        <DropdownMenu.Item
-                          className="board-menu-danger"
-                          disabled={!store.canDelete()}
-                          onSelect={() =>
-                            openDialog("delete", boardMenuTrigger.current)
-                          }
-                        >
-                          <Trash size={16} aria-hidden="true" />
-                          {presentation
-                            ? "Удалить презентацию"
-                            : "Удалить доску"}
-                        </DropdownMenu.Item>
-                      </DropdownMenu.Content>
-                    </DropdownMenu.Portal>
-                  </DropdownMenu.Root>
-                )}
-              </>
-            )}
-            {board && (
-              <span
-                className={`board-save-state${saved ? " board-save-state-saved" : ""}${store.conflict ? " board-warning" : ""}`}
-                role="status"
-                title={saveState}
-              >
-                {saved ? (
-                  <>
-                    <Check size={16} aria-hidden="true" />
-                    <span className="board-save-state-label">{saveState}</span>
-                  </>
-                ) : (
-                  saveState
-                )}
-              </span>
-            )}
-          </div>
+                          <DropdownMenu.Separator />
+                          <DropdownMenu.Item
+                            className="board-menu-danger"
+                            disabled={!store.canDelete()}
+                            onSelect={() =>
+                              openDialog("delete", boardMenuTrigger.current)
+                            }
+                          >
+                            <Trash size={16} aria-hidden="true" />
+                            Удалить презентацию
+                          </DropdownMenu.Item>
+                        </DropdownMenu.Content>
+                      </DropdownMenu.Portal>
+                    </DropdownMenu.Root>
+                  )}
+                </>
+              )}
+              {board && (
+                <span
+                  className={`board-save-state${saved ? " board-save-state-saved" : ""}${store.conflict ? " board-warning" : ""}`}
+                  role="status"
+                  title={saveState}
+                >
+                  {saved ? (
+                    <>
+                      <Check size={16} aria-hidden="true" />
+                      <span className="board-save-state-label">{saveState}</span>
+                    </>
+                  ) : (
+                    saveState
+                  )}
+                </span>
+              )}
+            </div>
+          ) : board && (
+            <span className="board-screen-reader-status" role="status">{saveState}</span>
+          )}
           {board && (
             <div className="board-tools-dock nodrag nopan nowheel nokey">
               <div
@@ -3852,6 +3838,9 @@ function Workspace({
                   })
                 }
               >
+                {!presentation && (
+                  <AgentWorkIndicator work={boardWork(agentLocks, board.id)} compact />
+                )}
                 <button
                   disabled={!editable}
                   title={
@@ -4023,7 +4012,7 @@ function Workspace({
                 >
                   <SlidersHorizontal size={16} aria-hidden="true" />
                 </button>
-                {editable && saveAction && !store.conflict && (
+                {presentation && editable && saveAction && !store.conflict && (
                   <button
                     onClick={() => void store.save()}
                     className="board-tools-icon"
