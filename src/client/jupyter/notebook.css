@@ -247,7 +247,6 @@
 }
 .jupyter-notice,
 .jupyter-tree-note,
-.jupyter-form-note,
 .jupyter-error {
   margin: 6px 10px;
   font-size: 12px;
@@ -255,16 +254,8 @@
   color: var(--muted);
   overflow-wrap: anywhere;
 }
-.jupyter-form-note {
-  margin: 0;
-}
 .jupyter-error {
   color: var(--danger);
-}
-.jupyter-ssh-fields {
-  display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
-  gap: 12px;
 }
 .explorer-body:has(.jupyter-directory) .project-file-tree {
   flex: 0 0 auto;

@@ -140,7 +140,7 @@ export function JupyterConnectionForm({
             Прямое подключение
           </label>
         </fieldset>
-        {!direct && <div className="jupyter-ssh-fields">
+        {!direct && <div className="form-row jupyter-ssh-fields">
           <label>
             SSH-хост
             <input
@@ -181,7 +181,7 @@ export function JupyterConnectionForm({
                 event.preventDefault();
             }}
           />
-          <small>
+          <small className="connection-option-hint">
             {direct
               ? "Укажите адрес, доступный с машины Miracle. Для удалённого Jupyter используйте HTTPS. Для локального Jupyter или проброса порта подойдёт HTTP на localhost. Ссылку с токеном можно вставить целиком."
               : "Для HTTP на SSH-хосте укажите localhost или 127.0.0.1 для IPv4, [::1] для IPv6. Если Jupyter слушает только IP сетевого интерфейса, укажите этот IP. При подключении Miracle проверит, что он принадлежит SSH-хосту. Для другой машины нужен HTTPS. Для JupyterHub добавьте путь /user/имя/."}
@@ -212,7 +212,7 @@ export function JupyterConnectionForm({
             Удалить сохранённый токен
           </label>
         )}
-        {!direct && <p className="jupyter-form-note">
+        {!direct && <p className="muted connection-option-hint">
           SSH использует ключи и настройки OpenSSH на машине, где запущен
           Miracle. Отпечаток хоста должен быть подтверждён в known_hosts.
         </p>}

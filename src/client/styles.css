@@ -128,6 +128,9 @@ label {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+label,
+.jupyter-transport-options legend {
   font-size: 12px;
   font-weight: 500;
   color: var(--muted);
@@ -2109,7 +2112,8 @@ kbd {
 }
 
 /* Connection options keep the dialog's compact, progressively disclosed form. */
-.connection-options {
+.connection-options,
+.connection-browser-login {
   border: 1px solid var(--border);
   border-radius: 8px;
   min-width: 0;
@@ -2149,6 +2153,8 @@ kbd {
   height: 15px;
   flex: none;
   margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
 }
 .jupyter-transport-options {
   display: flex;
@@ -2160,7 +2166,12 @@ kbd {
 }
 .jupyter-transport-options legend {
   padding: 0;
-  margin-bottom: 6px;
+  margin-bottom: 8px;
+}
+@media (min-width: 651px) {
+  .jupyter-ssh-fields {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  }
 }
 .connection-certificates {
   border: 0;

@@ -590,7 +590,7 @@ export default function Connections({
                 </div>
               )}
               {form.engine === "trino" && (
-                <div className="connection-options-body connection-browser-login">
+                <div className="connection-browser-login">
                   <label className="connection-checkbox">
                     <input
                       type="checkbox"
@@ -609,7 +609,7 @@ export default function Connections({
                     Вход через браузер
                   </label>
                   {form.trino?.externalAuthentication && (
-                    <>
+                    <div className="connection-options-body">
                       <p className="muted connection-option-hint">
                         Войдите через корпоративную страницу авторизации. После
                         перезапуска Miracle вход потребуется повторить.
@@ -675,7 +675,7 @@ export default function Connections({
                           engine="trino"
                         />
                       )}
-                    </>
+                    </div>
                   )}
                 </div>
               )}
