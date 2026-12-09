@@ -546,7 +546,7 @@ it("inserts an IPython keyword parameter over the complete name and keeps its ex
   expect(editor.state.selection.main.head).toBe("report(quantity=".length);
 });
 
-it("shows kernel parameters automatically and updates the active parameter locally for positional and named arguments", async () => {
+it("opens kernel signature help only on Shift+Tab and updates the visible parameter locally", async () => {
   const inspect = vi.fn(async () => ({
     text: "Signature: sales.report(\n    region,\n    quantity: int = 1,\n    *,\n    currency='RUB',\n)\nDocstring: Build a report.",
   }));
@@ -556,8 +556,12 @@ it("shows kernel parameters automatically and updates the active parameter local
   editor.dispatch({ selection: { anchor: 12 } });
   type(editor, "(");
   const tip = () => document.querySelector(".miracle-python-signature");
+  await new Promise(resolve => setTimeout(resolve, 180));
+  expect(inspect).not.toHaveBeenCalled();
+  expect(tip()).toBeNull();
+  key(editor, "Tab", { shiftKey: true });
   await vi.waitFor(() => expect(tip()?.querySelector("strong")?.textContent).toBe("region"));
-  expect(inspect).toHaveBeenCalledWith("sales.report", 12, false, expect.any(AbortSignal));
+  expect(inspect).toHaveBeenCalledWith("sales.report", 12, true, expect.any(AbortSignal));
   type(editor, "[1, 2], ");
   await vi.waitFor(() => expect(tip()?.querySelector("strong")?.textContent).toBe("quantity: int = 1"));
   type(editor, "currency=");
@@ -566,6 +570,10 @@ it("shows kernel parameters automatically and updates the active parameter local
   key(editor, "Escape");
   await vi.waitFor(() => expect(tip()).toBeNull());
   expect(props.onCommandMode).not.toHaveBeenCalled();
+  type(editor, "'RUB'");
+  await new Promise(resolve => setTimeout(resolve, 180));
+  expect(inspect).toHaveBeenCalledTimes(1);
+  expect(tip()).toBeNull();
   key(editor, "Tab", { shiftKey: true });
   await vi.waitFor(() => expect(tip()?.textContent).toContain("sales.report(region, quantity: int = 1, *, currency='RUB')"));
   expect(inspect).toHaveBeenLastCalledWith("sales.report", 12, true, expect.any(AbortSignal));
@@ -573,21 +581,33 @@ it("shows kernel parameters automatically and updates the active parameter local
   await vi.waitFor(() => expect(tip()).toBeNull());
 });
 
-it("uses the innermost call, restores the outer one and drops a late response from a closed call", async () => {
+it("ignores a late nested signature when the cursor leaves and requires another Shift+Tab for the outer call", async () => {
   const delayed = Promise.withResolvers<{ text: string }>();
-  const inspect = vi.fn(async (callee: string) => callee === "inner"
+  const inspect = vi.fn(async (callee: string, _cursor: number, _detail: boolean, _signal: AbortSignal) => callee === "inner"
     ? delayed.promise : { text: "Signature: outer(a, b)" });
   await render({ value: "outer(1, inner())", onInspect: inspect });
   const editor = view();
   editor.focus();
   editor.dispatch({ selection: { anchor: 15 } });
+  key(editor, "Tab", { shiftKey: true });
   await vi.waitFor(() => expect(inspect).toHaveBeenCalledTimes(1));
+  const signal = inspect.mock.calls[0][3];
   editor.dispatch({ selection: { anchor: 16 } });
   const tip = () => document.querySelector(".miracle-python-signature");
-  await vi.waitFor(() => expect(tip()?.querySelector("strong")?.textContent).toBe("b"));
   delayed.resolve({ text: "Signature: inner(wrong)" });
-  await Promise.resolve();
+  await new Promise(resolve => setTimeout(resolve, 180));
+  expect(tip()).toBeNull();
+  expect(inspect).toHaveBeenCalledTimes(1);
+  expect(signal.aborted).toBe(true);
+  key(editor, "Tab", { shiftKey: true });
+  await vi.waitFor(() => expect(tip()?.querySelector("strong")?.textContent).toBe("b"));
   expect(tip()?.textContent).toBe("outer(a, b)");
+  editor.dispatch({ selection: { anchor: 15 } });
+  await new Promise(resolve => setTimeout(resolve, 180));
+  expect(tip()).toBeNull();
+  expect(inspect).toHaveBeenCalledTimes(2);
+  key(editor, "Tab", { shiftKey: true });
+  await vi.waitFor(() => expect(tip()?.textContent).toBe("inner(wrong)"));
   await render({ kernelGeneration: 1 });
   await vi.waitFor(() => expect(tip()).toBeNull());
 });
@@ -602,6 +622,8 @@ it.each([
   editor.focus();
   editor.dispatch({ selection: { anchor: value.length - 1 } });
   const tip = () => document.querySelector(".miracle-python-signature");
+  expect(tip()).toBeNull();
+  key(editor, "Tab", { shiftKey: true });
   await vi.waitFor(() => expect(tip()?.querySelector("strong")?.textContent).toBe(active));
   expect(tip()?.textContent).toBe(expected);
   expect(inspect).not.toHaveBeenCalled();
@@ -616,6 +638,7 @@ it.each([
   const editor = view();
   editor.focus();
   editor.dispatch({ selection: { anchor: value.length } });
+  key(editor, "Tab", { shiftKey: true });
   await vi.waitFor(() => expect(document.querySelector(".miracle-python-signature strong")?.textContent).toBe(active));
 });
 

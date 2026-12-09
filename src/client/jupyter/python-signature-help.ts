@@ -58,13 +58,11 @@ export function pythonSignatureHelp(inspect: InspectPython) {
     call: PythonCall | null = null;
     signatures: PythonSignature[] = [];
     request?: AbortController;
-    timer?: ReturnType<typeof setTimeout>;
     display: { signature: PythonSignature; index: number; pos: number } | null = null;
     destroyed = false;
     constructor(readonly view: EditorView) {}
 
     stop() {
-      clearTimeout(this.timer);
       this.request?.abort();
       this.request = undefined;
     }
@@ -72,34 +70,34 @@ export function pythonSignatureHelp(inspect: InspectPython) {
     hide() {
       const visible = !!this.display || !!this.request;
       this.stop();
+      this.call = null;
       this.signatures = [];
       this.render();
       return visible;
     }
 
-    refresh(explicit = false, changedBeforeCall = false) {
+    open() {
       const call = this.view.hasFocus ? pythonCallAt(this.view.state) : null;
-      const changed = this.call?.open !== call?.open || this.call?.callee !== call?.callee;
-      this.call = call;
       if (!call) { this.hide(); return false; }
-      if (!changed && !explicit && !changedBeforeCall) { this.render(); return true; }
       this.stop();
+      this.call = call;
       const local = localCallSignature(this.view.state, call);
       this.signatures = local ? [local] : [];
       this.render();
-      if (local) return true;
+      if (!local) void this.inspectCall(call);
+      return true;
+    }
+
+    async inspectCall(call: PythonCall) {
       const controller = new AbortController();
       this.request = controller;
-      this.timer = setTimeout(async () => {
-        try {
-          const reply = await inspect(call.callee, call.callee.length, explicit, controller.signal);
-          if (!reply?.text || controller.signal.aborted) return;
-          this.signatures = inspectedSignatures(reply.text, call.callee);
-          this.render();
-        } catch { /* Signature help is optional when the kernel is unavailable. */ }
-        finally { if (this.request === controller) this.request = undefined; }
-      }, explicit ? 0 : 140);
-      return true;
+      try {
+        const reply = await inspect(call.callee, call.callee.length, true, controller.signal);
+        if (!reply?.text || controller.signal.aborted) return;
+        this.signatures = inspectedSignatures(reply.text, call.callee);
+        this.render();
+      } catch { /* Signature help is optional when the kernel is unavailable. */ }
+      finally { if (this.request === controller) this.request = undefined; }
     }
 
     render() {
@@ -120,16 +118,23 @@ export function pythonSignatureHelp(inspect: InspectPython) {
     }
 
     update(update: ViewUpdate) {
+      if (!this.call) return;
       if (!update.docChanged && !update.selectionSet && !update.focusChanged &&
           !update.transactions.some(tr => tr.reconfigured) && syntaxTree(update.startState) === syntaxTree(update.state)) return;
-      const open = this.call?.open;
-      this.refresh(false, open !== undefined && !!update.changes.touchesRange(0, open));
+      const call = this.view.hasFocus ? pythonCallAt(update.state) : null;
+      if (!call || call.open !== this.call.open || call.callee !== this.call.callee ||
+          update.changes.touchesRange(0, this.call.open)) {
+        this.hide();
+        return;
+      }
+      this.call = call;
+      this.render();
     }
     destroy() { this.destroyed = true; this.stop(); }
   });
   return {
     extension: [tipField, plugin],
-    open: (view: EditorView) => view.plugin(plugin)?.refresh(true) ?? false,
+    open: (view: EditorView) => view.plugin(plugin)?.open() ?? false,
     close: (view: EditorView) => view.plugin(plugin)?.hide() ?? false,
   };
 }
