@@ -280,7 +280,9 @@ export default function Explorer({
                 }
                 onClick={() => onConnectionChange(c.id)}
               >
-                <Database size={16} aria-hidden="true" />
+                <svg width="16" height="16" aria-hidden="true" focusable="false">
+                  <use href={`/connection-engines.svg#${c.engine}`} />
+                </svg>
                 <span className="connection-tree-name">
                   <SearchHighlight text={c.name} query={filter} />
                 </span>

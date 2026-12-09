@@ -656,6 +656,9 @@ svg {
   background: var(--hover);
   color: var(--text);
 }
+.connection-tree-item > svg {
+  flex-shrink: 0;
+}
 .connection-tree-name {
   min-width: 0;
   overflow: hidden;
@@ -812,7 +815,6 @@ svg {
   overflow-wrap: anywhere;
   line-height: 1.5;
 }
-.explorer-full-names .connection-tree-item > svg,
 .explorer-full-names .connection-tree-item .status-dot,
 .explorer-full-names .schema-tree-item > small,
 .explorer-full-names .table-tree-item > span:first-of-type {
