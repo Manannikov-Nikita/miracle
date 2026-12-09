@@ -656,7 +656,7 @@ svg {
   background: var(--hover);
   color: var(--text);
 }
-.connection-tree-item > svg {
+.connection-icon {
   flex-shrink: 0;
 }
 .connection-tree-name {
@@ -1829,25 +1829,11 @@ kbd {
   color: var(--accent);
 }
 .engine-logo {
-  display: flex;
-  align-items: center;
-  justify-content: center;
   width: 32px;
   height: 32px;
+  padding: 6px;
   border-radius: 6px;
-  font-size: 20px;
-  font-weight: 600;
-  flex-shrink: 0;
   background: var(--surface-raised);
-  color: var(--text);
-}
-.engine-logo.clickhouse {
-  color: #ddd199;
-  background: #464333;
-}
-.engine-logo.trino {
-  color: #d2b4cf;
-  background: #423246;
 }
 .connection-list {
   display: flex;
@@ -1891,6 +1877,7 @@ kbd {
   display: flex;
   align-items: center;
   gap: 8px;
+  margin-bottom: 16px;
   font-size: 14px;
 }
 .connection-form-footer {

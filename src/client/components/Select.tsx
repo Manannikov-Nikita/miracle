@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import * as SelectPrimitive from "@radix-ui/react-select";
 import { CaretDown, CaretUp, Check } from "@phosphor-icons/react";
 
 interface SelectOption {
   value: string;
   label: string;
+  icon?: ReactNode;
   disabled?: boolean;
 }
 
@@ -97,6 +98,7 @@ export function Select({
                   <SelectPrimitive.ItemIndicator className="select-indicator">
                     <Check size={13} weight="bold" />
                   </SelectPrimitive.ItemIndicator>
+                  {option.icon}
                   <SelectPrimitive.ItemText>
                     {option.label}
                   </SelectPrimitive.ItemText>

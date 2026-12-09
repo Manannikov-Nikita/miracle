@@ -71,6 +71,7 @@ import { EmptyState, ErrorBox, IconButton, Modal, Spinner } from "./UI";
 import ResultTable from "./ResultTable";
 import ResultCanvasActions from "./ResultCanvasActions";
 import { Select } from "./Select";
+import { ConnectionIcon } from "./ConnectionIcon";
 import { formatSql, sqlFileName } from "../sql-files";
 import { sqlStatementAt } from "../sql-statements";
 import SqlRelationColors from "./SqlRelationColors";
@@ -1376,7 +1377,7 @@ function SqlColumn({
           <div className="sql-toolbar">
             <div className="sql-toolbar-context">
               <div className="sql-connection">
-                <Database size={14} />
+                {connection ? <ConnectionIcon engine={connection.engine} size={14} /> : <Database size={14} aria-hidden="true" />}
                 <Select
                   aria-label="Подключение запроса"
                   disabled={Boolean(activeWork)}
@@ -1385,6 +1386,7 @@ function SqlColumn({
                   options={p.connections.map((c) => ({
                     value: c.id,
                     label: c.name,
+                    icon: <ConnectionIcon engine={c.engine} />,
                   }))}
                   onValueChange={(value) => {
                     if (workForId(active.id)) return;

@@ -25,6 +25,7 @@ import {
 } from "../../shared/search-relevance";
 import { searchSnippet } from "../../shared/workspace-search";
 import { ErrorBox, IconButton } from "./UI";
+import { ConnectionIcon, connectionTypeNames } from "./ConnectionIcon";
 import type { MetadataStore } from "../metadata-store";
 import SourceSchemaTree, { type ExplorerSourceView } from "./SourceSchemaTree";
 import SearchHighlight from "./SearchHighlight";
@@ -276,13 +277,11 @@ export default function Explorer({
                 title={
                   c.id === LOCAL_DUCKDB_ID
                     ? c.name
-                    : `${c.name} · ${c.engine === "clickhouse" ? "ClickHouse" : "Trino"}`
+                    : `${c.name} · ${connectionTypeNames[c.engine]}`
                 }
                 onClick={() => onConnectionChange(c.id)}
               >
-                <svg width="16" height="16" aria-hidden="true" focusable="false">
-                  <use href={`/connection-engines.svg#${c.engine}`} />
-                </svg>
+                <ConnectionIcon engine={c.engine} />
                 <span className="connection-tree-name">
                   <SearchHighlight text={c.name} query={filter} />
                 </span>

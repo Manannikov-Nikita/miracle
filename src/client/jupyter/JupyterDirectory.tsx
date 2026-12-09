@@ -20,6 +20,7 @@ import type { RemoteFileSearchStatus } from "../components/ProjectFileTree";
 import type { JupyterEntry, JupyterFileTarget, JupyterNotebookRename } from "../../shared/jupyter";
 import { api, type ApiRequestError } from "../api";
 import { IconButton, Modal, Spinner } from "../components/UI";
+import { ConnectionIcon } from "../components/ConnectionIcon";
 import { connectionPath, type NotebookWorkspace } from "./useJupyterNotebook";
 import { fileOpenEvents } from "../file-open-events";
 import { startCatalogDrag } from "../catalog-drag";
@@ -345,6 +346,7 @@ function DirectoryBranch(
           className="jupyter-directory-heading"
           style={{ paddingLeft: 12 + (level - 1) * 14 }}
         >
+          <ConnectionIcon engine="jupyter" />
           {connection ? (
             <span className="jupyter-mount-host" title={connection.host}>
               {connection.host}
