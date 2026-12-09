@@ -1273,7 +1273,8 @@
   width: 12px;
   height: 12px;
 }
-.board-workspace.board-has-selection .react-flow__handle {
+.presentation-workspace.board-has-selection .react-flow__handle,
+.board-workspace .react-flow__handle[data-connection-role] {
   visibility: visible;
   background: var(--board-accent);
 }

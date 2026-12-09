@@ -38,7 +38,6 @@ vi.mock("@xyflow/react", async (original) => {
   };
   return {
     ...(await original<typeof import("@xyflow/react")>()),
-    ReactFlowProvider: ({ children }: { children: ReactNode }) => children,
     ReactFlow: (props: ReactFlowProps) =>
       props.className === "presentation-readonly-flow"
         ? props.children

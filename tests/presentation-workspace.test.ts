@@ -48,7 +48,6 @@ vi.mock("@xyflow/react", async (original) => {
   };
   return {
     ...actual,
-    ReactFlowProvider: ({ children }: { children: ReactNode }) => children,
     ReactFlow: (props: ReactFlowProps) => {
       if (props.className === "presentation-readonly-flow")
         return props.children;

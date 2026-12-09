@@ -8,7 +8,6 @@ import {
   type ChangeEvent,
   type ComponentProps,
   type ContextType,
-  type ReactNode,
 } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { ReactFlowProps, Viewport } from "@xyflow/react";
@@ -47,7 +46,6 @@ vi.mock("@xyflow/react", async (original) => {
   };
   return {
     ...actual,
-    ReactFlowProvider: ({ children }: { children: ReactNode }) => children,
     ReactFlow: (props: ReactFlowProps) => {
       flow.props = props;
       flow.actions = useContext(BoardActions);

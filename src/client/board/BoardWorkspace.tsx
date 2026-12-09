@@ -39,6 +39,7 @@ import {
   MiniMap,
   ViewportPortal,
   useReactFlow,
+  useStoreApi,
   getViewportForBounds,
   type NodeChange,
   type EdgeChange,
@@ -342,6 +343,7 @@ function Workspace({
     !store.conflict &&
     board?.document.slides?.some((item) => !item.skipped);
   const flow = useReactFlow<BoardCanvasNode, BoardFlowEdge>();
+  const flowStore = useStoreApi();
   const transferDrag = useRef<{
     boardId: string;
     cancelled: boolean;
@@ -861,6 +863,8 @@ function Workspace({
       if (event.altKey) setGuides([]);
     };
     const cancel = () => {
+      const state = flowStore.getState();
+      if (!presentation && state.connection.inProgress) state.cancelConnection();
       altPressed.current = false;
       shiftPressed.current = false;
       snapCancelled.current = true;
@@ -875,7 +879,12 @@ function Workspace({
     };
     const keyDown = (event: KeyboardEvent) => {
       modifier(event);
-      if (event.key === "Escape") cancel();
+      if (event.key !== "Escape") return;
+      if (!presentation && flowStore.getState().connection.inProgress) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      cancel();
     };
     window.addEventListener("mousedown", modifier, true);
     window.addEventListener("mousemove", modifier, true);
@@ -897,7 +906,7 @@ function Workspace({
       window.removeEventListener("pointercancel", cancel, true);
       window.removeEventListener("blur", cancel);
     };
-  }, [active, cancelDuplicateDrag, flushDraft, restoreDragViewport]);
+  }, [active, cancelDuplicateDrag, flowStore, flushDraft, presentation, restoreDragViewport]);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -2609,6 +2618,17 @@ function Workspace({
         ? { appearance: { ...edge.appearance, ...patch.appearance } }
         : {}),
     };
+    for (const end of ["source", "target"] as const) {
+      const nodeId = patch[end];
+      if (!nodeId) continue;
+      const node = current.document.nodes.find((item) => item.id === nodeId);
+      if (
+        !node ||
+        !store.canEditNode(nodeId) ||
+        next.source === next.target ||
+        (node.data.kind === "shape" && node.data.shape?.type === "line")
+      ) return;
+    }
     const nodeIds = new Set(current.document.nodes.map((node) => node.id));
     if (
       (next.source && !nodeIds.has(next.source)) ||
@@ -3272,6 +3292,7 @@ function Workspace({
                 id={flowId}
                 largeChartBoard={largeChartBoard}
                 gestureScope={`${workspaceId}:${cameraId}`}
+                presentation={presentation}
                 colorMode="dark"
                 nodes={renderedBoard.nodes}
                 edges={renderedBoard.edges.map(
@@ -3371,8 +3392,13 @@ function Workspace({
                       ),
                     });
                 }}
-                onConnect={connect}
+                onConnect={(connection) => {
+                  // XYFlow may emit a pending drop after Escape or window blur.
+                  if (presentation || flowStore.getState().connection.inProgress)
+                    connect(connection);
+                }}
                 connectionMode={ConnectionMode.Loose}
+                connectOnClick={presentation}
                 isValidConnection={(connection) =>
                   connection.source !== connection.target &&
                   store.canEditNode(connection.source) &&

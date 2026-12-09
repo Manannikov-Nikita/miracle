@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ReactFlow, type ReactFlowProps } from "@xyflow/react";
+import { BoardEndpointDrag } from "./BoardEndpointDrag";
 import type { BoardFlowEdge } from "./BoardEdgeView";
 import type { BoardCanvasNode } from "./edge-flow";
 
@@ -11,12 +12,19 @@ import {
 
 export default function BoardFlow({
   gestureScope,
+  presentation = false,
   largeChartBoard = false,
   ...props
 }: ReactFlowProps<BoardCanvasNode, BoardFlowEdge> & {
   gestureScope: string;
+  presentation?: boolean;
   largeChartBoard?: boolean;
 }) {
+  const [oppositeNode, setOppositeNode] = useState<string | null>();
+  const endpointDrag = useMemo(
+    () => presentation ? { oppositeNode: undefined } : { oppositeNode, setOppositeNode },
+    [presentation, oppositeNode],
+  );
   const host = useRef<HTMLDivElement>(null);
   const boardWheel = useRef(false);
   const movingViewport = useRef<Element | null>(null);
@@ -102,29 +110,31 @@ export default function BoardFlow({
     <CanvasChartDetailContext.Provider
       value={largeChartBoard ? camera.detail : fullChartDetail}
     >
-      <ReactFlow<BoardCanvasNode, BoardFlowEdge>
-        {...props}
-        ref={host}
-        onMoveStart={(event, viewport) => {
-          boardWheel.current = event?.type === "wheel";
-          if (event && !movingViewport.current) {
-            movingViewport.current = host.current?.querySelector(".react-flow__viewport") ?? null;
-            movingViewport.current?.classList.add("board-camera-moving");
-          }
-          props.onMoveStart?.(event, viewport);
-        }}
-        onMove={(event, viewport) => {
-          if (event?.type === "wheel") boardWheel.current = true;
-          syncZoom(viewport.zoom);
-          props.onMove?.(event, viewport);
-        }}
-        onMoveEnd={(event, viewport) => {
-          boardWheel.current = false;
-          finishCameraMove();
-          syncZoom(viewport.zoom);
-          props.onMoveEnd?.(event, viewport);
-        }}
-      />
+      <BoardEndpointDrag.Provider value={endpointDrag}>
+        <ReactFlow<BoardCanvasNode, BoardFlowEdge>
+          {...props}
+          ref={host}
+          onMoveStart={(event, viewport) => {
+            boardWheel.current = event?.type === "wheel";
+            if (event && !movingViewport.current) {
+              movingViewport.current = host.current?.querySelector(".react-flow__viewport") ?? null;
+              movingViewport.current?.classList.add("board-camera-moving");
+            }
+            props.onMoveStart?.(event, viewport);
+          }}
+          onMove={(event, viewport) => {
+            if (event?.type === "wheel") boardWheel.current = true;
+            syncZoom(viewport.zoom);
+            props.onMove?.(event, viewport);
+          }}
+          onMoveEnd={(event, viewport) => {
+            boardWheel.current = false;
+            finishCameraMove();
+            syncZoom(viewport.zoom);
+            props.onMoveEnd?.(event, viewport);
+          }}
+        />
+      </BoardEndpointDrag.Provider>
     </CanvasChartDetailContext.Provider>
   );
 }

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { pressCanvasHistory } from "./helpers/canvas-history";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, createElement, type ReactNode } from "react";
+import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { ReactFlowProps } from "@xyflow/react";
 import type { Board } from "../src/shared/types";
@@ -19,7 +19,6 @@ vi.mock("@xyflow/react", async (original) => {
   };
   return {
     ...actual,
-    ReactFlowProvider: ({ children }: { children: ReactNode }) => children,
     ReactFlow: (props: ReactFlowProps) => {
       flow.props = props;
       return props.children;

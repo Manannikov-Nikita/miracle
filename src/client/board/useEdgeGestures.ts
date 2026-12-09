@@ -1,11 +1,14 @@
 import {
   useCallback,
+  useContext,
   useEffect,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import { BoardEndpointDrag } from "./BoardEndpointDrag";
+import type { BoardCanvasNode } from "./edge-flow";
 import { Position, useReactFlow, useStoreApi } from "@xyflow/react";
 import type { BoardEdge } from "../../shared/types";
 import {
@@ -80,7 +83,8 @@ function changesGeometry(
 }
 
 export default function useEdgeGestures(options: Options) {
-  const flow = useReactFlow();
+  const { setOppositeNode } = useContext(BoardEndpointDrag);
+  const flow = useReactFlow<BoardCanvasNode>();
   const store = useStoreApi();
   const latest = useRef(options);
   latest.current = options;
@@ -129,6 +133,7 @@ export default function useEdgeGestures(options: Options) {
       !current.enabled ||
       !current.edge ||
       event.button !== 0 ||
+      event.isPrimary === false ||
       active.current
     )
       return;
@@ -157,6 +162,10 @@ export default function useEdgeGestures(options: Options) {
       const dx = pointer.clientX - drag.screenStart.x;
       const dy = pointer.clientY - drag.screenStart.y;
       if (!drag.moved && Math.hypot(dx, dy) < 3) return;
+      if (!drag.moved && (drag.kind === "source" || drag.kind === "target")) {
+        const opposite = drag.kind === "source" ? drag.expected.target : drag.expected.source;
+        setOppositeNode?.(opposite ?? null);
+      }
       drag.moved = true;
       pointer.preventDefault();
       const point = flow.screenToFlowPosition(
@@ -256,6 +265,8 @@ export default function useEdgeGestures(options: Options) {
       stop(true);
     };
     const cleanup = () => {
+      if (started.moved && (kind === "source" || kind === "target"))
+        setOppositeNode?.(undefined);
       unsubscribeZoom();
       window.removeEventListener("pointermove", move, true);
       window.removeEventListener("pointerup", up, true);
@@ -277,7 +288,7 @@ export default function useEdgeGestures(options: Options) {
                 x: current.geometry[`${kind}X`],
                 y: current.geometry[`${kind}Y`],
               };
-    active.current = {
+    const started: Drag = {
       kind,
       pointerId,
       screenStart,
@@ -294,6 +305,7 @@ export default function useEdgeGestures(options: Options) {
       moved: false,
       cleanup,
     };
+    active.current = started;
     element.setPointerCapture?.(pointerId);
     window.addEventListener("pointermove", move, {
       capture: true,

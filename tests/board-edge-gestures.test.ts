@@ -3,6 +3,7 @@ import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Position } from "@xyflow/react";
+import { BoardEndpointDrag } from "../src/client/board/BoardEndpointDrag";
 import BoardEdgeView, {
   type BoardEdgeViewData,
 } from "../src/client/board/BoardEdgeView";
@@ -39,6 +40,7 @@ vi.mock("@xyflow/react", async (original) => {
 });
 
 describe("board arrow gestures", () => {
+  const setOppositeNode = vi.fn();
   let host: HTMLDivElement;
   let root: Root;
   let changes: any[];
@@ -61,6 +63,7 @@ describe("board arrow gestures", () => {
     overlay.className = "react-flow__edgelabel-renderer";
     host.append(graph, overlay);
     root = createRoot(graph);
+    setOppositeNode.mockClear();
     changes = [];
     nextOwnerChanges = [];
     flow.nodes = [];
@@ -137,7 +140,8 @@ describe("board arrow gestures", () => {
         }),
       );
     }
-    await act(async () => root.render(createElement(Harness)));
+    await act(async () => root.render(createElement(BoardEndpointDrag.Provider,
+      { value: { oppositeNode: undefined, setOppositeNode } }, createElement(Harness))));
   }
   const line = () =>
     host.querySelector<SVGPathElement>(".react-flow__edge-interaction")!;
@@ -221,6 +225,29 @@ describe("board arrow gestures", () => {
       expect(visiblePath().getAttribute("d")).toBe("M 100,200L 600,200");
     },
   );
+  it("publishes the stationary node only while an endpoint is actually dragged", async () => {
+    await render();
+    await pointer(endpoint("Конец стрелки"), "pointerdown", 1300, 450);
+    await pointer(window, "pointerup", 1301, 451);
+    expect(setOppositeNode).not.toHaveBeenCalled();
+    await pointer(endpoint("Конец стрелки"), "pointerdown", 1300, 450);
+    await pointer(window, "pointermove", 1310, 465);
+    expect(setOppositeNode.mock.calls).toEqual([["a"]]);
+    await pointer(window, "pointerup", 1310, 465);
+    expect(setOppositeNode.mock.calls).toEqual([["a"], [undefined]]);
+
+    // The target detached on the previous drag, so moving the source excludes no node.
+    await pointer(endpoint("Начало стрелки"), "pointerdown", 300, 450);
+    await pointer(window, "pointermove", 313, 450);
+    expect(setOppositeNode).toHaveBeenLastCalledWith(null);
+    await pointer(window, "pointercancel", 313, 450);
+    expect(setOppositeNode).toHaveBeenLastCalledWith(undefined);
+
+    await pointer(endpoint("Начало стрелки"), "pointerdown", 300, 450);
+    await pointer(window, "pointermove", 315, 450);
+    await act(async () => root.render(null));
+    expect(setOppositeNode.mock.calls.slice(-2)).toEqual([[null], [undefined]]);
+  });
   it("reconnects an endpoint to a real unselected block at its measured handle tip", async () => {
     flow.nodes = [
       {
@@ -252,6 +279,12 @@ describe("board arrow gestures", () => {
         },
       },
     ];
+    const candidate = flow.nodes[1];
+    flow.nodes.push(
+      { ...candidate, id: "locked", connectable: false },
+      { ...candidate, id: "line", data: { kind: "shape", shape: { type: "line" } } },
+      { ...candidate, id: "a" }, // Stationary end.
+    );
     await render();
     expect(endpoint("Конец стрелки")).not.toBeNull();
     await pointer(endpoint("Конец стрелки"), "pointerdown", 1300, 450);
