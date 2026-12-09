@@ -16,6 +16,7 @@ export {
 import type { SyntaxNode, Tree } from "@lezer/common";
 import { defaultUrlTransform } from "react-markdown";
 import { markdownMathRanges, type MarkdownMathRange } from "../markdown-math";
+import { highlightMarkdownCode, markdownHighlightLimits } from "../markdown-code-highlight";
 import {
   markdownFrontmatterEnd,
   markdownFrontmatterClosed,
@@ -45,6 +46,40 @@ export type PreviewPart = {
 };
 
 const mathCache = new WeakMap<Tree, MarkdownMathRange[]>();
+const fenceCache = new WeakMap<Tree, Map<number, PreviewPart[]>>();
+
+function fencedCodeMarks(source: string, node: SyntaxNode): PreviewPart[] {
+  const info = node.getChild("CodeInfo");
+  const segments = node.getChildren("CodeText");
+  const code = segments
+    .map((segment) => source.slice(segment.from, segment.to))
+    .join("");
+  const tokens = highlightMarkdownCode(
+    info ? source.slice(info.from, info.to) : "",
+    code,
+  );
+  const marks: PreviewPart[] = [];
+  // A quoted or list-indented fence has gaps in the Markdown source. Highlight
+  // its code as a whole, then map each token back around those prefixes.
+  let start = 0;
+  let index = 0;
+  for (const segment of segments) {
+    const end = start + segment.to - segment.from;
+    while (index < tokens.length && tokens[index].from < end) {
+      const token = tokens[index];
+      marks.push({
+        kind: "mark",
+        from: segment.from + Math.max(0, token.from - start),
+        to: segment.from + Math.min(end, token.to) - start,
+        className: token.className,
+      });
+      if (token.to > end) break;
+      index++;
+    }
+    start = end;
+  }
+  return marks;
+}
 
 /** A range ending exactly at the next line's start doesn't select that line. */
 export function activeSourceLines(
@@ -73,6 +108,13 @@ export function planMarkdownPreview(
 ): PreviewPart[] {
   const doc = Text.of(source.split("\n"));
   const parts: PreviewPart[] = [];
+  let remainingCharacters: number = markdownHighlightLimits.documentCharacters;
+  let remainingMarks: number = markdownHighlightLimits.documentTokens;
+  let fences = fenceCache.get(tree);
+  if (!fences) {
+    fences = new Map<number, PreviewPart[]>();
+    fenceCache.set(tree, fences);
+  }
   const metadataEnd = markdownFrontmatterEnd(source);
   if (metadataEnd) {
     for (let n = 1; n <= doc.lineAt(metadataEnd - 1).number; n++)
@@ -135,6 +177,24 @@ export function planMarkdownPreview(
       return;
     }
     if (name === "FencedCode" || name === "CodeBlock" || name === "Table") {
+      const length = node.to - node.from;
+      if (
+        name === "FencedCode" &&
+        remainingMarks > 0 &&
+        length <= markdownHighlightLimits.blockCharacters &&
+        length <= remainingCharacters
+      ) {
+        remainingCharacters -= length;
+        let marks = fences.get(node.from);
+        if (!marks) {
+          marks = fencedCodeMarks(source, node);
+          fences.set(node.from, marks);
+        }
+        if (marks.length <= remainingMarks) {
+          for (const mark of marks) parts.push(mark);
+          remainingMarks -= marks.length;
+        }
+      }
       if (activeNode(node)) return;
       if (allowResults) {
         const result = resultAtMarkdownNode(source, node);

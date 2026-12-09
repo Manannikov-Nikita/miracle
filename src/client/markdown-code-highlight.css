@@ -1,0 +1,30 @@
+.md-code-keyword,
+.md-code-meta,
+.md-code-selector-tag {
+  color: #d7a4ec;
+}
+.md-code-string,
+.md-code-regexp,
+.md-code-doctag {
+  color: #aed5a7;
+}
+.md-code-number,
+.md-code-literal,
+.md-code-symbol {
+  color: #e5ba86;
+}
+.md-code-title,
+.md-code-built_in,
+.md-code-type {
+  color: #9eccec;
+}
+.md-code-attr,
+.md-code-property,
+.md-code-variable {
+  color: #c3cced;
+}
+.md-code-comment,
+.md-code-quote {
+  color: #9caaa0;
+  font-style: italic;
+}

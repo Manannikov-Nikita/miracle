@@ -5,7 +5,7 @@ import { startClaudeTurn } from "../src/server/agents/claude.js";
 function launch(scenario: string) {
   const messages: string[] = [];
   let observed!: () => void;
-  const secondAnswer = new Promise<void>((resolve) => {
+  const nativeWait = new Promise<void>((resolve) => {
     observed = resolve;
   });
   const process = startClaudeTurn({
@@ -15,12 +15,13 @@ function launch(scenario: string) {
     prompt: "Run job",
     mcp: { url: "http://127.0.0.1/mcp", token: "fixture" },
     onEvent(event) {
-      if (event.type !== "message") return;
-      messages.push(event.text);
-      if (event.text === "Second answer") observed();
+      if (event.type === "message") messages.push(event.text);
+      // The assistant text can arrive before its structured result. Only the
+      // second background-resumed event confirms entry into the native wait.
+      if (event.type === "background-resumed" && !event.prompt) observed();
     },
   });
-  return { process, messages, secondAnswer };
+  return { process, messages, nativeWait };
 }
 
 describe("Claude native task notifications", () => {
@@ -38,15 +39,17 @@ describe("Claude native task notifications", () => {
     expect(messages).toEqual(["Second answer"]);
   });
   it("accepts a user change of direction during the native wait", async () => {
-    const { process, secondAnswer, messages } = launch("steer");
-    await secondAnswer;
-    await process.steer!({ prompt: "Other work", clientRequestId: "changed" });
-    await process.completion;
+    const { process, nativeWait, messages } = launch("steer");
+    await nativeWait;
+    await Promise.all([
+      process.completion,
+      process.steer!({ prompt: "Other work", clientRequestId: "changed" }),
+    ]);
     expect(messages).toContain("Steer received");
   });
   it("cancels the native wait immediately", async () => {
-    const { process, secondAnswer } = launch("cancel");
-    await secondAnswer;
+    const { process, nativeWait } = launch("cancel");
+    await nativeWait;
     const stopped = expect(process.completion).rejects.toMatchObject({
       code: "AGENT_CANCELLED",
     });

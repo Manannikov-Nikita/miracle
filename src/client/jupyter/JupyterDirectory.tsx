@@ -16,6 +16,7 @@ import {
   Plus,
 } from "@phosphor-icons/react";
 import type { NotebookDirectoryListing } from "./notebook-search";
+import type { RemoteFileSearchStatus } from "../components/ProjectFileTree";
 import type { JupyterEntry, JupyterFileTarget, JupyterNotebookRename } from "../../shared/jupyter";
 import { api, type ApiRequestError } from "../api";
 import { IconButton, Modal, Spinner } from "../components/UI";
@@ -85,6 +86,7 @@ interface DirectoryProps {
   onOpenFileBeside?: (target: JupyterFileTarget) => void;
   onListed?: (directory: NotebookDirectoryListing) => void;
   filter: string;
+  onSearchStatus?: (filter: string, status: RemoteFileSearchStatus) => void;
 }
 
 export function JupyterDirectory(props: DirectoryProps) {
@@ -163,6 +165,7 @@ function DirectoryBranch(
     onOpenFileBeside,
     reportListing,
     filter,
+    onSearchStatus,
     refresh,
     listingCache,
     nested,
@@ -275,10 +278,17 @@ function DirectoryBranch(
     };
   }, [id, path, revision, workspace.revision, reportListing, listingCache]);
 
+  const search = filter.trim();
+  const query = search.toLowerCase();
   const shown =
     entries?.filter((entry) =>
-      entry.name.toLowerCase().includes(filter.trim().toLowerCase()),
+      entry.name.toLowerCase().includes(query),
     ) ?? [];
+  const searchStatus = !id ? "disconnected" : status !== "ready" ? status
+    : shown.length ? "matches" : "empty";
+  useLayoutEffect(() => {
+    if (search && !nested) onSearchStatus?.(search, searchStatus);
+  }, [search, searchStatus, nested, onSearchStatus]);
   async function remove() {
     if (!id || !deleteEntry?.last_modified || deleting) return;
     const target = { connectionId: id, path: deleteEntry.path };
@@ -330,7 +340,7 @@ function DirectoryBranch(
       aria-label="Каталог Jupyter"
       aria-busy={!!id && status === "loading"}
     >
-      {!path && !filter && (
+      {!path && !search && (
         <div
           className="jupyter-directory-heading"
           style={{ paddingLeft: 12 + (level - 1) * 14 }}
@@ -397,14 +407,14 @@ function DirectoryBranch(
       )}
       {connection && (
         <>
-          {firstLoad && nested && (
+          {firstLoad && nested && !search && (
             <span
               className="project-folder-loading jupyter-folder-loading"
               role="status"
               aria-label="Загрузка каталога"
             >…</span>
           )}
-          {firstLoad && !nested && (path || filter) && (
+          {firstLoad && !nested && (search ? !onSearchStatus : path) && (
             <div className="jupyter-tree-note" role="status">
               <Spinner /> Загрузка каталога…
             </div>
@@ -421,9 +431,9 @@ function DirectoryBranch(
               {workspace.error}
             </p>
           )}
-          {status !== "error" && entries && !shown.length && (
+          {status === "ready" && !search && entries && !shown.length && (
             <p className="jupyter-tree-note">
-              {entries.length ? "Совпадений нет" : "Пустая папка"}
+              Пустая папка
             </p>
           )}
           {shown.map((entry) => {

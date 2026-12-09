@@ -1875,7 +1875,7 @@ export default function App() {
                   setFileToOpen(file);
                   openSqlBeside(target);
                 }}
-                remoteFiles={(filter, level) => (
+                remoteFiles={(filter, level, onSearchStatus) => (
                   <JupyterDirectory
                     key={jupyter.connection?.id ?? "disconnected"}
                     workspace={jupyter}
@@ -1883,6 +1883,7 @@ export default function App() {
                     workspaceId={workspaceId}
                     level={level}
                     filter={filter}
+                    onSearchStatus={onSearchStatus}
                     onConnect={() => setConnectionsOpen(true)}
                     onDisconnect={() => remote.disconnect(jupyter.disconnect)}
                     onOpened={showNotebook}
