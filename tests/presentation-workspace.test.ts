@@ -14,6 +14,7 @@ import {
   ProjectSyncContext,
 } from "../src/client/agents/ProjectSync";
 import { slideTextEditEvent } from "../src/client/board/slide-text-edit";
+import { saveAutosaveInterval } from "../src/client/autosave-preferences";
 import BoardWorkspace from "../src/client/board/BoardWorkspace";
 import { findSearchMatch } from "../src/shared/workspace-search";
 
@@ -1515,6 +1516,49 @@ describe("presentation workspace routing", () => {
     expect(deck.document.nodes[0].position).toEqual({ x: 80, y: 60 });
     expect(deck.document.slides![1].grid).toBeUndefined();
     expect(board.document.nodes[0].position).toEqual({ x: 0, y: 0 });
+  });
+
+  it("keeps show, export and slide controls together above the thumbnails", async () => {
+    await render("presentation");
+    const slides = host.querySelector<HTMLElement>('nav[aria-label="Слайды презентации"]')!;
+    const list = slides.querySelector("ol")!;
+    for (const label of ["Начать показ", "Режим ведущего", "Экспорт презентации", "Сетка слайда", "Добавить слайд"]) {
+      const button = slides.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+      expect(button, label).not.toBeNull();
+      expect(button!.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING, label).toBeTruthy();
+    }
+    const exportButton = slides.querySelector<HTMLButtonElement>('button[aria-label="Экспорт презентации"]')!;
+    await act(async () => exportButton.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+    expect([...document.querySelectorAll('[role="menuitem"]')].map(item => item.textContent?.trim())).toEqual([
+      "PowerPoint (.pptx)", "Печать / PDF", "Автономная презентация (.html)", "Текущий слайд (.png)",
+    ]);
+  });
+
+  it.each([
+    ["Создать презентацию", "Новая презентация"],
+    ["Удалить презентацию", "Удалить презентацию?"],
+  ])("cancels the document action %s and keeps the selected presentation", async (label, title) => {
+    await render("presentation");
+    const request = vi.spyOn(globalThis, "fetch");
+    const commands = host.querySelector('[role="group"][aria-label="Команды презентации"]')!;
+    await act(async () => commands.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click());
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.querySelector("h2")?.textContent).toBe(title);
+    const cancel = [...dialog.querySelectorAll("button")].find(button => button.textContent === "Отмена")!;
+    await act(async () => cancel.click());
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(host.querySelectorAll(".presentation-slide-thumbnail")).toHaveLength(2);
+    expect(request.mock.calls.some(([, options]) => ["POST", "DELETE"].includes(options?.method ?? ""))).toBe(false);
+  });
+
+  it("keeps manual save out of the slide toolbar after an edit", async () => {
+    await render("presentation");
+    await act(async () => { saveAutosaveInterval("boards", null); });
+    const workspace = host.querySelector(".presentation-workspace")!;
+    await act(async () => workspace.querySelector<HTMLButtonElement>('[aria-label="Добавить слайд"]')!.click());
+    expect(workspace.querySelectorAll(".presentation-slide-thumbnail")).toHaveLength(3);
+    expect(workspace.querySelector('button[aria-label="Сохранить"]')).toBeNull();
+    expect(writes).toEqual([]);
   });
 
   async function thumbnailContext(title: string) {

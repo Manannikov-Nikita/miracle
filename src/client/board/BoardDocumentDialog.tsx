@@ -4,7 +4,7 @@ import { initialCanvasDocument } from "./create-canvas-document";
 import type { BoardDocument, BoardKind } from "../../shared/types";
 import { ErrorBox } from "../components/UI";
 
-export type BoardDialogAction = "new" | "rename" | "delete" | "copy";
+export type BoardDialogAction = "new" | "delete" | "copy";
 
 export function BoardDocumentDialog({
   kind,
@@ -28,13 +28,11 @@ export function BoardDocumentDialog({
   const presentation = kind === "presentation";
   const canvasName = presentation ? "Презентация" : "Доска";
   const [name, setName] = useState(() =>
-    dialog === "rename"
-      ? (boardName ?? "")
-      : dialog === "copy"
-        ? `${boardName ?? canvasName} — копия`
-        : presentation
-          ? "Новая презентация"
-          : "Новая доска",
+    dialog === "copy"
+      ? `${boardName ?? canvasName} — копия`
+      : presentation
+        ? "Новая презентация"
+        : "Новая доска",
   );
   const [dialogError, setDialogError] = useState<Error | null>(null);
   const [dialogBusy, setDialogBusy] = useState(false);
@@ -84,15 +82,11 @@ export function BoardDocumentDialog({
               ? presentation
                 ? "Удалить презентацию?"
                 : "Удалить доску?"
-              : dialog === "rename"
-                ? presentation
-                  ? "Название презентации"
-                  : "Название доски"
-                : dialog === "copy"
-                  ? "Копия вашего черновика"
-                  : presentation
-                    ? "Новая презентация"
-                    : "Новая доска"}
+              : dialog === "copy"
+                ? "Копия вашего черновика"
+                : presentation
+                  ? "Новая презентация"
+                  : "Новая доска"}
           </Dialog.Title>
           <Dialog.Description>
             {dialog === "delete"
@@ -127,15 +121,11 @@ export function BoardDocumentDialog({
                     ? presentation
                       ? "Не удалось удалить презентацию."
                       : "Не удалось удалить доску."
-                    : dialog === "rename"
-                      ? presentation
-                        ? "Не удалось переименовать презентацию."
-                        : "Не удалось переименовать доску."
-                      : dialog === "copy"
-                        ? "Не удалось сохранить копию."
-                        : presentation
-                          ? "Не удалось создать презентацию."
-                          : "Не удалось создать доску."
+                    : dialog === "copy"
+                      ? "Не удалось сохранить копию."
+                      : presentation
+                        ? "Не удалось создать презентацию."
+                        : "Не удалось создать доску."
                 }
                 hint={
                   dialogError.message === "Введите название."

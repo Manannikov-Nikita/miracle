@@ -11,8 +11,8 @@ import type { Board, BoardKind } from "../src/shared/types";
 vi.mock("../src/client/agents/AgentAssistant", () => ({ default: () => null }));
 vi.mock("../src/client/components/Explorer", () => ({
   default: ({ onOpenDocument }: { onOpenDocument: ProjectDocumentOpener }) =>
-    records.filter(entry => entry.kind === "board").map(entry => createElement("button", {
-      key: entry.id, "data-explorer-board": entry.id,
+    records.map(entry => createElement("button", {
+      key: entry.id, "data-explorer-document": entry.id,
       onClick: (event: { altKey: boolean }) => void onOpenDocument(entry, false, new AbortController().signal, event.altKey),
     }, entry.name)),
 }));
@@ -171,25 +171,18 @@ it.each([
   {
     kind: "board" as const,
     paneMode: "split",
-    openLabel: "Открыть доску",
-    actionsLabel: "Действия с доской",
-    renameLabel: "Переименовать доску",
   },
   {
     kind: "presentation" as const,
     paneMode: "sql-presentation",
-    openLabel: "Открыть презентацию",
-    actionsLabel: "Действия с презентацией",
-    renameLabel: "Переименовать презентацию",
   },
 ])(
   "moves independent $kind documents by their real title and keeps their content by ID",
-  async ({ kind, paneMode, openLabel, actionsLabel, renameLabel }) => {
+  async ({ kind, paneMode }) => {
     const library = new Map(
       records.map((entry) => [entry.id as string, documentFixture(entry)]),
     );
     const [first, second] = records.filter((entry) => entry.kind === kind);
-    const changed: { id: string; name: string }[] = [];
     const deleted: string[] = [];
     let rejectDocumentSaves = false;
     let conflictOnSave = false;
@@ -239,7 +232,6 @@ it.each([
       if (options.method === "PATCH") {
         const patch = JSON.parse(options.body as string);
         if (patch.name) {
-          changed.push({ id, name: patch.name });
           entry.name = patch.name;
         }
         if (patch.document) {
@@ -265,7 +257,7 @@ it.each([
     localStorage.setItem("miracle.autosave.boards", "manual");
     localStorage.setItem(
       `miracle:view:${workspaceId}`,
-      JSON.stringify({ paneMode, explorer: kind === "board" ? "queries" : null, focusedPane: kind }),
+      JSON.stringify({ paneMode, explorer: "queries", focusedPane: kind }),
     );
     localStorage.setItem(`miracle:selected-${kind}:${workspaceId}`, second.id);
     const host = document.createElement("div");
@@ -286,36 +278,15 @@ it.each([
     const selectFromLibrary = async (
       position: ParentNode,
       name: string,
-      action: "click" | "Alt+click" | "Alt+Enter" = "click",
+      append = false,
     ) => {
-      if (kind === "board") {
-        const current = position.querySelector<HTMLElement>('.board-workspace:not([hidden])');
-        if (current) await act(async () => { current.dispatchEvent(new Event("pointerdown", { bubbles: true })); });
-        const board = records.find(entry => entry.name === name)!;
-        const item = host.querySelector<HTMLElement>(`[data-explorer-board="${board.id}"]`)!;
-        await act(async () => { item.dispatchEvent(new MouseEvent("click", {
-          bubbles: true, altKey: action === "Alt+click",
-        })); });
-        return;
-      }
-      await openMenu(named(position, "button", openLabel));
-      const item = named(document, '[role="menuitem"]', name);
-      if (action === "click") return click(item);
-      await act(async () => {
-        const options = { altKey: true, bubbles: true, cancelable: true };
-        if (action === "Alt+Enter") {
-          item.focus();
-          item.dispatchEvent(
-            new KeyboardEvent("keydown", { ...options, key: "Enter" }),
-          );
-          item.dispatchEvent(
-            new KeyboardEvent("keyup", { key: "Alt", bubbles: true }),
-          );
-        } else
-          item.dispatchEvent(
-            new MouseEvent("click", { ...options, detail: 1 }),
-          );
-      });
+      const current = position.querySelector<HTMLElement>(".board-workspace:not([hidden])");
+      if (current) await act(async () => { current.dispatchEvent(new Event("pointerdown", { bubbles: true })); });
+      const entry = records.find(entry => entry.name === name)!;
+      const item = host.querySelector<HTMLElement>(`[data-explorer-document="${entry.id}"]`)!;
+      await act(async () => { item.dispatchEvent(new MouseEvent("click", {
+        bubbles: true, altKey: append,
+      })); });
     };
 
     try {
@@ -346,7 +317,7 @@ it.each([
       await selectFromLibrary(
         column(second.name),
         first.name,
-        kind === "board" ? "Alt+click" : "Alt+Enter",
+        true,
       );
       await click(tab(second.name));
       expect(column(first.name)).toBe(column(second.name));
@@ -363,36 +334,37 @@ it.each([
 
       await click(tab(first.name));
       expect(canvas(first.id)).toBeDefined();
-      if (kind === "board") {
-        const saveDot = (name: string) => tab(name).parentElement!.querySelector<HTMLButtonElement>(".board-tab-save");
-        expect(saveDot(first.name)).toBeNull();
-        await click(column(first.name).querySelector<HTMLElement>(`[data-move-node="${first.id}-note"]`)!);
-        expect(saveDot(first.name)?.dataset.saveState).toBe("dirty");
-        await click(tab(second.name));
-        expect(saveDot(first.name)?.dataset.saveState).toBe("dirty");
-        expect(saveDot(second.name)).toBeNull();
-        conflictOnSave = true;
-        await click(saveDot(first.name)!);
-        expect(saveDot(first.name)?.dataset.saveState).toBe("conflict");
-        expect(saveDot(first.name)?.disabled).toBe(true);
-        expect(saveDot(second.name)).toBeNull();
-        conflictOnSave = false;
-        await click(tab(first.name));
-        await click(named(column(first.name), "button", "Загрузить серверную"));
-        expect(saveDot(first.name)).toBeNull();
-        await click(column(first.name).querySelector<HTMLElement>(`[data-move-node="${first.id}-note"]`)!);
-        await click(tab(second.name));
-        const ack = Promise.withResolvers<void>();
-        pendingWrite = ack.promise;
-        await click(saveDot(first.name)!);
-        expect(saveDot(first.name)?.dataset.saveState).toBe("saving");
-        expect(saveDot(first.name)?.disabled).toBe(true);
-        expect(tab(second.name).getAttribute("aria-selected")).toBe("true");
-        await act(async () => ack.resolve());
-        pendingWrite = undefined;
-        expect(saveDot(first.name)).toBeNull();
-        expect(library.get(first.id)!.document.nodes[0].position).toEqual({ x: 318, y: 404 });
-      }
+      const saveDot = (name: string) => tab(name).parentElement!.querySelector<HTMLButtonElement>(".board-tab-save");
+      expect(saveDot(first.name)).toBeNull();
+      await click(column(first.name).querySelector<HTMLElement>(`[data-move-node="${first.id}-note"]`)!);
+      expect(saveDot(first.name)?.dataset.saveState).toBe("dirty");
+      expect(saveDot(first.name)?.getAttribute("aria-label")).toBe(
+        `Сохранить ${kind === "board" ? "доску" : "презентацию"} «${first.name}»`,
+      );
+      await click(tab(second.name));
+      expect(saveDot(first.name)?.dataset.saveState).toBe("dirty");
+      expect(saveDot(second.name)).toBeNull();
+      conflictOnSave = true;
+      await click(saveDot(first.name)!);
+      expect(saveDot(first.name)?.dataset.saveState).toBe("conflict");
+      expect(saveDot(first.name)?.disabled).toBe(true);
+      expect(saveDot(second.name)).toBeNull();
+      conflictOnSave = false;
+      await click(tab(first.name));
+      await click(named(column(first.name), "button", "Загрузить серверную"));
+      expect(saveDot(first.name)).toBeNull();
+      await click(column(first.name).querySelector<HTMLElement>(`[data-move-node="${first.id}-note"]`)!);
+      await click(tab(second.name));
+      const ack = Promise.withResolvers<void>();
+      pendingWrite = ack.promise;
+      await click(saveDot(first.name)!);
+      expect(saveDot(first.name)?.dataset.saveState).toBe("saving");
+      expect(saveDot(first.name)?.disabled).toBe(true);
+      expect(tab(second.name).getAttribute("aria-selected")).toBe("true");
+      await act(async () => ack.resolve());
+      pendingWrite = undefined;
+      expect(saveDot(first.name)).toBeNull();
+      expect(library.get(first.id)!.document.nodes[0].position).toEqual({ x: 318, y: 404 });
       await click(tab(second.name));
       const beforeDrag = canvas(second.id);
       const original = column(second.name);
@@ -450,37 +422,17 @@ it.each([
       expect(position()).toEqual({ x: 318, y: 404 });
       expect(canvas(first.id)).toBeDefined();
       expect(deleted).toEqual([]);
-      await selectFromLibrary(column(first.name), second.name, "Alt+click");
+      await selectFromLibrary(column(first.name), second.name, true);
       expect(canvas(second.id)).toBeDefined();
 
       const renamed = second.name + " — новая редакция";
-      if (kind === "board") {
-        // Renames from the project explorer reach open boards via the project stream.
-        const entry = library.get(second.id)!;
-        entry.name = renamed;
-        entry.revision++;
-        await act(async () => projectEvents.emit({
-          id: 1, type: "board.updated", entityId: second.id, data: structuredClone(entry),
-        }));
-      } else {
-        await openMenu(named(column(second.name), "button", actionsLabel));
-        await click(named(document, '[role="menuitem"]', renameLabel));
-        const form = document.querySelector<HTMLFormElement>(
-          '[role="dialog"] form',
-        )!;
-        const input = form.querySelector<HTMLInputElement>("input")!;
-        await act(async () => {
-          Object.getOwnPropertyDescriptor(
-            HTMLInputElement.prototype,
-            "value",
-          )!.set!.call(input, renamed);
-          input.dispatchEvent(new Event("input", { bubbles: true }));
-        });
-        await click(
-          form.querySelector<HTMLButtonElement>('button[type="submit"]')!,
-        );
-        expect(changed).toEqual([{ id: second.id, name: renamed }]);
-      }
+      // Renames from the project explorer reach open canvases via the project stream.
+      const entry = library.get(second.id)!;
+      entry.name = renamed;
+      entry.revision++;
+      await act(async () => projectEvents.emit({
+        id: 1, type: "board.updated", entityId: second.id, data: structuredClone(entry),
+      }));
       expect(tab(renamed).getAttribute("aria-selected")).toBe("true");
       expect(tab(first.name)).toBeDefined();
       expect(canvas(second.id)).toBeDefined();

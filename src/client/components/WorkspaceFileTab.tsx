@@ -6,7 +6,7 @@ import {
   X,
 } from "@phosphor-icons/react";
 import { useState, useSyncExternalStore, type ComponentProps, type DragEventHandler } from "react";
-import { useCanvasWorkspace, type BoardTabSaveState } from "../canvas-workspace";
+import { useCanvasWorkspace, type CanvasTabSaveState } from "../canvas-workspace";
 import type { AgentEntityWork } from "../../shared/agent-work";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
 import { IconButton } from "./UI";
@@ -20,8 +20,8 @@ export function WorkspaceFileTab({
   dirty,
   busy,
   work,
-  boardSaveState,
-  onSaveBoard,
+  canvasSaveState,
+  onSaveCanvas,
   onSelect,
   onClose,
   onDragStart,
@@ -33,13 +33,15 @@ export function WorkspaceFileTab({
   canvasKind?: "board" | "presentation";
   dirty: boolean;
   busy?: boolean;
-  boardSaveState?: BoardTabSaveState;
-  onSaveBoard?: () => void;
+  canvasSaveState?: CanvasTabSaveState;
+  onSaveCanvas?: () => void;
   work?: AgentEntityWork;
   onSelect: () => void;
   onClose: () => void;
   onDragStart: DragEventHandler<HTMLButtonElement>;
 }) {
+  const documentObject = canvasKind === "presentation" ? "презентацию" : "доску";
+  const documentGenitive = canvasKind === "presentation" ? "презентации" : "доски";
   const Icon =
     canvasKind === "board"
       ? SquaresFour
@@ -61,24 +63,24 @@ export function WorkspaceFileTab({
         <Icon size={14} />
         <span>{name}</span>
         {work && <AgentWorkIndicator work={work} compact />}
-        {dirty && !boardSaveState && (
+        {dirty && !canvasSaveState && (
           <i
             className="unsaved-dot"
             aria-label="Есть несохранённые изменения"
           />
         )}
       </button>
-      {boardSaveState && boardSaveState !== "clean" && (
+      {canvasSaveState && canvasSaveState !== "clean" && (
         <button
           type="button"
           className="board-tab-save"
-          data-save-state={boardSaveState}
-          aria-label={boardSaveState === "dirty" ? `Сохранить доску «${name}»` :
-            boardSaveState === "saving" ? `Сохранение доски «${name}»` : `Конфликт версий доски «${name}»`}
-          title={boardSaveState === "dirty" ? "Есть несохранённые изменения. Сохранить" :
-            boardSaveState === "saving" ? "Сохранение…" : "Конфликт версий"}
-          disabled={boardSaveState !== "dirty"}
-          onClick={onSaveBoard}
+          data-save-state={canvasSaveState}
+          aria-label={canvasSaveState === "dirty" ? `Сохранить ${documentObject} «${name}»` :
+            canvasSaveState === "saving" ? `Сохранение ${documentGenitive} «${name}»` : `Конфликт версий ${documentGenitive} «${name}»`}
+          title={canvasSaveState === "dirty" ? "Есть несохранённые изменения. Сохранить" :
+            canvasSaveState === "saving" ? "Сохранение…" : "Конфликт версий"}
+          disabled={canvasSaveState !== "dirty"}
+          onClick={onSaveCanvas}
         ><i className="unsaved-dot" /></button>
       )}
       <IconButton
@@ -101,16 +103,15 @@ export function WorkspaceCanvasTab({
   onClose,
   onError,
   ...props
-}: Omit<ComponentProps<typeof WorkspaceFileTab>, "dirty" | "boardSaveState" | "onSaveBoard"> & {
+}: Omit<ComponentProps<typeof WorkspaceFileTab>, "dirty" | "canvasSaveState" | "onSaveCanvas"> & {
   boardId: string;
   canvasKind: "board" | "presentation";
   onError: (message: string) => void;
 }) {
   const registry = useCanvasWorkspace();
-  const boardRegistry = canvasKind === "board" ? registry : null;
   const state = useSyncExternalStore(
-    boardRegistry?.subscribe ?? noSubscribe,
-    () => boardRegistry?.getCanvas("board", boardId)?.tabSaveState?.() ?? "clean",
+    registry?.subscribe ?? noSubscribe,
+    () => registry?.getCanvas(canvasKind, boardId)?.tabSaveState?.() ?? "clean",
     () => "clean" as const,
   );
   const [saving, setSaving] = useState(false);
@@ -131,9 +132,9 @@ export function WorkspaceCanvasTab({
       {...props}
       canvasKind={canvasKind}
       dirty={state !== "clean"}
-      boardSaveState={canvasKind === "board" ? state : undefined}
-      onSaveBoard={() => {
-        void boardRegistry?.getCanvas("board", boardId)?.save?.().catch(error =>
+      canvasSaveState={state}
+      onSaveCanvas={() => {
+        void registry?.getCanvas(canvasKind, boardId)?.save?.().catch(error =>
           onError(error instanceof Error ? error.message : String(error)),
         );
       }}

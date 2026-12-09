@@ -26,9 +26,9 @@ export type CanvasDestination = {
   slideId?: string;
 };
 type Point = { x: number; y: number };
-export type BoardTabSaveState = "clean" | "dirty" | "saving" | "conflict";
+export type CanvasTabSaveState = "clean" | "dirty" | "saving" | "conflict";
 export interface CanvasHandle {
-  tabSaveState?(): BoardTabSaveState;
+  tabSaveState?(): CanvasTabSaveState;
   save?(): Promise<void>;
   flush?(): Promise<void>;
   acceptsToolPoint?(point: Point): boolean;
