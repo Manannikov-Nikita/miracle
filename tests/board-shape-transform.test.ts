@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { pressCanvasHistory } from "./helpers/canvas-history";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -183,12 +184,16 @@ describe("shape transform gestures in the board workspace", () => {
   }
   const node = (id = "shape") =>
     flow.props.nodes!.find((item) => item.id === id)! as BoardNode;
-  const undo = () =>
-    host.querySelector<HTMLButtonElement>('[aria-label="Отменить изменение"]')!;
-  const redo = () =>
-    host.querySelector<HTMLButtonElement>(
-      '[aria-label="Повторить изменение"]',
-    )!;
+  async function history(redo = false) {
+    await act(async () =>
+      pressCanvasHistory(host.querySelector<HTMLElement>(".board-workspace")!, redo),
+    );
+  }
+  async function expectNoHistory(redo = false) {
+    const unchanged = flow.props.nodes;
+    await history(redo);
+    expect(flow.props.nodes).toEqual(unchanged);
+  }
   async function start(id = "shape") {
     let accepted = false;
     await act(async () => {
@@ -229,18 +234,18 @@ describe("shape transform gestures in the board workspace", () => {
           flow.actions!.shapeTransform!("shape", { rotation }),
         );
         expect(node().data.shape!.rotation).toBe(rotation);
-        expect(undo().disabled).toBe(true);
+        await expectNoHistory();
       }
       await end();
       await act(async () => project.prepare());
       expect(boards[0].document.nodes[0].data.shape!.rotation).toBe(105);
-      expect(undo().disabled).toBe(false);
-      await act(async () => undo().click());
+
+      await history();
       expect(node().data.shape!.rotation).toBe(30);
-      expect(undo().disabled).toBe(true);
-      await act(async () => redo().click());
+      await expectNoHistory();
+      await history(true);
       expect(node().data.shape!.rotation).toBe(105);
-      expect(redo().disabled).toBe(true);
+      await expectNoHistory(true);
     },
   );
 
@@ -285,8 +290,8 @@ describe("shape transform gestures in the board workspace", () => {
     );
     await end(true);
     expect(node().data.shape!.rotation).toBe(30);
-    expect(undo().disabled).toBe(true);
-    expect(redo().disabled).toBe(true);
+    await expectNoHistory();
+    await expectNoHistory(true);
   });
 
   it("keeps line endpoint direction changes in the same cancellable undo step", async () => {
@@ -308,7 +313,7 @@ describe("shape transform gestures in the board workspace", () => {
     await end(true);
     expect(node().data.shape!.lineDirection).toBe("vertical");
     expect(node().data.shape!.rotation).toBe(30);
-    expect(undo().disabled).toBe(true);
+    await expectNoHistory();
     expect(await start()).toBe(true);
     await act(async () =>
       flow.actions!.shapeTransform!("shape", {
@@ -318,9 +323,9 @@ describe("shape transform gestures in the board workspace", () => {
       }),
     );
     await end();
-    await act(async () => undo().click());
+    await history();
     expect(node().data.shape!.lineDirection).toBe("vertical");
-    await act(async () => redo().click());
+    await history(true);
     expect(node().data.shape!.lineDirection).toBe("horizontal");
     await act(async () => project.prepare());
     expect(boards[0].document.nodes[0].data.shape!.lineDirection).toBe(
@@ -373,7 +378,7 @@ describe("shape transform gestures in the board workspace", () => {
       await end();
       await act(async () => project.prepare());
       expect(boards[0].document.nodes[0]).toEqual(original);
-      expect(undo().disabled).toBe(true);
+      await expectNoHistory();
     },
   );
 
@@ -390,11 +395,11 @@ describe("shape transform gestures in the board workspace", () => {
       });
     });
     await end();
-    await act(async () => undo().click());
+    await history();
     expect(node().data.shape!.rotation).toBe(30);
     expect(node().data.shape!.fill).toBe("#123456");
     expect(node("note").data.text).toBe("Changed independently");
-    await act(async () => redo().click());
+    await history(true);
     expect(node().data.shape!.rotation).toBe(75);
     expect(node().data.shape!.fill).toBe("#123456");
     expect(node("note").data.text).toBe("Changed independently");
@@ -418,12 +423,12 @@ describe("shape transform gestures in the board workspace", () => {
       height: 160,
       data: { shape: { rotation: 30 } },
     });
-    await act(async () => undo().click());
+    await history();
     expect(node().position).toEqual(original.position);
     expect(node().width).toBe(original.width);
     expect(node().height).toBe(original.height);
-    expect(undo().disabled).toBe(true);
-    await act(async () => redo().click());
+    await expectNoHistory();
+    await history(true);
     const rendered = node() as ArtifactFlowNode;
     const frame = rendered.data.shapeFrame!;
     expect(rendered.position.x + frame.x).toBeCloseTo(-15);
@@ -447,7 +452,7 @@ describe("shape transform gestures in the board workspace", () => {
       flow.actions!.shapeTransformEnd!("shape", false);
     });
     expect(node().data.shape!.rotation).toBe(60);
-    expect(undo().disabled).toBe(true);
+    await expectNoHistory();
   });
 
   it("rejects charts, notes, missing nodes and agent-locked shapes", async () => {
@@ -461,7 +466,7 @@ describe("shape transform gestures in the board workspace", () => {
       flow.actions!.shapeTransformEnd!("shape", false);
     });
     expect(node().data.shape!.rotation).toBe(30);
-    expect(undo().disabled).toBe(true);
+    await expectNoHistory();
   });
 
   it("ignores stale gesture events when an agent takes ownership", async () => {
@@ -477,7 +482,7 @@ describe("shape transform gestures in the board workspace", () => {
       flow.actions!.shapeTransformEnd!("shape", false);
     });
     expect(node().data.shape!.rotation).toBe(30);
-    expect(undo().disabled).toBe(true);
+    await expectNoHistory();
     await act(async () =>
       project.emit({ id: 11, type: "agent.work", data: { locks: [] } }),
     );
@@ -500,7 +505,7 @@ describe("shape transform gestures in the board workspace", () => {
       previousActions.shapeTransformEnd!("shape", false);
     });
     expect(node().data.shape!.rotation).toBe(90);
-    expect(undo().disabled).toBe(true);
+    await expectNoHistory();
     expect(await start()).toBe(true);
     await end(true);
   });

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { pressCanvasHistory } from "./helpers/canvas-history";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -281,18 +282,7 @@ describe("presentation workspace routing", () => {
       `.board-workspace:not(.presentation-workspace) button[aria-label="${name}"]`,
     )!;
   function applyHistory(panel: HTMLElement, redo = false) {
-    if (panel.classList.contains("presentation-workspace")) {
-      panel.focus();
-      const event = new KeyboardEvent("keydown", {
-        key: redo ? "Я" : "я", code: "KeyZ", metaKey: true, shiftKey: redo,
-        bubbles: true, cancelable: true,
-      });
-      panel.dispatchEvent(event);
-      expect(event.defaultPrevented).toBe(true);
-      return;
-    }
-    const label = redo ? "Повторить изменение" : "Отменить изменение";
-    panel.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click();
+    expect(pressCanvasHistory(panel, redo).defaultPrevented).toBe(true);
   }
   const pointer = (target: EventTarget, type: string, x: number, y: number) =>
     target.dispatchEvent(
@@ -622,79 +612,6 @@ describe("presentation workspace routing", () => {
         data: expect.objectContaining({ shape: { type: "ellipse" } }),
       }),
     ]);
-  });
-
-  it("opens only the target image picker and inserts the chosen image at the original drop point", async () => {
-    vi.useRealTimers();
-    vi.stubGlobal(
-      "Image",
-      class {
-        naturalWidth = 800;
-        naturalHeight = 400;
-        onload?: () => void;
-        set src(_value: string) {
-          queueMicrotask(() => this.onload?.());
-        }
-      },
-    );
-    const previousFetch = fetch;
-    vi.stubGlobal("fetch", (path: string, options?: RequestInit) =>
-      path === "/api/board-images"
-        ? Promise.resolve(
-            response({
-              id: "a".repeat(64),
-              name: "photo.png",
-              mimeType: "image/png",
-              size: 3,
-            }),
-          )
-        : previousFetch(path, options),
-    );
-    const [boardInput, deckInput] = host.querySelectorAll<HTMLInputElement>(
-      'input[aria-label="Файлы изображений"]',
-    );
-    const boardPicker = vi.spyOn(boardInput, "click");
-    const deckPicker = vi.spyOn(deckInput, "click");
-    vi.spyOn(document, "elementFromPoint").mockReturnValue(
-      host.querySelector(".presentation-workspace .board-canvas"),
-    );
-    const tool = boardTool("Добавить изображение");
-    await act(async () => {
-      pointer(tool, "pointerdown", 170, 450);
-      pointer(window, "pointermove", 750, 225);
-      pointer(window, "pointerup", 760, 220);
-      pointerClick(tool);
-    });
-    expect(boardPicker).not.toHaveBeenCalled();
-    expect(deckPicker).toHaveBeenCalledOnce();
-    expect(document.body.querySelector(".canvas-tool-preview")).toBeNull();
-    expect(flow.deck.nodes?.some((node) => node.data.kind === "image")).toBe(
-      false,
-    );
-    Object.defineProperty(deckInput, "files", {
-      value: [
-        new File([new Uint8Array([1, 2, 3])], "photo.png", {
-          type: "image/png",
-        }),
-      ],
-    });
-    await act(async () =>
-      deckInput.dispatchEvent(new Event("change", { bubbles: true })),
-    );
-    await vi.waitFor(async () => {
-      await act(async () => {});
-      expect(
-        flow.deck.nodes?.find((node) => node.data.kind === "image"),
-      ).toMatchObject({
-        slideId: "first",
-        width: 640,
-        height: 320,
-        position: { x: -60, y: 60 },
-      });
-    });
-    expect(flow.board.nodes?.some((node) => node.data.kind === "image")).toBe(
-      false,
-    );
   });
 
   it("reveals a saved match on its current slide after restoring the camera", async () => {
@@ -1058,7 +975,7 @@ describe("presentation workspace routing", () => {
   });
 
   it.each(["board", "presentation"] as const)(
-    "adds uploaded, dropped and pasted images to the active %s",
+    "adds dropped and pasted images to the active %s",
     async (kind) => {
       vi.useRealTimers();
       await render(kind);
@@ -1108,16 +1025,6 @@ describe("presentation workspace routing", () => {
           );
         expect(nodes()).toHaveLength(count);
       };
-      const input =
-        workspace.querySelector<HTMLInputElement>('input[type="file"]')!;
-      Object.defineProperty(input, "files", {
-        configurable: true,
-        value: [file()],
-      });
-      await act(async () =>
-        input.dispatchEvent(new Event("change", { bubbles: true })),
-      );
-      await waitForImage(1);
       const drop = new MouseEvent("drop", {
         bubbles: true,
         cancelable: true,
@@ -1130,13 +1037,15 @@ describe("presentation workspace routing", () => {
       await act(async () =>
         workspace.querySelector(".board-canvas")!.dispatchEvent(drop),
       );
-      await waitForImage(2);
+      await waitForImage(1);
+      expect(drop.defaultPrevented).toBe(true);
+      expect(nodes()[0].position).toEqual({ x: -220, y: 40 });
       const paste = new Event("paste", { bubbles: true, cancelable: true });
       Object.defineProperty(paste, "clipboardData", {
         value: { files: [file()], getData: () => "" },
       });
       await act(async () => workspace.dispatchEvent(paste));
-      await waitForImage(3);
+      await waitForImage(2);
       const itemImage = file();
       const items = [
         { kind: "string", type: "text/html", getAsFile: () => null },
@@ -1157,11 +1066,11 @@ describe("presentation workspace routing", () => {
       expect((await pastePayload({ files: [], items })).defaultPrevented).toBe(
         true,
       );
-      await waitForImage(4);
+      await waitForImage(3);
       // When both representations exist, the same image is inserted only once.
       await pastePayload({ files: [itemImage], items });
-      await waitForImage(5);
-      expect(uploads).toHaveLength(5);
+      await waitForImage(4);
+      expect(uploads).toHaveLength(4);
       const inputTarget = workspace.appendChild(
         document.createElement("textarea"),
       );
@@ -1187,7 +1096,7 @@ describe("presentation workspace routing", () => {
           })
         ).defaultPrevented,
       ).toBe(false);
-      expect(uploads).toHaveLength(5);
+      expect(uploads).toHaveLength(4);
       expect(nodes()[0]).toMatchObject({
         width: 640,
         height: 320,
@@ -1544,17 +1453,17 @@ describe("presentation workspace routing", () => {
     expect(writes).toEqual([]);
   });
 
-  it("keeps image, undo and redo buttons only in the board's lower toolbar", async () => {
+  it("omits image, undo and redo buttons from both lower toolbars", async () => {
     await render("presentation");
     const boardToolbar = host.querySelector('[role="toolbar"][aria-label="Инструменты доски"]')!;
     const slideToolbar = host.querySelector('[role="toolbar"][aria-label="Инструменты презентации"]')!;
     for (const label of ["Добавить изображение", "Отменить изменение", "Повторить изменение"]) {
       const selector = `button[aria-label="${label}"]`;
-      expect(boardToolbar.querySelector(selector), label).not.toBeNull();
+      expect(boardToolbar.querySelector(selector), label).toBeNull();
       expect(slideToolbar.querySelector(selector), label).toBeNull();
     }
     expect(slideToolbar.querySelector('button[aria-label="Добавить фигуру"]')).not.toBeNull();
-    expect(host.querySelector('.presentation-workspace input[aria-label="Файлы изображений"]')).not.toBeNull();
+    expect(host.querySelector('input[aria-label="Файлы изображений"]')).toBeNull();
   });
 
   async function thumbnailContext(title: string) {

@@ -22,7 +22,6 @@ import {
   uploadBoardImage,
   validateImageFiles,
 } from "./image-upload";
-import { BOARD_IMAGE_MIME_TYPES } from "../../shared/board-images";
 import {
   useCallback,
   useEffect,
@@ -49,15 +48,12 @@ import {
 import { BoardDocumentDialog, type BoardDialogAction } from "./BoardDocumentDialog";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
-  ArrowCounterClockwise,
-  ArrowClockwise,
   CornersOut,
   PresentationChart,
   DownloadSimple,
   ProjectorScreen,
   FileMd,
   FrameCorners,
-  ImageSquare,
   Note,
   Plus,
   SlidersHorizontal,
@@ -326,24 +322,8 @@ function Workspace({
     [board?.document, slideId],
   );
   const [previewNodes, setPreviewNodes] = useState<BoardNode[] | null>(null);
-  const imageInput = useRef<HTMLInputElement>(null);
-  const [uploadingImages, setUploadingImages] = useState(false);
   const imageUploadPending = useRef(false);
-  const imagePlacement = useRef<{
-    boardId: string;
-    slideId?: string;
-    sequence: number;
-    point: CanvasPoint;
-  } | null>(null);
   const [shapePickerOpen, setShapePickerOpen] = useState(false);
-  useEffect(() => {
-    const input = imageInput.current;
-    const cancel = () => {
-      imagePlacement.current = null;
-    };
-    input?.addEventListener("cancel", cancel);
-    return () => input?.removeEventListener("cancel", cancel);
-  }, [board?.id]);
   const [localFocus, setLocalFocus] = useState(false);
   const [show, setShow] = useState<{
     boardId: string;
@@ -1961,7 +1941,7 @@ function Workspace({
     const node = createToolNode({ kind: "shape", shape: type }, center, {
       id: crypto.randomUUID(),
       slideId,
-    })!;
+    });
     const document = {
       ...current.document,
       nodes: [
@@ -1994,7 +1974,6 @@ function Workspace({
     )
       return;
     imageUploadPending.current = true;
-    setUploadingImages(true);
     try {
       validateImageFiles(files);
       if (captured.document.nodes.length + files.length > 200)
@@ -2057,7 +2036,6 @@ function Workspace({
       if (mounted.current) notify((error as Error).message, "error");
     } finally {
       imageUploadPending.current = false;
-      if (mounted.current) setUploadingImages(false);
     }
   };
   const addText = (
@@ -2094,7 +2072,7 @@ function Workspace({
         kind === "table" && !slideId
           ? nextBoardTableTitle(current.document.nodes)
           : undefined,
-    })!;
+    });
     const nodes =
       kind === "frame" && !point && selectionRef.current.size
         ? wrapInFrame(current.document.nodes, node, selectionRef.current)
@@ -2117,25 +2095,6 @@ function Workspace({
       if (!presentation) setInspecting(true);
     }
   };
-  const chooseImage = (point?: CanvasPoint) => {
-    const current = store.current.current;
-    if (
-      !current ||
-      !editableRef.current ||
-      conflictRef.current ||
-      imageUploadPending.current
-    )
-      return;
-    imagePlacement.current = point
-      ? {
-          boardId: current.id,
-          slideId: slideRef.current,
-          sequence: store.selectionSequence(),
-          point,
-        }
-      : null;
-    imageInput.current?.click();
-  };
   const insertTool = (
     tool: CanvasTool,
     destination: CanvasDestination,
@@ -2151,8 +2110,7 @@ function Workspace({
       conflictRef.current
     )
       return;
-    if (tool.kind === "image") chooseImage(point);
-    else if (tool.kind === "shape") addShape(tool.shape, point);
+    if (tool.kind === "shape") addShape(tool.shape, point);
     else addText(tool.kind, point);
     if (
       store.current.current?.document.nodes.length !==
@@ -3717,55 +3675,6 @@ function Workspace({
                   suppressClick={toolDrag.suppressClick}
                   onSelect={addShape}
                 />
-                <input
-                  ref={imageInput}
-                  type="file"
-                  hidden
-                  accept={BOARD_IMAGE_MIME_TYPES.join(",")}
-                  multiple
-                  aria-label="Файлы изображений"
-                  onChange={(event) => {
-                    const files = Array.from(event.target.files ?? []);
-                    event.target.value = "";
-                    const placement = imagePlacement.current;
-                    imagePlacement.current = null;
-                    if (
-                      placement &&
-                      (store.current.current?.id !== placement.boardId ||
-                        slideRef.current !== placement.slideId ||
-                        store.selectionSequence() !== placement.sequence)
-                    ) {
-                      if (files.length)
-                        notify(
-                          "Документ изменился. Добавьте изображение ещё раз.",
-                          "error",
-                        );
-                      return;
-                    }
-                    void addImages(files, placement?.point);
-                  }}
-                />
-                {!presentation && (
-                  <button
-                    disabled={!editable || uploadingImages}
-                    onPointerDown={(event) =>
-                      toolDrag.begin(event, { kind: "image" })
-                    }
-                    onClick={(event) => {
-                      if (!toolDrag.suppressClick(event)) chooseImage();
-                    }}
-                    title={
-                      uploadingImages
-                        ? "Загрузка изображений…"
-                        : "Добавить изображение из файла · Вставить из буфера: ⌘ / Ctrl + V"
-                    }
-                    aria-label="Добавить изображение"
-                    aria-busy={uploadingImages || undefined}
-                    className="board-tools-icon"
-                  >
-                    <ImageSquare size={18} aria-hidden="true" />
-                  </button>
-                )}
                 <button
                   disabled={!editable}
                   onPointerDown={(event) =>
@@ -3831,29 +3740,6 @@ function Workspace({
                   >
                     <CornersOut size={17} aria-hidden="true" />
                   </button>
-                )}
-                {!presentation && (
-                  <>
-                    <span className="board-tools-divider" />
-                    <button
-                      disabled={!editable || !store.canUndo}
-                      onClick={store.undo}
-                      className="board-tools-icon"
-                      aria-label="Отменить изменение"
-                      title="Отменить"
-                    >
-                      <ArrowCounterClockwise size={16} aria-hidden="true" />
-                    </button>
-                    <button
-                      disabled={!editable || !store.canRedo}
-                      onClick={store.redo}
-                      className="board-tools-icon"
-                      aria-label="Повторить изменение"
-                      title="Повторить"
-                    >
-                      <ArrowClockwise size={16} aria-hidden="true" />
-                    </button>
-                  </>
                 )}
                 <button
                   disabled={!canInspectSelected}

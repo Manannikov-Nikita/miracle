@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { pressCanvasHistory } from "./helpers/canvas-history";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -179,9 +180,9 @@ describe("Option drag copies board blocks", () => {
       ),
     );
   }
-  async function history(label: string) {
+  async function history(redo = false) {
     await act(async () =>
-      host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click(),
+      pressCanvasHistory(host.querySelector<HTMLElement>(".board-workspace")!, redo),
     );
   }
 
@@ -210,9 +211,9 @@ describe("Option drag copies board blocks", () => {
     expect(child.position).toEqual({ x: 175, y: 220 });
     expect(child.selected).toBe(false);
     expect(nodes()[1].position).toEqual({ x: 25, y: 40 });
-    await history("Отменить изменение");
+    await history();
     expect(copies()).toHaveLength(0);
-    await history("Повторить изменение");
+    await history(true);
     expect(copies().map((copy) => copy.position)).toEqual([
       frame.position,
       child.position,
@@ -254,14 +255,12 @@ describe("Option drag copies board blocks", () => {
     expect(
       board.document.nodes.find((node) => node.id === copyId)?.data,
     ).toEqual(original.data);
-    await history("Отменить изменение");
+    await history();
     expect(copies()).toHaveLength(0);
-    expect(
-      host.querySelector<HTMLButtonElement>(
-        '[aria-label="Отменить изменение"]',
-      )!.disabled,
-    ).toBe(true);
-    await history("Повторить изменение");
+    const unchanged = nodes();
+    await history();
+    expect(nodes()).toEqual(unchanged);
+    await history(true);
     expect(copies()[0]).toMatchObject({
       id: copyId,
       position: { x: 250, y: 180 },
@@ -294,7 +293,7 @@ describe("Option drag copies board blocks", () => {
       bend: { x: 10, y: 20 },
       appearance: { color: "#91cbb3" },
     });
-    await history("Отменить изменение");
+    await history();
     expect(nodes()).toHaveLength(3);
     expect(flow.props.edges).toHaveLength(2);
   });
@@ -368,11 +367,9 @@ describe("Option drag copies board blocks", () => {
       await position(["a"], 400, 450, false);
       expect(copies()).toHaveLength(0);
       expect(nodes()[0].position).toEqual({ x: 0, y: 0 });
-      expect(
-        host.querySelector<HTMLButtonElement>(
-          '[aria-label="Отменить изменение"]',
-        )!.disabled,
-      ).toBe(true);
+      const unchanged = nodes();
+      await history();
+      expect(nodes()).toEqual(unchanged);
     },
   );
 

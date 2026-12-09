@@ -17,15 +17,3 @@
 .canvas-tool-preview > .board-artifact {
   height: 100%;
 }
-.canvas-tool-preview-image {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 12px;
-  border: 1px solid var(--board-border);
-  border-radius: 10px;
-  background: var(--board-surface);
-  color: var(--board-text);
-  box-shadow: 0 4px 16px #0003;
-  white-space: nowrap;
-}

@@ -4,7 +4,7 @@ import { createEmptyVisualTable } from "../../shared/visual-table";
 
 export type CanvasTool =
   | { kind: "shape"; shape: ShapeKind }
-  | { kind: "text" | "note" | "markdown" | "image" | "table" | "frame" };
+  | { kind: "text" | "note" | "markdown" | "table" | "frame" };
 export type CanvasPoint = { x: number; y: number };
 
 /** Shared defaults keep the dragged preview and the inserted block identical. */
@@ -17,8 +17,7 @@ export function createToolNode(
     textColor?: string;
     tableTitle?: string;
   },
-): BoardNode | null {
-  if (tool.kind === "image") return null;
+): BoardNode {
   if (tool.kind === "frame")
     return {
       id: options.id,

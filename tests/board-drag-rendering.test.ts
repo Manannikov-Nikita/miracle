@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { pressCanvasHistory } from "./helpers/canvas-history";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -306,11 +307,7 @@ it("keeps card actions current and displays undo changes after a drag", async ()
     probe.flow.nodes!.map((n) => ({ id: n.id, position: n.position })),
   ).toEqual([{ id: "moving", position: { x: 123, y: 87 } }]);
   await act(async () =>
-    host
-      .querySelector<HTMLButtonElement>(
-        'button[aria-label="Отменить изменение"]',
-      )!
-      .click(),
+    pressCanvasHistory(host.querySelector<HTMLElement>(".board-workspace")!),
   );
   expect(
     host.querySelector('article[aria-label="stationary"] textarea'),

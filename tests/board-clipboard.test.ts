@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { pressCanvasHistory } from "./helpers/canvas-history";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -234,9 +235,9 @@ describe("board clipboard", () => {
     expect((await event("copy", data)).defaultPrevented).toBe(true);
     return data;
   }
-  async function history(label: string) {
+  async function history(redo = false) {
     await act(async () =>
-      host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click(),
+      pressCanvasHistory(host.querySelector<HTMLElement>(".board-workspace")!, redo),
     );
   }
 
@@ -353,10 +354,10 @@ describe("board clipboard", () => {
     });
     expect(writes).toBe(1);
     expect(boards[0].document.nodes).toHaveLength(5);
-    await history("Отменить изменение");
+    await history();
     expect(nodes()).toHaveLength(3);
     expect(nodes()[0].data.title).toBe("Edited after copy");
-    await history("Повторить изменение");
+    await history(true);
     expect(nodes()).toHaveLength(5);
   });
 

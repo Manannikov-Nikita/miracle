@@ -145,8 +145,7 @@
     0 2px 6px #0002;
   pointer-events: auto;
 }
-.board-tools > button,
-.board-tools-divider {
+.board-tools > button {
   flex-shrink: 0;
 }
 .board-workspace .board-tools-icon {
@@ -161,12 +160,6 @@
 .board-workspace .board-tools button[aria-pressed="true"] {
   color: var(--board-accent);
   background: var(--board-hover);
-}
-.board-tools-divider {
-  width: 1px;
-  height: 18px;
-  background: var(--board-border);
-  margin: 0 6px;
 }
 .board-canvas {
   container: board-canvas / inline-size;
