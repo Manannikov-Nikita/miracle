@@ -208,6 +208,7 @@ interface CellRowProps {
   editing: boolean;
   showMarkdown: boolean;
   cellWork: ReturnType<NotebookWorkspace["cellWorkAt"]>;
+  agentRun?: "running" | "queued";
   queued: boolean;
   running: boolean;
   sourceWritable: boolean;
@@ -222,7 +223,7 @@ interface CellRowProps {
 }
 
 const NotebookCellRow = memo(function NotebookCellRow({
-  cell, index, cellId, isSelected, editing, showMarkdown, cellWork, queued, running,
+  cell, index, cellId, isSelected, editing, showMarkdown, cellWork, queued, running, agentRun,
   sourceWritable, writable, runDisabled, markdownDisabled, kernelGeneration,
   notebookName, markdownLocation, saveFromOutput, actions,
 }: CellRowProps) {
@@ -277,11 +278,12 @@ const NotebookCellRow = memo(function NotebookCellRow({
           <>
             <code aria-label="Номер выполнения">
               [
-              {running
+              {running || agentRun === "running"
                 ? "*"
                 : (cell.execution_count ?? " ")}
               ]
             </code>
+            {agentRun && <span role="status">{agentRun === "running" ? "Выполняет агент" : "Запуск агента в очереди"}</span>}
             {queued && <span role="status">В очереди</span>}
             {queued ? (
               <IconButton label={"Отменить запуск ячейки " + (index + 1)}
@@ -294,7 +296,7 @@ const NotebookCellRow = memo(function NotebookCellRow({
               disabled={runDisabled}
               onClick={() => void actions.current.run(index, "stay")}
             >
-              {running ? (
+              {running || agentRun === "running" ? (
                 <Spinner />
               ) : (
                 <Play size={14} weight="fill" />
@@ -774,6 +776,8 @@ function NotebookCells({
       {cells.map((cell, index) => {
         const isSelected = index === selected;
         const queued = queuedCells.has(index), running = workspace.runningCell === index;
+        const agentJobs = workspace.agentRuns?.filter(job => job.cellId && job.cellId === cellIds[index]);
+        const agentRun = agentJobs?.some(job => job.status === "running") ? "running" : agentJobs?.[0]?.status;
         const cellWork = workspace.cellWorkAt(index);
         return (
           <NotebookCellRow
@@ -785,13 +789,14 @@ function NotebookCells({
             editing={isSelected && editing}
             showMarkdown={cell.cell_type === "markdown" && index !== editingMarkdown}
             cellWork={cellWork}
+            agentRun={agentRun}
             queued={queued}
             running={running}
             sourceWritable={!cellWork && (writable || (
               executing && !running && !queued && !workspace.agentWork && notebook.writable !== false
             ))}
             writable={writable}
-            runDisabled={runDisabled || running}
+            runDisabled={runDisabled || running || !!agentRun}
             markdownDisabled={!!workspace.busy || !!workspace.agentWork || !!cellWork}
             kernelGeneration={workspace.kernelGeneration}
             notebookName={notebook.name}

@@ -23,6 +23,7 @@ import { waitingForAnswer } from "./AgentQuestion";
 import AgentModelSettings from "./AgentModelSettings";
 import AgentContextUsage from "./AgentContextUsage";
 import AgentChatMenu from "./AgentChatMenu";
+import { AgentPendingInteractions } from "./AgentMessages";
 
 function* contextHistory(messages: AgentMessage[]) {
   for (let i = messages.length - 1; i >= 0; --i) {
@@ -130,6 +131,7 @@ export default function AgentComposer({
   };
   return (
     <div className="agent-composer-zone">
+      <AgentPendingInteractions state={state} />
       <AgentContextUsage
         usage={contextUsage}
         chatKey={state.selected || `new:${profileId}`}

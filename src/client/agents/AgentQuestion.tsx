@@ -20,15 +20,18 @@ export function waitingForAnswer(
   messages: AgentMessage[],
   active: AgentTurn | null | undefined,
 ) {
+  return messages.some((message) => isPendingQuestion(message, active));
+}
+
+export function isPendingQuestion(message: AgentMessage, active: AgentTurn | null | undefined) {
   return Boolean(
     active &&
-    messages.some(
-      (message) =>
-        message.turnId === active.id &&
-        messageQuestion(message)?.status === "pending",
-    ),
+    active.id === message.turnId &&
+    (active.status === "running" || active.status === "waiting") &&
+    messageQuestion(message)?.status === "pending",
   );
 }
+
 export default function AgentQuestion({
   message,
   state,
@@ -44,13 +47,7 @@ export default function AgentQuestion({
   const [error, setError] = useState("");
   const inFlight = useRef(false);
   if (!request) return null;
-  const pending =
-    request.status === "pending" &&
-    Boolean(
-      state.active &&
-      state.active.id === message.turnId &&
-      ["running", "waiting"].includes(state.active.status),
-    );
+  const pending = isPendingQuestion(message, state.active);
   const answers = Object.fromEntries(
     request.questions.map((question) => {
       const text = custom[question.id]?.trim();

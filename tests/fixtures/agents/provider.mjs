@@ -45,6 +45,7 @@ if (process.env.FIXTURE_SCENARIO === "config-exit-error") {
   process.exit(1);
 }
 let initialUserId;
+let backgroundTurns = 0;
 let chain = Promise.resolve();
 const emit = (value) => {
   // All v2 turn/item notifications carry their owning thread and turn.
@@ -92,6 +93,15 @@ rl.on("line", async (line) => {
   trace({ wire: m });
   if (mode === "claude") {
     if (m.type !== "user" || m.message?.role !== "user") process.exit(10);
+    if (process.env.FIXTURE_SCENARIO.startsWith("native-background")) {
+      backgroundTurns++;
+      await emit({ type: "system", subtype: "init", session_id: "claude-session" });
+      await emit({ type: "system", subtype: "task_started", task_type: "local_bash", task_id: "job-31" });
+      if (process.env.FIXTURE_SCENARIO === "native-background-finished")
+        await emit({ type: "system", subtype: "task_notification", task_id: "job-31", status: "failed" });
+      await emit({type: "result", subtype: "success", result: backgroundTurns === 1 ? "Жду." : "Work complete." });
+      return;
+    }
     if (process.env.FIXTURE_SCENARIO.startsWith("steer")) {
       if (!initialUserId) {
         initialUserId = m.uuid || "initial";
@@ -349,6 +359,35 @@ rl.on("line", async (line) => {
       !Array.isArray(m.params.input[0].text_elements)
     )
       process.exit(12);
+    if (process.env.FIXTURE_SCENARIO === "native-polled") {
+      const turnId = "turn-" + ++backgroundTurns;
+      await emit({ id: m.id, result: { turn: { id: turnId } } });
+      const item = { type: "commandExecution", id: "cmd", source: "unifiedExecStartup", processId: "job-31" };
+      if (backgroundTurns === 1)
+        await emit({ method: "item/started", params: { turnId, item: { ...item, status: "inProgress" } } });
+      if (backgroundTurns === 2)
+        await emit({ method: "item/commandExecution/terminalInteraction", params: { turnId, itemId: item.id, processId: item.processId, stdin: "" } });
+      await emit({ method: "item/completed", params: { turnId, item: { type: "agentMessage", id: "msg-" + backgroundTurns, text: backgroundTurns <= 2 ? "Жду." : "Result collected." } } });
+      await emit({ method: "turn/completed", params: { turn: { id: turnId, status: "completed" } } });
+      if (backgroundTurns === 2) {
+        await emit({ method: "item/completed", params: { turnId: "turn-1", item: { ...item, id: "unrelated-command", status: "failed" } } });
+        trace({ nativePollReturned: true });
+        await new Promise(resolve => setTimeout(resolve, 300));
+        trace({ nativeCommandExited: true });
+        await emit({ method: "item/completed", params: { turnId: "turn-1", item: { ...item, status: "completed", exitCode: 0 } } });
+      }
+      return;
+    }
+    if (process.env.FIXTURE_SCENARIO.startsWith("native-background")) {
+      const turnId = "turn-" + ++backgroundTurns;
+      await emit({ id: m.id, result: { turn: { id: turnId } } });
+      await emit({ method: "item/started", params: { turnId, item: { type: "commandExecution", id: "cmd", source: "unifiedExecStartup", processId: "job-31", status: "inProgress" } } });
+      if (process.env.FIXTURE_SCENARIO === "native-background-finished")
+        await emit({ method: "item/completed", params: { turnId, item: { type: "commandExecution", id: "cmd", source: "unifiedExecStartup", processId: "job-31", status: "failed" } } });
+      await emit({ method: "item/completed", params: { turnId, item: { type: "agentMessage", id: "reply", text: backgroundTurns === 1 ? "Жду." : "Work complete." } } });
+      await emit({ method: "turn/completed", params: { turn: { id: turnId, status: "completed" } } });
+      return;
+    }
     if (process.env.FIXTURE_SCENARIO === "images-echo")
       await emit({
         method: "item/started",

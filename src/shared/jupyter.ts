@@ -146,3 +146,16 @@ export interface JupyterNotebookModel extends JupyterEntry {
   last_modified: string;
   writable?: boolean;
 }
+
+export interface AgentCellExecutionState {
+  connectionId: string;
+  path: string;
+  mutationId: string;
+  cellIndex?: number;
+  cellId?: string;
+  status: "queued" | "running";
+  phase: "preparing" | "waiting" | "connecting" | "executing" | "saving";
+  startedAt: number;
+  lastActivityAt: number;
+  lastKernelMessage?: string;
+}

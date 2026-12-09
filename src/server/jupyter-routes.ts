@@ -148,6 +148,11 @@ export function registerJupyterRoutes(
         .parse(req.body);
     return runtime.startKernel(id, name, path);
   });
+  app.get(base + "/agent-executions", async (req) => {
+    const { id } = params(req);
+    const { path } = z.object({ path: notebookPath }).parse(req.query);
+    return runtime.agentCellExecutions(id, path);
+  });
   const executionId = z.string().min(1).max(160);
   const executionInput = z.union([
     z.strictObject({ path: notebookPath, cellId: z.string().min(1).max(200), mutationId: executionId }),

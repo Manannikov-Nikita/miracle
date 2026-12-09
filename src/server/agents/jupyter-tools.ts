@@ -44,8 +44,14 @@ const entries = [
   [
     "jupyter_run_cell",
     "run",
-    "Run one saved Python cell on the chat kernel and save its outputs. Same-cell runs queue across users and agents. For a standalone run release your cell edit lock. Pass the lastModified from your latest read or write receipt as expectedLastModified. For research that depends on outputs across steps, claim the whole notebook before starting. On a stale revision read the cell again. Reuse mutationId only for identical retries.",
+    "Run one saved Python cell on the chat kernel and save its outputs. If queued or running after five seconds, continue with jupyter_execution_status until the terminal receipt. Same-cell runs queue across users and agents. For a standalone run release your cell edit lock. Pass the lastModified from your latest read or write receipt as expectedLastModified. For research that depends on outputs across steps, claim the whole notebook before starting. On a stale revision read the cell again. Reuse mutationId only for identical retries.",
     "destructive",
+  ],
+  [
+    "jupyter_execution_status",
+    "execution_status",
+    "Inspect this chat's existing run by connectionId, path and original mutationId. Pass waitMs up to 10000. Pending receipts report phase, elapsedMs, silentMs and lastKernelMessage. Silent executing code may be healthy. Terminal ok/error includes saved outputs, transport errors identify failures. Inspect status before deciding to interrupt.",
+    "read",
   ],
   [
     "jupyter_complete",
@@ -136,6 +142,7 @@ export async function callJupyterTool(
   const controller = new AbortController();
   const controllers = (active.toolControllers ??= new Set());
   controllers.add(controller);
+  let executionPending = false;
   try {
     const call = (input: unknown) =>
       service.agentAction(active.turn.chatId, input, controller.signal);
@@ -160,6 +167,8 @@ export async function callJupyterTool(
     if (!entry) throw new Error("Unknown Jupyter tool");
     const action = entry[1];
     const value = await call({ ...args, action });
+    executionPending = action === "run" && Boolean(value && typeof value === "object" &&
+      "status" in value && (value.status === "running" || value.status === "queued"));
     if (action === "create") {
       const receipt = z
         .object({ path: z.string(), lastModified: z.string().optional() })
@@ -171,6 +180,7 @@ export async function callJupyterTool(
     }
     return value;
   } finally {
-    controllers.delete(controller);
+    // A pending cell keeps using the start call's signal after its MCP receipt.
+    if (!executionPending) controllers.delete(controller);
   }
 }

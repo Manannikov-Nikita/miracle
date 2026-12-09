@@ -15,7 +15,7 @@ const pageInput = z.object({
   limit: z.number().int().min(2).max(2048).default(1024),
 });
 
-function sanitized(message: string, owner: ActiveAgent) {
+export function sanitizedAgentDiagnostic(message: string, owner: ActiveAgent) {
   const safe = owner.token
     ? message.replaceAll(owner.token, "[redacted]")
     : message;
@@ -69,8 +69,8 @@ function describe(
   code?: string,
   details?: string,
 ) {
-  const clean = sanitized(message, owner);
-  const extra = details ? sanitized(details, owner) : "";
+  const clean = sanitizedAgentDiagnostic(message, owner);
+  const extra = details ? sanitizedAgentDiagnostic(details, owner) : "";
   const full =
     !extra || clean.includes(extra)
       ? clean
@@ -307,7 +307,7 @@ export function queryReceipt(owner: ActiveAgent, run: QueryRun) {
     startedAt,
     finishedAt,
     ...(run.progress
-      ? { progress: sanitized(run.progress, owner).slice(0, 160) }
+      ? { progress: sanitizedAgentDiagnostic(run.progress, owner).slice(0, 160) }
       : {}),
     ...(batch
       ? {

@@ -13,7 +13,7 @@ import AgentActivity from "./AgentActivity";
 import { transcriptTurns } from "./agent-transcript";
 import { AgentContextChips } from "./AgentFileMentions";
 import AgentMessageImages from "./AgentMessageImages";
-import AgentQuestion from "./AgentQuestion";
+import AgentQuestion, { isPendingQuestion } from "./AgentQuestion";
 import AgentWalkthrough from "./AgentWalkthrough";
 import { openAgentObjectLink } from "./AgentWindowBridge";
 
@@ -273,49 +273,65 @@ function Approvals({
 }) {
   const [expanded, setExpanded] = useState(false);
   const detailsId = useId();
-  const pending: AgentMessage[] = [];
   const resolved: AgentMessage[] = [];
   let denied = 0;
   for (const message of messages) {
     const info = approvalInfo(message, state);
-    if (info.pending) pending.push(message);
-    else {
-      resolved.push(message);
-      if (info.decision === "deny") denied += 1;
-    }
+    if (info.pending) continue;
+    resolved.push(message);
+    if (info.decision === "deny") denied += 1;
   }
+  if (!resolved.length) return null;
   return (
-    <>
-      {resolved.length > 0 && (
-        <div className="agent-approvals">
-          <button
-            type="button"
-            className="agent-approvals-summary"
-            aria-expanded={expanded}
-            aria-controls={detailsId}
-            onClick={() => setExpanded((value) => !value)}
-          >
-            <ShieldCheck size={14} aria-hidden="true" />
-            <span>Разрешения · {resolved.length}</span>
-            {denied > 0 && <span>Отклонено: {denied}</span>}
-            <CaretRight size={12} aria-hidden="true" />
-          </button>
-          <div
-            id={detailsId}
-            hidden={!expanded}
-            className="agent-approvals-list"
-          >
-            {expanded &&
-              resolved.map((message) => (
-                <Approval key={message.id} message={message} state={state} />
-              ))}
-          </div>
-        </div>
-      )}
-      {pending.map((message) => (
-        <Approval key={message.id} message={message} state={state} />
-      ))}
-    </>
+    <div className="agent-approvals">
+      <button
+        type="button"
+        className="agent-approvals-summary"
+        aria-expanded={expanded}
+        aria-controls={detailsId}
+        onClick={() => setExpanded((value) => !value)}
+      >
+        <ShieldCheck size={14} aria-hidden="true" />
+        <span>Разрешения · {resolved.length}</span>
+        {denied > 0 && <span>Отклонено: {denied}</span>}
+        <CaretRight size={12} aria-hidden="true" />
+      </button>
+      <div
+        id={detailsId}
+        hidden={!expanded}
+        className="agent-approvals-list"
+      >
+        {expanded &&
+          resolved.map((message) => (
+            <Approval key={message.id} message={message} state={state} />
+          ))}
+      </div>
+    </div>
+  );
+}
+
+function isPendingInteraction(message: AgentMessage, state: AgentChatState) {
+  switch (message.role) {
+    case "approval": return approvalInfo(message, state).pending;
+    case "question": return isPendingQuestion(message, state.active);
+    case "walkthrough": return message.details?.walkthrough?.status === "active";
+    default: return false;
+  }
+}
+
+export function AgentPendingInteractions({ state }: { state: AgentChatState }) {
+  const conversation = state.conversation;
+  if (!conversation || conversation.chat.id !== state.selected) return null;
+  const pending = conversation.messages.filter(message => isPendingInteraction(message, state));
+  if (!pending.length) return null;
+  return (
+    <section className="agent-pending-interactions" aria-label="Запросы агента">
+      {pending.map(message => {
+        const Card = message.role === "walkthrough" ? AgentWalkthrough
+          : message.role === "question" ? AgentQuestion : Approval;
+        return <Card key={message.id} message={message} state={state} />;
+      })}
+    </section>
   );
 }
 
@@ -332,7 +348,8 @@ export default function AgentMessages({ state }: { state: AgentChatState }) {
     <>
       {groups.map((group) => {
         const visibleMessages = group.messages.filter(
-          (message) => message.role !== "action" && message.role !== "approval",
+          (message) => message.role !== "action" && message.role !== "approval" &&
+            !isPendingInteraction(message, state),
         );
         const approvals = group.messages.filter(
           (message) => message.role === "approval",

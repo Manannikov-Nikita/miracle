@@ -1682,7 +1682,15 @@ export async function buildApp(
             AbortSignal.timeout(30000),
           );
         },
-        run: startRun,
+        run: async (source, mutationId) => {
+          const run = await startRun(source, mutationId);
+          const actor = projectStore.work.assertActor();
+          const ownedByTurn = Boolean(actor && db.query(
+            "SELECT 1 FROM agent_query_runs WHERE run_id=?1 AND turn_id=?2",
+            [run.id, actor.turnId],
+          ).rowCount);
+          return { ...run, ownedByTurn };
+        },
         exportFile: runQueryExport,
         status: agentQueryStatus,
         cancel: cancelRun,

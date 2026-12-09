@@ -562,7 +562,7 @@ describe("independent workspace panes on desktop", () => {
     await click("Подключения");
     await act(async () =>
       document
-        .querySelector<HTMLButtonElement>('[aria-label="Подключить Python"]')!
+        .querySelector<HTMLButtonElement>('[aria-label="Открыть Python"]')!
         .click(),
     );
     await settle();
@@ -653,7 +653,7 @@ describe("independent workspace panes on desktop", () => {
     await act(async () =>
       document
         .querySelector<HTMLButtonElement>(
-          '[aria-label="Подключить QA Jupyter"]',
+          '[aria-label="Открыть QA Jupyter"]',
         )!
         .click(),
     );

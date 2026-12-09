@@ -15,6 +15,7 @@ import type {
 } from "../../shared/agent-interactions.js";
 
 export type AdapterEvent =
+  | { type: "background-resumed"; prompt?: string }
   | {
       type: "context-usage";
       usage: AgentContextUsage;
@@ -44,6 +45,7 @@ export interface AgentAdapterOptions {
   resumeSessionId?: string;
   resumedClaudeContext?: { model: string; contextWindow?: number };
   boardOnly?: boolean;
+  canContinue?: () => boolean;
   modelSettings?: AgentModelSettings;
   model?: string;
   reasoningEffort?: string;
@@ -81,7 +83,7 @@ export async function validateAgentCommand(
 export function startAgentTurn(options: AgentAdapterOptions): AgentProcess {
   const controller = new AbortController();
   let active: AgentProcess | undefined;
-  const completion = (async () => {
+  const providerReady = (async () => {
     await checkAgentCommand(
       options.provider,
       options.command,
@@ -124,8 +126,9 @@ export function startAgentTurn(options: AgentAdapterOptions): AgentProcess {
       options.provider === "codex"
         ? startCodexTurn(configured)
         : startClaudeTurn(configured);
-    return await active.completion;
+    return active;
   })();
+  const completion = providerReady.then(process => process.completion);
   return {
     completion,
     async cancel() {
@@ -142,14 +145,13 @@ export function startAgentTurn(options: AgentAdapterOptions): AgentProcess {
       active.answerQuestion(id, answers);
     },
     async steer(input) {
-      if (!active)
-        throw agentError("Дождитесь запуска агента", "AGENT_NOT_READY");
-      if (!active.steer)
+      const process = await providerReady;
+      if (!process.steer)
         throw agentError(
           "Этот CLI не поддерживает Steer",
           "AGENT_STEER_UNSUPPORTED",
         );
-      await active.steer(input);
+      await process.steer(input);
     },
   };
 }

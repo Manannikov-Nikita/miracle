@@ -1,4 +1,22 @@
-.agent-question {
+.agent-pending-interactions {
+  display: grid;
+  gap: 8px;
+  max-height: min(36dvh, 360px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin-bottom: 8px;
+  scrollbar-width: thin;
+}
+.agent-pending-interactions > .agent-message {
+  margin: 0;
+}
+.agent-pending-interactions > .approval {
+  border: 1px solid var(--agent-line);
+  border-radius: 12px;
+  background: var(--agent-surface);
+  padding: 8px;
+}
+.agent-message.agent-question {
   border: 1px solid var(--agent-line);
   border-radius: 12px;
   padding: 16px;

@@ -150,6 +150,7 @@ function requestKernel<T>(
   return new Promise<T>((resolve, reject) => {
     let bytes = 0;
     let finished = false;
+    let sent = false;
     const probes = new Set<string>();
     let shellReady = false,
       iopubReady = false;
@@ -158,10 +159,15 @@ function requestKernel<T>(
       () => fail(problem(408, request.timeoutMessage)),
       request.timeoutMs,
     );
+    const opening = setTimeout(
+      () => fail(problem(408, "Канал ядра Jupyter не открылся за 15 секунд. Проверьте подключение к серверу.")),
+      15_000,
+    );
     const cancel = () => fail(problem(409, "Запрос к ядру отменён."));
     function close() {
       finished = true;
       clearTimeout(timeout);
+      clearTimeout(opening);
       clearInterval(retry);
       request.signal?.removeEventListener("abort", cancel);
       channel.close();
@@ -171,17 +177,14 @@ function requestKernel<T>(
       close();
       reject(error);
     }
-    channel.addEventListener("error", () =>
-      fail(
-        problem(
-          422,
-          "Jupyter не открыл канал ядра. Проверьте поддержку WebSocket на сервере.",
-        ),
-      ),
-    );
-    channel.addEventListener("close", () =>
-      fail(problem(422, "Связь с ядром Jupyter прервалась.")),
-    );
+    function connectionLost() {
+      const message = sent && request.type === "execute_request"
+        ? "Связь с ядром Jupyter прервалась после отправки кода. Исход выполнения неизвестен. Проверьте состояние данных перед повторным запуском."
+        : "Связь с ядром Jupyter прервалась. Проверьте подключение и поддержку WebSocket на сервере.";
+      fail(problem(422, message, "JUPYTER_KERNEL_DISCONNECTED"));
+    }
+    channel.addEventListener("error", connectionLost);
+    channel.addEventListener("close", connectionLost);
     request.signal?.addEventListener("abort", cancel, { once: true });
     if (request.signal?.aborted) return cancel();
     function send(id: string, type: string, content: Record<string, unknown>) {
@@ -202,7 +205,10 @@ function requestKernel<T>(
           content,
         }),
       );
-      if (id === request.id) request.onSent?.();
+      if (id === request.id) {
+        sent = true;
+        request.onSent?.();
+      }
     }
     // At startup/restart Jupyter can open the WebSocket before shell and IOPub
     // are both connected. Retry only the side-effect-free readiness probe.
@@ -215,6 +221,7 @@ function requestKernel<T>(
     }
     channel.addEventListener("open", () => {
       if (finished) return;
+      clearTimeout(opening);
       if (request.waitForReady) {
         retry = setInterval(probe, 1000);
         probe();
@@ -269,6 +276,7 @@ export function executeRemoteCell(
   signal?: AbortSignal,
   waitForReady = false,
   onSent?: () => void,
+  progress?: (message: string) => void,
 ) {
   const id = randomUUID();
   const run = new CellExecution(id);
@@ -289,7 +297,11 @@ export function executeRemoteCell(
     timeoutMs: 600_000,
     timeoutMessage: "Ячейка превысила лимит выполнения в 10 минут.",
     maxBytes: JUPYTER_MAX_BYTES,
-    receive: (message) => (run.consume(message) ? run.result() : undefined),
+    receive(message) {
+      progress?.(message.header?.msg_type === "status"
+        ? String(message.content?.execution_state) : message.header?.msg_type ?? "message");
+      return run.consume(message) ? run.result() : undefined;
+    },
   });
 }
 

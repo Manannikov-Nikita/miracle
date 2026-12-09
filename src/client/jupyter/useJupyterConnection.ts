@@ -87,10 +87,11 @@ export function useJupyterConnection(
 
   async function connect(
     input: JupyterConnectionInput | JupyterProfile,
-    restoring = false,
+    restoreSelection?: string | null,
   ) {
     if (scope.connection) return false;
     scope.restoreAttempted = true;
+    const restoring = restoreSelection !== undefined;
     return change(restoring ? "restore" : "connect", async () => {
       const profileId = "id" in input ? input.id : undefined;
       const connected = await api<JupyterConnection>(
@@ -101,7 +102,7 @@ export function useJupyterConnection(
       );
       if (
         !scope.active ||
-        (restoring && lastJupyterProfile(workspaceId) !== profileId)
+        (restoring && lastJupyterProfile(workspaceId) !== restoreSelection)
       ) {
         await drop(connected.id);
         return;
@@ -121,10 +122,11 @@ export function useJupyterConnection(
     if (!workspaceId || !profiles || scope.restoreAttempted) return;
     scope.restoreAttempted = true;
     const id = lastJupyterProfile(workspaceId);
-    if (!id) return;
-    const profile = profiles.find((entry) => entry.id === id);
-    if (profile) void connect(profile, true);
-    else forgetJupyterProfile(workspaceId, id);
+    const preferred = profiles.find((entry) => entry.id === id);
+    if (id && !preferred) forgetJupyterProfile(workspaceId, id);
+    const profile =
+      preferred ?? (profiles.length === 1 ? profiles[0] : undefined);
+    if (profile) void connect(profile, lastJupyterProfile(workspaceId));
   }, [scope, workspaceId, profiles]);
 
   async function disconnect(

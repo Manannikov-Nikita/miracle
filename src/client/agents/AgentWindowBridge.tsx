@@ -123,6 +123,13 @@ async function focus(
   }
   controller.signal.throwIfAborted();
   element.setAttribute("data-agent-highlight", "");
+  const dismiss = (event: Event) => {
+    // Tab can leave the target without activating or editing it.
+    if (event instanceof KeyboardEvent && ["Tab", "Shift", "Control", "Alt", "Meta"].includes(event.key)) return;
+    controller.abort();
+  };
+  for (const type of ["pointerdown", "click", "keydown", "wheel", "input"])
+    element.addEventListener(type, dismiss, { capture: true, signal: controller.signal });
   // SQL editors reuse the same section when switching between documents.
   const owner = element.closest("[data-agent-window]");
   const observer = new MutationObserver(() => {

@@ -42,6 +42,7 @@ const labels: Record<string, string> = {
   jupyter_create_notebook: "Создание ноутбука",
   jupyter_edit_cell: "Редактирование ячейки Python",
   jupyter_run_cell: "Запуск ячейки Python",
+  jupyter_execution_status: "Проверка выполнения ячейки",
   jupyter_complete: "Подсказки ядра Python",
   jupyter_interrupt_kernel: "Прерывание ядра Jupyter",
   jupyter_close_kernel: "Остановка ядра Jupyter",

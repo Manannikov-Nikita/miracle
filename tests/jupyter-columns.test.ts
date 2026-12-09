@@ -855,6 +855,8 @@ it("follows a rename during run preparation, saving the draft and executing its 
       }
       if (url.endsWith("/kernels")) return { id: "live-kernel" };
       if (url.endsWith("/live-kernel/execute")) return execution.promise;
+      if (url.includes("/agent-executions?")) return [];
+      if (!url.includes("/contents?")) return {};
       const file = new URL(url, "http://local").searchParams.get("path");
       if (!file) return {};
       reads.push(file);

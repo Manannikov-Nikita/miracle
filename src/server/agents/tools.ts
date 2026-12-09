@@ -525,15 +525,18 @@ export async function callMiracleTool(
           manager.store.turn(active.turn.id).status,
         );
       write({ phase: "started", status: "running" });
+      const finishReceipt = active.background?.begin(name);
       try {
         const result = await executeMiracleTool(manager, active, name, input);
-        if (stillOwned())
+        if (stillOwned()) {
+          active.background?.observe(name, input, result, active, manager.services);
           write({
             phase: "completed",
             status: "completed",
             durationMs: Math.max(0, Math.round(performance.now() - started)),
             ...miracleToolSummary(name, result),
           });
+        }
         return result;
       } catch (error) {
         if (stillOwned())
@@ -546,6 +549,8 @@ export async function callMiracleTool(
               : miracleToolFailure(error, name),
           });
         throw error;
+      } finally {
+        finishReceipt?.();
       }
     }),
   );
@@ -721,7 +726,7 @@ async function executeMiracleTool(
         sourceSchema.parse(args),
         z.uuid().parse(args.mutationId),
       );
-      active.runIds.add(run.id);
+      if (run.ownedByTurn !== false) active.runIds.add(run.id);
       result = queryReceipt(active, run);
       break;
     }

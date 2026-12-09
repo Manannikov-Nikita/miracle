@@ -12,9 +12,10 @@ import {
 import { JupyterProjectSync } from "../src/client/jupyter/JupyterProjectSync";
 import type { JupyterExecution, JupyterNotebook } from "../src/shared/jupyter";
 
-const call = vi.hoisted(() => vi.fn());
+const { call, agentRuns } = vi.hoisted(() => ({ call: vi.fn(), agentRuns: vi.fn() }));
 vi.mock("../src/client/api", async () => ({
-  api: (await import("./jupyter-execution-fixture")).storedExecutions(call),
+  api: (await import("./jupyter-execution-fixture")).storedExecutions((url, init) =>
+    url.includes("/agent-executions?") ? agentRuns(url) : call(url, init)),
 }));
 
 const base = "/api/jupyter/connections/c1";
@@ -89,6 +90,7 @@ describe("remote notebook lifecycle", () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.spyOn(window, "confirm").mockReturnValue(true);
     call.mockReset().mockResolvedValue({ ok: true });
+    agentRuns.mockReset().mockResolvedValue([]);
     project = new ProjectSync();
     root = createRoot(document.createElement("div"));
     await act(async () => root.render(createElement(Probe)));
@@ -146,6 +148,17 @@ describe("remote notebook lifecycle", () => {
   function executionStatus(mutationId: string, status: string) {
     project.emit({ id: 2, type: "jupyter.execution", entityId: "c1", data: { mutationId, kernelId: "sales", status } });
   }
+
+  it("loads an agent execution already in progress on open and clears it on a completion event", async () => {
+    agentRuns.mockResolvedValueOnce([{ cellId: "data", status: "running" }]);
+    await open();
+    expect(state.agentRuns).toEqual([{ cellId: "data", status: "running" }]);
+    expect(agentRuns).toHaveBeenCalledWith(base + "/agent-executions?path=data%2Fsales.ipynb");
+    await act(async () => project.emit({
+      id: 2, type: "jupyter.execution", entityId: "c1", data: { path: model.path, agent: true },
+    }));
+    expect(state.agentRuns).toEqual([]);
+  });
 
   it("queues a claimed cell by ID and runs its sibling, then shows the result from the source saved by the agent", async () => {
     await open(batchNotebook);

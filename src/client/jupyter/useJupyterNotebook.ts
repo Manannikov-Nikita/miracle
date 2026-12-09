@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { jupyterExecutionFailed } from "../../shared/jupyter";
 import type {
+  AgentCellExecutionState,
   JupyterCell,
   JupyterCompletion,
   JupyterInspection,
@@ -303,6 +304,28 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
   const path = document?.path;
   const lastModified = document?.last_modified;
   const project = useProjectSync();
+  type AgentRun = Pick<AgentCellExecutionState, "cellId" | "status">;
+  const [agentRuns, setAgentRuns] = useState<AgentRun[]>([]);
+  useEffect(() => {
+    setAgentRuns([]);
+    if (!path || !connectionId || !project) return;
+    let version = 0;
+    function refresh() {
+      const current = ++version;
+      void api<AgentRun[]>(base + "/agent-executions?path=" + encodeURIComponent(path!))
+        .then(rows => { if (current === version && Array.isArray(rows)) setAgentRuns(rows); })
+        .catch(() => {});
+    }
+    const unsubscribe = project.subscribe(event => {
+      const data = event.data as { agent?: boolean; path?: string } | undefined;
+      if (event.type === "jupyter.execution" && event.entityId === connectionId && data?.agent && data.path === path)
+        refresh();
+    });
+    const reconnect = project.onReconnect(refresh);
+    refresh();
+    return () => { version++; unsubscribe(); reconnect(); };
+  }, [base, connectionId, path, project]);
+
   const target =
     path && connectionId
       ? { kind: "notebook" as const, connectionId, id: path }
@@ -1457,6 +1480,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     hasKernel,
     runningCell,
     queuedCells,
+    agentRuns,
     cancelQueuedCell,
     interrupting,
     connectionStatus: () => ({
