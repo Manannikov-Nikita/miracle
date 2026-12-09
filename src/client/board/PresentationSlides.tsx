@@ -392,12 +392,8 @@ export default function PresentationSlides({
 
   return (
     <nav className="presentation-slides" aria-label="Слайды презентации">
-      {presentationActions && (
-        <div className="presentation-document-actions" role="group" aria-label="Команды презентации">
-          {presentationActions}
-        </div>
-      )}
-      <div className="presentation-slide-tools">
+      <div className="presentation-slide-tools" role="group" aria-label="Команды презентации">
+        {presentationActions}
         <AgentWorkIndicator work={work} compact />
         <PresentationGridSettings
           key={selected.id}

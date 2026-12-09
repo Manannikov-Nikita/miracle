@@ -1496,10 +1496,9 @@
   display: flex;
   flex: none;
   align-items: center;
-  justify-content: flex-end;
-  gap: 2px;
+  gap: 1px;
   min-height: 35px;
-  padding: 2px 4px 2px 8px;
+  padding: 2px 4px;
   color: var(--board-muted);
   font-size: 12px;
 }
@@ -1555,7 +1554,6 @@
   }
   .presentation-slide-tools {
     min-height: 30px;
-    justify-content: flex-start;
   }
   .presentation-slide-list {
     flex-direction: row;

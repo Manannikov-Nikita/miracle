@@ -97,30 +97,19 @@
   vertical-align: middle;
 }
 
-.presentation-document-actions {
-  display: flex;
-  flex: none;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 1px;
-  min-width: 0;
-  padding: 3px 4px 2px;
-}
-.board-workspace
-  .presentation-document-actions
-  button.board-header-icon:not(.select-trigger) {
-  box-sizing: border-box;
-  padding: 0;
-}
 .board-workspace
   .presentation-slide-tools
-  button.board-header-icon:not(.select-trigger),
+  button.board-header-icon:not(.select-trigger) {
+  box-sizing: border-box;
+  flex-shrink: 1;
+  min-width: 0;
+  padding: 0;
+}
 .board-workspace
   .board-tools-dock
   button.board-tools-icon:not(.select-trigger) {
   padding: 0;
 }
-.presentation-document-actions svg,
 .presentation-slide-tools svg,
 .board-tools-icon > svg,
 .board-header-icon > svg {

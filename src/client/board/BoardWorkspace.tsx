@@ -56,13 +56,11 @@ import {
   DownloadSimple,
   ProjectorScreen,
   FileMd,
-  FilePlus,
   FrameCorners,
   ImageSquare,
   Note,
   Plus,
   SlidersHorizontal,
-  Trash,
   TextT,
   Table,
 } from "@phosphor-icons/react";
@@ -3195,27 +3193,6 @@ function Workspace({
                     </DropdownMenu.Content>
                   </DropdownMenu.Portal>
                 </DropdownMenu.Root>
-                {editable && (
-                  <>
-                    <button
-                      className="board-header-icon"
-                      title="Создать презентацию"
-                      aria-label="Создать презентацию"
-                      onClick={(event) => openDialog("new", event.currentTarget)}
-                    >
-                      <FilePlus size={17} aria-hidden="true" />
-                    </button>
-                    <button
-                      className="board-header-icon"
-                      title="Удалить презентацию"
-                      aria-label="Удалить презентацию"
-                      disabled={!store.canDelete()}
-                      onClick={(event) => openDialog("delete", event.currentTarget)}
-                    >
-                      <Trash size={17} aria-hidden="true" />
-                    </button>
-                  </>
-                )}
               </>
             }
             selected={slide}
