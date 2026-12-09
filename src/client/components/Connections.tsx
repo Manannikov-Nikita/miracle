@@ -12,6 +12,7 @@ import {
   ShieldCheck,
 } from "@phosphor-icons/react";
 import { JupyterConnectionForm } from "../jupyter/JupyterConnectionForm";
+import { jupyterConnectionLabel } from "../jupyter/jupyter-connection-label";
 import type { useJupyterProfiles } from "../jupyter/useJupyterProfiles";
 import type { NotebookWorkspace } from "../jupyter/useJupyterNotebook";
 import type { JupyterProfile } from "../../shared/jupyter";
@@ -866,14 +867,15 @@ export default function Connections({
                 profiles.map((profile) => {
                   const active = jupyter.connection?.profileId === profile.id;
                   const blocked = !!jupyter.connection && !active;
+                  const { host, transport, address } = jupyterConnectionLabel(profile);
                   return (
                     <div className="connection-item" key={profile.id}>
                       <ConnectionIcon engine="jupyter" badge />
                       <div className="connection-detail">
                         <strong>{profile.name}</strong>
-                        <span title={profile.baseUrl}>
-                          Jupyter · {profile.sshHost}
-                          {profile.sshPort ? `:${profile.sshPort}` : ""}
+                        <span title={address}>
+                          Jupyter · {host}
+                          {transport === "ssh" && profile.sshPort ? `:${profile.sshPort}` : ""}
                         </span>
                         {openingId === profile.id &&
                           jupyter.errorKind === "connect" && (
@@ -985,7 +987,7 @@ export default function Connections({
         title="Удалить подключение?"
         description={
           deleteTarget?.profileName
-            ? `Настройки SSH и токен для «${deleteTarget.profileName}» будут удалены из проекта.`
+            ? `Настройки подключения и токен для «${deleteTarget.profileName}» будут удалены из проекта.`
             : "Таблицы и графики сохранят свои данные и исходный SQL."
         }
       >

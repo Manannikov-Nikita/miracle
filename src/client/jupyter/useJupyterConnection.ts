@@ -11,6 +11,7 @@ import {
   forgetJupyterProfile,
 } from "./jupyter-profile-selection";
 import { api } from "../api";
+import { jupyterConnectionLabel } from "./jupyter-connection-label";
 
 const connections = "/api/jupyter/connections";
 
@@ -35,6 +36,7 @@ export function useJupyterConnection(
       connection: null as
         | (JupyterConnection & {
             host: string;
+            transport?: JupyterConnectionInput["transport"];
             profileId?: string;
             profileName?: string;
           })
@@ -109,9 +111,11 @@ export function useJupyterConnection(
       }
       if (!restoring && profileId)
         rememberJupyterProfile(workspaceId, profileId);
+      const { host, transport } = jupyterConnectionLabel(input);
       scope.connection = {
         ...connected,
-        host: input.sshHost,
+        host,
+        transport,
         profileId,
         profileName: "name" in input ? input.name : undefined,
       };

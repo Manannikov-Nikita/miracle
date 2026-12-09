@@ -1,9 +1,10 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { createServer } from "node:https";
+import type { AddressInfo } from "node:net";
 import type { TLSSocket } from "node:tls";
 import { beforeAll, expect, it, vi } from "vitest";
-import { openJupyterTunnel } from "../src/server/jupyter-ssh.js";
+import { openDirectJupyter, openJupyterTunnel } from "../src/server/jupyter-ssh.js";
 import { certificates, closeTls } from "./clickhouse-fixture.js";
 
 // The local HTTPS listener stands in for the Unix socket exposed by OpenSSH.
@@ -22,9 +23,11 @@ beforeAll(() => {
   certs = certificates();
 }, 20_000);
 
-it.each(["trusted", "wrong CA", "wrong hostname"] as const)(
-  "applies verified TLS to Jupyter REST and WebSocket (%s)",
-  async (mode) => {
+it.each(["ssh", "direct"].flatMap(transport =>
+  ["trusted", "wrong CA", "wrong hostname"].map(mode => ({ transport, mode })),
+))(
+  "applies verified TLS to Jupyter REST and WebSocket ($transport, $mode)",
+  async ({ transport, mode }) => {
     trust.roots = [mode === "wrong CA" ? certs.wrongCa : certs.caCert];
     const seen: string[] = [];
     const headers: (string | undefined)[] = [];
@@ -46,23 +49,27 @@ it.each(["trusted", "wrong CA", "wrong hostname"] as const)(
         "HTTP/1.1 302 Found\r\nLocation: /followed\r\nContent-Length: 0\r\n\r\n",
       );
     });
-    vi.mocked(spawn).mockImplementationOnce((_command, args) => {
-      const flags = args as string[];
-      const socketPath = flags[flags.indexOf("-L") + 1].split(":")[0];
-      const child = Object.assign(new EventEmitter(), { kill: () => true });
-      server.once("error", (error) => child.emit("error", error));
-      server.listen(socketPath);
-      return child as unknown as ChildProcess;
-    });
-    const baseUrl =
-      mode === "wrong hostname"
-        ? "https://127.0.0.1/user/analyst/"
-        : "https://localhost/user/analyst/";
-    const tunnel = await openJupyterTunnel({
-      sshHost: "test",
-      baseUrl,
-      token: "fixture-token",
-    });
+    const base = new URL("https://localhost/user/analyst/");
+    if (mode === "wrong hostname") base.hostname = "127.0.0.1";
+    if (transport === "ssh") {
+      vi.mocked(spawn).mockImplementationOnce((_command, args) => {
+        const flags = args as string[];
+        const socketPath = flags[flags.indexOf("-L") + 1].split(":")[0];
+        const child = Object.assign(new EventEmitter(), { kill: () => true });
+        server.once("error", (error) => child.emit("error", error));
+        server.listen(socketPath);
+        return child as unknown as ChildProcess;
+      });
+    } else {
+      await new Promise<void>((ready, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", ready);
+      });
+      base.port = String((server.address() as AddressInfo).port);
+    }
+    const input = { baseUrl: base.href, token: "fixture-token" };
+    const tunnel = transport === "direct"
+      ? openDirectJupyter(input) : await openJupyterTunnel({ ...input, sshHost: "test" });
     try {
       if (mode === "trusted") {
         expect(await tunnel.json("api/kernelspecs")).toEqual({ ok: true });

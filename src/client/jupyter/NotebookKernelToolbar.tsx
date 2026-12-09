@@ -138,7 +138,7 @@ export function NotebookKernelToolbar({
         open={choosing}
         onOpenChange={setChoosing}
         title="Ядро Python"
-        description={`Подключение по SSH · ${connection.host}`}
+        description={`${connection.transport === "direct" ? "Прямое подключение" : "Подключение по SSH"} · ${connection.host}`}
         onOpenAutoFocus={(event) => {
           if (currentChoice.current && !currentChoice.current.disabled) {
             event.preventDefault();

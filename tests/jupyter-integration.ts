@@ -1,11 +1,11 @@
-/** Run against a preconfigured SSH host and a disposable Jupyter service. */
+/** Run against a disposable Jupyter service, directly or over SSH. */
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
 import { buildApp } from "../src/server/app.js";
-import { openJupyterTunnel } from "../src/server/jupyter-ssh.js";
+import { connectionInput, openDirectJupyter, openJupyterTunnel } from "../src/server/jupyter-ssh.js";
 import type {
   JupyterConnection,
   JupyterCompletion,
@@ -20,9 +20,13 @@ const {
   JUPYTER_TEST_KERNEL: kernelName,
 } = process.env;
 assert.ok(
-  sshHost && baseUrl && kernelName,
-  "Set JUPYTER_SSH_HOST, JUPYTER_BASE_URL and JUPYTER_TEST_KERNEL",
+  baseUrl && kernelName,
+  "Set JUPYTER_BASE_URL and JUPYTER_TEST_KERNEL. Set JUPYTER_SSH_HOST to connect through SSH.",
 );
+const connectionSettings = {
+  transport: sshHost ? "ssh" : "direct",
+  sshHost, baseUrl, token: process.env.JUPYTER_TOKEN,
+};
 const root = await mkdtemp(join(tmpdir(), "miracle-jupyter-integration-"));
 const origin = "http://127.0.0.1:5178";
 const app = await buildApp({
@@ -58,11 +62,7 @@ try {
   const connection = await request<JupyterConnection>(
     "POST",
     "/api/jupyter/connections",
-    {
-      sshHost,
-      baseUrl,
-      token: process.env.JUPYTER_TOKEN,
-    },
+    connectionSettings,
   );
   const base = "/api/jupyter/connections/" + connection.id;
   try {
@@ -182,11 +182,8 @@ try {
         example.cells.map((cell: { outputs: unknown[] }) => cell.outputs),
       );
       console.log("PASS notebook outputs saved on remote service");
-      const observer = await openJupyterTunnel({
-        sshHost,
-        baseUrl,
-        token: process.env.JUPYTER_TOKEN,
-      });
+      const endpoint = connectionInput.parse(connectionSettings);
+      const observer = sshHost ? await openJupyterTunnel(endpoint) : openDirectJupyter(endpoint);
       try {
         async function waitForBusy() {
           const deadline = Date.now() + 15_000;

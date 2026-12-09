@@ -2150,6 +2150,18 @@ kbd {
   flex: none;
   margin: 0;
 }
+.jupyter-transport-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+.jupyter-transport-options legend {
+  padding: 0;
+  margin-bottom: 6px;
+}
 .connection-certificates {
   border: 0;
   padding: 0;

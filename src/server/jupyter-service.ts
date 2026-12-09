@@ -14,8 +14,10 @@ import {
 import { problem, type ProjectStore } from "./project-store.js";
 import {
   contentsPath,
+  jupyterBaseUrl,
   JUPYTER_MAX_BYTES,
   openJupyterTunnel,
+  openDirectJupyter,
   type JupyterTunnel,
 } from "./jupyter-ssh.js";
 import { completeRemoteCell, executeRemoteCell, inspectRemoteCell } from "./jupyter-kernel.js";
@@ -158,7 +160,8 @@ interface Connection {
   search?: AbortController;
   mentionSearch?: AbortController;
   receipts: Map<string, MutationReceipt>;
-  sshHost: string;
+  host: string;
+  transport: "direct" | "ssh";
   fileScope: string;
   tunnel: JupyterTunnel;
   specs: JupyterKernelSpec[];
@@ -236,7 +239,10 @@ export class JupyterService {
       throw problem(429, "Закройте одно из подключений Jupyter.");
     ++this.opening;
     try {
-      const tunnel = await openJupyterTunnel(input);
+      const direct = input.transport === "direct";
+      const host = direct ? jupyterBaseUrl(input.baseUrl).host : input.sshHost;
+      if (!host) throw problem(400, "Введите SSH-хост Jupyter.");
+      const tunnel = direct ? openDirectJupyter(input) : await openJupyterTunnel(input);
       try {
         const response = specs.safeParse(await tunnel.json("api/kernelspecs"));
         if (!response.success)
@@ -248,14 +254,15 @@ export class JupyterService {
             displayName: entry.spec.display_name,
           }));
         const id = randomUUID();
-        // Scope aliases to one project, SSH endpoint, base URL and Jupyter identity.
+        // Scope aliases to one project, transport endpoint, base URL and Jupyter identity.
         const fileScope = createHmac("sha256", this.scopeKey)
           .update(JSON.stringify([tunnel.serverKey, input.token ?? ""]))
           .digest("hex");
         this.store?.work.registerNotebookConnection(id, fileScope);
         this.connections.set(id, {
           profileScope,
-          sshHost: input.sshHost,
+          transport: direct ? "direct" : "ssh",
+          host,
           fileScope,
           tunnel,
           specs: kernels,
@@ -278,7 +285,7 @@ export class JupyterService {
   listConnections() {
     return Array.from(this.connections, ([id, item]) => ({
       id,
-      sshHost: item.sshHost,
+      ...(item.transport === "direct" ? { transport: "direct" as const, host: item.host } : { sshHost: item.host }),
       kernels: item.specs,
     }));
   }
@@ -510,7 +517,7 @@ export class JupyterService {
       return await searchRemoteNotebooks(
         item.tunnel,
         connectionId,
-        item.sshHost,
+        item.host,
         query,
         path,
         excludePath,

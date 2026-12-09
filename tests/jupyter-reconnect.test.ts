@@ -72,6 +72,41 @@ it("uses the only remaining profile if a remembered profile was deleted", async 
   expect(lastJupyterProfile("project")).not.toBe("deleted");
 });
 
+it("restores a saved direct profile by ID and derives a host without credentials", async () => {
+  const direct: JupyterProfile = {
+    id: "direct",
+    name: "Direct lab",
+    transport: "direct",
+    baseUrl: "https://jupyter.example:8443/user/qa/",
+    hasToken: true,
+  };
+  rememberJupyterProfile("project", direct.id);
+  vi.mocked(api).mockResolvedValue({ id: "restored-direct", kernels: [] });
+  const active = await windowSession("project", [profile, direct]);
+  expect(vi.mocked(api).mock.calls[0]).toEqual([
+    "/api/jupyter/profiles/direct/connect", { method: "POST", body: undefined },
+  ]);
+  expect(active.session().scope.connection).toMatchObject({
+    id: "restored-direct", host: "jupyter.example:8443", transport: "direct",
+    profileId: "direct",
+  });
+});
+
+it("keeps a transient direct connection's tokenized URL out of the visible host", async () => {
+  vi.mocked(api).mockResolvedValue({ id: "transient", kernels: [] });
+  const active = await windowSession("project", []);
+  await act(async () => {
+    await active.session().connect({
+      transport: "direct", baseUrl: "http://localhost:8888/lab?token=temporary-test-token",
+    });
+  });
+  expect(active.session().scope.connection).toMatchObject({
+    id: "transient", transport: "direct", host: "localhost:8888",
+  });
+  expect(JSON.stringify(active.session().scope.connection)).not.toContain("temporary-test-token");
+  expect(lastJupyterProfile("project")).toBeNull();
+});
+
 it("restores one independent tunnel per window, and an explicit disconnect clears only the selected profile when several exist", async () => {
   const profiles = [profile, { ...profile, id: "second" }];
   let opened = 0;

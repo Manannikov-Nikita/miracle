@@ -810,7 +810,7 @@ it.each([
       ).json(),
     ).toMatchObject({ name: "Renamed", hasToken: true });
     expect(await scope()).toBe(originalScope);
-    expect(connect).toHaveBeenLastCalledWith({ ...target, baseUrl: baseUrl + "lab", token }, originalScope);
+    expect(connect).toHaveBeenLastCalledWith({ ...target, token }, originalScope);
     expect(
       (
         await reopened.request("PUT", item, {
@@ -889,5 +889,98 @@ it.each([
     ).toBe(stored);
     const saved = await s.request("PUT", url, { ...updated, token });
     expect(saved.json()).toEqual({ id, ...updated, hasToken });
+  },
+);
+
+it("stores a direct Jupyter landing link without exposing its token and isolates destination changes", async () => {
+  const s = await open();
+  const url = "/api/jupyter/profiles";
+  const token = "jupyter-direct-secret";
+  const baseUrl = "https://example.test/team/tree/user/tree/";
+  const fields = { name: "Direct", transport: "direct", baseUrl };
+  const created = await s.request("POST", url, {
+    ...fields, baseUrl: baseUrl + "lab/tree/demo.ipynb?token=" + token,
+  });
+  const expected = { ...fields, id: expect.any(String), hasToken: true };
+  expect(created.json()).toEqual(expected);
+  expect((await s.request("GET", url)).json()).toEqual([expected]);
+  const id = created.json().id;
+  const item = url + "/" + id;
+  const ciphertext = () => s.app.miracle.db.query("SELECT value FROM app_settings WHERE key=?1", ["jupyter-profile:" + id]).rows[0].value;
+  const box = new SecretBox(loadKey(join(s.root, ".miracle"), false));
+  const read = () => JSON.parse(box.decrypt(ciphertext()));
+  const saved = read();
+  expect(saved).toMatchObject({ baseUrl, token });
+  expect(ciphertext()).not.toContain(token);
+  for (const change of [{ baseUrl: "https://other.example/" }, { transport: "ssh", sshHost: "host" }]) {
+    expect((await s.request("PUT", item, { ...fields, ...change })).statusCode).toBe(400);
+    expect(read()).toEqual(saved);
+  }
+  expect((await s.request("PUT", item, { ...fields, baseUrl: baseUrl + "tree", name: "Renamed" })).json()).toMatchObject({ hasToken: true });
+  expect(read().profileScope).toBe(saved.profileScope);
+  expect((await s.request("PUT", item, { ...fields, transport: "ssh", sshHost: "host", token: "" })).json()).toMatchObject({ transport: "ssh", hasToken: false });
+  expect(read().profileScope).not.toBe(saved.profileScope);
+  const rejected = await s.request("PUT", item, { ...fields, baseUrl: "http://example.test/?token=" + token });
+  expect(rejected.statusCode).toBe(400);
+  expect(rejected.body).not.toContain(token);
+  expect((await s.request("DELETE", item)).statusCode).toBe(200);
+  expect((await s.request("GET", url)).json()).toEqual([]);
+});
+
+it("normalizes pasted Jupyter links on one-time connections and validates direct HTTP", async () => {
+  const s = await open();
+  const connect = vi.spyOn(JupyterService.prototype, "connect").mockResolvedValue({
+    id: "session", kernels: [], fileScope: "fixture",
+  });
+  const url = "/api/jupyter/connections";
+  try {
+    for (const host of ["localhost", "127.1.2.3", "[::1]"]) {
+      const baseUrl = "http://" + host + ":8888/proxy/";
+      expect((await s.request("POST", url, {
+        transport: "direct", baseUrl: baseUrl + "tree/test.ipynb?token=pasted%2Btoken#cell",
+      })).statusCode).toBe(200);
+      expect(connect).toHaveBeenLastCalledWith({ transport: "direct", baseUrl, token: "pasted+token" });
+    }
+    const baseUrl = "https://example.test/user/alice/";
+    expect((await s.request("POST", url, { transport: "direct", baseUrl: baseUrl + "lab?token=pasted", token: "" })).statusCode).toBe(200);
+    expect(connect).toHaveBeenLastCalledWith({ transport: "direct", baseUrl, token: "" });
+    for (const address of ["http://localhost.example/", "https://login:password@example.test/", "https://example.test/?other=1&"]) {
+      const response = await s.request("POST", url, { transport: "direct", baseUrl: address + (address.endsWith("&") ? "" : "?") + "token=private-test" });
+      expect(response.statusCode).toBe(400);
+      expect(response.body).not.toContain("private-test");
+    }
+    expect(connect).toHaveBeenCalledTimes(4);
+  } finally {
+    connect.mockRestore();
+  }
+});
+
+it.each(["/proxy/tree/team/", "/proxy/lab/tree/", "/user/lab/", "/proxy/lab/lab"])(
+  "preserves a legacy SSH API prefix %s and never carries its credential to a shorter prefix",
+  async (path) => {
+    const s = await open();
+    const id = randomUUID();
+    const root = "https://example.test";
+    const original = { name: "Old SSH", sshHost: "host", baseUrl: root + path, token: "legacy-secret" };
+    const canonical = path === "/proxy/lab/lab" ? root + "/proxy/lab/" : original.baseUrl;
+    const box = new SecretBox(loadKey(join(s.root, ".miracle"), false));
+    s.app.miracle.db.query("INSERT INTO app_settings(key,value) VALUES(?1,?2)", [
+      "jupyter-profile:" + id, box.encrypt(JSON.stringify(original)),
+    ]);
+    const url = "/api/jupyter/profiles/" + id;
+    const connect = vi.spyOn(JupyterService.prototype, "connect").mockResolvedValue({
+      id: "session", kernels: [], fileScope: "fixture",
+    });
+    try {
+      const editable = { name: "Renamed", sshHost: "host", baseUrl: canonical };
+      expect((await s.request("PUT", url, editable)).statusCode).toBe(200);
+      expect((await s.request("PUT", url, { ...editable, baseUrl: root + "/proxy/" })).statusCode).toBe(400);
+      expect((await s.request("POST", url + "/connect")).statusCode).toBe(200);
+      expect(connect).toHaveBeenLastCalledWith({
+        sshHost: "host", baseUrl: canonical, token: original.token,
+      }, id);
+    } finally {
+      connect.mockRestore();
+    }
   },
 );

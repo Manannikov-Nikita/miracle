@@ -8,7 +8,7 @@ const entries = [
   [
     "jupyter_list_connections",
     "connections",
-    "List active SSH Jupyter connections and their available kernel specifications. Use an attached path or jupyter_list_files to locate notebooks.",
+    "List active Jupyter connections (direct or SSH) and their available kernel specifications. Use an attached path or jupyter_list_files to locate notebooks.",
     "read",
   ],
   [

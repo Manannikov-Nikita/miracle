@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { ArrowLeft } from "@phosphor-icons/react";
-import type { JupyterProfile } from "../../shared/jupyter";
+import { parseJupyterAddress, type JupyterProfile } from "../../shared/jupyter";
 import { api, json } from "../api";
 import { ErrorBox, Spinner } from "../components/UI";
 
@@ -18,14 +18,45 @@ export function JupyterConnectionForm({
   onSaved: () => void;
 }) {
   const [name, setName] = useState(profile?.name ?? "");
+  const [transport, setTransport] = useState(profile?.transport ?? "ssh");
+  const transportName = useId();
+  const direct = transport === "direct";
   const [sshHost, setHost] = useState(profile?.sshHost ?? "");
   const [sshPort, setPort] = useState(profile?.sshPort?.toString() ?? "");
   const [baseUrl, setUrl] = useState(
     profile?.baseUrl ?? "http://127.0.0.1:8888/",
   );
-  const [token, setToken] = useState("");
+  const [token, setToken] = useState<{ value: string; address?: string }>();
   const [clearToken, setClearToken] = useState(false);
   const [error, setError] = useState<unknown>();
+  function extractAddressToken(address: string) {
+    try {
+      const { baseUrl: cleanUrl, token: addressToken } = parseJupyterAddress(address.trim());
+      if (addressToken === undefined) return false;
+      setUrl(cleanUrl);
+      setToken(current =>
+        current?.value && current.address === undefined ? current
+          : { value: addressToken, address: cleanUrl },
+      );
+      return true;
+    } catch {
+      // Leave incomplete or invalid addresses for normal form validation.
+      return false;
+    }
+  }
+  function changeAddress(address: string) {
+    setUrl(address);
+    setToken(current => {
+      if (current?.address === undefined) return current;
+      try {
+        if (parseJupyterAddress(address.trim()).baseUrl === current.address)
+          return current;
+      } catch {
+        // An incomplete address cannot carry a token from the previous one.
+      }
+      return undefined;
+    });
+  }
   return (
     <form
       className="connection-form"
@@ -36,6 +67,17 @@ export function JupyterConnectionForm({
         onBusy(true);
         setError(undefined);
         try {
+          const address = direct
+            ? parseJupyterAddress(baseUrl.trim())
+            : { baseUrl: baseUrl.trim() };
+          const manualToken = token?.address === undefined ? token?.value : undefined;
+          const matchingToken = direct && token?.address === address.baseUrl
+            ? token.value : undefined;
+          if (direct) {
+            setUrl(address.baseUrl);
+            if (address.token !== undefined && !manualToken && !clearToken)
+              setToken({ value: address.token, address: address.baseUrl });
+          }
           await api(
             profile
               ? "/api/jupyter/profiles/" + profile.id
@@ -44,13 +86,16 @@ export function JupyterConnectionForm({
               method: profile ? "PUT" : "POST",
               body: json({
                 name: name.trim(),
-                sshHost: sshHost.trim(),
-                sshPort: sshPort ? Number(sshPort) : undefined,
-                baseUrl: baseUrl.trim(),
-                token: clearToken ? "" : token || undefined,
+                transport,
+                sshHost: direct ? undefined : sshHost.trim(),
+                sshPort: !direct && sshPort ? Number(sshPort) : undefined,
+                baseUrl: address.baseUrl,
+                token: clearToken ? "" : manualToken || (address.token ?? matchingToken),
               }),
             },
           );
+          setToken(undefined);
+          setClearToken(false);
           onSaved();
         } catch (reason) {
           setError(reason);
@@ -71,7 +116,31 @@ export function JupyterConnectionForm({
             placeholder="Например, Jupyter аналитики"
           />
         </label>
-        <div className="jupyter-ssh-fields">
+        <fieldset className="jupyter-transport-options">
+          <legend>Способ подключения</legend>
+          <label className="connection-checkbox">
+            <input
+              type="radio"
+              name={transportName}
+              checked={!direct}
+              onChange={() => {
+                setTransport("ssh");
+                setToken(current => current?.address === undefined ? current : undefined);
+              }}
+            />
+            SSH
+          </label>
+          <label className="connection-checkbox">
+            <input
+              type="radio"
+              name={transportName}
+              checked={direct}
+              onChange={() => setTransport("direct")}
+            />
+            Прямое подключение
+          </label>
+        </fieldset>
+        {!direct && <div className="jupyter-ssh-fields">
           <label>
             SSH-хост
             <input
@@ -94,7 +163,7 @@ export function JupyterConnectionForm({
               placeholder="из SSH-конфига"
             />
           </label>
-        </div>
+        </div>}
         <label>
           URL сервера Jupyter
           <input
@@ -103,14 +172,19 @@ export function JupyterConnectionForm({
             spellCheck={false}
             autoComplete="off"
             value={baseUrl}
-            onChange={(event) => setUrl(event.target.value)}
+            onChange={(event) => changeAddress(event.target.value)}
+            onBlur={(event) => {
+              if (direct) extractAddressToken(event.currentTarget.value);
+            }}
+            onPaste={(event) => {
+              if (direct && extractAddressToken(event.clipboardData.getData("text/plain")))
+                event.preventDefault();
+            }}
           />
           <small>
-            Для HTTP на SSH-хосте укажите localhost или 127.0.0.1 для IPv4,
-            [::1] для IPv6. Если Jupyter слушает только IP сетевого интерфейса,
-            укажите этот IP. При подключении Miracle проверит, что он принадлежит
-            SSH-хосту. Для другой машины нужен HTTPS. Для JupyterHub добавьте
-            путь /user/имя/.
+            {direct
+              ? "Укажите адрес, доступный с машины Miracle. Для удалённого Jupyter используйте HTTPS. Для локального Jupyter или проброса порта подойдёт HTTP на localhost. Ссылку с токеном можно вставить целиком."
+              : "Для HTTP на SSH-хосте укажите localhost или 127.0.0.1 для IPv4, [::1] для IPv6. Если Jupyter слушает только IP сетевого интерфейса, укажите этот IP. При подключении Miracle проверит, что он принадлежит SSH-хосту. Для другой машины нужен HTTPS. Для JupyterHub добавьте путь /user/имя/."}
           </small>
         </label>
         <label>
@@ -118,9 +192,9 @@ export function JupyterConnectionForm({
           <input
             type="password"
             autoComplete="new-password"
-            value={token}
+            value={token?.value ?? ""}
             disabled={clearToken}
-            onChange={(event) => setToken(event.target.value)}
+            onChange={(event) => setToken({ value: event.target.value })}
             placeholder={
               profile?.hasToken
                 ? "Оставьте пустым, чтобы сохранить токен"
@@ -138,10 +212,10 @@ export function JupyterConnectionForm({
             Удалить сохранённый токен
           </label>
         )}
-        <p className="jupyter-form-note">
+        {!direct && <p className="jupyter-form-note">
           SSH использует ключи и настройки OpenSSH на машине, где запущен
           Miracle. Отпечаток хоста должен быть подтверждён в known_hosts.
-        </p>
+        </p>}
         {error !== undefined && <ErrorBox error={error} />}
         <div className="modal-actions connection-form-actions">
           <button type="button" className="button" onClick={onBack}>
