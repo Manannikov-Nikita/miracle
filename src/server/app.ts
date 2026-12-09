@@ -66,6 +66,7 @@ import { getQueryExportSettings } from "./query-export-settings.js";
 import { assertReadOnly } from "./sql.js";
 import { TrinoAuthManager } from "./trinoAuth.js";
 import { registerMetadataRoutes, readPage } from "./metadata.js";
+import { clickHouseSettingNameError } from "../shared/clickhouse-setting-validation.js";
 import { createMetadataCache } from "./metadata-cache.js";
 import { AgentManager } from "./agents/manager.js";
 import { registerAgentRoutes } from "./agents/routes.js";
@@ -768,6 +769,21 @@ export async function buildApp(
       return table;
     });
     registerMetadataRoutes(app, { need, connection, cache: metadataCache });
+    app.get("/api/connections/:id/clickhouse/settings", async (req) => {
+      need(req);
+      const c = await connection(uuid(req));
+      if (c.engine !== "clickhouse")
+        throw err(400, "Каталог параметров доступен только для ClickHouse");
+      const result = await engineMetadata(
+        c,
+        "SELECT name FROM system.settings ORDER BY name",
+        { signal: req.signal },
+      );
+      const names = result.rows.flatMap(([name]) =>
+        typeof name === "string" && !clickHouseSettingNameError(name) ? [name] : [],
+      );
+      return { names };
+    });
     app.get("/api/connections/:id/schema", async (req) => {
       need(req);
       const c = await connection(uuid(req));

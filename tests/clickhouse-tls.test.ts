@@ -122,11 +122,17 @@ it("supports gzip requests and decoded streamed results with fixed output limits
     c.clickhouse = {
       ...c.clickhouse,
       compression: true,
-      settings: { max_threads: "2", session_timezone: "UTC" },
+      settings: {
+        max_threads: "2", session_timezone: "UTC", join_algorithm: "parallel_hash,hash",
+        log_comment: "a+b & x=y", max_bytes_to_read: "18446744073709551615",
+      },
     };
     expect((await run(c)).rows).toHaveLength(1);
     expect(sql).toBe("SELECT 1");
     expect(settings!.get("max_threads")).toBe("2");
+    expect(settings!.get("join_algorithm")).toBe("parallel_hash,hash");
+    expect(settings!.get("log_comment")).toBe("a+b & x=y");
+    expect(settings!.get("max_bytes_to_read")).toBe("18446744073709551615");
     expect(settings!.get("default_format")).toBe(
       "JSONCompactEachRowWithNamesAndTypes",
     );
@@ -289,4 +295,25 @@ it("strictly validates options, PEM pairs and preserved merged secrets", () => {
   expect(merged!.tls!.clientKey).toBe(certs.clientKey);
   expect(mergeClickHouseOptions(merged, undefined)).toEqual(merged);
   expect(mergeClickHouseOptions(merged, null)).toBeUndefined();
+});
+
+it("validates custom setting identifiers, scalar text and managed settings before sending requests", async () => {
+  const valid = { join_algorithm: "auto", max_bytes_to_read: "18446744073709551615", log_comment: "" };
+  expect(clickhouseOptionsSchema.parse({ settings: valid })?.settings).toEqual(valid);
+  for (const settings of [
+    { max_threads: "257" }, { max_memory_usage: "9007199254740992" },
+    { join_use_nulls: "true" }, { session_timezone: "invalid/place" }, { SESSION_TIMEZONE: "invalid/place" },
+    { "bad-name": "true" }, { " bad": "1" }, { log_comment: "bad\nline" }, { log_comment: "x".repeat(201) },
+    { max_bytes_to_read: 4 }, { log_comment: { x: 1 } }, { log_comment: "\uD800" },
+    JSON.parse('{"__proto__":"bad"}'), { constructor: "bad" },
+  ]) expect(clickhouseOptionsSchema.safeParse({ settings }).success).toBe(false);
+  for (const name of ["query", "query_id", "database", "role", "session_id", "user", "password",
+    "param_key", "enable_http_compression", "decompress", "output_format", "output_format_json_quote_decimals",
+    "max_execution_time", "max_result_rows", "max_result_bytes", "result_overflow_mode",
+    "profile", "readonly", "allow_ddl", "run_query_in_background", "filter", "default_format"]) {
+    expect(clickhouseOptionsSchema.safeParse({ settings: { [name]: "1" } }).success, name).toBe(false);
+  }
+  const client = conn("https://127.0.0.1:1");
+  client.clickhouse!.settings = { query: "1" };
+  await expect(run(client)).rejects.toThrow("параметр");
 });

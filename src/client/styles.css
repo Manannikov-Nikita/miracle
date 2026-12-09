@@ -1901,8 +1901,18 @@ kbd {
   justify-content: space-between;
   gap: 8px;
 }
-.connection-timeout {
-  max-width: 160px;
+.clickhouse-http-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+}
+.clickhouse-http-options > label {
+  flex-direction: row;
+  align-items: center;
+}
+.clickhouse-http-options .connection-timeout {
+  width: 78px;
 }
 .connection-detail {
   display: flex;
@@ -2226,28 +2236,71 @@ kbd {
 .connection-settings {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-}
-.connection-setting {
-  display: flex;
-  align-items: flex-end;
   gap: 8px;
 }
-.connection-setting > label {
-  flex: 1;
+.connection-setting {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr) 32px;
+  align-items: center;
+  gap: 8px;
+}
+.connection-setting input {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  font: 12px "JetBrains Mono", monospace;
+}
+.connection-setting-headings {
+  color: var(--muted);
+  font-size: 12px;
+}
+.connection-setting-name {
+  position: relative;
   min-width: 0;
 }
-.connection-setting > .icon-button {
-  margin-bottom: 3px;
+.connection-setting-suggestions {
+  position: absolute;
+  z-index: 4;
+  top: calc(100% + 3px);
+  left: 0;
+  width: min(320px, 72vw);
+  min-width: 100%;
+  max-height: 180px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  padding: 4px;
+  box-shadow: 0 6px 16px #0004;
+}
+.connection-setting-suggestions [role="option"] {
+  display: grid;
+  gap: 2px;
+  padding: 5px 7px;
+  border-radius: 4px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.connection-setting-suggestions [role="option"]:hover,
+.connection-setting-suggestions [aria-selected="true"] {
+  background: var(--hover);
+}
+.connection-setting-suggestions strong {
+  font: 12px "JetBrains Mono", monospace;
+}
+.connection-setting-suggestions small {
+  color: var(--muted);
+}
+.connection-setting-error {
+  grid-column: 1 / -1;
+  color: var(--danger);
+}
+.connection-setting-add {
+  align-self: flex-start;
 }
 .connection-form-fields:disabled .connection-file-picker {
   opacity: 0.45;
   cursor: not-allowed;
-}
-.connection-setting label > span {
-  overflow-wrap: anywhere;
-  font-family: "JetBrains Mono", monospace;
-  font-size: 12px;
 }
 .connection-test-status {
   font-size: 12px;

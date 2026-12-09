@@ -43,7 +43,7 @@ function input() {
     password: "saved-test-password",
     clickhouse: {
       compression: false,
-      settings: { max_threads: "2" },
+      settings: { max_threads: "2", join_algorithm: "auto", max_bytes_to_read: "18446744073709551615" },
       tls: {
         caCert: certs.caCert,
         clientCert: certs.clientCert,
@@ -97,12 +97,14 @@ it("encrypts TLS materials and exposes only presence flags to all connection rea
     await app.miracle.db.query("SELECT * FROM connections WHERE id=?1", [id])
   ).rows[0];
   expect(row.clickhouse_options_encrypted).not.toContain("BEGIN");
+  expect(JSON.parse(new SecretBox(key).decrypt(row.clickhouse_options_encrypted)).settings).toEqual(input().clickhouse.settings);
   expect(
     JSON.parse(new SecretBox(key).decrypt(row.clickhouse_options_encrypted)).tls
       .clientKey,
   ).toBe(certs.clientKey);
   const list = await request("GET", "/api/connections", undefined, true);
   expect(list.statusCode).toBe(200);
+  expect(list.json().find((item: { id: string }) => item.id === id).clickhouse.settings).toEqual(input().clickhouse.settings);
   expect(list.body).not.toMatch(
     /BEGIN CERTIFICATE|BEGIN PRIVATE|saved-test-password/,
   );
@@ -174,7 +176,7 @@ it("tests unsaved state against saved secrets without writing, for both local br
       .rows[0].count,
   ).toBe(1);
 });
-it("rejects unknown settings and secrets safely, supports explicit TLS and option clearing", async () => {
+it("rejects reserved settings and invalid secrets safely, supports explicit TLS and option clearing", async () => {
   for (const clickhouse of [
     { insecure: true },
     { settings: { default_format: "JSON" } },

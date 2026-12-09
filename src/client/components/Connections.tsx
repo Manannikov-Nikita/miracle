@@ -69,6 +69,7 @@ export default function Connections({
 }) {
   const [editing, setEditing] = useState<Connection | null | undefined>();
   const [form, setForm] = useState<ConnectionInput>(blank);
+  const [clickhouseSettingsError, setClickhouseSettingsError] = useState<string>();
   const profiles = savedJupyter?.profiles ?? [];
   const refreshProfiles = savedJupyter?.refresh;
   const [jupyterForm, setJupyterForm] = useState(false);
@@ -189,7 +190,7 @@ export default function Connections({
   }
   function validate() {
     return form.engine === "clickhouse"
-      ? clickhouseFormError(form.url, form.clickhouse, editing?.clickhouse)
+      ? clickhouseSettingsError || clickhouseFormError(form.url, form.clickhouse, editing?.clickhouse)
       : trinoFormError(form.url, form.trino, editing?.trino);
   }
   function resetExpiredLogin(error: unknown) {
@@ -685,6 +686,8 @@ export default function Connections({
                   url={form.url}
                   options={form.clickhouse}
                   saved={editing?.clickhouse}
+                  connectionId={editing?.url === form.url && editing?.username === form.username ? editing.id : undefined}
+                  onSettingsError={setClickhouseSettingsError}
                   disabled={busy || draftTesting}
                   onPendingChange={setReadingCertificate}
                   onUrlChange={(url) =>
@@ -730,7 +733,7 @@ export default function Connections({
                   )}
                 />
               )}
-              {draftStatus?.form === form &&
+              {draftStatus?.form === form && (!clickhouseSettingsError || !draftStatus.ok) &&
                 (draftStatus.ok ? (
                   <div
                     role="status"
