@@ -3070,13 +3070,16 @@ function Workspace({
             e.preventDefault();
             removeEdge(board.id, selectedEdge);
           }
-        } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
-          e.preventDefault();
-          if (e.shiftKey) store.redo();
-          else store.undo();
-        } else if (e.ctrlKey && e.key.toLowerCase() === "y") {
-          e.preventDefault();
-          store.redo();
+        } else if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.nativeEvent.isComposing) {
+          const key = /^[a-z]$/i.test(e.key) ? `Key${e.key.toUpperCase()}` : e.code;
+          if (key === "KeyZ") {
+            e.preventDefault();
+            if (e.shiftKey) store.redo();
+            else store.undo();
+          } else if (e.ctrlKey && key === "KeyY") {
+            e.preventDefault();
+            store.redo();
+          }
         }
       }}
       className={`board-workspace${presentation ? " presentation-workspace" : ""}${hasSelection ? " board-has-selection" : ""}${copyDragging ? " board-copy-dragging" : ""}`}
@@ -3742,25 +3745,27 @@ function Workspace({
                     void addImages(files, placement?.point);
                   }}
                 />
-                <button
-                  disabled={!editable || uploadingImages}
-                  onPointerDown={(event) =>
-                    toolDrag.begin(event, { kind: "image" })
-                  }
-                  onClick={(event) => {
-                    if (!toolDrag.suppressClick(event)) chooseImage();
-                  }}
-                  title={
-                    uploadingImages
-                      ? "Загрузка изображений…"
-                      : "Добавить изображение из файла · Вставить из буфера: ⌘ / Ctrl + V"
-                  }
-                  aria-label="Добавить изображение"
-                  aria-busy={uploadingImages || undefined}
-                  className="board-tools-icon"
-                >
-                  <ImageSquare size={18} aria-hidden="true" />
-                </button>
+                {!presentation && (
+                  <button
+                    disabled={!editable || uploadingImages}
+                    onPointerDown={(event) =>
+                      toolDrag.begin(event, { kind: "image" })
+                    }
+                    onClick={(event) => {
+                      if (!toolDrag.suppressClick(event)) chooseImage();
+                    }}
+                    title={
+                      uploadingImages
+                        ? "Загрузка изображений…"
+                        : "Добавить изображение из файла · Вставить из буфера: ⌘ / Ctrl + V"
+                    }
+                    aria-label="Добавить изображение"
+                    aria-busy={uploadingImages || undefined}
+                    className="board-tools-icon"
+                  >
+                    <ImageSquare size={18} aria-hidden="true" />
+                  </button>
+                )}
                 <button
                   disabled={!editable}
                   onPointerDown={(event) =>
@@ -3827,25 +3832,29 @@ function Workspace({
                     <CornersOut size={17} aria-hidden="true" />
                   </button>
                 )}
-                <span className="board-tools-divider" />
-                <button
-                  disabled={!editable || !store.canUndo}
-                  onClick={store.undo}
-                  className="board-tools-icon"
-                  aria-label="Отменить изменение"
-                  title="Отменить"
-                >
-                  <ArrowCounterClockwise size={16} aria-hidden="true" />
-                </button>
-                <button
-                  disabled={!editable || !store.canRedo}
-                  onClick={store.redo}
-                  className="board-tools-icon"
-                  aria-label="Повторить изменение"
-                  title="Повторить"
-                >
-                  <ArrowClockwise size={16} aria-hidden="true" />
-                </button>
+                {!presentation && (
+                  <>
+                    <span className="board-tools-divider" />
+                    <button
+                      disabled={!editable || !store.canUndo}
+                      onClick={store.undo}
+                      className="board-tools-icon"
+                      aria-label="Отменить изменение"
+                      title="Отменить"
+                    >
+                      <ArrowCounterClockwise size={16} aria-hidden="true" />
+                    </button>
+                    <button
+                      disabled={!editable || !store.canRedo}
+                      onClick={store.redo}
+                      className="board-tools-icon"
+                      aria-label="Повторить изменение"
+                      title="Повторить"
+                    >
+                      <ArrowClockwise size={16} aria-hidden="true" />
+                    </button>
+                  </>
+                )}
                 <button
                   disabled={!canInspectSelected}
                   onClick={() => setInspecting((value) => !value)}

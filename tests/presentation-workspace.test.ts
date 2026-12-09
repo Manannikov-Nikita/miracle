@@ -280,6 +280,20 @@ describe("presentation workspace routing", () => {
     host.querySelector<HTMLButtonElement>(
       `.board-workspace:not(.presentation-workspace) button[aria-label="${name}"]`,
     )!;
+  function applyHistory(panel: HTMLElement, redo = false) {
+    if (panel.classList.contains("presentation-workspace")) {
+      panel.focus();
+      const event = new KeyboardEvent("keydown", {
+        key: redo ? "Я" : "я", code: "KeyZ", metaKey: true, shiftKey: redo,
+        bubbles: true, cancelable: true,
+      });
+      panel.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      return;
+    }
+    const label = redo ? "Повторить изменение" : "Отменить изменение";
+    panel.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click();
+  }
   const pointer = (target: EventTarget, type: string, x: number, y: number) =>
     target.dispatchEvent(
       new PointerEvent(type, {
@@ -896,11 +910,7 @@ describe("presentation workspace routing", () => {
         false,
       );
       await act(async () => {
-        panel
-          .querySelector<HTMLButtonElement>(
-            '[aria-label="Отменить изменение"]',
-          )!
-          .click();
+        applyHistory(panel);
         await vi.advanceTimersByTimeAsync(1200);
       });
       expect(
@@ -908,11 +918,7 @@ describe("presentation workspace routing", () => {
           .textStyle?.bold,
       ).toBeFalsy();
       await act(async () => {
-        panel
-          .querySelector<HTMLButtonElement>(
-            '[aria-label="Повторить изменение"]',
-          )!
-          .click();
+        applyHistory(panel, true);
         await vi.advanceTimersByTimeAsync(1200);
       });
       expect(
@@ -961,20 +967,12 @@ describe("presentation workspace routing", () => {
         });
       expect(!!panel.querySelector('[aria-label="Свойства блока"]')).toBe(kind === "board");
       await act(async () => {
-        panel
-          .querySelector<HTMLButtonElement>(
-            '[aria-label="Отменить изменение"]',
-          )!
-          .click();
+        applyHistory(panel);
       });
       const undone = kind === "presentation" ? flow.deck : flow.board;
       expect(undone.nodes!.some((node) => node.id === shape.id)).toBe(false);
       await act(async () => {
-        panel
-          .querySelector<HTMLButtonElement>(
-            '[aria-label="Повторить изменение"]',
-          )!
-          .click();
+        applyHistory(panel, true);
         await vi.advanceTimersByTimeAsync(1200);
       });
       const target = kind === "presentation" ? deck : board;
@@ -1544,6 +1542,19 @@ describe("presentation workspace routing", () => {
     expect(workspace.querySelectorAll(".presentation-slide-thumbnail")).toHaveLength(3);
     expect(workspace.querySelector('button[aria-label="Сохранить"]')).toBeNull();
     expect(writes).toEqual([]);
+  });
+
+  it("keeps image, undo and redo buttons only in the board's lower toolbar", async () => {
+    await render("presentation");
+    const boardToolbar = host.querySelector('[role="toolbar"][aria-label="Инструменты доски"]')!;
+    const slideToolbar = host.querySelector('[role="toolbar"][aria-label="Инструменты презентации"]')!;
+    for (const label of ["Добавить изображение", "Отменить изменение", "Повторить изменение"]) {
+      const selector = `button[aria-label="${label}"]`;
+      expect(boardToolbar.querySelector(selector), label).not.toBeNull();
+      expect(slideToolbar.querySelector(selector), label).toBeNull();
+    }
+    expect(slideToolbar.querySelector('button[aria-label="Добавить фигуру"]')).not.toBeNull();
+    expect(host.querySelector('.presentation-workspace input[aria-label="Файлы изображений"]')).not.toBeNull();
   });
 
   async function thumbnailContext(title: string) {
