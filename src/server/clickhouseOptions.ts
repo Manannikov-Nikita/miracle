@@ -2,8 +2,8 @@ import { X509Certificate, createPrivateKey } from "node:crypto";
 import { z } from "zod";
 import {
   CLICKHOUSE_CERT_MAX_BYTES,
-  CLICKHOUSE_SETTING_FIELDS,
 } from "../shared/clickhouse-options.js";
+import { clickHouseSettingError } from "../shared/clickhouse-setting-validation.js";
 import type {
   ClickHouseOptions,
   ClickHousePublicOptions,
@@ -23,36 +23,17 @@ export const clickhouseOptionsSchema = z
   .object({
     requestTimeoutMs: z.number().int().min(1000).max(600000).optional(),
     compression: z.boolean().optional(),
-    settings: z
-      .record(z.string(), z.string().max(200))
-      .superRefine((settings, ctx) => {
-        for (const [name, value] of Object.entries(settings)) {
-          const field = CLICKHOUSE_SETTING_FIELDS.find((f) => f.name === name);
-          let valid = !!field;
-          if (field?.kind === "integer")
-            valid =
-              /^\d+$/.test(value) &&
-              Number.isSafeInteger(Number(value)) &&
-              Number(value) >= field.min &&
-              Number(value) <= field.max;
-          if (field?.kind === "boolean") valid = value === "0" || value === "1";
-          if (field?.kind === "timezone") {
-            try {
-              new Intl.DateTimeFormat("en", { timeZone: value });
-              valid = !!value;
-            } catch {
-              valid = false;
-            }
-          }
-          if (!valid)
-            ctx.addIssue({
-              code: "custom",
-              path: [name],
-              message: "Недопустимая настройка ClickHouse",
-            });
-        }
-      })
-      .optional(),
+    settings: z.preprocess((value, ctx) => {
+      // z.record omits this own key while copying the record. Reject it before copying.
+      if (value && typeof value === "object" && Object.hasOwn(value, "__proto__"))
+        ctx.addIssue({ code: "custom", message: "Недопустимое имя настройки ClickHouse." });
+      return value;
+    }, z.record(z.string(), z.string()).superRefine((settings, ctx) => {
+      for (const [name, value] of Object.entries(settings)) {
+        const message = clickHouseSettingError(name, value);
+        if (message) ctx.addIssue({ code: "custom", path: [name], message });
+      }
+    })).optional(),
     tls: z
       .object({
         caCert: material,

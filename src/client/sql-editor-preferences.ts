@@ -5,11 +5,9 @@ export const SQL_RELATION_COLORS_STORAGE_KEY =
 
 function readRelationColors() {
   try {
-    return (
-      window.localStorage.getItem(SQL_RELATION_COLORS_STORAGE_KEY) === "true"
-    );
+    return window.localStorage.getItem(SQL_RELATION_COLORS_STORAGE_KEY) !== "false";
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -27,7 +25,7 @@ function subscribe(listener: () => void) {
 }
 
 export function useSqlRelationColors(): boolean {
-  return useSyncExternalStore(subscribe, readRelationColors, () => false);
+  return useSyncExternalStore(subscribe, readRelationColors, () => true);
 }
 
 export function saveSqlRelationColors(enabled: boolean): boolean {

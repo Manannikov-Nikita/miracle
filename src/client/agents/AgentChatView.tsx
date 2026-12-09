@@ -6,7 +6,7 @@ import AgentComposer, { type ComposerProps } from "./AgentComposer";
 
 const emptyMessages: readonly AgentMessage[] = [];
 const isText = (message: AgentMessage) =>
-  message.role !== "action" && message.role !== "approval";
+  message.role === "user" || message.role === "assistant" || message.role === "system";
 const isActivity = (message: AgentMessage) => message.role === "action";
 const sameText = (a: AgentMessage, b: AgentMessage) => a.content === b.content;
 const sameActivity = (a: AgentMessage, b: AgentMessage) =>

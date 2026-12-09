@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import AgentMessages from "../src/client/agents/AgentMessages";
+import AgentMessages, { AgentPendingInteractions } from "../src/client/agents/AgentMessages";
 import type { AgentChatState } from "../src/client/agents/useAgentChat";
 
 let root: Root, host: HTMLDivElement;
@@ -65,7 +65,10 @@ function state() {
   } as unknown as AgentChatState;
 }
 const render = async (value: AgentChatState) =>
-  act(async () => root.render(createElement(AgentMessages, { state: value })));
+  act(async () => root.render([
+    createElement(AgentMessages, { key: "transcript", state: value }),
+    createElement(AgentPendingInteractions, { key: "pending", state: value }),
+  ]));
 it("answers one native request with a single choice and multiple selected regions", async () => {
   const value = state();
   await render(value);

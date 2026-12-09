@@ -1499,7 +1499,6 @@ export default function App() {
               canvasKind={doc.kind}
               path={doc.name}
               name={doc.name}
-              dirty={false}
               active={pane === tab && canvases.layout.selected[tab] === doc.id}
               onSelect={() => canvases.openDocument(doc, doc.kind, tab)}
               onClose={() => canvases.close(doc.id)}
@@ -1875,7 +1874,7 @@ export default function App() {
                   setFileToOpen(file);
                   openSqlBeside(target);
                 }}
-                remoteFiles={(filter, level) => (
+                remoteFiles={(filter, level, onSearchStatus) => (
                   <JupyterDirectory
                     key={jupyter.connection?.id ?? "disconnected"}
                     workspace={jupyter}
@@ -1883,6 +1882,7 @@ export default function App() {
                     workspaceId={workspaceId}
                     level={level}
                     filter={filter}
+                    onSearchStatus={onSearchStatus}
                     onConnect={() => setConnectionsOpen(true)}
                     onDisconnect={() => remote.disconnect(jupyter.disconnect)}
                     onOpened={showNotebook}

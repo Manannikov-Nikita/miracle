@@ -128,6 +128,9 @@ label {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+label,
+.jupyter-transport-options legend {
   font-size: 12px;
   font-weight: 500;
   color: var(--muted);
@@ -656,6 +659,9 @@ svg {
   background: var(--hover);
   color: var(--text);
 }
+.connection-icon {
+  flex-shrink: 0;
+}
 .connection-tree-name {
   min-width: 0;
   overflow: hidden;
@@ -812,7 +818,6 @@ svg {
   overflow-wrap: anywhere;
   line-height: 1.5;
 }
-.explorer-full-names .connection-tree-item > svg,
 .explorer-full-names .connection-tree-item .status-dot,
 .explorer-full-names .schema-tree-item > small,
 .explorer-full-names .table-tree-item > span:first-of-type {
@@ -1037,6 +1042,14 @@ svg {
   background: var(--muted);
   border-radius: 50%;
 }
+.board-tab-save {
+  display: grid;
+  place-items: center;
+  align-self: stretch;
+  min-width: 20px;
+}
+.board-tab-save[data-save-state="conflict"] .unsaved-dot { background: var(--danger); }
+.board-tab-save[data-save-state="saving"] .unsaved-dot { opacity: 0.6; }
 .query-tabs > .icon-button {
   margin: 0 7px;
 }
@@ -1819,25 +1832,11 @@ kbd {
   color: var(--accent);
 }
 .engine-logo {
-  display: flex;
-  align-items: center;
-  justify-content: center;
   width: 32px;
   height: 32px;
+  padding: 6px;
   border-radius: 6px;
-  font-size: 20px;
-  font-weight: 600;
-  flex-shrink: 0;
   background: var(--surface-raised);
-  color: var(--text);
-}
-.engine-logo.clickhouse {
-  color: #ddd199;
-  background: #464333;
-}
-.engine-logo.trino {
-  color: #d2b4cf;
-  background: #423246;
 }
 .connection-list {
   display: flex;
@@ -1881,6 +1880,7 @@ kbd {
   display: flex;
   align-items: center;
   gap: 8px;
+  margin-bottom: 16px;
   font-size: 14px;
 }
 .connection-form-footer {
@@ -1901,8 +1901,18 @@ kbd {
   justify-content: space-between;
   gap: 8px;
 }
-.connection-timeout {
-  max-width: 160px;
+.clickhouse-http-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+}
+.clickhouse-http-options > label {
+  flex-direction: row;
+  align-items: center;
+}
+.clickhouse-http-options .connection-timeout {
+  width: 78px;
 }
 .connection-detail {
   display: flex;
@@ -2112,7 +2122,8 @@ kbd {
 }
 
 /* Connection options keep the dialog's compact, progressively disclosed form. */
-.connection-options {
+.connection-options,
+.connection-browser-login {
   border: 1px solid var(--border);
   border-radius: 8px;
   min-width: 0;
@@ -2152,6 +2163,25 @@ kbd {
   height: 15px;
   flex: none;
   margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
+.jupyter-transport-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+.jupyter-transport-options legend {
+  padding: 0;
+  margin-bottom: 8px;
+}
+@media (min-width: 651px) {
+  .jupyter-ssh-fields {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  }
 }
 .connection-certificates {
   border: 0;
@@ -2206,28 +2236,71 @@ kbd {
 .connection-settings {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-}
-.connection-setting {
-  display: flex;
-  align-items: flex-end;
   gap: 8px;
 }
-.connection-setting > label {
-  flex: 1;
+.connection-setting {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr) 32px;
+  align-items: center;
+  gap: 8px;
+}
+.connection-setting input {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  font: 12px "JetBrains Mono", monospace;
+}
+.connection-setting-headings {
+  color: var(--muted);
+  font-size: 12px;
+}
+.connection-setting-name {
+  position: relative;
   min-width: 0;
 }
-.connection-setting > .icon-button {
-  margin-bottom: 3px;
+.connection-setting-suggestions {
+  position: absolute;
+  z-index: 4;
+  top: calc(100% + 3px);
+  left: 0;
+  width: min(320px, 72vw);
+  min-width: 100%;
+  max-height: 180px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  padding: 4px;
+  box-shadow: 0 6px 16px #0004;
+}
+.connection-setting-suggestions [role="option"] {
+  display: grid;
+  gap: 2px;
+  padding: 5px 7px;
+  border-radius: 4px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.connection-setting-suggestions [role="option"]:hover,
+.connection-setting-suggestions [aria-selected="true"] {
+  background: var(--hover);
+}
+.connection-setting-suggestions strong {
+  font: 12px "JetBrains Mono", monospace;
+}
+.connection-setting-suggestions small {
+  color: var(--muted);
+}
+.connection-setting-error {
+  grid-column: 1 / -1;
+  color: var(--danger);
+}
+.connection-setting-add {
+  align-self: flex-start;
 }
 .connection-form-fields:disabled .connection-file-picker {
   opacity: 0.45;
   cursor: not-allowed;
-}
-.connection-setting label > span {
-  overflow-wrap: anywhere;
-  font-family: "JetBrains Mono", monospace;
-  font-size: 12px;
 }
 .connection-test-status {
   font-size: 12px;

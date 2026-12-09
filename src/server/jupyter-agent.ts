@@ -9,7 +9,7 @@ import {
 } from "../shared/notebook-cells.js";
 import { z } from "zod";
 import { jsonValuesEqual } from "../shared/json-values.js";
-import { jupyterExecutionFailed, type JupyterCellExecution } from "../shared/jupyter.js";
+import { jupyterExecutionFailed, type JupyterCellExecution, type AgentCellExecutionState } from "../shared/jupyter.js";
 import { executionCellId, recordNotebookCellsInPlace } from "./jupyter-cell-revisions.js";
 import type { JupyterService } from "./jupyter-service.js";
 import { problem } from "./project-store.js";
@@ -113,6 +113,10 @@ export const jupyterActionSchemas = {
     ...mutation,
     ...notebookCellSelector,
   }),
+  execution_status: z.strictObject({
+    action: z.literal("execution_status"), ...notebook, ...mutation,
+    waitMs: z.int().min(0).max(10_000).default(0),
+  }),
   complete: z.strictObject({
     action: z.literal("complete"),
     ...kernel,
@@ -142,6 +146,7 @@ export const jupyterAgentActionSchema = z.discriminatedUnion("action", [
   jupyterActionSchemas.edit,
   jupyterActionSchemas.manage,
   jupyterActionSchemas.run,
+  jupyterActionSchemas.execution_status,
   jupyterActionSchemas.complete,
   jupyterActionSchemas.interrupt,
   jupyterActionSchemas.restart,
@@ -363,7 +368,7 @@ async function readNotebook(runtime: JupyterService, connectionId: string, path:
 }
 
 type AgentCellRun = {
-  chatId: string; kernelName: string; expectedLastModified: string; cellIndex?: number;
+  state: AgentCellExecutionState; chatId: string; kernelName: string; expectedLastModified: string; cellIndex?: number;
 };
 
 function executeNotebookCell(
@@ -384,7 +389,15 @@ function executeNotebookCell(
     const source = sourceText(cell.source);
     if (source.length > 1024 * 1024) throw problem(413, "Код ячейки превышает допустимый размер.");
     onRunning?.();
-    const result = await runtime.execute(connectionId, kernelId, source, agent?.chatId, admitted);
+    const state = agent?.state;
+    if (state) {
+      Object.assign(state, { status: "running", phase: "connecting", lastActivityAt: Date.now() });
+      runtime.notifyAgentExecution(state);
+    }
+    const result = await runtime.execute(connectionId, kernelId, source, agent?.chatId, admitted, state
+      ? (lastKernelMessage) => Object.assign(state, { phase: "executing", lastKernelMessage, lastActivityAt: Date.now() })
+      : undefined);
+    if (state) Object.assign(state, { phase: "saving", lastActivityAt: Date.now() });
     ensureActive(admitted);
     const initialSpec = doc.content.metadata.kernelspec;
     const spec = agent && runtime.listConnections().find((conn) => conn.id === connectionId)
@@ -442,12 +455,15 @@ export function createJupyterAgentService(
     chat: string,
     action: JupyterAgentAction,
     signal?: AbortSignal,
+    state?: AgentCellExecutionState,
   ) {
     ensureActive(signal);
     if (action.action === "connections")
       return { connections: runtime.listConnections() };
     const { connectionId, path } = action;
     switch (action.action) {
+      case "execution_status":
+        return runtime.agentExecutionStatus(connectionId, chat, path, action.mutationId, action.waitMs);
       case "list": {
         const response = directoryModel.safeParse(
           await runtime.getContents(connectionId, path),
@@ -511,9 +527,12 @@ export function createJupyterAgentService(
       const position = selectedCellIndex(current, action);
       if (position === undefined) throw problem(400, "Укажите cellId или cellIndex.");
       const cellId = notebookCellId(getCell(current, position), position, current.last_modified);
+      Object.assign(state!, { cellId, cellIndex: position });
+      runtime.notifyAgentExecution(state!);
       const kernel = await runtime.agentKernel(connectionId, chat, action.kernelName, path);
+      state!.phase = "waiting";
       const { execution, doc, index } = await executeNotebookCell(runtime, connectionId, path, cellId, kernel.id, {
-        chatId: chat, kernelName: action.kernelName, expectedLastModified: action.expectedLastModified, cellIndex: action.cellIndex,
+        state: state!, chatId: chat, kernelName: action.kernelName, expectedLastModified: action.expectedLastModified, cellIndex: action.cellIndex,
       }, signal);
       return { ...receipt(doc), status: jupyterExecutionFailed(execution) ? "error" : "ok", cell: cellSummary(doc, index, true) };
     }
@@ -625,13 +644,19 @@ export function createJupyterAgentService(
     },
     async agentAction(chatId, input, signal) {
       const action = jupyterAgentActionSchema.parse(input);
-      if (!("mutationId" in action)) return perform(chatId, action, signal);
+      if (action.action === "execution_status" || !("mutationId" in action)) return perform(chatId, action, signal);
+      const state: AgentCellExecutionState | undefined = action.action === "run" ? {
+        connectionId: action.connectionId, path: action.path, mutationId: action.mutationId,
+        cellIndex: action.cellIndex, cellId: action.cellId, status: "queued", phase: "preparing",
+        startedAt: Date.now(), lastActivityAt: Date.now(),
+      } : undefined;
       return runtime.mutateOnce(
         action.connectionId,
         chatId,
         action.mutationId,
         JSON.stringify(action),
-        () => perform(chatId, action, signal),
+        () => perform(chatId, action, signal, state),
+        state,
       );
     },
     closeChat(chatId) {

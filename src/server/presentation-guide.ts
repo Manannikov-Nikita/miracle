@@ -12,6 +12,7 @@ export const presentationGuide = {
     width: PRESENTATION_WIDTH,
     height: PRESENTATION_HEIGHT,
     grid: DEFAULT_PRESENTATION_GRID,
+    gridSource: "The grid shown here is the factory configuration. The workspace may have a different default. Omit slide.grid when adding a slide to inherit the workspace setting.",
   },
   workflow: [
     "Establish who will read the deck and what decision or idea they should take away. For a live talk, make each slide legible in a glance. A reading deck can carry supporting detail beside the evidence.",
@@ -37,7 +38,7 @@ export const presentationGuide = {
   grid: {
     schema: z.toJSONSchema(presentationGridSchema),
     settings:
-      "Set update_slide.patch.grid as a complete object. marginX and marginY are symmetric outer margins in slide pixels. gutter separates columns; rowStep spaces horizontal guides starting at marginY. visible controls the editor overlay. snap enables snapping while dragging and resizing. Neither changes existing geometry. The minimum column width is 8.",
+      "Read the current slide grid before changing it. For an intentional override, send the complete object in update_slide.patch.grid. marginX and marginY are symmetric outer margins in slide pixels. gutter separates columns; rowStep spaces horizontal guides starting at marginY. visible controls the editor overlay. snap enables snapping while dragging and resizing. Neither changes existing geometry. The minimum column width is 8.",
     positioning:
       "Use board_spatial with {type:'snap_to_grid',nodeIds:[...]} for an explicit group snap. The selected blocks retain their relative positions. Use place for exact coordinates or for an intentional full-bleed element.",
   },

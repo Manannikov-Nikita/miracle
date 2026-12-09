@@ -615,3 +615,35 @@ it("manages saved cells using notebook indices, optimistic revisions and mutatio
     await runtime.close();
   }
 });
+
+it("reports silent agent execution, hydrates active cells and returns the saved receipt without rerunning Python", async () => {
+  const { runtime, agent, model, connectionId } = await setup();
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const python = vi.spyOn(protocol, "executeRemoteCell").mockImplementation(async (...args) => {
+    args[6]?.();
+    args[7]?.("busy");
+    started.resolve();
+    await finish.promise;
+    return { executionCount: 1, outputs: [] };
+  });
+  const key = { path: model.path, connectionId, mutationId: "slow" };
+  const status = { ...key, action: "execution_status", waitMs: 10000 };
+  vi.useFakeTimers();
+  try {
+    const initial = agent.agentAction("chat", { ...key, action: "run", cellId: "a",
+      expectedLastModified: "t1", kernelName: "ds" });
+    await started.promise;
+    expect(runtime.agentCellExecutions(connectionId, model.path)).toEqual([{ cellId: "a", status: "running" }]);
+    await vi.advanceTimersByTimeAsync(5000);
+    await expect(initial).resolves.toMatchObject({ ...key, status: "running", phase: "executing",
+      silentMs: 5000, lastKernelMessage: "busy" });
+    await expect(agent.agentAction("another-chat", status)).rejects.toMatchObject({ statusCode: 404 });
+    const waiting = agent.agentAction("chat", status);
+    finish.resolve();
+    await expect(waiting).resolves.toMatchObject({ status: "ok", lastModified: "t2" });
+    await expect(agent.agentAction("chat", status)).resolves.toEqual(await waiting);
+    expect(runtime.agentCellExecutions(connectionId, model.path)).toEqual([]);
+    expect(python).toHaveBeenCalledTimes(1);
+  } finally { finish.resolve(); vi.useRealTimers(); await runtime.close(); }
+});

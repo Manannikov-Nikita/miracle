@@ -6,6 +6,7 @@ import {
   MAX_JUPYTER_TEXT_FILE_BYTES,
   type JupyterConnectionInput,
   type JupyterEntry,
+  type AgentCellExecutionState,
   type JupyterFileDocument,
   type JupyterKernelSpec,
   type JupyterNotebookRename,
@@ -13,8 +14,10 @@ import {
 import { problem, type ProjectStore } from "./project-store.js";
 import {
   contentsPath,
+  jupyterBaseUrl,
   JUPYTER_MAX_BYTES,
   openJupyterTunnel,
+  openDirectJupyter,
   type JupyterTunnel,
 } from "./jupyter-ssh.js";
 import { completeRemoteCell, executeRemoteCell, inspectRemoteCell } from "./jupyter-kernel.js";
@@ -141,6 +144,7 @@ async function controlKernel<T>(kernel: Kernel, action: () => Promise<T>) {
   }
 }
 interface MutationReceipt {
+  execution?: AgentCellExecutionState;
   chatId: string;
   hash: string;
   promise: Promise<unknown>;
@@ -156,7 +160,8 @@ interface Connection {
   search?: AbortController;
   mentionSearch?: AbortController;
   receipts: Map<string, MutationReceipt>;
-  sshHost: string;
+  host: string;
+  transport: "direct" | "ssh";
   fileScope: string;
   tunnel: JupyterTunnel;
   specs: JupyterKernelSpec[];
@@ -234,7 +239,10 @@ export class JupyterService {
       throw problem(429, "Закройте одно из подключений Jupyter.");
     ++this.opening;
     try {
-      const tunnel = await openJupyterTunnel(input);
+      const direct = input.transport === "direct";
+      const host = direct ? jupyterBaseUrl(input.baseUrl).host : input.sshHost;
+      if (!host) throw problem(400, "Введите SSH-хост Jupyter.");
+      const tunnel = direct ? openDirectJupyter(input) : await openJupyterTunnel(input);
       try {
         const response = specs.safeParse(await tunnel.json("api/kernelspecs"));
         if (!response.success)
@@ -246,14 +254,15 @@ export class JupyterService {
             displayName: entry.spec.display_name,
           }));
         const id = randomUUID();
-        // Scope aliases to one project, SSH endpoint, base URL and Jupyter identity.
+        // Scope aliases to one project, transport endpoint, base URL and Jupyter identity.
         const fileScope = createHmac("sha256", this.scopeKey)
           .update(JSON.stringify([tunnel.serverKey, input.token ?? ""]))
           .digest("hex");
         this.store?.work.registerNotebookConnection(id, fileScope);
         this.connections.set(id, {
           profileScope,
-          sshHost: input.sshHost,
+          transport: direct ? "direct" : "ssh",
+          host,
           fileScope,
           tunnel,
           specs: kernels,
@@ -276,7 +285,7 @@ export class JupyterService {
   listConnections() {
     return Array.from(this.connections, ([id, item]) => ({
       id,
-      sshHost: item.sshHost,
+      ...(item.transport === "direct" ? { transport: "direct" as const, host: item.host } : { sshHost: item.host }),
       kernels: item.specs,
     }));
   }
@@ -299,6 +308,8 @@ export class JupyterService {
   async disconnect(id: string) {
     const item = this.connections.get(id);
     if (!item) return;
+    for (const row of item.receipts.values())
+      if (!row.done && row.execution) this.notifyAgentExecution(row.execution);
     this.connections.delete(id);
     for (const kernel of item.kernels.values()) kernel.lifetime.abort(problem(409, "Подключение Jupyter закрыто."));
     this.store?.work.releaseNotebookConnection(id);
@@ -506,7 +517,7 @@ export class JupyterService {
       return await searchRemoteNotebooks(
         item.tunnel,
         connectionId,
-        item.sshHost,
+        item.host,
         query,
         path,
         excludePath,
@@ -759,6 +770,7 @@ export class JupyterService {
     code: string,
     chatId?: string,
     signal?: AbortSignal,
+    progress?: (message: string) => void,
   ) {
     const { item, kernel } = this.kernel(connectionId, id, chatId);
     assertKernelReady(kernel);
@@ -767,6 +779,7 @@ export class JupyterService {
       throw problem(409, "Дождитесь завершения текущей ячейки.");
     const execution = { controller: new AbortController(), sent: false, browserMutationId: kernel.browser.currentId() };
     const session = kernel.session;
+    const lifetime = kernel.lifetime.signal;
     kernel.execution = execution;
     cancelEditorRequests(kernel);
     const runSignal = execution.controller.signal;
@@ -780,7 +793,9 @@ export class JupyterService {
         kernel.needsReady,
         () => {
           execution.sent = true;
+          progress?.("execute_request");
         },
+        progress,
       ).then(
         (result) => ({ ok: true as const, result }),
         (error: unknown) => ({ ok: false as const, error }),
@@ -788,8 +803,12 @@ export class JupyterService {
       // Discard the old process's reply only after Jupyter confirms a restart or shutdown.
       if (kernel.control) await kernel.control.catch(() => {});
       if (kernel.closing) await kernel.closing.catch(() => {});
-      if (kernel.session !== session)
-        throw problem(409, "Сеанс выполнения ядра завершён.");
+      if (kernel.session !== session || lifetime.aborted) {
+        const cause = lifetime.reason instanceof Error ? lifetime.reason.message : "Сеанс ядра завершён.";
+        throw problem(409, cause + (execution.sent
+          ? " Код был отправлен в ядро. Miracle не сохранил результат этого запуска. Проверьте состояние данных перед повторным выполнением."
+          : " Код ячейки не был отправлен."), "JUPYTER_KERNEL_SESSION_ENDED");
+      }
       if (!outcome.ok) {
         if (
           execution.sent &&
@@ -867,7 +886,7 @@ export class JupyterService {
       );
       if (!result.success || result.data.id !== id)
         throw problem(422, "Jupyter не подтвердил перезапуск выбранного ядра.");
-      kernel.lifetime.abort(problem(409, "Ядро перезапущено. Запустите ячейку повторно."));
+      kernel.lifetime.abort(problem(409, "Ядро перезапущено."));
       kernel.lifetime = new AbortController();
       kernel.session = randomUUID();
       kernel.needsReady = true;
@@ -910,12 +929,51 @@ export class JupyterService {
       kernel.closing = undefined;
     }
   }
+  agentCellExecutions(connectionId: string, path: string) {
+    const scope = this.notebookFileScope(connectionId);
+    return [...this.connections.values()].filter(item => item.fileScope === scope)
+      .flatMap(item => [...item.receipts.values()])
+      .flatMap(row => !row.done && row.execution?.path === path
+        ? [{ cellId: row.execution.cellId, status: row.execution.status }] : []);
+  }
+
+  notifyAgentExecution(state: AgentCellExecutionState) {
+    const scope = this.connections.get(state.connectionId)?.fileScope;
+    if (!scope) return;
+    for (const [id, item] of this.connections)
+      if (item.fileScope === scope) this.store?.publish("jupyter.execution", id, { path: state.path, agent: true });
+  }
+
+  async agentExecutionStatus(connectionId: string, chatId: string, path: string, mutationId: string, waitMs: number) {
+    if (!this.connections.has(connectionId))
+      throw problem(404, "Подключение Jupyter закрыто. Статус запуска недоступен. Подключитесь заново и проверьте сохранённый результат ячейки перед повторным запуском.", "JUPYTER_CONNECTION_CLOSED");
+    const row = this.connection(connectionId).receipts.get(JSON.stringify([chatId, mutationId]));
+    if (!row?.execution || row.execution.path !== path)
+      throw problem(404, "Запуск ячейки не найден. Проверьте подключение и mutationId.");
+    return this.waitForAgentExecution(row.promise, row.execution, waitMs);
+  }
+
+  private async waitForAgentExecution(promise: Promise<unknown>, state: AgentCellExecutionState, waitMs: number) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([promise, new Promise(resolve => {
+        timer = setTimeout(() => resolve({
+          ...state, elapsedMs: Date.now() - state.startedAt, silentMs: Date.now() - state.lastActivityAt,
+          nextAction: state.phase === "waiting"
+            ? "Inspect notebook claims if the queue persists. Poll jupyter_execution_status with the same connectionId, path, mutationId and waitMs=10000."
+            : "Poll jupyter_execution_status with the same connectionId, path, mutationId and waitMs=10000. Silence alone does not establish a hang. Use jupyter_interrupt_kernel only if interruption is intended.",
+        }), waitMs);
+      })]);
+    } finally { clearTimeout(timer); }
+  }
+
   async mutateOnce(
     connectionId: string,
     chatId: string,
     mutationId: string,
     serialized: string,
     perform: () => Promise<unknown>,
+    execution?: AgentCellExecutionState,
   ) {
     // Successful and failed mutations are remembered only while their authorized tunnel exists.
     const entries = this.connection(connectionId).receipts;
@@ -925,7 +983,7 @@ export class JupyterService {
     if (previous) {
       if (previous.hash !== hash)
         throw problem(409, "mutationId уже использован для другой операции.");
-      return previous.promise;
+      return previous.execution ? this.waitForAgentExecution(previous.promise, previous.execution, 5000) : previous.promise;
     }
     if (entries.size >= 256) {
       const oldest = Array.from(entries).find(([, e]) => e.done);
@@ -936,15 +994,20 @@ export class JupyterService {
     const receipt: MutationReceipt = {
       chatId,
       hash,
+      execution,
       promise: perform(),
       done: false,
     };
     entries.set(key, receipt);
-    try {
-      return await receipt.promise;
-    } finally {
+    receipt.promise = receipt.promise.finally(() => {
       receipt.done = true;
+      if (execution) this.notifyAgentExecution(execution);
+    });
+    if (execution) {
+      this.notifyAgentExecution(execution);
+      return this.waitForAgentExecution(receipt.promise, execution, 5000);
     }
+    return receipt.promise;
   }
   async closeChat(chatId: string) {
     await Promise.all(

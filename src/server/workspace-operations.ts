@@ -1,3 +1,4 @@
+import { getDefaultPresentationGrid } from "./presentation-grid-settings.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
@@ -42,7 +43,6 @@ import type { AgentWorkTarget } from "../shared/agent-work.js";
 import {
   boardKind,
   emptyPresentationDocument,
-  DEFAULT_PRESENTATION_GRID,
   PRESENTATION_MAX_SLIDES,
 } from "../shared/presentation.js";
 import {
@@ -615,7 +615,7 @@ export class WorkspaceOperations {
       b.mutationId || randomUUID(),
       request,
       () => {
-        const initial = request.document ?? emptyPresentationDocument();
+        const initial = request.document ?? emptyPresentationDocument(getDefaultPresentationGrid(this.db));
         const document = this.writeBoardDocument(
           boardDocumentSchema.parse({
             ...initial,
@@ -964,7 +964,7 @@ export class WorkspaceOperations {
               "layout",
               z.enum(PRESENTATION_LAYOUTS).optional(),
             );
-            slide.grid ??= { ...DEFAULT_PRESENTATION_GRID };
+            slide.grid ??= getDefaultPresentationGrid(this.db);
             append(list, slide, index);
             if (layout)
               document.nodes.push(...createPresentationLayout(layout, slide));

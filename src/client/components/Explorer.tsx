@@ -6,7 +6,6 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type ReactNode,
 } from "react";
 import {
   ArrowClockwise,
@@ -26,10 +25,11 @@ import {
 } from "../../shared/search-relevance";
 import { searchSnippet } from "../../shared/workspace-search";
 import { ErrorBox, IconButton } from "./UI";
+import { ConnectionIcon, connectionTypeNames } from "./ConnectionIcon";
 import type { MetadataStore } from "../metadata-store";
 import SourceSchemaTree, { type ExplorerSourceView } from "./SourceSchemaTree";
 import SearchHighlight from "./SearchHighlight";
-import ProjectFileTree, { type ProjectDocumentOpener, type ProjectFileTreeView } from "./ProjectFileTree";
+import ProjectFileTree, { type ProjectDocumentOpener, type ProjectFileTreeView, type RemoteFileTreeRenderer } from "./ProjectFileTree";
 import { duckDBExportFolder } from "../../shared/query-exports";
 import { LOCAL_DUCKDB_ID } from "../../shared/local-duckdb";
 import type { ProjectTextFile } from "../../shared/project-files";
@@ -82,7 +82,7 @@ export default function Explorer({
   onOpenFile?: (file: ProjectTextFile, append?: boolean) => void;
   onOpenFileBeside?: (file: ProjectTextFile) => void;
   revealNotebookMount?: number;
-  remoteFiles?: (filter: string, level: number) => ReactNode;
+  remoteFiles?: RemoteFileTreeRenderer;
   onMoveFile?: ProjectFileMover;
   onDeleteFile?: ProjectFileDeleter;
   fileRevision?: number;
@@ -277,11 +277,11 @@ export default function Explorer({
                 title={
                   c.id === LOCAL_DUCKDB_ID
                     ? c.name
-                    : `${c.name} · ${c.engine === "clickhouse" ? "ClickHouse" : "Trino"}`
+                    : `${c.name} · ${connectionTypeNames[c.engine]}`
                 }
                 onClick={() => onConnectionChange(c.id)}
               >
-                <Database size={16} aria-hidden="true" />
+                <ConnectionIcon engine={c.engine} />
                 <span className="connection-tree-name">
                   <SearchHighlight text={c.name} query={filter} />
                 </span>

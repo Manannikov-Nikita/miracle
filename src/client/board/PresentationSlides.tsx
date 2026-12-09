@@ -1,5 +1,6 @@
 import {
   type DragEvent,
+  type ReactNode,
   useEffect,
   useId,
   useLayoutEffect,
@@ -106,6 +107,7 @@ interface Props {
   structureEditable: boolean;
   metadataEditable: boolean;
   deletionEditable: boolean;
+  presentationActions?: ReactNode;
   work?: AgentEntityWork;
   onSelect(id: string): void;
   onAdd(layout?: PresentationLayout): void;
@@ -135,6 +137,7 @@ export default function PresentationSlides({
   structureEditable,
   metadataEditable,
   deletionEditable,
+  presentationActions,
   work,
   onSelect,
   onAdd,
@@ -389,8 +392,8 @@ export default function PresentationSlides({
 
   return (
     <nav className="presentation-slides" aria-label="Слайды презентации">
-      <div className="presentation-slide-tools">
-        <span>Слайды</span>
+      <div className="presentation-slide-tools" role="group" aria-label="Команды презентации">
+        {presentationActions}
         <AgentWorkIndicator work={work} compact />
         <PresentationGridSettings
           key={selected.id}

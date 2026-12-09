@@ -482,6 +482,7 @@ describe("independent workspace panes on desktop", () => {
     const saved: {
       id: string;
       name: string;
+      transport: "ssh";
       sshHost: string;
       baseUrl: string;
       hasToken: boolean;
@@ -534,6 +535,7 @@ describe("independent workspace panes on desktop", () => {
       {
         id: "profile",
         name: "Python",
+        transport: "ssh",
         sshHost: "lab",
         baseUrl: "http://127.0.0.1:8888/",
         hasToken: true,
@@ -562,7 +564,7 @@ describe("independent workspace panes on desktop", () => {
     await click("Подключения");
     await act(async () =>
       document
-        .querySelector<HTMLButtonElement>('[aria-label="Подключить Python"]')!
+        .querySelector<HTMLButtonElement>('[aria-label="Открыть Python"]')!
         .click(),
     );
     await settle();
@@ -653,7 +655,7 @@ describe("independent workspace panes on desktop", () => {
     await act(async () =>
       document
         .querySelector<HTMLButtonElement>(
-          '[aria-label="Подключить QA Jupyter"]',
+          '[aria-label="Открыть QA Jupyter"]',
         )!
         .click(),
     );

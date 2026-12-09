@@ -1,27 +1,20 @@
 import { isBoardChartCard } from "../../shared/board-card-heading";
-import {
-  boardKind,
-  emptyPresentationDocument,
-} from "../../shared/presentation";
+import { boardKind } from "../../shared/presentation";
 import type { Board, BoardDocument, BoardKind } from "../../shared/types";
-import { api } from "../api";
 import { emptyDocument } from "./model";
-
-export function initialCanvasDocument(kind: BoardKind): BoardDocument {
-  return kind === "board" ? emptyDocument() : emptyPresentationDocument();
-}
+import { api } from "../api";
 
 export async function createCanvasDocument(
   kind: BoardKind,
   name: string,
-  document = initialCanvasDocument(kind),
+  document: BoardDocument | undefined = kind === "board" ? emptyDocument() : undefined,
   mutationId?: string,
 ): Promise<Board> {
   const created = await api<Board>("/api/boards", {
     method: "POST",
     body: JSON.stringify({
       name,
-      document: {
+      document: document && {
         ...document,
         // UI-created charts already have a frame. Preserve the displayed
         // dimensions of legacy charts when saving a draft or pasting as a new board.

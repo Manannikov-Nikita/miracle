@@ -4,15 +4,15 @@ import { z } from "zod";
 import type { JupyterProfile } from "../shared/jupyter.js";
 import type { Database } from "./db.js";
 import type { JupyterService } from "./jupyter-service.js";
-import { connectionInput, jupyterBaseUrl } from "./jupyter-ssh.js";
+import { connectionFields, normalizeJupyterConnection } from "./jupyter-ssh.js";
 import { problem } from "./project-store.js";
 import type { SecretBox } from "./secrets.js";
 
 const prefix = "jupyter-profile:";
-const input = connectionInput.extend({
+const input = connectionFields.extend({
   name: z.string().trim().min(1).max(120),
 });
-const savedProfile = input.extend({ profileScope: z.uuid().optional() });
+const savedProfile = input.extend({ profileScope: z.uuid().optional(), canonicalBaseUrl: z.literal(true).optional() });
 type SavedProfile = z.infer<typeof savedProfile>;
 
 function publicProfile(
@@ -31,25 +31,26 @@ export function registerJupyterProfiles(
 ) {
   const root = "/api/jupyter/profiles";
   const item = root + "/:id";
+  function decode(value: string): SavedProfile {
+    const { canonicalBaseUrl, ...profile } = savedProfile.parse(JSON.parse(box.decrypt(value)));
+    return normalizeJupyterConnection(profile, canonicalBaseUrl === true);
+  }
   function read(id: string): SavedProfile {
     const row = db.query("SELECT value FROM app_settings WHERE key=?1", [
       prefix + id,
     ]).rows[0];
     if (!row) throw problem(404, "Подключение Jupyter не найдено.");
-    return savedProfile.parse(JSON.parse(box.decrypt(row.value)));
+    return decode(row.value);
   }
   function save(profile: z.infer<typeof input>, id: string, previous?: SavedProfile) {
-    const url = jupyterBaseUrl(profile.baseUrl).href;
+    const unchangedAddress = previous && previous.baseUrl === profile.baseUrl &&
+      (previous.transport ?? "ssh") === (profile.transport ?? "ssh");
+    profile = normalizeJupyterConnection(profile, unchangedAddress);
     let profileScope: string | undefined;
     if (previous) {
-      let previousUrl: string | undefined;
-      try {
-        previousUrl = jupyterBaseUrl(previous.baseUrl).href;
-      } catch {
-        // An invalid legacy URL cannot establish the same destination.
-      }
-      const sameServer = profile.sshHost === previous.sshHost &&
-        profile.sshPort === previous.sshPort && url === previousUrl;
+      const sameServer = (profile.transport ?? "ssh") === (previous.transport ?? "ssh") &&
+        profile.sshHost === previous.sshHost &&
+        profile.sshPort === previous.sshPort && profile.baseUrl === previous.baseUrl;
       if (previous.token && profile.token === undefined) {
         if (!sameServer)
           throw problem(400, "Для нового адреса введите токен или удалите сохранённый.");
@@ -58,7 +59,7 @@ export function registerJupyterProfiles(
       if (sameServer && (profile.token ?? "") === (previous.token ?? ""))
         profileScope = previous.profileScope ?? id;
     }
-    const value = box.encrypt(JSON.stringify({ ...profile, profileScope: profileScope ?? randomUUID() }));
+    const value = box.encrypt(JSON.stringify({ ...profile, canonicalBaseUrl: true, profileScope: profileScope ?? randomUUID() }));
     db.query(
       previous
         ? "UPDATE app_settings SET value=?2 WHERE key=?1"
@@ -81,7 +82,7 @@ export function registerJupyterProfiles(
       .rows.map((row) =>
         publicProfile(
           row.key.slice(prefix.length),
-          savedProfile.parse(JSON.parse(box.decrypt(row.value))),
+          decode(row.value),
         ),
       );
   });

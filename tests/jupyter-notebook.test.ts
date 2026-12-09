@@ -2,6 +2,8 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
+import { NotebookSaveStatus } from "../src/client/jupyter/NotebookKernelToolbar";
+import { saveAutosaveInterval } from "../src/client/autosave-preferences";
 import { NotebookOutputs } from "../src/client/jupyter/NotebookOutputs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useJupyterNotebook } from "../src/client/jupyter/useJupyterNotebook";
@@ -12,9 +14,10 @@ import {
 import { JupyterProjectSync } from "../src/client/jupyter/JupyterProjectSync";
 import type { JupyterExecution, JupyterNotebook } from "../src/shared/jupyter";
 
-const call = vi.hoisted(() => vi.fn());
+const { call, agentRuns } = vi.hoisted(() => ({ call: vi.fn(), agentRuns: vi.fn() }));
 vi.mock("../src/client/api", async () => ({
-  api: (await import("./jupyter-execution-fixture")).storedExecutions(call),
+  api: (await import("./jupyter-execution-fixture")).storedExecutions((url, init) =>
+    url.includes("/agent-executions?") ? agentRuns(url) : call(url, init)),
 }));
 
 const base = "/api/jupyter/connections/c1";
@@ -87,14 +90,18 @@ describe("remote notebook lifecycle", () => {
   }
   beforeEach(async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    // Use this jsdom window's Storage even when Node exposes its own global localStorage.
+    vi.stubGlobal("localStorage", window.sessionStorage);
     vi.spyOn(window, "confirm").mockReturnValue(true);
     call.mockReset().mockResolvedValue({ ok: true });
+    agentRuns.mockReset().mockResolvedValue([]);
     project = new ProjectSync();
     root = createRoot(document.createElement("div"));
     await act(async () => root.render(createElement(Probe)));
   });
   afterEach(async () => {
     await act(async () => root.unmount());
+    window.localStorage.removeItem("miracle.autosave.notebooks");
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -146,6 +153,17 @@ describe("remote notebook lifecycle", () => {
   function executionStatus(mutationId: string, status: string) {
     project.emit({ id: 2, type: "jupyter.execution", entityId: "c1", data: { mutationId, kernelId: "sales", status } });
   }
+
+  it("loads an agent execution already in progress on open and clears it on a completion event", async () => {
+    agentRuns.mockResolvedValueOnce([{ cellId: "data", status: "running" }]);
+    await open();
+    expect(state.agentRuns).toEqual([{ cellId: "data", status: "running" }]);
+    expect(agentRuns).toHaveBeenCalledWith(base + "/agent-executions?path=data%2Fsales.ipynb");
+    await act(async () => project.emit({
+      id: 2, type: "jupyter.execution", entityId: "c1", data: { path: model.path, agent: true },
+    }));
+    expect(state.agentRuns).toEqual([]);
+  });
 
   it("queues a claimed cell by ID and runs its sibling, then shows the result from the source saved by the agent", async () => {
     await open(batchNotebook);
@@ -260,7 +278,7 @@ describe("remote notebook lifecycle", () => {
     expect(requests[3].mutationId).not.toBe(requests[0].mutationId);
   });
 
-  it("debounces editing, keeps the editor writable during a PUT and serializes repeated Save commands", async () => {
+  it("saves at the interval, keeps the editor writable during a PUT and serializes repeated Save commands", async () => {
     await open();
     vi.useFakeTimers();
     const first = deferred<{ lastModified: string }>(),
@@ -272,10 +290,10 @@ describe("remote notebook lifecycle", () => {
     await act(async () => state.editCell(0, "part"));
     await act(async () => vi.advanceTimersByTimeAsync(500));
     await act(async () => state.editCell(0, "first draft"));
-    await act(async () => vi.advanceTimersByTimeAsync(500));
+    await act(async () => vi.advanceTimersByTimeAsync(9_499));
     expect(call).not.toHaveBeenCalled();
     expect(state.saveStatus).toBe("pending");
-    await act(async () => vi.advanceTimersByTimeAsync(500));
+    await act(async () => vi.advanceTimersByTimeAsync(1));
     expect(state.saveStatus).toBe("saving");
     expect(state.busy).toBe("");
     expect(call).toHaveBeenCalledTimes(1);
@@ -359,7 +377,7 @@ describe("remote notebook lifecycle", () => {
       expect(state.canSave).toBe(true);
       await act(async () => {
         if (mode === "explicit") expect(await state.save()).toBe(true);
-        else await vi.advanceTimersByTimeAsync(1_500);
+        else await vi.advanceTimersByTimeAsync(10_500);
       });
       expect(writes).toBe(0);
       expect(stored.cells[1]).toMatchObject({
@@ -379,7 +397,7 @@ describe("remote notebook lifecycle", () => {
         pending.resolve({ status: "error", executionCount: 2, outputs });
         expect(await run).toBe(false);
       });
-      await act(async () => vi.advanceTimersByTimeAsync(1_500));
+      await act(async () => vi.advanceTimersByTimeAsync(10_500));
       expect(writes).toBe(0);
       expect(state.errorKind).toBe("runAll");
       expect(state.saveStatus).toBe("saved");
@@ -421,7 +439,7 @@ describe("remote notebook lifecycle", () => {
       )
       .mockResolvedValue(remote);
     await act(async () => state.editCell(0, "draft"));
-    await act(async () => vi.advanceTimersByTimeAsync(2_000));
+    await act(async () => vi.advanceTimersByTimeAsync(12_000));
     expect(state.document?.content.cells[0].source).toBe("draft");
     expect(state.saveStatus).toBe("error");
     expect(state.canSave).toBe(false);
@@ -444,28 +462,55 @@ describe("remote notebook lifecycle", () => {
     await open();
     vi.useFakeTimers();
     call.mockClear().mockResolvedValue({ lastModified: "next" });
-    for (let i = 0; i < 22; i++) {
+    for (let i = 0; i < 7; i++) {
       await act(async () => state.editCell(0, "typing " + i));
-      await act(async () => vi.advanceTimersByTimeAsync(400));
+      await act(async () => vi.advanceTimersByTimeAsync(4_000));
     }
     expect(
       call.mock.calls.filter(([, init]) => init?.method === "PUT"),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
     await act(async () => {
       expect(await state.closeNotebook()).toBe(true);
     });
-    await act(async () => vi.advanceTimersByTimeAsync(2_000));
+    await act(async () => vi.advanceTimersByTimeAsync(12_000));
     expect(
       call.mock.calls.filter(([, init]) => init?.method === "PUT"),
-    ).toHaveLength(2);
+    ).toHaveLength(3);
     expect(
       JSON.parse(String(call.mock.lastCall?.[1]?.body)).content.cells[0].source,
-    ).toBe("typing 21");
+    ).toBe("typing 6");
     expect(window.confirm).not.toHaveBeenCalled();
   });
 
-  it("flushes edits made while closing waits for a previous save, and keeps the tab on a refused discard", async () => {
+  it("changes the interval on an open dirty notebook and retains the draft in manual mode", async () => {
     await open();
+    vi.useFakeTimers();
+    call.mockClear().mockResolvedValue({ lastModified: "saved" });
+    await act(async () => state.editCell(0, "first"));
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    await act(async () => { saveAutosaveInterval("notebooks", null); });
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(call).not.toHaveBeenCalled();
+    expect(state.dirty).toBe(true);
+    const status = renderToStaticMarkup(createElement(NotebookSaveStatus, { workspace: state }));
+    expect(status).toContain("Есть несохранённые изменения");
+    expect(status).toContain("Автосохранение выключено");
+    const unload = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(unload);
+    expect(unload.defaultPrevented).toBe(true);
+    await act(async () => { saveAutosaveInterval("notebooks", 5_000); });
+    await act(async () => vi.advanceTimersByTimeAsync(4_999));
+    await act(async () => state.editCell(0, "latest"));
+    expect(call).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(call.mock.lastCall?.[1]?.body)).content.cells[0].source).toBe("latest");
+    expect(state.dirty).toBe(false);
+  });
+
+  it("flushes manual edits made while closing waits for a previous save, and keeps the tab on a refused discard", async () => {
+    await open();
+    await act(async () => { saveAutosaveInterval("notebooks", null); });
     const first = deferred<{ lastModified: string }>();
     call
       .mockClear()
@@ -521,7 +566,7 @@ describe("remote notebook lifecycle", () => {
     });
     expect(state.saveStatus).toBe("pending");
     expect(state.document?.content.cells[0].source).toBe("newer");
-    await act(async () => vi.advanceTimersByTimeAsync(1_500));
+    await act(async () => vi.advanceTimersByTimeAsync(10_500));
     expect(
       JSON.parse(String(call.mock.lastCall?.[1]?.body)).expectedLastModified,
     ).toBe("committed");
@@ -560,7 +605,7 @@ describe("remote notebook lifecycle", () => {
     });
     expect(state.saveStatus).toBe("pending");
     expect(state.document?.content.cells[0].source).toBe("B");
-    await act(async () => vi.advanceTimersByTimeAsync(1_500));
+    await act(async () => vi.advanceTimersByTimeAsync(10_500));
     const puts = call.mock.calls.filter(([, init]) => init?.method === "PUT");
     expect(
       puts.map(([, init]) => {
@@ -585,7 +630,7 @@ describe("remote notebook lifecycle", () => {
       .mockReturnValueOnce(first.promise)
       .mockResolvedValueOnce({ lastModified: "t3" });
     await act(async () => state.editCell(0, "A"));
-    await act(async () => vi.advanceTimersByTimeAsync(1_500));
+    await act(async () => vi.advanceTimersByTimeAsync(10_500));
     const send = vi.fn(async (revision: string) => {
       await patched.promise;
       const change = {
@@ -644,7 +689,7 @@ describe("remote notebook lifecycle", () => {
     await act(async () =>
       project.emit({ id: 2, type: "agent.work", data: { locks: [] } }),
     );
-    await act(async () => vi.advanceTimersByTimeAsync(1_500));
+    await act(async () => vi.advanceTimersByTimeAsync(10_500));
     expect(
       call.mock.calls.map(([url, opts]) => [url, opts?.method ?? "GET"]),
     ).toEqual([

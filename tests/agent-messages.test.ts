@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { AgentMessage, AgentTurn } from "../src/shared/agents";
-import AgentMessages from "../src/client/agents/AgentMessages";
+import AgentMessages, { AgentPendingInteractions } from "../src/client/agents/AgentMessages";
 import type { AgentChatState } from "../src/client/agents/useAgentChat";
 import { openAgentObjectLink } from "../src/client/agents/AgentWindowBridge";
 
@@ -39,6 +39,7 @@ const turn = (status: AgentTurn["status"]): AgentTurn => ({
 describe("agent transcript", () => {
   let host: HTMLDivElement, root: Root;
   const approve = vi.fn(async () => {});
+  const answerQuestion = vi.fn(async () => {});
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     host = document.createElement("div");
@@ -59,6 +60,7 @@ describe("agent transcript", () => {
     resolvedApprovals = new Map<string, "allow" | "deny">(),
   ) => {
     const state = {
+      selected: "chat",
       conversation: {
         chat: {
           id: "chat",
@@ -73,8 +75,12 @@ describe("agent transcript", () => {
       resolvedApprovals,
       busy: false,
       approve,
+      answerQuestion,
     } as unknown as AgentChatState;
-    await act(async () => root.render(createElement(AgentMessages, { state })));
+    await act(async () => root.render([
+      createElement("div", { key: "log", role: "log" }, createElement(AgentMessages, { state })),
+      createElement(AgentPendingInteractions, { key: "pending", state }),
+    ]));
   };
 
   it("only parses changed Markdown when the composer rerenders or an answer streams", async () => {
@@ -367,9 +373,8 @@ describe("agent transcript", () => {
     )!;
     expect(allow).toBeDefined();
     expect(allow.closest(".agent-message.approval")).not.toBeNull();
-    expect(allow.closest(".agent-message.approval")!.nextElementSibling).toBe(
-      host.querySelector(".agent-activity-summary"),
-    );
+    expect(allow.closest(".agent-pending-interactions")).not.toBeNull();
+    expect(host.querySelector('[role="log"] article.approval')).toBeNull();
     await act(async () => allow.click());
     expect(approve).toHaveBeenCalledWith("approve-1", "allow");
     await render(
@@ -394,7 +399,7 @@ describe("agent transcript", () => {
     ).toBe(false);
   });
 
-  it("keeps a new permission request collapsed below the answer while its decisions remain available", async () => {
+  it("keeps permission details collapsed in the pending region while its decisions remain available", async () => {
     const permission = message("approval", "approval", "Run a local command?", {
       approvalId: "approve-1",
       command: "npm run build",
@@ -405,7 +410,8 @@ describe("agent transcript", () => {
     );
     const answer = host.querySelector("article.assistant")!;
     const approval = host.querySelector("article.approval")!;
-    expect(answer.nextElementSibling).toBe(approval);
+    expect(answer.closest('[role="log"]')).not.toBeNull();
+    expect(approval.closest(".agent-pending-interactions")).not.toBeNull();
     const disclosure = approval.querySelector<HTMLButtonElement>(
       'button[aria-expanded="false"]',
     )!;
@@ -430,6 +436,47 @@ describe("agent transcript", () => {
     expect(approval.querySelector(".agent-markdown")).toBeNull();
     await act(async () => deny.click());
     expect(approve).toHaveBeenCalledWith("approve-1", "deny");
+  });
+
+  it("keeps open questions and walkthroughs in the pending region and returns their receipts to the transcript", async () => {
+    const request = {
+      id: "request",
+      status: "pending",
+      questions: [{
+        id: "topic",
+        header: "Тема",
+        question: "Какую тему выбрать?",
+        options: [{ label: "Цены" }],
+      }],
+    };
+    const walkthrough = {
+      revision: 0,
+      index: 0,
+      status: "active",
+      viewId: "another-page",
+      steps: [{ target: { windowId: "board" }, text: "Первый график" }],
+    };
+    await render([
+      message("question", "question", "", { question: request }),
+      message("walkthrough", "walkthrough", "", { walkthrough }),
+    ], "waiting");
+    const pending = host.querySelector(".agent-pending-interactions")!;
+    const log = host.querySelector('[role="log"]')!;
+    expect(pending.querySelectorAll("article.pending")).toHaveLength(2);
+    expect(log.querySelectorAll(".agent-question")).toHaveLength(0);
+    await act(async () => pending.querySelector<HTMLInputElement>('input[type="radio"]')!.click());
+    await act(async () => pending.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+    expect(answerQuestion).toHaveBeenCalledOnce();
+    expect(answerQuestion).toHaveBeenCalledWith("request", { topic: ["Цены"] });
+
+    await render([
+      message("question", "question", "", { question: { ...request, status: "answered", answers: { topic: ["Цены"] } } }),
+      message("walkthrough", "walkthrough", "", { walkthrough: { ...walkthrough, status: "completed" } }),
+    ], "completed");
+    expect(host.querySelector(".agent-pending-interactions")).toBeNull();
+    expect(log.querySelectorAll("article.resolved")).toHaveLength(2);
+    expect(log.textContent).toContain("Цены");
+    expect(log.textContent).toContain("Показ завершён");
   });
 
   it("identifies automatic approvals and keeps historical requests collapsed and non-actionable", async () => {

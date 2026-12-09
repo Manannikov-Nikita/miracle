@@ -238,6 +238,7 @@ it("discovers authorized notebook actions while keeping SSH setup in the browser
       ["jupyter_edit_cell", false],
       ["jupyter_manage_cell", false],
       ["jupyter_run_cell", false],
+      ["jupyter_execution_status", true],
       ["jupyter_complete", false],
       ["jupyter_close_kernel", false],
       ["jupyter_interrupt_kernel", false],
@@ -561,7 +562,9 @@ it.runIf(
         expectedLastModified: edited.lastModified,
         mutationId: randomUUID(),
       };
-      const executed = await agent.mcp("jupyter_run_cell", run);
+      let executed = await agent.mcp("jupyter_run_cell", run);
+      while (executed.status === "running" || executed.status === "queued")
+        executed = await agent.mcp("jupyter_execution_status", { ...ref, mutationId: run.mutationId, waitMs: 10000 });
       expect(executed.status).toBe("ok");
       expect(executed.cell.outputs[0].mimeTypes).toContain("text/html");
       expect(await agent.mcp("jupyter_run_cell", run)).toEqual(executed);
@@ -1449,14 +1452,15 @@ it("rejects foreign capabilities and origins, enforces read-only SQL and cancels
   };
   const owned = await agent.mcp("run_query", source);
   expect((await agent.mcp("run_query", source)).id).toBe(owned.id);
+  const manualSource = { ...source, mutationId: randomUUID() };
   const manual = await s.request("POST", "/api/query-runs", {
-    connectionId: connection.id,
-    sql: "SELECT sleepEachRow(1)",
+    ...manualSource,
     chatId: agent.chat.id,
     turnId: agent.turn.id,
     agentChatId: agent.chat.id,
     agentTurnId: agent.turn.id,
   });
+  expect((await agent.mcp("run_query", manualSource)).id).toBe(manual.id);
   expect(
     await s.request("GET", `/api/chats/${agent.chat.id}/sql-activity`),
   ).toMatchObject({
@@ -1613,7 +1617,7 @@ it("retains agent date-batch ownership and actual progress after turn completion
   ).toHaveLength(1);
 });
 
-it("keeps SQL active after the agent finishes without attributing replayed manual runs", async () => {
+it("continues the same chat turn after its SQL finishes without attributing replayed manual runs", async () => {
   const s = await open();
   let pending: ServerResponse | undefined;
   const { connection } = await addEngine(s, (sql, response) => {
@@ -1651,10 +1655,6 @@ it("keeps SQL active after the agent finishes without attributing replayed manua
   };
   const owned = await agent.mcp("run_query", source);
   s.release();
-  await until(
-    () => s.request("GET", `/api/chats/${agent.chat.id}`),
-    (chat) => chat.turns[0].status === "completed",
-  );
   const active = await s.request(
     "GET",
     `/api/chats/${agent.chat.id}/sql-activity`,
@@ -1681,6 +1681,12 @@ it("keeps SQL active after the agent finishes without attributing replayed manua
     status: "completed",
     turnId: agent.turn.id,
   });
+  const finalChat = await until(
+    () => s.request("GET", `/api/chats/${agent.chat.id}`),
+    (chat) => chat.turns[0].status === "completed",
+  );
+  expect(finalChat.turns).toHaveLength(1);
+  expect(finalChat.messages.filter((message: { role: string }) => message.role === "user")).toHaveLength(1);
   expect(completed.runs[0].finishedAt).toBeDefined();
 });
 

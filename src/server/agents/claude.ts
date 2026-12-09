@@ -1,3 +1,4 @@
+import { NativeBackgroundJobs } from "./background-work.js";
 import type { AgentAdapterOptions, AgentProcess } from "./adapter.js";
 import { randomUUID } from "node:crypto";
 import type { AgentSubagent } from "../../shared/agent-interactions.js";
@@ -108,6 +109,11 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
   const emit = (event: Parameters<AgentAdapterOptions["onEvent"]>[0]) =>
     options.onEvent(sanitizeAgentValue(event, secrets));
   let textEmitted = false;
+  const background = new NativeBackgroundJobs();
+  // Claude automatically starts another model turn on task_notification while stdin is open.
+  // A read/poll identifies work whose result the model is actively collecting.
+  const shellTasks = new Map<string, { output?: string; polled: boolean }>();
+  let notificationQueued = false;
   let sessionId: string | undefined,
     settled = false,
     cancelled = false,
@@ -275,6 +281,7 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
     }
     if (contextRequestId) return;
     if (!isChild && message.type === "system" && message.subtype === "init") {
+      notificationQueued = false;
       currentModel = contextModel(message.model) ?? currentModel;
       const version =
         typeof message.claude_code_version === "string" &&
@@ -327,6 +334,20 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
       typeof message.task_id === "string" &&
       message.ambient !== true
     ) {
+      if (
+        !isChild &&
+        message.subtype === "task_started" &&
+        message.task_type === "local_bash"
+      ) {
+        background.update(message.task_id, true);
+        if (!shellTasks.has(message.task_id))
+          shellTasks.set(message.task_id, { polled: false });
+      }
+      if (!isChild && message.subtype === "task_notification") {
+        if (shellTasks.get(message.task_id)?.polled) notificationQueued = true;
+        shellTasks.delete(message.task_id);
+        background.update(message.task_id, false);
+      }
       const previous = subagents.get(message.task_id);
       if (
         message.subtype === "task_started" &&
@@ -472,6 +493,12 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
         const tool = tools.get(block.tool_use_id);
         if (block.type === "tool_result" && tool && !tool.completed) {
           tool.completed = true;
+          if (tool.name === "Bash") {
+            const result = message.tool_use_result;
+            const task = shellTasks.get(result?.backgroundTaskId);
+            if (task && typeof result.backgroundOutputPath === "string")
+              task.output = result.backgroundOutputPath;
+          }
           // Only text content belongs in the activity summary. Image/document
           // payloads and arbitrary tool result objects must not enter the log.
           const text =
@@ -561,6 +588,16 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
           !tools.has(block.id)
         ) {
           const name = block.name.slice(0, 512);
+          if (name === "TaskOutput") {
+            const task = shellTasks.get(block.input?.task_id);
+            if (task) task.polled = true;
+          } else if (
+            name === "Read" &&
+            typeof block.input?.file_path === "string"
+          ) {
+            for (const task of shellTasks.values())
+              if (task.output === block.input.file_path) task.polled = true;
+          }
           tools.set(block.id, { name, input: block.input, completed: false });
           emit({
             type: "action",
@@ -629,6 +666,35 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
           ),
         );
         return;
+      }
+      if (
+        !resultError &&
+        !cancelled &&
+        !options.boardOnly &&
+        options.canContinue?.() !== false
+      ) {
+        const continuation = background.takePrompt();
+        if (continuation) {
+          textEmitted = false;
+          resultSeen = false;
+          // Claude may already have queued the task notification as its next input.
+          const alreadyQueued = message.queued_turn_count > 0;
+          emit({
+            type: "background-resumed",
+            prompt: alreadyQueued ? undefined : continuation,
+          });
+          if (!alreadyQueued) sendUser(continuation, undefined, randomUUID());
+          return;
+        }
+        if (
+          notificationQueued ||
+          [...shellTasks.values()].some((task) => task.polled)
+        ) {
+          textEmitted = false;
+          resultSeen = false;
+          emit({ type: "background-resumed" });
+          return;
+        }
       }
       // Only finish once every explicitly sent input was acknowledged by the provider.
       if (resultError || options.boardOnly || !localContextSummary)
@@ -715,6 +781,9 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
           "AGENT_STEER_UNSUPPORTED",
         );
       return new Promise<void>((resolve, reject) => {
+        // The user can redirect the turn while native jobs continue. A new read opts back in.
+        for (const task of shellTasks.values()) task.polled = false;
+        notificationQueued = false;
         pendingInputs.set(input.clientRequestId, { resolve, reject });
         sendUser(input.prompt, input.images, input.clientRequestId, true);
       });

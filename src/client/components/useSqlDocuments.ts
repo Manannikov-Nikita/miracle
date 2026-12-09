@@ -1,6 +1,7 @@
 import { mapMarkdownPosition, markdownResultPosition } from "../board/markdown-live-preview";
 import { formatMarkdownResult, insertMarkdownResult, isMarkdownFile, type MarkdownResult } from "../../shared/markdown-result";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useFileAutosave } from "../use-file-autosave";
 import { disposeEditorModel } from "./DeferredEditor";
 import type {
   DateRangeOptions,
@@ -144,7 +145,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   );
   const recoveryFailed = useRef(false);
   const [fileSaving, setFileSaving] = useState(new Set<string>());
-  const fileSavingRef = useRef(new Map<string, { id: string }>());
+  const fileSavingRef = useRef(new Map<string, { id: string; autosave?: Promise<boolean> }>());
   const [readOnlyFiles, setReadOnlyFiles] = useState(new Set<string>());
   const readOnlyFilesRef = useRef(new Set<string>());
   const fileMutationPaths = useRef(new Set<string>());
@@ -1339,8 +1340,16 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     id: string,
     notifyFailure = false,
     append?: MarkdownResult,
+    automatic = false,
   ): Promise<boolean> {
     if (closingEditorTabs.current.has(id) || workForId(id)) return false;
+    const previous = fileSavingRef.current.get(id);
+    if (!automatic && previous?.autosave) {
+      // A manual save, reference, or Markdown transfer follows the in-flight
+      // write's acknowledged revision and any draft forked to a new editor ID.
+      if (!(await previous.autosave)) return false;
+      return saveProjectFile(previous.id, notifyFailure, append);
+    }
     const file = filesRef.current.find((file) => file.id === id);
     if (
       !file ||
@@ -1358,7 +1367,13 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       return {content: insertMarkdownResult(source, block, position), position};
     }
     const content = append ? transferred(file.savedContent, append).content : projectDraftContent(file, tabsRef.current);
-    const write = { id };
+    if (!append && content === file.savedContent) return true;
+    let acknowledge: ((saved: boolean) => void) | undefined;
+    const write = {
+      id,
+      autosave: automatic ? new Promise<boolean>(resolve => { acknowledge = resolve; }) : undefined,
+    };
+    let persisted = false;
     fileSavingRef.current.set(id, write);
     setFileSaving(new Set(fileSavingRef.current.keys()));
     setFileErrors((errors) => {
@@ -1389,9 +1404,10 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
             }
           : latest,
       );
+      persisted = true;
       setFiles(filesRef.current);
       p.onProjectFileSaved?.();
-      p.onNotify(append ? `Результат добавлен в ${file.name}` : `Файл ${file.name} сохранён`, "success");
+      if (!automatic) p.onNotify(append ? `Результат добавлен в ${file.name}` : `Файл ${file.name} сохранён`, "success");
       if (append && inserted) {
         const fence = formatMarkdownResult(append);
         const end = inserted.content.indexOf(fence, inserted.position) + fence.length;
@@ -1414,11 +1430,22 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       return false;
     } finally {
       fileSavingRef.current.delete(write.id);
+      acknowledge?.(persisted);
       setFileSaving(new Set(fileSavingRef.current.keys()));
       if (pendingFileRefresh.current.delete(write.id))
         void refreshFile.current(write.id);
     }
   }
+  useFileAutosave(
+    files.some(file => !file.deleted && !fileErrors[file.id] && projectDraftContent(file, tabs) !== file.savedContent),
+    () => {
+      for (const file of filesRef.current) {
+        if (!fileErrors[file.id] && !file.deleted && !readOnlyFilesRef.current.has(file.id) &&
+            projectDraftContent(file, tabsRef.current) !== file.savedContent)
+          void saveProjectFile(file.id, false, undefined, true);
+      }
+    },
+  );
   async function insertResultIntoFile(id: string, result: ResultSet) {
     if (!await saveProjectFile(id, false, {resultSetId: result.id, view: "table"}))
       throw new Error("Файл недоступен для записи. Проверьте выбранную вкладку.");

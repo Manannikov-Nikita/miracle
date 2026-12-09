@@ -1,6 +1,6 @@
 import { reconcileFrameNodes } from "../../shared/board-frames";
-import { boardKind } from "../../shared/presentation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { boardKind, emptyPresentationDocument } from "../../shared/presentation";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import type {
   Board,
   BoardDocument,
@@ -13,9 +13,12 @@ import {
   tableColumnWidths,
 } from "../../shared/tableTypes";
 import { api } from "../api";
+import { useAutosaveInterval } from "../autosave-preferences";
 import { readBoardCollection } from "../board-collection";
 import { selectedCanvasKey } from "../canvas-tabs";
-import { createCanvasDocument, initialCanvasDocument } from "./create-canvas-document";
+import { emptyDocument } from "./model";
+import { loadDefaultPresentationGrid } from "../presentation-grid-preferences";
+import { createCanvasDocument } from "./create-canvas-document";
 import { useProjectSync } from "../agents/ProjectSync";
 import {
   boardValuesEqual,
@@ -41,6 +44,9 @@ function contentKey(value: unknown) {
         )
       : part,
   );
+}
+function differsFromSaved(document: BoardDocument, baseline: string) {
+  return !baseline || canvasKey(document) !== canvasKey(JSON.parse(baseline));
 }
 function canvasKey({ viewport: _, ...content }: BoardDocument) {
   return contentKey(content);
@@ -116,6 +122,7 @@ export function useBoard(
   pinnedId?: string,
 ) {
   const projectSync = useProjectSync();
+  const autosaveInterval = useAutosaveInterval("boards");
   const selectedKey = selectedCanvasKey(workspaceId, kind);
   const noun = kind === "board" ? "доску" : "презентацию";
   const [list, setList] = useState<BoardSummary[]>([]);
@@ -134,12 +141,7 @@ export function useBoard(
   const addressedWrites = useRef(new Map<string, AddressedWrite>());
   const recordedInsertions = useRef(new WeakSet<Inserted>());
   const saved = useRef("");
-  const dirty = useCallback(
-    (document: BoardDocument) =>
-      !saved.current ||
-      canvasKey(document) !== canvasKey(JSON.parse(saved.current)),
-    [],
-  );
+  const dirty = useCallback((document: BoardDocument) => differsFromSaved(document, saved.current), []);
   const history = useRef<HistoryEntry[]>([]);
   const future = useRef<HistoryEntry[]>([]);
   const [parkedDrafts, setParkedDrafts] = useState<ParkedDraft[]>([]);
@@ -160,6 +162,7 @@ export function useBoard(
     value: { baseRevision: number; document: BoardDocument };
   } | null>(null);
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autosaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draftNotify = useRef(notify);
   draftNotify.current = notify;
   const cancelDraft = useCallback((key?: string) => {
@@ -853,11 +856,34 @@ export function useBoard(
       flush,
     });
   }, [projectSync, flush, kind, registerContext, pinnedId]);
+  const saveOnInterval = useEffectEvent((boardId: string, interval: number) => {
+    if (
+      mounted.current &&
+      current.current?.id === boardId &&
+      !pendingSelection.current &&
+      autosaveInterval === interval
+    )
+      void save();
+  });
+  const boardId = board?.id;
+  useEffect(() => () => {
+    if (autosaveTimer.current !== null) clearTimeout(autosaveTimer.current);
+    autosaveTimer.current = null;
+  }, [boardId, autosaveInterval, loading, conflict]);
   useEffect(() => {
-    if (!board || conflict) return;
-    const timer = setTimeout(() => void save(), 650);
-    return () => clearTimeout(timer);
-  }, [board?.document, retry, conflict, save]);
+    if (
+      autosaveTimer.current !== null ||
+      autosaveInterval === null ||
+      loading || conflict || saving.current ||
+      !boardId || !board?.document || !dirty(board.document)
+    ) return;
+    // Keep the first dirty edit's deadline. Later edits update the snapshot
+    // read by save(), without moving that deadline.
+    autosaveTimer.current = setTimeout(() => {
+      autosaveTimer.current = null;
+      saveOnInterval(boardId, autosaveInterval);
+    }, autosaveInterval);
+  }, [boardId, board?.document, autosaveInterval, loading, conflict, retry, dirty]);
   useEffect(() => {
     const warn = (e: BeforeUnloadEvent) => {
       flushDraft();
@@ -881,7 +907,7 @@ export function useBoard(
   }, [flushDraft]);
   const create = async (
     name: string,
-    document = initialCanvasDocument(kind),
+    document?: BoardDocument,
     preserveSelection = false,
     mutationId?: string,
     selectionSequence = loadSequence.current,
@@ -1033,7 +1059,9 @@ export function useBoard(
             : {
                 id: "",
                 name: kind === "board" ? "Новая доска" : "Новая презентация",
-                document: initialCanvasDocument(kind),
+                document: kind === "presentation"
+                  ? emptyPresentationDocument(await loadDefaultPresentationGrid())
+                  : emptyDocument(),
                 revision: 0,
                 updatedAt: "",
               };
@@ -1236,6 +1264,12 @@ export function useBoard(
         : { before: value.document, after },
     );
   };
+  const tabDocument = board?.document;
+  const baseline = saved.current;
+  const hasChanges = useMemo(
+    () => !!tabDocument && differsFromSaved(tabDocument, baseline),
+    [tabDocument, baseline],
+  );
   const undo = () => travel(true);
   const redo = () => travel(false);
   return {
@@ -1247,6 +1281,11 @@ export function useBoard(
     loading,
     ready: !loading && collectionLoaded && (!!board || !list.length),
     state,
+    hasChanges,
+    saving: saving.current,
+    manualSavePending:
+      autosaveInterval === null && !!board && !loading && !conflict &&
+      !saving.current && hasChanges,
     conflict,
     editable: true,
     getWorkIndex,

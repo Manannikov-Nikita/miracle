@@ -131,14 +131,12 @@
   padding: 12px;
 }
 .jupyter-cell {
+  --cell-accent: var(--accent);
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--bg);
   margin-bottom: 12px;
   min-width: 0;
-}
-.jupyter-cell:focus-within {
-  border-color: var(--accent);
 }
 .jupyter-cell-heading {
   display: flex;
@@ -249,7 +247,6 @@
 }
 .jupyter-notice,
 .jupyter-tree-note,
-.jupyter-form-note,
 .jupyter-error {
   margin: 6px 10px;
   font-size: 12px;
@@ -257,16 +254,8 @@
   color: var(--muted);
   overflow-wrap: anywhere;
 }
-.jupyter-form-note {
-  margin: 0;
-}
 .jupyter-error {
   color: var(--danger);
-}
-.jupyter-ssh-fields {
-  display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
-  gap: 12px;
 }
 .explorer-body:has(.jupyter-directory) .project-file-tree {
   flex: 0 0 auto;
@@ -451,23 +440,25 @@
 .miracle-python-completions li[aria-selected] .miracle-completion-symbol {
   color: var(--completion-selected-icon-foreground);
 }
-.jupyter-cell[data-selected="true"] {
-  border-color: var(--accent);
-  box-shadow: inset 3px 0 var(--accent);
-}
 .jupyter-cell[data-mode="edit"] {
-  border-color: #9eccec;
-  box-shadow: inset 3px 0 #9eccec;
+  --cell-accent: #9eccec;
 }
-.jupyter-cell:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: 1px;
+.jupyter-cell:focus-within,
+.jupyter-cell[data-selected="true"],
+.jupyter-cell[data-agent-highlight] {
+  border-color: var(--cell-accent);
 }
+.jupyter-cell[data-selected="true"],
 .jupyter-cell[data-selected="true"] .jupyter-cell-heading {
-  box-shadow: inset 3px 0 var(--accent);
+  box-shadow: inset 3px 0 var(--cell-accent);
 }
-.jupyter-cell[data-mode="edit"] .jupyter-cell-heading {
-  box-shadow: inset 3px 0 #9eccec;
+.jupyter-cell:focus-visible,
+.jupyter-cell[data-agent-highlight] {
+  outline: 2px solid var(--cell-accent);
+  outline-offset: -1px;
+}
+.jupyter-cell[data-agent-highlight] {
+  outline-width: 3px;
 }
 
 .jupyter-mount-host { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-quiet); font-size: 11px; }

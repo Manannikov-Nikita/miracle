@@ -89,6 +89,7 @@ function applyFileBinding(
     revision: remote.queryRevision,
   };
 }
+export const isFileBackedQuery = (tab: EditorTab) => Boolean(tab.projectPath || tab.createQueryFile);
 const fingerprint = (tab: EditorTab) => JSON.stringify(tabFields(tab));
 const same = (a: unknown, b: unknown) =>
   JSON.stringify(a) === JSON.stringify(b);
@@ -211,6 +212,7 @@ export class EditorSync {
     }
   >();
   private pending?: Promise<void>;
+  private fileErrors = new Map<string, { revision?: number; message: string }>();
   constructor(
     documents: EditorDocument[],
     private request: Request,
@@ -279,6 +281,10 @@ export class EditorSync {
           }
           next = { ...server, cursor: tab.cursor, scrollTop: tab.scrollTop };
         }
+      } else if (remote.projectPath && (tab.projectPath !== remote.projectPath ||
+                 tab.queryId !== remote.queryId || tab.revision !== remote.queryRevision)) {
+        // Older recovery records may contain the draft text without the disk binding.
+        next = applyFileBinding(tab, remote);
       }
       if (next !== recovered)
         this.tabs = this.tabs.map((t) => (t.id === tab.id ? next : t));
@@ -409,6 +415,7 @@ export class EditorSync {
     this.publish();
   }
   deleted(id: string) {
+    this.fileErrors.delete(id);
     for (const deleted of this.pendingDeletionSets) deleted.add(id);
     const tab = this.tabs.find((t) => t.id === id);
     const closingHere = this.deleting.has(id);
@@ -467,10 +474,22 @@ export class EditorSync {
     });
     return this.pending;
   }
-  private async save() {
+  flushDrafts() {
+    return this.save(tab => !isFileBackedQuery(tab));
+  }
+  fileSaveError(tab: EditorTab) {
+    const failure = this.fileErrors.get(tab.id);
+    return failure && failure.revision === tab.documentRevision ? failure.message : undefined;
+  }
+  async autosaveFile(tab: EditorTab) {
+    if (!isFileBackedQuery(tab) || this.fileSaveError(tab) || this.deleting.has(tab.id) ||
+        this.writes.has(tab.id) || this.locked(tab) || this.waitForRefresh?.()) return;
+    if (this.dirty(tab)) await this.saveOnce(tab);
+  }
+  private async save(include: (tab: EditorTab) => boolean = () => true) {
     for (;;) {
       const dirty = this.tabs.filter(
-        (tab) => !this.deleting.has(tab.id) && this.dirty(tab),
+        (tab) => include(tab) && !this.deleting.has(tab.id) && this.dirty(tab),
       );
       const refresh = dirty.length && this.waitForRefresh?.();
       if (refresh) {
@@ -509,7 +528,13 @@ export class EditorSync {
   private saveOnce(tab: EditorTab): Promise<void> {
     const current = this.writes.get(tab.id);
     if (current) return current;
-    const pending = this.write(tab).finally(() => this.writes.delete(tab.id));
+    const pending = this.write(tab).catch(error => {
+      if (isFileBackedQuery(tab) && (error as { code?: string })?.code !== "ENTITY_AGENT_LOCKED") {
+        this.fileErrors.set(tab.id, { revision: tab.documentRevision, message: error instanceof Error ? error.message : String(error) });
+        this.publish();
+      }
+      throw error;
+    }).finally(() => this.writes.delete(tab.id));
     this.writes.set(tab.id, pending);
     return pending;
   }
@@ -572,6 +597,7 @@ export class EditorSync {
         );
       }
       this.retries.delete(saved.id);
+      this.fileErrors.delete(saved.id);
       this.publish();
     } catch (error) {
       const failure = error as { status?: number; code?: string };

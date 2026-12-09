@@ -3,11 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import SettingsDialog from "../src/client/components/SettingsDialog";
+import { readAutosaveInterval } from "../src/client/autosave-preferences";
 import { SAVED_COLORS_STORAGE_KEY } from "../src/client/colors/saved-colors";
 import {
   SQL_RELATION_COLORS_STORAGE_KEY,
   useSqlRelationColors,
 } from "../src/client/sql-editor-preferences";
+import * as gridPreferences from "../src/client/presentation-grid-preferences";
+import { DEFAULT_PRESENTATION_GRID } from "../src/shared/presentation";
 
 describe("saved color settings", () => {
   let host: HTMLDivElement;
@@ -103,27 +106,100 @@ describe("saved color settings", () => {
       }),
     );
   }
-  it("saves SQL relation colors for the editor and follows changes from another tab", async () => {
+  it("sets each autosave interval independently and follows changes from another browser tab", async () => {
+    await render();
+    await click("Автосохранение");
+    const dropdowns = document.querySelectorAll<HTMLButtonElement>('[role="tabpanel"]:not([hidden]) [role="combobox"]');
+    const [boards, files, notebooks] = dropdowns;
+    expect(boards.textContent).toBe("Каждые 10 секунд");
+    expect(files.textContent).toBe("Каждые 10 секунд");
+    expect(notebooks.textContent).toBe("Каждые 10 секунд");
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
+    try {
+      await act(async () => files.click());
+      const interval = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+        .find(item => item.textContent === "Каждые 15 секунд")!;
+      await act(async () => interval.click());
+      expect(readAutosaveInterval("files")).toBe(15_000);
+      expect(files.textContent).toBe("Каждые 15 секунд");
+      await act(async () => {
+        localStorage.setItem("miracle.autosave.boards", "manual");
+        window.dispatchEvent(new StorageEvent("storage", { key: "miracle.autosave.boards" }));
+      });
+      expect(boards.textContent).toBe("Вручную");
+      expect(notebooks.textContent).toBe("Каждые 10 секунд");
+      await click("Закрыть");
+      await click("Открыть настройки");
+      await click("Автосохранение");
+      expect(document.querySelector('[role="tabpanel"]:not([hidden])')?.textContent).toContain("Каждые 15 секунд");
+    } finally {
+      Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    }
+  });
+  it("loads the workspace grid before editing and preserves its full draft on a save error", async () => {
+    const loading = Promise.withResolvers<typeof DEFAULT_PRESENTATION_GRID>();
+    const saving = Promise.withResolvers<typeof DEFAULT_PRESENTATION_GRID>();
+    const load = vi.spyOn(gridPreferences, "loadDefaultPresentationGrid")
+      .mockRejectedValueOnce(new Error("Временно недоступно"))
+      .mockReturnValueOnce(loading.promise);
+    const save = vi.spyOn(gridPreferences, "saveDefaultPresentationGrid")
+      .mockRejectedValueOnce(new Error("Не удалось записать"))
+      .mockReturnValueOnce(saving.promise);
+    await render();
+    expect(load).not.toHaveBeenCalled();
+    await click("Презентации");
+    const panel = document.querySelector<HTMLElement>('[role="tabpanel"]:not([hidden])')!;
+    expect(panel.textContent).toContain("Не удалось загрузить параметры сетки");
+    expect(panel.querySelector("form")).toBeNull();
+    await click("Повторить");
+    expect(panel.textContent).toContain("Загружаем настройки");
+    expect(panel.querySelector("form")).toBeNull();
+
+    const savedGrid = { ...DEFAULT_PRESENTATION_GRID, columns: 8, visible: true };
+    await act(async () => loading.resolve(savedGrid));
+    const fields = panel.querySelectorAll<HTMLInputElement>('input[type="number"]');
+    expect(fields).toHaveLength(5);
+    expect(fields[0].value).toBe("8");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!
+        .set!.call(fields[0], "10");
+      fields[0].dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const show = panel.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    await act(async () => show.click());
+    await click("Сохранить");
+    expect(panel.textContent).toContain("Не удалось сохранить параметры сетки");
+    expect(fields[0].value).toBe("10");
+    expect(show.checked).toBe(false);
+    await click("Сохранить");
+    const next = { ...savedGrid, columns: 10, visible: false };
+    expect(save).toHaveBeenLastCalledWith(next);
+    expect(panel.textContent).toContain("Сохраняем настройки");
+    expect(fields[0].disabled).toBe(true);
+    await act(async () => saving.resolve(next));
+    expect(panel.textContent).toContain("Настройки сетки сохранены");
+  });
+  it("enables SQL relation colors by default and preserves explicit choices", async () => {
     await render();
     const editorValue = () =>
       document.querySelector("#editor-colors")!.textContent;
-    expect(editorValue()).toBe("false");
+    expect(editorValue()).toBe("true");
     await click("SQL-редактор");
     const toggle = document.querySelector<HTMLInputElement>(
       '[role="tabpanel"]:not([hidden]) input[type="checkbox"]',
     )!;
-    expect(toggle.checked).toBe(false);
-    await act(async () => toggle.click());
     expect(toggle.checked).toBe(true);
-    expect(editorValue()).toBe("true");
-    expect(localStorage.getItem(SQL_RELATION_COLORS_STORAGE_KEY)).toBe("true");
+    await act(async () => toggle.click());
+    expect(toggle.checked).toBe(false);
+    expect(editorValue()).toBe("false");
+    expect(localStorage.getItem(SQL_RELATION_COLORS_STORAGE_KEY)).toBe("false");
     await click("Закрыть");
     await render();
     await click("SQL-редактор");
     const restored = document.querySelector<HTMLInputElement>(
       '[role="tabpanel"]:not([hidden]) input[type="checkbox"]',
     )!;
-    expect(restored.checked).toBe(true);
+    expect(restored.checked).toBe(false);
     await act(async () => {
       localStorage.removeItem(SQL_RELATION_COLORS_STORAGE_KEY);
       window.dispatchEvent(
@@ -133,8 +209,13 @@ describe("saved color settings", () => {
         }),
       );
     });
-    expect(restored.checked).toBe(false);
-    expect(editorValue()).toBe("false");
+    expect(restored.checked).toBe(true);
+    expect(editorValue()).toBe("true");
+  });
+  it.each(["true", "false"])("reads the existing SQL colors key (%s)", async (value) => {
+    localStorage.setItem(SQL_RELATION_COLORS_STORAGE_KEY, value);
+    await render();
+    expect(document.querySelector("#editor-colors")!.textContent).toBe(value);
   });
   it("switches settings panels from the keyboard and reports failed SQL settings writes", async () => {
     await render();
@@ -158,7 +239,7 @@ describe("saved color settings", () => {
       '[role="tabpanel"]:not([hidden]) input[type="checkbox"]',
     )!;
     await act(async () => toggle.click());
-    expect(toggle.checked).toBe(false);
+    expect(toggle.checked).toBe(true);
     expect(document.querySelector('[role="alert"]')?.textContent).toContain(
       "сохранить",
     );

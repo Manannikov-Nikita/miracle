@@ -812,3 +812,148 @@ it("falls back to observed content after a model change invalidates Claude's pre
   expect(snapshot).not.toHaveProperty("usedTokens");
   expect(snapshot).not.toHaveProperty("model");
 });
+
+it.each(["completed", "failed"] as const)("continues the same user turn once after a long query is %s", async (status) => {
+  const { callMiracleTool } = await import("../src/server/agents/tools");
+  const source = { connectionId: randomUUID(), sql: "select 1" };
+  const id = randomUUID();
+  const run = { id, source, startedAt: new Date().toISOString(), status: "running" as const };
+  manager.services.run = async () => run;
+  let settle!: () => void;
+  manager.services.status = () => new Promise(resolve => { settle = () => resolve({ ...run, status }); });
+  const first = chat("existing");
+  const { turn } = await begin(first.id);
+  const active = manager.active!;
+  await callMiracleTool(manager, active, "run_query", { ...source, mutationId: randomUUID() });
+  finish();
+  await vi.waitFor(() => expect(settle).toBeTypeOf("function"));
+  expect(store.turn(turn.id).status).toBe("running");
+  settle();
+  await vi.waitFor(() => expect(startAgentTurn).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(startAgentTurn).mock.calls[1][0]).toMatchObject({
+    resumeSessionId: "existing", prompt: expect.stringContaining(id),
+  });
+  finish();
+  await active.completion;
+  expect(store.turn(turn.id).status).toBe("completed");
+  expect(store.conversation(first.id).messages.filter(m => m.role === "user")).toHaveLength(1);
+});
+
+it("cancels the turn while waiting for a background receipt", async () => {
+  const { callMiracleTool } = await import("../src/server/agents/tools");
+  const source = { connectionId: randomUUID(), sql: "select 1" };
+  const run = { id: randomUUID(), source, startedAt: new Date().toISOString(), status: "running" as const };
+  manager.services.run = async () => run;
+  manager.services.status = vi.fn(() => new Promise(() => {}));
+  manager.services.cancel = vi.fn(() => ({ ...run, status: "cancelled" }));
+  const { turn } = await begin(chat("existing").id);
+  await callMiracleTool(manager, manager.active!, "run_query", { ...source, mutationId: randomUUID() });
+  finish();
+  await vi.waitFor(() => expect(manager.services.status).toHaveBeenCalled());
+  await expect(manager.cancel(turn.id)).resolves.toMatchObject({ status: "cancelled" });
+  expect(startAgentTurn).toHaveBeenCalledTimes(1);
+});
+
+it("resumes a pending notebook execution using its exact status reference and preserves the original operation", async () => {
+  const { callMiracleTool } = await import("../src/server/agents/tools");
+  const notebook = { connectionId: randomUUID(), path: "analysis.ipynb", mutationId: randomUUID() };
+  const cell = { ...notebook, cellId: "cell-id", expectedLastModified: "revision" };
+  const agentAction = vi.fn().mockResolvedValueOnce({ status: "queued" }).mockResolvedValueOnce({ status: "error" });
+  manager.services.jupyter = { agentAction } as unknown as AgentToolServices["jupyter"];
+  const first = chat("existing");
+  await begin(first.id);
+  const active = manager.active!;
+  await callMiracleTool(manager, active, "jupyter_run_cell", cell);
+  finish();
+  await vi.waitFor(() => expect(startAgentTurn).toHaveBeenCalledTimes(2));
+  expect(agentAction.mock.calls.map(call => call[1])).toEqual([
+    { ...cell, action: "run" }, { ...notebook, action: "execution_status", waitMs: 10000 },
+  ]);
+  expect(vi.mocked(startAgentTurn).mock.calls[1][0].prompt).toContain('"status":"error"');
+  finish();
+  await active.completion;
+});
+
+it("uses the delivered terminal receipt without another automatic turn", async () => {
+  const { callMiracleTool } = await import("../src/server/agents/tools");
+  const source = { connectionId: randomUUID(), sql: "select 1" };
+  const run = { id: randomUUID(), source, startedAt: new Date().toISOString(), status: "running" as const };
+  manager.services.run = async () => run;
+  manager.services.status = vi.fn(async () => ({ ...run, status: "completed" as const }));
+  await begin(chat("existing").id);
+  const active = manager.active!;
+  await callMiracleTool(manager, active, "run_query", { ...source, mutationId: randomUUID() });
+  await callMiracleTool(manager, active, "query_status", { id: run.id });
+  finish();
+  await active.completion;
+  expect(startAgentTurn).toHaveBeenCalledTimes(1);
+  expect(manager.services.status).toHaveBeenCalledTimes(1);
+});
+
+it("queues a steer during a background wait and delivers it once in the continuation", async () => {
+  const { callMiracleTool } = await import("../src/server/agents/tools");
+  const source = { connectionId: randomUUID(), sql: "select 1" };
+  const run = { id: randomUUID(), source, startedAt: new Date().toISOString(), status: "running" as const };
+  let settle!: () => void;
+  manager.services.run = async () => run;
+  manager.services.status = async () => new Promise(resolve => { settle = () => resolve({ ...run, status: "completed" }); });
+  const { turn } = await begin(chat("existing").id);
+  const active = manager.active!;
+  await callMiracleTool(manager, active, "run_query", { ...source, mutationId: randomUUID() });
+  finish();
+  await vi.waitFor(() => expect(settle).toBeTypeOf("function"));
+  const steer = vi.fn(async () => {});
+  vi.mocked(startAgentTurn).mockImplementationOnce(() => ({
+    completion: new Promise(resolve => { finish = () => resolve({}); }), respond() {}, cancel: async () => finish(), steer,
+  }));
+  const instruction = { content: "Use percentages", clientRequestId: randomUUID(), context: {} };
+  const delivery = Promise.allSettled([manager.steer(turn.id, instruction), manager.steer(turn.id, instruction)]);
+  settle();
+  expect((await delivery).map(item => item.status)).toEqual(["fulfilled", "fulfilled"]);
+  expect(steer).toHaveBeenCalledTimes(1);
+  expect(steer).toHaveBeenCalledWith(expect.objectContaining({ prompt: expect.stringContaining("Use percentages") }));
+  finish();
+  await active.completion;
+});
+
+it("recovers independent job outcomes after a status failure without exposing credentials", async () => {
+  const { callMiracleTool } = await import("../src/server/agents/tools");
+  const source = { connectionId: randomUUID(), sql: "select 1" };
+  const ids = [randomUUID(), randomUUID()];
+  let started = 0;
+  manager.services.run = async () => ({ id: ids[started++], source, startedAt: "", status: "running" });
+  manager.services.status = async id => {
+    if (id === ids[0]) throw new Error("Tunnel lost: password=HIDDEN-PASSWORD");
+    return { id, source, startedAt: "", status: "completed" };
+  };
+  await begin(chat("existing").id);
+  const active = manager.active!;
+  for (const id of ids) await callMiracleTool(manager, active, "run_query", { ...source, mutationId: id });
+  finish();
+  await vi.waitFor(() => expect(startAgentTurn).toHaveBeenCalledTimes(2));
+  const prompt = vi.mocked(startAgentTurn).mock.calls[1][0].prompt;
+  for (const id of ids) expect(prompt).toContain(id);
+  expect(prompt).toContain("Tunnel lost");
+  expect(prompt).not.toContain("HIDDEN-PASSWORD");
+  finish();
+  await active.completion;
+});
+
+it("waits for the initial cell receipt when the provider exits during its MCP call", async () => {
+  const { callMiracleTool } = await import("../src/server/agents/tools");
+  const notebook = { connectionId: randomUUID(), path: "slow.ipynb", mutationId: randomUUID() };
+  let queued!: () => void;
+  const agentAction = vi.fn().mockImplementationOnce(() => new Promise(resolve => { queued = () => resolve({ status: "running" }); }))
+    .mockResolvedValueOnce({ status: "ok" });
+  manager.services.jupyter = { agentAction } as unknown as AgentToolServices["jupyter"];
+  await begin(chat("existing").id);
+  const active = manager.active!;
+  const started = callMiracleTool(manager, active, "jupyter_run_cell", { ...notebook, cellId: "cell-id", expectedLastModified: "revision" });
+  finish();
+  await new Promise(resolve => setImmediate(resolve));
+  queued();
+  await started;
+  await vi.waitFor(() => expect(startAgentTurn).toHaveBeenCalledTimes(2));
+  finish();
+  await active.completion;
+});

@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -81,6 +82,12 @@ export interface ProjectFileTreeView {
   selected: string;
   selectedDirectory: string;
 }
+export type RemoteFileSearchStatus = "loading" | "matches" | "empty" | "error" | "disconnected";
+export type RemoteFileTreeRenderer = (
+  filter: string,
+  level: number,
+  onSearchStatus?: (filter: string, status: RemoteFileSearchStatus) => void,
+) => ReactNode;
 
 type DirectoryState = {
   tree?: ProjectTree;
@@ -131,7 +138,7 @@ export default function ProjectFileTree({
   onOpenFileBeside?: (file: ProjectTextFile) => void;
   onOpenDocument?: ProjectDocumentOpener;
   revealNotebookMount?: number;
-  remoteFiles?: (filter: string, level: number) => ReactNode;
+  remoteFiles?: RemoteFileTreeRenderer;
   onOpenSource?: (source: QuerySource, append?: boolean) => void;
   onMoveFile?: ProjectFileMover;
   onDeleteFile?: ProjectFileDeleter;
@@ -261,6 +268,16 @@ export default function ProjectFileTree({
   const generation = useRef(0);
   const selectionRevision = useRef(0);
   const search = filter.trim();
+  const [remoteSearch, setRemoteSearch] = useState<{
+    query: string;
+    status: RemoteFileSearchStatus;
+  }>();
+  const reportRemoteSearch = useCallback((query: string, status: RemoteFileSearchStatus) => {
+    setRemoteSearch(previous => previous?.query === query && previous.status === status
+      ? previous : { query, status });
+  }, []);
+  const remoteStatus = !remoteFiles ? "disconnected"
+    : remoteSearch?.query === search ? remoteSearch.status : "loading";
 
   useEffect(() => {
     if (!pendingTreeFocus.current || operation || moving || renaming) return;
@@ -787,7 +804,7 @@ export default function ProjectFileTree({
     [workspaceId],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setSearchResult({ files: [], truncated: false, loading: !!search });
   }, [workspaceId, search]);
 
@@ -1402,7 +1419,7 @@ export default function ProjectFileTree({
             </div>
           ),
         )}
-        {jupyterMount && remoteFiles?.(filter, level)}
+        {jupyterMount && remoteFiles?.(search, level)}
         {state?.tree &&
           !jupyterMount &&
           !state.tree.entries.length &&
@@ -1488,7 +1505,7 @@ export default function ProjectFileTree({
         >
           {search && creatingIn === null ? (
             <>
-              {searchResult.loading && (
+              {(searchResult.loading || remoteStatus === "loading") && (
                 <p className="project-tree-note" role="status">
                   Поиск…
                 </p>
@@ -1509,12 +1526,14 @@ export default function ProjectFileTree({
               )}
               {!searchResult.loading &&
                 !searchResult.error &&
-                !searchResult.files.length && (
+                !searchResult.truncated &&
+                !searchResult.files.length &&
+                (remoteStatus === "empty" || remoteStatus === "disconnected") && (
                   <p className="project-tree-note" role="status">
                     Файлы не найдены
                   </p>
                 )}
-              {remoteFiles?.(filter, 1)}
+              {remoteFiles?.(search, 1, reportRemoteSearch)}
               {searchResult.truncated && (
                 <p className="project-tree-note">
                   Показана часть результатов. Уточните поиск.

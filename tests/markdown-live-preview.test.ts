@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { EditorSelection, EditorState } from "@codemirror/state";
+import { markdownHighlightLimits } from "../src/client/markdown-code-highlight";
 import {
   activeSourceLines,
   planMarkdownPreview,
@@ -154,7 +155,42 @@ describe("Markdown live preview", () => {
       inactive.filter((p) => p.className === "md-preview-code-line").length,
     ).toBe(3);
     const active = planMarkdownPreview(source, new Set([4]));
-    expect(active.filter((p) => p.from >= 8 && p.from < 29)).toEqual([]);
+    const activeCode = active.filter((p) => p.from >= 8 && p.from < 29);
+    expect(activeCode.every((p) => p.kind === "mark")).toBe(true);
+    expect(activeCode.map((p) => source.slice(p.from, p.to))).toContain(
+      "const",
+    );
+    expect(inactive.filter((p) => p.kind === "mark")).toEqual(activeCode);
+  });
+
+  it("maps multiline code tokens around the Markdown prefixes in a quoted fence", () => {
+    const source = "> ~~~sql\n> SELECT /* multi\n> line */ 1\n> ~~~";
+    const marks = planMarkdownPreview(source, new Set([3])).filter(
+      (p) => p.kind === "mark",
+    );
+    const tokens = marks.map((p) => source.slice(p.from, p.to));
+    expect(tokens).toContain("SELECT");
+    expect(tokens.join("")).toContain("/* multi\nline */");
+    expect(tokens.join("")).not.toMatch(/[>~]/);
+  });
+
+  it("bounds highlights across many fences while keeping every code line visible", () => {
+    const body = "const x = 1;\n".repeat(100);
+    const fence = "~~~js\n" + body + "~~~\n\n";
+    const source = fence.repeat(80);
+    const parts = planMarkdownPreview(source, new Set());
+    const tokens = parts.filter((p) => p.className?.startsWith("md-code-"));
+    expect(tokens.length).toBeGreaterThan(0);
+    expect(tokens.length).toBeLessThanOrEqual(
+      markdownHighlightLimits.documentTokens,
+    );
+    const lastCode = source.lastIndexOf("const");
+    expect(tokens.at(-1)!.to).toBeLessThan(lastCode);
+    expect(
+      parts.some(
+        (p) => p.className === "md-preview-code-line" && p.from === lastCode,
+      ),
+    ).toBe(true);
   });
 
   it("renders GFM tables as a widget and returns source while any table row is selected", () => {

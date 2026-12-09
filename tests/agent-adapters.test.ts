@@ -22,6 +22,72 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 describe("native agent adapters", () => {
+  it.each(["claude", "codex"] as const)("continues %s in the same process once for an outstanding native job", async provider => {
+    const f = setup(provider, "native-background");
+    const events: AdapterEvent[] = [];
+    const process = startAgentTurn({
+      provider, command: f.command, cwd: f.cwd, prompt: "Run the analysis",
+      mcp: { url: "http://127.0.0.1/mcp", token: "secret" },
+      onEvent: event => events.push(event),
+    });
+    await process.completion;
+    expect(events.filter(event => event.type === "message").map(event => event.text)).toEqual(["Жду.", "Work complete."]);
+    const lines = readFileSync(f.trace, "utf8").trim().split("\n").map(line => JSON.parse(line).wire);
+    const turns = lines.filter(value => provider === "claude" ? value?.type === "user" : value?.method === "turn/start");
+    expect(turns).toHaveLength(2);
+    expect(JSON.stringify(turns[1])).toContain("job-31");
+  });
+
+  it.each(["claude", "codex"] as const)("respects a terminal native receipt and a pending human interaction for %s", async provider => {
+    for (const canContinue of [true, false]) {
+      const f = setup(provider, canContinue ? "native-background-finished" : "native-background");
+      const events: AdapterEvent[] = [];
+      const process = startAgentTurn({
+        provider, command: f.command, cwd: f.cwd, prompt: "Run the analysis",
+        mcp: { url: "http://127.0.0.1/mcp", token: "secret" },
+        canContinue: () => canContinue, onEvent: event => events.push(event),
+      });
+      await process.completion;
+      expect(events.filter(event => event.type === "message").map(event => event.text)).toEqual(["Жду."]);
+      expect(events.some(event => event.type === "background-resumed")).toBe(false);
+    }
+  });
+
+  it("collects a late terminal receipt after Codex explicitly polls a still-running job", async () => {
+    const provider = "codex";
+    const f = setup(provider, "native-polled"), events: AdapterEvent[] = [];
+    const process = startAgentTurn({
+      provider, command: f.command, cwd: f.cwd, prompt: "Run the analysis",
+      mcp: { url: "http://127.0.0.1/mcp", token: "secret" }, onEvent: event => events.push(event),
+    });
+    await process.completion;
+    expect(events.filter(event => event.type === "message").map(event => event.text)).toEqual(["Жду.", "Жду.", "Result collected."]);
+    expect(events.filter(event => event.type === "background-resumed")).toHaveLength(2);
+    expect(events.filter(event => event.type === "action" && event.details?.id === "cmd" && event.details.phase === "completed")).toHaveLength(1);
+  });
+
+  it.each(["cancel", "steer"] as const)("supports %s while Codex waits on the original turn's PTY", async action => {
+    const f = setup("codex", "native-polled");
+    const process = startAgentTurn({
+      provider: "codex", command: f.command, cwd: f.cwd, prompt: "Run the analysis",
+      mcp: { url: "http://127.0.0.1/mcp", token: "secret" }, onEvent: () => {},
+    });
+    const trace = () => readFileSync(f.trace, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    await vi.waitFor(() => expect(trace().some(row => row.nativePollReturned)).toBe(true));
+    if (action === "cancel") {
+      const completed = expect(process.completion).rejects.toMatchObject({ code: "AGENT_CANCELLED" });
+      await process.cancel();
+      await completed;
+      expect(trace().filter(row => row.wire?.method === "turn/start")).toHaveLength(2);
+    } else {
+      await process.steer!({ prompt: "Leave the service running", clientRequestId: "steer-request" });
+      await process.completion;
+      const inputs = trace().filter(row => row.wire?.method === "turn/start");
+      expect(inputs).toHaveLength(3);
+      expect(inputs[2].wire.params).toMatchObject({ clientUserMessageId: "steer-request", input: [{ text: "Leave the service running" }] });
+    }
+  });
+
   it("marks an oversized Codex resume snapshot retryable before any turn starts", async () => {
     const f = setup("codex", "large-history");
     const p = startAgentTurn({

@@ -54,6 +54,19 @@
   display: none;
 }
 
+.autosave-setting {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+.autosave-setting label { font-size: 13px; }
+.autosave-setting .select-trigger { width: 168px; max-width: 100%; }
+.autosave-setting [role="alert"] { flex-basis: 100%; }
+
 .sql-relation-color-setting {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

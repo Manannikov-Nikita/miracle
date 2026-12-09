@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { pressCanvasHistory } from "./helpers/canvas-history";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -41,14 +42,23 @@ let host: HTMLDivElement;
 let root: Root;
 let board: Board;
 let project: ProjectSync;
+let measureNodes: (() => void)[];
 beforeEach(() => {
   project = new ProjectSync();
   vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  measureNodes = [];
   vi.stubGlobal(
     "ResizeObserver",
     class {
-      observe() {}
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        if (target.matches(".react-flow__node")) {
+          measureNodes.push(() =>
+            this.callback([{ target } as ResizeObserverEntry], this),
+          );
+        }
+      }
       unobserve() {}
       disconnect() {}
     },
@@ -118,7 +128,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
-async function open() {
+async function open(selectMoving = true) {
   await act(async () =>
     root.render(
       createElement(
@@ -134,11 +144,13 @@ async function open() {
     ),
   );
   expect(host.querySelectorAll("textarea")).toHaveLength(2);
-  await act(async () =>
-    probe.flow.onNodesChange!([
-      { type: "select", id: "moving", selected: true },
-    ]),
-  );
+  if (selectMoving) {
+    await act(async () =>
+      probe.flow.onNodesChange!([
+        { type: "select", id: "moving", selected: true },
+      ]),
+    );
+  }
   probe.renders.clear();
 }
 async function move(x: number, dragging = true) {
@@ -148,6 +160,143 @@ async function move(x: number, dragging = true) {
     ]),
   );
 }
+
+it("offers targets only during an arrow drag and clears them after drop or Escape", async () => {
+  const existing = {
+    id: "attached",
+    source: "moving",
+    target: "stationary",
+    sourceHandle: "right",
+    targetHandle: "left",
+  } as const;
+  board.document.edges = [existing];
+  vi.stubGlobal(
+    "DOMMatrixReadOnly",
+    class {
+      m22 = 1;
+    },
+  );
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(360);
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(260);
+  const elementFromPoint = vi.fn<() => Element | null>().mockReturnValue(null);
+  const originalHitTest = Object.getOwnPropertyDescriptor(
+    document,
+    "elementFromPoint",
+  );
+  Object.defineProperty(document, "elementFromPoint", {
+    configurable: true,
+    value: elementFromPoint,
+  });
+  try {
+    await open(false);
+    await act(async () => measureNodes.forEach((measure) => measure()));
+    expect(host.querySelector("[data-connection-role]")).toBeNull();
+    await act(async () =>
+      probe.flow.onNodesChange!([
+        { type: "select", id: "moving", selected: true },
+      ]),
+    );
+    const handle = (node: string, side: string) =>
+      host.querySelector<HTMLElement>(
+        `.react-flow__handle[data-nodeid="${node}"][data-handleid="${side}"]`,
+      )!;
+    const source = handle("moving", "right");
+    const target = handle("stationary", "left");
+    const canStart = (element: HTMLElement) =>
+      element.matches(".connectable.connectablestart");
+    const canEnd = (element: HTMLElement) =>
+      element.matches(".connectable.connectableend");
+    const path = () =>
+      host
+        .querySelector('.react-flow__edge[data-id="attached"] .react-flow__edge-path')
+        ?.getAttribute("d");
+    const originalPath = path();
+    expect(originalPath).toBeTruthy();
+    expect(source.dataset.connectionRole).toBe("source");
+    expect(target.dataset.connectionRole).toBeUndefined();
+    expect(host.querySelectorAll('[data-connection-role="source"]')).toHaveLength(
+      4,
+    );
+    expect(canStart(source)).toBe(true);
+    expect(canStart(target)).toBe(false);
+    const mouse = async (target: EventTarget, type: string, clientX: number) =>
+      act(async () =>
+        target.dispatchEvent(
+          new MouseEvent(type, {
+            bubbles: true,
+            button: 0,
+            clientX,
+            clientY: 400,
+          }),
+        ),
+      );
+    const start = () => mouse(source, "mousedown", 360);
+    const drag = () => mouse(document, "mousemove", 600);
+    const release = () => mouse(document, "mouseup", 600);
+
+    await start();
+    expect(target.dataset.connectionRole).toBeUndefined();
+    await release();
+    expect(target.dataset.connectionRole).toBeUndefined();
+
+    await start();
+    await drag();
+    expect(target.dataset.connectionRole).toBe("target");
+    expect(host.querySelectorAll('[data-connection-role="target"]')).toHaveLength(
+      4,
+    );
+    expect(canEnd(target)).toBe(true);
+    expect(canStart(target)).toBe(false);
+    expect(path()).toBe(originalPath);
+    await release();
+    expect(target.dataset.connectionRole).toBeUndefined();
+    await act(async () => project.prepare());
+    expect(board.document.edges).toEqual([existing]);
+
+    elementFromPoint.mockReturnValue(target);
+    await start();
+    await drag();
+    expect(target.dataset.connectionRole).toBe("target");
+    await act(async () =>
+      source.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
+    expect(target.dataset.connectionRole).toBeUndefined();
+    await release();
+    await act(async () => project.prepare());
+    expect(board.document.edges).toEqual([existing]);
+
+    // The first movement can already be over a valid destination.
+    elementFromPoint.mockReturnValue(target);
+    await start();
+    await drag();
+    expect(target.dataset.connectionRole).toBe("target");
+    await release();
+    expect(target.dataset.connectionRole).toBeUndefined();
+    expect(source.dataset.connectionRole).toBe("source");
+    await act(async () => project.prepare());
+    expect(board.document.edges).toEqual([
+      existing,
+      expect.objectContaining({
+        source: "moving",
+        sourceHandle: "right",
+        target: "stationary",
+        targetHandle: "left",
+      }),
+    ]);
+  } finally {
+    // XYFlow owns the document listeners until mouseup, including failed assertions.
+    await act(async () => document.dispatchEvent(new MouseEvent("mouseup")));
+    if (originalHitTest)
+      Object.defineProperty(document, "elementFromPoint", originalHitTest);
+    else Reflect.deleteProperty(document, "elementFromPoint");
+  }
+});
 
 it("moves a named table by its title or column header and keeps its actions in the context menu", async () => {
   const position = { x: 140, y: 180 };
@@ -306,11 +455,7 @@ it("keeps card actions current and displays undo changes after a drag", async ()
     probe.flow.nodes!.map((n) => ({ id: n.id, position: n.position })),
   ).toEqual([{ id: "moving", position: { x: 123, y: 87 } }]);
   await act(async () =>
-    host
-      .querySelector<HTMLButtonElement>(
-        'button[aria-label="Отменить изменение"]',
-      )!
-      .click(),
+    pressCanvasHistory(host.querySelector<HTMLElement>(".board-workspace")!),
   );
   expect(
     host.querySelector('article[aria-label="stationary"] textarea'),

@@ -5,8 +5,8 @@ import {
   Presentation,
   X,
 } from "@phosphor-icons/react";
-import { useState, type ComponentProps, type DragEventHandler } from "react";
-import { useCanvasWorkspace } from "../canvas-workspace";
+import { useState, useSyncExternalStore, type ComponentProps, type DragEventHandler } from "react";
+import { useCanvasWorkspace, type CanvasTabSaveState } from "../canvas-workspace";
 import type { AgentEntityWork } from "../../shared/agent-work";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
 import { IconButton } from "./UI";
@@ -20,6 +20,8 @@ export function WorkspaceFileTab({
   dirty,
   busy,
   work,
+  canvasSaveState,
+  onSaveCanvas,
   onSelect,
   onClose,
   onDragStart,
@@ -31,11 +33,15 @@ export function WorkspaceFileTab({
   canvasKind?: "board" | "presentation";
   dirty: boolean;
   busy?: boolean;
+  canvasSaveState?: CanvasTabSaveState;
+  onSaveCanvas?: () => void;
   work?: AgentEntityWork;
   onSelect: () => void;
   onClose: () => void;
   onDragStart: DragEventHandler<HTMLButtonElement>;
 }) {
+  const documentObject = canvasKind === "presentation" ? "презентацию" : "доску";
+  const documentGenitive = canvasKind === "presentation" ? "презентации" : "доски";
   const Icon =
     canvasKind === "board"
       ? SquaresFour
@@ -57,13 +63,26 @@ export function WorkspaceFileTab({
         <Icon size={14} />
         <span>{name}</span>
         {work && <AgentWorkIndicator work={work} compact />}
-        {dirty && (
+        {dirty && !canvasSaveState && (
           <i
             className="unsaved-dot"
             aria-label="Есть несохранённые изменения"
           />
         )}
       </button>
+      {canvasSaveState && canvasSaveState !== "clean" && (
+        <button
+          type="button"
+          className="board-tab-save"
+          data-save-state={canvasSaveState}
+          aria-label={canvasSaveState === "dirty" ? `Сохранить ${documentObject} «${name}»` :
+            canvasSaveState === "saving" ? `Сохранение ${documentGenitive} «${name}»` : `Конфликт версий ${documentGenitive} «${name}»`}
+          title={canvasSaveState === "dirty" ? "Есть несохранённые изменения. Сохранить" :
+            canvasSaveState === "saving" ? "Сохранение…" : "Конфликт версий"}
+          disabled={canvasSaveState !== "dirty"}
+          onClick={onSaveCanvas}
+        ><i className="unsaved-dot" /></button>
+      )}
       <IconButton
         data-close-tab
         label={`Закрыть вкладку ${name}`}
@@ -76,18 +95,25 @@ export function WorkspaceFileTab({
   );
 }
 
+const noSubscribe = () => () => {};
+
 export function WorkspaceCanvasTab({
   boardId,
   canvasKind,
   onClose,
   onError,
   ...props
-}: ComponentProps<typeof WorkspaceFileTab> & {
+}: Omit<ComponentProps<typeof WorkspaceFileTab>, "dirty" | "canvasSaveState" | "onSaveCanvas"> & {
   boardId: string;
   canvasKind: "board" | "presentation";
   onError: (message: string) => void;
 }) {
   const registry = useCanvasWorkspace();
+  const state = useSyncExternalStore(
+    registry?.subscribe ?? noSubscribe,
+    () => registry?.getCanvas(canvasKind, boardId)?.tabSaveState?.() ?? "clean",
+    () => "clean" as const,
+  );
   const [saving, setSaving] = useState(false);
   async function close() {
     if (saving || !registry) return;
@@ -105,6 +131,13 @@ export function WorkspaceCanvasTab({
     <WorkspaceFileTab
       {...props}
       canvasKind={canvasKind}
+      dirty={state !== "clean"}
+      canvasSaveState={state}
+      onSaveCanvas={() => {
+        void registry?.getCanvas(canvasKind, boardId)?.save?.().catch(error =>
+          onError(error instanceof Error ? error.message : String(error)),
+        );
+      }}
       busy={saving}
       onClose={() => void close()}
     />

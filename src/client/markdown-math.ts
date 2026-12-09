@@ -6,7 +6,8 @@ import { unified, type PluggableList, type Plugin } from "unified";
 import { visit, SKIP } from "unist-util-visit";
 import { fromHtmlIsomorphic } from "hast-util-from-html-isomorphic";
 import type { Root as MarkdownRoot } from "mdast";
-import type { Root as HtmlRoot } from "hast";
+import type { ElementContent, Root as HtmlRoot } from "hast";
+import { highlightMarkdownCode, markdownHighlightLimits } from "./markdown-code-highlight";
 import { markdownBodySource } from "../shared/markdown-frontmatter";
 
 const mathOptions: KatexOptions = {
@@ -85,7 +86,67 @@ export const markdownRemarkPlugins: PluggableList = [
   remarkMath,
   remarkDisplayMath,
 ];
-export const markdownRehypePlugins: PluggableList = [rehypeMath];
+const rehypeFencedCode: Plugin<[], HtmlRoot> = () => (tree, file) => {
+  const source = String(file);
+  let remainingCharacters: number = markdownHighlightLimits.documentCharacters;
+  let remainingTokens: number = markdownHighlightLimits.documentTokens;
+  visit(tree, "element", (node, _index, parent) => {
+    if (
+      node.tagName !== "code" ||
+      parent?.type !== "element" ||
+      parent.tagName !== "pre"
+    )
+      return;
+    const start = node.position?.start.offset;
+    if (
+      start === undefined ||
+      !/^ {0,3}(?:`{3}|~{3})/.test(source.slice(start, start + 6))
+    )
+      return;
+    const [text] = node.children;
+    if (node.children.length !== 1 || text.type !== "text") return;
+    if (
+      text.value.length > markdownHighlightLimits.blockCharacters ||
+      text.value.length > remainingCharacters ||
+      !remainingTokens
+    )
+      return;
+    remainingCharacters -= text.value.length;
+    const classes = node.properties.className;
+    const language =
+      Array.isArray(classes) &&
+      classes.find(
+        (name) => typeof name === "string" && name.startsWith("language-"),
+      );
+    const tokens = highlightMarkdownCode(
+      typeof language === "string" ? language.slice("language-".length) : "",
+      text.value,
+    );
+    if (!tokens.length || tokens.length > remainingTokens) return;
+    remainingTokens -= tokens.length;
+    const children: ElementContent[] = [];
+    let offset = 0;
+    for (const { from, to, className } of tokens) {
+      if (from > offset)
+        children.push({ type: "text", value: text.value.slice(offset, from) });
+      children.push({
+        type: "element",
+        tagName: "span",
+        properties: { className: [className] },
+        children: [{ type: "text", value: text.value.slice(from, to) }],
+      });
+      offset = to;
+    }
+    if (offset < text.value.length)
+      children.push({ type: "text", value: text.value.slice(offset) });
+    node.children = children;
+    return SKIP;
+  });
+};
+export const markdownRehypePlugins: PluggableList = [
+  rehypeMath,
+  rehypeFencedCode,
+];
 
 const mathParser = unified().use(remarkParse).use(remarkGfm).use(remarkMath);
 export type MarkdownMathRange = {

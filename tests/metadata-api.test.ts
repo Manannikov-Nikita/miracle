@@ -121,6 +121,18 @@ afterAll(async () => {
   rmSync(dataDir, { recursive: true, force: true });
 });
 
+it("suggests setting names from the saved ClickHouse server and filters reserved names", async () => {
+  const path = (id: string) => `/api/connections/${id}/clickhouse/settings`;
+  expect((await request(path(trino))).statusCode).toBe(400);
+  expect(statements).toHaveLength(0);
+  answers.push({ names: ["name"], rows: [["default_format"], ["join_algorithm"], ["team_cost_center"]] });
+  const response = await request(path(clickhouse));
+  expect(response.statusCode, response.body).toBe(200);
+  expect(response.json()).toEqual({ names: ["join_algorithm", "team_cost_center"] });
+  expect(statements).toHaveLength(1);
+  expect(statements[0]).toContain("SELECT name FROM system.settings ORDER BY name");
+});
+
 it("pages schema discovery without reading all tables", async () => {
   answers.push({ names: ["name"], rows: [["alpha"], ["beta"], ["gamma"]] });
   const first = await request(

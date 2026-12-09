@@ -478,9 +478,9 @@ it("restarts the owned kernel in place, supersedes a stuck execution and seriali
         })
       ).statusCode,
     ).toBe(404);
-    const old = call("execute", { code: "while True: pass" }).then(
-      (r) => r.statusCode,
-    );
+    const old = call("execute", { code: "while True: pass" }).then(r => ({
+      status: r.statusCode, body: r.body,
+    }));
     await running.promise;
     const restart = call("restart").then((r) => r.json());
     await restarting.promise;
@@ -494,7 +494,7 @@ it("restarts the owned kernel in place, supersedes a stuck execution and seriali
     }
     resumed.resolve();
     expect(await restart).toEqual({ id: "k1", name: "analysis" });
-    expect(await old).toBe(409);
+    expect(await old).toEqual({ status: 409, body: expect.stringContaining("Ядро перезапущено. Код был отправлен в ядро.") });
     expect((await call("execute", { code: "2" })).statusCode).toBe(200);
     expect(execute.mock.calls[0][3]).not.toBe(execute.mock.calls[1][3]);
     expect(

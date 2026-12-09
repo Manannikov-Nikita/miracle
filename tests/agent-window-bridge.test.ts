@@ -167,3 +167,33 @@ it("keeps a modal in place and never acknowledges a hidden target", async () => 
     dialog.remove();
   }
 });
+
+it("clears the highlight on interaction with the indicated object or its descendants only", async () => {
+  const owner = document.createElement("section");
+  owner.dataset.agentWindow = item.windowId;
+  const target = owner.appendChild(document.createElement("article"));
+  const control = target.appendChild(document.createElement("button"));
+  const neighbor = owner.appendChild(document.createElement("button"));
+  document.body.append(owner);
+  try {
+    await mount(async () => target);
+    await requestAgentFocus({ windowId: item.windowId });
+    expect(target.hasAttribute("data-agent-highlight")).toBe(true);
+
+    neighbor.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    control.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+    expect(target.hasAttribute("data-agent-highlight")).toBe(true);
+
+    const handleClick = vi.fn();
+    control.addEventListener("click", handleClick);
+    control.click();
+    expect(handleClick).toHaveBeenCalledOnce();
+    expect(target.hasAttribute("data-agent-highlight")).toBe(false);
+
+    await requestAgentFocus({ windowId: item.windowId });
+    control.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(target.hasAttribute("data-agent-highlight")).toBe(false);
+  } finally {
+    owner.remove();
+  }
+});

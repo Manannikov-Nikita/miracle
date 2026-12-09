@@ -173,6 +173,10 @@ it("does not move the reader or show a new-message prompt when an approval arriv
   await render(waiting);
   expect(log.scrollTop).toBe(480);
   expect(host.querySelector(".agent-jump")).toBeNull();
+  const pending = host.querySelector(".agent-pending-interactions")!;
+  expect(pending.nextElementSibling).toBe(host.querySelector(".agent-context-usage"));
+  expect(pending.querySelector("article.approval")).not.toBeNull();
+  expect(log.querySelector("article.approval")).toBeNull();
 
   log.scrollTop = 200;
   await act(async () => log.dispatchEvent(new Event("scroll")));

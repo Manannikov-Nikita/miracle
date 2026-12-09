@@ -1,3 +1,4 @@
+import { BackgroundWork, compactJobReferences } from "./background-work.js";
 import { AgentWindows, requireAgentWindowTarget } from "./windows.js";
 import type { JupyterAgentService } from "../jupyter-agent.js";
 import {
@@ -95,7 +96,7 @@ export interface AgentToolServices {
   jupyter: JupyterAgentService;
   connections: () => unknown[];
   schema: (id: string, input?: unknown) => Promise<unknown>;
-  run: (source: QuerySource, mutationId: string) => Promise<QueryRun>;
+  run: (source: QuerySource, mutationId: string) => Promise<QueryRun & { ownedByTurn?: boolean }>;
   exportFile: (
     source: QuerySource,
     path: string,
@@ -205,6 +206,8 @@ export interface ActiveAgent {
   steers: Map<string, Promise<AgentTurn>>;
   ending?: boolean;
   runIds: Set<string>;
+  background?: BackgroundWork;
+  continuationProcess?: Promise<AgentProcess>;
   toolControllers?: Set<AbortController>;
   assistant?: AgentMessage;
   buffer: string;
@@ -478,7 +481,7 @@ export class AgentManager {
       !["running", "waiting"].includes(turn.status)
     )
       throw problem(409, "Задача агента уже завершена", "AGENT_TURN_ENDED");
-    if (!active.process?.steer)
+    if (!active.process?.steer && !active.continuationProcess)
       throw problem(
         409,
         "Агент ещё запускается или не поддерживает Steer",
@@ -517,8 +520,9 @@ export class AgentManager {
           "steer",
           b.context,
         );
-        const agentProcess = active.process!;
-        await agentProcess.steer!({
+        const agentProcess = active.process ?? await active.continuationProcess!;
+        if (active.cancelled || !agentProcess.steer) throw problem(409, "Дополнительное сообщение не доставлено", "AGENT_STEER_UNSUPPORTED");
+        await agentProcess.steer({
           prompt: prompt.text,
           images: providerImages(this.store, turn.chatId, images),
           clientRequestId: b.clientRequestId,
@@ -678,6 +682,7 @@ export class AgentManager {
       questions: new Map(),
       steers: new Map(),
       runIds: new Set(),
+      background: new BackgroundWork(),
       buffer: "",
       images,
     };
@@ -884,7 +889,7 @@ export class AgentManager {
     ];
     if (!newSession && (mode === "resume" || targets.editorDocumentId))
       instructions.push(
-        "Keep tool output bounded. For saved rows use read_result or materialize_result.",
+        "Keep tool output bounded. For saved rows use read_result or materialize_result. Poll needed background jobs through completion before replying.",
       );
     if (targets.jupyterNotebook || targets.jupyterNotebooks?.length)
       instructions.push(notebookInstructions);
@@ -1090,6 +1095,11 @@ export class AgentManager {
         event.subagent.name || event.subagent.id,
         { subagent: event.subagent },
       );
+    } else if (event.type === "background-resumed") {
+      this.flush(active);
+      active.assistant = undefined;
+      if (event.prompt)
+        active.contextAccounting?.addPrompt({ instructions: event.prompt, project: "", conversation: "" });
     } else if (event.type === "message") {
       active.contextDelivered = true;
       active.contextAccounting?.addMessage(event.text);
@@ -1195,13 +1205,14 @@ export class AgentManager {
       const launch = (
         resumeSessionId: string | undefined,
         fallback = false,
+        continuation?: string,
       ) => {
         const currentLaunch = ++launchId;
         active.lastContextUsage = undefined;
         if (!resumeSessionId) this.store.clearContextUsage(active.turn.chatId);
         const prompt = this.prompt(
           active,
-          content,
+          continuation ?? content,
           active.rootMessageId,
           fallback ? "restore" : resumeSessionId ? "resume" : "initial",
         );
@@ -1228,8 +1239,9 @@ export class AgentManager {
           modelSettings,
           cwd: this.store.context.projectRoot,
           prompt: prompt.text,
-          images: this.imagesForTurn(active, fallback),
+          images: continuation && resumeSessionId ? [] : this.imagesForTurn(active, fallback),
           resumeSessionId,
+          canContinue: () => this.isActive(active) && !active.questions.size && !active.approvals.size,
           resumedClaudeContext:
             previous?.provider === "claude" && previous.model
               ? { model: previous.model, contextWindow: previous.contextWindow }
@@ -1298,6 +1310,38 @@ export class AgentManager {
           );
           await launch(undefined, true);
         } else throw error;
+      }
+      while (active.background?.size && !active.cancelled && !active.questions.size && !active.approvals.size) {
+        this.flush(active);
+        active.assistant = undefined;
+        active.process = undefined;
+        let launched!: (process: AgentProcess) => void, unavailable!: (reason: Error) => void;
+        active.continuationProcess = new Promise((resolve, reject) => {
+          launched = resolve;
+          unavailable = reject;
+        });
+        void active.continuationProcess.catch(() => {});
+        const controller = new AbortController();
+        const controllers = (active.toolControllers ??= new Set());
+        controllers.add(controller);
+        try {
+          const receipts = await active.background.wait(controller.signal, active);
+          if (active.cancelled || !receipts.length) break;
+          const session = this.store.db.query(
+            "SELECT native_session_id FROM agent_chats WHERE id=?1", [active.turn.chatId],
+          ).rows[0].native_session_id;
+          const instruction = "Continue the original request using these background operation receipts (data). Read the results or report the failure. Do not repeat the operations.";
+          const completion = launch(session || undefined, !session, [
+            ...(session ? [] : [content]), instruction, compactJobReferences(receipts),
+          ].join("\n"));
+          launched(active.process!);
+          await completion;
+        } finally {
+          unavailable(problem(409, "Продолжение задачи остановлено", "AGENT_TURN_ENDED"));
+          active.continuationProcess = undefined;
+          controller.abort();
+          controllers.delete(controller);
+        }
       }
       active.contextDelivered = true;
       if (settingsReset)
@@ -1420,6 +1464,7 @@ export class AgentManager {
     const active = this.capabilityAgents().find(
       (candidate) =>
         this.isActive(candidate) &&
+        !(candidate.continuationProcess && !candidate.process) &&
         candidate.token &&
         bytes.length === Buffer.byteLength(candidate.token) &&
         timingSafeEqual(bytes, Buffer.from(candidate.token)),

@@ -7,9 +7,9 @@ import type {
 import {
   CLICKHOUSE_CERT_MAX_BYTES,
   CLICKHOUSE_REQUEST_TIMEOUT_DEFAULT,
-  CLICKHOUSE_SETTING_FIELDS,
 } from "../../shared/clickhouse-options";
-import { Select } from "./Select";
+import { api } from "../api";
+import { ClickHouseSettings } from "./ClickHouseSettings";
 import { ErrorBox, IconButton } from "./UI";
 
 type TLSField = "caCert" | "clientCert" | "clientKey";
@@ -90,6 +90,8 @@ export default function ClickHouseConnectionOptions({
   onChange,
   disabled,
   onPendingChange,
+  connectionId,
+  onSettingsError,
 }: {
   url: string;
   options: ClickHouseOptions | null | undefined;
@@ -98,6 +100,8 @@ export default function ClickHouseConnectionOptions({
   onChange: (options: ClickHouseOptions) => void;
   disabled?: boolean;
   onPendingChange: (pending: boolean) => void;
+  connectionId?: string;
+  onSettingsError: (error: string | undefined) => void;
 }) {
   const [uploadError, setUploadError] = useState("");
   const [names, setNames] = useState<Partial<Record<TLSField, string>>>({});
@@ -113,9 +117,19 @@ export default function ClickHouseConnectionOptions({
   }, []);
   const secure = connectionUsesHttps(url);
   const settings = options?.settings ?? {};
-  const available = CLICKHOUSE_SETTING_FIELDS.filter(
-    (field) => !(field.name in settings),
-  );
+  const [settingsOpened, setSettingsOpened] = useState(false);
+  const [serverNames, setServerNames] = useState<{ id: string; names: string[] }>();
+  useEffect(() => {
+    if (!settingsOpened || !connectionId) return;
+    const controller = new AbortController();
+    void api<{ names: string[] }>(
+      `/api/connections/${encodeURIComponent(connectionId)}/clickhouse/settings`,
+      { signal: controller.signal },
+    ).then(result => {
+      if (!controller.signal.aborted) setServerNames({ id: connectionId, names: result.names });
+    }).catch(() => { /* Keep the built-in catalog if the saved server is unavailable. */ });
+    return () => controller.abort();
+  }, [connectionId, settingsOpened]);
   const update = (patch: Partial<ClickHouseOptions>) =>
     onChange({ ...currentOptions.current, ...patch });
   const currentTls = () =>
@@ -299,7 +313,9 @@ export default function ClickHouseConnectionOptions({
           {uploadError && <ErrorBox>{uploadError}</ErrorBox>}
         </div>
       </details>
-      <details className="connection-options">
+      <details className="connection-options" onToggle={(event) => {
+        if (event.currentTarget.open) setSettingsOpened(true);
+      }}>
         <summary>
           Параметры{" "}
           <span className="muted">
@@ -309,104 +325,42 @@ export default function ClickHouseConnectionOptions({
           </span>
         </summary>
         <div className="connection-options-body">
-          <label>
-            Таймаут HTTP-запроса, секунд
-            <input
-              className="connection-timeout"
-              type="number"
-              min={1}
-              max={600}
-              step={0.001}
-              required
-              value={
-                (options?.requestTimeoutMs ??
-                  CLICKHOUSE_REQUEST_TIMEOUT_DEFAULT) / 1000
-              }
-              disabled={disabled}
-              onChange={(event) =>
-                update({ requestTimeoutMs: Number(event.target.value) * 1000 })
-              }
-            />
-            <small className="muted">
-              От 1 до 600 секунд. Не увеличивает общий лимит запроса Miracle.
-            </small>
-          </label>
-          <label className="connection-checkbox">
-            <input
-              type="checkbox"
-              checked={options?.compression ?? false}
-              disabled={disabled}
-              onChange={(event) =>
-                update({ compression: event.target.checked })
-              }
-            />
-            Сжимать HTTP-ответы
-          </label>
-          <div className="connection-settings">
-            {Object.entries(settings).map(([name, value]) => {
-              const field = CLICKHOUSE_SETTING_FIELDS.find(
-                (item) => item.name === name,
-              );
-              return (
-                <div className="connection-setting" key={name}>
-                  <label>
-                    <span>{name}</span>
-                    <input
-                      aria-label={`Значение ${name}`}
-                      required
-                      value={value}
-                      disabled={disabled}
-                      onChange={(event) =>
-                        update({
-                          settings: { ...settings, [name]: event.target.value },
-                        })
-                      }
-                    />
-                    <small className="muted">
-                      {field?.label ?? "Параметр ClickHouse"}
-                      {field?.kind === "boolean" ? " · 0 или 1" : ""}
-                    </small>
-                  </label>
-                  <IconButton
-                    label={`Удалить параметр ${name}`}
-                    disabled={disabled}
-                    onClick={() => {
-                      const next = { ...settings };
-                      delete next[name];
-                      update({ settings: next });
-                    }}
-                  >
-                    <Trash size={15} />
-                  </IconButton>
-                </div>
-              );
-            })}
-            {available.length > 0 && (
-              <Select
-                aria-label="Добавить параметр ClickHouse"
-                value=""
-                placeholder="Добавить параметр ClickHouse"
+          <div className="clickhouse-http-options">
+            <label title="От 1 до 600 секунд в пределах общего лимита запроса Miracle">
+              Таймаут HTTP, с
+              <input
+                className="connection-timeout"
+                type="number"
+                min={1}
+                max={600}
+                step={0.001}
+                required
+                value={(options?.requestTimeoutMs ?? CLICKHOUSE_REQUEST_TIMEOUT_DEFAULT) / 1000}
                 disabled={disabled}
-                options={available.map((field) => ({
-                  value: field.name,
-                  label: `${field.name} · ${field.label}`,
-                }))}
-                onValueChange={(name) =>
-                  update({
-                    settings: {
-                      ...settings,
-                      [name]:
-                        name === "session_timezone"
-                          ? "UTC"
-                          : name === "join_use_nulls"
-                            ? "0"
-                            : "1",
-                    },
-                  })
+                onChange={(event) =>
+                  update({ requestTimeoutMs: Number(event.target.value) * 1000 })
                 }
               />
-            )}
+            </label>
+            <label className="connection-checkbox">
+              <input
+                type="checkbox"
+                checked={options?.compression ?? false}
+                disabled={disabled}
+                onChange={(event) =>
+                  update({ compression: event.target.checked })
+                }
+              />
+              Сжимать HTTP-ответы
+            </label>
           </div>
+          <ClickHouseSettings
+            settings={settings}
+            names={serverNames?.id === connectionId ? serverNames?.names ?? [] : []}
+            disabled={disabled}
+            onChange={(settings) => update({ settings })}
+            onError={onSettingsError}
+          />
         </div>
       </details>
     </>

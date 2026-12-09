@@ -13,6 +13,7 @@ import {
   trinoQueryError,
 } from "./connectionErrors.js";
 import { CLICKHOUSE_REQUEST_TIMEOUT_DEFAULT } from "../shared/clickhouse-options.js";
+import { clickHouseSettingError } from "../shared/clickhouse-setting-validation.js";
 import { normalizeTrinoSql } from "./sql.js";
 import { parse, isLosslessNumber } from "lossless-json";
 import type {
@@ -198,8 +199,11 @@ async function clickhouse(
   sink?: QueryRowSink,
 ): Promise<EngineResult> {
   const url = new URL(c.url);
-  for (const [name, value] of Object.entries(c.clickhouse?.settings || {}))
+  for (const [name, value] of Object.entries(c.clickhouse?.settings || {})) {
+    const error = clickHouseSettingError(name, value);
+    if (error) throw new Error(error);
     url.searchParams.set(name, value);
+  }
   const timeoutMs = Math.min(
     l.timeoutMs,
     c.clickhouse?.requestTimeoutMs ?? CLICKHOUSE_REQUEST_TIMEOUT_DEFAULT,

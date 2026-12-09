@@ -49,24 +49,85 @@ afterEach(async () => {
 });
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-it("restores one independent tunnel per window, and an explicit disconnect clears only the selected profile", async () => {
+it("connects the sole profile once per window even without a saved selection, and stays disconnected until the next start", async () => {
+  vi.mocked(api).mockResolvedValue({ id: "automatic", kernels: [] });
+  const active = await windowSession();
+  expect(active.session().scope.connection?.profileId).toBe(profile.id);
+  expect(api).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    await active.session().disconnect([]);
+  });
+  await active.render([profile]);
+  expect(active.session().scope.connection).toBeNull();
+  expect((await windowSession()).session().scope.connection?.id).toBe(
+    "automatic",
+  );
+});
+
+it("uses the only remaining profile if a remembered profile was deleted", async () => {
+  rememberJupyterProfile("project", "deleted");
+  vi.mocked(api).mockResolvedValue({ id: "replacement", kernels: [] });
+  const active = await windowSession();
+  expect(active.session().scope.connection?.profileId).toBe(profile.id);
+  expect(lastJupyterProfile("project")).not.toBe("deleted");
+});
+
+it("restores a saved direct profile by ID and derives a host without credentials", async () => {
+  const direct: JupyterProfile = {
+    id: "direct",
+    name: "Direct lab",
+    transport: "direct",
+    baseUrl: "https://jupyter.example:8443/user/qa/",
+    hasToken: true,
+  };
+  rememberJupyterProfile("project", direct.id);
+  vi.mocked(api).mockResolvedValue({ id: "restored-direct", kernels: [] });
+  const active = await windowSession("project", [profile, direct]);
+  expect(vi.mocked(api).mock.calls[0]).toEqual([
+    "/api/jupyter/profiles/direct/connect", { method: "POST", body: undefined },
+  ]);
+  expect(active.session().scope.connection).toMatchObject({
+    id: "restored-direct", host: "jupyter.example:8443", transport: "direct",
+    profileId: "direct",
+  });
+});
+
+it("keeps a transient direct connection's tokenized URL out of the visible host", async () => {
+  vi.mocked(api).mockResolvedValue({ id: "transient", kernels: [] });
+  const active = await windowSession("project", []);
+  await act(async () => {
+    await active.session().connect({
+      transport: "direct", baseUrl: "http://localhost:8888/lab?token=temporary-test-token",
+    });
+  });
+  expect(active.session().scope.connection).toMatchObject({
+    id: "transient", transport: "direct", host: "localhost:8888",
+  });
+  expect(JSON.stringify(active.session().scope.connection)).not.toContain("temporary-test-token");
+  expect(lastJupyterProfile("project")).toBeNull();
+});
+
+it("restores one independent tunnel per window, and an explicit disconnect clears only the selected profile when several exist", async () => {
+  const profiles = [profile, { ...profile, id: "second" }];
   let opened = 0;
   vi.mocked(api).mockImplementation(async (url) =>
     url === endpoint ? { id: "live-" + ++opened, kernels: [] } : {},
   );
   rememberJupyterProfile("project", profile.id);
-  const a = await windowSession();
-  const b = await windowSession();
+  const a = await windowSession("project", profiles);
+  const b = await windowSession("project", profiles);
   expect(a.session().scope.connection?.id).toBe("live-1");
   expect(b.session().scope.connection?.id).toBe("live-2");
-  await a.render([profile]);
+  await a.render(profiles);
   expect(opened).toBe(2);
   await act(async () => {
     await a.session().disconnect([]);
   });
   expect(b.session().scope.connection?.id).toBe("live-2");
   expect(lastJupyterProfile("project")).toBeNull();
-  expect((await windowSession()).session().scope.connection).toBeNull();
+  expect(
+    (await windowSession("project", profiles)).session().scope.connection,
+  ).toBeNull();
   rememberJupyterProfile("project", "another");
   await act(async () => {
     await b.session().disconnect([]);

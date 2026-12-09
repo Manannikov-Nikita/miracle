@@ -6,9 +6,16 @@ import {
   Plus,
   Trash,
 } from "@phosphor-icons/react";
-import { IconButton, Modal } from "./UI";
+import { ErrorBox, IconButton, Modal, Spinner } from "./UI";
 import ColorPicker from "../colors/ColorPicker";
 import ProjectFolderSettings from "./ProjectFolderSettings";
+import AutosaveSettings from "./AutosaveSettings";
+import { PresentationGridForm } from "../board/PresentationGrid";
+import type { PresentationGrid } from "../../shared/types";
+import {
+  loadDefaultPresentationGrid,
+  saveDefaultPresentationGrid,
+} from "../presentation-grid-preferences";
 import {
   MAX_SAVED_COLORS,
   useSavedColors,
@@ -24,9 +31,87 @@ const sections = [
   { id: "colors", label: "Палитра" },
   { id: "sql", label: "SQL-редактор" },
   { id: "project", label: "Проект" },
+  { id: "autosave", label: "Автосохранение" },
+  { id: "presentation", label: "Презентации" },
 ] as const;
 
 type PaletteActions = ReturnType<typeof useSavedColors>;
+
+function DefaultPresentationGridSettings() {
+  const [grid, setGrid] = useState<PresentationGrid>();
+  const [loadError, setLoadError] = useState<unknown>();
+  const [retry, setRetry] = useState(0);
+  const [saveError, setSaveError] = useState<unknown>();
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const mounted = useRef(false);
+  const pending = useRef(false);
+  useEffect(() => {
+    let active = true;
+    mounted.current = true;
+    void loadDefaultPresentationGrid().then(
+      (value) => { if (active) setGrid(value); },
+      (error: unknown) => { if (active) setLoadError(error); },
+    );
+    return () => {
+      active = false;
+      mounted.current = false;
+    };
+  }, [retry]);
+  function clearSaveStatus() {
+    setSaved(false);
+    setSaveError(undefined);
+  }
+  async function save(next: PresentationGrid) {
+    if (pending.current) return;
+    pending.current = true;
+    clearSaveStatus();
+    setSaving(true);
+    try {
+      const value = await saveDefaultPresentationGrid(next);
+      if (mounted.current) {
+        setGrid(value);
+        setSaved(true);
+      }
+    } catch (error) {
+      if (mounted.current) setSaveError(error);
+    } finally {
+      pending.current = false;
+      if (mounted.current) setSaving(false);
+    }
+  }
+  return (
+    <div className="presentation-grid-preferences">
+      <h3>Сетка новых слайдов</h3>
+      <p className="color-settings-note">
+        Применяется к новым слайдам в этой рабочей области. Размеры задаются в пикселях слайда.
+      </p>
+      {grid ? (
+        <PresentationGridForm
+          key={JSON.stringify(grid)}
+          grid={grid}
+          disabled={saving}
+          onChange={save}
+          onDraftChange={clearSaveStatus}
+        />
+      ) : loadError !== undefined ? (
+        <ErrorBox title="Не удалось загрузить параметры сетки." error={loadError} actions={
+          <button type="button" className="button small" onClick={() => {
+            setLoadError(undefined);
+            setRetry((previous) => previous + 1);
+          }}>Повторить</button>
+        } />
+      ) : (
+        <p className="presentation-grid-preferences-status" role="status"><Spinner /> Загружаем настройки…</p>
+      )}
+      {saving && <p role="status">Сохраняем настройки…</p>}
+      {saved && <p role="status">Настройки сетки сохранены.</p>}
+      {saveError !== undefined && (
+        <ErrorBox title="Не удалось сохранить параметры сетки." error={saveError} />
+      )}
+    </div>
+  );
+}
 
 function SavedColorRow({
   entry,
@@ -323,6 +408,24 @@ export default function SettingsDialog({
             и повторите попытку.
           </p>
         )}
+      </section>
+      <section
+        className="color-settings-section"
+        role="tabpanel"
+        id={`${id}-panel-autosave`}
+        aria-labelledby={`${id}-tab-autosave`}
+        hidden={section !== "autosave"}
+      >
+        {open && section === "autosave" && <AutosaveSettings />}
+      </section>
+      <section
+        className="color-settings-section"
+        role="tabpanel"
+        id={`${id}-panel-presentation`}
+        aria-labelledby={`${id}-tab-presentation`}
+        hidden={section !== "presentation"}
+      >
+        {open && section === "presentation" && <DefaultPresentationGridSettings />}
       </section>
     </Modal>
   );

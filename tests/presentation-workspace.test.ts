@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { pressCanvasHistory } from "./helpers/canvas-history";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -13,7 +14,9 @@ import {
   ProjectSync,
   ProjectSyncContext,
 } from "../src/client/agents/ProjectSync";
+import { DEFAULT_PRESENTATION_GRID } from "../src/shared/presentation";
 import { slideTextEditEvent } from "../src/client/board/slide-text-edit";
+import { saveAutosaveInterval } from "../src/client/autosave-preferences";
 import BoardWorkspace from "../src/client/board/BoardWorkspace";
 import { findSearchMatch } from "../src/shared/workspace-search";
 
@@ -45,7 +48,6 @@ vi.mock("@xyflow/react", async (original) => {
   };
   return {
     ...actual,
-    ReactFlowProvider: ({ children }: { children: ReactNode }) => children,
     ReactFlow: (props: ReactFlowProps) => {
       if (props.className === "presentation-readonly-flow")
         return props.children;
@@ -138,6 +140,7 @@ describe("presentation workspace routing", () => {
   }
   beforeEach(async () => {
     localStorage.clear();
+    localStorage.setItem("miracle.autosave.boards", "1000");
     activate.mockClear();
     flow.viewport = { x: 0, y: 0, zoom: 1 };
     flow.fits = [];
@@ -192,6 +195,7 @@ describe("presentation workspace routing", () => {
     };
     writes = [];
     vi.stubGlobal("fetch", async (path: string, options: RequestInit = {}) => {
+      if (path === "/api/settings/presentation-grid") return response({ ...DEFAULT_PRESENTATION_GRID, columns: 5, marginX: 120 });
       const target = path === "/api/boards/deck" ? deck : board;
       if (options.method === "PATCH") {
         target.document = JSON.parse(options.body as string).document;
@@ -276,6 +280,9 @@ describe("presentation workspace routing", () => {
     host.querySelector<HTMLButtonElement>(
       `.board-workspace:not(.presentation-workspace) button[aria-label="${name}"]`,
     )!;
+  function applyHistory(panel: HTMLElement, redo = false) {
+    expect(pressCanvasHistory(panel, redo).defaultPrevented).toBe(true);
+  }
   const pointer = (target: EventTarget, type: string, x: number, y: number) =>
     target.dispatchEvent(
       new PointerEvent(type, {
@@ -606,79 +613,6 @@ describe("presentation workspace routing", () => {
     ]);
   });
 
-  it("opens only the target image picker and inserts the chosen image at the original drop point", async () => {
-    vi.useRealTimers();
-    vi.stubGlobal(
-      "Image",
-      class {
-        naturalWidth = 800;
-        naturalHeight = 400;
-        onload?: () => void;
-        set src(_value: string) {
-          queueMicrotask(() => this.onload?.());
-        }
-      },
-    );
-    const previousFetch = fetch;
-    vi.stubGlobal("fetch", (path: string, options?: RequestInit) =>
-      path === "/api/board-images"
-        ? Promise.resolve(
-            response({
-              id: "a".repeat(64),
-              name: "photo.png",
-              mimeType: "image/png",
-              size: 3,
-            }),
-          )
-        : previousFetch(path, options),
-    );
-    const [boardInput, deckInput] = host.querySelectorAll<HTMLInputElement>(
-      'input[aria-label="Файлы изображений"]',
-    );
-    const boardPicker = vi.spyOn(boardInput, "click");
-    const deckPicker = vi.spyOn(deckInput, "click");
-    vi.spyOn(document, "elementFromPoint").mockReturnValue(
-      host.querySelector(".presentation-workspace .board-canvas"),
-    );
-    const tool = boardTool("Добавить изображение");
-    await act(async () => {
-      pointer(tool, "pointerdown", 170, 450);
-      pointer(window, "pointermove", 750, 225);
-      pointer(window, "pointerup", 760, 220);
-      pointerClick(tool);
-    });
-    expect(boardPicker).not.toHaveBeenCalled();
-    expect(deckPicker).toHaveBeenCalledOnce();
-    expect(document.body.querySelector(".canvas-tool-preview")).toBeNull();
-    expect(flow.deck.nodes?.some((node) => node.data.kind === "image")).toBe(
-      false,
-    );
-    Object.defineProperty(deckInput, "files", {
-      value: [
-        new File([new Uint8Array([1, 2, 3])], "photo.png", {
-          type: "image/png",
-        }),
-      ],
-    });
-    await act(async () =>
-      deckInput.dispatchEvent(new Event("change", { bubbles: true })),
-    );
-    await vi.waitFor(async () => {
-      await act(async () => {});
-      expect(
-        flow.deck.nodes?.find((node) => node.data.kind === "image"),
-      ).toMatchObject({
-        slideId: "first",
-        width: 640,
-        height: 320,
-        position: { x: -60, y: 60 },
-      });
-    });
-    expect(flow.board.nodes?.some((node) => node.data.kind === "image")).toBe(
-      false,
-    );
-  });
-
   it("reveals a saved match on its current slide after restoring the camera", async () => {
     await act(async () =>
       registry.openSearchResult({
@@ -892,11 +826,7 @@ describe("presentation workspace routing", () => {
         false,
       );
       await act(async () => {
-        panel
-          .querySelector<HTMLButtonElement>(
-            '[aria-label="Отменить изменение"]',
-          )!
-          .click();
+        applyHistory(panel);
         await vi.advanceTimersByTimeAsync(1200);
       });
       expect(
@@ -904,11 +834,7 @@ describe("presentation workspace routing", () => {
           .textStyle?.bold,
       ).toBeFalsy();
       await act(async () => {
-        panel
-          .querySelector<HTMLButtonElement>(
-            '[aria-label="Повторить изменение"]',
-          )!
-          .click();
+        applyHistory(panel, true);
         await vi.advanceTimersByTimeAsync(1200);
       });
       expect(
@@ -957,20 +883,12 @@ describe("presentation workspace routing", () => {
         });
       expect(!!panel.querySelector('[aria-label="Свойства блока"]')).toBe(kind === "board");
       await act(async () => {
-        panel
-          .querySelector<HTMLButtonElement>(
-            '[aria-label="Отменить изменение"]',
-          )!
-          .click();
+        applyHistory(panel);
       });
       const undone = kind === "presentation" ? flow.deck : flow.board;
       expect(undone.nodes!.some((node) => node.id === shape.id)).toBe(false);
       await act(async () => {
-        panel
-          .querySelector<HTMLButtonElement>(
-            '[aria-label="Повторить изменение"]',
-          )!
-          .click();
+        applyHistory(panel, true);
         await vi.advanceTimersByTimeAsync(1200);
       });
       const target = kind === "presentation" ? deck : board;
@@ -1056,7 +974,7 @@ describe("presentation workspace routing", () => {
   });
 
   it.each(["board", "presentation"] as const)(
-    "adds uploaded, dropped and pasted images to the active %s",
+    "adds dropped and pasted images to the active %s",
     async (kind) => {
       vi.useRealTimers();
       await render(kind);
@@ -1106,16 +1024,6 @@ describe("presentation workspace routing", () => {
           );
         expect(nodes()).toHaveLength(count);
       };
-      const input =
-        workspace.querySelector<HTMLInputElement>('input[type="file"]')!;
-      Object.defineProperty(input, "files", {
-        configurable: true,
-        value: [file()],
-      });
-      await act(async () =>
-        input.dispatchEvent(new Event("change", { bubbles: true })),
-      );
-      await waitForImage(1);
       const drop = new MouseEvent("drop", {
         bubbles: true,
         cancelable: true,
@@ -1128,13 +1036,15 @@ describe("presentation workspace routing", () => {
       await act(async () =>
         workspace.querySelector(".board-canvas")!.dispatchEvent(drop),
       );
-      await waitForImage(2);
+      await waitForImage(1);
+      expect(drop.defaultPrevented).toBe(true);
+      expect(nodes()[0].position).toEqual({ x: -220, y: 40 });
       const paste = new Event("paste", { bubbles: true, cancelable: true });
       Object.defineProperty(paste, "clipboardData", {
         value: { files: [file()], getData: () => "" },
       });
       await act(async () => workspace.dispatchEvent(paste));
-      await waitForImage(3);
+      await waitForImage(2);
       const itemImage = file();
       const items = [
         { kind: "string", type: "text/html", getAsFile: () => null },
@@ -1155,11 +1065,11 @@ describe("presentation workspace routing", () => {
       expect((await pastePayload({ files: [], items })).defaultPrevented).toBe(
         true,
       );
-      await waitForImage(4);
+      await waitForImage(3);
       // When both representations exist, the same image is inserted only once.
       await pastePayload({ files: [itemImage], items });
-      await waitForImage(5);
-      expect(uploads).toHaveLength(5);
+      await waitForImage(4);
+      expect(uploads).toHaveLength(4);
       const inputTarget = workspace.appendChild(
         document.createElement("textarea"),
       );
@@ -1185,7 +1095,7 @@ describe("presentation workspace routing", () => {
           })
         ).defaultPrevented,
       ).toBe(false);
-      expect(uploads).toHaveLength(5);
+      expect(uploads).toHaveLength(4);
       expect(nodes()[0]).toMatchObject({
         width: 640,
         height: 320,
@@ -1516,6 +1426,45 @@ describe("presentation workspace routing", () => {
     expect(board.document.nodes[0].position).toEqual({ x: 0, y: 0 });
   });
 
+  it("keeps show, export and slide controls together above the thumbnails", async () => {
+    await render("presentation");
+    const slides = host.querySelector<HTMLElement>('nav[aria-label="Слайды презентации"]')!;
+    const list = slides.querySelector("ol")!;
+    const commands = slides.querySelector('[role="group"][aria-label="Команды презентации"]')!;
+    expect(commands.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect([...commands.querySelectorAll("button")].map(button => button.getAttribute("aria-label"))).toEqual([
+      "Начать показ", "Режим ведущего", "Экспорт презентации", "Сетка слайда", "Добавить слайд",
+    ]);
+    const exportButton = slides.querySelector<HTMLButtonElement>('button[aria-label="Экспорт презентации"]')!;
+    await act(async () => exportButton.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+    expect([...document.querySelectorAll('[role="menuitem"]')].map(item => item.textContent?.trim())).toEqual([
+      "PowerPoint (.pptx)", "Печать / PDF", "Автономная презентация (.html)", "Текущий слайд (.png)",
+    ]);
+  });
+
+  it("keeps manual save out of the slide toolbar after an edit", async () => {
+    await render("presentation");
+    await act(async () => { saveAutosaveInterval("boards", null); });
+    const workspace = host.querySelector(".presentation-workspace")!;
+    await act(async () => workspace.querySelector<HTMLButtonElement>('[aria-label="Добавить слайд"]')!.click());
+    expect(workspace.querySelectorAll(".presentation-slide-thumbnail")).toHaveLength(3);
+    expect(workspace.querySelector('button[aria-label="Сохранить"]')).toBeNull();
+    expect(writes).toEqual([]);
+  });
+
+  it("omits image, undo and redo buttons from both lower toolbars", async () => {
+    await render("presentation");
+    const boardToolbar = host.querySelector('[role="toolbar"][aria-label="Инструменты доски"]')!;
+    const slideToolbar = host.querySelector('[role="toolbar"][aria-label="Инструменты презентации"]')!;
+    for (const label of ["Добавить изображение", "Отменить изменение", "Повторить изменение"]) {
+      const selector = `button[aria-label="${label}"]`;
+      expect(boardToolbar.querySelector(selector), label).toBeNull();
+      expect(slideToolbar.querySelector(selector), label).toBeNull();
+    }
+    expect(slideToolbar.querySelector('button[aria-label="Добавить фигуру"]')).not.toBeNull();
+    expect(host.querySelector('input[aria-label="Файлы изображений"]')).toBeNull();
+  });
+
   async function thumbnailContext(title: string) {
     const trigger = host.querySelector<HTMLButtonElement>(
       `.presentation-slide-thumbnail[title="${title}"]`,
@@ -1599,22 +1548,19 @@ describe("presentation workspace routing", () => {
   it("adds a layout from the slide menu and keeps the plus button for a blank slide", async () => {
     await render("presentation");
     const menu = await thumbnailContext("Second");
-    await act(async () => {
-      slideMenuItem(menu, "Обложка").click();
-      await vi.advanceTimersByTimeAsync(1200);
-    });
+    await act(async () => slideMenuItem(menu, "Обложка").click());
+    await act(async () => vi.advanceTimersByTimeAsync(1200));
     const newSlide = deck.document.slides!.at(-1)!;
     expect(newSlide.title).toBe("Обложка");
+    expect(newSlide.grid).toMatchObject({ columns: 5, marginX: 120 });
     expect(host.querySelector('button[title="Обложка"]')?.getAttribute("aria-current")).toBe("true");
     const blocks = deck.document.nodes.filter((node) => node.slideId === newSlide.id);
     expect(blocks.map((node) => node.data.kind)).toEqual(["frame", "text", "text"]);
     expect(blocks[0].data.frame?.childIds).toEqual(blocks.slice(1).map((node) => node.id));
 
     const plus = host.querySelector<HTMLButtonElement>('button[aria-label="Добавить слайд"]')!;
-    await act(async () => {
-      plus.click();
-      await vi.advanceTimersByTimeAsync(1200);
-    });
+    await act(async () => plus.click());
+    await act(async () => vi.advanceTimersByTimeAsync(1200));
     expect(deck.document.slides!.length).toBe(4);
     expect(deck.document.nodes.some((node) => node.slideId === deck.document.slides!.at(-1)?.id)).toBe(false);
   });
@@ -1664,6 +1610,31 @@ describe("presentation workspace routing", () => {
       expect(host.querySelector<HTMLButtonElement>('.presentation-workspace button[aria-label="Свойства"]')!.disabled).toBe(false);
     },
   );
+
+  it("keeps the deck intact on a failed grid read and applies concurrent additions to the latest slide list", async () => {
+    await render("presentation");
+    const previousFetch = window.fetch;
+    const pending = Promise.withResolvers<Response>();
+    let reads = 0;
+    vi.stubGlobal("fetch", (path: string, options?: RequestInit) => {
+      if (path !== "/api/settings/presentation-grid") return previousFetch(path, options);
+      return ++reads === 1 ? Promise.reject(new Error("offline")) : pending.promise;
+    });
+    const plus = host.querySelector<HTMLButtonElement>('button[aria-label="Добавить слайд"]')!;
+    await act(async () => plus.click());
+    await act(async () => vi.advanceTimersByTimeAsync(1200));
+    expect(deck.document.slides).toHaveLength(2);
+    expect(writes).toEqual([]);
+
+    await act(async () => { plus.click(); plus.click(); });
+    expect(reads).toBe(2);
+    expect(deck.document.slides).toHaveLength(2);
+    const grid = { ...DEFAULT_PRESENTATION_GRID, columns: 3, visible: true };
+    await act(async () => pending.resolve(response(grid)));
+    await act(async () => vi.advanceTimersByTimeAsync(1200));
+    expect(deck.document.slides?.map(slide => slide.title)).toEqual(["First", "Second", "Слайд 3", "Слайд 4"]);
+    expect(deck.document.slides?.map(slide => slide.grid)).toEqual([undefined, undefined, grid, grid]);
+  });
 
   it("navigates and inserts slides with keyboard shortcuts scoped to the presentation editor", async () => {
     await render("presentation");

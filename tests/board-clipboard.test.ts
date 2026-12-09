@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
+import { pressCanvasHistory } from "./helpers/canvas-history";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
   createElement,
   useContext,
   type ContextType,
-  type ReactNode,
 } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { ReactFlowProps } from "@xyflow/react";
@@ -32,7 +32,6 @@ vi.mock("@xyflow/react", async (original) => {
   };
   return {
     ...actual,
-    ReactFlowProvider: ({ children }: { children: ReactNode }) => children,
     ReactFlow: (props: ReactFlowProps) => {
       flow.props = props;
       flow.actions = useContext(BoardActions);
@@ -234,9 +233,9 @@ describe("board clipboard", () => {
     expect((await event("copy", data)).defaultPrevented).toBe(true);
     return data;
   }
-  async function history(label: string) {
+  async function history(redo = false) {
     await act(async () =>
-      host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click(),
+      pressCanvasHistory(host.querySelector<HTMLElement>(".board-workspace")!, redo),
     );
   }
 
@@ -298,7 +297,7 @@ describe("board clipboard", () => {
     await dropResult(second);
     await act(async () => flow.actions!.inspect(firstId));
     expect(host.querySelector('[aria-label="Перепривязать"]')).toBeNull();
-    await act(async () => vi.advanceTimersByTimeAsync(800));
+    await act(async () => vi.advanceTimersByTimeAsync(10_100));
     await open("second");
 
     const [original, next] = nodes();
@@ -349,14 +348,14 @@ describe("board clipboard", () => {
     });
     expect(flow.props.edges![2].id).not.toBe("internal");
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(800);
+      await vi.advanceTimersByTimeAsync(10_100);
     });
     expect(writes).toBe(1);
     expect(boards[0].document.nodes).toHaveLength(5);
-    await history("Отменить изменение");
+    await history();
     expect(nodes()).toHaveLength(3);
     expect(nodes()[0].data.title).toBe("Edited after copy");
-    await history("Повторить изменение");
+    await history(true);
     expect(nodes()).toHaveLength(5);
   });
 
@@ -380,7 +379,7 @@ describe("board clipboard", () => {
       sourceRevision: 4,
     });
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(800);
+      await vi.advanceTimersByTimeAsync(10_100);
     });
     expect(boards[0].document.nodes).toHaveLength(3);
     expect(boards[1].document.nodes).toHaveLength(2);
@@ -396,7 +395,7 @@ describe("board clipboard", () => {
     expect(second.id).not.toBe(first.id);
     expect(second.position).toEqual({ x: 64, y: 64 });
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(800);
+      await vi.advanceTimersByTimeAsync(10_100);
     });
     await open();
     await event("paste", data);

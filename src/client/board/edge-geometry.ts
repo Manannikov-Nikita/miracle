@@ -2,8 +2,8 @@ import {
   Position,
   type EdgeProps,
   type InternalNode,
-  type Node,
 } from "@xyflow/react";
+import type { BoardCanvasNode } from "./edge-flow";
 import type {
   BoardEdge,
   BoardEdgeAppearance,
@@ -124,14 +124,15 @@ export function endpointPatch(
 
 export function closestHandle(
   point: EdgePoint,
-  nodes: Node[],
+  nodes: BoardCanvasNode[],
   internal: (id: string) => InternalNode | undefined,
   radius: number,
 ): SnapHandle | undefined {
   let closest: SnapHandle | undefined;
   let distance = radius * radius;
   for (const node of nodes) {
-    if (node.type !== "artifact" || node.hidden) continue;
+    if (node.type !== "artifact" || node.hidden || node.connectable === false) continue;
+    if (node.data?.kind === "shape" && node.data.shape?.type === "line") continue;
     const measured = internal(node.id);
     if (!measured) continue;
     const origin = measured.internals.positionAbsolute;

@@ -1,16 +1,17 @@
 // @vitest-environment jsdom
+import { pressCanvasHistory } from "./helpers/canvas-history";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
   createElement,
   useContext,
   type ContextType,
-  type ReactNode,
 } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { ReactFlowProps, ResizeParams, Viewport } from "@xyflow/react";
 import type { Board } from "../src/shared/types";
 import BoardWorkspace from "../src/client/board/BoardWorkspace";
+import { saveAutosaveInterval } from "../src/client/autosave-preferences";
 import { CanvasChartDetailContext } from "../src/client/board/board-chart-overview";
 import { BoardActions } from "../src/client/board/ArtifactNode";
 import type { BoardEdgeViewData } from "../src/client/board/BoardEdgeView";
@@ -46,7 +47,6 @@ vi.mock("@xyflow/react", async (original) => {
   };
   return {
     ...actual,
-    ReactFlowProvider: ({ children }: { children: ReactNode }) => children,
     ReactFlow: (props: ReactFlowProps) => {
       flow.props = props;
       flow.actions = useContext(BoardActions);
@@ -158,6 +158,48 @@ describe("board navigation is local view state", () => {
   }
   const status = () => host.querySelector('[role="status"]')?.textContent;
   const arrowData = () => flow.props.edges![0].data as BoardEdgeViewData;
+  const history = (redo = false) =>
+    pressCanvasHistory(host.querySelector<HTMLElement>(".board-workspace")!, redo);
+  async function expectNoUndo() {
+    await act(async () => project.prepare());
+    const document = structuredClone(boards[0].document);
+    const previousWrites = patches.length;
+    await act(async () => {
+      history();
+      await project.prepare();
+    });
+    expect(boards[0].document).toEqual(document);
+    expect(patches).toHaveLength(previousWrites);
+  }
+
+  it("saves a dirty board at the default ten-second boundary", async () => {
+    await open();
+    await act(async () => flow.actions!.update("note", { title: "Default interval" }));
+    await act(async () => vi.advanceTimersByTimeAsync(9_999));
+    expect(patches).toHaveLength(0);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(patches).toHaveLength(1);
+    expect(boards[0].document.nodes[0].data.title).toBe("Default interval");
+  });
+
+  it("keeps the board canvas free of the document toolbar and saves with its scoped shortcut", async () => {
+    await open();
+    await act(async () => {
+      saveAutosaveInterval("boards", null);
+      flow.actions!.update("note", { title: "Manual version" });
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(15_000));
+    expect(patches).toEqual([]);
+    expect(host.querySelector(".board-header")).toBeNull();
+    expect(host.querySelector('[aria-label="Сохранить"]')).toBeNull();
+    const event = new KeyboardEvent("keydown", {
+      key: "s", metaKey: true, bubbles: true, cancelable: true,
+    });
+    await act(async () => host.querySelector(".board-workspace")!.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(true);
+    expect(patches).toHaveLength(1);
+    expect(boards[0].document.nodes[0].data.title).toBe("Manual version");
+  });
 
   function equalSpacingFixture() {
     boards[0].document.nodes = [
@@ -200,17 +242,15 @@ describe("board navigation is local view state", () => {
     expect(host.querySelector(".board-spacing-guide text")).toBeNull();
     await act(async () => {
       drag(false);
-      await vi.advanceTimersByTimeAsync(1200);
+      await vi.advanceTimersByTimeAsync(10_200);
     });
     expect(boards[0].document.nodes.map((node) => node.position.x)).toEqual([
       0, 150, 300,
     ]);
     expect(host.querySelector(".board-alignment-guides")).toBeNull();
     await act(async () => {
-      host
-        .querySelector<HTMLButtonElement>('[aria-label="Отменить изменение"]')!
-        .click();
-      await vi.advanceTimersByTimeAsync(1200);
+      history();
+      await vi.advanceTimersByTimeAsync(10_200);
     });
     expect(boards[0].document.nodes.map((node) => node.position.x)).toEqual([
       0, 180, 300,
@@ -350,26 +390,10 @@ describe("board navigation is local view state", () => {
         width: 596,
         height: 447,
       });
-      await act(async () =>
-        host
-          .querySelector<HTMLButtonElement>(
-            '[aria-label="Отменить изменение"]',
-          )!
-          .click(),
-      );
+      await act(async () => history());
       expect(flow.props.nodes![0]).toMatchObject(original);
-      expect(
-        host.querySelector<HTMLButtonElement>(
-          '[aria-label="Отменить изменение"]',
-        )!.disabled,
-      ).toBe(true);
-      await act(async () =>
-        host
-          .querySelector<HTMLButtonElement>(
-            '[aria-label="Повторить изменение"]',
-          )!
-          .click(),
-      );
+      await expectNoUndo();
+      await act(async () => history(true));
       expect(flow.props.nodes![0]).toMatchObject({ width: 596, height: 447 });
       await act(async () => project.prepare());
       expect(boards[0].document.nodes[0]).toMatchObject({
@@ -470,7 +494,7 @@ describe("board navigation is local view state", () => {
     vi.stubGlobal("fetch", fetch);
     await open();
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1200);
+      await vi.advanceTimersByTimeAsync(10_200);
     });
     expect(flow.props.nodes![0].data).toMatchObject(saved);
     expect(
@@ -479,7 +503,7 @@ describe("board navigation is local view state", () => {
     expect(patches).toEqual([]);
   });
 
-  it("keeps a board creation error in its dialog with collapsed details and a retry", async () => {
+  it("keeps the recovery copy dialog and its error details available after a board conflict", async () => {
     await open();
     const originalFetch = globalThis.fetch;
     vi.stubGlobal("fetch", (path: string, options: RequestInit = {}) =>
@@ -498,11 +522,17 @@ describe("board navigation is local view state", () => {
           )
         : originalFetch(path, options),
     );
+    await act(async () => flow.actions!.update("note", { title: "Local edit" }));
+    const remote = structuredClone(boards[0]);
+    remote.revision++;
+    remote.document.nodes[0].data.title = "Remote edit";
     await act(async () =>
-      host
-        .querySelector<HTMLButtonElement>('[aria-label="Создать доску"]')!
-        .click(),
+      project.emit({ id: 4, type: "board.updated", data: remote }),
     );
+    const copy = [...host.querySelectorAll<HTMLButtonElement>(".board-conflict button")]
+      .find(button => button.textContent === "Сохранить копию");
+    expect(copy).toBeDefined();
+    await act(async () => copy!.click());
     const dialog = document.querySelector('[role="dialog"]')!;
     await act(async () =>
       dialog
@@ -512,7 +542,7 @@ describe("board navigation is local view state", () => {
         ),
     );
     const alert = dialog.querySelector('[role="alert"]');
-    expect(alert?.textContent).toContain("Не удалось создать доску");
+    expect(alert?.textContent).toContain("Не удалось сохранить копию");
     const details = alert?.querySelector<HTMLDetailsElement>("details");
     expect(details).not.toBeNull();
     expect(details?.open).toBe(false);
@@ -520,7 +550,7 @@ describe("board navigation is local view state", () => {
       "SQLITE_BUSY: board write locked",
     );
     expect(dialog.querySelector<HTMLInputElement>("input")?.value).toBe(
-      "Новая доска",
+      "first — копия",
     );
     expect(
       dialog.querySelector<HTMLButtonElement>('button[type="submit"]')
@@ -552,7 +582,7 @@ describe("board navigation is local view state", () => {
       expect(status()).toBe("Сохранено");
     }
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(700);
+      await vi.advanceTimersByTimeAsync(10_100);
       await project.prepare();
     });
     expect(patches).toEqual([]);
@@ -561,10 +591,7 @@ describe("board navigation is local view state", () => {
     expect(
       localStorage.getItem("miracle:board-draft:workspace-a:first"),
     ).toBeNull();
-    expect(
-      host.querySelector<HTMLButtonElement>('[aria-label="Отменить изменение"]')
-        ?.disabled,
-    ).toBe(true);
+    await expectNoUndo();
   });
 
   it("uses the saved overview immediately on large boards and resets it when switching to a smaller board", async () => {
@@ -639,7 +666,7 @@ describe("board navigation is local view state", () => {
     expect(flow.restored).toHaveLength(restoresBefore);
     expect(flow.viewport).toEqual({ x: 140, y: 80, zoom: 0.6 });
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(700);
+      await vi.advanceTimersByTimeAsync(10_100);
       await project.prepare();
     });
     expect(patches).toEqual([]);
@@ -732,10 +759,7 @@ describe("board navigation is local view state", () => {
     expect(
       localStorage.getItem("miracle:board-draft:workspace-a:first"),
     ).toBeNull();
-    expect(
-      host.querySelector<HTMLButtonElement>('[aria-label="Отменить изменение"]')
-        ?.disabled,
-    ).toBe(true);
+    await expectNoUndo();
     const leaving = new Event("beforeunload", { cancelable: true });
     window.dispatchEvent(leaving);
     expect(leaving.defaultPrevented).toBe(false);
@@ -761,7 +785,7 @@ describe("board navigation is local view state", () => {
     expect(flow.props.nodes?.[0].data.title).toBe("Updated by agent");
     expect(host.querySelector(".board-conflict")).toBeNull();
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(700);
+      await vi.advanceTimersByTimeAsync(10_100);
       await project.prepare();
     });
     expect(patches).toEqual([]);
@@ -876,12 +900,11 @@ describe("board navigation is local view state", () => {
       title.dispatchEvent(new Event("input", { bubbles: true }));
     });
     expect(status()).toBe("Изменения…");
-    expect(
-      host.querySelector<HTMLButtonElement>('[aria-label="Отменить изменение"]')
-        ?.disabled,
-    ).toBe(false);
+    await act(async () => history());
+    expect(flow.props.nodes![0].data.title).not.toBe("Renamed Markdown");
+    await act(async () => history(true));
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(700);
+      await vi.advanceTimersByTimeAsync(10_100);
       await project.prepare();
     });
     expect(patches).toHaveLength(1);
@@ -930,10 +953,7 @@ describe("board navigation is local view state", () => {
     });
     expect(status()).toBe("Сохранено");
     expect(patches).toEqual([]);
-    expect(
-      host.querySelector<HTMLButtonElement>('[aria-label="Отменить изменение"]')
-        ?.disabled,
-    ).toBe(true);
+    await expectNoUndo();
     await act(async () => {
       flow.actions!.update("note", { title: "Updated title" });
       await project.prepare();
@@ -986,22 +1006,14 @@ describe("board navigation is local view state", () => {
       targetPoint: { x: 750, y: 150 },
     });
     expect(boards[0].document.nodes[0].data.title).toBe("Latest title");
-    await act(async () =>
-      host
-        .querySelector<HTMLButtonElement>('[aria-label="Отменить изменение"]')!
-        .click(),
-    );
+    await act(async () => history());
     await act(async () => project.prepare());
     expect(boards[0].document.edges[0]).toEqual({
       ...beforeDrag,
       appearance: { color: "#91cbb3" },
     });
     expect(boards[0].document.nodes[0].data.title).toBe("Latest title");
-    await act(async () =>
-      host
-        .querySelector<HTMLButtonElement>('[aria-label="Повторить изменение"]')!
-        .click(),
-    );
+    await act(async () => history(true));
     await act(async () => project.prepare());
     expect(boards[0].document.edges[0].sourcePoint).toEqual({ x: 200, y: 150 });
     expect(boards[0].document.edges[0].source).toBeUndefined();
@@ -1094,11 +1106,7 @@ describe("board navigation is local view state", () => {
       await project.prepare();
     });
     expect(patches).toHaveLength(1);
-    await act(async () =>
-      host
-        .querySelector<HTMLButtonElement>('[aria-label="Отменить изменение"]')!
-        .click(),
-    );
+    await act(async () => history());
     await act(async () => project.prepare());
     expect(boards[0].document.edges[0]).toEqual(original);
   });

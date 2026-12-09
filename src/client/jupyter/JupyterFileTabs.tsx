@@ -1,19 +1,25 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type * as Monaco from "monaco-editor/editor/editor.api.js";
 import { MonacoHost } from "../components/DeferredEditor";
+import { deferredDocument } from "../components/DeferredContent";
 import { revealMonacoText, type EditorLinkNavigation } from "../components/text-editor-reveal";
 import { DownloadSimple, File, FloppyDisk } from "@phosphor-icons/react";
-import type {
-  JupyterConnection,
-  JupyterFileDocument,
-  JupyterFileTarget,
+import {
+  MAX_JUPYTER_TEXT_FILE_BYTES,
+  type JupyterConnection,
+  type JupyterFileDocument,
+  type JupyterFileTarget,
 } from "../../shared/jupyter";
+import { useFileAutosave } from "../use-file-autosave";
 import { api } from "../api";
 import { IconButton, Spinner } from "../components/UI";
 import { ensureFileLanguage } from "../file-highlighting";
 import { fileLanguage } from "../project-file-drafts";
 import { jupyterFileUrl } from "./jupyter-files";
+import "../components/project-text-editor.css";
 import "./jupyter-file.css";
+
+const MarkdownEditor = deferredDocument(() => import("../board/MarkdownEditor").then(module => module.default));
 
 type Column = 0 | 1;
 type FileTab = {
@@ -223,6 +229,11 @@ export function useJupyterFileTabs(
       });
     saves.current.set(id, pending);
   }
+  useFileAutosave(dirty, () => {
+    for (const tab of latest.current) {
+      if (tab.workspaceId === workspaceId && !tab.error && isDirty(tab)) save(tab.id);
+    }
+  });
   async function close(id: string) {
     await saves.current.get(id);
     const tab = latest.current.find((entry) => entry.id === id);
@@ -339,6 +350,8 @@ function JupyterFilePane({
   }, [linkNavigation, document]);
   const editable =
     connected && !tab.deleted && document?.kind === "text" && document.writable;
+  const isMarkdown = fileLanguage(target.path) === "markdown";
+  const readOnly = !editable || disconnecting;
   return (
     <div className="jupyter-remote-file" ref={viewer} tabIndex={-1}>
       <div className="sql-toolbar">
@@ -397,7 +410,21 @@ function JupyterFilePane({
           )}
         </div>
       )}
-      {document?.kind === "text" && (
+      {document?.kind === "text" && (isMarkdown ? (
+        <div className="project-markdown-file">
+          <MarkdownEditor
+            value={tab.draft ?? document.content}
+            readOnly={readOnly}
+            ariaLabel={`Редактор файла ${target.path}`}
+            focusOnActivate={active && !linkNavigation}
+            maxLength={MAX_JUPYTER_TEXT_FILE_BYTES}
+            revealRequest={linkNavigation}
+            onRevealComplete={linkNavigation?.complete}
+            onChange={onChange}
+            onSave={readOnly ? undefined : onSave}
+          />
+        </div>
+      ) : (
         <MonacoHost>
           {(monaco) => (
             <JupyterTextEditor
@@ -405,7 +432,7 @@ function JupyterFilePane({
               id={tab.id}
               path={target.path}
               value={tab.draft ?? document.content}
-              readOnly={!editable || disconnecting}
+              readOnly={readOnly}
               active={active}
               linkNavigation={linkNavigation}
               onChange={onChange}
@@ -413,7 +440,7 @@ function JupyterFilePane({
             />
           )}
         </MonacoHost>
-      )}
+      ))}
       {document && document.kind !== "text" && (
         <div className="jupyter-file-state">
           {document.kind === "binary" && document.imagePreview ? (

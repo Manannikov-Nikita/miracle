@@ -59,6 +59,7 @@ import StickyNoteEditor from "./StickyNoteEditor";
 import ShapeContent from "./ShapeContent";
 import TextBlockContent from "./TextBlockContent";
 import { boardHandleOptions } from "./connection-sides";
+import { BoardEndpointDrag } from "./BoardEndpointDrag";
 import type { ResizeSides } from "./resize-snapping";
 import { presentationColors } from "./presentation-colors";
 import ShapeTransformControls, {
@@ -124,6 +125,8 @@ export const BoardActions = createContext<{
   resize: () => {},
 });
 const selectZoom = (state: ReactFlowState) => state.transform[2];
+const selectConnectionSource = (state: ReactFlowState) =>
+  state.connection?.fromHandle?.nodeId;
 const unitZoom = () => 1;
 
 // Selected handles track zoom even when the chart itself has no new props.
@@ -278,6 +281,19 @@ function ArtifactNode({
   ]);
   const updateNodeInternals = useUpdateNodeInternals();
   const shapeType = data.kind === "shape" ? data.shape?.type : undefined;
+  const canConnect = editable && shapeType !== "line";
+  const connectionSource = useStore(selectConnectionSource);
+  const { oppositeNode } = useContext(BoardEndpointDrag);
+  let connectionRole: "source" | "target" | undefined;
+  if (!presentation && canConnect) {
+    if (oppositeNode !== undefined) {
+      if (oppositeNode !== id) connectionRole = "target";
+    } else if (connectionSource) {
+      connectionRole = connectionSource === id ? "source" : "target";
+    } else if (selected) {
+      connectionRole = "source";
+    }
+  }
   const needsZoom =
     (selected && editable) ||
     shapeType === "line" ||
@@ -504,13 +520,17 @@ function ArtifactNode({
                       ? { left: "62%" }
                       : undefined
           }
-          isConnectable={editable && shapeType !== "line"}
+          data-connection-role={connectionRole}
+          isConnectable={canConnect}
+          isConnectableStart={presentation || connectionRole === "source"}
           title={
             shapeType === "line"
               ? undefined
               : `Соединить ${label.toLowerCase()}`
           }
-          aria-hidden={shapeType === "line" || undefined}
+          aria-hidden={
+            shapeType === "line" || (!presentation && !connectionRole) || undefined
+          }
           aria-label={
             shapeType === "line"
               ? undefined

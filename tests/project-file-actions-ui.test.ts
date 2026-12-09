@@ -471,6 +471,70 @@ it("confirms a remote file deletion in the mounted Jupyter tree and refreshes th
   expect(deleted).not.toHaveBeenCalled();
 });
 
+it.each([
+  { local: true, remote: "empty", expectEmpty: false },
+  { local: false, remote: "match", expectEmpty: false },
+  { local: true, remote: "match", expectEmpty: false },
+  { local: false, remote: "empty", expectEmpty: true },
+  { local: false, remote: "error", expectEmpty: false },
+  { local: true, remote: "error", expectEmpty: false },
+  { local: false, remote: "disconnected", expectEmpty: true },
+  { local: true, remote: "disconnected", expectEmpty: false },
+  { local: "error", remote: "empty", expectEmpty: false },
+  { local: "truncated", remote: "empty", expectEmpty: false },
+] as const)("combines local and Jupyter search states ($local, $remote)", async ({ local, remote, expectEmpty }) => {
+  const listing = Promise.withResolvers<unknown>();
+  const localFile = "docs/search-local.md";
+  const remoteFile = "search-remote.txt";
+  vi.mocked(api).mockImplementation(async (url) => {
+    const target = new URL(url, "http://localhost");
+    if (target.pathname === "/api/project/tree")
+      return { path: "", entries: [], truncated: false };
+    if (target.pathname === "/api/project/files") {
+      if (local === "error") throw new Error("Сбой поиска в проекте.");
+      return { files: local === true ? [localFile] : [], truncated: local === "truncated" };
+    }
+    if (target.pathname === "/api/jupyter/connections/c/contents")
+      return listing.promise;
+    throw new Error("Unexpected request: " + url);
+  });
+  const workspace = {
+    connection: remote === "disconnected" ? null : { id: "c", host: "lab" },
+    revision: 1,
+  } as NotebookWorkspace;
+  props = {
+    ...props,
+    filter: "search",
+    remoteFiles: (filter, level, onSearchStatus) =>
+      createElement(JupyterDirectory, {
+        workspace, filter, level, onSearchStatus,
+        onOpened: vi.fn(), onOpenFile: vi.fn(), onConnect: vi.fn(),
+      }),
+  };
+  await render();
+  await act(async () => new Promise(resolve => setTimeout(resolve, 220)));
+  if (remote !== "disconnected") {
+    expect(container.textContent).toContain("Поиск…");
+    expect(container.textContent).not.toMatch(/Совпадений нет|Файлы не найдены/);
+  }
+  await act(async () => {
+    if (remote === "error") listing.reject(new Error("Сбой поиска в Jupyter."));
+    else listing.resolve({ type: "directory", content: [{
+      path: remote === "match" ? remoteFile : "different.txt",
+      name: remote === "match" ? remoteFile : "different.txt",
+      type: "file",
+    }] });
+  });
+  expect(container.querySelector(`[title="${localFile}"]`) !== null).toBe(local === true);
+  expect(container.querySelector(`[title="${remoteFile}"]`) !== null).toBe(remote === "match");
+  expect(container.textContent).not.toContain("Совпадений нет");
+  expect(container.textContent?.includes("Файлы не найдены")).toBe(expectEmpty);
+  if (local === "error") expect(container.textContent).toContain("Сбой поиска в проекте.");
+  if (remote === "error") expect(container.textContent).toContain("Сбой поиска в Jupyter.");
+  if (remote === "disconnected") expect(container.textContent).not.toContain("Jupyter");
+  expect(container.textContent).not.toContain("Поиск…");
+});
+
 it("renames a remote notebook by menu or F2 and preserves its new row through stale and failed directory reads", async () => {
   const original: JupyterEntry = {
     name: "work.ipynb",

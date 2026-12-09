@@ -44,6 +44,7 @@ import { loadKey, SecretBox, verifyEncryptionKey } from "./secrets.js";
 import { resolveDataDir, resolvePort } from "./config.js";
 import { ProjectStore } from "./project-store.js";
 import { registerQueryExportSettings } from "./query-export-settings.js";
+import { getDefaultPresentationGrid, saveDefaultPresentationGrid } from "./presentation-grid-settings.js";
 import { ProjectDocuments } from "./project-documents.js";
 import { registerProjectRoutes } from "./project-routes.js";
 import { registerProjectGitRoutes } from "./project-git-routes.js";
@@ -66,6 +67,7 @@ import { getQueryExportSettings } from "./query-export-settings.js";
 import { assertReadOnly } from "./sql.js";
 import { TrinoAuthManager } from "./trinoAuth.js";
 import { registerMetadataRoutes, readPage } from "./metadata.js";
+import { clickHouseSettingNameError } from "../shared/clickhouse-setting-validation.js";
 import { createMetadataCache } from "./metadata-cache.js";
 import { AgentManager } from "./agents/manager.js";
 import { registerAgentRoutes } from "./agents/routes.js";
@@ -463,6 +465,14 @@ export async function buildApp(
       return reply.code(201).send(editor);
     });
     registerQueryExportSettings(app, projectStore);
+    app.get("/api/settings/presentation-grid", async (req) => {
+      need(req);
+      return getDefaultPresentationGrid(db);
+    });
+    app.put("/api/settings/presentation-grid", async (req) => {
+      need(req);
+      return saveDefaultPresentationGrid(db, req.body);
+    });
     registerBoardImageRoutes(app, projectStore, need);
     const jupyterRuntime = new JupyterService(projectStore);
     const jupyter = registerJupyterRoutes(app, need, jupyterRuntime);
@@ -768,6 +778,21 @@ export async function buildApp(
       return table;
     });
     registerMetadataRoutes(app, { need, connection, cache: metadataCache });
+    app.get("/api/connections/:id/clickhouse/settings", async (req) => {
+      need(req);
+      const c = await connection(uuid(req));
+      if (c.engine !== "clickhouse")
+        throw err(400, "Каталог параметров доступен только для ClickHouse");
+      const result = await engineMetadata(
+        c,
+        "SELECT name FROM system.settings ORDER BY name",
+        { signal: req.signal },
+      );
+      const names = result.rows.flatMap(([name]) =>
+        typeof name === "string" && !clickHouseSettingNameError(name) ? [name] : [],
+      );
+      return { names };
+    });
     app.get("/api/connections/:id/schema", async (req) => {
       need(req);
       const c = await connection(uuid(req));
@@ -1682,7 +1707,15 @@ export async function buildApp(
             AbortSignal.timeout(30000),
           );
         },
-        run: startRun,
+        run: async (source, mutationId) => {
+          const run = await startRun(source, mutationId);
+          const actor = projectStore.work.assertActor();
+          const ownedByTurn = Boolean(actor && db.query(
+            "SELECT 1 FROM agent_query_runs WHERE run_id=?1 AND turn_id=?2",
+            [run.id, actor.turnId],
+          ).rowCount);
+          return { ...run, ownedByTurn };
+        },
         exportFile: runQueryExport,
         status: agentQueryStatus,
         cancel: cancelRun,

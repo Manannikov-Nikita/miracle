@@ -383,3 +383,41 @@ describe("kernel inspection", () => {
     expect(channels).not.toHaveBeenCalled();
   });
 });
+
+it("reports an unopened execution channel promptly before any Python is submitted", async () => {
+  vi.useFakeTimers();
+  const events = new EventEmitter();
+  const channel = { addEventListener: events.on.bind(events), send: vi.fn(), close: vi.fn() };
+  try {
+    const run = executeRemoteCell({ channels: () => channel } as unknown as JupyterTunnel, "k", "work()", "s");
+    const rejected = expect(run).rejects.toThrow("Канал ядра Jupyter не открылся за 15 секунд");
+    await vi.advanceTimersByTimeAsync(15_000);
+    await rejected;
+    expect(channel.send).not.toHaveBeenCalled();
+    expect(channel.close).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
+});
+
+it("attributes activity to the submitted request and reports uncertain execution after a late WebSocket drop", async () => {
+  vi.useFakeTimers();
+  const events = new EventEmitter();
+  const send = vi.fn();
+  const channel = { addEventListener: events.on.bind(events), send, close: vi.fn() };
+  const progress = vi.fn();
+  try {
+    const run = executeRemoteCell({ channels: () => channel } as unknown as JupyterTunnel,
+      "k", "work()", "s", undefined, false, undefined, progress);
+    events.emit("open");
+    const id = JSON.parse(send.mock.calls[0][0]).header.msg_id;
+    for (const [msg_id, execution_state] of [[id, "busy"], ["another-run", "idle"]]) {
+      events.emit("message", { data: JSON.stringify({ channel: "iopub", header: { msg_type: "status" },
+        parent_header: { msg_id }, content: { execution_state } }) });
+    }
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(progress.mock.calls).toEqual([["busy"]]);
+    events.emit("close");
+    await expect(run).rejects.toMatchObject({ code: "JUPYTER_KERNEL_DISCONNECTED",
+      message: expect.stringContaining("Исход выполнения неизвестен") });
+    expect(send).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
+});

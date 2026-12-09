@@ -9,6 +9,11 @@ import {
 import { draftKey, useBoard } from "../src/client/board/useBoard";
 import type { Board, BoardDocument } from "../src/shared/types";
 
+const autosave = vi.hoisted(() => ({ interval: 1000 as number | null }));
+vi.mock("../src/client/autosave-preferences", () => ({
+  useAutosaveInterval: () => autosave.interval,
+}));
+
 const response = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
     status,
@@ -65,8 +70,20 @@ describe("gesture draft persistence", () => {
   async function move(x: number) {
     await act(async () => store.change(moved(x), false, { deferDraft: true }));
   }
+  async function renderWorkspace() {
+    await act(async () =>
+      root.render(
+        createElement(
+          ProjectSyncContext.Provider,
+          { value: project },
+          createElement(Workspace),
+        ),
+      ),
+    );
+  }
   beforeEach(async () => {
     vi.useFakeTimers();
+    autosave.interval = 1000;
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     storage = new Map();
     writes = [];
@@ -127,15 +144,44 @@ describe("gesture draft persistence", () => {
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
-    await act(async () =>
-      root.render(
-        createElement(
-          ProjectSyncContext.Provider,
-          { value: project },
-          createElement(Workspace),
-        ),
-      ),
-    );
+    await renderWorkspace();
+  });
+  it("writes snapshots at the interval while editing continuously and stops when the board is clean", async () => {
+    for (let x = 1; x <= 5; x++) {
+      await move(x * 10);
+      await act(async () => vi.advanceTimersByTimeAsync(200));
+    }
+    expect(boards[0].revision).toBe(2);
+    expect(boards[0].document.nodes[0].position.x).toBe(50);
+    for (let x = 6; x <= 10; x++) {
+      await move(x * 10);
+      await act(async () => vi.advanceTimersByTimeAsync(200));
+    }
+    expect(boards[0].revision).toBe(3);
+    expect(boards[0].document.nodes[0].position.x).toBe(100);
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(boards[0].revision).toBe(3);
+    expect(draft()).toBeNull();
+  });
+  it("applies manual and timed preferences to the open board and keeps the local draft", async () => {
+    await move(10);
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    autosave.interval = null;
+    await renderWorkspace();
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(boards[0].revision).toBe(1);
+    expect(draft().document.nodes[0].position.x).toBe(10);
+    await act(async () => store.save());
+    expect(boards[0].revision).toBe(2);
+
+    await move(20);
+    autosave.interval = 5000;
+    await renderWorkspace();
+    await act(async () => vi.advanceTimersByTimeAsync(4999));
+    expect(boards[0].revision).toBe(2);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(boards[0].revision).toBe(3);
+    expect(boards[0].document.nodes[0].position.x).toBe(20);
   });
   afterEach(async () => {
     if (!unmounted) await act(async () => root.unmount());
@@ -199,6 +245,8 @@ describe("gesture draft persistence", () => {
   it("flushes a pending board before switching and restores it when returning", async () => {
     await move(50);
     await act(async () => store.select("second"));
+    await act(async () => vi.advanceTimersByTimeAsync(1200));
+    expect(boards.map((board) => board.revision)).toEqual([1, 1]);
     expect(draft().document.nodes[0].position.x).toBe(50);
     expect(draft("second")).toBeNull();
     await act(async () => store.select("first"));
@@ -208,6 +256,8 @@ describe("gesture draft persistence", () => {
     await move(60);
     await act(async () => root.unmount());
     unmounted = true;
+    await act(async () => vi.advanceTimersByTimeAsync(1200));
+    expect(boards[0].revision).toBe(1);
     expect(draft().document.nodes[0].position.x).toBe(60);
   });
   it("preserves a newer movement made while the next board is loading", async () => {
@@ -250,17 +300,18 @@ describe("gesture draft persistence", () => {
       if (operation === "remove") expect(host.textContent).toBe("second:0");
     },
   );
-  it("rebases a newer drag made during an in-flight save instead of restoring its old revision", async () => {
+  it("saves a newer drag against the acknowledged revision after an in-flight autosave", async () => {
     await move(80);
     holdSave = true;
-    let saving!: Promise<void>;
-    await act(async () => {
-      saving = store.save();
-    });
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    const firstSave = finishSave;
+    expect(firstSave).toBeDefined();
     await move(90);
+    await act(async () => vi.advanceTimersByTimeAsync(1200));
+    expect(finishSave).toBe(firstSave);
     await act(async () => {
-      finishSave!();
-      await saving;
+      holdSave = false;
+      firstSave!();
     });
     expect(draft()).toMatchObject({
       baseRevision: 2,
@@ -269,6 +320,10 @@ describe("gesture draft persistence", () => {
     await act(async () => vi.advanceTimersByTimeAsync(300));
     expect(draft().baseRevision).toBe(2);
     expect(draft().document.nodes[0].position.x).toBe(90);
+    await act(async () => vi.advanceTimersByTimeAsync(700));
+    expect(boards[0].revision).toBe(3);
+    expect(boards[0].document.nodes[0].position.x).toBe(90);
+    expect(draft()).toBeNull();
   });
   it("retains the last gesture when a remote update conflicts before its timer fires", async () => {
     await move(100);

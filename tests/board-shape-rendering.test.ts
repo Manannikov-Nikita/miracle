@@ -250,6 +250,18 @@ describe("shape artifact rendering", () => {
     expect(handle("top").style.left).toBe("");
   });
 
+  it("preserves existing connection handles for slide editing", async () => {
+    await render({ type: "rectangle" }, { presentation: true, selected: true });
+    const handles = host.querySelectorAll(".react-flow__handle");
+    expect(handles).toHaveLength(4);
+    for (const handle of handles) {
+      expect(handle.hasAttribute("data-connection-role")).toBe(false);
+      expect(
+        handle.matches(".source.connectable.connectablestart.connectableend"),
+      ).toBe(true);
+    }
+  });
+
   it("rotates the complete shape and its local anchors without rotating the flow position", async () => {
     await render({ type: "triangle", rotation: 90 }, { selected: true });
     const card = host.querySelector<HTMLElement>(".board-artifact")!;

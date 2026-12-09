@@ -132,6 +132,112 @@ describe("connection form", () => {
       (node) => node.textContent?.trim() === label,
     )!;
   const body = () => JSON.parse(fetchMock.mock.calls.at(-1)![1].body);
+  async function showSettings() {
+    const summary = [...document.querySelectorAll("summary")].find(node =>
+      node.textContent?.startsWith("Параметры"),
+    )!;
+    await act(async () => summary.click());
+  }
+  async function addSetting() {
+    await click('[aria-label="Добавить параметр ClickHouse"]');
+  }
+  const secondName = '[aria-label="Параметр ClickHouse 2"]';
+  it("adds a custom setting, renames an existing one and saves exact string values", async () => {
+    await showSettings();
+    await addSetting();
+    expect(document.activeElement).toBe(document.querySelector(secondName));
+    await input(secondName, "custom_setting");
+    await input('[aria-label="Значение custom_setting"]', "18446744073709551615");
+    await input('[aria-label="Параметр ClickHouse 1"]', "custom_replacement");
+    await act(async () => button("Сохранить").click());
+    expect(body().clickhouse.settings).toEqual({
+      custom_replacement: "4", custom_setting: "18446744073709551615",
+    });
+  });
+  it("accepts a keyboard suggestion, keeps duplicates out of requests and removes the draft row", async () => {
+    await showSettings();
+    await addSetting();
+    await input(secondName, "join_use");
+    const name = document.querySelector<HTMLInputElement>(secondName)!;
+    const option = document.querySelector<HTMLElement>('[role="option"]')!;
+    const scroll = vi.fn();
+    option.scrollIntoView = scroll;
+    await act(async () => {
+      name.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "ArrowDown", bubbles: true, cancelable: true,
+      }));
+    });
+    expect(scroll).toHaveBeenCalledWith({ block: "nearest" });
+    await act(async () => {
+      name.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "Enter", bubbles: true, cancelable: true,
+      }));
+    });
+    expect(name.value).toBe("join_use_nulls");
+    expect(name.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(document.querySelector('[aria-label="Значение join_use_nulls"]'));
+    await input('[aria-label="Значение join_use_nulls"]', "1");
+    await act(async () => button("Проверить").click());
+    expect(body().clickhouse.settings).toEqual({ max_threads: "4", join_use_nulls: "1" });
+
+    await input(secondName, "max_threads");
+    const requests = fetchMock.mock.calls.length;
+    expect(name.getAttribute("aria-invalid")).toBe("true");
+    await act(async () => button("Сохранить").click());
+    expect(fetchMock.mock.calls).toHaveLength(requests);
+    expect(document.body.textContent).toContain("Такой параметр уже указан");
+    const removeDuplicate = [...document.querySelectorAll<HTMLButtonElement>(
+      '[aria-label="Удалить параметр max_threads"]',
+    )].at(-1)!;
+    await act(async () => removeDuplicate.click());
+    await act(async () => button("Сохранить").click());
+    expect(body().clickhouse.settings).toEqual({ max_threads: "4" });
+  });
+  it("uses Enter in a custom setting name to focus its value without submitting", async () => {
+    await showSettings();
+    await addSetting();
+    await input(secondName, "custom_setting");
+    const name = document.querySelector<HTMLInputElement>(secondName)!;
+    const enter = new KeyboardEvent("keydown", {
+      key: "Enter", bubbles: true, cancelable: true,
+    });
+    const requests = fetchMock.mock.calls.length;
+    await act(async () => name.dispatchEvent(enter));
+    expect(enter.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(document.querySelector('[aria-label="Значение custom_setting"]'));
+    expect(fetchMock.mock.calls).toHaveLength(requests);
+  });
+  it("saves an explicit empty custom value and skips unused blank rows", async () => {
+    await showSettings();
+    await addSetting();
+    await input(secondName, "log_comment");
+    await addSetting();
+    await act(async () => button("Сохранить").click());
+    expect(body().clickhouse.settings).toEqual({ max_threads: "4", log_comment: "" });
+  });
+  it("uses names from the saved server and hides them after the destination changes", async () => {
+    fetchMock.mockImplementationOnce(async () =>
+      new Response(JSON.stringify({ names: ["Remote_Custom_Tuning"] }), {
+        status: 200, headers: { "Content-Type": "application/json" },
+      }),
+    );
+    const details = [...document.querySelectorAll("details")].find(node =>
+      node.querySelector("summary")?.textContent?.startsWith("Параметры"),
+    )!;
+    expect(fetchMock).not.toHaveBeenCalled();
+    await act(async () => {
+      details.open = true;
+      details.dispatchEvent(new Event("toggle"));
+    });
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/connections/ch/clickhouse/settings");
+    await addSetting();
+    await input(secondName, "remote_custom");
+    expect(document.querySelector('[role="listbox"]')?.textContent).toContain("Remote_Custom_Tuning");
+    await input('input[type="url"]', "https://different.test:8443");
+    expect(document.querySelector('[role="listbox"]')?.textContent ?? "").not.toContain("Remote_Custom_Tuning");
+    expect((document.querySelector(secondName) as HTMLInputElement).value).toBe("remote_custom");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
   it("shows the fixed engine while editing and only offers engine choices for a new connection", async () => {
     expect(document.querySelector(".engine-picker")).toBeNull();
     expect(document.querySelector(".connection-engine")?.textContent).toContain(

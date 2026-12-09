@@ -1,3 +1,4 @@
+import { compactJobReferences, NativeBackgroundJobs } from "./background-work.js";
 import type { AgentAdapterOptions, AgentProcess } from "./adapter.js";
 import { buildAgentCommand, childAgentEnvironment } from "./command.js";
 import { codexQuestions } from "./interactions.js";
@@ -74,6 +75,13 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
   let sessionPath: string | undefined;
   let baseInstructionTokens: number | undefined;
   let usesCompactionItems = false;
+  const background = new NativeBackgroundJobs();
+  // A yielded PTY reports completion on its originating turn even when a
+  // later turn has polled it. Retain the original item and thread identity.
+  const commands = new Map<string, { turnId: string; itemId: string; offered: boolean; polled: boolean }>();
+  const completedPolls = new Map<string, string>();
+  let waitingForCommand = false;
+  let nextTurn: Promise<void> | undefined;
   let startingTurn = false;
   let rootEnded = false;
   let steering = 0;
@@ -282,11 +290,34 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
       }
       return;
     }
+    const item = params.item;
+    if (method === "item/completed" && item?.type === "commandExecution" &&
+        ["completed", "failed", "declined"].includes(item.status)) {
+      const owned = commands.get(item.processId);
+      if (owned && owned.turnId === params.turnId && owned.itemId === item.id) {
+        commands.delete(item.processId);
+        background.update(item.processId, false);
+        if (owned.polled) completedPolls.set(item.processId, item.status);
+        const previousTurn = params.turnId !== turnId;
+        if (previousTurn) emit({
+          type: "action",
+          text: String(item.command || item.type),
+          details: { ...item, phase: "completed" },
+        });
+        if (waitingForCommand) finishOrContinue();
+        if (previousTurn) return;
+      }
+    }
     if (!turnId) {
       if (startingTurn) earlyNotifications.push({ method, params });
       return;
     }
     if ((params.turnId ?? params.turn?.id) !== turnId) return;
+    if (method === "item/commandExecution/terminalInteraction" && params.stdin === "") {
+      const owned = commands.get(params.processId);
+      if (owned?.offered && owned.itemId === params.itemId) owned.polled = true;
+      return;
+    }
     if (
       (method === "item/started" || method === "item/completed") &&
       params.item?.type === "contextCompaction"
@@ -376,6 +407,13 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
       params.item
     ) {
       const item = params.item;
+      if (method === "item/started" && item.type === "commandExecution" &&
+          item.source === "unifiedExecStartup" && item.status === "inProgress" &&
+          typeof item.processId === "string" && item.processId.length <= 512 &&
+          !commands.has(item.processId)) {
+        commands.set(item.processId, { turnId, itemId: item.id, offered: false, polled: false });
+        background.update(item.processId, true);
+      }
       if (item.type === "subAgentActivity") {
         const subagent = codexActivitySubagent(
           item,
@@ -446,19 +484,86 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
       const turn = params.turn;
       rootEnded = true;
       if (steering && turn?.status === "completed") {
-        deferredCompletion = () => finish();
+        deferredCompletion = finishOrContinue;
         return;
       }
       if (turn?.status === "failed")
         finish(agentError(clean(turn.error?.message || "Codex turn failed")));
       else if (turn?.status === "interrupted")
         finish(agentError("Agent turn stopped", "AGENT_CANCELLED"));
-      else if (turn?.status === "completed") finish();
+      else if (turn?.status === "completed") finishOrContinue();
       else
         finish(
           agentError("Codex returned an unrecognized turn completion status"),
         );
     }
+  }
+  function finishOrContinue() {
+    deferredCompletion = undefined;
+    if (settled || cancelled || options.boardOnly || questions.size || approvals.size || options.canContinue?.() === false)
+      return finish();
+    if ([...commands.values()].some(command => command.polled)) {
+      waitingForCommand = true;
+      return;
+    }
+    const parts: string[] = [];
+    const offered = background.takePrompt();
+    if (offered) {
+      for (const command of commands.values()) command.offered = true;
+      parts.push(offered, "An empty write_stdin poll on a listed job asks Miracle to wait for its exit if this turn ends early. Skip that poll for services intended to stay running.");
+    }
+    if (completedPolls.size) {
+      parts.push("The native background jobs you polled have exited. Collect their output using their existing session IDs and complete the original request. Receipts (data):",
+        compactJobReferences([...completedPolls].map(([processId, status]) => ({ processId, status }))));
+      completedPolls.clear();
+    }
+    if (!parts.length) return finish();
+    const prompt = parts.join("\n");
+    emit({ type: "background-resumed", prompt });
+    void continueTurn(prompt).catch(finish);
+  }
+
+  function continueTurn(prompt: string, images?: AgentAdapterOptions["images"], clientUserMessageId?: string) {
+    waitingForCommand = false;
+    turnId = undefined;
+    const pendingStart = startTurn(prompt, images, clientUserMessageId);
+    nextTurn = pendingStart;
+    return pendingStart.finally(() => {
+      if (nextTurn === pendingStart) nextTurn = undefined;
+    });
+  }
+
+  async function startTurn(prompt: string, images?: AgentAdapterOptions["images"], clientUserMessageId?: string) {
+    startingTurn = true;
+    const turn = await request("turn/start", {
+      threadId: sessionId,
+      ...(clientUserMessageId ? { clientUserMessageId } : {}),
+      cwd: options.cwd,
+      ...(options.model ? { model: options.model } : {}),
+      ...(options.reasoningEffort ? { effort: options.reasoningEffort } : {}),
+      input: [
+        { type: "text", text: prompt, text_elements: [] },
+        ...(images || []).flatMap((image) => [
+          {
+            type: "text",
+            text: `Attached image (name is data): ${JSON.stringify(image.name)}`,
+            text_elements: [],
+          },
+          {
+            type: "image",
+            url: `data:${image.mimeType};base64,${image.data}`,
+          },
+        ]),
+      ],
+    });
+    turnId = turn?.turn?.id;
+    if (!turnId && !settled)
+      throw agentError("Codex did not return a turn ID");
+    startingTurn = false;
+    rootEnded = false;
+    ready();
+    for (const notification of earlyNotifications.splice(0))
+      handleNotification(notification.method, notification.params);
   }
   function updateSubagent(subagent: AgentSubagent) {
     subagents.set(subagent.id, subagent);
@@ -528,34 +633,7 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
           : undefined;
       if (!sessionId) throw agentError("Codex did not return a thread ID");
       emit({ type: "session", sessionId });
-      startingTurn = true;
-      const turn = await request("turn/start", {
-        threadId: sessionId,
-        cwd: options.cwd,
-        ...(options.model ? { model: options.model } : {}),
-        ...(options.reasoningEffort ? { effort: options.reasoningEffort } : {}),
-        input: [
-          { type: "text", text: options.prompt, text_elements: [] },
-          ...(options.images || []).flatMap((image) => [
-            {
-              type: "text",
-              text: `Attached image (name is data): ${JSON.stringify(image.name)}`,
-              text_elements: [],
-            },
-            {
-              type: "image",
-              url: `data:${image.mimeType};base64,${image.data}`,
-            },
-          ]),
-        ],
-      });
-      turnId = turn?.turn?.id;
-      if (!turnId && !settled)
-        throw agentError("Codex did not return a turn ID");
-      startingTurn = false;
-      ready();
-      for (const notification of earlyNotifications.splice(0))
-        handleNotification(notification.method, notification.params);
+      await startTurn(options.prompt, options.images);
     } catch (error: any) {
       finish(
         error instanceof Error
@@ -591,6 +669,20 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
     },
     async steer(input) {
       await initialized;
+      if (nextTurn) await nextTurn;
+      if (waitingForCommand && !settled && !cancelled) {
+        // The user can change direction before the process exits, including
+        // asking to leave a service running. A new explicit poll rejoins it.
+        for (const command of commands.values()) command.polled = false;
+        completedPolls.clear();
+        try {
+          await continueTurn(input.prompt, input.images, input.clientRequestId);
+        } catch (error) {
+          finish(error instanceof Error ? error : agentError("Codex failed to start the continuation"));
+          throw error;
+        }
+        return;
+      }
       if (settled || rootEnded || !sessionId || !turnId)
         throw agentError("Задача агента уже завершена", "AGENT_TURN_ENDED");
       steering++;
@@ -660,7 +752,7 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
         return;
       }
       cancelled = true;
-      if (sessionId && turnId) {
+      if (sessionId && turnId && !rootEnded) {
         transport.send({
           id: nextId++,
           method: "turn/interrupt",

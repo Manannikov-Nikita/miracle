@@ -36,7 +36,7 @@ export function requireSecureSqlTransport(url: URL) {
 }
 
 // Preserve Host and Trino continuation URLs, while keeping localhost off DNS.
-const localLookup: LookupFunction = (_host, options, done) => {
+export const loopbackLookup: LookupFunction = (_host, options, done) => {
   const ipv4 = { address: "127.0.0.1", family: 4 };
   const ipv6 = { address: "::1", family: 6 };
   const family = options.family;
@@ -51,5 +51,5 @@ const localLookup: LookupFunction = (_host, options, done) => {
 export function sqlSocketOptions(url: URL, caCert?: string | null) {
   requireSecureSqlTransport(url);
   if (url.protocol === "https:") return connectionTlsOptions(caCert);
-  return url.hostname === "localhost" ? { lookup: localLookup } : {};
+  return url.hostname === "localhost" ? { lookup: loopbackLookup } : {};
 }

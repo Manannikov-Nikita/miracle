@@ -433,6 +433,7 @@ export interface MarkdownEditorSnapshot {
 export type MarkdownEditorProps = {
   value: string;
   deferEditor?: boolean;
+  focusOnActivate?: boolean;
   onChange: (value: string) => void;
   readOnly: boolean;
   ariaLabel?: string;
@@ -443,7 +444,7 @@ export type MarkdownEditorProps = {
   onInsertionCaret?: (position: number) => void;
   resultReveal?: { position: number };
   onResultRevealed?: () => void;
-  revealRequest?: TextSearchRevealRequest;
+  revealRequest?: TextSearchRevealRequest & { signal?: AbortSignal };
   onRevealComplete?: (requestId: string, found: boolean) => void;
   initialSnapshot?: MarkdownEditorSnapshot;
   onSnapshot?: (snapshot: MarkdownEditorSnapshot) => void;
@@ -452,6 +453,7 @@ export type MarkdownEditorProps = {
 export default function MarkdownEditor({
   value,
   deferEditor = false,
+  focusOnActivate = false,
   onChange,
   readOnly,
   ariaLabel = "Текст Markdown",
@@ -634,6 +636,7 @@ export default function MarkdownEditor({
     if (
       !view ||
       !revealRequest ||
+      revealRequest.signal?.aborted ||
       revealedRequest.current === revealRequest.requestId
     )
       return;
@@ -653,6 +656,18 @@ export default function MarkdownEditor({
     view.focus();
     onRevealComplete?.(revealRequest.requestId, Boolean(range) || (!revealRequest.match && revealRequest.line === undefined));
   }, [revealRequest, value, onRevealComplete]);
+
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    if (!view || !focusOnActivate) return;
+    let active = true;
+    // The parent portal attaches and reveals its host in its own layout effect.
+    queueMicrotask(() => {
+      if (active && view.dom.isConnected && !view.dom.closest("[hidden], [inert]"))
+        view.focus();
+    });
+    return () => { active = false; };
+  }, [activate, focusOnActivate]);
 
   useLayoutEffect(() => {
     const view = viewRef.current;

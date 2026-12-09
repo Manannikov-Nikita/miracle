@@ -149,7 +149,7 @@ export function boardKind(document: Pick<BoardDocument, "kind">): BoardKind {
   return document.kind ?? "board";
 }
 
-export function emptyPresentationDocument(): BoardDocument {
+export function emptyPresentationDocument(grid = DEFAULT_PRESENTATION_GRID): BoardDocument {
   return {
     schemaVersion: 1,
     kind: "presentation",
@@ -158,7 +158,7 @@ export function emptyPresentationDocument(): BoardDocument {
         id: crypto.randomUUID(),
         title: "Слайд 1",
         background: PRESENTATION_BACKGROUND,
-        grid: { ...DEFAULT_PRESENTATION_GRID },
+        grid: { ...grid },
       },
     ],
     nodes: [],

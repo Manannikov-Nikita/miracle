@@ -138,7 +138,7 @@ export function NotebookKernelToolbar({
         open={choosing}
         onOpenChange={setChoosing}
         title="Ядро Python"
-        description={`Подключение по SSH · ${connection.host}`}
+        description={`${connection.transport === "direct" ? "Прямое подключение" : "Подключение по SSH"} · ${connection.host}`}
         onOpenAutoFocus={(event) => {
           if (currentChoice.current && !currentChoice.current.disabled) {
             event.preventDefault();
@@ -226,12 +226,17 @@ export function NotebookSaveStatus({ workspace }: { workspace: NotebookWorkspace
     error: "Ошибка сохранения",
   };
   let label = labels[saveStatus];
-  let description = "Изменения ячеек и результаты выполнения автоматически сохраняются в этот файл на сервере Jupyter.";
+  const manual = workspace.autosaveInterval === null;
+  let description = manual
+    ? "Автосохранение выключено. Чтобы записать правки в Jupyter, нажмите ⌘S или Ctrl+S."
+    : "Изменения ячеек автоматически сохраняются в этот файл на сервере Jupyter.";
   if (document.writable === false) {
     label = dirty ? "Только чтение · есть изменения" : "Только чтение";
     description = "Этот файл доступен только для чтения.";
   } else if (saveStatus === "pending" && !canSave) {
     label = "Сохранение приостановлено";
+  } else if (saveStatus === "pending" && manual) {
+    label = "Есть несохранённые изменения";
   }
   return (
     <footer className="editor-status jupyter-save-status">

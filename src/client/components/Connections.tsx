@@ -5,7 +5,6 @@ import {
   Database,
   Eye,
   EyeSlash,
-  Notebook,
   PencilSimple,
   Plus,
   Trash,
@@ -13,6 +12,7 @@ import {
   ShieldCheck,
 } from "@phosphor-icons/react";
 import { JupyterConnectionForm } from "../jupyter/JupyterConnectionForm";
+import { jupyterConnectionLabel } from "../jupyter/jupyter-connection-label";
 import type { useJupyterProfiles } from "../jupyter/useJupyterProfiles";
 import type { NotebookWorkspace } from "../jupyter/useJupyterNotebook";
 import type { JupyterProfile } from "../../shared/jupyter";
@@ -24,6 +24,7 @@ import { parseTrinoJdbcUrl } from "../../shared/trino-url";
 import { api, json } from "../api";
 import { describeError } from "../error-message";
 import { EmptyState, ErrorBox, IconButton, Modal, Spinner } from "./UI";
+import { ConnectionIcon, connectionTypeNames } from "./ConnectionIcon";
 import ClickHouseConnectionOptions, {
   clickhouseFormError,
 } from "./ClickHouseConnectionOptions";
@@ -68,6 +69,7 @@ export default function Connections({
 }) {
   const [editing, setEditing] = useState<Connection | null | undefined>();
   const [form, setForm] = useState<ConnectionInput>(blank);
+  const [clickhouseSettingsError, setClickhouseSettingsError] = useState<string>();
   const profiles = savedJupyter?.profiles ?? [];
   const refreshProfiles = savedJupyter?.refresh;
   const [jupyterForm, setJupyterForm] = useState(false);
@@ -188,7 +190,7 @@ export default function Connections({
   }
   function validate() {
     return form.engine === "clickhouse"
-      ? clickhouseFormError(form.url, form.clickhouse, editing?.clickhouse)
+      ? clickhouseSettingsError || clickhouseFormError(form.url, form.clickhouse, editing?.clickhouse)
       : trinoFormError(form.url, form.trino, editing?.trino);
   }
   function resetExpiredLogin(error: unknown) {
@@ -312,6 +314,7 @@ export default function Connections({
     }
   }
   const formPending = busy || draftTesting || jupyter?.busy === "connect";
+  const editedEngine = editing === null && editedProfile ? "jupyter" : editing?.engine;
   return (
     <>
       <Modal
@@ -358,10 +361,8 @@ export default function Connections({
                 }}
                 disabled={formPending || readingCertificate}
               >
-                <span className={`engine-logo ${engine}`}>
-                  {engine === "clickhouse" ? "▥" : "T"}
-                </span>
-                <span>{engine === "clickhouse" ? "ClickHouse" : "Trino"}</span>
+                <ConnectionIcon engine={engine} badge />
+                <span>{connectionTypeNames[engine]}</span>
                 {!jupyterForm && form.engine === engine && (
                   <CheckCircle size={16} />
                 )}
@@ -375,13 +376,17 @@ export default function Connections({
                 disabled={formPending || readingCertificate}
                 onClick={() => setJupyterForm(true)}
               >
-                <span className="engine-logo">
-                  <Notebook size={18} />
-                </span>
+                <ConnectionIcon engine="jupyter" badge />
                 <span>Jupyter</span>
                 {jupyterForm && <CheckCircle size={16} />}
               </button>
             )}
+          </div>
+        )}
+        {editedEngine && (
+          <div className="connection-engine">
+            <ConnectionIcon engine={editedEngine} badge />
+            <span>{connectionTypeNames[editedEngine]}</span>
           </div>
         )}
         {editing?.engine === "duckdb" ? (
@@ -416,19 +421,6 @@ export default function Connections({
               aria-label="Параметры подключения"
               disabled={formPending || readingCertificate}
             >
-              {editing ? (
-                <div className="connection-engine">
-                  <span
-                    className={`engine-logo ${form.engine}`}
-                    aria-hidden="true"
-                  >
-                    {form.engine === "clickhouse" ? "▥" : "T"}
-                  </span>
-                  <span>
-                    {form.engine === "clickhouse" ? "ClickHouse" : "Trino"}
-                  </span>
-                </div>
-              ) : null}
               {form.engine === "trino" && (
                 <details className="connection-options">
                   <summary>Импорт JDBC URL</summary>
@@ -599,7 +591,7 @@ export default function Connections({
                 </div>
               )}
               {form.engine === "trino" && (
-                <div className="connection-options-body connection-browser-login">
+                <div className="connection-browser-login">
                   <label className="connection-checkbox">
                     <input
                       type="checkbox"
@@ -618,7 +610,7 @@ export default function Connections({
                     Вход через браузер
                   </label>
                   {form.trino?.externalAuthentication && (
-                    <>
+                    <div className="connection-options-body">
                       <p className="muted connection-option-hint">
                         Войдите через корпоративную страницу авторизации. После
                         перезапуска Miracle вход потребуется повторить.
@@ -684,7 +676,7 @@ export default function Connections({
                           engine="trino"
                         />
                       )}
-                    </>
+                    </div>
                   )}
                 </div>
               )}
@@ -694,6 +686,8 @@ export default function Connections({
                   url={form.url}
                   options={form.clickhouse}
                   saved={editing?.clickhouse}
+                  connectionId={editing?.url === form.url && editing?.username === form.username ? editing.id : undefined}
+                  onSettingsError={setClickhouseSettingsError}
                   disabled={busy || draftTesting}
                   onPendingChange={setReadingCertificate}
                   onUrlChange={(url) =>
@@ -739,7 +733,7 @@ export default function Connections({
                   )}
                 />
               )}
-              {draftStatus?.form === form &&
+              {draftStatus?.form === form && (!clickhouseSettingsError || !draftStatus.ok) &&
                 (draftStatus.ok ? (
                   <div
                     role="status"
@@ -806,9 +800,7 @@ export default function Connections({
                 if (c.id === LOCAL_DUCKDB_ID)
                   return (
                     <div className="connection-item" key={c.id}>
-                      <span className="engine-logo duckdb">
-                        <Database size={16} aria-hidden="true" />
-                      </span>
+                      <ConnectionIcon engine={c.engine} badge />
                       <div className="connection-detail">
                         <strong title={c.name}>{c.name}</strong>
                         <span>Встроенное подключение · Parquet в {c.exportFolder ?? DEFAULT_EXPORT_FOLDER}/</span>
@@ -823,13 +815,11 @@ export default function Connections({
                 const testStatus = status[c.id];
                 return (
                   <div className="connection-item" key={c.id}>
-                    <span className={`engine-logo ${c.engine}`}>
-                      {c.engine === "clickhouse" ? "▥" : "T"}
-                    </span>
+                    <ConnectionIcon engine={c.engine} badge />
                     <div className="connection-detail">
                       <strong title={c.name}>{c.name}</strong>
                       <span title={c.url}>
-                        {c.engine === "clickhouse" ? "ClickHouse" : "Trino"} ·{" "}
+                        {connectionTypeNames[c.engine]} ·{" "}
                         {c.url}
                       </span>
                       {testStatus &&
@@ -880,16 +870,15 @@ export default function Connections({
                 profiles.map((profile) => {
                   const active = jupyter.connection?.profileId === profile.id;
                   const blocked = !!jupyter.connection && !active;
+                  const { host, transport, address } = jupyterConnectionLabel(profile);
                   return (
                     <div className="connection-item" key={profile.id}>
-                      <span className="engine-logo">
-                        <Notebook size={18} />
-                      </span>
+                      <ConnectionIcon engine="jupyter" badge />
                       <div className="connection-detail">
                         <strong>{profile.name}</strong>
-                        <span title={profile.baseUrl}>
-                          Jupyter · {profile.sshHost}
-                          {profile.sshPort ? `:${profile.sshPort}` : ""}
+                        <span title={address}>
+                          Jupyter · {host}
+                          {transport === "ssh" && profile.sshPort ? `:${profile.sshPort}` : ""}
                         </span>
                         {openingId === profile.id &&
                           jupyter.errorKind === "connect" && (
@@ -1001,7 +990,7 @@ export default function Connections({
         title="Удалить подключение?"
         description={
           deleteTarget?.profileName
-            ? `Настройки SSH и токен для «${deleteTarget.profileName}» будут удалены из проекта.`
+            ? `Настройки подключения и токен для «${deleteTarget.profileName}» будут удалены из проекта.`
             : "Таблицы и графики сохранят свои данные и исходный SQL."
         }
       >

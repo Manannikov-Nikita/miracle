@@ -46,6 +46,7 @@ export function validateCanvasInsertion(document: BoardDocument) {
 export function addPresentationSlide(
   document: BoardDocument,
   layout?: PresentationLayout,
+  grid = DEFAULT_PRESENTATION_GRID,
 ) {
   const slides = document.slides ?? [];
   if (slides.length >= PRESENTATION_MAX_SLIDES)
@@ -59,7 +60,7 @@ export function addPresentationSlide(
     id: crypto.randomUUID(),
     title: layout ? PRESENTATION_LAYOUT_LABELS[layout] : `Слайд ${number}`,
     background: PRESENTATION_BACKGROUND,
-    grid: { ...DEFAULT_PRESENTATION_GRID },
+    grid: { ...grid },
   };
   const next = { ...document, slides: [...slides, slide] };
   if (layout) {

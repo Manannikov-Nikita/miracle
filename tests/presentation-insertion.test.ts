@@ -6,6 +6,7 @@ import {
   ProjectSync,
   ProjectSyncContext,
 } from "../src/client/agents/ProjectSync";
+import { DEFAULT_PRESENTATION_GRID } from "../src/shared/presentation";
 import { useBoard } from "../src/client/board/useBoard";
 import type { Board, BoardDocument } from "../src/shared/types";
 
@@ -62,6 +63,7 @@ describe("addressed presentation writes", () => {
     delayRead = undefined;
     const receipts = new Map<string, Board>();
     vi.stubGlobal("fetch", async (path: string, options: RequestInit = {}) => {
+      if (path === "/api/settings/presentation-grid") return response({ ...DEFAULT_PRESENTATION_GRID, columns: 4 });
       if (path === "/api/boards?kind=presentation")
         return response(
           [...boards.values()].map(({ document: _, ...value }) => ({
@@ -131,6 +133,7 @@ describe("addressed presentation writes", () => {
     });
     expect(writes[0]).toEqual(writes[1]);
     expect(boards.size).toBe(3);
+    expect(store.board?.document.slides?.[0].grid?.columns).toBe(4);
     expect(store.board?.document.nodes).toHaveLength(1);
   });
 

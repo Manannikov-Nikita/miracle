@@ -38,6 +38,38 @@ it("renders an IPython Markdown display in preference to its plain object repr",
   expect(html).toContain("<strong>42</strong>");
   expect(html).not.toContain("Markdown object");
 });
+it("highlights fenced languages in notebook Markdown while preserving code as literal text", () => {
+  const cases = [
+    ["python", 'def greet():\n    return "<img src=x onerror=alert(1)> & hi"'],
+    ["sql", "SELECT 'sample', 42 FROM results"],
+    ["javascript", "const value = 'sample'"],
+    ["ts", "const value: number = 42"],
+    ["json", '{"value": true, "count": 42}'],
+    ["bash", 'if true; then echo "sample"; fi'],
+    ["", "SELECT count(*) FROM orders"],
+    ["", "def total(x):\n    return x + 1"],
+  ];
+  const plain = ["", "unknown-language", "miracle-result", "math"];
+  const source = [
+    ...cases.map(([language, code]) => ["```" + language, code, "```"].join("\n")),
+    ...plain.map(language => ["```" + language, 'SELECT "<script>literal()</script>"', "```"].join("\n")),
+    "`SELECT 'inline'`",
+  ].join("\n\n");
+  const items = normalizeOutputs([{ output_type: "display_data", data: { "text/markdown": source } }]);
+  const dom = new DOMParser().parseFromString(renderToStaticMarkup(createElement(OutputList, { items, title })), "text/html");
+  const blocks = [...dom.querySelectorAll("pre > code")];
+  expect(blocks).toHaveLength(cases.length + plain.length);
+  for (const [index, [language, code]] of cases.entries()) {
+    expect(blocks[index].textContent).toBe(code + "\n");
+    expect(blocks[index].querySelectorAll("span[class]").length, language).toBeGreaterThan(1);
+  }
+  for (const block of blocks.slice(cases.length)) {
+    expect(block.textContent).toBe('SELECT "<script>literal()</script>"\n');
+    expect(block.children).toHaveLength(0);
+  }
+  expect(dom.querySelector("p > code")?.textContent).toBe("SELECT 'inline'");
+  expect(dom.querySelector("img, script, [onerror]")).toBeNull();
+});
 const figure = {
   data: [{ type: "bar", x: ["A"], y: [3] }],
   layout: { title: { text: "Sales" } },

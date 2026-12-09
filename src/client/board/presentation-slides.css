@@ -99,8 +99,12 @@
 
 .board-workspace
   .presentation-slide-tools
-  button.board-header-icon:not(.select-trigger),
-.board-workspace .board-header button.board-header-icon:not(.select-trigger),
+  button.board-header-icon:not(.select-trigger) {
+  box-sizing: border-box;
+  flex-shrink: 1;
+  min-width: 0;
+  padding: 0;
+}
 .board-workspace
   .board-tools-dock
   button.board-tools-icon:not(.select-trigger) {
@@ -114,13 +118,6 @@
 .presentation-slide-thumbnail > span:last-child {
   white-space: normal;
   line-height: 1.35;
-}
-.presentation-workspace .board-header {
-  max-width: min(430px, calc(100% - 32px));
-}
-.presentation-workspace .board-header .select-trigger {
-  width: 218px;
-  max-width: min(218px, 100%);
 }
 @container chart-content (min-width: 440px) and (min-height: 220px) {
   .presentation-node-content .bk-chart:not([data-detail="thumbnail"]) {

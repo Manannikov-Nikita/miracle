@@ -55,6 +55,7 @@ vi.mock("@monaco-editor/react", async () => {
           },
         };
         props.onMount({
+          createDecorationsCollection: () => ({ set: vi.fn(), clear: vi.fn() }),
           getModel: () => model,
           getSelection: () => ({}),
           getPosition: () => ({ lineNumber: 1, column: harness.cursor + 1 }),

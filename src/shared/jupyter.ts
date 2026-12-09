@@ -1,8 +1,45 @@
 export interface JupyterConnectionInput {
-  sshHost: string;
+  transport?: "ssh" | "direct";
+  sshHost?: string;
   sshPort?: number;
   baseUrl: string;
   token?: string;
+}
+
+/** Convert a server or notebook landing link to its API root before storing or displaying it. */
+export function parseJupyterAddress(raw: string, mode: "landing" | "root" | "ssh" = "landing"): { baseUrl: string; token?: string } {
+  const invalid = () => new Error("Введите HTTP(S)-адрес Jupyter без логина и пароля. Из параметров разрешён только token.");
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw invalid();
+  }
+  if (!["http:", "https:"].includes(url.protocol) || url.port === "0" ||
+      url.username || url.password ||
+      (!/^[a-z\d][a-z\d._-]*$/i.test(url.hostname) && !url.hostname.startsWith("[")) ||
+      [...url.searchParams.keys()].some((key) => key !== "token") ||
+      url.searchParams.getAll("token").length > 1)
+    throw invalid();
+  const token = url.searchParams.get("token");
+  if (token !== null && (token.length > 8192 || !/^[\x21-\x7e]*$/.test(token))) throw invalid();
+  url.search = "";
+  url.hash = "";
+  const parts = url.pathname.split("/").filter(Boolean);
+  if (mode === "ssh" && token === null) {
+    // Traditional SSH profiles supplied the API prefix or a terminal /lab.
+    if (parts.at(-1) === "lab" && parts.at(-2) !== "user") parts.pop();
+  } else if (mode !== "root") {
+    // A Hub user (or a reverse-proxy prefix) may itself be named "tree" or "lab".
+    const hub = parts.findIndex((part, i) => part === "user" && parts[i + 1] &&
+      (i + 2 === parts.length || ["tree", "lab"].includes(parts[i + 2])));
+    const marker = parts.findIndex((part, i) =>
+      (hub < 0 || i >= hub + 2) && (part === "tree" ||
+        (part === "lab" && (i === parts.length - 1 || ["tree", "workspaces"].includes(parts[i + 1])))));
+    if (marker >= 0) parts.length = marker;
+  }
+  url.pathname = "/" + parts.map((part) => part + "/").join("");
+  return token === null ? { baseUrl: url.href } : { baseUrl: url.href, token };
 }
 
 export interface JupyterProfile extends Omit<JupyterConnectionInput, "token"> {
@@ -145,4 +182,17 @@ export interface JupyterNotebookModel extends JupyterEntry {
   content: JupyterNotebook;
   last_modified: string;
   writable?: boolean;
+}
+
+export interface AgentCellExecutionState {
+  connectionId: string;
+  path: string;
+  mutationId: string;
+  cellIndex?: number;
+  cellId?: string;
+  status: "queued" | "running";
+  phase: "preparing" | "waiting" | "connecting" | "executing" | "saving";
+  startedAt: number;
+  lastActivityAt: number;
+  lastKernelMessage?: string;
 }

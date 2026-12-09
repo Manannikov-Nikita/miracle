@@ -8,8 +8,9 @@ import type { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { Agent, request, WebSocket } from "undici";
 import { z } from "zod";
+import { parseJupyterAddress } from "../shared/jupyter.js";
 import { problem } from "./project-store.js";
-import { connectionTlsOptions, isLoopbackHostname } from "./tlsTrust.js";
+import { connectionTlsOptions, isLoopbackHostname, loopbackLookup } from "./tlsTrust.js";
 import { localJupyterRelay } from "./jupyter-local-relay.js";
 
 export const JUPYTER_MAX_BYTES = 16 * 1024 * 1024;
@@ -21,7 +22,7 @@ export interface JupyterReadOptions {
 const invalidUrl = () =>
   problem(
     400,
-    "Введите HTTP(S)-адрес Jupyter без логина, пароля и параметров. Токен указывается отдельно.",
+    "Введите HTTP(S)-адрес Jupyter без логина и пароля. Из параметров разрешён только token.",
   );
 const hostName = /^[a-z\d][a-z\d._-]*$/i;
 function validSshHost(value: string) {
@@ -29,16 +30,17 @@ function validSshHost(value: string) {
   return Boolean(match && (hostName.test(match[2]) || isIP(match[2]) === 6));
 }
 
-export const connectionInput = z
+export const connectionFields = z
   .object({
+    transport: z.enum(["ssh", "direct"]).optional(),
     sshHost: z
       .string()
       .trim()
       .min(1)
       .max(255)
-      .refine(validSshHost, "Введите SSH-хост или user@host."),
+      .refine(validSshHost, "Введите SSH-хост или user@host.").optional(),
     sshPort: z.number().int().min(1).max(65535).optional(),
-    baseUrl: z.string().trim().min(1).max(2048),
+    baseUrl: z.string().trim().min(1).max(32768),
     token: z
       .string()
       .max(8192)
@@ -47,30 +49,48 @@ export const connectionInput = z
   })
   .strict();
 
-type ConnectionInput = z.infer<typeof connectionInput>;
-export function jupyterBaseUrl(value: string) {
-  let url: URL;
+export function requireSecureDirectJupyter(url: URL) {
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && isLoopbackHostname(url.hostname)))
+    throw problem(400, "Для прямого подключения к удалённому Jupyter требуется HTTPS.");
+}
+
+export function normalizeJupyterConnection<T extends z.infer<typeof connectionFields>>(fields: T, canonical = false): T {
+  const result = { ...fields };
   try {
-    url = new URL(value);
+    const address = parseJupyterAddress(fields.baseUrl, canonical ? "root" : fields.transport === "direct" ? "landing" : "ssh");
+    result.baseUrl = address.baseUrl;
+    if (result.baseUrl.length > 2048) throw invalidUrl();
+    if (address.token !== undefined && result.token === undefined) result.token = address.token;
   } catch {
     throw invalidUrl();
   }
-  if (
-    !["http:", "https:"].includes(url.protocol) ||
-    url.port === "0" ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash ||
-    (!hostName.test(url.hostname) &&
-      !isIP(url.hostname.replace(/^\[|\]$/g, "")))
-  )
+  if (fields.transport === "direct") {
+    requireSecureDirectJupyter(new URL(result.baseUrl));
+    delete result.sshHost;
+    delete result.sshPort;
+  } else if (!fields.sshHost) {
+    throw problem(400, "Введите SSH-хост или user@host.");
+  }
+  return result;
+}
+
+export const connectionInput = connectionFields.transform((fields, ctx) => {
+  try {
+    return normalizeJupyterConnection(fields);
+  } catch (error) {
+    ctx.addIssue({ code: "custom", message: error instanceof Error ? error.message : invalidUrl().message });
+    return z.NEVER;
+  }
+});
+type ConnectionInput = z.infer<typeof connectionFields>;
+export function jupyterBaseUrl(value: string) {
+  // Transport code accepts only a credential-free, already parsed address.
+  if (value.includes("?") || value.includes("#")) throw invalidUrl();
+  try {
+    return new URL(parseJupyterAddress(value, "root").baseUrl);
+  } catch {
     throw invalidUrl();
-  // JupyterLab's landing page and the Hub single-user server share one API prefix.
-  const parts = url.pathname.split("/").filter(Boolean);
-  if (parts.at(-1) === "lab" && parts.at(-2) !== "user") parts.pop();
-  url.pathname = "/" + parts.map((part) => part + "/").join("");
-  return url;
+  }
 }
 
 export function contentsPath(path: string) {
@@ -111,6 +131,7 @@ export function sshForwardArgs(
   socketPath: string,
   relayDirectory?: string,
 ) {
+  if (!input.sshHost) throw problem(400, "Введите SSH-хост Jupyter.");
   if (requiresLocalRelay(url) !== Boolean(relayDirectory))
     throw relayUnavailable();
   const port = url.port || (url.protocol === "https:" ? "443" : "80");
@@ -209,14 +230,7 @@ export async function openJupyterTunnel(input: ConnectionInput) {
       rejected = !ready;
     }
   });
-  const dispatcher = new Agent({
-    connect: {
-      socketPath,
-      ...(base.protocol === "https:" && connectionTlsOptions()),
-    },
-    allowH2: false,
-    webSocket: { maxPayloadSize: JUPYTER_MAX_BYTES },
-  });
+  const dispatcher = jupyterDispatcher(base, socketPath);
   let stopped = false;
   const exited = () => {
     stopped = true;
@@ -248,16 +262,46 @@ export async function openJupyterTunnel(input: ConnectionInput) {
     await close();
     throw error;
   }
-  const headers: Record<string, string> = input.token
-    ? { authorization: "token " + input.token }
-    : {};
-  const unreadable = () =>
-    problem(
-      422,
-      relayDirectory
-        ? "Не удалось прочитать ответ Jupyter через SSH. Проверьте URL, порт, доступность сервера и разрешена ли пересылка Unix-сокетов."
-        : "Не удалось прочитать ответ Jupyter через SSH. Проверьте URL, порт и доступность сервера.",
-    );
+  return jupyterTransport(base, input.token, dispatcher, {
+    serverKey: JSON.stringify([input.sshHost, input.sshPort, base.href]),
+    close,
+    checkOpen() { if (stopped) throw sshFailed(); },
+    unreadable: relayDirectory
+      ? "Не удалось прочитать ответ Jupyter через SSH. Проверьте URL, порт, доступность сервера и разрешена ли пересылка Unix-сокетов."
+      : "Не удалось прочитать ответ Jupyter через SSH. Проверьте URL, порт и доступность сервера.",
+  });
+}
+
+function jupyterDispatcher(base: URL, socketPath?: string) {
+  return new Agent({
+    connect: {
+      ...(socketPath && { socketPath }),
+      ...(!socketPath && base.protocol === "http:" && base.hostname === "localhost" && { lookup: loopbackLookup }),
+      ...(base.protocol === "https:" && connectionTlsOptions()),
+    },
+    allowH2: false,
+    webSocket: { maxPayloadSize: JUPYTER_MAX_BYTES },
+  });
+}
+
+export function openDirectJupyter(input: { baseUrl: string; token?: string }) {
+  const base = jupyterBaseUrl(input.baseUrl);
+  requireSecureDirectJupyter(base);
+  const dispatcher = jupyterDispatcher(base);
+  return jupyterTransport(base, input.token, dispatcher, {
+    serverKey: JSON.stringify(["direct", base.href]),
+    close: () => dispatcher.destroy(),
+    unreadable: "Не удалось прочитать ответ Jupyter. Проверьте адрес, доступность сервера из Miracle и сертификат при подключении по HTTPS.",
+  });
+}
+
+function jupyterTransport(base: URL, token: string | undefined, dispatcher: Agent, options: {
+  serverKey: string;
+  close(): Promise<void>;
+  checkOpen?(): void;
+  unreadable: string;
+}) {
+  const headers: Record<string, string> = token ? { authorization: "token " + token } : {};
   function target(path: string) {
     const url = new URL(path, base);
     if (
@@ -275,7 +319,7 @@ export async function openJupyterTunnel(input: ConnectionInput) {
     data: unknown,
     signal: AbortSignal,
   ) {
-    if (stopped) throw sshFailed();
+    options.checkOpen?.();
     const response = await request(target(path), {
       method,
       dispatcher,
@@ -291,6 +335,9 @@ export async function openJupyterTunnel(input: ConnectionInput) {
     if (response.statusCode >= 200 && response.statusCode < 300)
       return response;
     await response.body.dump({ limit: 1, signal }).catch(() => {});
+    // undici.request and the WebSocket handshake both disable redirect following.
+    if (response.statusCode >= 300 && response.statusCode < 400)
+      throw problem(422, "Jupyter вернул перенаправление. Укажите конечный URL пользовательского сервера.");
     if ([401, 403].includes(response.statusCode))
       throw problem(
         422,
@@ -311,8 +358,8 @@ export async function openJupyterTunnel(input: ConnectionInput) {
     );
   }
   return {
-    serverKey: JSON.stringify([input.sshHost, input.sshPort, base.href]),
-    close,
+    serverKey: options.serverKey,
+    close: options.close,
     async json(
       path: string,
       method: "GET" | "POST" | "DELETE" | "PUT" | "PATCH" = "GET",
@@ -344,7 +391,7 @@ export async function openJupyterTunnel(input: ConnectionInput) {
         return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
       } catch (error) {
         if (error instanceof Error && "statusCode" in error) throw error;
-        throw unreadable();
+        throw problem(422, options.unreadable);
       }
     },
     async download(path: string, signal: AbortSignal): Promise<Readable> {
@@ -352,11 +399,11 @@ export async function openJupyterTunnel(input: ConnectionInput) {
         return (await send(path, "GET", undefined, signal)).body;
       } catch (error) {
         if (error instanceof Error && "statusCode" in error) throw error;
-        throw unreadable();
+        throw problem(422, options.unreadable);
       }
     },
     channels(path: string) {
-      if (stopped) throw sshFailed();
+      options.checkOpen?.();
       const url = target(path);
       url.protocol = base.protocol === "https:" ? "wss:" : "ws:";
       return new WebSocket(url, {
