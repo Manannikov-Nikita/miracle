@@ -1,0 +1,16 @@
+Port 2222
+ListenAddress 0.0.0.0
+HostKey /run/miracle-input/host
+PidFile /run/sshd/stand.pid
+AllowUsers miracle-tunnel
+AuthorizedKeysFile /run/sshd/stand_authorized_keys
+AuthenticationMethods publickey
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+AllowTcpForwarding local
+AllowStreamLocalForwarding no
+PermitOpen 127.0.0.1:8888
+AllowAgentForwarding no
+X11Forwarding no
+MaxSessions 0

@@ -256,6 +256,18 @@ it("refuses an unverified runtime before producing or replacing a release archiv
     rmSync(output, { recursive: true, force: true });
   }
 });
+// A release test must never operate on a running stand in the developer checkout.
+function copyPublisher(folder: string) {
+  const scripts = join(folder, "scripts");
+  mkdirSync(scripts);
+  const script = join(scripts, "publish-release.mjs");
+  copyFileSync(
+    resolve(import.meta.dirname, "../scripts/publish-release.mjs"),
+    script,
+  );
+  return script;
+}
+
 it("refuses to replace assets of an existing GitHub release", () => {
   const folder = mkdtempSync(join(tmpdir(), "miracle immutable release "));
   try {
@@ -269,7 +281,7 @@ it("refuses to replace assets of an existing GitHub release", () => {
     );
     const result = spawnSync(
       process.execPath,
-      ["scripts/publish-release.mjs", "v0.8.0", folder],
+      [copyPublisher(folder), "v0.8.0", folder],
       {
         cwd: resolve(import.meta.dirname, ".."),
         encoding: "utf8",
@@ -309,7 +321,7 @@ it.each([undefined, "darwin-arm64", "linux-arm64", "linux-x64"])(
       writeFileSync(join(folder, "install.sh"), "#!/bin/sh\n");
       const result = spawnSync(
         process.execPath,
-        ["scripts/publish-release.mjs", "v0.8.0", folder],
+        [copyPublisher(folder), "v0.8.0", folder],
         {
           cwd: resolve(import.meta.dirname, ".."),
           encoding: "utf8",
@@ -335,6 +347,77 @@ it.each([undefined, "darwin-arm64", "linux-arm64", "linux-x64"])(
         expect(uploaded).toContain(join(folder, "install.sh"));
         expect(uploaded.join("\n")).not.toContain("darwin-x64");
       }
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  },
+);
+
+it.each([0, 7])(
+  "closes only the original local release stand after gh exits %i",
+  (ghExit) => {
+    const folder = mkdtempSync(join(tmpdir(), "miracle release owner "));
+    try {
+      const publisher = copyPublisher(folder);
+      const stand = join(folder, ".local/test-stand");
+      mkdirSync(stand, { recursive: true });
+      const original = "a".repeat(32);
+      const replacement = "b".repeat(32);
+      const liveId = join(stand, "live-id");
+      writeFileSync(liveId, original);
+      writeFileSync(
+        join(folder, "scripts/test-stand.mjs"),
+        `
+      import { appendFileSync, readFileSync } from "node:fs";
+      const args = process.argv.slice(2);
+      appendFileSync(process.env.STAND_CALLS, JSON.stringify(args) + "\\n");
+      if (args[0] === "status") {
+        console.log(JSON.stringify({ phase: "ready", id: readFileSync(process.env.LIVE_ID, "utf8") }));
+      }
+    `,
+      );
+      const gh = join(folder, "gh");
+      writeFileSync(
+        gh,
+        `#!/bin/sh
+if [ "$2" = "view" ]; then exit 1; fi
+printf '%s' "${replacement}" > "$LIVE_ID"
+exit ${ghExit}
+`,
+        { mode: 0o755 },
+      );
+      for (const target of ["darwin-arm64", "linux-arm64", "linux-x64"]) {
+        const archive = join(folder, `miracle-0.8.0-${target}.tar.gz`);
+        writeFileSync(archive, "archive");
+        writeFileSync(archive + ".sha256", "checksum");
+      }
+      writeFileSync(join(folder, "install.sh"), "#!/bin/sh\n");
+      const calls = join(folder, "stand-calls");
+      const result = spawnSync(
+        process.execPath,
+        [publisher, "v0.8.0", folder],
+        {
+          cwd: folder,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            PATH: folder + ":" + process.env.PATH,
+            LIVE_ID: liveId,
+            STAND_CALLS: calls,
+          },
+        },
+      );
+      expect(result.status === 0, result.stderr).toBe(ghExit === 0);
+      expect(
+        readFileSync(calls, "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line)),
+      ).toEqual([
+        ["status", "--json"],
+        ["stop", "--if-id", original],
+      ]);
+      expect(readFileSync(liveId, "utf8")).toBe(replacement);
     } finally {
       rmSync(folder, { recursive: true, force: true });
     }

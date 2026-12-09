@@ -131,7 +131,7 @@ SQLite и ключ шифрования находятся в `PROJECT/.miracle/
 
 - [Руководство](docs/usage.md) · [Кастомные графики](docs/custom-charts.md) · [ClickHouse HTTPS](docs/clickhouse-connections.md) · [Trino HTTPS](docs/trino-connections.md).
 - [Эксплуатация](docs/operations.md) · [Проверки](docs/release-validation.md).
-- [Разработка](CONTRIBUTING.md) · [Публикация](docs/releasing.md).
+- [Разработка](CONTRIBUTING.md) · [Локальный тестовый стенд](docs/test-stand.md) · [Публикация](docs/releasing.md).
 - [Ошибки и предложения](https://github.com/Manannikov-Nikita/miracle/issues/new/choose) · [Безопасность](SECURITY.md).
 
 Стек: React, TypeScript, Vite, Monaco, React Flow, Bklit UI и D3 для SVG-графиков, AG Grid Community, TanStack Table/Virtual, Radix; Node.js 24, Fastify, SQLite и DuckDB для вычислений в таблицах и запросов к Parquet.

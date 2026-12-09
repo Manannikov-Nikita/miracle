@@ -249,6 +249,13 @@ async function choose(index: number) {
 }
 
 it("opens Ctrl+K inside CodeMirror, searches the unsaved Python cell and selects the exact second occurrence", async () => {
+  const saved = Promise.withResolvers<{ lastModified: string }>();
+  const ordinaryApi = vi.mocked(api).getMockImplementation()!;
+  vi.mocked(api).mockImplementation((url, init) =>
+    init?.method === "PUT" && url.endsWith("/contents")
+      ? saved.promise
+      : ordinaryApi(url, init),
+  );
   const view = code();
   const draft = "🍎 fresh then fresh";
   await act(async () => {
@@ -270,8 +277,14 @@ it("opens Ctrl+K inside CodeMirror, searches the unsaved Python cell and selects
   expect(view.state.selection.main.from).toBe(draft.lastIndexOf("fresh"));
   expect(view.state.selection.main.to).toBe(draft.length);
   expect(
-    vi.mocked(api).mock.calls.filter(([url]) => url.includes("/contents")),
+    vi
+      .mocked(api)
+      .mock.calls.filter(
+        ([url, init]) =>
+          (init?.method ?? "GET") === "GET" && url.includes("/contents?"),
+      ),
   ).toHaveLength(1);
+  await act(async () => saved.resolve({ lastModified: "v2" }));
 });
 
 it("opens Cmd+K from Markdown, restores the existing caret on Escape and reveals Markdown text by its UTF-16 range", async () => {
@@ -307,8 +320,10 @@ it("finds remote names once, skips cell outputs and preserves drafts when select
     item.textContent?.includes("archive.ipynb"),
   )!;
   await act(async () => archived.click());
-  await vi.waitFor(() => expect(openTarget).toHaveBeenCalledOnce());
-  expect(workspace.document?.path).toBe("reports/archive.ipynb");
+  await vi.waitFor(() =>
+    expect(workspace.document?.path).toBe("reports/archive.ipynb"),
+  );
+  expect(openTarget).toHaveBeenCalledOnce();
   expect(tabs.workspace(path).document?.content.cells[0].source).toBe(
     "local draft",
   );

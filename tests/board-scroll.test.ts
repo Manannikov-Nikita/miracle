@@ -108,6 +108,11 @@ describe("board trackpad scrolling", () => {
     failure.stage = "";
     vi.mocked(getResultRows).mockClear();
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    // CodeMirror measures Markdown text on the next animation frame. jsdom has no layout.
+    Object.defineProperties(Range.prototype, {
+      getClientRects: { configurable: true, value: () => [] },
+      getBoundingClientRect: { configurable: true, value: () => new DOMRect() },
+    });
     vi.stubGlobal(
       "ResizeObserver",
       class {
@@ -138,6 +143,8 @@ describe("board trackpad scrolling", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     host.remove();
+    Reflect.deleteProperty(Range.prototype, "getClientRects");
+    Reflect.deleteProperty(Range.prototype, "getBoundingClientRect");
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });

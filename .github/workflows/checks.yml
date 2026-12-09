@@ -15,6 +15,9 @@ permissions:
 jobs:
   native:
     name: Native test and archive / ${{ matrix.target }}
+    concurrency:
+      group: native-${{ matrix.target }}-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     strategy:
       fail-fast: false
       matrix:
@@ -29,11 +32,36 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: ${{ matrix.target == 'linux-x64' && 2 || 1 }}
       - uses: actions/setup-node@v6
         with:
           node-version: 24.22.2
           package-manager-cache: false
       - run: npm ci
+      - name: Select full test stand checks
+        if: matrix.target == 'linux-x64' && github.event_name != 'workflow_dispatch'
+        id: stand
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null ||
+             ! git diff --quiet "$BASE_SHA" HEAD -- compose.yaml infra scripts/test-stand.mjs scripts/test-stand \
+                scripts/check-test-stand.mjs scripts/generate-test-project.mjs scripts/test-project \
+                src/server src/shared package.json package-lock.json .github/workflows/checks.yml; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Verify the full test stand
+        if: steps.stand.outputs.run == 'true'
+        run: npm run stand:check
+      - name: Verify the stand released this runner
+        if: always() && steps.stand.outputs.run == 'true'
+        run: |
+          node scripts/test-stand.mjs status --json | node -e '
+            const state = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+            if (state.phase !== "stopped") throw Error("Unexpected stand state after check: " + state.phase);
+          '
       - run: npm run notices
       - run: git diff --exit-code -- THIRD_PARTY_NOTICES.md
       - run: npm test
@@ -62,6 +90,8 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: native-${{ matrix.target }}
+          compression-level: 0
+          if-no-files-found: error
           path: |
             .local/releases/*.tar.gz
             .local/releases/*.sha256

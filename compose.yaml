@@ -4,7 +4,7 @@ services:
     image: clickhouse/clickhouse-server:25.8
     profiles: [test]
     ports:
-      - "127.0.0.1:18123:8123"
+      - "127.0.0.1:${MIRACLE_CLICKHOUSE_PORT:-18123}:8123"
     volumes:
       - clickhouse-data:/var/lib/clickhouse
       - ./infra/clickhouse/config.xml:/etc/clickhouse-server/config.d/miracle.xml:ro
@@ -19,7 +19,7 @@ services:
     image: trinodb/trino:484
     profiles: [test]
     ports:
-      - "127.0.0.1:18080:8080"
+      - "127.0.0.1:${MIRACLE_TRINO_PORT:-18080}:8080"
     volumes:
       - ./infra/trino/catalog/tpch.properties:/etc/trino/catalog/tpch.properties:ro
       - ./infra/trino/access-control.properties:/etc/trino/access-control.properties:ro
@@ -29,5 +29,36 @@ services:
       interval: 5s
       timeout: 5s
       retries: 60
+  jupyter:
+    build: ./infra/test-stand/jupyter
+    profiles: [stand]
+    init: true
+    ports:
+      - "127.0.0.1::2222"
+    volumes:
+      - type: bind
+        source: ${MIRACLE_STAND_PROJECT:-./.local/test-stand/project}
+        target: /project
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./.local/test-stand/jupyter/host
+        target: /run/miracle-input/host
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./.local/test-stand/jupyter/client.pub
+        target: /run/miracle-input/client.pub
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./.local/test-stand/jupyter/token
+        target: /run/miracle-input/token
+        read_only: true
+        bind: {create_host_path: false}
+    healthcheck:
+      test: [CMD, python, -I, /opt/miracle/server.py, health]
+      interval: 5s
+      timeout: 5s
+      retries: 36
 volumes:
   clickhouse-data:
