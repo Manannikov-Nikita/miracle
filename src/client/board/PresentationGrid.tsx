@@ -54,6 +54,7 @@ export function PresentationGridSettings({
           <PresentationGridForm
             grid={grid ?? { ...DEFAULT_PRESENTATION_GRID, snap: false }}
             disabled={disabled}
+            onCancel={() => setOpen(false)}
             onChange={(next) => {
               onChange(next);
               setOpen(false);
@@ -65,14 +66,18 @@ export function PresentationGridSettings({
   );
 }
 
-function PresentationGridForm({
+export function PresentationGridForm({
   grid,
   disabled,
   onChange,
+  onCancel,
+  onDraftChange,
 }: {
   grid: PresentationGrid;
   disabled: boolean;
   onChange: (grid: PresentationGrid) => void;
+  onCancel?: () => void;
+  onDraftChange?: () => void;
 }) {
   const [draft, setDraft] = useState(() => ({
     columns: String(grid.columns),
@@ -86,7 +91,11 @@ function PresentationGridForm({
   const [error, setError] = useState("");
   return (
     <form
-      onChange={() => setError("")}
+      className="presentation-grid-form"
+      onChange={() => {
+        setError("");
+        onDraftChange?.();
+      }}
       onSubmit={(event) => {
         event.preventDefault();
         if (disabled) return;
@@ -116,6 +125,7 @@ function PresentationGridForm({
               max={PRESENTATION_GRID_LIMITS[name].max}
               step={1}
               required
+              disabled={disabled}
               onChange={(event) =>
                 setDraft({ ...draft, [name]: event.target.value })
               }
@@ -128,6 +138,7 @@ function PresentationGridForm({
           <input
             type="checkbox"
             checked={draft.visible}
+            disabled={disabled}
             onChange={(event) =>
               setDraft({ ...draft, visible: event.target.checked })
             }
@@ -138,6 +149,7 @@ function PresentationGridForm({
           <input
             type="checkbox"
             checked={draft.snap}
+            disabled={disabled}
             onChange={(event) =>
               setDraft({ ...draft, snap: event.target.checked })
             }
@@ -151,10 +163,8 @@ function PresentationGridForm({
         </span>
       )}
       <div className="board-dialog-actions">
-        <Dialog.Close asChild>
-          <button type="button">Отмена</button>
-        </Dialog.Close>
-        <button type="submit" className="board-primary" disabled={disabled}>
+        {onCancel && <button type="button" onClick={onCancel}>Отмена</button>}
+        <button type="submit" className="button primary board-primary" disabled={disabled}>
           Сохранить
         </button>
       </div>

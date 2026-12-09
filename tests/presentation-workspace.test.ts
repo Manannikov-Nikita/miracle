@@ -13,6 +13,7 @@ import {
   ProjectSync,
   ProjectSyncContext,
 } from "../src/client/agents/ProjectSync";
+import { DEFAULT_PRESENTATION_GRID } from "../src/shared/presentation";
 import { slideTextEditEvent } from "../src/client/board/slide-text-edit";
 import { saveAutosaveInterval } from "../src/client/autosave-preferences";
 import BoardWorkspace from "../src/client/board/BoardWorkspace";
@@ -194,6 +195,7 @@ describe("presentation workspace routing", () => {
     };
     writes = [];
     vi.stubGlobal("fetch", async (path: string, options: RequestInit = {}) => {
+      if (path === "/api/settings/presentation-grid") return response({ ...DEFAULT_PRESENTATION_GRID, columns: 5, marginX: 120 });
       const target = path === "/api/boards/deck" ? deck : board;
       if (options.method === "PATCH") {
         target.document = JSON.parse(options.body as string).document;
@@ -1627,22 +1629,19 @@ describe("presentation workspace routing", () => {
   it("adds a layout from the slide menu and keeps the plus button for a blank slide", async () => {
     await render("presentation");
     const menu = await thumbnailContext("Second");
-    await act(async () => {
-      slideMenuItem(menu, "Обложка").click();
-      await vi.advanceTimersByTimeAsync(1200);
-    });
+    await act(async () => slideMenuItem(menu, "Обложка").click());
+    await act(async () => vi.advanceTimersByTimeAsync(1200));
     const newSlide = deck.document.slides!.at(-1)!;
     expect(newSlide.title).toBe("Обложка");
+    expect(newSlide.grid).toMatchObject({ columns: 5, marginX: 120 });
     expect(host.querySelector('button[title="Обложка"]')?.getAttribute("aria-current")).toBe("true");
     const blocks = deck.document.nodes.filter((node) => node.slideId === newSlide.id);
     expect(blocks.map((node) => node.data.kind)).toEqual(["frame", "text", "text"]);
     expect(blocks[0].data.frame?.childIds).toEqual(blocks.slice(1).map((node) => node.id));
 
     const plus = host.querySelector<HTMLButtonElement>('button[aria-label="Добавить слайд"]')!;
-    await act(async () => {
-      plus.click();
-      await vi.advanceTimersByTimeAsync(1200);
-    });
+    await act(async () => plus.click());
+    await act(async () => vi.advanceTimersByTimeAsync(1200));
     expect(deck.document.slides!.length).toBe(4);
     expect(deck.document.nodes.some((node) => node.slideId === deck.document.slides!.at(-1)?.id)).toBe(false);
   });
@@ -1692,6 +1691,31 @@ describe("presentation workspace routing", () => {
       expect(host.querySelector<HTMLButtonElement>('.presentation-workspace button[aria-label="Свойства"]')!.disabled).toBe(false);
     },
   );
+
+  it("keeps the deck intact on a failed grid read and applies concurrent additions to the latest slide list", async () => {
+    await render("presentation");
+    const previousFetch = window.fetch;
+    const pending = Promise.withResolvers<Response>();
+    let reads = 0;
+    vi.stubGlobal("fetch", (path: string, options?: RequestInit) => {
+      if (path !== "/api/settings/presentation-grid") return previousFetch(path, options);
+      return ++reads === 1 ? Promise.reject(new Error("offline")) : pending.promise;
+    });
+    const plus = host.querySelector<HTMLButtonElement>('button[aria-label="Добавить слайд"]')!;
+    await act(async () => plus.click());
+    await act(async () => vi.advanceTimersByTimeAsync(1200));
+    expect(deck.document.slides).toHaveLength(2);
+    expect(writes).toEqual([]);
+
+    await act(async () => { plus.click(); plus.click(); });
+    expect(reads).toBe(2);
+    expect(deck.document.slides).toHaveLength(2);
+    const grid = { ...DEFAULT_PRESENTATION_GRID, columns: 3, visible: true };
+    await act(async () => pending.resolve(response(grid)));
+    await act(async () => vi.advanceTimersByTimeAsync(1200));
+    expect(deck.document.slides?.map(slide => slide.title)).toEqual(["First", "Second", "Слайд 3", "Слайд 4"]);
+    expect(deck.document.slides?.map(slide => slide.grid)).toEqual([undefined, undefined, grid, grid]);
+  });
 
   it("navigates and inserts slides with keyboard shortcuts scoped to the presentation editor", async () => {
     await render("presentation");

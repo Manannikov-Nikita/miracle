@@ -1,6 +1,23 @@
 .presentation-grid-settings[data-visible] {
   color: var(--board-accent);
 }
+.presentation-grid-form {
+  display: grid;
+  gap: 12px;
+}
+.presentation-grid-preferences {
+  display: grid;
+  gap: 12px;
+  max-width: 460px;
+}
+.presentation-grid-preferences-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.presentation-grid-fields input {
+  width: 100%;
+}
 .presentation-grid-fields {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -10,15 +27,16 @@
   display: grid;
   gap: 8px;
 }
-.presentation-grid-dialog .presentation-grid-options label {
+.presentation-grid-form .presentation-grid-options label {
   flex-direction: row;
   align-items: center;
   gap: 8px;
-  color: var(--board-text);
+  color: var(--board-text, var(--text));
 }
 .presentation-grid-options input {
-  accent-color: var(--board-accent);
+  accent-color: var(--board-accent, var(--accent));
   margin: 0;
+  flex: none;
 }
 .presentation-grid-overlay {
   position: absolute;

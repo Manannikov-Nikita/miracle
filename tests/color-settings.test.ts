@@ -9,6 +9,8 @@ import {
   SQL_RELATION_COLORS_STORAGE_KEY,
   useSqlRelationColors,
 } from "../src/client/sql-editor-preferences";
+import * as gridPreferences from "../src/client/presentation-grid-preferences";
+import { DEFAULT_PRESENTATION_GRID } from "../src/shared/presentation";
 
 describe("saved color settings", () => {
   let host: HTMLDivElement;
@@ -133,6 +135,49 @@ describe("saved color settings", () => {
     } finally {
       Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
     }
+  });
+  it("loads the workspace grid before editing and preserves its full draft on a save error", async () => {
+    const loading = Promise.withResolvers<typeof DEFAULT_PRESENTATION_GRID>();
+    const saving = Promise.withResolvers<typeof DEFAULT_PRESENTATION_GRID>();
+    const load = vi.spyOn(gridPreferences, "loadDefaultPresentationGrid")
+      .mockRejectedValueOnce(new Error("Временно недоступно"))
+      .mockReturnValueOnce(loading.promise);
+    const save = vi.spyOn(gridPreferences, "saveDefaultPresentationGrid")
+      .mockRejectedValueOnce(new Error("Не удалось записать"))
+      .mockReturnValueOnce(saving.promise);
+    await render();
+    expect(load).not.toHaveBeenCalled();
+    await click("Презентации");
+    const panel = document.querySelector<HTMLElement>('[role="tabpanel"]:not([hidden])')!;
+    expect(panel.textContent).toContain("Не удалось загрузить параметры сетки");
+    expect(panel.querySelector("form")).toBeNull();
+    await click("Повторить");
+    expect(panel.textContent).toContain("Загружаем настройки");
+    expect(panel.querySelector("form")).toBeNull();
+
+    const savedGrid = { ...DEFAULT_PRESENTATION_GRID, columns: 8, visible: true };
+    await act(async () => loading.resolve(savedGrid));
+    const fields = panel.querySelectorAll<HTMLInputElement>('input[type="number"]');
+    expect(fields).toHaveLength(5);
+    expect(fields[0].value).toBe("8");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!
+        .set!.call(fields[0], "10");
+      fields[0].dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const show = panel.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    await act(async () => show.click());
+    await click("Сохранить");
+    expect(panel.textContent).toContain("Не удалось сохранить параметры сетки");
+    expect(fields[0].value).toBe("10");
+    expect(show.checked).toBe(false);
+    await click("Сохранить");
+    const next = { ...savedGrid, columns: 10, visible: false };
+    expect(save).toHaveBeenLastCalledWith(next);
+    expect(panel.textContent).toContain("Сохраняем настройки");
+    expect(fields[0].disabled).toBe(true);
+    await act(async () => saving.resolve(next));
+    expect(panel.textContent).toContain("Настройки сетки сохранены");
   });
   it("enables SQL relation colors by default and preserves explicit choices", async () => {
     await render();

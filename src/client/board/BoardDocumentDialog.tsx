@@ -1,7 +1,6 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { useRef, useState } from "react";
-import { initialCanvasDocument } from "./create-canvas-document";
-import type { BoardDocument, BoardKind } from "../../shared/types";
+import type { BoardKind } from "../../shared/types";
 import { ErrorBox } from "../components/UI";
 
 export type BoardDialogAction = "new" | "delete" | "copy";
@@ -22,7 +21,6 @@ export function BoardDocumentDialog({
   onSubmit(
     name: string,
     mutationId: string,
-    initialDocument?: BoardDocument,
   ): Promise<unknown>;
 }) {
   const presentation = kind === "presentation";
@@ -37,10 +35,6 @@ export function BoardDocumentDialog({
   const [dialogError, setDialogError] = useState<Error | null>(null);
   const [dialogBusy, setDialogBusy] = useState(false);
   const [mutationId] = useState(() => crypto.randomUUID());
-  // A retry must send the original slide ID together with the original mutation ID.
-  const [initialDocument] = useState(() =>
-    dialog === "new" ? initialCanvasDocument(kind) : undefined,
-  );
   const pending = useRef(false);
   async function submit() {
     if (pending.current) return;
@@ -50,7 +44,7 @@ export function BoardDocumentDialog({
     try {
       if (dialog !== "delete" && !name.trim())
         throw new Error("Введите название.");
-      await onSubmit(name.trim(), mutationId, initialDocument);
+      await onSubmit(name.trim(), mutationId);
       onClose();
     } catch (error) {
       setDialogError(error instanceof Error ? error : new Error(String(error)));

@@ -1,3 +1,4 @@
+import { getDefaultPresentationGrid } from "./presentation-grid-settings.js";
 import { isMarkdownFile } from "../shared/markdown-result.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -94,6 +95,7 @@ export function registerProjectRoutes(
       input,
       (path) => store.work.check([{ kind: "file", id: path }]),
       bindFileEditor,
+      () => getDefaultPresentationGrid(store.db),
     );
     reply.code(201);
     return file;

@@ -174,11 +174,11 @@ export function useCanvasTabs(
       trigger: creating.trigger,
       onClose: () =>
         setCreating((current) => (current === creating ? null : current)),
-      onSubmit: async (name, mutationId, initialDocument) => {
+      onSubmit: async (name, mutationId) => {
         const doc = await createCanvasDocument(
           creating.kind,
           name,
-          initialDocument,
+          undefined,
           mutationId,
         );
         await openCreated(doc, creating.kind, creating.pane, creating.column);

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { buildApp } from "../src/server/app";
+import { DEFAULT_PRESENTATION_GRID } from "../src/shared/presentation";
 import type { Board } from "../src/shared/types";
 
 it("uses the authenticated board API for presentation creation, filtering and slide operations", async () => {
@@ -34,16 +35,23 @@ it("uses the authenticated board API for presentation creation, filtering and sl
       payload: { name: "Board" },
     });
     expect(board.statusCode, board.body).toBe(201);
+    const grid = { ...DEFAULT_PRESENTATION_GRID, columns: 4, marginX: 88 };
+    const setGrid = (columns: number) => app!.inject({
+      method: "PUT", url: "/api/settings/presentation-grid", headers, payload: { ...grid, columns },
+    });
+    expect((await setGrid(4)).statusCode).toBe(200);
+    const createPayload = { name: "Deck", kind: "presentation", mutationId: randomUUID() };
     const created = await app.inject({
       method: "POST",
       url: "/api/boards",
       headers,
-      payload: { name: "Deck", kind: "presentation" },
+      payload: createPayload,
     });
     expect(created.statusCode, created.body).toBe(201);
     const { id, revision, document } = created.json<Board>();
     expect(document.kind).toBe("presentation");
     expect(document.slides).toHaveLength(1);
+    expect(document.slides?.[0].grid).toEqual(grid);
     for (const [kind, expectedId] of [
       ["board", board.json().id],
       ["presentation", id],
@@ -60,6 +68,22 @@ it("uses the authenticated board API for presentation creation, filtering and sl
       headers,
     });
     expect(invalid.statusCode).toBe(400);
+    expect((await setGrid(8)).statusCode).toBe(200);
+    const replay = await app.inject({ method: "POST", url: "/api/boards", headers, payload: createPayload });
+    expect(replay.statusCode, replay.body).toBe(201);
+    expect(replay.json<Board>().document).toEqual(document);
+    const file = await app.inject({
+      method: "POST", url: "/api/project/file", headers, payload: { directory: "", name: "notes.presentation.json" },
+    });
+    expect(file.statusCode, file.body).toBe(201);
+    expect(JSON.parse(file.json().content).slides[0].grid).toEqual({ ...grid, columns: 8 });
+    const copy = await app.inject({
+      method: "POST", url: "/api/boards", headers,
+      payload: { name: "Explicit legacy document", kind: "presentation",
+        document: { ...document, slides: [{ id: "original", title: "Original", background: "#ffffff" }] } },
+    });
+    expect(copy.statusCode, copy.body).toBe(201);
+    expect(copy.json<Board>().document.slides?.[0].grid).toBeUndefined();
     const patch = await app.inject({
       method: "PATCH",
       url: `/api/boards/${id}`,
@@ -72,13 +96,15 @@ it("uses the authenticated board API for presentation creation, filtering and sl
             type: "add_slide",
             slide: { id: "next", title: "Next", background: "#112233" },
           },
+          { type: "add_slide", slide: { id: "explicit", title: "Explicit", background: "#ffffff", grid } },
         ],
       },
     });
     expect(patch.statusCode, patch.body).toBe(200);
     expect(patch.json<Board>().document.slides).toMatchObject([
-      { id: document.slides?.[0].id },
-      { id: "next", title: "Next", background: "#112233" },
+      { id: document.slides?.[0].id, grid },
+      { id: "next", title: "Next", background: "#112233", grid: { ...grid, columns: 8 } },
+      { id: "explicit", grid },
     ]);
     const updateBackground = (
       baseRevision: number,

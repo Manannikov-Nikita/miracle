@@ -44,6 +44,7 @@ import { loadKey, SecretBox, verifyEncryptionKey } from "./secrets.js";
 import { resolveDataDir, resolvePort } from "./config.js";
 import { ProjectStore } from "./project-store.js";
 import { registerQueryExportSettings } from "./query-export-settings.js";
+import { getDefaultPresentationGrid, saveDefaultPresentationGrid } from "./presentation-grid-settings.js";
 import { ProjectDocuments } from "./project-documents.js";
 import { registerProjectRoutes } from "./project-routes.js";
 import { registerProjectGitRoutes } from "./project-git-routes.js";
@@ -464,6 +465,14 @@ export async function buildApp(
       return reply.code(201).send(editor);
     });
     registerQueryExportSettings(app, projectStore);
+    app.get("/api/settings/presentation-grid", async (req) => {
+      need(req);
+      return getDefaultPresentationGrid(db);
+    });
+    app.put("/api/settings/presentation-grid", async (req) => {
+      need(req);
+      return saveDefaultPresentationGrid(db, req.body);
+    });
     registerBoardImageRoutes(app, projectStore, need);
     const jupyterRuntime = new JupyterService(projectStore);
     const jupyter = registerJupyterRoutes(app, need, jupyterRuntime);

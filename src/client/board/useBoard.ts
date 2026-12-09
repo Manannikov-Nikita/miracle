@@ -1,5 +1,5 @@
 import { reconcileFrameNodes } from "../../shared/board-frames";
-import { boardKind } from "../../shared/presentation";
+import { boardKind, emptyPresentationDocument } from "../../shared/presentation";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import type {
   Board,
@@ -16,7 +16,9 @@ import { api } from "../api";
 import { useAutosaveInterval } from "../autosave-preferences";
 import { readBoardCollection } from "../board-collection";
 import { selectedCanvasKey } from "../canvas-tabs";
-import { createCanvasDocument, initialCanvasDocument } from "./create-canvas-document";
+import { emptyDocument } from "./model";
+import { loadDefaultPresentationGrid } from "../presentation-grid-preferences";
+import { createCanvasDocument } from "./create-canvas-document";
 import { useProjectSync } from "../agents/ProjectSync";
 import {
   boardValuesEqual,
@@ -905,7 +907,7 @@ export function useBoard(
   }, [flushDraft]);
   const create = async (
     name: string,
-    document = initialCanvasDocument(kind),
+    document?: BoardDocument,
     preserveSelection = false,
     mutationId?: string,
     selectionSequence = loadSequence.current,
@@ -1057,7 +1059,9 @@ export function useBoard(
             : {
                 id: "",
                 name: kind === "board" ? "Новая доска" : "Новая презентация",
-                document: initialCanvasDocument(kind),
+                document: kind === "presentation"
+                  ? emptyPresentationDocument(await loadDefaultPresentationGrid())
+                  : emptyDocument(),
                 revision: 0,
                 updatedAt: "",
               };

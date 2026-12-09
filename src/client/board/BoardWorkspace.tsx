@@ -165,6 +165,7 @@ import {
   pasteBoardFragment,
   readBoardClipboard,
 } from "./clipboard";
+import { loadDefaultPresentationGrid } from "../presentation-grid-preferences";
 import { PresentationGridOverlay } from "./PresentationGrid";
 import { placePresentationNodes } from "./presentation-grid";
 import PresentationSlides from "./PresentationSlides";
@@ -1340,13 +1341,32 @@ function Workspace({
       slides.splice(b, 0, slide);
       return { document: { ...document, slides } };
     });
-  const createSlide = (layout?: PresentationLayout, sourceId?: string) =>
-    slideMutation((document) => {
-      const result = sourceId
-        ? duplicatePresentationSlide(document, sourceId)
-        : addPresentationSlide(document, layout);
-      return { document: result.document, selection: result.slide.id };
-    });
+  const pendingGrid = useRef<ReturnType<typeof loadDefaultPresentationGrid> | null>(null);
+  const createSlide = async (layout?: PresentationLayout, sourceId?: string) => {
+    if (sourceId) {
+      slideMutation(document => {
+        const result = duplicatePresentationSlide(document, sourceId);
+        return { document: result.document, selection: result.slide.id };
+      });
+      return;
+    }
+    const target = store.current.current?.id;
+    const sequence = store.selectionSequence();
+    if (!target || !editable || conflictRef.current) return;
+    try {
+      // Concurrent insertions share the read, then each transforms the latest document.
+      const grid = await (pendingGrid.current ??= loadDefaultPresentationGrid()
+        .finally(() => { pendingGrid.current = null; }));
+      if (!mounted.current || store.current.current?.id !== target ||
+          store.selectionSequence() !== sequence || conflictRef.current) return;
+      slideMutation(document => {
+        const result = addPresentationSlide(document, layout, grid);
+        return { document: result.document, selection: result.slide.id };
+      });
+    } catch (error) {
+      if (mounted.current && store.current.current?.id === target) notify((error as Error).message, "error");
+    }
+  };
   const deleteSlide = (id: string) =>
     slideMutation((document) => {
       const index =
@@ -3926,13 +3946,13 @@ function Workspace({
           boardName={board?.name}
           trigger={dialogTrigger.current}
           onClose={() => setDialog(null)}
-          onSubmit={async (name, mutationId, initialDocument) => {
+          onSubmit={async (name, mutationId) => {
             if (dialog === "delete") await store.remove();
             else
               openCreated(
                 await store.create(
                   name,
-                  dialog === "copy" ? board!.document : initialDocument,
+                  dialog === "copy" ? board!.document : undefined,
                   false,
                   mutationId,
                 ),

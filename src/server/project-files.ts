@@ -28,6 +28,7 @@ import {
   sep,
   win32,
 } from "node:path";
+import type { PresentationGrid } from "../shared/types.js";
 import { emptyPresentationDocument } from "../shared/presentation.js";
 import type { ProjectContext } from "../shared/agents.js";
 import {
@@ -982,10 +983,13 @@ export function createProjectFile(
   input: CreateProjectFile,
   beforeWrite?: (path: string) => void,
   bind?: BindFileEditor,
+  defaultPresentationGrid?: () => PresentationGrid,
 ): ProjectTextFile {
   try {
     const { path, absolute } = createEntryPath(context, input);
     beforeWrite?.(path);
+    const kind = projectDocumentFileKind(path);
+    const grid = kind === "presentation" ? defaultPresentationGrid?.() : undefined;
     // Exclusive creation keeps an existing file, directory or link untouched.
     const fd = openSync(
       absolute,
@@ -996,10 +1000,9 @@ export function createProjectFile(
       0o666,
     );
     try {
-      const kind = projectDocumentFileKind(path);
       if (kind) {
         const document = kind === "presentation"
-          ? emptyPresentationDocument()
+          ? emptyPresentationDocument(grid)
           : { schemaVersion: 1, nodes: [], edges: [] };
         writeFileSync(fd, JSON.stringify(document, null, 2) + "\n");
       }
