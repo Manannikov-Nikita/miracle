@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import "./helpers/preload-monaco";
 import { act, createElement, Fragment, useLayoutEffect } from "react";
+import { EditorView } from "@codemirror/view";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { saveAutosaveInterval } from "../src/client/autosave-preferences";
@@ -101,6 +102,69 @@ it("mounts a ready text editor before the new tab's first paint", async () => {
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
+  }
+});
+
+it("opens remote Markdown in live preview, saves the exact source and respects read-only files", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const writablePath = "reports/weekly.md";
+  const readOnlyPath = "reports/archive.markdown";
+  const source = "# Weekly report\n\nA **bold** note.";
+  const archived = "# Archive\n\nHistorical report.";
+  const edited = source + "\n\n- Reviewed";
+  const writes: unknown[] = [];
+  vi.mocked(api).mockImplementation(async (url, init) => {
+    const target = new URL(url, "http://localhost");
+    expect(target.pathname).toBe("/api/jupyter/connections/" + connectionId + "/files");
+    const path = target.searchParams.get("path");
+    expect([writablePath, readOnlyPath]).toContain(path);
+    if (init?.method === "PUT") {
+      expect(path).toBe(writablePath);
+      writes.push(JSON.parse(String(init.body)));
+      return { lastModified: "revision-2" };
+    }
+    const writable = path === writablePath;
+    return {
+      path, kind: "text", name: path!.split("/").at(-1), writable,
+      content: writable ? source : archived, lastModified: "revision-1", size: 40,
+    };
+  });
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  let files!: ReturnType<typeof useJupyterFileTabs>;
+  function Probe() {
+    files = useJupyterFileTabs("qa", { id: connectionId, fileScope: "test-server", kernels: [] });
+    const tab = files.tabs.at(-1);
+    return tab ? files.render(tab.id) : null;
+  }
+  async function open(path: string) {
+    await act(async () => { files.open({ connectionId, path }, 0); });
+    await act(() => vi.dynamicImportSettled());
+  }
+  const view = () => EditorView.findFromDOM(host.querySelector(".cm-content")!)!;
+  const saveButton = () => host.querySelector<HTMLButtonElement>('[aria-label^="Сохранить файл"]');
+  try {
+    await act(async () => root.render(createElement(Probe)));
+    await open(writablePath);
+    expect(host.querySelector(".md-preview-h1")?.textContent).toBe("Weekly report");
+    expect(view().state.doc.toString()).toBe(source);
+    expect(saveButton()?.disabled).toBe(true);
+    await act(async () => view().dispatch({ changes: { from: source.length, insert: edited.slice(source.length) } }));
+    expect(files.tabs[0].dirty).toBe(true);
+    await act(async () => saveButton()!.click());
+    expect(writes).toEqual([{ path: writablePath, content: edited, expectedLastModified: "revision-1" }]);
+    expect(files.tabs[0].dirty).toBe(false);
+
+    await open(readOnlyPath);
+    expect(host.querySelector(".md-preview-h1")?.textContent).toBe("Archive");
+    expect(view().state.doc.toString()).toBe(archived);
+    expect(view().state.readOnly).toBe(true);
+    expect(saveButton()).toBeNull();
+    expect(writes).toHaveLength(1);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+    vi.mocked(api).mockReset();
   }
 });
 
