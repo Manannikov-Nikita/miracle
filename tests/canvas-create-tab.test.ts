@@ -135,8 +135,11 @@ it("replays a failed creation with the same mutation and ignores its late succes
   const bodies = vi
     .mocked(api)
     .mock.calls.map(([, options]) => JSON.parse(String(options?.body)));
+  expect(bodies).toHaveLength(2);
+  expect(bodies[0].kind).toBe("presentation");
   expect(bodies[0].mutationId).toBeTruthy();
-  expect(bodies[0].document.slides[0].id).toBeTruthy();
+  // The server creates the first slide using the workspace's default grid.
+  expect(bodies[0]).not.toHaveProperty("document");
   expect(bodies[1]).toEqual(bodies[0]);
   await render("second");
   await act(async () =>
