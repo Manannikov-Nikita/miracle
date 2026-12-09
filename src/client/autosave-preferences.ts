@@ -2,16 +2,13 @@ import { useSyncExternalStore } from "react";
 
 export type AutosaveKind = "boards" | "files" | "notebooks";
 
-const defaults: Record<AutosaveKind, number | null> = {
-  boards: 1_000,
-  files: null,
-  notebooks: 1_000,
-};
+const defaultInterval = 10_000;
 
 export const autosaveIntervals = [
   { value: null, label: "Вручную" },
   { value: 1_000, label: "Каждую секунду" },
   { value: 5_000, label: "Каждые 5 секунд" },
+  { value: defaultInterval, label: "Каждые 10 секунд" },
   { value: 15_000, label: "Каждые 15 секунд" },
   { value: 30_000, label: "Каждые 30 секунд" },
   { value: 60_000, label: "Каждую минуту" },
@@ -28,7 +25,7 @@ export function readAutosaveInterval(kind: AutosaveKind): number | null {
     const value = Number(raw);
     if (autosaveIntervals.some(option => option.value === value)) return value;
   } catch { /* Use the defaults if browser storage is unavailable. */ }
-  return defaults[kind];
+  return defaultInterval;
 }
 
 function subscribe(notify: () => void) {
@@ -44,7 +41,7 @@ function subscribe(notify: () => void) {
 }
 
 export function useAutosaveInterval(kind: AutosaveKind) {
-  return useSyncExternalStore(subscribe, () => readAutosaveInterval(kind), () => defaults[kind]);
+  return useSyncExternalStore(subscribe, () => readAutosaveInterval(kind), () => defaultInterval);
 }
 
 export function saveAutosaveInterval(kind: AutosaveKind, interval: number | null) {

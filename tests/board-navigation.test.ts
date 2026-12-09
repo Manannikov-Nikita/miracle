@@ -160,13 +160,23 @@ describe("board navigation is local view state", () => {
   const status = () => host.querySelector('[role="status"]')?.textContent;
   const arrowData = () => flow.props.edges![0].data as BoardEdgeViewData;
 
+  it("saves a dirty board at the default ten-second boundary", async () => {
+    await open();
+    await act(async () => flow.actions!.update("note", { title: "Default interval" }));
+    await act(async () => vi.advanceTimersByTimeAsync(9_999));
+    expect(patches).toHaveLength(0);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(patches).toHaveLength(1);
+    expect(boards[0].document.nodes[0].data.title).toBe("Default interval");
+  });
+
   it("offers a manual save button and a scoped save shortcut when autosave is off", async () => {
     await open();
     await act(async () => {
       saveAutosaveInterval("boards", null);
       flow.actions!.update("note", { title: "Manual version" });
     });
-    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    await act(async () => vi.advanceTimersByTimeAsync(15_000));
     expect(patches).toEqual([]);
     const save = host.querySelector<HTMLButtonElement>('[aria-label="Сохранить"]')!;
     expect(save).not.toBeNull();
@@ -226,7 +236,7 @@ describe("board navigation is local view state", () => {
     expect(host.querySelector(".board-spacing-guide text")).toBeNull();
     await act(async () => {
       drag(false);
-      await vi.advanceTimersByTimeAsync(1200);
+      await vi.advanceTimersByTimeAsync(10_200);
     });
     expect(boards[0].document.nodes.map((node) => node.position.x)).toEqual([
       0, 150, 300,
@@ -236,7 +246,7 @@ describe("board navigation is local view state", () => {
       host
         .querySelector<HTMLButtonElement>('[aria-label="Отменить изменение"]')!
         .click();
-      await vi.advanceTimersByTimeAsync(1200);
+      await vi.advanceTimersByTimeAsync(10_200);
     });
     expect(boards[0].document.nodes.map((node) => node.position.x)).toEqual([
       0, 180, 300,
@@ -496,7 +506,7 @@ describe("board navigation is local view state", () => {
     vi.stubGlobal("fetch", fetch);
     await open();
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1200);
+      await vi.advanceTimersByTimeAsync(10_200);
     });
     expect(flow.props.nodes![0].data).toMatchObject(saved);
     expect(
@@ -578,7 +588,7 @@ describe("board navigation is local view state", () => {
       expect(status()).toBe("Сохранено");
     }
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1100);
+      await vi.advanceTimersByTimeAsync(10_100);
       await project.prepare();
     });
     expect(patches).toEqual([]);
@@ -665,7 +675,7 @@ describe("board navigation is local view state", () => {
     expect(flow.restored).toHaveLength(restoresBefore);
     expect(flow.viewport).toEqual({ x: 140, y: 80, zoom: 0.6 });
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1100);
+      await vi.advanceTimersByTimeAsync(10_100);
       await project.prepare();
     });
     expect(patches).toEqual([]);
@@ -787,7 +797,7 @@ describe("board navigation is local view state", () => {
     expect(flow.props.nodes?.[0].data.title).toBe("Updated by agent");
     expect(host.querySelector(".board-conflict")).toBeNull();
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1100);
+      await vi.advanceTimersByTimeAsync(10_100);
       await project.prepare();
     });
     expect(patches).toEqual([]);
@@ -907,7 +917,7 @@ describe("board navigation is local view state", () => {
         ?.disabled,
     ).toBe(false);
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1100);
+      await vi.advanceTimersByTimeAsync(10_100);
       await project.prepare();
     });
     expect(patches).toHaveLength(1);

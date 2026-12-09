@@ -385,7 +385,7 @@ it.each([
           `[data-move-node="${second.id}-note"]`,
         )!,
       );
-      // The server still has the old position: the 650 ms autosave hasn't fired.
+      // The server still has the old position: the autosave interval hasn't elapsed.
       expect(position()).toEqual(previousPosition);
       rejectDocumentSaves = true;
       await click(

@@ -290,7 +290,7 @@ describe("remote notebook lifecycle", () => {
     await act(async () => state.editCell(0, "part"));
     await act(async () => vi.advanceTimersByTimeAsync(500));
     await act(async () => state.editCell(0, "first draft"));
-    await act(async () => vi.advanceTimersByTimeAsync(499));
+    await act(async () => vi.advanceTimersByTimeAsync(9_499));
     expect(call).not.toHaveBeenCalled();
     expect(state.saveStatus).toBe("pending");
     await act(async () => vi.advanceTimersByTimeAsync(1));
@@ -377,7 +377,7 @@ describe("remote notebook lifecycle", () => {
       expect(state.canSave).toBe(true);
       await act(async () => {
         if (mode === "explicit") expect(await state.save()).toBe(true);
-        else await vi.advanceTimersByTimeAsync(1_500);
+        else await vi.advanceTimersByTimeAsync(10_500);
       });
       expect(writes).toBe(0);
       expect(stored.cells[1]).toMatchObject({
@@ -397,7 +397,7 @@ describe("remote notebook lifecycle", () => {
         pending.resolve({ status: "error", executionCount: 2, outputs });
         expect(await run).toBe(false);
       });
-      await act(async () => vi.advanceTimersByTimeAsync(1_500));
+      await act(async () => vi.advanceTimersByTimeAsync(10_500));
       expect(writes).toBe(0);
       expect(state.errorKind).toBe("runAll");
       expect(state.saveStatus).toBe("saved");
@@ -439,7 +439,7 @@ describe("remote notebook lifecycle", () => {
       )
       .mockResolvedValue(remote);
     await act(async () => state.editCell(0, "draft"));
-    await act(async () => vi.advanceTimersByTimeAsync(2_000));
+    await act(async () => vi.advanceTimersByTimeAsync(12_000));
     expect(state.document?.content.cells[0].source).toBe("draft");
     expect(state.saveStatus).toBe("error");
     expect(state.canSave).toBe(false);
@@ -464,7 +464,7 @@ describe("remote notebook lifecycle", () => {
     call.mockClear().mockResolvedValue({ lastModified: "next" });
     for (let i = 0; i < 7; i++) {
       await act(async () => state.editCell(0, "typing " + i));
-      await act(async () => vi.advanceTimersByTimeAsync(400));
+      await act(async () => vi.advanceTimersByTimeAsync(4_000));
     }
     expect(
       call.mock.calls.filter(([, init]) => init?.method === "PUT"),
@@ -472,7 +472,7 @@ describe("remote notebook lifecycle", () => {
     await act(async () => {
       expect(await state.closeNotebook()).toBe(true);
     });
-    await act(async () => vi.advanceTimersByTimeAsync(2_000));
+    await act(async () => vi.advanceTimersByTimeAsync(12_000));
     expect(
       call.mock.calls.filter(([, init]) => init?.method === "PUT"),
     ).toHaveLength(3);
@@ -566,7 +566,7 @@ describe("remote notebook lifecycle", () => {
     });
     expect(state.saveStatus).toBe("pending");
     expect(state.document?.content.cells[0].source).toBe("newer");
-    await act(async () => vi.advanceTimersByTimeAsync(1_500));
+    await act(async () => vi.advanceTimersByTimeAsync(10_500));
     expect(
       JSON.parse(String(call.mock.lastCall?.[1]?.body)).expectedLastModified,
     ).toBe("committed");
@@ -605,7 +605,7 @@ describe("remote notebook lifecycle", () => {
     });
     expect(state.saveStatus).toBe("pending");
     expect(state.document?.content.cells[0].source).toBe("B");
-    await act(async () => vi.advanceTimersByTimeAsync(1_500));
+    await act(async () => vi.advanceTimersByTimeAsync(10_500));
     const puts = call.mock.calls.filter(([, init]) => init?.method === "PUT");
     expect(
       puts.map(([, init]) => {
@@ -630,7 +630,7 @@ describe("remote notebook lifecycle", () => {
       .mockReturnValueOnce(first.promise)
       .mockResolvedValueOnce({ lastModified: "t3" });
     await act(async () => state.editCell(0, "A"));
-    await act(async () => vi.advanceTimersByTimeAsync(1_500));
+    await act(async () => vi.advanceTimersByTimeAsync(10_500));
     const send = vi.fn(async (revision: string) => {
       await patched.promise;
       const change = {
@@ -689,7 +689,7 @@ describe("remote notebook lifecycle", () => {
     await act(async () =>
       project.emit({ id: 2, type: "agent.work", data: { locks: [] } }),
     );
-    await act(async () => vi.advanceTimersByTimeAsync(1_500));
+    await act(async () => vi.advanceTimersByTimeAsync(10_500));
     expect(
       call.mock.calls.map(([url, opts]) => [url, opts?.method ?? "GET"]),
     ).toEqual([

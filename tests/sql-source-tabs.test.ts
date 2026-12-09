@@ -2844,24 +2844,22 @@ describe("chart source SQL tabs", () => {
     vi.useFakeTimers();
     try {
       await editSql("select 123");
-      await act(async () => vi.advanceTimersByTimeAsync(5000));
+      await act(async () => vi.advanceTimersByTimeAsync(9_999));
       expect(writes()).toHaveLength(0);
       expect(container.querySelector('.query-tab .unsaved-dot')).toBeTruthy();
-      await act(async () => { saveAutosaveInterval("files", 1000); });
-      await act(async () => vi.advanceTimersByTimeAsync(999));
-      expect(writes()).toHaveLength(0);
       await act(async () => vi.advanceTimersByTimeAsync(1));
       expect(writes()).toHaveLength(1);
       expect(JSON.parse(String(writes()[0][1]?.body)).sql).toBe("select 123");
       expect(container.querySelector('.query-tab .unsaved-dot')).toBeNull();
       await editSql("select 456");
       await act(async () => { saveAutosaveInterval("files", null); });
-      await act(async () => vi.advanceTimersByTimeAsync(5000));
+      await act(async () => vi.advanceTimersByTimeAsync(15_000));
       expect(writes()).toHaveLength(1);
     } finally { vi.useRealTimers(); }
   });
 
   it("retries only the failed managed query while another file stays dirty in manual mode", async () => {
+    saveAutosaveInterval("files", null);
     await renderPane();
     const add = () => container.querySelector<HTMLButtonElement>('[aria-label="Новый SQL-файл"]')!.click();
     await act(async () => add());

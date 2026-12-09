@@ -138,6 +138,7 @@ describe("presentation workspace routing", () => {
   }
   beforeEach(async () => {
     localStorage.clear();
+    localStorage.setItem("miracle.autosave.boards", "1000");
     activate.mockClear();
     flow.viewport = { x: 0, y: 0, zoom: 1 };
     flow.fits = [];
