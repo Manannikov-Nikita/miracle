@@ -974,6 +974,21 @@ describe("SQL project file autosave", () => {
       queryRevision: revision + 3,
     };
   }
+  it("syncs ordinary drafts without touching dirty file-backed query tabs until their own save", async () => {
+    const file = fileDoc(1, "saved file");
+    const plain = { ...doc(1, "sql draft"), id: "plain" };
+    const request = vi.fn(async (url: string, opts?: RequestInit) => {
+      const current = url.endsWith("/plain") ? plain : file;
+      return { ...current, revision: 2, sql: JSON.parse(String(opts?.body)).sql };
+    });
+    const sync = new EditorSync([file, plain], request as never, vi.fn());
+    sync.local(sync.tabs.map(tab => ({ ...tab, sql: tab.sql + " changed" })));
+    await sync.flushDrafts();
+    expect(request.mock.calls.map(([url]) => url)).toEqual(["/api/editor-documents/plain"]);
+    expect(sync.recoveryTabs().map(tab => tab.id)).toEqual(["doc"]);
+    await sync.flushEditor("doc");
+    expect(request.mock.calls.map(([url]) => url)).toEqual(["/api/editor-documents/plain", "/api/editor-documents/doc"]);
+  });
   it.each([false, true])(
     "accepts query revisions while typing during save (SSE %s)",
     async (streamed) => {
@@ -1004,6 +1019,29 @@ describe("SQL project file autosave", () => {
       expect(request).toHaveBeenCalledTimes(2);
     },
   );
+  it("pauses automatic file writes after a failed manual save while allowing an explicit retry", async () => {
+    const file = fileDoc(1, "saved");
+    const request = vi.fn().mockRejectedValueOnce(new Error("disk full")).mockResolvedValueOnce(fileDoc(2, "draft"));
+    const sync = new EditorSync([file], request, vi.fn());
+    sync.local([{ ...sync.tabs[0], sql: "draft" }]);
+    await expect(sync.flushEditor(file.id)).rejects.toThrow("disk full");
+    await sync.autosaveFile(sync.tabs[0]);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(sync.fileSaveError(sync.tabs[0])).toBe("disk full");
+    await sync.flushEditor(file.id);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(sync.dirty(sync.tabs[0])).toBe(false);
+  });
+  it("recovers a legacy managed-query draft with its authoritative file binding", async () => {
+    const file = fileDoc(1, "saved");
+    const request = vi.fn();
+    const sync = new EditorSync([file], request, vi.fn());
+    const { projectPath: _, ...legacy } = documentToTab(file);
+    sync.restore([{ ...legacy, sql: "recover this" }]);
+    expect(sync.tabs[0]).toMatchObject({ projectPath: file.projectPath, sql: "recover this" });
+    await sync.flushDrafts();
+    expect(request).not.toHaveBeenCalled();
+  });
   it("writes the last keystrokes to the file before closing the editor", async () => {
     const request = vi
       .fn()

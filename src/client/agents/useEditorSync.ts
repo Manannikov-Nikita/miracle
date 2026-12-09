@@ -8,7 +8,8 @@ import {
 } from "react";
 import type { EditorDocument } from "../../shared/agents";
 import { api, ApiRequestError, json } from "../api";
-import { EditorSync, type EditorTab } from "./editor-sync";
+import { useFileAutosave } from "../use-file-autosave";
+import { EditorSync, isFileBackedQuery, type EditorTab } from "./editor-sync";
 import { useProjectSync } from "./ProjectSync";
 import { currentAgentWork, editorAgentWork } from "./useAgentWork";
 import { recoveryKey, reserveEditorRecovery } from "./editor-recovery";
@@ -130,9 +131,9 @@ export function useEditorSync(
     if (syncRef.current.tabs !== tabs) setTabs(syncRef.current.tabs);
   }
   const sync = syncRef.current;
-  const flush = useCallback(async () => {
+  const flushDrafts = useCallback(async () => {
     try {
-      await sync.flush();
+      await sync.flushDrafts();
       setError("");
     } catch (e) {
       // Agent claims pause autosave. Its release handler retries the draft.
@@ -156,9 +157,15 @@ export function useEditorSync(
       }
     };
     persist();
-    const timer = setTimeout(() => void flush().catch(() => {}), 500);
+    const timer = setTimeout(() => void flushDrafts().catch(() => {}), 500);
     return () => clearTimeout(timer);
-  }, [tabs, workspaceId, sync, flush]);
+  }, [tabs, workspaceId, sync, flushDrafts]);
+  const dirtyFiles = tabs.filter(tab => isFileBackedQuery(tab) && sync.dirty(tab));
+  useFileAutosave(dirtyFiles.some(tab => !sync.fileSaveError(tab)), () => {
+    for (const tab of sync.tabs) {
+      if (isFileBackedQuery(tab)) void sync.autosaveFile(tab).catch(() => {});
+    }
+  });
   useEffect(() => {
     if (!project) return;
     const changed = project.subscribe((event) => {
@@ -182,7 +189,7 @@ export function useEditorSync(
       });
       refreshPending.current = pending;
       void pending.then(
-        () => void flush().catch(() => {}),
+        () => void flushDrafts().catch(() => {}),
         (error) => setError(error.message),
       );
     };
@@ -210,7 +217,7 @@ export function useEditorSync(
       reconnect();
       workChanged?.();
     };
-  }, [project, sync, flush]);
+  }, [project, sync, flushDrafts]);
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
       if (sync.tabs.some((t) => sync.dirty(t))) {
@@ -221,5 +228,10 @@ export function useEditorSync(
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
   }, [sync]);
-  return { sync, error, flush };
+  const failed = dirtyFiles.find(tab => sync.fileSaveError(tab));
+  return {
+    sync,
+    error: error || (failed ? `${failed.projectPath ?? failed.name}: ${sync.fileSaveError(failed)}` : ""),
+    retry: () => error || !failed ? flushDrafts() : sync.flushEditor(failed.id),
+  };
 }

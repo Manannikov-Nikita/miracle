@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import SettingsDialog from "../src/client/components/SettingsDialog";
+import { readAutosaveInterval } from "../src/client/autosave-preferences";
 import { SAVED_COLORS_STORAGE_KEY } from "../src/client/colors/saved-colors";
 import {
   SQL_RELATION_COLORS_STORAGE_KEY,
@@ -103,6 +104,36 @@ describe("saved color settings", () => {
       }),
     );
   }
+  it("sets each autosave interval independently and follows changes from another browser tab", async () => {
+    await render();
+    await click("Автосохранение");
+    const dropdowns = document.querySelectorAll<HTMLButtonElement>('[role="tabpanel"]:not([hidden]) [role="combobox"]');
+    const [boards, files, notebooks] = dropdowns;
+    expect(boards.textContent).toBe("Каждую секунду");
+    expect(files.textContent).toBe("Вручную");
+    expect(notebooks.textContent).toBe("Каждую секунду");
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
+    try {
+      await act(async () => files.click());
+      const interval = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+        .find(item => item.textContent === "Каждые 15 секунд")!;
+      await act(async () => interval.click());
+      expect(readAutosaveInterval("files")).toBe(15_000);
+      expect(files.textContent).toBe("Каждые 15 секунд");
+      await act(async () => {
+        localStorage.setItem("miracle.autosave.boards", "manual");
+        window.dispatchEvent(new StorageEvent("storage", { key: "miracle.autosave.boards" }));
+      });
+      expect(boards.textContent).toBe("Вручную");
+      expect(notebooks.textContent).toBe("Каждую секунду");
+      await click("Закрыть");
+      await click("Открыть настройки");
+      await click("Автосохранение");
+      expect(document.querySelector('[role="tabpanel"]:not([hidden])')?.textContent).toContain("Каждые 15 секунд");
+    } finally {
+      Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    }
+  });
   it("saves SQL relation colors for the editor and follows changes from another tab", async () => {
     await render();
     const editorValue = () =>

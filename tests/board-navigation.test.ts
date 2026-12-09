@@ -11,6 +11,7 @@ import { createRoot, type Root } from "react-dom/client";
 import type { ReactFlowProps, ResizeParams, Viewport } from "@xyflow/react";
 import type { Board } from "../src/shared/types";
 import BoardWorkspace from "../src/client/board/BoardWorkspace";
+import { saveAutosaveInterval } from "../src/client/autosave-preferences";
 import { CanvasChartDetailContext } from "../src/client/board/board-chart-overview";
 import { BoardActions } from "../src/client/board/ArtifactNode";
 import type { BoardEdgeViewData } from "../src/client/board/BoardEdgeView";
@@ -158,6 +159,31 @@ describe("board navigation is local view state", () => {
   }
   const status = () => host.querySelector('[role="status"]')?.textContent;
   const arrowData = () => flow.props.edges![0].data as BoardEdgeViewData;
+
+  it("offers a manual save button and a scoped save shortcut when autosave is off", async () => {
+    await open();
+    await act(async () => {
+      saveAutosaveInterval("boards", null);
+      flow.actions!.update("note", { title: "Manual version" });
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(patches).toEqual([]);
+    const save = host.querySelector<HTMLButtonElement>('[aria-label="Сохранить"]')!;
+    expect(save).not.toBeNull();
+    await act(async () => save.click());
+    expect(patches).toHaveLength(1);
+    expect(boards[0].document.nodes[0].data.title).toBe("Manual version");
+    expect(host.querySelector('[aria-label="Сохранить"]')).toBeNull();
+
+    await act(async () => flow.actions!.update("note", { title: "Shortcut version" }));
+    const event = new KeyboardEvent("keydown", {
+      key: "s", metaKey: true, bubbles: true, cancelable: true,
+    });
+    await act(async () => host.querySelector(".board-workspace")!.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(true);
+    expect(patches).toHaveLength(2);
+    expect(boards[0].document.nodes[0].data.title).toBe("Shortcut version");
+  });
 
   function equalSpacingFixture() {
     boards[0].document.nodes = [
@@ -552,7 +578,7 @@ describe("board navigation is local view state", () => {
       expect(status()).toBe("Сохранено");
     }
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(700);
+      await vi.advanceTimersByTimeAsync(1100);
       await project.prepare();
     });
     expect(patches).toEqual([]);
@@ -639,7 +665,7 @@ describe("board navigation is local view state", () => {
     expect(flow.restored).toHaveLength(restoresBefore);
     expect(flow.viewport).toEqual({ x: 140, y: 80, zoom: 0.6 });
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(700);
+      await vi.advanceTimersByTimeAsync(1100);
       await project.prepare();
     });
     expect(patches).toEqual([]);
@@ -761,7 +787,7 @@ describe("board navigation is local view state", () => {
     expect(flow.props.nodes?.[0].data.title).toBe("Updated by agent");
     expect(host.querySelector(".board-conflict")).toBeNull();
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(700);
+      await vi.advanceTimersByTimeAsync(1100);
       await project.prepare();
     });
     expect(patches).toEqual([]);
@@ -881,7 +907,7 @@ describe("board navigation is local view state", () => {
         ?.disabled,
     ).toBe(false);
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(700);
+      await vi.advanceTimersByTimeAsync(1100);
       await project.prepare();
     });
     expect(patches).toHaveLength(1);

@@ -9,6 +9,7 @@ import {
 import { IconButton, Modal } from "./UI";
 import ColorPicker from "../colors/ColorPicker";
 import ProjectFolderSettings from "./ProjectFolderSettings";
+import AutosaveSettings from "./AutosaveSettings";
 import {
   MAX_SAVED_COLORS,
   useSavedColors,
@@ -24,6 +25,7 @@ const sections = [
   { id: "colors", label: "Палитра" },
   { id: "sql", label: "SQL-редактор" },
   { id: "project", label: "Проект" },
+  { id: "autosave", label: "Автосохранение" },
 ] as const;
 
 type PaletteActions = ReturnType<typeof useSavedColors>;
@@ -323,6 +325,15 @@ export default function SettingsDialog({
             и повторите попытку.
           </p>
         )}
+      </section>
+      <section
+        className="color-settings-section"
+        role="tabpanel"
+        id={`${id}-panel-autosave`}
+        aria-labelledby={`${id}-tab-autosave`}
+        hidden={section !== "autosave"}
+      >
+        {open && section === "autosave" && <AutosaveSettings />}
       </section>
     </Modal>
   );

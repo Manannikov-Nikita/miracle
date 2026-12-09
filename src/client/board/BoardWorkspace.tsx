@@ -2795,6 +2795,9 @@ function Workspace({
   );
   const saveState = editable ? store.state : "Только просмотр";
   const saved = editable && store.state === "Сохранено";
+  const saveAction = store.state.includes("Не сохранено")
+    ? "Повторить сохранение"
+    : store.manualSavePending ? "Сохранить" : undefined;
   return (
     <section
       ref={workspaceRef}
@@ -2933,6 +2936,13 @@ function Workspace({
           target.closest("input,textarea,select,[contenteditable=true]")
         )
           return;
+        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey &&
+          e.key.toLowerCase() === "s" && editable && !dialog && !show &&
+          !gesture.current && !store.loading && !store.conflict) {
+          e.preventDefault();
+          void store.save();
+          return;
+        }
         if (
           presentation &&
           !show &&
@@ -4013,12 +4023,12 @@ function Workspace({
                 >
                   <SlidersHorizontal size={16} aria-hidden="true" />
                 </button>
-                {editable && store.state.includes("Не сохранено") && (
+                {editable && saveAction && !store.conflict && (
                   <button
                     onClick={() => void store.save()}
                     className="board-tools-icon"
-                    aria-label="Повторить сохранение"
-                    title="Повторить сохранение"
+                    aria-label={saveAction}
+                    title={saveAction}
                   >
                     <FloppyDisk size={16} aria-hidden="true" />
                   </button>

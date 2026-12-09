@@ -248,7 +248,7 @@ describe("Option drag copies board blocks", () => {
       selected: false,
     });
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(800);
+      await vi.advanceTimersByTimeAsync(1100);
     });
     expect(board.document.nodes).toHaveLength(4);
     expect(

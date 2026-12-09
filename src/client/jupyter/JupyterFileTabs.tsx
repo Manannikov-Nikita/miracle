@@ -8,6 +8,7 @@ import type {
   JupyterFileDocument,
   JupyterFileTarget,
 } from "../../shared/jupyter";
+import { useFileAutosave } from "../use-file-autosave";
 import { api } from "../api";
 import { IconButton, Spinner } from "../components/UI";
 import { ensureFileLanguage } from "../file-highlighting";
@@ -223,6 +224,11 @@ export function useJupyterFileTabs(
       });
     saves.current.set(id, pending);
   }
+  useFileAutosave(dirty, () => {
+    for (const tab of latest.current) {
+      if (tab.workspaceId === workspaceId && !tab.error && isDirty(tab)) save(tab.id);
+    }
+  });
   async function close(id: string) {
     await saves.current.get(id);
     const tab = latest.current.find((entry) => entry.id === id);

@@ -3,6 +3,7 @@ import "./helpers/preload-monaco";
 import { act, createElement, Fragment, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
+import { saveAutosaveInterval } from "../src/client/autosave-preferences";
 import { api } from "../src/client/api";
 import { useJupyterFileTabs } from "../src/client/jupyter/JupyterFileTabs";
 import { useJupyterNotebook } from "../src/client/jupyter/useJupyterNotebook";
@@ -391,5 +392,50 @@ it("moves an open remote file with its draft intact and keeps it when opening an
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
     vi.mocked(api).mockReset();
+  }
+});
+
+it("autosaves a hidden Jupyter text file with its timestamp and pauses a conflicting draft", async () => {
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  let files!: ReturnType<typeof useJupyterFileTabs>;
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const puts: unknown[] = [];
+  vi.mocked(api).mockImplementation(async (_url, options) => {
+    puts.push(JSON.parse(String(options?.body)));
+    throw new Error("Remote revision conflict");
+  });
+  function Workspace() {
+    files = useJupyterFileTabs("qa", { id: connectionId, fileScope: "test-server", kernels: [] });
+    const current = files.tabs.at(-1);
+    return current ? files.render(current.id) : null;
+  }
+  const openFile = (name: string) => files.open({ connectionId, path: name }, 0, {
+    name, path: name, kind: "text", content: "base", writable: true, lastModified: "t1", size: 4,
+  });
+  try {
+    await act(async () => root.render(createElement(Workspace)));
+    await act(async () => { openFile("first.txt"); });
+    const editor = host.querySelector("textarea")!;
+    await act(async () => {
+      editor.value = "draft";
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => { openFile("second.txt"); });
+    expect(files.tabs.map(tab => tab.dirty)).toEqual([true, false]);
+    vi.useFakeTimers();
+    await act(async () => { expect(saveAutosaveInterval("files", 1000)).toBe(true); });
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(puts).toEqual([{ path: "first.txt", content: "draft", expectedLastModified: "t1" }]);
+    await act(async () => vi.advanceTimersByTimeAsync(4000));
+    expect(puts).toHaveLength(1);
+    expect(files.tabs.map(tab => tab.dirty)).toEqual([true, false]);
+  } finally {
+    await act(async () => root.unmount());
+    saveAutosaveInterval("files", null);
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
   }
 });

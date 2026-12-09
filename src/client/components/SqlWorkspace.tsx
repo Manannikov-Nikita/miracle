@@ -53,7 +53,7 @@ import { revealMonacoText } from "./text-editor-reveal";
 import ProjectTextEditor from "./ProjectTextEditor";
 import { describeError } from "../error-message";
 import type { EditorDocument } from "../../shared/agents";
-import { type EditorTab } from "../agents/editor-sync";
+import { isFileBackedQuery, type EditorTab } from "../agents/editor-sync";
 import { loadEditorDocuments } from "../agents/useEditorSync";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
 import { hasDatePlaceholder } from "../../shared/date-batch";
@@ -940,7 +940,7 @@ function SqlColumn({
       void saveProjectFile(activeFile.id);
       return;
     }
-    if (activeRef.current.projectPath) {
+    if (isFileBackedQuery(activeRef.current)) {
       void documentSync.sync
         .flushEditor(id)
         .catch((error) => p.onNotify(describeError(error).details, "error"));
@@ -1164,8 +1164,8 @@ function SqlColumn({
               <span>{file?.deleted ? `${name} (черновик)` : name}</span>
               <AgentWorkIndicator work={workForId(t.id)} compact />
               {runs[t.id]?.status === "running" && <Spinner />}
-              {(file ? file.savedContent !== t.sql : !t.queryId) && (
-                <i className="unsaved-dot" title="Личный черновик" />
+              {(file ? file.savedContent !== t.sql : isFileBackedQuery(t) ? documentSync.sync.dirty(t) : !t.queryId) && (
+                <i className="unsaved-dot" title={file || isFileBackedQuery(t) ? "Есть несохранённые изменения" : "Личный черновик"} />
               )}
             </button>
             <IconButton
@@ -1256,7 +1256,7 @@ function SqlColumn({
           <ErrorBox>{documentSync.error}</ErrorBox>
           <button
             className="text-button"
-            onClick={() => void documentSync.flush().catch(() => {})}
+            onClick={() => void documentSync.retry().catch(() => {})}
           >
             Повторить сохранение
           </button>

@@ -298,7 +298,7 @@ describe("board clipboard", () => {
     await dropResult(second);
     await act(async () => flow.actions!.inspect(firstId));
     expect(host.querySelector('[aria-label="Перепривязать"]')).toBeNull();
-    await act(async () => vi.advanceTimersByTimeAsync(800));
+    await act(async () => vi.advanceTimersByTimeAsync(1100));
     await open("second");
 
     const [original, next] = nodes();
@@ -349,7 +349,7 @@ describe("board clipboard", () => {
     });
     expect(flow.props.edges![2].id).not.toBe("internal");
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(800);
+      await vi.advanceTimersByTimeAsync(1100);
     });
     expect(writes).toBe(1);
     expect(boards[0].document.nodes).toHaveLength(5);
@@ -380,7 +380,7 @@ describe("board clipboard", () => {
       sourceRevision: 4,
     });
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(800);
+      await vi.advanceTimersByTimeAsync(1100);
     });
     expect(boards[0].document.nodes).toHaveLength(3);
     expect(boards[1].document.nodes).toHaveLength(2);
@@ -396,7 +396,7 @@ describe("board clipboard", () => {
     expect(second.id).not.toBe(first.id);
     expect(second.position).toEqual({ x: 64, y: 64 });
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(800);
+      await vi.advanceTimersByTimeAsync(1100);
     });
     await open();
     await event("paste", data);

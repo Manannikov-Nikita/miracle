@@ -6,6 +6,7 @@ import { act, createElement, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { EditorView } from "@codemirror/view";
 import { undo } from "@codemirror/commands";
+import { saveAutosaveInterval } from "../src/client/autosave-preferences";
 import SqlWorkspace, {
   SQL_TAB_DRAG_TYPE,
   type SqlColumnId,
@@ -2833,6 +2834,116 @@ describe("chart source SQL tabs", () => {
     expect(sync.editorTabs().some((tab) => tab.path === "docs/notes.md")).toBe(
       false,
     );
+  });
+
+  it("keeps a managed SQL file in recovery until its configured interval and stops the timer in manual mode", async () => {
+    await renderPane();
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Новый SQL-файл"]')!.click());
+    await readyEditor();
+    const writes = () => vi.mocked(fetch).mock.calls.filter(([url, opts]) => String(url).startsWith("/api/editor-documents/") && opts?.method === "PATCH");
+    vi.useFakeTimers();
+    try {
+      await editSql("select 123");
+      await act(async () => vi.advanceTimersByTimeAsync(5000));
+      expect(writes()).toHaveLength(0);
+      expect(container.querySelector('.query-tab .unsaved-dot')).toBeTruthy();
+      await act(async () => { saveAutosaveInterval("files", 1000); });
+      await act(async () => vi.advanceTimersByTimeAsync(999));
+      expect(writes()).toHaveLength(0);
+      await act(async () => vi.advanceTimersByTimeAsync(1));
+      expect(writes()).toHaveLength(1);
+      expect(JSON.parse(String(writes()[0][1]?.body)).sql).toBe("select 123");
+      expect(container.querySelector('.query-tab .unsaved-dot')).toBeNull();
+      await editSql("select 456");
+      await act(async () => { saveAutosaveInterval("files", null); });
+      await act(async () => vi.advanceTimersByTimeAsync(5000));
+      expect(writes()).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("retries only the failed managed query while another file stays dirty in manual mode", async () => {
+    await renderPane();
+    const add = () => container.querySelector<HTMLButtonElement>('[aria-label="Новый SQL-файл"]')!.click();
+    await act(async () => add());
+    await readyEditor();
+    await editSql("other file draft");
+    await act(async () => add());
+    await readyEditor();
+    await editSql("failed file draft");
+    const backend = vi.mocked(fetch).getMockImplementation()!;
+    const writes: string[] = [];
+    vi.mocked(fetch).mockImplementation(async (url, opts) => {
+      if (opts?.method === "PATCH") {
+        writes.push(JSON.parse(String(opts.body)).sql);
+        if (writes.length === 1) return Response.json({ error: "Disk full" }, { status: 500 });
+      }
+      return backend(url, opts);
+    });
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Сохранить SQL-файл (⌘S / Ctrl+S)"]')!.click());
+    const retry = [...container.querySelectorAll("button")].find(button => button.textContent === "Повторить сохранение");
+    expect(retry).toBeTruthy();
+    await act(async () => retry!.click());
+    expect(writes).toEqual(["failed file draft", "failed file draft"]);
+  });
+
+  it("prepares the latest editable file for an agent when an autosave is already in flight", async () => {
+    const sync = new ProjectSync();
+    const path = "notes/long.md";
+    const first = Promise.withResolvers<void>();
+    const contents: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(editorApi(async (url, options) => {
+      if (!url.startsWith("/api/project/file?") || options.method !== "PUT") return new Response("[]");
+      const body = JSON.parse(String(options.body));
+      contents.push(body.content);
+      if (contents.length === 1) await first.promise;
+      return Response.json({ ...projectFile(path, body.content), revision: "disk-v" + (contents.length + 1) });
+    }, () => props.workspaceId)));
+    await openProjectFile(path, "old", sync);
+    vi.useFakeTimers();
+    try {
+      await act(async () => { saveAutosaveInterval("files", 1000); });
+      await editSql("first edit");
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      expect(contents).toEqual(["first edit"]);
+      await editSql("last edit");
+      await act(async () => {
+        const ready = sync.prepare({ filePaths: [path] });
+        first.resolve();
+        await expect(ready).resolves.toMatchObject({ filePaths: [path] });
+      });
+      expect(contents).toEqual(["first edit", "last edit"]);
+    } finally { first.resolve(); vi.useRealTimers(); }
+  });
+
+  it("autosaves inactive Markdown and SQL files once and keeps a conflicting draft for manual resolution", async () => {
+    const writes: { path: string; content: string; baseRevision: string }[] = [];
+    vi.stubGlobal("fetch", vi.fn(editorApi(async (url, options) => {
+      if (!url.startsWith("/api/project/file?") || options.method !== "PUT") return new Response("[]");
+      const path = new URL(url, "http://localhost").searchParams.get("path")!;
+      const body = JSON.parse(String(options.body));
+      writes.push({ path, content: body.content, baseRevision: body.baseRevision });
+      return path.endsWith(".md")
+        ? new Response(JSON.stringify({ error: "Revision conflict" }), { status: 409 })
+        : new Response(JSON.stringify({ ...projectFile(path, body.content), revision: "disk-v2" }));
+    }, () => props.workspaceId)));
+    await openProjectFile("notes/a.md", "old");
+    await editSql("local markdown");
+    await openProjectFile("notes/b.sql", "select 1");
+    await editSql("select 2");
+    vi.useFakeTimers();
+    try {
+      await act(async () => vi.advanceTimersByTimeAsync(5000));
+      expect(writes).toEqual([]);
+      await act(async () => { saveAutosaveInterval("files", 1000); });
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      expect(writes).toEqual([
+        { path: "notes/a.md", baseRevision: "disk-v1", content: "local markdown" },
+        { path: "notes/b.sql", baseRevision: "disk-v1", content: "select 2" },
+      ]);
+      await act(async () => vi.advanceTimersByTimeAsync(5000));
+      expect(writes).toHaveLength(2);
+      expect(projectDrafts().find(file => file.path === "notes/a.md")).toMatchObject({ content: "local markdown", savedContent: "old" });
+    } finally { vi.useRealTimers(); }
   });
 
   it.each([
