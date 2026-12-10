@@ -1874,13 +1874,15 @@ export default function App() {
                   setFileToOpen(file);
                   openSqlBeside(target);
                 }}
-                remoteFiles={(filter, level, onSearchStatus) => (
+                remoteConnected={!!jupyter.connection}
+                remoteFiles={(filter, level, onSearchStatus, mount) => (
                   <JupyterDirectory
                     key={jupyter.connection?.id ?? "disconnected"}
                     workspace={jupyter}
                     listingCache={jupyterListings}
                     workspaceId={workspaceId}
                     level={level}
+                    mount={mount}
                     filter={filter}
                     onSearchStatus={onSearchStatus}
                     onConnect={() => setConnectionsOpen(true)}

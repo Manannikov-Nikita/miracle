@@ -50,6 +50,7 @@ export function registerProjectRoutes(
       .parse(req.query);
     const pinnedDirectory = store.documents?.ensureFolders();
     const tree = await listProjectTree(store.context, path, { pinnedDirectory });
+    if (!path && pinnedDirectory) tree.notebookFolder = pinnedDirectory;
     return store.documents?.describe(tree) ?? tree;
   });
   app.get("/api/project/document", async (req) => {

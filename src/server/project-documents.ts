@@ -277,16 +277,30 @@ export class ProjectDocuments {
         .query("SELECT id,kind,path FROM project_documents")
         .rows.map((row) => [row.path, { id: row.id, kind: row.kind }]),
     );
-    const paths = Object.entries(this.folders()) as [
+    const folders = this.folders();
+    const paths = Object.entries(folders) as [
       ProjectFolderKind,
       string,
     ][];
+    const managedFolders = [folders.query, folders.board, folders.presentation];
+    if (tree.notebookFolder && managedFolders.includes(tree.notebookFolder))
+      tree.notebookFolderShared = true;
+    const managedBranches = new Set<string>();
+    if (contains(folders.notebook, tree.path)) {
+      const prefix = tree.path + "/";
+      for (const path of [...refs.keys(), ...managedFolders]) {
+        if (!path.startsWith(prefix)) continue;
+        const end = path.indexOf("/", prefix.length);
+        if (end !== -1) managedBranches.add(path.slice(0, end));
+      }
+    }
     for (const entry of tree.entries) {
       if (entry.kind === "directory") {
         const kinds = paths
           .filter(([, path]) => path === entry.path)
           .map(([kind]) => kind);
         if (kinds.length) entry.folderKinds = kinds;
+        if (managedBranches.has(entry.path)) entry.containsManagedDocuments = true;
       } else {
         const doc = refs.get(entry.path);
         if (doc) entry.document = doc;

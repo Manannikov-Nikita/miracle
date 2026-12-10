@@ -157,7 +157,7 @@ export function PythonCellEditor(props: PythonCellProps) {
           }),
         ),
         keymap.of([
-          { key: "Shift-Tab", run: signatures.open },
+          { key: "Shift-Tab", run: (editor) => signatures.close(editor) || signatures.open(editor) },
           { key: "Tab", run: acceptCompletion },
           ...completionKeymap,
           ...closeBracketsKeymap,

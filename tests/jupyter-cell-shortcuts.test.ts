@@ -39,6 +39,7 @@ let stored: JupyterNotebook;
 let modified: string;
 let executions: string[];
 let executionGate: Promise<void> | undefined;
+let outputOverride: unknown[] | undefined;
 function Pane({
   onOpenNotebook,
 }: Pick<ComponentProps<typeof NotebookPane>, "onOpenNotebook">) {
@@ -70,6 +71,7 @@ beforeEach(async () => {
   modified = "initial";
   executions = [];
   executionGate = undefined;
+  outputOverride = undefined;
   vi.mocked(api)
     .mockReset()
     .mockImplementation(async (url, init) => {
@@ -105,7 +107,7 @@ beforeEach(async () => {
         await executionGate;
         const previousLastModified = modified;
         modified = "output-" + executions.length;
-        const outputs = [{ output_type: "stream", name: "stdout", text: source }];
+        const outputs = outputOverride ?? [{ output_type: "stream", name: "stdout", text: source }];
         stored.cells[index] = { ...stored.cells[index], outputs, execution_count: executions.length };
         return {
           executionCount: executions.length, outputs, source, persisted: true,
@@ -439,6 +441,102 @@ it("runs with Shift+Enter, selects the next cell and appends at the end", async 
   expect(executions).toEqual(["alpha", "beta"]);
   expect(sources()).toEqual(["alpha", "beta", ""]);
   expect(cells()[2].contains(document.activeElement)).toBe(true);
+});
+
+it("keeps the existing traceback start in view when running it again with Shift+Enter", async () => {
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get")
+    .mockReturnValue(320);
+  outputOverride = [{
+    output_type: "error", ename: "ValueError", evalue: "test",
+    traceback: Array.from({ length: 25 }, (_, index) => "trace line " + index),
+  }];
+  const next = cells()[1];
+  const focus = vi.spyOn(next, "focus");
+  try {
+    await focusEditor(0);
+    await press("Enter", { ctrlKey: true });
+    expect(cells()[0].querySelector("pre")?.textContent).toContain("trace line 0");
+    await press("Enter", { shiftKey: true });
+    expect(executions).toEqual(["alpha", "alpha"]);
+    expect(document.activeElement).toBe(next);
+    expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
+  } finally {
+    focus.mockRestore();
+    height.mockRestore();
+  }
+});
+
+it.each([false, true])("only reveals the beginning of a new long traceback while the automatic next-cell focus is undisturbed (%s)", async (moveOn) => {
+  const pending = Promise.withResolvers<void>();
+  executionGate = pending.promise;
+  outputOverride = [{
+    output_type: "error", ename: "ValueError", evalue: "test",
+    traceback: Array.from({ length: 60 }, (_, index) => "trace line " + index),
+  }];
+  const viewport = host.querySelector<HTMLElement>(".jupyter-cells")!;
+  const originalRect = HTMLElement.prototype.getBoundingClientRect;
+  const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockImplementation(function (this: HTMLElement) {
+      if (this === viewport) return new DOMRect(0, 0, 400, 500);
+      if (this.matches(".notebook-output-content")) return new DOMRect(0, 499, 400, 1080);
+      return originalRect.call(this);
+    });
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get")
+    .mockReturnValue(1080);
+  const changes: MutationRecord[] = [];
+  const observer = new MutationObserver((batch) => changes.push(...batch));
+  observer.observe(viewport, { attributeFilter: ["data-preserve-run-view"] });
+  try {
+    await focusEditor(0);
+    await press("Enter", { shiftKey: true });
+    expect(document.activeElement).toBe(cells()[1]);
+    expect(viewport.hasAttribute("data-preserve-run-view")).toBe(false);
+    if (moveOn) await focusEditor(1);
+    await act(async () => pending.resolve());
+    expect(cells()[0].querySelector("pre")?.textContent).toContain("trace line 0");
+    expect(viewport.scrollTop).toBe(moveOn ? 0 : 35);
+    expect(changes.some(({ attributeName }) => attributeName === "data-preserve-run-view")).toBe(!moveOn);
+    await act(async () => {
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    });
+    expect(viewport.hasAttribute("data-preserve-run-view")).toBe(false);
+  } finally {
+    observer.disconnect();
+    rect.mockRestore();
+    height.mockRestore();
+  }
+});
+
+it.each([200, -100])("preserves an editor displaced by earlier output only if it was in view (top %s)", async (initialTop) => {
+  const pending = Promise.withResolvers<void>();
+  executionGate = pending.promise;
+  outputOverride = [{
+    output_type: "error", ename: "ValueError", evalue: "test",
+    traceback: Array.from({ length: 60 }, (_, index) => "trace line " + index),
+  }];
+  const viewport = host.querySelector<HTMLElement>(".jupyter-cells")!;
+  const origin = cells()[0];
+  const next = editor(1);
+  const paneBounds = vi.spyOn(viewport, "getBoundingClientRect")
+    .mockReturnValue(new DOMRect(0, 0, 400, 500));
+  const editorBounds = vi.spyOn(next.contentDOM, "getBoundingClientRect")
+    .mockImplementation(() => new DOMRect(
+      0, initialTop + (origin.querySelector("pre") ? 1000 : 0) - viewport.scrollTop, 400, 40,
+    ));
+  try {
+    await focusEditor(0);
+    await press("Enter", { shiftKey: true });
+    await focusEditor(1);
+    await act(async () => next.dispatch({ changes: { from: 4, insert: " edited" } }));
+    await act(async () => pending.resolve());
+    expect(next.state.doc.toString()).toBe("beta edited");
+    expect(document.activeElement).toBe(next.contentDOM);
+    expect(next.contentDOM.getBoundingClientRect().top).toBe(initialTop > 0 ? 200 : 900);
+    expect(viewport.scrollTop).toBe(initialTop > 0 ? 1000 : 0);
+  } finally {
+    editorBounds.mockRestore();
+    paneBounds.mockRestore();
+  }
 });
 
 it("inserts below the running cell with Alt+Enter and focuses the new editor", async () => {

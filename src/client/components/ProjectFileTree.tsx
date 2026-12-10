@@ -83,10 +83,17 @@ export interface ProjectFileTreeView {
   selectedDirectory: string;
 }
 export type RemoteFileSearchStatus = "loading" | "matches" | "empty" | "error" | "disconnected";
+export interface RemoteFileMount {
+  path: string;
+  nested?: boolean;
+  actionsTarget?: HTMLElement | null;
+  localPaths?: ReadonlySet<string>;
+}
 export type RemoteFileTreeRenderer = (
   filter: string,
   level: number,
   onSearchStatus?: (filter: string, status: RemoteFileSearchStatus) => void,
+  mount?: RemoteFileMount,
 ) => ReactNode;
 
 type DirectoryState = {
@@ -121,6 +128,7 @@ export default function ProjectFileTree({
   onOpenFileBeside,
   onOpenDocument,
   remoteFiles,
+  remoteConnected = false,
   revealNotebookMount,
   onOpenSource,
   onMoveFile,
@@ -139,6 +147,7 @@ export default function ProjectFileTree({
   onOpenDocument?: ProjectDocumentOpener;
   revealNotebookMount?: number;
   remoteFiles?: RemoteFileTreeRenderer;
+  remoteConnected?: boolean;
   onOpenSource?: (source: QuerySource, append?: boolean) => void;
   onMoveFile?: ProjectFileMover;
   onDeleteFile?: ProjectFileDeleter;
@@ -172,7 +181,8 @@ export default function ProjectFileTree({
     if (target || !selected) pendingTreeFocus.current = false;
   }
   function beginOperation(entry: ProjectTreeEntry, action: ProjectFileAction) {
-    if (movingRef.current || creatingRef.current || locked(entry.path)) return;
+    if (movingRef.current || creatingRef.current || locked(entry.path) ||
+        isDedicatedJupyterFolder(entry.path)) return;
     if (
       (action === "delete" && !onDeleteFile) ||
       (action !== "delete" && !onMoveFile)
@@ -229,6 +239,18 @@ export default function ProjectFileTree({
   const [directories, setDirectories] = useState(
     () => cachedDirectories(listings),
   );
+  const [notebookActionsTarget, setNotebookActionsTarget] =
+    useState<HTMLDivElement | null>(null);
+  const rootTree = directories[""]?.tree;
+  const notebookFolder = rootTree?.notebookFolder;
+  const sharedNotebookFolder = !!rootTree?.notebookFolderShared;
+  function isJupyterOnlyDirectory(path: string) {
+    return remoteConnected && !!notebookFolder && !sharedNotebookFolder &&
+      within(path, notebookFolder);
+  }
+  function isDedicatedJupyterFolder(path: string) {
+    return path === notebookFolder && isJupyterOnlyDirectory(path);
+  }
   const [selection, setSelection] = useState(() => ({
     selected: view?.selected ?? "",
     selectedDirectory: view?.selectedDirectory ?? "",
@@ -278,6 +300,10 @@ export default function ProjectFileTree({
   }, []);
   const remoteStatus = !remoteFiles ? "disconnected"
     : remoteSearch?.query === search ? remoteSearch.status : "loading";
+  const searchFiles = searchResult.files.filter((path) =>
+    !remoteConnected || !notebookFolder || !path.startsWith(notebookFolder + "/") ||
+    !!documentAt(path) || (sharedNotebookFolder && !/\.ipynb$/i.test(path)),
+  );
 
   useEffect(() => {
     if (!pendingTreeFocus.current || operation || moving || renaming) return;
@@ -335,7 +361,7 @@ export default function ProjectFileTree({
     kind: "file" | "directory" = "file",
     parent = selectedDirectory,
   ) {
-    if (movingRef.current) return;
+    if (movingRef.current || isJupyterOnlyDirectory(parent)) return;
     setRenaming(null);
     if (creatingIn !== null) {
       nameInput.current?.focus();
@@ -1052,6 +1078,8 @@ export default function ProjectFileTree({
     nextExpanded.forEach((path) => void load(path));
   }
   async function performMove(entry: ProjectTreeEntry, input: MoveProjectFile) {
+    if (!input.name && isJupyterOnlyDirectory(input.directory) && !documentAt(entry.path))
+      throw new Error("Папка подключена к Jupyter. Выберите локальную папку для перемещения.");
     if (!onMoveFile || movingRef.current)
       throw new Error("Дождитесь завершения операции");
     const selectionAtStart = selectionRevision.current;
@@ -1165,6 +1193,7 @@ export default function ProjectFileTree({
         !!path &&
         !movingRef.current &&
         !renaming &&
+        (!isJupyterOnlyDirectory(directory) || !!documentAt(path)) &&
         !within(directory, path) &&
         (directory !== "" || isTreeBackground(event.target)) &&
         path.slice(0, Math.max(0, path.lastIndexOf("/"))) !== directory
@@ -1291,15 +1320,24 @@ export default function ProjectFileTree({
 
   function directory(path: string, level: number, jupyterMount = false) {
     const state = directories[path];
+    const connectedNotebookBranch = remoteConnected &&
+      (jupyterMount || (!!notebookFolder && within(path, notebookFolder)));
+    const showLocal = !connectedNotebookBranch || sharedNotebookFolder;
+    const entries = state?.tree?.entries;
+    const localEntries = connectedNotebookBranch
+      ? entries?.filter((entry) => sharedNotebookFolder
+        ? entry.kind === "directory" || !/\.ipynb$/i.test(entry.name)
+        : !!entry.document || !!entry.folderKinds?.length || !!entry.containsManagedDocuments)
+      : entries;
     return (
       <>
-        {newFileRow(path, level)}
+        {showLocal && newFileRow(path, level)}
         {!path && state?.loading && !state.tree && (
           <p className="project-tree-note" role="status">
             Загрузка…
           </p>
         )}
-        {state?.error && (
+        {showLocal && state?.error && (
           <ErrorBox
             className="explorer-error"
             title="Не удалось загрузить каталог."
@@ -1311,7 +1349,7 @@ export default function ProjectFileTree({
             }
           />
         )}
-        {state?.tree?.entries.map((entry) =>
+        {localEntries?.map((entry) =>
           entry.kind === "file" ? (
             fileRow(
               entry.path,
@@ -1320,7 +1358,11 @@ export default function ProjectFileTree({
               entry.document ?? searchResult.documents?.[entry.path],
             )
           ) : (
-            <div key={entry.path} role="none">
+            <div
+              key={entry.path}
+              role="none"
+              className={entry.folderKinds?.includes("notebook") ? "project-notebook-folder" : undefined}
+            >
               {renaming?.path === entry.path ? (
                 renameRow(entry, level)
               ) : (
@@ -1340,6 +1382,7 @@ export default function ProjectFileTree({
                   disabled={moving === entry.path}
                   draggable={
                     !!onMoveFile &&
+                    !isDedicatedJupyterFolder(entry.path) &&
                     !locked(entry.path) &&
                     !moving &&
                     !creating &&
@@ -1348,6 +1391,7 @@ export default function ProjectFileTree({
                   onDragStart={(event) => {
                     if (
                       !onMoveFile ||
+                      isDedicatedJupyterFolder(entry.path) ||
                       locked(entry.path) ||
                       movingRef.current ||
                       creatingRef.current ||
@@ -1407,6 +1451,9 @@ export default function ProjectFileTree({
                     )}
                 </button>
               )}
+              {entry.folderKinds?.includes("notebook") && (
+                <div ref={setNotebookActionsTarget} className="project-notebook-actions" />
+              )}
               {expanded.has(entry.path) && (
                 <div role="group">
                   {directory(
@@ -1419,16 +1466,24 @@ export default function ProjectFileTree({
             </div>
           ),
         )}
-        {jupyterMount && remoteFiles?.(search, level)}
+        {(jupyterMount || connectedNotebookBranch) && remoteFiles?.(search, level, undefined, {
+          path,
+          nested: !jupyterMount,
+          actionsTarget: jupyterMount ? notebookActionsTarget : undefined,
+          localPaths: remoteConnected && localEntries?.length
+            ? new Set(localEntries.map((entry) => entry.path))
+            : undefined,
+        })}
         {state?.tree &&
           !jupyterMount &&
+          !connectedNotebookBranch &&
           !state.tree.entries.length &&
           creatingIn !== path && (
             <p className="project-tree-note">
               {path ? "Папка пуста" : "В проекте пока нет файлов"}
             </p>
           )}
-        {state?.tree?.truncated && (
+        {showLocal && state?.tree?.truncated && (
           <p className="project-tree-note">
             Показана часть папки. Уточните имя в поиске.
           </p>
@@ -1443,7 +1498,7 @@ export default function ProjectFileTree({
         label="Создать файл"
         title={`Создать файл: ${selectedDirectory || "корень проекта"}`}
         onClick={() => startCreate()}
-        disabled={creating || !!moving}
+        disabled={creating || !!moving || isJupyterOnlyDirectory(selectedDirectory)}
       >
         <Plus size={14} />
       </IconButton>
@@ -1451,7 +1506,7 @@ export default function ProjectFileTree({
         label="Создать папку"
         title={`Создать папку: ${selectedDirectory || "корень проекта"}`}
         onClick={() => startCreate("directory")}
-        disabled={creating || !!moving}
+        disabled={creating || !!moving || isJupyterOnlyDirectory(selectedDirectory)}
       >
         <FolderPlus size={14} />
       </IconButton>
@@ -1469,8 +1524,9 @@ export default function ProjectFileTree({
         entry={menuEntry}
         busy={creating || !!moving}
         locked={!!menuEntry && locked(menuEntry.path)}
-        canMove={!!onMoveFile}
-        canDelete={!!onDeleteFile}
+        canCreate={!isJupyterOnlyDirectory(menuEntry?.path ?? "")}
+        canMove={!!onMoveFile && !isDedicatedJupyterFolder(menuEntry?.path ?? "")}
+        canDelete={!!onDeleteFile && !isDedicatedJupyterFolder(menuEntry?.path ?? "")}
         canOpenBeside={
           !!onOpenFileBeside && !/\.parquet$/i.test(menuEntry?.path ?? "")
         }
@@ -1515,7 +1571,7 @@ export default function ProjectFileTree({
                   {searchResult.error}
                 </p>
               )}
-              {searchResult.files.map((path) =>
+              {searchFiles.map((path) =>
                 fileRow(
                   path,
                   path.split("/").at(-1)!,
@@ -1527,13 +1583,19 @@ export default function ProjectFileTree({
               {!searchResult.loading &&
                 !searchResult.error &&
                 !searchResult.truncated &&
-                !searchResult.files.length &&
+                !searchFiles.length &&
                 (remoteStatus === "empty" || remoteStatus === "disconnected") && (
                   <p className="project-tree-note" role="status">
                     Файлы не найдены
                   </p>
                 )}
-              {remoteFiles?.(search, 1, reportRemoteSearch)}
+              {(rootTree || directories[""]?.error) && remoteFiles?.(
+                search, 1, reportRemoteSearch,
+                notebookFolder ? {
+                  path: notebookFolder,
+                  localPaths: new Set(searchFiles.filter((path) => path.startsWith(notebookFolder + "/"))),
+                } : undefined,
+              )}
               {searchResult.truncated && (
                 <p className="project-tree-note">
                   Показана часть результатов. Уточните поиск.

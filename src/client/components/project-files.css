@@ -73,6 +73,23 @@
 .project-folder-row > svg.expanded {
   transform: rotate(90deg);
 }
+.project-notebook-folder {
+  position: relative;
+}
+.project-notebook-folder:has(> .project-notebook-actions:not(:empty)) > .project-folder-row {
+  padding-right: 60px;
+}
+.project-notebook-actions {
+  position: absolute;
+  top: 3px;
+  right: 7px;
+  display: flex;
+  align-items: center;
+}
+.project-notebook-actions .icon-button {
+  width: 22px;
+  height: 24px;
+}
 .project-file-name {
   min-width: 0;
   overflow: hidden;

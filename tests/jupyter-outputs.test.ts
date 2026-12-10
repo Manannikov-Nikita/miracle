@@ -138,6 +138,54 @@ const outputs = [
   },
   { output_type: "display_data", data: { "image/png": "aGVsbG8=" } },
 ];
+
+it("offers a disclosure for tall output while preserving its content and drag handle", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get")
+    .mockReturnValue(24);
+  const traceback = Array.from({ length: 25 }, (_, index) => "trace line " + index);
+  try {
+    await act(async () => root.render(createElement(NotebookOutputs, {
+      title,
+      outputs: [{ output_type: "stream", name: "stdout", text: "short output" }],
+    })));
+    expect(host.querySelector('button[aria-expanded]')).toBeNull();
+
+    height.mockReturnValue(320);
+    await act(async () => root.render(createElement(NotebookOutputs, {
+      title,
+      outputs: [
+        { output_type: "error", ename: "ValueError", evalue: "test", traceback },
+        { output_type: "display_data", data: { "text/markdown": "[details](https://example.com)" } },
+      ],
+    })));
+    const collapse = host.querySelector<HTMLButtonElement>('button[aria-expanded="true"]');
+    expect(collapse).not.toBeNull();
+    expect(collapse?.getAttribute("aria-label")).toBe("Свернуть вывод");
+    const content = document.getElementById(collapse!.getAttribute("aria-controls")!);
+    const link = host.querySelector("a");
+    expect(link?.getAttribute("href")).toBe("https://example.com");
+    expect(content?.hidden).toBe(false);
+    await act(async () => collapse!.click());
+    expect(collapse?.getAttribute("aria-expanded")).toBe("false");
+    expect(collapse?.getAttribute("aria-label")).toBe("Развернуть вывод");
+    expect(content?.hidden).toBe(true);
+    expect(host.querySelector<HTMLElement>(".notebook-output-grip")?.draggable).toBe(true);
+    await act(async () => collapse!.click());
+    expect(collapse?.getAttribute("aria-expanded")).toBe("true");
+    expect(content?.hidden).toBe(false);
+    expect(content?.textContent).toContain("trace line 24");
+    expect(content?.querySelector("a")).toBe(link);
+  } finally {
+    height.mockRestore();
+    await act(async () => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
 describe("Jupyter output snapshots", () => {
   it("renders a Pandas preview, a sandboxed Plotly figure and a matplotlib PNG in cell order", () => {
     const html = renderToStaticMarkup(
