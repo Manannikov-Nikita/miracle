@@ -95,6 +95,7 @@ export const BoardActions = createContext<{
   canRemoveNode?: (id: string) => boolean;
   nodeWork?: (id: string) => AgentEntityWork | undefined;
   update: (id: string, patch: BoardArtifactEdit) => void;
+  textHistory?: (redo: boolean) => void;
   remove: (id: string) => void;
   duplicate?: (id: string) => void;
   discuss?: (id: string) => void;
@@ -221,8 +222,8 @@ function ArtifactNode({
   const inlineEditable = editable && (!presentation || slideTableActive);
   const canEditText = editable && (
     data.kind === "note" ||
+    data.kind === "text" ||
     (presentation && (
-      data.kind === "text" ||
       (data.kind === "shape" && data.shape?.type !== "line") ||
       data.kind === "markdown"
     ))
@@ -264,7 +265,7 @@ function ArtifactNode({
       ".board-text-content, .board-shape-text-area",
     );
     const text = area?.querySelector<HTMLElement>(
-      ".board-text-value, .board-shape-text, textarea",
+      ".board-text-value, .board-text-editor, .board-shape-text, textarea",
     );
     if (!area || !text) {
       setTextOverflows(false);
@@ -286,6 +287,7 @@ function ArtifactNode({
     data.kind,
     data.text,
     data.textStyle,
+    data.textRuns,
     data.shape,
     textEditingActive,
   ]);
@@ -692,12 +694,13 @@ function ArtifactNode({
         data-text-editing={textEditingActive || undefined}
         onDoubleClick={data.kind === "note" ? undefined : editTextOnDoubleClick}
         onBlur={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget))
+          if (data.kind !== "text" && !event.currentTarget.contains(event.relatedTarget))
             setEditingText(false);
         }}
         onKeyDownCapture={(event) => {
           if (
             textEditingActive &&
+            data.kind !== "text" &&
             event.key === "Escape" &&
             !event.nativeEvent.isComposing
           ) {
@@ -852,9 +855,12 @@ function ArtifactNode({
             key={`${actions.boardId}:${id}`}
             text={data.text ?? ""}
             textStyle={data.textStyle}
-            editable={inlineEditable || textEditingActive}
+            textRuns={data.textRuns}
+            editable={canEditText}
             active={textEditingActive}
-            onChange={(text) => actions.update(id, { text })}
+            onChange={(patch) => actions.update(id, patch)}
+            onFinishEditing={() => setEditingText(false)}
+            onHistory={actions.textHistory}
           />
         )}
         {data.kind === "markdown" && (

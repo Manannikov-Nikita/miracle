@@ -44,7 +44,7 @@ export const presentationGuide = {
   },
   typography: {
     settings:
-      "For editable copy use a text node with data.text and data.textStyle. Use display (Roboto Condensed) for a compact large title, humanist (PT Sans) for longer Cyrillic copy, or sans, serif and mono. Pick one family for running text. Font size is in slide pixels; bold and textColor apply to the whole block.",
+      "For editable copy use a text node with data.text and data.textStyle. Use display (Roboto Condensed) for a compact large title, humanist (PT Sans) for longer Cyrillic copy, or sans, serif and mono. Pick one family for running text. Set fontSize in slide pixels. Override textColor, fontSize or bold for selected words with data.textRuns.",
     example: {
       fontFamily: "display",
       fontSize: 64,

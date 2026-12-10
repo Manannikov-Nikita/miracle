@@ -132,6 +132,7 @@ export default function CanvasToolPreview({
             <TextBlockContent
               text={node.data.text ?? ""}
               textStyle={{ ...node.data.textStyle, textColor: colors?.text }}
+              textRuns={node.data.textRuns}
               editable={false}
               onChange={ignoreChange}
             />

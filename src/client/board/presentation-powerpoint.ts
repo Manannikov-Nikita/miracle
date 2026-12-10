@@ -1,4 +1,5 @@
 import pptxgen from "pptxgenjs";
+import JSZip from "jszip";
 import { Position } from "@xyflow/react";
 import { getNodeLineEndpoints, rotatePoint } from "../../shared/board-geometry";
 import { frameChildSurfaces } from "../../shared/board-frames";
@@ -16,7 +17,8 @@ import {
   rectangleCornerRadius,
   resolveShape,
 } from "../../shared/shapes";
-import { resolveTextStyle } from "../../shared/text-style";
+import { textSegments } from "../../shared/text-runs";
+import { resolveTextStyle, type TextStyleRun } from "../../shared/text-style";
 import type {
   Board,
   BoardNode,
@@ -79,6 +81,53 @@ function textOptions(
     margin: 0,
     breakLine: false,
   };
+}
+
+function powerPointTextRuns(
+  text: string,
+  runs: readonly TextStyleRun[],
+  style: ReturnType<typeof resolveTextStyle>,
+): pptxgen.TextProps[] {
+  const result: pptxgen.TextProps[] = [];
+  for (const segment of textSegments(text, runs)) {
+    // A CRLF can straddle two adjacent formatting runs.
+    const value =
+      segment.text.endsWith("\r") && text[segment.end] === "\n"
+        ? segment.text.slice(0, -1)
+        : segment.text;
+    const lines = value.split(/\r\n|\r|\n/);
+    for (const [index, line] of lines.entries()) {
+      const breakLine = index < lines.length - 1;
+      if (!line && !breakLine) continue;
+      result.push({
+        text: line,
+        options: {
+          color: hex(segment.textColor ?? style.textColor),
+          fontSize: ((segment.fontSize ?? style.fontSize) * 72) / units,
+          bold: segment.bold ?? style.bold,
+          breakLine,
+        },
+      });
+    }
+  }
+  if (result.at(-1)?.options?.breakLine) result.push({ text: "" });
+  return result;
+}
+
+function fixTextRunParagraphs(xml: string): string {
+  // PptxGenJS 4 emits a:pPr before every run. DrawingML allows only one
+  // as the first child of the paragraph.
+  return xml.replace(/<a:p>[\s\S]*?<\/a:p>/g, (paragraph) => {
+    let haveProperties = false;
+    return paragraph.replace(
+      /<a:pPr\b[^>]*?(?:\/>|>[\s\S]*?<\/a:pPr>)/g,
+      (properties) => {
+        if (haveProperties) return "";
+        haveProperties = true;
+        return properties;
+      },
+    );
+  });
 }
 
 function layerCanvas(width: number, height: number) {
@@ -424,7 +473,7 @@ async function addDataset(
   });
 }
 
-export async function buildPresentationPowerPoint(board: Board) {
+async function buildPowerPointDeck(board: Board) {
   const deck = new pptxgen();
   deck.layout = "LAYOUT_WIDE";
   deck.theme = {
@@ -435,7 +484,8 @@ export async function buildPresentationPowerPoint(board: Board) {
   deck.author = "Miracle";
   const slides = board.document.slides?.filter((s) => !s.skipped) ?? [];
   if (!slides.length) throw new Error("Нет слайдов для экспорта.");
-  for (const source of slides) {
+  const richSlides = new Set<number>();
+  for (const [slideIndex, source] of slides.entries()) {
     const slide = deck.addSlide();
     const nodes = board.document.nodes.filter((n) => n.slideId === source.id);
     const surfaces = frameChildSurfaces(nodes);
@@ -541,9 +591,18 @@ export async function buildPresentationPowerPoint(board: Board) {
             textColor: presentationColors(surface).text,
             ...data.textStyle,
           });
-          slide.addText(data.text ?? "", {
+          const text = data.text ?? "";
+          const formatted =
+            data.kind === "text" && data.textRuns?.length
+              ? powerPointTextRuns(text, data.textRuns, style)
+              : undefined;
+          const runs = formatted?.length ? formatted : undefined;
+          if (runs) richSlides.add(slideIndex + 1);
+          slide.addText(runs ?? text, {
             ...bounds,
             ...textOptions(style),
+            // PptxGenJS inherits the box's bold when a run sets bold: false.
+            ...(runs && { bold: undefined }),
             ...(data.kind === "note" && {
               fill: { color: hex(data.color ?? "#fff2ad") },
             }),
@@ -556,15 +615,39 @@ export async function buildPresentationPowerPoint(board: Board) {
       }
     }
   }
-  return deck;
+  return { deck, richSlides };
+}
+
+export async function buildPresentationPowerPoint(board: Board) {
+  return (await buildPowerPointDeck(board)).deck;
 }
 
 export async function exportPresentationPowerPoint(board: Board) {
-  const deck = await buildPresentationPowerPoint(board);
-  await deck.writeFile({
-    fileName:
-      (board.name.replace(/[\\/:*?"<>|]/g, "_").trim() || "Презентация") +
-      ".pptx",
-    compression: true,
+  const { deck, richSlides } = await buildPowerPointDeck(board);
+  const fileName =
+    (board.name.replace(/[\\/:*?"<>|]/g, "_").trim() || "Презентация") + ".pptx";
+  if (!richSlides.size) {
+    await deck.writeFile({ fileName, compression: true });
+    return;
+  }
+  const bytes = (await deck.write({ outputType: "uint8array" })) as Uint8Array;
+  const zip = await JSZip.loadAsync(bytes);
+  await Promise.all(
+    Array.from(richSlides, async (number) => {
+      const path = `ppt/slides/slide${number}.xml`;
+      const xml = await zip.file(path)!.async("string");
+      zip.file(path, fixTextRunParagraphs(xml));
+    }),
+  );
+  const blob = await zip.generateAsync({
+    type: "blob",
+    compression: "DEFLATE",
+    mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
   });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }

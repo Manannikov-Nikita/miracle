@@ -12,10 +12,10 @@ export type {
 import type { TableSpec } from "./tableTypes.js";
 import type { CustomChartSpec } from "./custom-charts.js";
 import type { ShapeSpec } from "./shapes.js";
-import type { TextStyleSpec } from "./text-style.js";
+import type { TextStyleRun, TextStyleSpec } from "./text-style.js";
 import type { VisualTableSpec } from "./visual-table.js";
 export type { ShapeKind, ShapeSpec } from "./shapes.js";
-export type { TextStyleSpec } from "./text-style.js";
+export type { TextStyleRun, TextStyleSpec } from "./text-style.js";
 export type { TableSpec, TableColumnOptions } from "./tableTypes.js";
 export type Engine = "clickhouse" | "trino" | "duckdb";
 export interface ClickHouseOptions {
@@ -219,6 +219,7 @@ interface BoardArtifactFields {
   image?: BoardImage;
   text?: string;
   textStyle?: TextStyleSpec;
+  textRuns?: TextStyleRun[];
   shape?: ShapeSpec;
   color?: string;
   resultSetId?: string;

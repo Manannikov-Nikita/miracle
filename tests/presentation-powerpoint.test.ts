@@ -3,7 +3,10 @@ import JSZip from "jszip";
 import { JSDOM } from "jsdom";
 import { SHAPE_OPTIONS } from "../src/shared/shapes";
 import type { Board, BoardNode } from "../src/shared/types";
-import { buildPresentationPowerPoint } from "../src/client/board/presentation-powerpoint";
+import {
+  buildPresentationPowerPoint,
+  exportPresentationPowerPoint,
+} from "../src/client/board/presentation-powerpoint";
 
 const node = (id: string, data: BoardNode["data"]): BoardNode => ({
   id,
@@ -157,6 +160,108 @@ it("writes a portable 16:9 PPTX with native charts, tables, geometry, editable t
       (p) => p.startsWith("ppt/embeddings/") && p.endsWith(".xlsx"),
     ),
   ).toBe(true);
+});
+
+it("keeps inline style overrides and empty lines in one editable text box", async () => {
+  const browser = new JSDOM();
+  vi.stubGlobal("window", browser.window);
+  vi.stubGlobal("document", browser.window.document);
+  const createObjectURL = vi
+    .spyOn(URL, "createObjectURL")
+    .mockReturnValue("blob:test-presentation");
+  const click = vi
+    .spyOn(browser.window.HTMLAnchorElement.prototype, "click")
+    .mockImplementation(() => {});
+  const styledBoard: Board = {
+    ...board,
+    document: {
+      ...board.document,
+      nodes: [
+        node("styled-text", {
+          kind: "text",
+          title: "Текст",
+          text: "До Цвет\nАкцент!\n\nФинал\n",
+          textStyle: {
+            textColor: "#223344",
+            fontSize: 40,
+            bold: true,
+            textAlign: "center",
+          },
+          textRuns: [
+            {
+              start: 3,
+              end: 14,
+              textColor: "#123ABC",
+              fontSize: 30,
+              bold: false,
+            },
+          ],
+        }),
+      ],
+    },
+  };
+  let bytes: ArrayBuffer;
+  try {
+    await exportPresentationPowerPoint(styledBoard);
+    expect(click).toHaveBeenCalledOnce();
+    expect(click.mock.contexts[0].download).toBe("Экспорт.pptx");
+    bytes = await createObjectURL.mock.calls[0][0].arrayBuffer();
+  } finally {
+    createObjectURL.mockRestore();
+    click.mockRestore();
+    browser.window.close();
+  }
+  const zip = await JSZip.loadAsync(bytes);
+  const xml = new JSDOM(
+    await zip.file("ppt/slides/slide1.xml")!.async("string"),
+    { contentType: "text/xml" },
+  );
+  try {
+    const drawing = "http://schemas.openxmlformats.org/drawingml/2006/main";
+    const presentation =
+      "http://schemas.openxmlformats.org/presentationml/2006/main";
+    const boxes = xml.window.document.getElementsByTagNameNS(
+      presentation,
+      "txBody",
+    );
+    expect(boxes).toHaveLength(1);
+    const paragraphs = Array.from(boxes[0].getElementsByTagNameNS(drawing, "p"));
+    const runsByParagraph = paragraphs.map((paragraph) => {
+      const paragraphProperties = paragraph.getElementsByTagNameNS(
+        drawing,
+        "pPr",
+      );
+      expect(paragraphProperties).toHaveLength(1);
+      expect(paragraph.firstElementChild).toBe(paragraphProperties[0]);
+      expect(paragraphProperties[0].getAttribute("algn")).toBe("ctr");
+      return Array.from(paragraph.getElementsByTagNameNS(drawing, "r"), (run) => {
+        const format = run.getElementsByTagNameNS(drawing, "rPr")[0];
+        return {
+          text: run.textContent,
+          color: format
+            .getElementsByTagNameNS(drawing, "srgbClr")[0]
+            .getAttribute("val"),
+          size: format.getAttribute("sz"),
+          bold: format.getAttribute("b") === "1",
+        };
+      });
+    });
+    expect(runsByParagraph).toEqual([
+      [
+        { text: "До ", color: "223344", size: "2400", bold: true },
+        { text: "Цвет", color: "123ABC", size: "1800", bold: false },
+      ],
+      [
+        { text: "Акцент", color: "123ABC", size: "1800", bold: false },
+        { text: "!", color: "223344", size: "2400", bold: true },
+      ],
+      [],
+      [{ text: "Финал", color: "223344", size: "2400", bold: true }],
+      [],
+    ]);
+  } finally {
+    xml.window.close();
+  }
 });
 
 it("rejects decks with no included slides", async () => {

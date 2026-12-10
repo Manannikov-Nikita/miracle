@@ -266,6 +266,8 @@ function Workspace({
     onDocumentDeleted,
   };
   const { board, editable, change, flushDraft } = store;
+  const textHistory = useRef({ undo: store.undo, redo: store.redo });
+  textHistory.current = { undo: store.undo, redo: store.redo };
   useEffect(() => {
     if (board && (!documentId || board.id === documentId))
       tabCallbacks.current.onDocumentChange?.(summary(board, kind));
@@ -2803,6 +2805,7 @@ function Workspace({
       shapeTransform,
       shapeTransformEnd,
       update,
+      textHistory: (redo: boolean) => (redo ? textHistory.current.redo() : textHistory.current.undo()),
       convertNotebookTable,
       remove,
       duplicate,

@@ -45,6 +45,23 @@ const textDocument = (textStyle: unknown = style) => ({
   ],
   edges: [],
 });
+const textRun = {
+  start: 0,
+  end: 9,
+  textColor: "#224466",
+  bold: false,
+  fontSize: 64,
+};
+const textRunDocument = (...textRuns: unknown[]) => {
+  const document = textDocument();
+  return {
+    ...document,
+    nodes: document.nodes.map((node) => ({
+      ...node,
+      data: { ...node.data, textRuns },
+    })),
+  };
+};
 
 describe("standalone text blocks", () => {
   it("accepts typography and preserves plain multiline text on roundtrip", () => {
@@ -102,6 +119,26 @@ describe("standalone text blocks", () => {
     document.nodes[0].data.text = "a".repeat(200000);
     expect(boardDocumentSchema.safeParse(document).success).toBe(true);
     document.nodes[0].data.text += "a";
+    expect(boardDocumentSchema.safeParse(document).success).toBe(false);
+  });
+
+  it.each([
+    [{ start: 1, end: 1, bold: true }],
+    [{ start: 0, end: 24, bold: true }],
+    [{ start: 0, end: 1, fontSize: 200 }],
+    [{ start: 0, end: 1, textColor: "red" }],
+    [{ start: 0, end: 1, fontFamily: "serif" }],
+    [{ start: 0, end: 1 }],
+    [textRun, { start: 7, end: 10, bold: true }],
+  ])("rejects invalid text run ranges or overrides (%j)", (...runs) => {
+    expect(
+      boardDocumentSchema.safeParse(textRunDocument(...runs)).success,
+    ).toBe(false);
+  });
+
+  it("rejects a run boundary inside a surrogate pair", () => {
+    const document = textRunDocument({ start: 0, end: 1, bold: true });
+    document.nodes[0].data.text = "🎉";
     expect(boardDocumentSchema.safeParse(document).success).toBe(false);
   });
 });
@@ -192,6 +229,42 @@ describe("text block persistence and copy", () => {
     },
   );
 
+  it("patches text runs and shifts them when a later operation edits only plain text", () => {
+    const created = operations.createBoard({
+      name: "Текст",
+      document: textDocument(),
+    });
+    const saved = operations.patchBoard(created.id, {
+      baseRevision: created.revision,
+      mutationId: randomUUID(),
+      operations: [
+        {
+          type: "update_node",
+          id: "text",
+          patch: { data: { textRuns: [textRun] } },
+        },
+        {
+          type: "update_node",
+          id: "text",
+          patch: { data: { text: "→ Заголовок\nВторая строка" } },
+        },
+      ],
+    });
+    expect(operations.board(saved.id).document.nodes[0].data.textRuns).toEqual([
+      { ...textRun, start: 2, end: 11 },
+    ]);
+    const cleared = operations.patchBoard(saved.id, {
+      baseRevision: saved.revision,
+      mutationId: randomUUID(),
+      operations: [
+        { type: "update_node", id: "text", patch: { data: { textRuns: [] } } },
+      ],
+    });
+    expect(
+      operations.board(cleared.id).document.nodes[0].data.textRuns,
+    ).toEqual([]);
+  });
+
   it("rejects invalid font updates atomically", () => {
     const created = operations.createBoard({
       name: "Текст",
@@ -218,7 +291,7 @@ describe("text block persistence and copy", () => {
   it("copies text from a board to a slide with new identity and unchanged typography", () => {
     const source = operations.createBoard({
       name: "Текст",
-      document: textDocument(),
+      document: textRunDocument(textRun),
     });
     const target = operations.createBoard({
       name: "Слайды",
@@ -252,6 +325,7 @@ describe("text block persistence and copy", () => {
     expect(node.id).not.toBe("text");
     expect(node.slideId).toBe(slideId);
     expect(node.data).toEqual(source.document.nodes[0].data);
+    expect(node.data.textRuns).toEqual([textRun]);
     expect(operations.board(source.id)).toEqual(source);
   });
 });

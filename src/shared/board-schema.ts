@@ -17,7 +17,12 @@ import {
   presentationColumnWidth,
 } from "./presentation.js";
 import { shapeSpecSchema } from "./shapes.js";
-import { textStyleSchema } from "./text-style.js";
+import {
+  BOARD_TEXT_LIMIT,
+  textStyleRunSchema,
+  textStyleSchema,
+} from "./text-style.js";
+import { isTextRunBoundary } from "./text-runs.js";
 import {
   BOARD_CARD_HEADING_SIZES,
   BOARD_CARD_SUBTITLE_LIMIT,
@@ -198,8 +203,15 @@ const artifactDataFields = z
     titleFontSize: cardHeadingFontSizeSchema.optional(),
     subtitleFontSize: cardHeadingFontSizeSchema.optional(),
     image: boardImageSchema.optional(),
-    text: z.string().max(200000).optional(),
+    text: z.string().max(BOARD_TEXT_LIMIT).optional(),
     textStyle: textStyleSchema.optional(),
+    textRuns: z
+      .array(textStyleRunSchema)
+      .max(BOARD_TEXT_LIMIT)
+      .optional()
+      .describe(
+        "Sorted, non-overlapping style ranges for text blocks. An empty array clears them.",
+      ),
     shape: shapeSpecSchema.optional(),
     color: z.string().max(100).optional(),
     resultSetId: z.uuid().optional(),
@@ -260,6 +272,33 @@ export const boardDocumentSchema = z
           width: z.number().positive().max(10000).optional(),
           height: z.number().positive().max(10000).optional(),
           data: artifactDataSchema.superRefine((data, context) => {
+            if (data.textRuns?.length) {
+              if (data.kind !== "text")
+                context.addIssue({
+                  ...publicBoardRule,
+                  path: ["textRuns"],
+                  message:
+                    "Форматирование фрагментов доступно только текстовым блокам",
+                });
+              const text = data.text ?? "";
+              let previousEnd = 0;
+              for (const [index, run] of data.textRuns.entries()) {
+                if (
+                  run.start < previousEnd ||
+                  run.start >= run.end ||
+                  run.end > text.length ||
+                  !isTextRunBoundary(text, run.start) ||
+                  !isTextRunBoundary(text, run.end)
+                )
+                  context.addIssue({
+                    ...publicBoardRule,
+                    path: ["textRuns", index],
+                    message:
+                      "Укажите непустой диапазон внутри текста без пересечения с соседними диапазонами",
+                  });
+                previousEnd = run.end;
+              }
+            }
             if (
               data.kind === "table" &&
               (!data.visualTable || data.visualTable.sourceResultSetId)
