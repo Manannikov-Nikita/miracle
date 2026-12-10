@@ -45,6 +45,160 @@ function setup() {
 }
 afterEach(() => vi.restoreAllMocks());
 
+it("creates a notebook with its requested name in the selected directory", async () => {
+  const { app, connect, remote } = setup();
+  try {
+    const { id } = await connect();
+    const url = `${endpoint}/${id}/contents`;
+    const directory = "résultats";
+    const name = "сводка ?.ipynb";
+    const path = "résultats/сводка ?.ipynb";
+    const staged = {
+      type: "notebook", path: "résultats/Untitled.ipynb", writable: true, last_modified: "t1",
+    };
+    const moved = { ...staged, path, last_modified: "t2" };
+    const model = {
+      ...moved, name, format: "json",
+      content: { nbformat: 4, nbformat_minor: 5, cells: [], metadata: {} },
+    };
+    remote.mockClear()
+      .mockRejectedValueOnce(Object.assign(Error("missing"), { statusCode: 404 }))
+      .mockResolvedValueOnce(staged).mockResolvedValueOnce(staged)
+      .mockResolvedValueOnce(moved).mockResolvedValueOnce(model);
+    const create = (filename: string) => app.inject({ method: "POST", url, payload: { path: directory, name: filename } });
+    for (const invalid of [".ipynb", "notes", "../outside.ipynb", "a\\b.ipynb", "a\u0000.ipynb"]) {
+      expect((await create(invalid)).statusCode).toBe(400);
+    }
+    expect(remote).not.toHaveBeenCalled();
+
+    const result = await create(name);
+    expect(result.statusCode).toBe(200);
+    expect(result.json()).toEqual(model);
+    const target = "api/contents/r%C3%A9sultats/%D1%81%D0%B2%D0%BE%D0%B4%D0%BA%D0%B0%20%3F.ipynb";
+    expect(remote.mock.calls).toEqual([
+      [target + "?content=0"],
+      ["api/contents/r%C3%A9sultats", "POST", { type: "notebook" }],
+      ["api/contents/r%C3%A9sultats/Untitled.ipynb?content=0"],
+      ["api/contents/r%C3%A9sultats/Untitled.ipynb", "PATCH", { path }],
+      [target],
+    ]);
+
+    remote.mockClear().mockResolvedValueOnce({ ...moved, type: "file" });
+    expect((await create(name)).statusCode).toBe(409);
+    expect(remote.mock.calls).toEqual([[target + "?content=0"]]);
+  } finally {
+    await app.close();
+  }
+});
+
+it("cleans up only the staged notebook after a destination conflict", async () => {
+  const { app, connect, remote } = setup();
+  const patchStarted = Promise.withResolvers<void>();
+  const patchReply = Promise.withResolvers<never>();
+  try {
+    const { id } = await connect(), peer = await connect();
+    const url = `${endpoint}/${id}/contents`;
+    const staged = { type: "notebook", path: "Untitled.ipynb", writable: true, last_modified: "t1" };
+    const existing = { type: "file", path: "report.ipynb", last_modified: "t2" };
+    remote.mockClear()
+      .mockRejectedValueOnce(Object.assign(Error("missing"), { statusCode: 404 }))
+      .mockResolvedValueOnce(staged)
+      .mockResolvedValueOnce(staged)
+      .mockImplementationOnce(async () => {
+        patchStarted.resolve();
+        return patchReply.promise;
+      })
+      .mockResolvedValueOnce(staged)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(existing);
+    const pending = app.inject({ method: "POST", url, payload: { path: "", name: "report.ipynb" } });
+    await Promise.race([
+      patchStarted.promise,
+      pending.then(reply => { throw Error("Creation returned before PATCH: " + reply.statusCode); }),
+    ]);
+    const competing = await app.inject({
+      method: "POST", url: `${endpoint}/${peer.id}/files`, payload: { path: "report.ipynb" },
+    });
+    expect(competing.statusCode).toBe(409);
+    patchReply.reject(Object.assign(Error("exists"), { statusCode: 409 }));
+    expect((await pending).statusCode).toBe(409);
+    expect((await app.inject({ method: "GET", url, query: { path: "report.ipynb", content: "0" } })).json()).toEqual(existing);
+    expect(remote.mock.calls.filter(([, method]) => method === "DELETE")).toEqual([
+      ["api/contents/Untitled.ipynb", "DELETE"],
+    ]);
+  } finally {
+    patchReply.promise.catch(() => {});
+    patchReply.reject(Error("Test closed during PATCH"));
+    await app.close();
+  }
+});
+
+it("keeps the destination when Jupyter moved the notebook before losing the response", async () => {
+  const { app, connect, remote } = setup();
+  try {
+    const { id } = await connect();
+    const url = `${endpoint}/${id}/contents`;
+    const staged = { type: "notebook", path: "Untitled.ipynb", writable: true, last_modified: "t1" };
+    const moved = { ...staged, path: "report.ipynb", last_modified: "t2" };
+    const missing = Object.assign(Error("missing"), { statusCode: 404 });
+    remote.mockClear()
+      .mockRejectedValueOnce(missing)
+      .mockResolvedValueOnce(staged)
+      .mockResolvedValueOnce(staged)
+      .mockRejectedValueOnce(Object.assign(Error("response lost"), { statusCode: 422 }))
+      .mockRejectedValueOnce(missing)
+      .mockResolvedValueOnce(moved);
+    const result = await app.inject({ method: "POST", url, payload: { path: "", name: moved.path } });
+    expect(result.statusCode).toBe(422);
+    const current = await app.inject({ method: "GET", url, query: { path: moved.path, content: "0" } });
+    expect(current.json()).toEqual(moved);
+    expect(remote.mock.calls.filter(([, method]) => method === "DELETE")).toHaveLength(0);
+  } finally {
+    await app.close();
+  }
+});
+
+it("keeps a successful case-only rename when the old spelling still resolves", async () => {
+  const { app, connect, remote } = setup();
+  try {
+    const { id } = await connect();
+    const url = `${endpoint}/${id}/contents`;
+    const staged = { type: "notebook", path: "Untitled.ipynb", writable: true, last_modified: "t1" };
+    const moved = { ...staged, path: "untitled.ipynb" };
+    remote.mockClear()
+      .mockRejectedValueOnce(Object.assign(Error("missing"), { statusCode: 404 }))
+      .mockResolvedValueOnce(staged)
+      .mockResolvedValueOnce(staged)
+      .mockRejectedValueOnce(Object.assign(Error("response lost"), { statusCode: 422 }))
+      .mockResolvedValueOnce({ type: "directory", path: "", content: [moved] });
+    const result = await app.inject({ method: "POST", url, payload: { path: "", name: moved.path } });
+    expect(result.statusCode).toBe(422);
+    expect(remote.mock.calls.filter(([, method]) => method === "DELETE")).toHaveLength(0);
+  } finally {
+    await app.close();
+  }
+});
+
+it("preserves a staged notebook edited after Jupyter created it", async () => {
+  const { app, connect, remote } = setup();
+  try {
+    const { id } = await connect();
+    const url = `${endpoint}/${id}/contents`;
+    const staged = { type: "notebook", path: "Untitled.ipynb", writable: true, last_modified: "t1" };
+    const edited = { ...staged, last_modified: "t2" };
+    remote.mockClear()
+      .mockRejectedValueOnce(Object.assign(Error("missing"), { statusCode: 404 }))
+      .mockResolvedValueOnce(staged)
+      .mockResolvedValueOnce(edited)
+      .mockResolvedValueOnce(edited);
+    const result = await app.inject({ method: "POST", url, payload: { path: "", name: "report.ipynb" } });
+    expect(remote.mock.calls.filter(([, method]) => method === "PATCH" || method === "DELETE")).toHaveLength(0);
+    expect(result.statusCode).toBe(409);
+  } finally {
+    await app.close();
+  }
+});
+
 it("renames a notebook in its directory using only metadata and a native PATCH", async () => {
   const { app, connect, remote } = setup();
   try {
@@ -86,7 +240,9 @@ it("rejects unsafe names, stale revisions, wrong models, read-only notebooks and
     remote.mockResolvedValueOnce({ ...old, type: "directory" });
     expect((await rename()).statusCode).toBe(400);
     remote.mockResolvedValueOnce({ ...old, last_modified: "t2" });
-    expect((await rename()).statusCode).toBe(409);
+    const stale = await rename();
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json().code).toBe("REVISION_CONFLICT");
     remote.mockResolvedValueOnce({ ...old, writable: false });
     expect((await rename()).statusCode).toBe(403);
     remote.mockResolvedValueOnce(old);

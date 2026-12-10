@@ -477,6 +477,10 @@ export class EntityWork {
       this.assertActor(),
     );
   }
+  checkStagedNotebookCleanup(connectionId: string, path: string) {
+    // Cleanup belongs to the runtime and can outlive the agent operation that staged the file.
+    this.actor.exit(() => this.check([{ kind: "notebook", connectionId, id: path }]));
+  }
   checkProjectFileEntries(paths: string[], descendants: boolean) {
     const actor = this.assertActor();
     const matches = paths.map((path) =>

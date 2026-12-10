@@ -26,8 +26,14 @@ const entries = [
   [
     "jupyter_create_notebook",
     "create",
-    "Create a notebook in a remote directory. Use a fresh mutationId and reuse it only for identical retries.",
+    "Create a notebook in a remote directory. Pass its filename as name, or omit name to let Jupyter choose. Use a fresh mutationId and reuse it only for identical retries.",
     "write",
+  ],
+  [
+    "jupyter_rename_notebook",
+    "rename",
+    "Rename a saved notebook within its directory. Pass lastModified from your latest read or write receipt as expectedLastModified. Use the returned path for later actions and release any old entity claims using the previous path. Use a fresh mutationId and reuse it only for identical retries.",
+    "destructive",
   ],
   [
     "jupyter_edit_cell",
@@ -169,15 +175,6 @@ export async function callJupyterTool(
     const value = await call({ ...args, action });
     executionPending = action === "run" && Boolean(value && typeof value === "object" &&
       "status" in value && (value.status === "running" || value.status === "queued"));
-    if (action === "create") {
-      const receipt = z
-        .object({ path: z.string(), lastModified: z.string().optional() })
-        .parse(value);
-      manager.store.publish("jupyter.changed", String(args.connectionId), {
-        ...receipt,
-        created: true,
-      });
-    }
     return value;
   } finally {
     // A pending cell keeps using the start call's signal after its MCP receipt.

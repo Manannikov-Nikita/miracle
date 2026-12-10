@@ -116,8 +116,8 @@ export function registerJupyterRoutes(
   });
   app.post(base + "/contents", async (req) => {
     const { id } = params(req),
-      { path } = z.object({ path: pathInput }).parse(req.body);
-    return runtime.createNotebook(id, path);
+      { path, name } = z.object({ path: pathInput, name: z.string().optional() }).parse(req.body);
+    return runtime.createNotebook(id, path, name);
   });
   app.patch(base + "/contents", async (req) => {
     const { id } = params(req);

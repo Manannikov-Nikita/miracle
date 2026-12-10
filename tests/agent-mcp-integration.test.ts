@@ -235,6 +235,7 @@ it("discovers authorized notebook actions while keeping SSH setup in the browser
       ["jupyter_list_files", true],
       ["jupyter_read_notebook", true],
       ["jupyter_create_notebook", false],
+      ["jupyter_rename_notebook", false],
       ["jupyter_edit_cell", false],
       ["jupyter_manage_cell", false],
       ["jupyter_run_cell", false],
@@ -256,6 +257,7 @@ it("discovers authorized notebook actions while keeping SSH setup in the browser
       ["edit_editor", true],
       ["save_query", true],
       ["jupyter_manage_cell", true],
+      ["jupyter_rename_notebook", true],
       ["create_board", false],
       ["jupyter_create_notebook", false],
       ["jupyter_pin_output", false],
@@ -497,6 +499,112 @@ it("claims one cell through MCP while another browser can save sibling edits thr
     putResume.resolve();
     expect(await pending).toBe(200);
   } finally { putResume.resolve(); s.release(); tunnel.mockRestore(); }
+});
+
+it("creates and renames a named Jupyter notebook through MCP without overwriting existing files", async () => {
+  const s = await open();
+  const directory = "reports";
+  const source = "reports/Анализ продаж.ipynb";
+  const destination = "reports/Sales summary.ipynb";
+  const occupied = "reports/existing.ipynb";
+  const models = new Map([
+    [occupied, {
+      type: "notebook", path: occupied, name: "existing.ipynb",
+      writable: true, last_modified: "existing-revision",
+      content: { nbformat: 4, nbformat_minor: 5, metadata: {}, cells: [] },
+    }],
+  ]);
+  let version = 0;
+  const tunnel = vi.spyOn(ssh, "openJupyterTunnel").mockResolvedValue({
+    serverKey: "notebook-names",
+    close: async () => {},
+    channels: vi.fn(),
+    download: vi.fn(),
+    json: async (target, method = "GET", body) => {
+      if (target === "api/kernelspecs") return { kernelspecs: {} };
+      if (!target.startsWith("api/contents/")) throw Error(target);
+      const path = decodeURIComponent(target.slice("api/contents/".length).split("?")[0]);
+      if (path === directory && method === "GET") {
+        return { type: "directory", path, content: [...models.values()] };
+      }
+      if (method === "POST" && path === directory) {
+        const newPath = directory + "/Untitled.ipynb";
+        const model = {
+          type: "notebook", path: newPath, name: newPath.split("/").at(-1)!,
+          writable: true, last_modified: "t" + ++version,
+          content: { nbformat: 4, nbformat_minor: 5, metadata: {}, cells: [] },
+        };
+        models.set(newPath, model);
+        return structuredClone(model);
+      }
+      const model = models.get(path);
+      if (!model) throw Object.assign(Error("Jupyter resource missing"), { statusCode: 404 });
+      if (method === "DELETE") return models.delete(path);
+      if (method === "PATCH") {
+        const newPath = (body as { path: string }).path;
+        if (models.has(newPath))
+          throw Object.assign(Error("Jupyter destination exists"), { statusCode: 409 });
+        const moved = { ...model, path: newPath, name: newPath.split("/").at(-1)!, last_modified: "t" + ++version };
+        models.delete(path);
+        models.set(newPath, moved);
+        return structuredClone(moved);
+      }
+      expect(method).toBe("GET");
+      return structuredClone(model);
+    },
+  });
+  try {
+    const { id: connectionId } = await s.request("POST", "/api/jupyter/connections", {
+      sshHost: "test", baseUrl: "https://jupyter.example",
+    });
+    const agent = await s.start();
+    const fail = async (tool: string, args: object) => {
+      const response = await agent.mcpResponse(tool, args);
+      expect(response.status).toBe(200);
+      const failure = (await response.json()).result;
+      expect(failure.isError, JSON.stringify(failure)).toBe(true);
+      return JSON.parse(failure.content[0].text);
+    };
+    const createTool = "jupyter_create_notebook";
+    const renameTool = "jupyter_rename_notebook";
+    const create = { connectionId, path: directory, name: "Анализ продаж", mutationId: randomUUID() };
+    const book = await agent.mcp(createTool, create);
+    expect(book).toMatchObject({ name: "Анализ продаж.ipynb", path: source });
+    expect(await agent.mcp(createTool, create)).toEqual(book);
+    await fail(createTool, { ...create, mutationId: randomUUID(), name: "existing.ipynb" });
+    const rename = {
+      connectionId, path: source, name: "Sales summary",
+      expectedLastModified: book.lastModified, mutationId: randomUUID(),
+    };
+    expect(await fail(renameTool, {
+      ...rename, expectedLastModified: "stale", mutationId: randomUUID(),
+    })).toMatchObject({ code: "REVISION_CONFLICT" });
+    await fail(renameTool, { ...rename, name: "existing.ipynb", mutationId: randomUUID() });
+    for (const [tool, input] of [[createTool, create], [renameTool, rename]] as const) {
+      for (const name of ["", ".ipynb", "../escaped.ipynb", "sub/file.ipynb", "sub\\file.ipynb"]) {
+        await fail(tool, { ...input, name, mutationId: randomUUID() });
+      }
+    }
+    const receipt = await agent.mcp(renameTool, rename);
+    expect(receipt).toMatchObject({
+      path: destination, name: "Sales summary.ipynb",
+      previousPath: source, previousLastModified: book.lastModified,
+    });
+    expect(receipt.lastModified).not.toBe(book.lastModified);
+    expect(await agent.mcp(renameTool, { ...rename, name: "Sales summary.ipynb" })).toEqual(receipt);
+    await fail(renameTool, { ...rename, name: "Another name" });
+    const listed = await agent.mcp("jupyter_list_files", { connectionId, path: directory });
+    expect(listed.entries.map((entry: { path: string }) => entry.path).sort()).toEqual([destination, occupied]);
+    const existing = await agent.mcp("jupyter_read_notebook", { connectionId, path: occupied });
+    expect(existing.lastModified).toBe("existing-revision");
+    const unnamed = { connectionId, path: directory, mutationId: randomUUID() };
+    const defaultBook = await agent.mcp(createTool, unnamed);
+    expect(defaultBook).toMatchObject({ name: "Untitled.ipynb", path: "reports/Untitled.ipynb" });
+    expect(await agent.mcp(createTool, unnamed)).toEqual(defaultBook);
+  } finally {
+    s.release();
+    tunnel.mockRestore();
+  }
 });
 
 // Optional remote service; like tests/jupyter-integration.ts this creates a notebook.

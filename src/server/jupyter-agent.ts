@@ -21,6 +21,9 @@ const notebook = {
   ...connection,
   path: z.string().min(1).max(4096).endsWith(".ipynb"),
 };
+const notebookName = z.string().trim().min(1).max(255)
+  .transform((name) => name.endsWith(".ipynb") ? name : `${name}.ipynb`)
+  .describe("Notebook filename in the same directory. The .ipynb extension is optional.");
 const cellIndex = z.number().int().nonnegative();
 export const notebookCellSelector = {
   cellId: z.string().min(1).max(200).optional().describe("Exact cellId from the notebook or a chat reference"),
@@ -89,6 +92,14 @@ export const jupyterActionSchemas = {
     action: z.literal("create"),
     ...directory,
     ...mutation,
+    name: notebookName.optional(),
+  }),
+  rename: z.strictObject({
+    action: z.literal("rename"),
+    ...notebook,
+    ...revision,
+    ...mutation,
+    name: notebookName,
   }),
   edit: z.strictObject({
     action: z.literal("edit"),
@@ -143,6 +154,7 @@ export const jupyterAgentActionSchema = z.discriminatedUnion("action", [
   jupyterActionSchemas.list,
   jupyterActionSchemas.read,
   jupyterActionSchemas.create,
+  jupyterActionSchemas.rename,
   jupyterActionSchemas.edit,
   jupyterActionSchemas.manage,
   jupyterActionSchemas.run,
@@ -479,8 +491,10 @@ export function createJupyterAgentService(
       }
       case "create":
         return receipt(
-          notebookModel.parse(await runtime.createNotebook(connectionId, path)),
+          notebookModel.parse(await runtime.createNotebook(connectionId, path, action.name, signal)),
         );
+      case "rename":
+        return runtime.renameNotebook(connectionId, path, action.name, action.expectedLastModified, signal);
       case "complete": {
         const { id } = await runtime.agentKernel(
           connectionId,
