@@ -1035,9 +1035,7 @@
   color: var(--board-muted);
 }
 .board-chart-legend {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  display: grid;
   gap: 8px;
   padding-top: 6px;
   border-top: 1px solid var(--board-border-subtle);
@@ -1091,33 +1089,67 @@
   gap: 10px;
   min-width: 0;
 }
-:is(.board-workspace, .md-result-settings) .board-legend-trigger {
+.board-legend-picker {
+  display: grid;
+  gap: 6px;
+  color: var(--board-muted);
+  font-size: 13px;
+}
+.board-legend-positions {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
   gap: 4px;
-  padding: 2px 6px;
-  color: var(--board-accent);
 }
-.board-legend-menu {
-  max-height: min(320px, var(--radix-dropdown-menu-content-available-height));
-  overflow: auto;
-  overscroll-behavior: contain;
+.board-legend-positions .board-legend-option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  aspect-ratio: 1;
+  min-width: 0;
+  border: 1px solid var(--board-border);
+  border-radius: 3px;
+  background: var(--board-bg);
+  cursor: pointer;
 }
-.board-legend-menu .board-legend-option {
-  min-height: 30px;
-  padding: 3px 8px;
-  border: 1px solid transparent;
+.board-legend-option > input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
 }
-.board-legend-option[data-state="checked"] {
-  border-color: var(--accent);
-}
-.board-legend-glyph {
-  flex: none;
+.board-legend-option > svg {
+  width: 24px;
+  max-width: 100%;
+  height: auto;
+  pointer-events: none;
 }
 .board-legend-dot {
-  fill: currentColor;
-  opacity: 0.32;
+  stroke: var(--board-muted);
+  stroke-width: 1;
+  opacity: 0.65;
 }
 .board-legend-dot-active {
-  fill: currentColor;
+  stroke: var(--board-accent);
+  fill: var(--board-accent);
+}
+.board-legend-option:has(input:checked) {
+  border-color: var(--board-accent);
+  background: var(--board-hover);
+}
+.board-legend-option:has(input:focus-visible) {
+  outline: 2px solid var(--board-accent);
+  outline-offset: -1px;
+}
+.board-legend-option:has(input:enabled):hover {
+  border-color: var(--board-accent);
+}
+.board-legend-option:has(input:disabled) {
+  opacity: 0.4;
+  cursor: default;
 }
 .board-chart-colors {
   padding-top: 12px;

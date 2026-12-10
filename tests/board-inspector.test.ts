@@ -1201,13 +1201,13 @@ describe("board inspector settings integration", () => {
   });
 
   const legendPlacement = () =>
-    container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Положение легенды"]',
+    container.querySelector(
+      '[role="radiogroup"][aria-label="Положение легенды"]',
     );
-  const bottomRightLegend = () =>
-    [
-      ...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
-    ].find((option) => option.textContent?.trim() === "Снизу справа");
+  const legendPosition = (label: string) =>
+    legendPlacement()?.querySelector<HTMLInputElement>(
+      `input[type="radio"][aria-label="${label}"]`,
+    );
 
   it("restores legend placement after hiding the legend and switching views", async () => {
     const node = fixture();
@@ -1217,23 +1217,23 @@ describe("board inspector settings integration", () => {
       legendAlign: "end",
     };
     await render(node);
-    expect(legendPlacement()?.getAttribute("aria-expanded")).toBe("false");
-    await press(legendPlacement()!, "ArrowDown");
-    expect(bottomRightLegend()?.getAttribute("aria-checked")).toBe("true");
+    expect(checkbox("Легенда").checked).toBe(true);
+    expect(legendPosition("Снизу справа")?.checked).toBe(true);
     expect(changes).toEqual([]);
-    await press(bottomRightLegend()!, "Escape");
     await click(checkbox("Легенда"));
+    expect(checkbox("Легенда").checked).toBe(false);
     expect(legendPlacement()).toBeNull();
     expect(current.data.chart).toEqual({ ...node.data.chart, legend: false });
     await click(button("Таблица"));
     await click(button("График"));
+    expect(legendPlacement()).toBeNull();
     await click(checkbox("Легенда"));
-    await press(legendPlacement()!, "ArrowDown");
-    expect(bottomRightLegend()?.getAttribute("aria-checked")).toBe("true");
+    expect(checkbox("Легенда").checked).toBe(true);
+    expect(legendPosition("Снизу справа")?.checked).toBe(true);
     expect(current.data.chart).toEqual(node.data.chart);
     // A legacy vertical corner stays untouched until the user explicitly picks
     // its visually equivalent horizontal position, even if already selected.
-    await press(bottomRightLegend()!, "Enter");
+    await click(legendPosition("Снизу справа")!);
     expect(current.data.chart).toEqual({
       ...node.data.chart,
       legendPosition: "bottom",
@@ -1299,9 +1299,6 @@ describe("board inspector settings integration", () => {
       await render(node);
       await chooseChartType("Гистограмма");
       expect(container.querySelector(".board-chart-legend")).toBeNull();
-      expect(
-        container.querySelector('[aria-label="Положение легенды"]'),
-      ).toBeNull();
       expect(current.data.chart).toMatchObject({
         legend,
         legendPosition: "bottom",
@@ -1310,9 +1307,7 @@ describe("board inspector settings integration", () => {
       await chooseChartType("Линии");
       expect(checkbox("Легенда").checked).toBe(legend);
       if (!legend) await click(checkbox("Легенда"));
-      await press(legendPlacement()!, "ArrowDown");
-      expect(bottomRightLegend()?.getAttribute("aria-checked")).toBe("true");
-      await press(bottomRightLegend()!, "Escape");
+      expect(legendPosition("Снизу справа")?.checked).toBe(true);
     },
   );
 
@@ -1529,9 +1524,11 @@ describe("board inspector settings integration", () => {
       if (view === "chart") {
         expect(select("Ось X").matches(":disabled")).toBe(true);
         expect(checkbox("Легенда").matches(":disabled")).toBe(true);
-        const legendPosition = legendPlacement();
-        expect(legendPosition?.matches(":disabled")).toBe(true);
-        await click(legendPosition!);
+        const enabledPositions = legendPlacement()?.querySelectorAll(
+          'input[type="radio"]:enabled',
+        );
+        expect(enabledPositions).toHaveLength(0);
+        await click(legendPosition("Снизу справа")!);
         await click(checkbox("Легенда"));
       } else {
         await click(button("Вид"));

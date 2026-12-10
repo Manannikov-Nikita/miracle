@@ -35,6 +35,7 @@
   position: relative;
 }
 .md-result-settings {
+  container-type: inline-size;
   min-width: 0;
   max-height: 360px;
   overflow: auto;
@@ -42,4 +43,12 @@
 }
 .md-result-settings .board-chart-settings {
   max-width: 32rem;
+}
+.md-result-settings .board-legend-positions {
+  max-width: 17rem;
+}
+@container (max-width: 245px) {
+  .md-result-settings .board-legend-positions {
+    grid-template-columns: repeat(4, minmax(0, 2rem));
+  }
 }
