@@ -2102,6 +2102,8 @@ function Workspace({
     if (plainText || kind === "frame") {
       setSelectedEdge(null);
       if (!presentation) setInspecting(true);
+      if (kind === "frame" && !point)
+        workspaceRef.current?.focus({ preventScroll: true });
     }
   };
   const insertTool = (
@@ -3350,6 +3352,24 @@ function Workspace({
                 )}
                 nodeTypes={nodeTypes}
                 edgeTypes={edgeTypes}
+                onBeforeDelete={async ({ nodes }) => {
+                  const node = nodes[0];
+                  if (
+                    nodes.length !== 1 ||
+                    selectionRef.current.size !== 1 ||
+                    !selectionRef.current.has(node.id) ||
+                    node.type !== "artifact" ||
+                    node.data.kind !== "frame"
+                  )
+                    return true;
+                  // Keep the frame and its attached links in one undo entry.
+                  if (
+                    editableRef.current &&
+                    store.current.current?.id === board.id
+                  )
+                    remove(node.id);
+                  return false;
+                }}
                 onNodesChange={onNodesChange}
                 onEdgesChange={(changes: EdgeChange<BoardFlowEdge>[]) => {
                   const selection = [...changes]
@@ -3798,7 +3818,9 @@ function Workspace({
               }
               presentation={presentation}
               autoFocus={
-                !presentation && tableTarget?.nodeId !== selectedNode.id
+                !presentation &&
+                selectedNode.data.kind !== "frame" &&
+                tableTarget?.nodeId !== selectedNode.id
               }
               tableTarget={
                 tableTarget?.nodeId === selectedNode.id

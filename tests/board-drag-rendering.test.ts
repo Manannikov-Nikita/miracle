@@ -596,3 +596,96 @@ it("selects an explicitly focused connector by keyboard while a card is selected
   ]);
   expect(project.context().boardNodes).toEqual([]);
 });
+
+async function pressFrameRemovalKey(key = "Backspace") {
+  const target = document.activeElement!;
+  const event = new KeyboardEvent("keydown", {
+    key,
+    bubbles: true,
+    cancelable: true,
+  });
+  await act(async () => target.dispatchEvent(event));
+  await act(async () =>
+    target.dispatchEvent(new KeyboardEvent("keyup", { key, bubbles: true })),
+  );
+  return event;
+}
+
+it.each(["Backspace", "Delete"])(
+  "removes a clicked frame with %s and restores it with one undo",
+  async (key) => {
+    const [child, sibling] = board.document.nodes;
+    board.document.nodes = [
+      {
+        id: "frame",
+        type: "artifact",
+        position: { x: -40, y: -40 },
+        width: 450,
+        height: 350,
+        data: {
+          kind: "frame",
+          title: "Frame",
+          frame: {
+            background: "#364354",
+            layout: "free",
+            padding: 24,
+            gap: 16,
+            childIds: [child.id],
+          },
+        },
+      },
+      child,
+      sibling,
+    ];
+    const attached = { id: "attached", source: "frame", target: sibling.id };
+    const unrelated = { id: "unrelated", source: child.id, target: sibling.id };
+    board.document.edges = [attached, unrelated];
+    await open(false);
+    const canvas = host.querySelector<HTMLElement>(".board-workspace")!;
+    const frame = canvas.querySelector<HTMLElement>(".board-artifact-frame")!;
+    await act(async () => frame.click());
+    expect(document.activeElement === canvas).toBe(true);
+    expect(frame.classList.contains("board-artifact-selected")).toBe(true);
+
+    const name = canvas.querySelector<HTMLInputElement>(".board-inspector input")!;
+    await act(async () => name.focus());
+    expect((await pressFrameRemovalKey(key)).defaultPrevented).toBe(false);
+    expect(frame.isConnected).toBe(true);
+
+    await act(async () => canvas.focus());
+    expect((await pressFrameRemovalKey(key)).defaultPrevented).toBe(true);
+    await act(async () => project.prepare());
+    expect(board.document.nodes).toEqual([child, sibling]);
+    expect(board.document.edges).toEqual([unrelated]);
+
+    await act(async () => {
+      pressCanvasHistory(canvas);
+    });
+    await act(async () => project.prepare());
+    expect(board.document.nodes.find((node) => node.id === "frame")?.data.frame)
+      .toMatchObject({ childIds: [child.id] });
+    expect(board.document.edges).toEqual([attached, unrelated]);
+  },
+);
+
+it("keeps keyboard focus on the canvas after creating a frame from the toolbar", async () => {
+  const initialNodes = board.document.nodes;
+  await open(false);
+  const canvas = host.querySelector<HTMLElement>(".board-workspace")!;
+  const button = canvas.querySelector<HTMLButtonElement>(
+    '[aria-label="Добавить фрейм"]',
+  )!;
+  await act(async () => {
+    button.focus();
+    button.click();
+  });
+  expect(document.activeElement === canvas).toBe(true);
+  expect(
+    canvas.querySelectorAll(".board-artifact-frame.board-artifact-selected"),
+  ).toHaveLength(1);
+
+  expect((await pressFrameRemovalKey()).defaultPrevented).toBe(true);
+  await act(async () => project.prepare());
+  expect(board.document.nodes).toEqual(initialNodes);
+  expect(canvas.querySelector(".board-artifact-frame")).toBeNull();
+});

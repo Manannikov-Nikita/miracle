@@ -814,7 +814,7 @@ function ArtifactNode({
       </div>
     </article>
   );
-  return cardHeading || (presentation && actions.editable) ? (
+  return cardHeading || (presentation ? actions.editable : !!frame) ? (
     <BoardCardMenu
       id={id}
       data={data}

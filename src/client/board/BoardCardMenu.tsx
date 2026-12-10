@@ -11,7 +11,7 @@ import {
   SlidersHorizontal,
   Trash,
 } from "@phosphor-icons/react";
-import { isBoardTableCard } from "../../shared/board-card-heading";
+import { hasBoardCardHeading, isBoardTableCard } from "../../shared/board-card-heading";
 import type { BoardNodeData } from "../../shared/types";
 import type { BoardActions } from "./ArtifactNode";
 import {
@@ -19,6 +19,13 @@ import {
   BoardTableMenuContext,
   createTableMenuRegistry,
 } from "./board-table-menu";
+
+const menuLabels = {
+  table: { actions: "Действия с таблицей", properties: "Свойства таблицы" },
+  chart: { actions: "Действия с графиком", properties: "Свойства графика" },
+  frame: { actions: "Действия с фреймом", properties: "Свойства фрейма" },
+  block: { actions: "Действия с блоком", properties: "Свойства блока" },
+};
 
 export default function BoardCardMenu({
   id,
@@ -35,11 +42,11 @@ export default function BoardCardMenu({
 }) {
   const editable = actions.editable && (actions.canEditNode?.(id) ?? true);
   const table = isBoardTableCard(data);
-  const subject = table
-    ? "таблицы"
-    : data.kind === "result" || data.kind === "table"
-      ? "графика"
-      : "блока";
+  const frame = data.kind === "frame";
+  let labels = menuLabels.block;
+  if (frame) labels = menuLabels.frame;
+  else if (table) labels = menuLabels.table;
+  else if (hasBoardCardHeading(data)) labels = menuLabels.chart;
   const [tableMenu] = useState(createTableMenuRegistry);
   const trigger = useRef<HTMLElement>(null);
   const focusAfterClose = useRef<
@@ -64,13 +71,7 @@ export default function BoardCardMenu({
       </BoardTableMenuContext.Provider>
       <ContextMenu.Portal>
         <ContextMenu.Content
-          aria-label={
-            table
-              ? "Действия с таблицей"
-              : subject === "графика"
-                ? "Действия с графиком"
-                : "Действия с блоком"
-          }
+          aria-label={labels.actions}
           className="dropdown-menu board-card-menu nodrag nopan nowheel"
           collisionPadding={8}
           onEscapeKeyDown={() => {
@@ -131,7 +132,7 @@ export default function BoardCardMenu({
             }}
           >
             <SlidersHorizontal size={16} aria-hidden="true" />
-            {`Свойства ${subject}`}
+            {labels.properties}
           </ContextMenu.Item>
           {actions.presentation && actions.discuss && (
             <ContextMenu.Item
@@ -191,7 +192,7 @@ export default function BoardCardMenu({
                 onSelect={() => actions.remove(id)}
               >
                 <Trash size={16} aria-hidden="true" />
-                Удалить блок
+                {frame ? "Удалить фрейм" : "Удалить блок"}
               </ContextMenu.Item>
             </>
           )}
