@@ -5,8 +5,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { chartSpecSchema } from "../src/shared/board-schema";
 import { ChartSettings } from "../src/client/board/ResultView";
 import { chartSeries } from "../src/client/board/model";
+import { SAVED_PALETTES_STORAGE_KEY } from "../src/client/colors/saved-palettes";
 import { api } from "../src/client/api";
-import type { ChartSpec, ResultSet } from "../src/shared/types";
+import type {
+  ChartSpec,
+  CustomChartPalette,
+  ResultSet,
+} from "../src/shared/types";
 
 vi.mock("../src/client/api", () => ({ api: vi.fn(), getResultRows: vi.fn() }));
 vi.mock("../src/client/components/Select", () => ({
@@ -84,6 +89,7 @@ describe("chart appearance controls", () => {
   });
   afterEach(async () => {
     await act(async () => root.unmount());
+    window.localStorage.removeItem(SAVED_PALETTES_STORAGE_KEY);
     host.remove();
     vi.unstubAllGlobals();
   });
@@ -556,6 +562,63 @@ describe("chart appearance controls", () => {
     )!;
     await act(async () => reset.click());
     expect(Object.keys(current.seriesStyles ?? {})).toHaveLength(0);
+  });
+  it("shows a chart palette snapshot from another browser and clears it when choosing a built-in one", async () => {
+    const customPalette = {
+      id: "another-browser-palette",
+      name: "Фирменная",
+      colors: ["#123abc", "#123abc"],
+    };
+    await render({ ...initial, customPalette });
+    const palette = control<HTMLSelectElement>("Палитра");
+    expect(palette.selectedOptions[0].textContent).toBe("Фирменная");
+    expect(
+      Array.from(
+        host.querySelectorAll<HTMLElement>(".board-chart-palette-preview span"),
+        (el) => el.style.backgroundColor,
+      ),
+    ).toEqual(["rgb(18, 58, 188)", "rgb(18, 58, 188)"]);
+    await change("Палитра", "warm");
+    expect(current.palette).toBe("warm");
+    expect(current.customPalette).toBeUndefined();
+  });
+  it("applies library palette changes only when requested", async () => {
+    const palette = { id: "local", name: "Из библиотеки", colors: ["#123abc"] };
+    const revised = { ...palette, name: "Новое название", colors: ["#ba3210"] };
+    const writeLibrary = (palettes: CustomChartPalette[]) =>
+      act(async () => {
+        const key = SAVED_PALETTES_STORAGE_KEY;
+        const newValue = JSON.stringify({ version: 1, palettes });
+        window.localStorage.setItem(key, newValue);
+        window.dispatchEvent(new StorageEvent("storage", { key, newValue }));
+      });
+    await writeLibrary([
+      palette,
+      { id: "empty", name: "Без цветов", colors: [] },
+    ]);
+    await render();
+    const picker = control<HTMLSelectElement>("Палитра");
+    const options = () => [...picker.options].map((item) => item.textContent);
+    expect(options()).not.toContain("Без цветов");
+    const option = [...picker.options].find(
+      (item) => item.textContent === palette.name,
+    )!;
+    await change("Палитра", option.value);
+    expect(current.customPalette).toEqual(palette);
+    await writeLibrary([revised]);
+    expect(current.customPalette).toEqual(palette);
+    expect(picker.selectedOptions[0].textContent).toBe(palette.name);
+    const apply = [...host.querySelectorAll("button")].find(
+      (button) => button.textContent === "Применить изменения палитры",
+    )!;
+    await act(async () => apply.click());
+    expect(current.customPalette).toEqual(revised);
+    expect(picker.selectedOptions[0].textContent).toBe(revised.name);
+    expect(host.contains(apply)).toBe(false);
+    await writeLibrary([]);
+    expect(picker.selectedOptions[0].textContent).toBe(revised.name);
+    expect(chartSpecSchema.parse(current).customPalette).toEqual(revised);
+    expect(api).not.toHaveBeenCalled();
   });
   it("loads saved breakdown values only when opened and preserves each group override", async () => {
     await render({ ...initial, series: "group" });

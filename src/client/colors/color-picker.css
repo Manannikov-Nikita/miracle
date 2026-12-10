@@ -20,6 +20,15 @@
 .miracle-color-trigger:hover {
   border-color: var(--text-quiet);
 }
+.miracle-color-trigger.is-add {
+  background: transparent;
+  border-style: dashed;
+  color: var(--text-quiet);
+}
+.miracle-color-trigger.is-add:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
 .miracle-color-trigger:disabled {
   cursor: default;
   opacity: 0.45;
@@ -305,6 +314,21 @@
   color: #ef8893;
   font-size: 11px;
   line-height: 1.5;
+}
+.miracle-color-confirmation {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin: 0 -12px -12px;
+  padding: 9px 12px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+.miracle-color-confirmation > .danger {
+  margin-right: auto;
 }
 .miracle-color-picker button:focus-visible,
 .miracle-color-picker input:focus-visible,

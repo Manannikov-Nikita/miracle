@@ -139,6 +139,8 @@ export const chartGuide = {
     sort: "none(default: SQL row order), asc or desc by category/X.",
     palette:
       "default, cool, warm or vivid. Palette changes keep explicit seriesColors overrides.",
+    customPalette:
+      "A saved palette snapshot with id, name and ordered HEX colors. Its colors take precedence over the built-in palette and repeat for additional series. Omit customPalette when selecting a built-in palette.",
     seriesColors:
       "Optional HEX map with stable series identities described below. To reset one color, remove that key from a copied map; send {} to reset all. Never use display names, row indexes or null as colors.",
     seriesStyles:

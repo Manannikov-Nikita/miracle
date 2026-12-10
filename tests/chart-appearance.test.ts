@@ -19,6 +19,11 @@ const base: ChartSpec = {
   y: ["value"],
   legend: false,
 };
+const customPalette = {
+  id: "palette-1",
+  name: "Фирменная",
+  colors: ["#123abc", "#321cab"],
+};
 const rows: Cell[][] = [
   ["A", 3400, 12, "one"],
   ["B", -1200, 15, "two"],
@@ -86,6 +91,12 @@ describe("chart appearance persistence", () => {
       ).toEqual(document);
     }
   });
+  it("round-trips the chart's palette colors and name", () => {
+    const document = documentWith({ ...base, customPalette });
+    expect(
+      boardDocumentSchema.parse(JSON.parse(JSON.stringify(document))),
+    ).toEqual(document);
+  });
   it.each([
     { showXAxis: "false" },
     { showYAxis: 0 },
@@ -93,6 +104,11 @@ describe("chart appearance persistence", () => {
     { showLabels: 1 },
     { labelPosition: "left" },
     { palette: "unknown" },
+    { customPalette: { ...customPalette, id: "" } },
+    { customPalette: { ...customPalette, name: "x".repeat(81) } },
+    { customPalette: { ...customPalette, colors: [] } },
+    { customPalette: { ...customPalette, colors: ["red"] } },
+    { customPalette: { ...customPalette, colors: Array(65).fill("#123456") } },
     { seriesColors: { metric: "red" } },
     { seriesColors: { metric: "#fff" } },
     { seriesColors: { metric: "url(javascript:alert(1))" } },
@@ -323,6 +339,30 @@ describe("rendered chart appearance", () => {
       series,
     });
     expect(fills()).toEqual(["#155dfc", "#705bdb"]);
+  });
+  it("cycles saved palette colors on a histogram and preserves explicit group colors", async () => {
+    const spec: ChartSpec = {
+      kind: "histogram",
+      x: "value",
+      y: [],
+      legend: true,
+      series: "group",
+      customPalette,
+      seriesStyles: { '["value","group","two"]': { color: "#705bdb" } },
+      binCount: 1,
+    };
+    const fourGroups: Cell[][] = [
+      ["A", 10, 0, "one"],
+      ["A", 20, 0, "two"],
+      ["A", 30, 0, "three"],
+      ["A", 40, 0, "four"],
+    ];
+    await render(spec, fourGroups);
+    expect(
+      [...chart.host.querySelectorAll(".bk-histogram-bar")].map((el) =>
+        el.getAttribute("fill"),
+      ),
+    ).toEqual(["#123abc", "#705bdb", "#123abc", "#321cab"]);
   });
   it("keeps explicit colors attached to stable typed metric/breakdown identities after reordering", async () => {
     const configured = {

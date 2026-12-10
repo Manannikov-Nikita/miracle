@@ -27,6 +27,8 @@ import {
   HISTOGRAM_BIN_LIMIT,
   CHART_SERIES_COLOR_KEY_LIMIT,
   CHART_SERIES_COLOR_LIMIT,
+  MAX_PALETTE_COLORS,
+  MAX_PALETTE_NAME_LENGTH,
 } from "./chart-appearance.js";
 export const dateRangeSchema = z
   .object({
@@ -93,6 +95,16 @@ export const chartSpecSchema = z.object({
   showTotals: z.boolean().optional(),
   labelPosition: z.enum(["auto", "outside", "inside"]).optional(),
   palette: z.enum(["default", "cool", "warm", "vivid"]).optional(),
+  customPalette: z
+    .object({
+      id: identifier,
+      name: z.string().min(1).max(MAX_PALETTE_NAME_LENGTH).regex(/\S/),
+      colors: z
+        .array(z.string().regex(/^#[0-9a-fA-F]{6}$/))
+        .min(1)
+        .max(MAX_PALETTE_COLORS),
+    })
+    .optional(),
   seriesStyles: chartSeriesStylesSchema.optional(),
   markRules: chartMarkRulesSchema.optional(),
   seriesColors: z

@@ -7,6 +7,7 @@ import {
   Trash,
 } from "@phosphor-icons/react";
 import { ErrorBox, IconButton, Modal, Spinner } from "./UI";
+import ChartPaletteSettings from "../colors/ChartPaletteSettings";
 import ColorPicker from "../colors/ColorPicker";
 import ProjectFolderSettings from "./ProjectFolderSettings";
 import AutosaveSettings from "./AutosaveSettings";
@@ -293,6 +294,7 @@ export default function SettingsDialog({
         hidden={section !== "colors"}
         onKeyDown={(event) => event.stopPropagation()}
       >
+        {open && section === "colors" && <ChartPaletteSettings />}
         <div className="color-settings-heading">
           <div>
             <h3>Сохранённые цвета</h3>

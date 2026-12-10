@@ -8,6 +8,7 @@ import type {
   Cell,
   ChartMarkStyle,
   ChartSpec,
+  CustomChartPalette,
   ResultSet,
 } from "../../shared/types";
 import {
@@ -22,9 +23,12 @@ import { acquireTableSnapshot } from "./tableSnapshot";
 import { Select } from "../components/Select";
 import { chartSeries } from "./model";
 import ColorPicker from "../colors/ColorPicker";
+import { useSavedPalettes } from "../colors/saved-palettes";
 
 import ChartMarkRules from "./ChartMarkRules";
 import ChartMarkStyleFields, { setMarkProperty } from "./ChartMarkStyleFields";
+
+const customPaletteValue = (id: string) => `custom:${id}`;
 
 function withoutKey<T>(values: Record<string, T>, key: string) {
   const next = { ...values };
@@ -158,6 +162,7 @@ export default function ChartColors({
   onChange: (patch: Partial<ChartSpec>) => void;
   preparedSeries?: ReturnType<typeof chartSeries>;
 }) {
+  const { palettes } = useSavedPalettes();
   const [open, setOpen] = useState(false);
   const [rulesOpen, setRulesOpen] = useState(false);
   const [snapshot, setSnapshot] = useState<{ id: string; rows: Cell[][] }>();
@@ -279,6 +284,31 @@ export default function ChartColors({
     <p role="status">Загрузка серий…</p>
   ) : null;
   const palette = chartPalette(spec);
+  const savedPalette = spec.customPalette;
+  const availablePalettes = palettes.filter((item) => item.colors.length);
+  const libraryVersion = savedPalette
+    ? availablePalettes.find((item) => item.id === savedPalette.id)
+    : undefined;
+  const paletteChanged =
+    savedPalette &&
+    libraryVersion &&
+    (libraryVersion.name !== savedPalette.name ||
+      libraryVersion.colors.length !== savedPalette.colors.length ||
+      libraryVersion.colors.some(
+        (color, i) => color !== savedPalette.colors[i].toLowerCase(),
+      ));
+  const paletteOptions = new Map<string, string>(
+    CHART_PALETTES.map((item) => [item.id, item.name]),
+  );
+  for (const item of availablePalettes)
+    paletteOptions.set(customPaletteValue(item.id), item.name);
+  if (savedPalette)
+    paletteOptions.set(customPaletteValue(savedPalette.id), savedPalette.name);
+  const applyPalette = (item: CustomChartPalette) =>
+    onChange({
+      palette: undefined,
+      customPalette: { ...item, colors: [...item.colors] },
+    });
   return (
     <div className="board-chart-colors">
       <label>
@@ -286,21 +316,42 @@ export default function ChartColors({
         <Select
           aria-label="Палитра"
           disabled={disabled}
-          value={spec.palette ?? "default"}
-          onValueChange={(value) =>
-            onChange({ palette: value as ChartSpec["palette"] })
+          value={
+            savedPalette
+              ? customPaletteValue(savedPalette.id)
+              : (spec.palette ?? "default")
           }
-          options={CHART_PALETTES.map((item) => ({
-            value: item.id,
-            label: item.name,
+          onValueChange={(value) => {
+            const builtIn = CHART_PALETTES.find((item) => item.id === value);
+            if (builtIn) {
+              onChange({ palette: builtIn.id, customPalette: undefined });
+              return;
+            }
+            const item = availablePalettes.find(
+              (item) => customPaletteValue(item.id) === value,
+            );
+            if (item) applyPalette(item);
+          }}
+          options={Array.from(paletteOptions, ([value, label]) => ({
+            value,
+            label,
           }))}
         />
       </label>
       <div className="board-chart-palette-preview" aria-hidden="true">
-        {palette.colors.map((color) => (
-          <span key={color} style={{ background: color }} />
+        {palette.colors.map((color, index) => (
+          <span key={index} style={{ background: color }} />
         ))}
       </div>
+      {paletteChanged && (
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() => applyPalette(libraryVersion)}
+        >
+          Применить изменения палитры
+        </button>
+      )}
       <details
         className="board-chart-series-colors"
         onToggle={(event) => setOpen(event.currentTarget.open)}

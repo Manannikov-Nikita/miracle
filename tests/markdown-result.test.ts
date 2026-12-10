@@ -42,6 +42,16 @@ describe("inline Markdown results", () => {
       ),
     ).toBe(false);
   });
+  it("embeds the selected palette in the Markdown source", () => {
+    const result = {
+      ...block,
+      chart: {
+        ...block.chart,
+        customPalette: { id: "local", name: "Отчёт", colors: ["#123abc"] },
+      },
+    };
+    expect(parseMarkdownResult(formatMarkdownResult(result))).toEqual(result);
+  });
   it("preserves selected text, maps the caret across unsaved edits and leaves code blocks intact", () => {
     const saved = "Intro\n\nTail",
       draft = "Intro new\n\nTail";

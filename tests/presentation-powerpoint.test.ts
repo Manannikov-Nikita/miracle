@@ -66,7 +66,13 @@ const board: Board = {
         title: "Продажи",
         resultSetId: "data",
         view: "chart",
-        chart: { kind: "bar", x: "month", y: ["sales"], legend: true },
+        chart: {
+          kind: "bar",
+          x: "month",
+          y: ["sales"],
+          legend: true,
+          customPalette: { id: "local", name: "Продажи", colors: ["#123ABC"] },
+        },
       }),
       node("table", {
         kind: "result",
@@ -143,6 +149,9 @@ it("writes a portable 16:9 PPTX with native charts, tables, geometry, editable t
   );
   expect(await xml("ppt/charts/chart1.xml")).toContain("<c:barChart>");
   expect(await xml("ppt/charts/chart1.xml")).toContain("Февраль");
+  expect(await xml("ppt/charts/chart1.xml")).toContain(
+    '<a:srgbClr val="123ABC"',
+  );
   expect(
     Object.keys(zip.files).some(
       (p) => p.startsWith("ppt/embeddings/") && p.endsWith(".xlsx"),

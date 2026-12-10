@@ -99,10 +99,12 @@ export function ColorFields({
   color,
   hue,
   onChange,
+  onValidityChange,
 }: {
   color: string;
   hue: number;
   onChange: (color: string, intent?: HSV) => boolean;
+  onValidityChange?: (valid: boolean) => void;
 }) {
   const [mode, setMode] = useState<ColorMode>("HEX");
   const [drafts, setDrafts] = useState(() => channelValues("HEX", color, hue));
@@ -118,6 +120,8 @@ export function ColorFields({
   }, [color, hue, mode]);
   const parse = (values: string[]) =>
     mode === "HEX" ? normalizeHex(values[0]) : parseColorChannels(mode, values);
+  const valid = !onValidityChange || parse(drafts) !== null;
+  useEffect(() => onValidityChange?.(valid), [valid, onValidityChange]);
   const emit = (next: string, values: string[]) => {
     lastSent.current = next;
     setInvalid(false);

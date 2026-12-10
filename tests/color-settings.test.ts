@@ -244,6 +244,81 @@ describe("saved color settings", () => {
       "сохранить",
     );
   });
+  it("adds only the confirmed color to a named chart palette", async () => {
+    await render();
+    await click("Новая палитра");
+    await input("Название палитры", "Продажи");
+    await click("Создать");
+    const swatches = () => element('Цвета палитры «Продажи»');
+    const add = "Добавить цвет · Продажи";
+    expect(swatches().querySelectorAll("button")).toHaveLength(1);
+
+    await click(add);
+    await click("Базовый цвет #EF4444");
+    await act(async () =>
+      element("Насыщенность и яркость").dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
+    expect(swatches().querySelectorAll("button")).toHaveLength(1);
+
+    await click(add);
+    expect(
+      document.querySelector('[aria-label="Текущий цвет #EF4444"]'),
+    ).toBeNull();
+    await click("Базовый цвет #F59E0B");
+    await click("Отмена");
+    expect(swatches().querySelectorAll("button")).toHaveLength(1);
+
+    await click(add);
+    await click("Базовый цвет #EF4444");
+    await act(async () =>
+      element("Насыщенность и яркость").dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "ArrowDown",
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
+    await click("Базовый цвет #22C55E");
+    expect(swatches().querySelectorAll("button")).toHaveLength(1);
+    await click("Добавить");
+    expect(swatches().querySelectorAll("button")).toHaveLength(2);
+    expect(swatches().querySelector("button")?.getAttribute("aria-label")).toContain(
+      "#22C55E",
+    );
+    expect(swatches().lastElementChild?.getAttribute("aria-label")).toBe(add);
+  });
+  it("edits and removes only the selected swatch", async () => {
+    await render();
+    await click("Новая палитра");
+    await input("Название палитры", "Продажи");
+    await click("Создать");
+    const add = "Добавить цвет · Продажи";
+    await click(add);
+    await click("Базовый цвет #EF4444");
+    await click("Добавить");
+    await click(add);
+    await click("Базовый цвет #22C55E");
+    await click("Добавить");
+
+    await click("Изменить цвет 1 · #EF4444 · Продажи");
+    await click("Базовый цвет #F59E0B");
+    await click("Сохранить");
+    expect(button("Изменить цвет 2 · #22C55E · Продажи")).toBeTruthy();
+
+    await click("Изменить цвет 1 · #F59E0B · Продажи");
+    await click("Удалить цвет");
+    const swatches = element('Цвета палитры «Продажи»');
+    expect([...swatches.querySelectorAll("button")].map((item) =>
+      item.getAttribute("aria-label"),
+    )).toEqual(["Изменить цвет 1 · #22C55E · Продажи", add]);
+  });
   it("explains an empty palette and immediately persists a named color", async () => {
     await render();
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(

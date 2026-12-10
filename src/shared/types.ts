@@ -161,6 +161,11 @@ export type {
   ChartMarkRule,
   ChartMarkCondition,
 } from "./chart-mark-style.js";
+export interface CustomChartPalette {
+  id: string;
+  name: string;
+  colors: string[];
+}
 export interface ChartSpec {
   kind: ChartKind;
   /** Count rows for each category and optional breakdown instead of binding a numeric metric. */
@@ -184,6 +189,8 @@ export interface ChartSpec {
   showTotals?: boolean;
   labelPosition?: "auto" | "outside" | "inside";
   palette?: "default" | "cool" | "warm" | "vivid";
+  /** A snapshot of the palette at the time it was applied. */
+  customPalette?: CustomChartPalette;
   /** Colors by stable metric / breakdown identity, independent of row order. */
   seriesColors?: Record<string, string>;
   seriesStyles?: Record<string, ChartMarkStyle>;

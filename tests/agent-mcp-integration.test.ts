@@ -1145,6 +1145,12 @@ it("exposes chart appearance and geometry controls through the actual MCP discov
     "warm",
     "vivid",
   ]);
+  expect(chart.properties.customPalette).toMatchObject({
+    required: ["id", "name", "colors"],
+    properties: {
+      colors: { minItems: 1, maxItems: 64 },
+    },
+  });
   expect(chart.properties.seriesColors.type).toBe("object");
   expect(
     chart.properties.seriesStyles.additionalProperties.properties.pattern.enum,
@@ -1249,7 +1255,11 @@ it("round-trips chart controls, resets and proportional sizes through MCP withou
     showGrid: false,
     showLabels: true,
     labelPosition: "inside",
-    palette: "warm",
+    customPalette: {
+      id: "local-palette",
+      name: "Revenue",
+      colors: ["#FAB123", "#234bcd"],
+    },
     seriesColors: colors,
     seriesStyles: {
       [Object.keys(colors)[0]]: {
@@ -1347,8 +1357,9 @@ it("round-trips chart controls, resets and proportional sizes through MCP withou
   expect(
     await agent.mcp("read_board", { id: board.id, format: "document" }),
   ).toEqual(reread);
+  const { customPalette: _appliedPalette, ...settings } = styled;
   const reset = {
-    ...styled,
+    ...settings,
     showXAxis: true,
     showYAxis: true,
     showGrid: true,
