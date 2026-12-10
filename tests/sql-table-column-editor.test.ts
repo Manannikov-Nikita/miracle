@@ -66,6 +66,120 @@ const button = (name: string) =>
     (element) => element.textContent === name,
   )!;
 
+it("completes a function and its column argument with the keyboard", async () => {
+  const close = vi.fn();
+  const spec = table();
+  spec.columns.push({ id: "price", name: "Цена", type: "number" });
+  await act(async () =>
+    root.render(
+      createElement(SqlTableColumnEditor, {
+        spec,
+        anchored: true,
+        onSave: vi.fn(),
+        onClose: close,
+      }),
+    ),
+  );
+  const expression = field("SQL-выражение столбца") as HTMLTextAreaElement;
+  const updateValue = Object.getOwnPropertyDescriptor(
+    HTMLTextAreaElement.prototype,
+    "value",
+  )!.set!;
+  const position = (offset: number) => ({ lineNumber: 1, column: offset + 1 });
+  const model = {
+    getValue: () => expression.value,
+    getPositionAt: position,
+    getOffsetAt: ({ column }: { column: number }) => column - 1,
+  };
+  const instance = {
+    getModel: () => model,
+    getSelections: () => [
+      {
+        isEmpty: () => expression.selectionStart === expression.selectionEnd,
+        getPosition: () => position(expression.selectionEnd),
+      },
+    ],
+    hasTextFocus: () => document.activeElement === expression,
+    executeEdits: (
+      _source: string,
+      [{ range, text }]: [
+        { range: { startColumn: number; endColumn: number }; text: string },
+      ],
+    ) => {
+      updateValue.call(
+        expression,
+        expression.value.slice(0, range.startColumn - 1) +
+          text +
+          expression.value.slice(range.endColumn - 1),
+      );
+      expression.dispatchEvent(new Event("input", { bubbles: true }));
+      return true;
+    },
+    setPosition: ({ column }: { column: number }) =>
+      expression.setSelectionRange(column - 1, column - 1),
+    focus: () => expression.focus(),
+    pushUndoStop() {},
+    addAction: () => ({ dispose() {} }),
+    createDecorationsCollection: () => ({ set() {} }),
+    onDidChangeCursorSelection: () => ({ dispose() {} }),
+    onDidDispose() {},
+  };
+  await act(async () =>
+    editorMount.mock.lastCall![0](instance, {
+      KeyMod: { CtrlCmd: 1 },
+      KeyCode: { Enter: 2 },
+      Range: class Range {},
+    }),
+  );
+  const type = (value: string, cursor: number) =>
+    act(async () => {
+      updateValue.call(expression, value);
+      expression.setSelectionRange(cursor, cursor);
+      expression.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  const key = async (key: string, modifiers: KeyboardEventInit = {}) => {
+    const event = new KeyboardEvent("keydown", {
+      key,
+      bubbles: true,
+      cancelable: true,
+      ...modifiers,
+    });
+    await act(async () => expression.dispatchEvent(event));
+    return event.defaultPrevented;
+  };
+  const list = () => host.querySelector('[role="listbox"]');
+  const activeOption = () => list()?.querySelector('[aria-selected="true"]');
+
+  expect(list()).toBeNull();
+  await type("SU", 2);
+  expect(activeOption()?.textContent ?? "").toContain("SUM");
+  expect(await key("Tab")).toBe(true);
+  expect(expression.value).toBe("SUM()");
+  expect(expression.selectionStart).toBe(4);
+  expect(activeOption()?.textContent).toContain("Количество");
+  expect(await key("ArrowDown")).toBe(true);
+  expect(activeOption()?.textContent).toContain("Цена");
+  expect(expression.getAttribute("aria-activedescendant")).toBe(
+    activeOption()?.id,
+  );
+  expect(await key("Tab")).toBe(true);
+  expect(expression.value).toBe("SUM([Цена])");
+  expect(document.activeElement).toBe(expression);
+  expect(list()).toBeNull();
+
+  await type("SUM(", 4);
+  expect(list()).not.toBeNull();
+  expect(await key("Escape")).toBe(true);
+  expect(list()).toBeNull();
+  expect(close).not.toHaveBeenCalled();
+  expect(await key(" ", { ctrlKey: true })).toBe(true);
+  expect(list()).not.toBeNull();
+  await key("Escape");
+  expect(await key("Tab")).toBe(false);
+  await key("Escape");
+  expect(close).toHaveBeenCalledOnce();
+});
+
 it("requires a valid expression and saves only after its table evaluates", async () => {
   const save = vi.fn();
   await act(async () =>
@@ -125,7 +239,13 @@ it("scopes the apply shortcut to this formula editor and unregisters it when dis
     ),
   );
   editorMount.mock.lastCall![0](
-    { addAction, onDidDispose, focus() {} },
+    {
+      addAction,
+      onDidDispose,
+      focus() {},
+      hasTextFocus: () => false,
+      onDidChangeCursorSelection: () => ({ dispose() {} }),
+    },
     { KeyMod: { CtrlCmd: 1 }, KeyCode: { Enter: 2 } },
   );
   expect(addAction).toHaveBeenCalledWith(
@@ -166,6 +286,7 @@ it("wraps a selection or the whole expression with a picked function", async () 
     pushUndoStop: vi.fn(),
     focus: vi.fn(),
     addAction: () => ({ dispose() {} }),
+    onDidChangeCursorSelection: () => ({ dispose() {} }),
     onDidDispose() {},
   };
   editorMount.mock.lastCall![0](instance, {
@@ -218,6 +339,7 @@ it("places the caret after an inserted reference and gives it its own undo step"
     pushUndoStop: () => steps.push("undo stop"),
     focus() {},
     addAction: () => ({ dispose() {} }),
+    onDidChangeCursorSelection: () => ({ dispose() {} }),
     onDidDispose() {},
   };
   editorMount.mock.lastCall![0](instance, {

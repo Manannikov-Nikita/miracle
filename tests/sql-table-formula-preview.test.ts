@@ -161,6 +161,27 @@ it("clamps the selected row when a draft filter leaves fewer results", async () 
   expect(fetchTable).toHaveBeenCalledTimes(2);
 });
 
+it("keeps an incomplete draft neutral while suggestions are open and shows its error after they close", async () => {
+  const column = { ...cost, formula: "sum" };
+  await render({ column, suggestionsOpen: true });
+  await finishDebounce();
+  expect(host.querySelector("output")?.textContent).toBe("= —");
+  expect(fetchTable).not.toHaveBeenCalled();
+
+  await render({ column, suggestionsOpen: false });
+  expect(host.querySelector("output")?.textContent).toBe("Нет столбца «sum».");
+  expect(fetchTable).not.toHaveBeenCalled();
+});
+
+it("evaluates a complete draft while suggestions are open", async () => {
+  const column = { ...cost, formula: "SUM([Количество])" };
+  fetchTable.mockResolvedValueOnce(Response.json(page(["9"], column)));
+  await render({ column, suggestionsOpen: true });
+  await finishDebounce();
+  expect(host.querySelector("output")?.textContent).toBe("= 9");
+  expect(fetchTable).toHaveBeenCalledOnce();
+});
+
 it("shows empty results and reports evaluator errors in place", async () => {
   fetchTable.mockResolvedValueOnce(Response.json(page([])));
   fetchTable.mockResolvedValueOnce(
@@ -174,7 +195,10 @@ it("shows empty results and reports evaluator errors in place", async () => {
   expect(host.textContent).toContain("Нет строк");
   expect(host.textContent).not.toContain("1 из 0");
 
-  await render({ column: { ...cost, formula: "'текст'" } });
+  await render({
+    column: { ...cost, formula: "'текст'" },
+    suggestionsOpen: true,
+  });
   await finishDebounce();
   expect(host.textContent).toContain("Формула должна возвращать число.");
   expect(host.textContent).not.toContain("Нет строк");

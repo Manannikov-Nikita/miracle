@@ -1,4 +1,12 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
 import type { OnMount } from "@monaco-editor/react";
 import { DeferredEditor as Editor } from "../components/DeferredEditor";
 import { SlidersHorizontal, Trash, X } from "@phosphor-icons/react";
@@ -20,6 +28,11 @@ import {
 import { evaluateVisualTable } from "../api";
 import { prepareSqlTableColumnCandidate } from "./sql-table-column-candidate";
 import SqlTableFormulaPreview from "./SqlTableFormulaPreview";
+import SqlTableFormulaSuggestions from "./SqlTableFormulaSuggestions";
+import {
+  getSqlFormulaSuggestionEdit,
+  getSqlFormulaSuggestions,
+} from "./sql-formula-suggestions";
 import "./sql-table-column-editor.css";
 
 export type SqlTableColumnDraft = {
@@ -125,7 +138,66 @@ export default function SqlTableColumnEditor({
   const request = useRef<AbortController | undefined>(undefined);
   const closed = useRef(false);
   const editor = useRef<Parameters<OnMount>[0] | null>(null);
+  const expression = useRef<HTMLDivElement>(null);
+  const suggestionListId = useId();
+  const suggestionRequest = useRef(0);
+  const [completion, setCompletion] = useState<{
+    cursor: number;
+    index: number;
+  }>();
   const source = Boolean(initial.current?.sourceColumnId);
+  const completionCursor = completion?.cursor;
+  const suggestions = useMemo(
+    () =>
+      !source &&
+      completionCursor !== undefined &&
+      formula.length <= VISUAL_TABLE_LIMITS.formulaLength
+        ? getSqlFormulaSuggestions(formula, completionCursor, spec.columns, id)
+        : undefined,
+    [source, formula, completionCursor, spec.columns, id],
+  );
+  const optionCount = suggestions?.items.length ?? 0;
+  const activeIndex = Math.min(
+    completion?.index ?? 0,
+    Math.max(0, optionCount - 1),
+  );
+  const suggestionsOpen =
+    optionCount > 0 || Boolean(suggestions?.enclosingFunction);
+  useLayoutEffect(() => {
+    if (!suggestionsOpen) return;
+    const input = expression.current?.querySelector(
+      '[role="textbox"], textarea',
+    );
+    if (!input) return;
+    if (!optionCount) {
+      const previousDescription = input.getAttribute("aria-describedby");
+      input.setAttribute(
+        "aria-describedby",
+        [previousDescription, `${suggestionListId}-detail`]
+          .filter(Boolean)
+          .join(" "),
+      );
+      return () => {
+        if (previousDescription === null)
+          input.removeAttribute("aria-describedby");
+        else input.setAttribute("aria-describedby", previousDescription);
+      };
+    }
+    const previousAutocomplete = input.getAttribute("aria-autocomplete");
+    input.setAttribute("aria-autocomplete", "list");
+    input.setAttribute("aria-controls", suggestionListId);
+    input.setAttribute(
+      "aria-activedescendant",
+      `${suggestionListId}-${activeIndex}`,
+    );
+    return () => {
+      input.removeAttribute("aria-controls");
+      input.removeAttribute("aria-activedescendant");
+      if (previousAutocomplete === null)
+        input.removeAttribute("aria-autocomplete");
+      else input.setAttribute("aria-autocomplete", previousAutocomplete);
+    };
+  }, [activeIndex, optionCount, suggestionListId, suggestionsOpen]);
   const currentColumn = spec.columns.find((c) => c.id === id);
   const effectiveName =
     expressionOnly && currentColumn ? currentColumn.name : name.trim();
@@ -275,7 +347,99 @@ export default function SqlTableColumnEditor({
     setSaving(false);
     setError(undefined);
   };
+  const dismissSuggestions = () => {
+    suggestionRequest.current++;
+    setCompletion(undefined);
+  };
+  const openSuggestions = () => {
+    const instance = editor.current;
+    if (!instance?.hasTextFocus()) return;
+    const ticket = ++suggestionRequest.current;
+    // Monaco fires its model change before settling the cursor after typing.
+    queueMicrotask(() => {
+      if (
+        ticket !== suggestionRequest.current ||
+        editor.current !== instance ||
+        !instance.hasTextFocus()
+      )
+        return;
+      const model = instance.getModel();
+      const selections = instance.getSelections();
+      setCompletion(
+        model && selections?.length === 1 && selections[0].isEmpty()
+          ? { cursor: model.getOffsetAt(selections[0].getPosition()), index: 0 }
+          : undefined,
+      );
+    });
+  };
+  const activateSuggestion = (index: number) => {
+    setCompletion((current) => current && { ...current, index });
+  };
+  const acceptSuggestion = (index: number) => {
+    const item = suggestions?.items[index];
+    const instance = editor.current;
+    const model = instance?.getModel();
+    const selections = instance?.getSelections();
+    if (
+      !item ||
+      !instance ||
+      !model ||
+      selections?.length !== 1 ||
+      !selections[0].isEmpty()
+    )
+      return;
+    const edit = getSqlFormulaSuggestionEdit(
+      model.getValue(),
+      model.getOffsetAt(selections[0].getPosition()),
+      item,
+    );
+    if (!edit) return;
+    const start = model.getPositionAt(edit.start);
+    const end = model.getPositionAt(edit.end);
+    instance.pushUndoStop();
+    const applied = instance.executeEdits("table-formula-suggestion", [
+      {
+        range: {
+          startLineNumber: start.lineNumber,
+          startColumn: start.column,
+          endLineNumber: end.lineNumber,
+          endColumn: end.column,
+        },
+        text: edit.text,
+      },
+    ]);
+    instance.pushUndoStop();
+    dismissSuggestions();
+    if (!applied) return;
+    instance.setPosition(model.getPositionAt(edit.cursor));
+    instance.focus();
+    if (item.kind === "function") openSuggestions();
+  };
+  const handleSuggestionKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (source || event.nativeEvent.isComposing || event.defaultPrevented)
+      return;
+    const { key, altKey, ctrlKey, metaKey, shiftKey } = event;
+    if (altKey || metaKey || shiftKey) return;
+    if (key === " " && ctrlKey && editor.current?.hasTextFocus())
+      openSuggestions();
+    else {
+      if (ctrlKey || !suggestionsOpen) return;
+      if (key === "Escape") dismissSuggestions();
+      else if (optionCount && (key === "Tab" || key === "Enter"))
+        acceptSuggestion(activeIndex);
+      else if (optionCount && (key === "ArrowDown" || key === "ArrowUp"))
+        activateSuggestion(
+          (activeIndex + (key === "ArrowDown" ? 1 : optionCount - 1)) %
+            optionCount,
+        );
+      else return;
+    }
+    // Intercept before the native editor processes Tab, Enter, and the arrow keys.
+    event.preventDefault();
+    event.stopPropagation();
+  };
   const close = () => {
+    dismissSuggestions();
     closed.current = true;
     request.current?.abort();
     onClose();
@@ -368,6 +532,7 @@ export default function SqlTableColumnEditor({
     ]);
     instance.pushUndoStop();
     instance.setPosition(model.getPositionAt(cursor));
+    dismissSuggestions();
     instance.focus();
   };
   const applyFunction = (name: string) => {
@@ -393,6 +558,7 @@ export default function SqlTableColumnEditor({
     instance.executeEdits("apply-table-function", [{ range, text }]);
     instance.pushUndoStop();
     instance.setPosition(model.getPositionAt(cursor));
+    dismissSuggestions();
     instance.focus();
   };
   const mountEditor: OnMount = (instance, monaco) => {
@@ -426,8 +592,15 @@ export default function SqlTableColumnEditor({
       };
       paintReferences.current(latestReferences.current);
     }
+    const moveCursor =
+      !source &&
+      instance.onDidChangeCursorSelection((event) => {
+        if (event.modelVersionId === event.oldModelVersionId)
+          dismissSuggestions();
+      });
     instance.onDidDispose(() => {
       applyAction.dispose();
+      if (moveCursor) moveCursor.dispose();
       editor.current = null;
       paintReferences.current = undefined;
     });
@@ -549,6 +722,16 @@ export default function SqlTableColumnEditor({
       {error}
     </div>
   );
+  const suggestionsPanel = suggestionsOpen && suggestions && (
+    <SqlTableFormulaSuggestions
+      listId={suggestionListId}
+      items={suggestions.items}
+      activeIndex={activeIndex}
+      call={suggestions.enclosingFunction}
+      onActivate={activateSuggestion}
+      onAccept={acceptSuggestion}
+    />
+  );
   return (
     <aside
       className={`sql-column-editor nodrag nopan nowheel nokey${anchored ? " sql-column-inline-editor" : ""}`}
@@ -645,8 +828,11 @@ export default function SqlTableColumnEditor({
           )}
           <div className="sql-column-formula-row">
             <div
+              ref={expression}
               className="sql-column-expression"
               style={anchored ? { height: expressionHeight } : undefined}
+              onKeyDownCapture={handleSuggestionKey}
+              onBlur={dismissSuggestions}
             >
               {anchored && (
                 <div className="sql-column-function-trigger">
@@ -658,10 +844,13 @@ export default function SqlTableColumnEditor({
                 language="sql"
                 theme="miracle-dark"
                 value={formula}
-                onChange={(value) => {
+                onChange={(value, event) => {
                   if (!source) {
                     invalidate();
                     setFormula(value ?? "");
+                    if (event?.isUndoing || event?.isRedoing || event?.isFlush)
+                      dismissSuggestions();
+                    else openSuggestions();
                   }
                 }}
                 onMount={mountEditor}
@@ -671,6 +860,10 @@ export default function SqlTableColumnEditor({
                 options={{
                   ariaLabel: "SQL-выражение столбца",
                   readOnly: source,
+                  quickSuggestions: false,
+                  suggestOnTriggerCharacters: false,
+                  wordBasedSuggestions: "off",
+                  parameterHints: { enabled: false },
                   fontSize: anchored ? 13 : 14,
                   fontFamily: '"JetBrains Mono", ui-monospace, monospace',
                   lineHeight: anchored ? 22 : 24,
@@ -778,12 +971,14 @@ export default function SqlTableColumnEditor({
           )}
           {diagnostic}
         </div>
+        {!anchored && suggestionsPanel}
         <div className="sql-column-footer">
           {anchored && !source && (
             <SqlTableFormulaPreview
               spec={spec}
               column={draftColumn}
               blocked={Boolean(draftHint)}
+              suggestionsOpen={suggestionsOpen}
               initialRow={initialPreviewRow}
               page={previewPage}
             />
@@ -806,6 +1001,7 @@ export default function SqlTableColumnEditor({
             </button>
           </div>
         </div>
+        {anchored && suggestionsPanel}
       </form>
     </aside>
   );

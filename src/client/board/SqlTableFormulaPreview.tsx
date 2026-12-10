@@ -17,6 +17,7 @@ type Props = {
   spec: VisualTableSpec;
   column: VisualTableColumn;
   blocked?: boolean;
+  suggestionsOpen?: boolean;
   initialRow?: number;
   page?: VisualTableResult;
 };
@@ -33,6 +34,7 @@ export default function SqlTableFormulaPreview({
   spec,
   column,
   blocked,
+  suggestionsOpen,
   initialRow = 0,
   page,
 }: Props) {
@@ -50,6 +52,7 @@ export default function SqlTableFormulaPreview({
     draft: Draft;
     offset: number;
     message: string;
+    phase: "prepare" | "evaluate";
   }>();
   const prepared = useRef<{ draft: Draft; table: VisualTableSpec }>(undefined);
   const formula = column.formula?.trim();
@@ -70,23 +73,30 @@ export default function SqlTableFormulaPreview({
   const value = preview?.values.has(row)
     ? preview.values.get(row)
     : pageRow?.values[column.id];
-  const error =
+  const currentFailure =
     active && failure?.draft === draft && failure.offset === offset
-      ? failure.message
+      ? failure
       : undefined;
-  const needsRequest = active && value === undefined && count !== 0 && !error;
+  const error =
+    suggestionsOpen && currentFailure?.phase === "prepare"
+      ? undefined
+      : currentFailure?.message;
+  const needsRequest =
+    active && value === undefined && count !== 0 && !currentFailure;
   const delay = count === undefined ? debounceMs : 0;
 
   useEffect(() => {
     if (!needsRequest) return;
     const controller = new AbortController();
     const timer = setTimeout(async () => {
+      let phase: "prepare" | "evaluate" = "prepare";
       try {
         const table =
           prepared.current?.draft === draft
             ? prepared.current.table
             : prepareSqlTableColumnCandidate(draft.spec, draft.column);
         prepared.current = { draft, table };
+        phase = "evaluate";
         const result = await evaluateVisualTable(
           { table, offset, limit: sampleSize },
           controller.signal,
@@ -110,6 +120,7 @@ export default function SqlTableFormulaPreview({
             draft,
             offset,
             message: visualTableErrorMessage(reason),
+            phase,
           });
       }
     }, delay);
