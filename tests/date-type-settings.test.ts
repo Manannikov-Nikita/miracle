@@ -104,6 +104,13 @@ async function choose(label: string, value: string) {
     control!.dispatchEvent(new Event("change", { bubbles: true }));
   });
 }
+async function openChartCategoryAxis() {
+  const summary = host.querySelector<HTMLElement>(
+    'summary[aria-label="Ось X"]',
+  );
+  expect(summary).not.toBeNull();
+  await act(async () => summary!.click());
+}
 
 describe("date type settings persistence", () => {
   it("changes the chart category type while preserving the original table schema and settings", async () => {
@@ -124,6 +131,7 @@ describe("date type settings persistence", () => {
         }),
       );
     await act(async () => render());
+    await openChartCategoryAxis();
     await choose("Тип данных X", "date");
     expect(current).toEqual({
       ...original,
@@ -158,6 +166,7 @@ describe("date type settings persistence", () => {
         }),
       ),
     );
+    await openChartCategoryAxis();
     await choose("Тип данных X", "date");
     expect(save).toHaveBeenCalledTimes(1);
     const persisted = tableSpecSchema.parse(save.mock.calls[0][0]);

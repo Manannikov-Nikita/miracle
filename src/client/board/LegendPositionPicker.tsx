@@ -1,4 +1,5 @@
-import { useId } from "react";
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import { CaretDown } from "@phosphor-icons/react";
 import type { ChartSpec } from "../../shared/types";
 
 const placements = [
@@ -24,6 +25,33 @@ const placements = [
   { position: "bottom", align: "end", label: "Снизу справа", x: 19, y: 19 },
 ] as const;
 
+function PlacementGlyph({ active }: { active: (typeof placements)[number] }) {
+  return (
+    <svg
+      className="board-legend-glyph"
+      width="23"
+      height="23"
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      focusable="false"
+    >
+      {placements.map((placement) => (
+        <circle
+          key={placement.label}
+          cx={placement.x}
+          cy={placement.y}
+          r={placement === active ? 2 : 1.4}
+          className={
+            placement === active
+              ? "board-legend-dot-active"
+              : "board-legend-dot"
+          }
+        />
+      ))}
+    </svg>
+  );
+}
+
 export default function LegendPositionPicker({
   position = "top",
   align = "center",
@@ -35,7 +63,6 @@ export default function LegendPositionPicker({
   disabled: boolean;
   onChange: (patch: Pick<ChartSpec, "legendPosition" | "legendAlign">) => void;
 }) {
-  const name = useId();
   // Older boards can anchor a vertical legend to a corner. Show that location
   // without changing its orientation until the user explicitly picks a preset.
   const sideCorner =
@@ -50,65 +77,53 @@ export default function LegendPositionPicker({
       ? "start"
       : "end"
     : align;
+  const selected =
+    placements.find(
+      (placement) =>
+        placement.position === selectedPosition &&
+        placement.align === selectedAlign,
+    ) ?? placements[1];
   return (
-    <div className="board-legend-picker">
-      <span>Положение легенды</span>
-      <div
-        className="board-legend-positions"
-        role="radiogroup"
+    <DropdownMenu.Root>
+      <DropdownMenu.Trigger
+        className="select-trigger board-legend-trigger"
         aria-label="Положение легенды"
+        title={`Положение легенды: ${selected.label.toLowerCase()}`}
+        disabled={disabled}
       >
-        {placements.map((placement, index) => {
-          const checked =
-            placement.position === selectedPosition &&
-            placement.align === selectedAlign;
-          const select = () =>
-            onChange({
-              legendPosition: placement.position,
-              legendAlign: placement.align,
-            });
-          return (
-            <label
-              className="board-legend-option"
-              key={placement.label}
-              title={placement.label}
-            >
-              <input
-                type="radio"
-                name={name}
-                value={index}
-                aria-label={placement.label}
-                checked={checked}
-                disabled={disabled}
-                onChange={select}
-                onClick={() => {
-                  if (checked && sideCorner) select();
+        <PlacementGlyph active={selected} />
+        <CaretDown className="select-chevron" size={11} aria-hidden="true" />
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content
+          className="menu-surface board-legend-menu nodrag nopan nowheel nokey"
+          align="end"
+          sideOffset={6}
+          collisionPadding={8}
+          onKeyDown={(event) => event.stopPropagation()}
+          onKeyUp={(event) => event.stopPropagation()}
+        >
+          <DropdownMenu.RadioGroup value={selected.label}>
+            {placements.map((placement) => (
+              <DropdownMenu.RadioItem
+                className="menu-item board-legend-option"
+                key={placement.label}
+                value={placement.label}
+                onSelect={() => {
+                  if (placement !== selected || sideCorner)
+                    onChange({
+                      legendPosition: placement.position,
+                      legendAlign: placement.align,
+                    });
                 }}
-              />
-              <svg
-                viewBox="0 0 24 24"
-                fill="none"
-                aria-hidden="true"
-                focusable="false"
               >
-                {placements.map(({ x, y }, dot) => (
-                  <circle
-                    key={dot}
-                    cx={x}
-                    cy={y}
-                    r="1.8"
-                    className={
-                      dot === index
-                        ? "board-legend-dot-active"
-                        : "board-legend-dot"
-                    }
-                  />
-                ))}
-              </svg>
-            </label>
-          );
-        })}
-      </div>
-    </div>
+                <PlacementGlyph active={placement} />
+                <span>{placement.label}</span>
+              </DropdownMenu.RadioItem>
+            ))}
+          </DropdownMenu.RadioGroup>
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
   );
 }

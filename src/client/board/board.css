@@ -837,20 +837,77 @@
 .board-chart-settings {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
+}
+.board-chart-settings-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+:is(.board-workspace, .md-result-settings) button.board-chart-data-info {
+  width: 23px;
+  min-height: 23px;
+  padding: 0;
+  color: var(--board-muted);
+}
+.board-chart-data-hint {
+  max-width: min(250px, var(--radix-tooltip-content-available-width));
+  padding: 8px 10px;
+  line-height: 1.45;
 }
 .board-chart-types {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 5px;
   font-size: 13px;
   color: var(--board-muted);
 }
+.board-chart-types > span {
+  margin-right: auto;
+}
 :is(.board-workspace, .md-result-settings) .board-chart-type-trigger {
-  min-width: 80px;
-  padding: 4px 8px;
+  min-width: 63px;
+  padding: 3px 7px;
   color: var(--board-accent);
+}
+.board-chart-type-trigger .board-chart-type-preview {
+  width: 33px;
+  height: 25px;
+}
+.board-chart-types > label.board-chart-orientation {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 33px;
+  height: 33px;
+  border: 1px solid var(--board-border);
+  border-radius: 6px;
+  background: var(--board-control);
+  color: var(--board-muted);
+}
+.board-chart-types .board-chart-orientation > input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.board-chart-orientation:has(input:enabled):hover {
+  background: var(--board-hover);
+}
+.board-chart-orientation:has(input:checked) {
+  border-color: var(--board-accent);
+  color: var(--board-accent);
+}
+.board-chart-orientation:has(input:focus-visible) {
+  outline: 2px solid var(--board-accent);
+  outline-offset: -1px;
+}
+.board-chart-orientation:has(input:disabled) {
+  opacity: 0.4;
+  pointer-events: none;
 }
 .board-chart-type-menu {
   width: 248px;
@@ -912,33 +969,79 @@
   opacity: 0.4;
   cursor: default;
 }
-.board-y-fields {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  font-size: 13px;
+.board-chart-axes {
+  min-width: 0;
+  border-block: 1px solid var(--board-border-subtle);
+}
+.board-chart-axis + .board-chart-axis {
+  border-top: 1px solid var(--board-border-subtle);
+}
+.board-chart-axis > summary {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding-inline: 5px;
+  border-radius: 4px;
+  list-style: none;
+  color: var(--board-text);
+  cursor: pointer;
+}
+.board-chart-axis > summary::-webkit-details-marker {
+  display: none;
+}
+.board-chart-axis > summary:hover {
+  background: var(--board-hover);
+}
+.board-chart-axis > summary:focus-visible {
+  outline: 2px solid var(--board-accent);
+  outline-offset: -1px;
+}
+.board-chart-axis > summary svg {
   color: var(--board-muted);
 }
-.board-chart-metric {
+.board-chart-axis[open] > summary svg {
+  transform: rotate(90deg);
+}
+.board-chart-axis-value {
+  min-width: 0;
+  padding-left: 6px;
+  overflow: hidden;
+  color: var(--board-muted);
+  font-size: 12px;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.board-chart-axis-fields {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: 3px 5px 9px;
+}
+.board-chart-settings label.board-chart-field,
+.board-chart-axis-fields > label:not(:has(input[type="checkbox"])) {
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 6fr);
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.board-y-fields {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  color: var(--board-muted);
+}
+.board-chart-legend {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-}
-.board-chart-metric label {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.board-chart-metric .select-trigger {
-  flex: none;
-}
-.board-chart-legend {
-  display: grid;
   gap: 8px;
-  padding-top: 12px;
+  padding-top: 6px;
   border-top: 1px solid var(--board-border-subtle);
 }
-.board-y-fields label,
 .board-inspector .board-column-option,
 .board-chart-settings label:has(input[type="checkbox"]) {
   flex-direction: row;
@@ -988,67 +1091,33 @@
   gap: 10px;
   min-width: 0;
 }
-.board-legend-picker {
-  display: grid;
-  gap: 6px;
-  color: var(--board-muted);
-  font-size: 13px;
-}
-.board-legend-positions {
-  display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
+:is(.board-workspace, .md-result-settings) .board-legend-trigger {
   gap: 4px;
+  padding: 2px 6px;
+  color: var(--board-accent);
 }
-.board-legend-positions .board-legend-option {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  aspect-ratio: 1;
-  min-width: 0;
-  border: 1px solid var(--board-border);
-  border-radius: 3px;
-  background: var(--board-bg);
-  cursor: pointer;
+.board-legend-menu {
+  max-height: min(320px, var(--radix-dropdown-menu-content-available-height));
+  overflow: auto;
+  overscroll-behavior: contain;
 }
-.board-legend-option > input {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  margin: 0;
-  opacity: 0;
-  cursor: inherit;
+.board-legend-menu .board-legend-option {
+  min-height: 30px;
+  padding: 3px 8px;
+  border: 1px solid transparent;
 }
-.board-legend-option > svg {
-  width: 24px;
-  max-width: 100%;
-  height: auto;
-  pointer-events: none;
+.board-legend-option[data-state="checked"] {
+  border-color: var(--accent);
+}
+.board-legend-glyph {
+  flex: none;
 }
 .board-legend-dot {
-  stroke: var(--board-muted);
-  stroke-width: 1;
-  opacity: 0.65;
+  fill: currentColor;
+  opacity: 0.32;
 }
 .board-legend-dot-active {
-  stroke: var(--board-accent);
-  fill: var(--board-accent);
-}
-.board-legend-option:has(input:checked) {
-  border-color: var(--board-accent);
-  background: var(--board-hover);
-}
-.board-legend-option:has(input:focus-visible) {
-  outline: 2px solid var(--board-accent);
-  outline-offset: -1px;
-}
-.board-legend-option:has(input:enabled):hover {
-  border-color: var(--board-accent);
-}
-.board-legend-option:has(input:disabled) {
-  opacity: 0.4;
-  cursor: default;
+  fill: currentColor;
 }
 .board-chart-colors {
   padding-top: 12px;

@@ -1,5 +1,5 @@
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import { CaretDown, Check } from "@phosphor-icons/react";
+import { CaretDown, ChartBarHorizontal, Check } from "@phosphor-icons/react";
 import type { ChartSpec, Column } from "../../shared/types";
 import { isNumericColumn } from "../../shared/column-types";
 
@@ -236,6 +236,23 @@ export default function ChartTypePicker({
           </DropdownMenu.Content>
         </DropdownMenu.Portal>
       </DropdownMenu.Root>
+      {value === "bar" && (
+        <label className="board-chart-orientation" title="Горизонтально">
+          <input
+            type="checkbox"
+            aria-label="Горизонтально"
+            checked={horizontal}
+            disabled={disabled}
+            onChange={(event) =>
+              onChange({
+                ...spec,
+                orientation: event.target.checked ? "horizontal" : "vertical",
+              })
+            }
+          />
+          <ChartBarHorizontal size={17} aria-hidden="true" />
+        </label>
+      )}
     </div>
   );
 }

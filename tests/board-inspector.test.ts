@@ -196,9 +196,10 @@ describe("board inspector settings integration", () => {
     const label = [...container.querySelectorAll("label")].find(
       (item) => item.textContent?.trim() === text,
     );
-    const found = label?.querySelector<HTMLInputElement>(
-      'input[type="checkbox"]',
-    );
+    const found =
+      container.querySelector<HTMLInputElement>(
+        `input[type="checkbox"][aria-label="${text}"]`,
+      ) ?? label?.querySelector<HTMLInputElement>('input[type="checkbox"]');
     expect(found, `checkbox ${text}`).toBeDefined();
     return found!;
   }
@@ -307,6 +308,25 @@ describe("board inspector settings integration", () => {
   });
   async function click(element: HTMLElement) {
     await act(async () => element.click());
+  }
+  function axis(name: "Ось X" | "Ось Y") {
+    const summary = container.querySelector<HTMLElement>(
+      `summary[aria-label="${name}"]`,
+    );
+    expect(summary, name).not.toBeNull();
+    return summary!.closest("details")!;
+  }
+  async function openAxis(name: "Ось X" | "Ось Y") {
+    const section = axis(name);
+    if (!section.open) await click(section.querySelector("summary")!);
+  }
+  async function press(element: HTMLElement, key: string) {
+    await act(async () => {
+      element.focus();
+      element.dispatchEvent(
+        new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+      );
+    });
   }
   function select(label: string) {
     const found = container.querySelector<HTMLButtonElement>(
@@ -515,8 +535,12 @@ describe("board inspector settings integration", () => {
 
   it("shows chart settings exclusively for a graph block", async () => {
     await render(fixture());
-    expect(container.querySelector('[aria-label="Ось X"]')).not.toBeNull();
-    expect(checkbox("Выручка").checked).toBe(true);
+    expect(axis("Ось X").querySelector("summary")?.textContent).toContain(
+      "Месяц",
+    );
+    expect(axis("Ось Y").querySelector("summary")?.textContent).toContain(
+      "Выручка",
+    );
     expect(
       container.querySelector('[aria-label="Раздел настроек таблицы"]'),
     ).toBeNull();
@@ -536,7 +560,7 @@ describe("board inspector settings integration", () => {
     },
   );
 
-  it("groups source and chart appearance behind disclosures without changing data", async () => {
+  it("groups source, axes and chart appearance behind disclosures without changing data", async () => {
     const node = fixture();
     node.data.source = result.source;
     await render(node);
@@ -553,10 +577,14 @@ describe("board inspector settings integration", () => {
     expect(source?.querySelector("button")?.textContent?.trim()).toBe(
       "Открыть SQL",
     );
-    expect(appearance?.querySelector('[aria-label="Числа"]')).not.toBeNull();
-    expect(
-      container.querySelector('[aria-label="Ось X"]')?.closest("details"),
-    ).toBeNull();
+    expect(axis("Ось X").open).toBe(false);
+    expect(axis("Ось Y").open).toBe(false);
+    expect(axis("Ось Y").querySelector('[aria-label="Числа"]')).not.toBeNull();
+    await openAxis("Ось X");
+    expect(axis("Ось X").open).toBe(true);
+    expect(axis("Ось Y").open).toBe(false);
+    await openAxis("Ось Y");
+    expect(axis("Ось Y").open).toBe(true);
     await click(source!.querySelector("summary")!);
     await click(appearance!.querySelector("summary")!);
     expect(source?.open).toBe(true);
@@ -699,14 +727,41 @@ describe("board inspector settings integration", () => {
   it("edits the graph while preserving the independent table configuration", async () => {
     const node = fixture();
     await render(node);
-    await click(checkbox("Выручка"));
-    expect(current.data.chart).toEqual({ ...node.data.chart, y: [] });
+    await openAxis("Ось X");
+    await choose("Ось X", "Выручка");
+    expect(current.data.chart?.x).toBe("revenue");
+    expect(axis("Ось X").querySelector("summary")?.textContent).toContain(
+      "Выручка",
+    );
+    await openAxis("Ось Y");
+    const picker = axis("Ось Y").querySelector<HTMLButtonElement>(
+      'button[aria-label="Столбцы Y"]',
+    )!;
+    const metric = () =>
+      [
+        ...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]'),
+      ].find((option) => option.textContent?.trim() === "Выручка")!;
+    await press(picker, "ArrowDown");
+    await press(metric(), "Enter");
+    expect(current.data.chart).toEqual({
+      ...node.data.chart,
+      x: "revenue",
+      y: [],
+    });
     expect(current.data.table).toBe(table);
-    await click(checkbox("Выручка"));
+    await press(metric(), "Enter");
+    await press(metric(), "Escape");
     await click(checkbox("Легенда"));
-    expect(current.data.chart).toEqual({ ...node.data.chart, legend: false });
+    expect(current.data.chart).toEqual({
+      ...node.data.chart,
+      x: "revenue",
+      legend: false,
+    });
     expect(current.data.table).toBe(table);
     expect(current.data.visibleColumns).toEqual(["month"]);
+    await click(button("Таблица"));
+    await click(button("График"));
+    expect(select("Ось X").textContent).toBe("Выручка");
     expect(uncaught).toEqual([]);
   });
 
@@ -1069,16 +1124,16 @@ describe("board inspector settings integration", () => {
       orientation: "horizontal",
     });
     expect(current.data.table).toBe(table);
-    expect(container.querySelector('[aria-label="Ось Y"]')?.textContent).toBe(
-      "Месяц",
-    );
+    expect(select("Ось Y").textContent).toBe("Месяц");
     expect(container.querySelector('[aria-label="Порядок Y"]')).not.toBeNull();
     expect(
       container.querySelector(
         '[aria-label="Тип графика: Горизонтальные столбцы"]',
       ),
     ).not.toBeNull();
-    expect(checkbox("Выручка").checked).toBe(true);
+    expect(axis("Ось X").querySelector("summary")?.textContent).toContain(
+      "Выручка",
+    );
     await click(button("Таблица"));
     await click(button("График"));
     expect(checkbox("Горизонтально").checked).toBe(true);
@@ -1087,9 +1142,7 @@ describe("board inspector settings integration", () => {
       ...node.data.chart,
       orientation: "vertical",
     });
-    expect(container.querySelector('[aria-label="Ось X"]')?.textContent).toBe(
-      "Месяц",
-    );
+    expect(select("Ось X").textContent).toBe("Месяц");
     expect(uncaught).toEqual([]);
   });
 
@@ -1116,7 +1169,11 @@ describe("board inspector settings integration", () => {
         orientation: "horizontal",
       };
       await render(node);
-      expect(container.textContent).not.toContain("Горизонтально");
+      expect(
+        container.querySelector(
+          'input[type="checkbox"][aria-label="Горизонтально"]',
+        ),
+      ).toBeNull();
       expect(current.data.chart).toBe(node.data.chart);
     },
   );
@@ -1143,6 +1200,15 @@ describe("board inspector settings integration", () => {
     }
   });
 
+  const legendPlacement = () =>
+    container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Положение легенды"]',
+    );
+  const bottomRightLegend = () =>
+    [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+    ].find((option) => option.textContent?.trim() === "Снизу справа");
+
   it("restores legend placement after hiding the legend and switching views", async () => {
     const node = fixture();
     node.data.chart = {
@@ -1151,25 +1217,23 @@ describe("board inspector settings integration", () => {
       legendAlign: "end",
     };
     await render(node);
-    const placement = () =>
-      container.querySelector('[aria-label="Положение легенды"]');
-    const bottomRight = () =>
-      placement()?.querySelector<HTMLInputElement>(
-        'input[type="radio"][aria-label="Снизу справа"]',
-      );
-    expect(bottomRight()?.checked).toBe(true);
+    expect(legendPlacement()?.getAttribute("aria-expanded")).toBe("false");
+    await press(legendPlacement()!, "ArrowDown");
+    expect(bottomRightLegend()?.getAttribute("aria-checked")).toBe("true");
     expect(changes).toEqual([]);
+    await press(bottomRightLegend()!, "Escape");
     await click(checkbox("Легенда"));
-    expect(placement()).toBeNull();
+    expect(legendPlacement()).toBeNull();
     expect(current.data.chart).toEqual({ ...node.data.chart, legend: false });
     await click(button("Таблица"));
     await click(button("График"));
     await click(checkbox("Легенда"));
-    expect(bottomRight()?.checked).toBe(true);
+    await press(legendPlacement()!, "ArrowDown");
+    expect(bottomRightLegend()?.getAttribute("aria-checked")).toBe("true");
     expect(current.data.chart).toEqual(node.data.chart);
     // A legacy vertical corner stays untouched until the user explicitly picks
     // its visually equivalent horizontal position, even if already selected.
-    await click(bottomRight()!);
+    await press(bottomRightLegend()!, "Enter");
     expect(current.data.chart).toEqual({
       ...node.data.chart,
       legendPosition: "bottom",
@@ -1246,11 +1310,9 @@ describe("board inspector settings integration", () => {
       await chooseChartType("Линии");
       expect(checkbox("Легенда").checked).toBe(legend);
       if (!legend) await click(checkbox("Легенда"));
-      expect(
-        container.querySelector<HTMLInputElement>(
-          'input[type="radio"][aria-label="Снизу справа"]',
-        )?.checked,
-      ).toBe(true);
+      await press(legendPlacement()!, "ArrowDown");
+      expect(bottomRightLegend()?.getAttribute("aria-checked")).toBe("true");
+      await press(bottomRightLegend()!, "Escape");
     },
   );
 
@@ -1264,6 +1326,7 @@ describe("board inspector settings integration", () => {
     };
     await render(node);
     await chooseChartType("Гистограмма");
+    await openAxis("Ось X");
     expect(current.data.chart).toEqual({
       ...node.data.chart,
       kind: "histogram",
@@ -1273,7 +1336,10 @@ describe("board inspector settings integration", () => {
     expect(select("Числовой столбец").textContent).toContain("Выручка");
     expect(container.querySelector('[aria-label="Порядок X"]')).toBeNull();
     expect(container.querySelector('[aria-label="Тип данных X"]')).toBeNull();
-    expect(container.querySelector(".board-y-fields")).toBeNull();
+    expect(axis("Ось Y").textContent).toContain("Частота");
+    expect(
+      axis("Ось Y").querySelector('button[aria-label="Столбцы Y"]'),
+    ).toBeNull();
     const bins = container.querySelector<HTMLInputElement>(
       '.board-chart-settings input[type="number"]',
     )!;
@@ -1364,10 +1430,12 @@ describe("board inspector settings integration", () => {
     };
     await render(node);
     const label = "Вид метрики · Выручка";
+    await openAxis("Ось Y");
     expect(select(label).textContent).toBe("Столбцы");
     await choose(label, "Область");
     await click(button("Таблица"));
     await click(button("График"));
+    await openAxis("Ось Y");
     expect(select(label).textContent).toBe("Область");
     expect(current.data.chart).toEqual({
       ...node.data.chart,
@@ -1459,13 +1527,9 @@ describe("board inspector settings integration", () => {
           ?.readOnly,
       ).toBe(true);
       if (view === "chart") {
-        expect(
-          container.querySelector('[aria-label="Ось X"]')?.matches(":disabled"),
-        ).toBe(true);
+        expect(select("Ось X").matches(":disabled")).toBe(true);
         expect(checkbox("Легенда").matches(":disabled")).toBe(true);
-        const legendPosition = container.querySelector<HTMLInputElement>(
-          'input[type="radio"][aria-label="Снизу справа"]',
-        );
+        const legendPosition = legendPlacement();
         expect(legendPosition?.matches(":disabled")).toBe(true);
         await click(legendPosition!);
         await click(checkbox("Легенда"));

@@ -52,6 +52,17 @@ const initial: ChartSpec = {
   y: ["value"],
   legend: true,
 };
+const wideResult: ResultSet = {
+  ...result,
+  columns: [
+    ...result.columns,
+    ...Array.from({ length: 30 }, (_, index) => ({
+      id: `metric_${index + 1}`,
+      name: `Метрика ${index + 1}`,
+      type: "Int64",
+    })),
+  ],
+};
 describe("chart appearance controls", () => {
   let root: Root;
   let host: HTMLDivElement;
@@ -124,6 +135,125 @@ describe("chart appearance controls", () => {
   }
   const openColors = () => openSection("Стили серий");
   const openRules = () => openSection("Условное оформление");
+  async function openAxis(name: "Ось X" | "Ось Y") {
+    const summary = host.querySelector<HTMLElement>(
+      `summary[aria-label="${name}"]`,
+    );
+    expect(summary, name).not.toBeNull();
+    if (!summary!.closest("details")!.open)
+      await act(async () => summary!.click());
+  }
+  async function keydown(element: HTMLElement, key: string) {
+    await act(async () => {
+      element.focus();
+      element.dispatchEvent(
+        new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+      );
+    });
+  }
+  function metricOption(name: string) {
+    return [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]'),
+    ].find((option) => option.textContent?.trim() === name);
+  }
+
+  it("chooses multiple metrics from a compact picker and restores the saved selection", async () => {
+    await render(initial, false, wideResult);
+    await openAxis("Ось Y");
+    const picker = control<HTMLButtonElement>("Столбцы Y");
+    expect(picker.getAttribute("aria-expanded")).toBe("false");
+    expect(picker.textContent).toContain("Выручка");
+    expect(metricOption("Метрика 30")).toBeUndefined();
+    await keydown(picker, "ArrowDown");
+    expect(picker.getAttribute("aria-expanded")).toBe("true");
+    expect(metricOption("Метрика 30")?.getAttribute("aria-checked")).toBe(
+      "false",
+    );
+    expect(metricOption("Регион")).toBeUndefined();
+    await keydown(metricOption("Метрика 30")!, "Enter");
+    await keydown(metricOption("Метрика 29")!, "Enter");
+    expect(current.y).toEqual(["value", "metric_30", "metric_29"]);
+    expect(
+      document.getElementById(picker.getAttribute("aria-describedby")!)
+        ?.textContent,
+    ).toBe("Выручка, Метрика 30, Метрика 29");
+    expect(metricOption("Метрика 30")?.getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    await keydown(metricOption("Метрика 29")!, "Escape");
+    expect(picker.getAttribute("aria-expanded")).toBe("false");
+    await vi.waitFor(() => expect(document.activeElement).toBe(picker));
+
+    await render(chartSpecSchema.parse(current), false, wideResult);
+    await openAxis("Ось Y");
+    await keydown(control("Столбцы Y"), "ArrowDown");
+    expect(metricOption("Метрика 29")?.getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    expect(metricOption("Метрика 30")?.getAttribute("aria-checked")).toBe(
+      "true",
+    );
+  });
+
+  it("allows replacing a selected metric when the chart is at its metric limit", async () => {
+    const selected = Array.from(
+      { length: 20 },
+      (_, index) => `metric_${index + 1}`,
+    );
+    await render({ ...initial, y: selected }, false, wideResult);
+    await openAxis("Ось Y");
+    await keydown(control("Столбцы Y"), "ArrowDown");
+    expect(metricOption("Метрика 21")?.getAttribute("aria-disabled")).toBe(
+      "true",
+    );
+    await act(async () => metricOption("Метрика 21")!.click());
+    expect(current.y).toEqual(selected);
+    await keydown(metricOption("Метрика 20")!, "Enter");
+    expect(metricOption("Метрика 21")?.hasAttribute("aria-disabled")).toBe(
+      false,
+    );
+    await keydown(metricOption("Метрика 21")!, "Enter");
+    expect(current.y).toEqual([...selected.slice(0, -1), "metric_21"]);
+  });
+
+  it("edits either composed metric from a single style control", async () => {
+    await render(
+      { ...initial, kind: "composed", y: ["value", "metric_30"] },
+      false,
+      wideResult,
+    );
+    await openAxis("Ось Y");
+    await change("Вид метрики · Выручка", "line");
+    await change("Метрика для оформления", "metric_30");
+    expect(
+      host.querySelectorAll('select[aria-label^="Вид метрики ·"]'),
+    ).toHaveLength(1);
+    await change("Вид метрики · Метрика 30", "area");
+    expect(current.metricStyles).toEqual({ value: "line", metric_30: "area" });
+    await change("Метрика для оформления", "value");
+    expect(control<HTMLSelectElement>("Вид метрики · Выручка").value).toBe(
+      "line",
+    );
+  });
+
+  it.each([
+    { spec: initial, text: "До 5 000 точек" },
+    {
+      spec: { kind: "histogram", x: "value", y: [], legend: false },
+      text: "До 50 000 исходных строк",
+    },
+  ] satisfies { spec: ChartSpec; text: string }[])(
+    "shows the data limit on focus for $spec.kind charts",
+    async ({ spec, text }) => {
+      await render(spec);
+      expect(host.textContent).not.toContain(text);
+      const hint = control<HTMLButtonElement>("О данных графика");
+      await act(async () => hint.focus());
+      expect(document.querySelector('[role="tooltip"]')?.textContent).toContain(
+        text,
+      );
+    },
+  );
 
   it("edits and clears individual series properties while keeping other styles and legacy colors", async () => {
     const key = '["value",null,null]';
@@ -274,6 +404,9 @@ describe("chart appearance controls", () => {
   });
   it("keeps old defaults and independently changes axes, grid and labels", async () => {
     await render();
+    await openAxis("Ось X");
+    await openAxis("Ось Y");
+    await openSection("Оформление");
     for (const name of ["Показывать ось X", "Показывать ось Y", "Сетка"])
       expect(control<HTMLInputElement>(name).checked).toBe(true);
     expect(control<HTMLInputElement>("Подписи значений").checked).toBe(false);
@@ -469,6 +602,7 @@ describe("chart appearance controls", () => {
     await render({ ...initial, series: "group" });
     await openColors();
     expect(host.textContent).toContain("Не удалось загрузить серии");
+    await openAxis("Ось Y");
     await click("Показывать ось Y");
     expect(current.showYAxis).toBe(false);
     const retry = [...host.querySelectorAll("button")].find(
@@ -480,10 +614,12 @@ describe("chart appearance controls", () => {
   it("disables all appearance editors in read-only mode", async () => {
     await render(initial, true);
     await openColors();
+    const hint = control<HTMLButtonElement>("О данных графика");
+    expect(hint.matches(":disabled")).toBe(false);
     for (const el of host.querySelectorAll<
       HTMLInputElement | HTMLSelectElement | HTMLButtonElement
     >("input, select, button"))
-      expect(el.matches(":disabled")).toBe(true);
+      if (el !== hint) expect(el.matches(":disabled")).toBe(true);
     expect(current).toEqual(initial);
   });
   it("can switch off breakdown after a failed load and edit metric colors", async () => {

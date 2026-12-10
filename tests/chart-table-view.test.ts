@@ -226,11 +226,11 @@ it("charts categorical events as row counts without a numeric source column", as
     ]),
   );
   expect(pointValues()).toEqual([2, 1]);
-  expect(host.querySelector(".board-y-fields")?.textContent).toContain(
-    "Количество строк",
-  );
   expect(
-    host.querySelector<HTMLSelectElement>('[aria-label="Ось X"]')?.value,
+    host.querySelector('summary[aria-label="Ось Y"]')?.textContent,
+  ).toContain("Количество строк");
+  expect(
+    host.querySelector<HTMLSelectElement>('select[aria-label="Ось X"]')?.value,
   ).toBe("category");
   expect(host.querySelector("[role=alert]")).toBeNull();
 });
@@ -280,7 +280,7 @@ it("plots all evaluated rows and offers the same edited fields in chart settings
   );
   expect(pointValues()).toEqual([40, 60]);
   expect(
-    host.querySelector<HTMLElement>('[aria-label="Ось X"]')?.textContent,
+    host.querySelector('select[aria-label="Ось X"]')?.textContent,
   ).toContain("Двойные продажи");
   expect(
     vi.mocked(evaluateVisualTable).mock.calls.map(([page]) => page.offset),
@@ -658,7 +658,9 @@ it("uses the reshaped schema and renamed fields in chart settings", async () => 
       }),
     ),
   );
-  const x = host.querySelector<HTMLSelectElement>('[aria-label="Ось X"]')!;
+  const x = host.querySelector<HTMLSelectElement>(
+    'select[aria-label="Ось X"]',
+  )!;
   expect([...x.options].map((o) => o.textContent)).toEqual([
     "Место",
     "Месяц",
