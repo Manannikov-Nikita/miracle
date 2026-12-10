@@ -362,7 +362,7 @@ aside.sql-column-inline-editor .sql-column-heading-buttons button {
 }
 aside.sql-column-inline-editor .sql-column-function-trigger {
   display: grid;
-  place-items: center;
+  place-content: center;
   height: 34px;
   padding: 0;
   border: 0;
