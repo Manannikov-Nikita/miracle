@@ -93,14 +93,8 @@ interface DirectoryProps {
 }
 
 export function JupyterDirectory(props: DirectoryProps) {
-  const { workspaceId, onListed, mount } = props;
+  const { workspaceId, onListed, directoryPath = "" } = props;
   const id = props.workspace.connection?.id;
-  const mountKey = JSON.stringify([workspaceId, id, mount?.path]);
-  const [missingMount, setMissingMount] = useState<string>();
-  const [serverRootView, setServerRootView] = useState<string>();
-  const tryRoot = useCallback(() => setMissingMount(mountKey), [mountKey]);
-  const directoryPath = props.directoryPath ??
-    (missingMount === mountKey ? "" : mount?.path ?? "");
   const listings = useMemo<JupyterDirectoryCache>(
     () => props.listingCache ?? new Map(),
     [props.listingCache, workspaceId, id],
@@ -111,7 +105,6 @@ export function JupyterDirectory(props: DirectoryProps) {
   );
   function refresh(directory?: string) {
     if (directory === undefined) {
-      setMissingMount(undefined);
       setTreeRevision((previous) => previous + 1);
     } else {
       setDirectoryRevisions((current) =>
@@ -136,49 +129,17 @@ export function JupyterDirectory(props: DirectoryProps) {
     [id, onListed],
   );
   useEffect(() => {
-    const entries = listings.get(directoryPath)?.entries;
-    if (entries || !mount?.nested) reportListing(directoryPath, entries ?? []);
-  }, [directoryPath, listings, reportListing, mount?.nested]);
-  const canBrowseServerRoot = !!(id && mount && !mount.nested && directoryPath && !props.filter.trim());
-  const serverRootOpen = canBrowseServerRoot && serverRootView === mountKey;
-  const branchProps = {
-    ...props, listingCache: listings, reportListing, refresh,
-    revisionFor: (path: string) => treeRevision + (directoryRevisions.get(path) ?? 0),
-  };
+    reportListing(directoryPath, listings.get(directoryPath)?.entries ?? []);
+  }, [directoryPath, listings, reportListing]);
   return (
-    <>
-      <DirectoryBranch
-        key={JSON.stringify([workspaceId, id, directoryPath])}
-        {...branchProps}
-        directoryPath={directoryPath}
-        nested={mount?.nested}
-        onMissing={mount && !mount.nested && directoryPath === mount.path ? tryRoot : undefined}
-        serverRootOpen={serverRootOpen}
-        onToggleServerRoot={canBrowseServerRoot
-          ? () => setServerRootView(serverRootOpen ? undefined : mountKey)
-          : undefined}
-      />
-      {serverRootOpen && (
-        <div className="jupyter-directory" role="none">
-          <div className="jupyter-directory-entry">
-            <button type="button" className="project-file-row" role="treeitem"
-              aria-level={props.level ?? 1}
-              aria-expanded="true"
-              style={{ paddingLeft: 12 + ((props.level ?? 1) - 1) * 14 }}
-              onClick={() => setServerRootView(undefined)}
-            >
-              <CaretRight size={12} style={{ transform: "rotate(90deg)" }} />
-              <Folder size={15} />
-              <span className="project-file-name">Корень Jupyter</span>
-            </button>
-          </div>
-          <div role="group">
-            <DirectoryBranch {...branchProps} mount={undefined} directoryPath=""
-              level={(props.level ?? 1) + 1} nested />
-          </div>
-        </div>
-      )}
-    </>
+    <DirectoryBranch
+      key={JSON.stringify([workspaceId, id, directoryPath])}
+      {...props}
+      listingCache={listings}
+      reportListing={reportListing}
+      refresh={refresh}
+      revisionFor={(path) => treeRevision + (directoryRevisions.get(path) ?? 0)}
+    />
   );
 }
 
@@ -187,9 +148,6 @@ function DirectoryBranch(
     listingCache: JupyterDirectoryCache;
     reportListing: (path: string, entries?: JupyterEntry[]) => void;
     nested?: boolean;
-    onMissing?: () => void;
-    serverRootOpen?: boolean;
-    onToggleServerRoot?: () => void;
     refresh: (directory?: string) => void;
     revisionFor: (path: string) => number;
   },
@@ -215,9 +173,6 @@ function DirectoryBranch(
     listingCache,
     nested,
     mount,
-    onMissing,
-    serverRootOpen,
-    onToggleServerRoot,
   } = props;
   const [expandedFolders, setExpandedFolders] = useState<ReadonlySet<string>>(
     () => listingCache.get(path)?.expanded ?? new Set(),
@@ -313,17 +268,9 @@ function DirectoryBranch(
         // The SSH proxy maps a denied Jupyter request to HTTP 422.
         if (status === 401 || status === 403 || status === 404 || status === 422) {
           forgetDirectory(listingCache, path);
-          if (!mount?.nested) reportListing(path);
+          reportListing(path);
           setEntries(undefined);
           setExpandedFolders(new Set());
-        }
-        if (status === 404 && onMissing) {
-          onMissing();
-          return;
-        }
-        if (status === 404 && mount?.nested) {
-          setStatus("ready");
-          return;
         }
         setError(e instanceof Error ? e.message : String(e));
         setStatus("error");
@@ -333,15 +280,11 @@ function DirectoryBranch(
       listing.onRename?.delete(receiveRename);
       controller.abort();
     };
-  }, [id, path, revision, workspace.revision, reportListing, listingCache, onMissing, mount?.nested]);
+  }, [id, path, revision, workspace.revision, reportListing, listingCache]);
 
   const search = filter.trim();
   const query = search.toLowerCase();
-  const shown =
-    entries?.filter((entry) =>
-      !mount?.localPaths?.has(entry.path) &&
-      entry.name.toLowerCase().includes(query),
-    ) ?? [];
+  const shown = entries?.filter((entry) => entry.name.toLowerCase().includes(query)) ?? [];
   const searchStatus = !id ? "disconnected" : status !== "ready" ? status
     : shown.length ? "matches" : "empty";
   useLayoutEffect(() => {
@@ -400,7 +343,7 @@ function DirectoryBranch(
       setDisconnecting(false);
     }
   }
-  const actions = (mount || !path) && !nested && !search && (
+  const actions = !path && !nested && !search && (
     connection ? (
       <>
         <DropdownMenu.Root>
@@ -433,12 +376,6 @@ function DirectoryBranch(
             <DropdownMenu.Portal>
               <DropdownMenu.Content className="dropdown-menu project-context-menu"
                 align="end" sideOffset={4} collisionPadding={8}>
-                {onToggleServerRoot && (
-                  <DropdownMenu.Item onSelect={onToggleServerRoot}>
-                    <Folder size={16} />
-                    {serverRootOpen ? "Скрыть корень Jupyter" : "Показать корень Jupyter"}
-                  </DropdownMenu.Item>
-                )}
                 <DropdownMenu.Item disabled={status === "loading"} onSelect={() => refresh()}>
                   <ArrowClockwise size={16} /> Обновить каталог
                 </DropdownMenu.Item>
@@ -503,7 +440,7 @@ function DirectoryBranch(
               {workspace.error}
             </p>
           )}
-          {status === "ready" && !search && entries && !shown.length && !mount?.localPaths?.size && (
+          {status === "ready" && !search && entries && !shown.length && (
             <p className="jupyter-tree-note">
               Пустая папка
             </p>
@@ -673,8 +610,6 @@ function DirectoryBranch(
                     <DirectoryBranch
                       {...props}
                       nested
-                      mount={undefined}
-                      onMissing={undefined}
                       directoryPath={entry.path}
                       level={level + 1}
                     />
@@ -772,9 +707,7 @@ function JupyterNameDialog({
       }}
       dismissible={!busy}
       title="Новый файл Jupyter"
-      description={
-        directory ? `Папка ${directory}/` : "Корень каталога Jupyter"
-      }
+      description={directory ? `Папка ${directory}/` : undefined}
     >
       <form
         onSubmit={async (event) => {

@@ -84,10 +84,7 @@ export interface ProjectFileTreeView {
 }
 export type RemoteFileSearchStatus = "loading" | "matches" | "empty" | "error" | "disconnected";
 export interface RemoteFileMount {
-  path: string;
-  nested?: boolean;
-  actionsTarget?: HTMLElement | null;
-  localPaths?: ReadonlySet<string>;
+  actionsTarget: HTMLElement | null;
 }
 export type RemoteFileTreeRenderer = (
   filter: string,
@@ -1308,6 +1305,9 @@ export default function ProjectFileTree({
             <small>{path.slice(0, path.lastIndexOf("/"))}</small>
           )}
         </span>
+        {remoteConnected && notebookFolder && within(path, notebookFolder) && (
+          <span className="project-file-origin">Проект</span>
+        )}
         <AgentWorkIndicator compact work={work} />
         {opening === path && (
           <span className="project-file-loading" aria-hidden="true">
@@ -1349,6 +1349,9 @@ export default function ProjectFileTree({
             }
           />
         )}
+        {jupyterMount && remoteFiles?.(search, level, undefined, {
+          actionsTarget: notebookActionsTarget,
+        })}
         {localEntries?.map((entry) =>
           entry.kind === "file" ? (
             fileRow(
@@ -1442,6 +1445,9 @@ export default function ProjectFileTree({
                     <Folder size={15} aria-hidden="true" />
                   )}
                   <span className="project-file-name">{entry.name}</span>
+                  {connectedNotebookBranch && (
+                    <span className="project-file-origin">Проект</span>
+                  )}
                   {expanded.has(entry.path) &&
                     directories[entry.path]?.loading &&
                     !directories[entry.path]?.tree && (
@@ -1466,14 +1472,6 @@ export default function ProjectFileTree({
             </div>
           ),
         )}
-        {(jupyterMount || connectedNotebookBranch) && remoteFiles?.(search, level, undefined, {
-          path,
-          nested: !jupyterMount,
-          actionsTarget: jupyterMount ? notebookActionsTarget : undefined,
-          localPaths: remoteConnected && localEntries?.length
-            ? new Set(localEntries.map((entry) => entry.path))
-            : undefined,
-        })}
         {state?.tree &&
           !jupyterMount &&
           !connectedNotebookBranch &&
@@ -1589,13 +1587,7 @@ export default function ProjectFileTree({
                     Файлы не найдены
                   </p>
                 )}
-              {(rootTree || directories[""]?.error) && remoteFiles?.(
-                search, 1, reportRemoteSearch,
-                notebookFolder ? {
-                  path: notebookFolder,
-                  localPaths: new Set(searchFiles.filter((path) => path.startsWith(notebookFolder + "/"))),
-                } : undefined,
-              )}
+              {remoteFiles?.(search, 1, reportRemoteSearch)}
               {searchResult.truncated && (
                 <p className="project-tree-note">
                   Показана часть результатов. Уточните поиск.
