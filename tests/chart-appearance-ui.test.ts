@@ -473,10 +473,10 @@ describe("chart appearance controls", () => {
     await openSection("Оформление");
     for (const name of ["Показывать ось X", "Показывать ось Y", "Сетка"])
       expect(control<HTMLInputElement>(name).checked).toBe(true);
-    expect(control<HTMLInputElement>("Подписи значений").checked).toBe(false);
+    expect(control<HTMLInputElement>("Значения").checked).toBe(false);
     await click("Показывать ось X");
     await click("Сетка");
-    await click("Подписи значений");
+    await click("Значения");
     expect(current).toMatchObject({
       ...initial,
       showXAxis: false,
@@ -492,10 +492,10 @@ describe("chart appearance controls", () => {
     async (orientation) => {
       await render({ ...initial, orientation, stacked: true, series: "group" });
       expect(control<HTMLInputElement>("Итоги столбцов").checked).toBe(true);
-      expect(control<HTMLInputElement>("Подписи значений").checked).toBe(false);
+      expect(control<HTMLInputElement>("Значения").checked).toBe(false);
       await click("Итоги столбцов");
       expect(current.showTotals).toBe(false);
-      await click("Подписи значений");
+      await click("Значения");
       expect(current.showLabels).toBe(true);
       expect(control<HTMLInputElement>("Итоги столбцов").checked).toBe(false);
       await click("Итоги столбцов");

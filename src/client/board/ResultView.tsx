@@ -706,7 +706,7 @@ function ChartSettingsFields({
                 checked={spec.showLabels ?? false}
                 onChange={(event) => set({ showLabels: event.target.checked })}
               />
-              {sparkline ? "Последнее значение" : "Подписи значений"}
+              {sparkline ? "Последнее значение" : "Значения"}
             </label>
             {spec.kind === "bar" && spec.stacked && spec.series && (
               <label>
