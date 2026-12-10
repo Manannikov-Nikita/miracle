@@ -4,6 +4,7 @@ import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { chartSpecSchema } from "../src/shared/board-schema";
 import { ChartSettings } from "../src/client/board/ResultView";
+import { chartSeries } from "../src/client/board/model";
 import { api } from "../src/client/api";
 import type { ChartSpec, ResultSet } from "../src/shared/types";
 
@@ -215,6 +216,69 @@ describe("chart appearance controls", () => {
     await keydown(metricOption("Метрика 21")!, "Enter");
     expect(current.y).toEqual([...selected.slice(0, -1), "metric_21"]);
   });
+
+  it.each([
+    ["vertical", "Ось X", "Ось Y", "Столбцы Y"],
+    ["horizontal", "Ось Y", "Ось X", "Столбцы X"],
+  ] as const)(
+    "replaces a saved row count with DuckDB sales on %s bars",
+    async (orientation, categoryAxis, metricAxis, pickerName) => {
+      const source: ResultSet = {
+        ...result,
+        id: `sales-${orientation}`,
+        columns: [
+          { id: "month", name: "month", type: "VARCHAR" },
+          { id: "district", name: "district", type: "VARCHAR" },
+          { id: "sales", name: "sales", type: "HUGEINT" },
+        ],
+        source: {
+          connectionId: "connection",
+          sql: "select month, district, sales from sales_by_month",
+        },
+      };
+      const rows = [
+        ["2026-01", "North", "763486000"],
+        ["2026-02", "North", "287316000"],
+      ];
+      vi.mocked(api).mockResolvedValue({ result: source, rows });
+      const saved = chartSpecSchema.parse({
+        kind: "bar",
+        orientation,
+        x: "month",
+        y: [],
+        series: "district",
+        countRows: true,
+        legend: true,
+      });
+      await render(saved, false, source);
+      await openAxis(categoryAxis);
+      const category = host.querySelector<HTMLSelectElement>(
+        `select[aria-label="${categoryAxis}"]`,
+      );
+      expect(category?.value).toBe("month");
+      expect(category?.querySelector('option[value="sales"]')).toBeTruthy();
+      await openAxis(metricAxis);
+      expect(current.countRows).toBe(true);
+      expect(chartSeries(source.columns, rows, current)[0].data).toEqual([
+        ["2026-01", 1],
+        ["2026-02", 1],
+      ]);
+
+      await keydown(control(pickerName), "ArrowDown");
+      const sales = metricOption("sales");
+      expect(sales?.getAttribute("aria-checked")).toBe("false");
+      expect(metricOption("district")).toBeUndefined();
+      await keydown(sales!, "Enter");
+      const updated = chartSpecSchema.parse(current);
+      expect(updated.countRows).toBeUndefined();
+      expect(updated.x).toBe("month");
+      expect(updated.y).toEqual(["sales"]);
+      expect(chartSeries(source.columns, rows, updated)[0].data).toEqual([
+        ["2026-01", 763486000],
+        ["2026-02", 287316000],
+      ]);
+    },
+  );
 
   it("edits either composed metric from a single style control", async () => {
     await render(

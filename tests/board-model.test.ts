@@ -125,6 +125,22 @@ describe("full dataset chart safety", () => {
       }),
     ).toBe(true);
   });
+  it.each([
+    ["HUGEINT", true],
+    ["UHUGEINT", true],
+    ["UBIGINT", true],
+    ["UINTEGER", true],
+    ["USMALLINT", true],
+    ["UTINYINT", true],
+    ["FLOAT", true],
+    ["VARCHAR", false],
+    ["HUGEINT[]", false],
+    ["HUGEINT[2]", false],
+    ['STRUCT("value" HUGEINT)', false],
+    ["MAP(VARCHAR, HUGEINT)", false],
+  ])("classifies DuckDB type %s as numeric: %s", (type, numeric) => {
+    expect(isNumericColumn({ id: "x", name: "x", type })).toBe(numeric);
+  });
   it("rejects decimal underflow rather than displaying zero", () => {
     expect(() => chartNumber("1e-999", result.columns[1])).toThrow(/мало/);
   });
