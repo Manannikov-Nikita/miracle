@@ -138,6 +138,63 @@ it("scopes the apply shortcut to this formula editor and unregisters it when dis
   expect(dispose).toHaveBeenCalledOnce();
 });
 
+it("wraps a selection or the whole expression with a picked function", async () => {
+  await act(async () =>
+    root.render(
+      createElement(SqlTableColumnEditor, {
+        spec: table(),
+        onSave: vi.fn(),
+        onClose: vi.fn(),
+      }),
+    ),
+  );
+  const expression = "=2 + 3";
+  const fullRange = { getStartPosition: () => 0 };
+  const selection = { getStartPosition: () => 5, isEmpty: vi.fn(() => false) };
+  const model = {
+    getFullModelRange: () => fullRange,
+    getOffsetAt: (offset: number) => offset,
+    getPositionAt: (offset: number) => offset,
+    getValueInRange: (range: typeof fullRange) =>
+      expression.slice(range.getStartPosition()),
+  };
+  const instance = {
+    getModel: () => model,
+    getSelection: () => selection,
+    executeEdits: vi.fn(),
+    setPosition: vi.fn(),
+    pushUndoStop: vi.fn(),
+    focus: vi.fn(),
+    addAction: () => ({ dispose() {} }),
+    onDidDispose() {},
+  };
+  editorMount.mock.lastCall![0](instance, {
+    KeyMod: { CtrlCmd: 1 },
+    KeyCode: { Enter: 2 },
+  });
+  const picker = host.querySelector<HTMLSelectElement>(
+    '[aria-label="Выбрать функцию"]',
+  )!;
+  async function pick(name: string) {
+    await act(async () => {
+      picker.value = name;
+      picker.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  }
+  await pick("ABS");
+  expect(instance.executeEdits).toHaveBeenLastCalledWith(
+    "apply-table-function",
+    [{ range: selection, text: "ABS(3)" }],
+  );
+  selection.isEmpty.mockReturnValue(true);
+  await pick("SUM");
+  expect(instance.executeEdits).toHaveBeenLastCalledWith(
+    "apply-table-function",
+    [{ range: fullRange, text: "SUM(2 + 3)" }],
+  );
+  expect(instance.setPosition).toHaveBeenLastCalledWith(9);
+});
+
 it("keeps the draft when DuckDB rejects the expression and lets it be corrected", async () => {
   const save = vi.fn();
   evaluate.mockRejectedValueOnce(new Error("Неверный тип результата"));

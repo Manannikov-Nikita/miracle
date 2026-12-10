@@ -20,7 +20,7 @@ type Token = {
   end: number;
   quoted?: boolean;
 };
-const scalarFunctions = new Set([
+export const visualTableScalarFunctions = new Set([
   "abs",
   "round",
   "ceil",
@@ -159,7 +159,7 @@ export function parseVisualTableFormula(
       if (!token.quoted && take("(")) {
         const name = token.value.toLowerCase();
         if (
-          !scalarFunctions.has(name) &&
+          !visualTableScalarFunctions.has(name) &&
           !visualTableAggregateFunctions.has(name)
         )
           throw new Error(`Функция ${token.value} не поддерживается.`);

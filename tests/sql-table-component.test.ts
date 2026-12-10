@@ -150,11 +150,7 @@ it("puts compact table commands in the card menu and restores the card after exp
   ).toBeNull();
   expect(header.querySelector(".ag-header-cell-resize.nodrag")).not.toBeNull();
   expect(header.querySelector(".sql-table-column-sort.nodrag")).not.toBeNull();
-  expect(
-    host.querySelector(
-      ".sql-table-toolbar, .sql-table-add-row, .sql-table-add-column",
-    ),
-  ).toBeNull();
+  expect(host.querySelector(".sql-table-toolbar")).toBeNull();
   await openCardMenu();
   expect(menuItem("Настройки столбцов")).toBeDefined();
   expect(
@@ -185,6 +181,10 @@ it("puts compact table commands in the card menu and restores the card after exp
   expect(
     host.querySelector(".board-table-surface-expanded .sql-table-toolbar"),
   ).not.toBeNull();
+  expect(
+    button("Добавить столбец").closest(".sql-table-toolbar"),
+  ).not.toBeNull();
+  expect(button("Добавить строку").closest(".sql-table-footer")).not.toBeNull();
   await act(async () => button("Вернуться на доску").click());
   await vi.waitFor(() =>
     expect(document.activeElement).toBe(
@@ -260,6 +260,33 @@ it("adds a manual row and keeps table undo and redo scoped to that definition", 
   await act(async () => button("Повторить изменение таблицы").click());
   expect(current.rows).toHaveLength(before + 1);
 });
+it("keeps add controls outside the grid on a compact editable card", async () => {
+  await act(async () => root.render(createElement(Harness, { card: true })));
+  const addRow = button("Добавить строку");
+  const addColumn = button("Добавить столбец");
+  expect(addRow).toBeDefined();
+  expect(addColumn).toBeDefined();
+  for (const control of [addRow, addColumn]) {
+    expect(control.disabled).toBe(false);
+    expect(control.classList.contains("nodrag")).toBe(true);
+    expect(control.closest(".board-sql-table")).not.toBeNull();
+    expect(control.closest(".sql-table-grid, .sql-table-toolbar")).toBeNull();
+  }
+  const rows = current.rows!.length;
+  await act(async () => addRow.click());
+  expect(current.rows).toHaveLength(rows + 1);
+  await act(async () => addColumn.click());
+  const editor = host.querySelector(
+    '[role="dialog"][aria-label="Редактор столбца"]',
+  )!;
+  expect(editor).not.toBeNull();
+  const expression = editor.querySelector<HTMLTextAreaElement>(
+    '[aria-label="SQL-выражение столбца"]',
+  )!;
+  expect(expression).not.toBeNull();
+  expect(expression.value).toBe("");
+  expect(expression.form?.querySelector("input")?.value).toBe("Столбец 4");
+});
 it("saves fractional user resizes as whole pixels in one undo step", async () => {
   await act(async () => root.render(createElement(Harness, { card: true })));
   const api = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
@@ -302,15 +329,24 @@ it("saves fractional user resizes as whole pixels in one undo step", async () =>
   expect(api.getColumn(second.id)?.getFlex()).toBe(1);
   expect(host.querySelector(".sql-table-error")).toBeNull();
 });
-it("keeps the read-only table free of mutating controls", async () => {
-  await act(async () =>
-    root.render(createElement(Harness, { editable: false })),
-  );
-  expect(button("Добавить строку")).toBeUndefined();
-  expect(button("Добавить столбец")).toBeUndefined();
-  expect(button("Отменить изменение таблицы")).toBeUndefined();
-  expect(host.querySelector('[aria-label="Тип нового столбца"]')).toBeNull();
-});
+it.each([false, true])(
+  "keeps the read-only table free of mutating controls (card: %s)",
+  async (card) => {
+    await act(async () =>
+      root.render(
+        createElement(Harness, {
+          card,
+          editable: false,
+          initialSpec: sqlSpec(),
+        }),
+      ),
+    );
+    expect(button("Добавить строку")).toBeUndefined();
+    expect(button("Добавить столбец")).toBeUndefined();
+    expect(button("Отменить изменение таблицы")).toBeUndefined();
+    expect(host.querySelector("button[data-column-formula]")).toBeNull();
+  },
+);
 it("sorts a read-only SQL grid for the viewer without changing the board", async () => {
   await act(async () =>
     root.render(
@@ -456,14 +492,15 @@ it("keeps one column editor per board and preserves drafts when switching tables
   await act(async () =>
     grids[1].querySelector<HTMLButtonElement>(".sql-table-add-column")!.click(),
   );
-  expect(host.querySelectorAll('[aria-label="Редактор столбца"]')).toHaveLength(
-    1,
-  );
+  const editors = host.querySelectorAll('[aria-label="Редактор столбца"]');
+  expect(editors).toHaveLength(1);
+  expect(editors[0].getAttribute("role")).toBe("dialog");
   expect(
-    host.querySelector<HTMLInputElement>('[aria-label="Название столбца"]')!
+    editors[0].querySelector<HTMLInputElement>('[aria-label="Название столбца"]')!
       .value,
-  ).toBe(`Столбец ${tables[1].columns.length + 1}`);
+  ).toBe("Столбец 4");
   await act(async () => openFirst(0));
+  expect(host.querySelector('[role="dialog"]')).toBeNull();
   await act(async () =>
     grids[1]
       .querySelector<HTMLButtonElement>('[aria-label="Развернуть таблицу"]')!
@@ -523,6 +560,147 @@ const sqlSpec = (): VisualTableSpec => ({
   rows: [{ id: "manual", values: { price: "30" } }],
   edits: [],
 });
+it.each([false, true])(
+  "edits an existing formula from its header (expanded: %s)",
+  async (expanded) => {
+    const inspect = vi.fn();
+    await act(async () =>
+      root.render(
+        createElement(Harness, {
+          card: true,
+          initialSpec: sqlSpec(),
+          onInspectSettings: inspect,
+        }),
+      ),
+    );
+    if (expanded) {
+      await openCardMenu();
+      await act(async () => menuItem("Развернуть таблицу")!.click());
+    }
+    const formula = button("Формула столбца Итог");
+    expect(formula).toBeDefined();
+    expect(formula.textContent).toBe("ƒ");
+    expect(
+      formula.closest('[role="columnheader"]')?.getAttribute("col-id"),
+    ).toBe("total");
+    vi.spyOn(formula, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(140, 120, 24, 24),
+    );
+    formula.focus();
+    await act(async () => formula.click());
+    const popover = document.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="Редактор формулы"]',
+    )!;
+    expect(popover).not.toBeNull();
+    const placement = popover.closest<HTMLElement>(
+      ".sql-table-column-formula-popover",
+    )!;
+    expect(placement).not.toBeNull();
+    expect(placement.style.left).toBe("140px");
+    expect(placement.style.top).toBe("150px");
+    expect(formula.getAttribute("aria-expanded")).toBe("true");
+    expect(button("Формула столбца Цена").getAttribute("aria-expanded")).toBe(
+      "false",
+    );
+    expect(inspect).not.toHaveBeenCalled();
+    expect(popover.querySelector("h2")?.textContent).toBe("Итог");
+    const expression = popover.querySelector<HTMLTextAreaElement>(
+      '[aria-label="SQL-выражение столбца"]',
+    )!;
+    expect(expression.value).toBe("Цена * 2");
+    expect(expression.readOnly).toBe(false);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!
+        .set!.call(expression, "Цена * 3");
+      expression.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () =>
+      popover.querySelector<HTMLButtonElement>('[type="submit"]')!.click(),
+    );
+    expect(current.columns).toHaveLength(2);
+    expect(current.columns[1]).toMatchObject({
+      id: "total",
+      formula: "Цена * 3",
+    });
+    expect(
+      document.querySelector('[aria-label="Редактор формулы"]'),
+    ).toBeNull();
+  },
+);
+it("starts a new formula from the SQL source column without changing that column", async () => {
+  const spec = sqlSpec();
+  spec.columns[0].name = 'Цена "нетто"';
+  spec.columns[1].formula = '"Цена ""нетто""" * 2';
+  await act(async () =>
+    root.render(createElement(Harness, { initialSpec: spec })),
+  );
+  const formula = button('Формула столбца Цена "нетто"');
+  expect(formula).toBeDefined();
+  await act(async () => formula.click());
+  const popover = document.querySelector<HTMLElement>(
+    '[role="dialog"][aria-label="Редактор формулы"]',
+  )!;
+  expect(popover).not.toBeNull();
+  const expression = popover.querySelector<HTMLTextAreaElement>(
+    '[aria-label="SQL-выражение столбца"]',
+  )!;
+  expect(expression.value).toBe('"Цена ""нетто"""');
+  expect(expression.readOnly).toBe(false);
+  await act(async () =>
+    popover.querySelector<HTMLButtonElement>('[type="submit"]')!.click(),
+  );
+  expect(current.columns.slice(0, 2)).toEqual(spec.columns);
+  expect(current.columns[2]).toMatchObject({
+    name: 'Цена "нетто" (формула)',
+    type: "number",
+    formula: '"Цена ""нетто"""',
+  });
+});
+it.each(["Формула столбца Итог", "Добавить столбец"])(
+  "toggles the popover and keeps its draft after an outside click (%s)",
+  async (label) => {
+    await act(async () =>
+      root.render(createElement(Harness, { initialSpec: sqlSpec() })),
+    );
+    const trigger = button(label);
+    const dialog = () => host.querySelector('[role="dialog"]');
+    const expression = () =>
+      dialog()?.querySelector<HTMLTextAreaElement>(
+        '[aria-label="SQL-выражение столбца"]',
+      );
+    const pointerDown = (target: EventTarget) =>
+      target.dispatchEvent(
+        new MouseEvent("pointerdown", { bubbles: true, composed: true }),
+      );
+    const press = async () => {
+      await act(async () => {
+        pointerDown(trigger);
+        trigger.click();
+      });
+    };
+
+    await press();
+    const input = expression()!;
+    expect(input).toBeDefined();
+    await act(async () => {
+      pointerDown(input);
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!
+        .set!.call(input, "Цена * 4");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(expression()?.value).toBe("Цена * 4");
+    await press();
+    expect(dialog()).toBeNull();
+    await press();
+    expect(expression()?.value).toBe("Цена * 4");
+
+    await act(async () => pointerDown(host.querySelector(".board-workspace")!));
+    expect(dialog()).toBeNull();
+    await press();
+    expect(expression()?.value).toBe("Цена * 4");
+    expect(current.columns).toEqual(sqlSpec().columns);
+  },
+);
 it("shows only the error until a retry returns an empty result", async () => {
   const spec = { ...sqlSpec(), rows: [] };
   const retry = Promise.withResolvers<VisualTableResult>();

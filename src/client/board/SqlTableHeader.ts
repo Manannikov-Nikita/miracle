@@ -5,8 +5,11 @@ export type SqlTableHeaderOptions = {
   editable: boolean;
   sortable?: boolean;
   selected?: boolean;
+  formulaSelected?: boolean;
+  formulaDisabled?: boolean;
   direction?: "asc" | "desc";
   openEditor?: () => void;
+  openFormula?: (trigger: HTMLButtonElement) => void;
   sort: () => void;
   register?: (header: SqlTableHeader) => void;
   unregister?: (header: SqlTableHeader) => void;
@@ -18,6 +21,7 @@ export class SqlTableHeader {
   private element = document.createElement("div");
   private params!: HeaderParams;
   private name!: HTMLButtonElement | HTMLSpanElement;
+  private formula?: HTMLButtonElement;
   private sort?: HTMLButtonElement;
 
   init(params: HeaderParams) {
@@ -33,6 +37,19 @@ export class SqlTableHeader {
       this.name.addEventListener("click", () => this.params.openEditor?.());
     }
     title.append(this.name);
+    if (params.editable && params.openFormula) {
+      const formula = (this.formula = document.createElement("button"));
+      formula.type = "button";
+      formula.className = "sql-table-column-formula nodrag";
+      formula.dataset.columnFormula = params.definition.id;
+      formula.textContent = "ƒ";
+      formula.setAttribute("aria-haspopup", "dialog");
+      formula.addEventListener("click", (event) => {
+        event.stopPropagation();
+        this.params.openFormula?.(formula);
+      });
+      title.append(formula);
+    }
     if (params.sortable ?? params.editable) {
       // AG Grid places its resize target beside the custom header content.
       params.eGridHeader
@@ -67,6 +84,18 @@ export class SqlTableHeader {
         String(Boolean(this.params.selected)),
       );
     }
+    if (this.formula) {
+      const label = `Формула столбца ${column.name}`;
+      this.formula.setAttribute("aria-label", label);
+      this.formula.setAttribute(
+        "aria-expanded",
+        String(Boolean(this.params.formulaSelected)),
+      );
+      this.formula.disabled = Boolean(this.params.formulaDisabled);
+      this.formula.title = this.params.formulaDisabled
+        ? "Достигнут предел столбцов таблицы"
+        : label;
+    }
     if (this.sort) {
       this.params.eGridHeader.setAttribute(
         "aria-sort",
@@ -88,6 +117,21 @@ export class SqlTableHeader {
   getGui() {
     return this.element;
   }
+  handleKeyboard(event: KeyboardEvent) {
+    if (!this.formula) return false;
+    const buttons = Array.from(
+      this.element.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
+    );
+    const index = buttons.findIndex((button) => button === event.target);
+    if (event.key === "Tab") {
+      const next = buttons[index + (event.shiftKey ? -1 : 1)];
+      if (!next) return false;
+      event.preventDefault();
+      next.focus();
+      return true;
+    }
+    return index >= 0 && (event.key === "Enter" || event.key === " ");
+  }
   update(options: SqlTableHeaderOptions) {
     return this.refresh({ ...this.params, ...options });
   }
@@ -98,6 +142,7 @@ export class SqlTableHeader {
     if (
       params.definition.id !== this.params.definition.id ||
       params.editable !== this.params.editable ||
+      Boolean(params.openFormula) !== Boolean(this.params.openFormula) ||
       params.sortable !== this.params.sortable
     )
       return false;

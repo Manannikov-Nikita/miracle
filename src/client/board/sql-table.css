@@ -166,6 +166,22 @@
   font-size: 14px;
   color: var(--sql-table-muted);
 }
+.board-sql-table .sql-table-column-title > button.sql-table-column-formula {
+  width: 22px;
+  min-width: 22px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0;
+  color: var(--sql-table-muted);
+  font-size: 16px;
+  line-height: 1;
+}
+.board-sql-table
+  .sql-table-column-title
+  > button.sql-table-column-formula:is(:hover, [aria-expanded="true"]):enabled {
+  color: var(--sql-table-accent);
+  background: var(--sql-table-raised);
+}
 .sql-table-numeric {
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -291,39 +307,103 @@
   min-width: 0;
   min-height: 80px;
 }
-.board-workspace .board-sql-table button.sql-table-add-column {
-  width: 32px;
-  min-width: 32px;
-  align-items: flex-start;
-  padding-top: 10px;
-  border: 0;
-  border-left: 1px solid var(--sql-table-border);
-  border-radius: 0;
-  color: var(--sql-table-muted);
-  background: var(--sql-table-bg);
+/* In a card the React Flow node is the containing block, so the grid and
+   the card body can keep clipping their contents below the edge buttons. */
+.board-table-surface-anchor:not(.react-flow__node *):has(> .board-sql-table) {
+  position: relative;
 }
-.board-workspace .board-sql-table button.sql-table-add-row {
-  justify-content: flex-start;
-  min-height: 30px;
-  padding: 5px 10px;
-  border: 0;
-  border-top: 1px solid var(--sql-table-border);
-  border-radius: 0;
+.board-sql-table button.sql-table-edge-action.nodrag {
+  --sql-table-action-unit: var(--board-resize-unit, 1px);
+  --sql-table-action-size: calc(26 * var(--sql-table-action-unit));
+  /* The resize lines reach 10 screen pixels beyond the card. */
+  --sql-table-action-gap: calc(12 * var(--sql-table-action-unit));
+  width: var(--sql-table-action-size);
+  height: var(--sql-table-action-size);
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: var(--sql-table-action-unit) solid var(--sql-table-border);
+  border-radius: calc(5 * var(--sql-table-action-unit));
+  background: var(--sql-table-raised);
   color: var(--sql-table-muted);
-  font-size: 11px;
 }
-.board-workspace
+.board-sql-table:not(.sql-table-expanded) button.sql-table-edge-action {
+  position: absolute;
+  z-index: 3;
+  opacity: 0;
+  pointer-events: none;
+}
+.board-sql-table button.sql-table-edge-action:disabled {
+  --sql-table-action-opacity: 0.4;
+}
+.board-sql-table:is(:hover, :focus-within) button.sql-table-edge-action,
+.react-flow__node:is(:hover, :focus-within)
   .board-sql-table
-  button.sql-table-add-column:hover:not(:disabled),
-.board-workspace
+  button.sql-table-edge-action,
+.board-sql-table button.sql-table-edge-action:focus-visible {
+  opacity: var(--sql-table-action-opacity, 1);
+  pointer-events: auto;
+}
+.react-flow__node.dragging
   .board-sql-table
-  button.sql-table-add-row:hover:not(:disabled) {
+  button.sql-table-edge-action:not(:focus-visible) {
+  opacity: 0;
+  pointer-events: none;
+}
+.board-sql-table
+  button.sql-table-edge-action:enabled:is(:hover, :focus-visible) {
   color: var(--sql-table-accent);
+  border-color: var(--sql-table-accent);
   background: color-mix(
     in srgb,
     var(--sql-table-accent) 8%,
-    var(--sql-table-bg)
+    var(--sql-table-raised)
   );
+}
+.board-sql-table button.sql-table-edge-action:focus-visible {
+  outline-width: calc(2 * var(--sql-table-action-unit));
+  outline-offset: calc(-1 * var(--sql-table-action-unit));
+}
+.sql-table-edge-action > svg {
+  width: calc(15 * var(--sql-table-action-unit));
+  height: calc(15 * var(--sql-table-action-unit));
+  pointer-events: none;
+}
+.board-sql-table:not(.sql-table-expanded) .sql-table-add-column {
+  /* The static top follows the grid when filters, toolbar or errors change height. */
+  align-self: flex-start;
+  margin-top: calc(
+    (var(--sql-table-header-height) - var(--sql-table-action-size)) / 2
+  );
+  right: calc(
+    -1 * (var(--sql-table-action-size) + var(--sql-table-action-gap))
+  );
+}
+.board-sql-table:not(.sql-table-expanded) .sql-table-add-row {
+  top: calc(100% + var(--sql-table-action-gap));
+  left: 50%;
+  transform: translateX(-50%);
+}
+/* Bridge the space from the node to each button, below the resize targets. */
+.board-sql-table:not(.sql-table-expanded) .sql-table-edge-action::before {
+  content: "";
+  position: absolute;
+}
+.board-sql-table:not(.sql-table-expanded) .sql-table-add-column::before {
+  inset: calc(-1 * var(--sql-table-action-unit)) 100%
+    calc(-1 * var(--sql-table-action-unit)) auto;
+  width: calc(var(--sql-table-action-gap) + 2 * var(--sql-table-action-unit));
+}
+.board-sql-table:not(.sql-table-expanded) .sql-table-add-row::before {
+  inset: auto calc(-1 * var(--sql-table-action-unit)) 100%;
+  height: calc(var(--sql-table-action-gap) + 2 * var(--sql-table-action-unit));
+}
+.sql-table-expanded button.sql-table-edge-action.nodrag {
+  --sql-table-action-unit: 1px;
+  margin-inline-start: auto;
+}
+.sql-table-expanded .sql-table-add-row + .sql-table-pages {
+  margin-left: 0;
 }
 .board-sql-table .ag-cell.sql-table-source-cell {
   background-color: color-mix(in srgb, var(--sql-table-accent) 9%, transparent);
