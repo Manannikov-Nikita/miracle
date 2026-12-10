@@ -162,6 +162,84 @@ it("rejects decks with no included slides", async () => {
   ).rejects.toThrow("Нет слайдов");
 });
 
+it("keeps sparse stacked bar segments aligned by date in the editable chart", async () => {
+  vi.stubGlobal("fetch", async (path: string) =>
+    Response.json(
+      path.endsWith("/table")
+        ? {
+            rows: [
+              ["2026-12-02", 14, "pending"],
+              ["2026-12-01", 3, "paid"],
+              ["2026-12-03", 8, "paid"],
+              ["2026-12-01", 2, "paid"],
+              ["2026-12-02", -1, "pending"],
+            ],
+          }
+        : {
+            id: "status-data",
+            columns: [
+              { id: "day", name: "Дата", type: "String" },
+              { id: "sales", name: "Продажи", type: "Int32" },
+              { id: "status", name: "Статус", type: "String" },
+            ],
+          },
+    ),
+  );
+  const deck = await buildPresentationPowerPoint({
+    ...board,
+    document: {
+      ...board.document,
+      nodes: [
+        node("status-chart", {
+          kind: "result",
+          title: "Оплаты по датам",
+          resultSetId: "status-data",
+          view: "chart",
+          chart: {
+            kind: "bar",
+            x: "day",
+            y: ["sales"],
+            legend: true,
+            series: "status",
+            sort: "asc",
+            stacked: true,
+          },
+        }),
+      ],
+    },
+  });
+  const zip = await JSZip.loadAsync(
+    await deck.write({ outputType: "nodebuffer" }),
+  );
+  const [chart] = zip.file(/^ppt\/charts\/chart\d+\.xml$/);
+  expect(chart).toBeDefined();
+  const xml = await chart.async("string");
+  const dom = new JSDOM(xml, { contentType: "text/xml" });
+  try {
+    const elements = (parent: Document | Element, name: string) => [
+      ...parent.getElementsByTagNameNS("*", name),
+    ];
+    const bar = elements(dom.window.document, "barChart")[0];
+    expect(elements(bar, "grouping")[0].getAttribute("val")).toBe("stacked");
+    const dates = ["2026-12-01", "2026-12-02", "2026-12-03"];
+    const byStatus = Object.fromEntries(
+      elements(bar, "ser").map((series) => {
+        const read = (section: string) =>
+          elements(elements(series, section)[0], "v").map(
+            (value) => value.textContent,
+          );
+        return [read("tx")[0], { dates: read("cat"), values: read("val") }];
+      }),
+    );
+    expect(byStatus).toEqual({
+      "Продажи · paid": { dates, values: ["5", "", "8"] },
+      "Продажи · pending": { dates, values: ["", "13", ""] },
+    });
+  } finally {
+    dom.window.close();
+  }
+});
+
 it("preserves every native shape kind and the endpoint orientation of a line", async () => {
   const shapeNodes = SHAPE_OPTIONS.map(({ type }) =>
     node(type, {

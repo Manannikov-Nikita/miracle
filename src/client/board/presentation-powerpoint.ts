@@ -3,7 +3,10 @@ import { Position } from "@xyflow/react";
 import { getNodeLineEndpoints, rotatePoint } from "../../shared/board-geometry";
 import { frameChildSurfaces } from "../../shared/board-frames";
 import { boardImageUrl } from "../../shared/board-images";
-import { chartSeriesColor } from "../../shared/chart-appearance";
+import {
+  CHART_POINT_LIMIT,
+  chartSeriesColor,
+} from "../../shared/chart-appearance";
 import {
   PRESENTATION_WIDTH as WIDTH,
   PRESENTATION_HEIGHT as HEIGHT,
@@ -319,13 +322,33 @@ async function addDataset(
       return addRenderedNode(slide, board, source, node);
     const series = tableChartSeries(table, spec);
     if (!series.length) throw new Error("Нет рядов для графика.");
-    const chart = series.map((item) => ({
-      name: item.name,
-      labels: item.data.map(
-        ([x], i) => item.displayData?.[i]?.x ?? String(x ?? ""),
-      ),
-      values: item.data.map(([, value]) => value),
-    }));
+    const categories =
+      spec.kind === "bar" && spec.stacked && spec.series
+        ? series[0].xCategories
+        : undefined;
+    // Native charts use one workbook cell for every series and category pair.
+    if (categories && categories.length * series.length > CHART_POINT_LIMIT)
+      return addRenderedNode(slide, board, source, node);
+    const labels = categories?.map((x) => series[0].categoryLabels?.[x] ?? x);
+    const chart = series.map((item) => {
+      if (categories && labels) {
+        const byCategory = new Map(
+          item.data.map(([x, value]) => [String(x), value]),
+        );
+        return {
+          name: item.name,
+          labels,
+          values: categories.map((x) => byCategory.get(x) ?? null),
+        };
+      }
+      return {
+        name: item.name,
+        labels: item.data.map(
+          ([x], i) => item.displayData?.[i]?.x ?? String(x ?? ""),
+        ),
+        values: item.data.map(([, value]) => value),
+      };
+    });
     const kind =
       spec.kind === "area"
         ? deck.ChartType.area

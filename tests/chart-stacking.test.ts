@@ -118,12 +118,81 @@ describe("stacked breakdown charts", () => {
     },
   );
 
-  it("rejects duplicate X/breakdown rows only for active stacked charts", () => {
+  it("sums each metric and status per date in a stacked bar chart", () => {
+    const dateColumns = [
+      { id: "x", name: "Дата", type: "Date" },
+      ...columns.slice(1),
+    ];
+    const first = "2026-12-01";
+    const second = "2026-12-02";
+    const third = "2026-12-03";
+    const data: Cell[][] = [
+      [second, 3, 10, "paid"],
+      [first, 7, 40, "paid"],
+      [second, -3, 20, "paid"],
+      [first, 5, null, "refunded"],
+      [first, -2, null, "refunded"],
+      [first, -1, 21, "paid"],
+      [third, -3, 14, "refunded"],
+      [third, -2, null, "refunded"],
+    ];
+    const original = structuredClone(data);
+    const settings = { ...spec, sort: "asc" as const };
+    const series = chartSeries(dateColumns, data, settings);
+    expect(series.map(({ metricId, name }) => [metricId, name])).toEqual([
+      ["revenue", "Показатель · paid"],
+      ["visits", "Показатель · paid"],
+      ["revenue", "Показатель · refunded"],
+      ["visits", "Показатель · refunded"],
+    ]);
+    expect(series.map(({ data }) => data)).toEqual([
+      [
+        [first, 6],
+        [second, 0],
+      ],
+      [
+        [first, 61],
+        [second, 30],
+      ],
+      [
+        [first, 3],
+        [third, -5],
+      ],
+      [
+        [first, null],
+        [third, 14],
+      ],
+    ]);
+    const geometry = cartesianGeometry(
+      { spec: settings, series, colors: series.map(() => "#aabbcc") },
+      700,
+      360,
+    );
+    expect(geometry.categories).toEqual([first, second, third]);
+    expect(data).toEqual(original);
+  });
+
+  it("keeps distinct raw categories even when they have the same label", () => {
+    const result = plot({ ...spec, y: ["revenue"] }, [
+      [null, 1, null, "one"],
+      ["NULL", 6, null, "one"],
+      [null, 2, null, "one"],
+    ]);
+    expect(result.categories).toEqual(["NULL", "NULL"]);
+    expect(
+      result.marks[0].points.map(({ category, value }) => [category, value]),
+    ).toEqual([
+      [0, 3],
+      [1, 6],
+    ]);
+  });
+
+  it("rejects duplicate X/breakdown rows for stacked line and area charts", () => {
     const duplicate: Cell[][] = [
       ["A", 1, 10, "one"],
       ["A", 2, 20, "one"],
     ];
-    for (const kind of ["bar", "line", "area"] as const)
+    for (const kind of ["line", "area"] as const)
       expect(() => chartSeries(columns, duplicate, { ...spec, kind })).toThrow(
         /SQL \(GROUP BY\)/,
       );
@@ -134,7 +203,9 @@ describe("stacked breakdown charts", () => {
       { ...spec, kind: "area" as const, stacked: false },
       { ...spec, kind: "scatter" as const, x: "visits" },
     ])
-      expect(() => chartSeries(columns, duplicate, next)).not.toThrow();
+      expect(
+        chartSeries(columns, duplicate, next)[0].data.map(([, value]) => value),
+      ).toEqual([1, 2]);
   });
 
   it.each(["line", "area"] as const)(
