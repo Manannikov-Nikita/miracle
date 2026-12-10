@@ -1004,6 +1004,20 @@
 .board-chart-axis[open] > summary svg {
   transform: rotate(90deg);
 }
+.board-chart-axis-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.board-chart-axis-name::after {
+  content: "";
+  width: 10px;
+  border-top: 2px solid var(--board-muted);
+  border-radius: 1px;
+}
+.board-chart-axis-name[data-axis="Y"]::after {
+  transform: rotate(90deg);
+}
 .board-chart-axis-value {
   min-width: 0;
   padding-left: 6px;

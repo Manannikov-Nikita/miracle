@@ -300,7 +300,13 @@ function ChartAxisSection({
     <details className="board-chart-axis">
       <summary aria-label={`Ось ${axis}`} aria-describedby={valueId}>
         <CaretRight size={12} aria-hidden="true" />
-        <span>Ось {axis}</span>
+        <span
+          className="board-chart-axis-name"
+          data-axis={axis}
+          title={axis === "X" ? "Горизонтальная ось" : "Вертикальная ось"}
+        >
+          Ось {axis}
+        </span>
         <span id={valueId} className="board-chart-axis-value" title={title}>
           {value}
         </span>
