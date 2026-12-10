@@ -783,6 +783,8 @@ function ArtifactNode({
         {data.kind === "shape" && (
           <ShapeContent
             key={`${actions.boardId}:${id}`}
+            width={rectangle.width}
+            height={rectangle.height}
             text={data.text ?? ""}
             shape={data.shape}
             editable={inlineEditable || slideTextActive}

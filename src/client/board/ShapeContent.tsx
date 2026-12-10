@@ -8,6 +8,8 @@ import {
   type SyntheticEvent,
 } from "react";
 import {
+  isRectangularShape,
+  rectangleCornerRadius,
   resolveShape,
   type ShapeKind,
   type ShapeSpec,
@@ -22,15 +24,14 @@ const polygonPoints = (type: ShapeKind) =>
 
 function Geometry({
   type,
-  cornerRadius = 0,
   ...appearance
-}: SVGAttributes<SVGElement> & { type: ShapeKind; cornerRadius?: number }) {
+}: SVGAttributes<SVGElement> & { type: ShapeKind }) {
   if (type === "line")
     return <line x1="5" y1="50" x2="95" y2="50" {...appearance} />;
   if (type === "ellipse")
     return <ellipse cx="50" cy="50" rx="50" ry="50" {...appearance} />;
-  if (type === "rectangle" || type === "rounded-rectangle")
-    return <rect width="100" height="100" rx={cornerRadius} {...appearance} />;
+  if (isRectangularShape(type))
+    return <rect width="100" height="100" {...appearance} />;
   return <polygon points={polygonPoints(type)} {...appearance} />;
 }
 
@@ -54,7 +55,7 @@ export function ShapeGlyph({
     >
       <Geometry
         type={type}
-        cornerRadius={type === "rounded-rectangle" ? 16 : 0}
+        {...(type === "rounded-rectangle" && { rx: 16 })}
         fill="none"
         stroke="currentColor"
         strokeWidth="7"
@@ -66,8 +67,8 @@ export function ShapeGlyph({
 
 function clipPath(type: ShapeKind, cornerRadius: number) {
   if (type === "ellipse") return "ellipse(50% 50% at 50% 50%)";
-  if (type === "rectangle" || type === "rounded-rectangle")
-    return `inset(0 round ${cornerRadius}%)`;
+  if (isRectangularShape(type))
+    return `inset(0 round ${cornerRadius}px)`;
   return `polygon(${SHAPE_POLYGON_POINTS[type]!.map(
     ({ x, y }) => `${x}% ${y}%`,
   ).join(", ")})`;
@@ -76,6 +77,8 @@ function clipPath(type: ShapeKind, cornerRadius: number) {
 const stopPropagation = (event: SyntheticEvent) => event.stopPropagation();
 
 type ShapeContentProps = {
+  width: number;
+  height: number;
   text: string;
   shape?: ShapeSpec;
   editable: boolean;
@@ -92,6 +95,8 @@ export default function ShapeContent(props: ShapeContentProps) {
 }
 
 function TextShapeContent({
+  width,
+  height,
   text,
   shape,
   editable,
@@ -99,6 +104,12 @@ function TextShapeContent({
   onChange,
 }: ShapeContentProps) {
   const spec = resolveShape(shape);
+  const rectangular = isRectangularShape(spec.type);
+  const outerRadius = rectangular
+    ? rectangleCornerRadius(width, height, spec.cornerRadius)
+    : 0;
+  const halfStroke = spec.strokeWidth / 2;
+  const silhouette = clipPath(spec.type, outerRadius);
   const workGradientId = useId();
   const [editing, setEditing] = useState(false);
   const editor = useRef<HTMLTextAreaElement>(null);
@@ -148,7 +159,12 @@ function TextShapeContent({
   return (
     <div
       className={`board-shape-content board-shape-${spec.type}${isEditing ? " board-shape-editing" : ""}`}
-      style={{ opacity: spec.opacity }}
+      style={{
+        opacity: spec.opacity,
+        // A stroke wider than the corner has a square outer join. Clip just that case.
+        clipPath:
+          outerRadius > 0 && outerRadius < halfStroke ? silhouette : undefined,
+      }}
       onDoubleClick={(event) => {
         if (!editable) return;
         event.stopPropagation();
@@ -157,12 +173,12 @@ function TextShapeContent({
     >
       <svg
         className="board-shape-outline"
-        viewBox="0 0 100 100"
-        preserveAspectRatio="none"
+        viewBox={rectangular ? undefined : "0 0 100 100"}
+        preserveAspectRatio={rectangular ? undefined : "none"}
         aria-hidden="true"
         focusable="false"
         style={{
-          inset: spec.strokeWidth / 2,
+          inset: halfStroke,
           width: `calc(100% - ${spec.strokeWidth}px)`,
           height: `calc(100% - ${spec.strokeWidth}px)`,
         }}
@@ -172,10 +188,11 @@ function TextShapeContent({
             id={workGradientId}
             className="board-shape-work-gradient"
             gradientUnits="userSpaceOnUse"
-            x1="0"
-            y1="50"
-            x2="100"
-            y2="50"
+            x1="0%"
+            y1="50%"
+            x2="100%"
+            y2="50%"
+            style={{ transformOrigin: "center" }}
           >
             <stop offset="0%" />
             <stop offset="50%" />
@@ -185,7 +202,11 @@ function TextShapeContent({
         </defs>
         <Geometry
           type={spec.type}
-          cornerRadius={spec.cornerRadius}
+          {...(rectangular && {
+            width: "100%",
+            height: "100%",
+            rx: Math.max(0, outerRadius - halfStroke),
+          })}
           fill={spec.fill}
           stroke={spec.stroke}
           style={
@@ -196,13 +217,13 @@ function TextShapeContent({
           strokeWidth={spec.strokeWidth}
           strokeDasharray={dash}
           strokeLinecap={spec.strokeStyle === "dotted" ? "round" : "butt"}
-          strokeLinejoin="round"
+          strokeLinejoin={rectangular ? "miter" : "round"}
           vectorEffect="non-scaling-stroke"
         />
       </svg>
       <div
         className="board-shape-text-clip"
-        style={{ clipPath: clipPath(spec.type, spec.cornerRadius) }}
+        style={{ clipPath: silhouette }}
       >
         <div className="board-shape-text-area" style={textStyle}>
           {isEditing ? (

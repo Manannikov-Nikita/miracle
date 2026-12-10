@@ -202,16 +202,21 @@ describe("painted shape bounds", () => {
     expect(headSize(780, 120)).toEqual(headSize(260, 40));
   });
 
-  it("uses the rotated ellipse, not the corners of its rectangular frame", () => {
-    const bounds = getNodeVisualBounds(
-      shapeNode({ type: "ellipse", strokeWidth: 0, rotation: 45 }, 100, 20),
-    );
-    const radius = Math.sqrt(1300);
-    expect(bounds.x).toBeCloseTo(150 - radius);
-    expect(bounds.right).toBeCloseTo(150 + radius);
-    expect(bounds.y).toBeCloseTo(210 - radius);
-    expect(bounds.bottom).toBeCloseTo(210 + radius);
-  });
+  it.each([
+    [0, Math.sqrt(1300)],
+    [12, Math.sqrt(976) + 6],
+  ])(
+    "keeps the rotated ellipse tight with stroke width %i",
+    (strokeWidth, radius) => {
+      const bounds = getNodeVisualBounds(
+        shapeNode({ type: "ellipse", strokeWidth, rotation: 45 }, 100, 20),
+      );
+      expect(bounds.x).toBeCloseTo(150 - radius);
+      expect(bounds.right).toBeCloseTo(150 + radius);
+      expect(bounds.y).toBeCloseTo(210 - radius);
+      expect(bounds.bottom).toBeCloseTo(210 + radius);
+    },
+  );
 
   it("uses asymmetric rotated triangle extrema", () => {
     const bounds = getNodeVisualBounds(
@@ -223,7 +228,7 @@ describe("painted shape bounds", () => {
     expect(bounds.bottom).toBeCloseTo(250 + Math.sqrt(5000));
   });
 
-  it("keeps ordinary card bounds unchanged and rotated rounded corners tight", () => {
+  it("keeps ordinary card bounds unchanged", () => {
     const card = shapeNode({ type: "rectangle" }, 100, 60);
     card.data = { kind: "note", title: "Note" };
     expect(getNodeVisualBounds(card)).toEqual({
@@ -232,6 +237,9 @@ describe("painted shape bounds", () => {
       right: 200,
       bottom: 260,
     });
+  });
+
+  it("bounds a rotated rounded rectangle by its circular corners", () => {
     const bounds = getNodeVisualBounds(
       shapeNode(
         {
@@ -244,10 +252,41 @@ describe("painted shape bounds", () => {
         60,
       ),
     );
-    const radius = 40 / Math.sqrt(2) + Math.sqrt(425);
+    const radius = 50 / Math.sqrt(2) + 15;
     expect(bounds.x).toBeCloseTo(150 - radius);
     expect(bounds.y).toBeCloseTo(230 - radius);
     expect(bounds.right).toBeCloseTo(150 + radius);
+    expect(bounds.bottom).toBeCloseTo(230 + radius);
+  });
+
+  it.each([
+    ["rectangle", 100, 40, 150, 220, 15 * Math.sqrt(3) + 20, 35],
+    ["rounded-rectangle", 40, 100, 120, 250, 35, 15 * Math.sqrt(3) + 20],
+  ] as const)(
+    "keeps the rotated %s capsule silhouette at maximum corner radius",
+    (type, width, height, centerX, centerY, extentX, extentY) => {
+      const bounds = getNodeVisualBounds(
+        shapeNode(
+          { type, cornerRadius: 50, strokeWidth: 12, rotation: 30 },
+          width,
+          height,
+        ),
+      );
+      expect(bounds.x).toBeCloseTo(centerX - extentX);
+      expect(bounds.right).toBeCloseTo(centerX + extentX);
+      expect(bounds.y).toBeCloseTo(centerY - extentY);
+      expect(bounds.bottom).toBeCloseTo(centerY + extentY);
+    },
+  );
+
+  it("keeps the rotated rectangle corners sharp at zero radius", () => {
+    const bounds = getNodeVisualBounds(
+      shapeNode({ type: "rectangle", strokeWidth: 12, rotation: 45 }, 100, 60),
+    );
+    const radius = 80 / Math.sqrt(2);
+    expect(bounds.x).toBeCloseTo(150 - radius);
+    expect(bounds.right).toBeCloseTo(150 + radius);
+    expect(bounds.y).toBeCloseTo(230 - radius);
     expect(bounds.bottom).toBeCloseTo(230 + radius);
   });
 

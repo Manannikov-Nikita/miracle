@@ -279,3 +279,78 @@ it("preserves every native shape kind and the endpoint orientation of a line", a
   }
   expect(xml).toContain('type="triangle"');
 });
+
+it.each([
+  {
+    type: "rectangle",
+    width: 360,
+    height: 180,
+    radius: 25.25,
+    preset: "roundRect",
+    adjustment: "val 25250",
+  },
+  {
+    type: "rounded-rectangle",
+    width: 180,
+    height: 360,
+    radius: 50,
+    preset: "roundRect",
+    adjustment: "val 50000",
+  },
+  {
+    type: "rounded-rectangle",
+    width: 360,
+    height: 180,
+    radius: undefined,
+    preset: "roundRect",
+    adjustment: "val 16000",
+  },
+  {
+    type: "rectangle",
+    width: 360,
+    height: 180,
+    radius: 0,
+    preset: "rect",
+    adjustment: null,
+  },
+  {
+    type: "rounded-rectangle",
+    width: 180,
+    height: 360,
+    radius: 0,
+    preset: "rect",
+    adjustment: null,
+  },
+] as const)(
+  "writes $type ($width × $height, radius $radius) with the matching native geometry",
+  async ({ type, width, height, radius, preset, adjustment }) => {
+    const shape = node("shape", {
+      kind: "shape",
+      title: "Фигура",
+      shape: { type, cornerRadius: radius },
+    });
+    const deck = await buildPresentationPowerPoint({
+      ...board,
+      document: { ...board.document, nodes: [{ ...shape, width, height }] },
+    });
+    const zip = await JSZip.loadAsync(
+      await deck.write({ outputType: "nodebuffer" }),
+    );
+    const xml = await zip.file("ppt/slides/slide1.xml")!.async("string");
+    const dom = new JSDOM(xml, { contentType: "text/xml" });
+    try {
+      const [geometry] = dom.window.document.getElementsByTagNameNS(
+        "*",
+        "prstGeom",
+      );
+      expect(geometry.getAttribute("prst")).toBe(preset);
+      const guide = geometry.getElementsByTagNameNS("*", "gd")[0];
+      expect(guide?.getAttribute("name") ?? null).toBe(
+        adjustment === null ? null : "adj",
+      );
+      expect(guide?.getAttribute("fmla") ?? null).toBe(adjustment);
+    } finally {
+      dom.window.close();
+    }
+  },
+);

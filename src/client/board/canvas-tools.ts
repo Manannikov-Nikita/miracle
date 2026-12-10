@@ -17,7 +17,7 @@ export function createToolNode(
     textColor?: string;
     tableTitle?: string;
   },
-): BoardNode {
+): BoardNode & { width: number; height: number } {
   if (tool.kind === "frame")
     return {
       id: options.id,

@@ -1,4 +1,9 @@
-import { resolveShape, type ShapeKind, type ShapeSpec } from "./shapes.js";
+import {
+  rectangleCornerRadius,
+  resolveShape,
+  type ShapeKind,
+  type ShapeSpec,
+} from "./shapes.js";
 import type { BoardNode } from "./types.js";
 
 export type Point = { x: number; y: number };
@@ -278,24 +283,22 @@ export function getNodeVisualBounds(node: BoardNode): VisualBounds {
   const radians = (spec.rotation * Math.PI) / 180;
   const cosine = Math.cos(radians);
   const sine = Math.sin(radians);
-  const halfWidth = innerWidth / 2;
-  const halfHeight = innerHeight / 2;
-  // A rounded rectangle is an inner rectangle plus an elliptical corner;
-  // its support function also gives an exact ellipse when the inner part is zero.
-  const corner =
-    spec.type === "ellipse" ? 0.5 : Math.min(50, spec.cornerRadius) / 100;
-  const rx = innerWidth * corner;
-  const ry = innerHeight * corner;
-  const extentX =
-    (halfWidth - rx) * Math.abs(cosine) +
-    (halfHeight - ry) * Math.abs(sine) +
-    Math.hypot(rx * cosine, ry * sine) +
-    radius;
-  const extentY =
-    (halfWidth - rx) * Math.abs(sine) +
-    (halfHeight - ry) * Math.abs(cosine) +
-    Math.hypot(rx * sine, ry * cosine) +
-    radius;
+  const corner = rectangleCornerRadius(width, height, spec.cornerRadius);
+  const extent = (horizontal: number, vertical: number) => {
+    if (spec.type === "ellipse")
+      return (
+        Math.hypot((innerWidth / 2) * horizontal, (innerHeight / 2) * vertical) +
+        radius
+      );
+    // Project the four arc centers, then add the circular outer radius.
+    return (
+      (width / 2 - corner) * Math.abs(horizontal) +
+      (height / 2 - corner) * Math.abs(vertical) +
+      corner
+    );
+  };
+  const extentX = extent(cosine, sine);
+  const extentY = extent(sine, cosine);
   return {
     x: center.x - extentX,
     y: center.y - extentY,

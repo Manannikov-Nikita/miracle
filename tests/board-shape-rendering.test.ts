@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import BoardFlow from "../src/client/board/BoardFlow";
+import ShapeContent from "../src/client/board/ShapeContent";
 import ArtifactNode, { BoardActions } from "../src/client/board/ArtifactNode";
 import type { BoardNodeData } from "../src/shared/types";
 import type { ShapeSpec } from "../src/shared/shapes";
@@ -144,7 +145,9 @@ describe("shape artifact rendering", () => {
     async (type, geometry) => {
       await render({ type });
       const svg = host.querySelector(".board-shape-outline");
-      expect(svg?.getAttribute("preserveAspectRatio")).toBe("none");
+      expect(svg?.getAttribute("viewBox")).toBe(
+        geometry === "rect" ? null : "0 0 100 100",
+      );
       expect(svg?.querySelector(geometry)).not.toBeNull();
       expect(host.querySelector(".board-node-header")).toBeNull();
       expect(host.querySelector(".board-shape-text")?.textContent).toBe(
@@ -154,6 +157,42 @@ describe("shape artifact rendering", () => {
         host.querySelector(".board-node-body")?.classList.contains("nodrag"),
       ).toBe(false);
       expect(host.querySelector("textarea")).toBeNull();
+    },
+  );
+
+  it.each(["rectangle", "rounded-rectangle"] as const)(
+    "keeps %s arcs circular and clips its text to the same corners through a resize",
+    async (type) => {
+      for (const [width, height, radius] of [
+        [160, 160, 32],
+        [480, 160, 32],
+        [160, 320, 32],
+        [80, 320, 16],
+      ]) {
+        await act(async () =>
+          root.render(
+            createElement(ShapeContent, {
+              width,
+              height,
+              text: "Фигура",
+              shape: { type, cornerRadius: 20, strokeWidth: 4 },
+              editable: false,
+              onChange: () => {},
+            }),
+          ),
+        );
+        const outline = host.querySelector(".board-shape-outline")!;
+        expect(outline.hasAttribute("viewBox")).toBe(false);
+        const rect = outline.querySelector("rect")!;
+        expect(rect.getAttribute("rx")).toBe(String(radius - 2));
+        expect(rect.hasAttribute("ry")).toBe(false); // SVG uses rx for both axes.
+        expect(rect.getAttribute("width")).toBe("100%");
+        expect(rect.getAttribute("height")).toBe("100%");
+        expect(
+          host.querySelector<HTMLElement>(".board-shape-text-clip")?.style
+            .clipPath,
+        ).toBe(`inset(0 round ${radius}px)`);
+      }
     },
   );
 
@@ -220,7 +259,7 @@ describe("shape artifact rendering", () => {
     expect(outline.getAttribute("stroke")).toBe("#123456");
     expect(outline.getAttribute("stroke-width")).toBe("6");
     expect(outline.getAttribute("stroke-dasharray")).toBeTruthy();
-    expect(outline.getAttribute("rx")).toBe("35");
+    expect(outline.getAttribute("rx")).toBe("53");
     const content = host.querySelector<HTMLElement>(".board-shape-content")!;
     expect(content.style.opacity).toBe("0.4");
     const text = host.querySelector<HTMLElement>(".board-shape-text-area")!;

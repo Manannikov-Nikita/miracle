@@ -120,6 +120,8 @@ export default function CanvasToolPreview({
           )}
           {node.data.kind === "shape" && (
             <ShapeContent
+              width={node.width}
+              height={node.height}
               shape={node.data.shape}
               text={node.data.text ?? ""}
               editable={false}

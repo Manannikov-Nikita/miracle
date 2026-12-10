@@ -11,7 +11,11 @@ import {
   PRESENTATION_WIDTH as WIDTH,
   PRESENTATION_HEIGHT as HEIGHT,
 } from "../../shared/presentation";
-import { resolveShape } from "../../shared/shapes";
+import {
+  isRectangularShape,
+  rectangleCornerRadius,
+  resolveShape,
+} from "../../shared/shapes";
 import { resolveTextStyle } from "../../shared/text-style";
 import type {
   Board,
@@ -500,7 +504,7 @@ export async function buildPresentationPowerPoint(board: Board) {
           } else {
             const types = {
               rectangle: "rect",
-              "rounded-rectangle": "roundRect",
+              "rounded-rectangle": "rect",
               ellipse: "ellipse",
               triangle: "triangle",
               diamond: "diamond",
@@ -508,29 +512,23 @@ export async function buildPresentationPowerPoint(board: Board) {
               arrow: "rightArrow",
               line: "line",
             } as const;
-            slide.addShape(
-              deck.ShapeType[
-                shape.type === "rounded-rectangle" && !shape.cornerRadius
-                  ? "rect"
-                  : types[shape.type]
-              ],
-              {
-                rectRadius:
-                  shape.type === "rounded-rectangle"
-                    ? (Math.min(bounds.w, bounds.h) * shape.cornerRadius) / 100
-                    : undefined,
-                ...bounds,
-                rotate: shape.rotation,
-                line,
-                fill:
-                  shape.fill === "transparent"
-                    ? { transparency: 100 }
-                    : {
-                        color: hex(shape.fill),
-                        transparency: (1 - shape.opacity) * 100,
-                      },
-              },
-            );
+            const type = types[shape.type];
+            const rectRadius = isRectangularShape(shape.type)
+              ? rectangleCornerRadius(bounds.w, bounds.h, shape.cornerRadius)
+              : undefined;
+            slide.addShape(deck.ShapeType[rectRadius ? "roundRect" : type], {
+              rectRadius,
+              ...bounds,
+              rotate: shape.rotation,
+              line,
+              fill:
+                shape.fill === "transparent"
+                  ? { transparency: 100 }
+                  : {
+                      color: hex(shape.fill),
+                      transparency: (1 - shape.opacity) * 100,
+                    },
+            });
             if (data.text)
               slide.addText(data.text, {
                 ...bounds,
