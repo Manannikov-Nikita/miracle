@@ -974,6 +974,7 @@ export default function SqlTableView(props: Props) {
   }
   const boardCard = useBoardTableMenu(menuItems);
   const inlineControls = !boardCard || expanded;
+  const hasPages = (evaluation.data?.totalRowCount ?? 0) > 500;
   const draggableHeader = boardCard && !expanded && editable;
   const focusCard = () =>
     gridHost.current
@@ -1334,48 +1335,51 @@ export default function SqlTableView(props: Props) {
           </button>
         </div>
       )}
-      {(!presentationBackground || expanded) && (
-        <div className="sql-table-footer">
-          <span role="status">
-            {evaluation.busy
-              ? "Пересчёт…"
-              : evaluation.data
-                ? `${spec.filters?.length ? "После фильтров" : "Строк"}: ${evaluation.data.totalRowCount.toLocaleString("ru-RU")}`
-                : null}
-          </span>
-          {Boolean(spec.edits.length) && (
-            <span title="Правки сохранены в проекте, исходный результат SQL не изменён">
-              Правок: {spec.edits.length}
-            </span>
-          )}
-          {expanded && addRowButton}
-          {evaluation.data && evaluation.data.totalRowCount > 500 && (
-            <div className="sql-table-pages">
-              <button
-                aria-label="Предыдущие строки"
-                disabled={offset === 0 || evaluation.busy}
-                onClick={() => setOffset(Math.max(0, offset - 500))}
-              >
-                <CaretLeft size={14} />
-              </button>
-              <span>
-                {offset + 1}–
-                {Math.min(offset + 500, evaluation.data.totalRowCount)}
+      {(!presentationBackground || expanded) &&
+        (inlineControls || hasPages) && (
+          <div className="sql-table-footer">
+            {inlineControls && (
+              <span role="status">
+                {evaluation.busy
+                  ? "Пересчёт…"
+                  : evaluation.data
+                    ? `${spec.filters?.length ? "После фильтров" : "Строк"}: ${evaluation.data.totalRowCount.toLocaleString("ru-RU")}`
+                    : null}
               </span>
-              <button
-                aria-label="Следующие строки"
-                disabled={
-                  offset + 500 >= evaluation.data.totalRowCount ||
-                  evaluation.busy
-                }
-                onClick={() => setOffset(offset + 500)}
-              >
-                <CaretRight size={14} />
-              </button>
-            </div>
-          )}
-        </div>
-      )}
+            )}
+            {inlineControls && Boolean(spec.edits.length) && (
+              <span title="Правки сохранены в проекте, исходный результат SQL не изменён">
+                Правок: {spec.edits.length}
+              </span>
+            )}
+            {expanded && addRowButton}
+            {hasPages && evaluation.data && (
+              <div className="sql-table-pages">
+                <button
+                  aria-label="Предыдущие строки"
+                  disabled={offset === 0 || evaluation.busy}
+                  onClick={() => setOffset(Math.max(0, offset - 500))}
+                >
+                  <CaretLeft size={14} />
+                </button>
+                <span>
+                  {offset + 1}–
+                  {Math.min(offset + 500, evaluation.data.totalRowCount)}
+                </span>
+                <button
+                  aria-label="Следующие строки"
+                  disabled={
+                    offset + 500 >= evaluation.data.totalRowCount ||
+                    evaluation.busy
+                  }
+                  onClick={() => setOffset(offset + 500)}
+                >
+                  <CaretRight size={14} />
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       {showSql && (
         <div className="sql-table-query">
           <div>

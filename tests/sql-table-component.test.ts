@@ -151,6 +151,7 @@ it("puts compact table commands in the card menu and restores the card after exp
   expect(header.querySelector(".ag-header-cell-resize.nodrag")).not.toBeNull();
   expect(header.querySelector(".sql-table-column-sort.nodrag")).not.toBeNull();
   expect(host.querySelector(".sql-table-toolbar")).toBeNull();
+  expect(host.querySelector(".sql-table-footer")).toBeNull();
   await openCardMenu();
   expect(menuItem("Настройки столбцов")).toBeDefined();
   expect(
@@ -185,6 +186,9 @@ it("puts compact table commands in the card menu and restores the card after exp
     button("Добавить столбец").closest(".sql-table-toolbar"),
   ).not.toBeNull();
   expect(button("Добавить строку").closest(".sql-table-footer")).not.toBeNull();
+  expect(
+    host.querySelector(".sql-table-footer [role=status]")?.textContent,
+  ).toBe(`Строк: ${rows}`);
   await act(async () => button("Вернуться на доску").click());
   await vi.waitFor(() =>
     expect(document.activeElement).toBe(
@@ -192,6 +196,32 @@ it("puts compact table commands in the card menu and restores the card after exp
     ),
   );
   expect(host.querySelector(".sql-table-toolbar")).toBeNull();
+  expect(host.querySelector(".sql-table-footer")).toBeNull();
+});
+
+it("keeps a calculated total in a compact manual table without a row-count bar", async () => {
+  const initialSpec = createEmptyVisualTable();
+  const column = initialSpec.columns[0];
+  initialSpec.columns[0] = { ...column, type: "number", summary: "sum" };
+  initialSpec.rows = [{ id: "manual", values: { [column.id]: "12" } }];
+  evaluate.mockResolvedValueOnce({
+    columns: initialSpec.columns,
+    rows: initialSpec.rows,
+    summaries: { [column.id]: "12" },
+    sourceRowCount: 1,
+    totalRowCount: 1,
+    offset: 0,
+    limit: 500,
+    sql: "",
+    parameters: [],
+    elapsedMs: 1,
+  } satisfies VisualTableResult);
+  await act(async () =>
+    root.render(createElement(Harness, { card: true, initialSpec })),
+  );
+  const grid = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
+  expect(grid.getPinnedBottomRow(0)?.data?.values[column.id]).toBe("12");
+  expect(host.querySelector(".sql-table-footer")).toBeNull();
 });
 it("opens the same inspector from headers and filters and reserves the formula editor for expressions", async () => {
   const inspect = vi.fn();
@@ -1065,7 +1095,7 @@ it("reveals a new row after a filtered paginated SQL snapshot and undo restores 
     sort: { columnId: "price", direction: "desc" as const },
   };
   await act(async () =>
-    root.render(createElement(Harness, { initialSpec: original })),
+    root.render(createElement(Harness, { card: true, initialSpec: original })),
   );
   await act(async () => button("Добавить строку").click());
   const api = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
@@ -1077,9 +1107,26 @@ it("reveals a new row after a filtered paginated SQL snapshot and undo restores 
     api.getDisplayedRowAtIndex(api.getFocusedCell()!.rowIndex)?.data?.id,
   ).toBe(current.rows!.at(-1)!.id);
   expect(host.textContent).toContain("Фильтры и сортировка сняты");
+  expect(host.querySelector(".sql-table-footer")?.textContent).not.toContain(
+    "Строк:",
+  );
+  expect(button("Предыдущие строки").disabled).toBe(false);
+  expect(button("Следующие строки").disabled).toBe(true);
   await act(async () => api.stopEditing(true));
-  await act(async () => button("Отменить изменение таблицы").click());
+  await act(async () => button("Предыдущие строки").click());
+  expect(evaluate.mock.calls.at(-1)![0].offset).toBe(0);
+  await openCardMenu();
+  await act(async () => menuItem("Развернуть таблицу")!.click());
+  expect(host.querySelector(".sql-table-footer")?.textContent).toContain(
+    "Строк: 503",
+  );
+  await act(async () => button("Следующие строки").click());
+  expect(evaluate.mock.calls.at(-1)![0].offset).toBe(500);
+  await act(async () => button("Вернуться на доску").click());
+  await openCardMenu();
+  await act(async () => menuItem("Отменить изменение таблицы")!.click());
   expect(current.rows).toHaveLength(1);
   expect(current.filters).toEqual(original.filters);
   expect(current.sort).toEqual(original.sort);
+  expect(host.querySelector(".sql-table-footer")).toBeNull();
 });

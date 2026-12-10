@@ -6,6 +6,7 @@ import { getGridApi } from "ag-grid-community";
 import type { Cell, ResultSet } from "../src/shared/types";
 import type { TableSpec } from "../src/shared/tableTypes";
 import TableView from "../src/client/board/TableView";
+import { BoardTableMenuContext, createTableMenuRegistry } from "../src/client/board/board-table-menu";
 import { createTableSpec } from "../src/client/board/tableModel";
 import { api, getResultRows } from "../src/client/api";
 
@@ -118,10 +119,12 @@ describe("table snapshot rendering", () => {
     vi.mocked(api).mockResolvedValue({ result, rows });
     await act(async () => {
       await import("../src/client/board/SnapshotTableGrid");
-      root.render(createElement("article", { "data-board-table-card": true },
-        createElement(TableView, { result, initialRows: rows, spec, boardGrid: true })));
+      root.render(createElement(BoardTableMenuContext.Provider, { value: createTableMenuRegistry() },
+        createElement("article", { "data-board-table-card": true },
+          createElement(TableView, { result, initialRows: rows, spec, boardGrid: true }))));
     });
     expect(container.querySelector(".ag-root-wrapper")).not.toBeNull();
+    expect(container.querySelector(".sql-table-footer")).toBeNull();
     // Only the card observes the canvas. A second observer would clear its rows,
     // destroy the grid and lose its native scroll position when it moves offscreen.
     expect(observe.mock.calls.filter(([element]) => element.classList.contains("board-sql-table"))).toHaveLength(0);
