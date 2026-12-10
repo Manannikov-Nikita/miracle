@@ -212,18 +212,28 @@
   border-radius: 5px;
 }
 
-.chart-palette-form,
+.chart-palette-settings .chart-palette-form,
 .chart-palette-delete {
   display: flex;
+  flex-direction: row;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
 
 .chart-palette-form input {
-  flex: 1 1 150px;
+  width: min(190px, 100%);
   min-width: 0;
-  font-size: 13px;
+  height: 24px;
+  padding: 2px 7px;
+  border-radius: 3px;
+  font-size: 12px;
+}
+
+.chart-palette-settings .button.small {
+  min-height: 24px;
+  padding: 2px 7px;
+  border-radius: 3px;
 }
 
 .chart-palette-delete span {

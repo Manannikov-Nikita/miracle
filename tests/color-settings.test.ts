@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -243,6 +244,42 @@ describe("saved color settings", () => {
     expect(document.querySelector('[role="alert"]')?.textContent).toContain(
       "сохранить",
     );
+  });
+  it("keeps the palette name and actions in a compact row when creating or renaming", async () => {
+    const style = document.createElement("style");
+    // SettingsDialog loads its styles before the shared styles in main.tsx.
+    style.textContent =
+      readFileSync("src/client/colors/color-settings.css", "utf8") +
+      readFileSync("src/client/styles.css", "utf8");
+    document.head.append(style);
+
+    function expectCompactForm(submitLabel: string) {
+      const field = element<HTMLInputElement>("Название палитры");
+      const form = field.form!;
+      const layout = getComputedStyle(form);
+      expect(layout.display).toBe("flex");
+      expect(layout.flexDirection).toBe("row");
+      expect(layout.alignItems).toBe("center");
+      expect(parseFloat(layout.gap)).toBeLessThanOrEqual(10);
+      expect(getComputedStyle(field).height).toBe("24px");
+      for (const label of [submitLabel, "Отмена"]) {
+        const action = button(label);
+        expect(action.form).toBe(form);
+        expect(getComputedStyle(action).minHeight).toBe("24px");
+      }
+    }
+
+    try {
+      await render();
+      await click("Новая палитра");
+      expectCompactForm("Создать");
+      await input("Название палитры", "Продажи");
+      await click("Создать");
+      await click("Переименовать палитру · Продажи");
+      expectCompactForm("Сохранить");
+    } finally {
+      style.remove();
+    }
   });
   it("adds only the confirmed color to a named chart palette", async () => {
     await render();
