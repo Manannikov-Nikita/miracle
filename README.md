@@ -12,6 +12,8 @@ Miracle работает на вашем компьютере и открыва�
 
 **English:** Miracle is a personal local SQL workspace for ClickHouse and Trino. Run queries and turn result snapshots into charts, tables, and notes on boards and presentation slides. It serves a Russian-language browser interface on loopback, stores its workspace in SQLite, and ships with its own runtime.
 
+**В версии 0.21.0** формулы в SQL-таблицах на доске получили подсказки и предпросмотр по строкам. Для графиков можно сохранить свои палитры, а для отдельных слов на доске или слайде выбрать цвет, размер и начертание. Каталог подключённого Jupyter раскрывается в дереве проекта. [Что нового](.github/release-notes/0.21.0.md).
+
 **В версии 0.20.0** файлы Markdown из каталога Jupyter открываются в живом редакторе с подсветкой кода. Доски, презентации, файлы и ноутбуки по умолчанию сохраняют изменения каждые 10 секунд. Для каждой группы можно выбрать другой интервал или ручное сохранение. [Что нового](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.20.0) · [Проверки 0.20.0](docs/release-validation.md).
 
 **В версии 0.19.0** результат SQL можно отправить в открытую вкладку и показать в Markdown как таблицу или график. Каталог источника сохраняется между запусками. Ссылки из ответов Codex и Claude открывают нужную строку, ячейку или блок. [Что нового](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.19.0) · [Проверки 0.19.0](docs/release-validation-0.19.0-public.md).
