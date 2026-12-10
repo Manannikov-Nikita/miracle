@@ -152,7 +152,14 @@ import {
 } from "./alignment";
 import { AlignmentGuides } from "./AlignmentGuides";
 import { AlignmentToolbar } from "./AlignmentToolbar";
-import { snapResizedNode, type ResizeSides } from "./resize-snapping";
+import {
+  limitTableResize,
+  snapResizedNode,
+  TABLE_RESIZE_MAXIMUM,
+  tableResizeMaximum,
+  type ResizeSides,
+  type ResizeSize,
+} from "./resize-snapping";
 import { preserveResizeAspect } from "./resize-aspect";
 import {
   copyBoardSelection,
@@ -579,12 +586,18 @@ function Workspace({
     moved: boolean;
     canPreserveAspect: boolean;
     minimum?: { width: number; height: number };
+    tableMaximum?: ResizeSize;
     proportional: boolean;
   } | null>(null);
   const editableRef = useRef(editable);
   editableRef.current = editable;
   const resizeStart = useCallback(
-    (id: string, sides: ResizeSides, raw: ResizeParams) => {
+    (
+      id: string,
+      sides: ResizeSides,
+      raw: ResizeParams,
+      tableSize?: ResizeSize,
+    ) => {
       const current = store.current.current;
       if (!editableRef.current || !current || !store.canEditNode(id)) return;
       const node = current.document.nodes.find((item) => item.id === id);
@@ -608,6 +621,10 @@ function Workspace({
           node?.data.kind === "shape" || node?.data.kind === "image"
             ? { width: 40, height: 40 }
             : undefined,
+        tableMaximum:
+          !presentation && node && isBoardTableCard(node.data)
+            ? tableResizeMaximum(tableSize)
+            : undefined,
         proportional: false,
       };
       gesture.current = current.document;
@@ -617,10 +634,10 @@ function Workspace({
       snapCancelled.current = false;
       setGuides([]);
     },
-    [store.current],
+    [store.current, store.canEditNode, presentation],
   );
   const resize = useCallback(
-    (id: string, raw: ResizeParams, moved: boolean) => {
+    (id: string, raw: ResizeParams, moved: boolean, tableSize?: ResizeSize) => {
       const active = resizing.current;
       if (
         !editableRef.current ||
@@ -632,6 +649,8 @@ function Workspace({
         return;
       active.raw = raw;
       active.moved ||= moved;
+      if (active.tableMaximum && tableSize)
+        active.tableMaximum = tableResizeMaximum(tableSize);
       // Latch the modifier for each actual movement, not mouseup: releasing
       // Shift just before the pointer must not undo the displayed proportion.
       if (moved)
@@ -640,6 +659,38 @@ function Workspace({
       // rectangle until onNodesChange consumes it, so release cannot revert it.
     },
     [store.current],
+  );
+  const fitTableHeight = useCallback(
+    (id: string, measuredHeight: number) => {
+      const current = store.current.current;
+      if (
+        presentation ||
+        !editableRef.current ||
+        conflictRef.current ||
+        !current ||
+        !store.canEditNode(id) ||
+        !Number.isFinite(measuredHeight) ||
+        measuredHeight <= 0
+      )
+        return;
+      const node = current.document.nodes.find((item) => item.id === id);
+      if (
+        !node ||
+        node.slideId !== slideRef.current ||
+        !isBoardTableCard(node.data)
+      )
+        return;
+      const height = Math.min(measuredHeight, TABLE_RESIZE_MAXIMUM);
+      if (height === node.height) return;
+      change({
+        ...current.document,
+        nodes: current.document.nodes.map((item) =>
+          item === node ? { ...item, height } : item,
+        ),
+      });
+      workspaceRef.current?.focus({ preventScroll: true });
+    },
+    [change, presentation, store.canEditNode, store.current],
   );
   const shapeGesture = useRef<{
     boardId: string;
@@ -2390,6 +2441,14 @@ function Workspace({
         (c) => c.type === "dimensions" && c.id === activeResize.id,
       );
     if (activeResize && resizeChanges && activeResize.moved) {
+      const tableResize = activeResize.tableMaximum
+        ? limitTableResize(
+            activeResize.raw,
+            activeResize.start,
+            activeResize.sides,
+            activeResize.tableMaximum,
+          )
+        : undefined;
       const rectangle = activeResize.proportional
         ? preserveResizeAspect(
             activeResize.raw,
@@ -2397,7 +2456,7 @@ function Workspace({
             activeResize.sides,
             activeResize.minimum,
           )
-        : activeResize.raw;
+        : (tableResize?.rectangle ?? activeResize.raw);
       // Raw callbacks contain the full rectangle; individual XYFlow changes
       // omit unchanged coordinates and final changes omit setAttributes.
       next = next.map((node) =>
@@ -2418,10 +2477,11 @@ function Workspace({
         const snapped = snapResizedNode(
           next.filter((node) => node.slideId === slideId),
           activeResize.id,
-          activeResize.sides,
+          tableResize?.snapSides ?? activeResize.sides,
           flow.getZoom(),
           presentation ? slideSnapFrame : undefined,
           current.document.slides?.find((slide) => slide.id === slideId)?.grid,
+          activeResize.tableMaximum,
         );
         const visible = new Map(snapped.nodes.map((node) => [node.id, node]));
         next = next.map((node) => visible.get(node.id) ?? node);
@@ -2738,6 +2798,7 @@ function Workspace({
       nodeWork: (id: string) => workIndex?.nodes.get(id),
       resizeStart,
       resize,
+      fitTableHeight,
       shapeTransformStart,
       shapeTransform,
       shapeTransformEnd,
@@ -2772,6 +2833,7 @@ function Workspace({
       frameSurfaces,
       resizeStart,
       resize,
+      fitTableHeight,
       shapeTransformStart,
       shapeTransform,
       shapeTransformEnd,

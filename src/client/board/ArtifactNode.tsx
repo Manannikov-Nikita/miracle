@@ -50,6 +50,7 @@ import {
 } from "../../shared/board-card-heading";
 import BoardCardMenu from "./BoardCardMenu";
 import { preserveTableTextMenu } from "./board-table-menu";
+import { measureBoardTableContent, measureBoardTableFit } from "./table-content-size";
 import ResultView, { BoardVisualTable, Chart } from "./ResultView";
 import { BoardChartOverviewContext } from "./board-chart-overview";
 import { useCanvasCardViewport } from "./useCanvasCardViewport";
@@ -61,7 +62,7 @@ import ShapeContent from "./ShapeContent";
 import TextBlockContent from "./TextBlockContent";
 import { boardHandleOptions } from "./connection-sides";
 import { BoardEndpointDrag } from "./BoardEndpointDrag";
-import type { ResizeSides } from "./resize-snapping";
+import type { ResizeSides, ResizeSize } from "./resize-snapping";
 import { presentationColors } from "./presentation-colors";
 import ShapeTransformControls, {
   type ShapeTransformPatch,
@@ -109,8 +110,14 @@ export const BoardActions = createContext<{
   canSwitchView?: (data: BoardNodeData) => boolean;
   metadata: (result: ResultSet) => void;
   sourceCapability?: (id: string, supported: boolean) => void;
-  resizeStart: (id: string, sides: ResizeSides, raw: ResizeParams) => void;
-  resize: (id: string, raw: ResizeParams, moved: boolean) => void;
+  resizeStart: (
+    id: string,
+    sides: ResizeSides,
+    raw: ResizeParams,
+    tableSize?: ResizeSize,
+  ) => void;
+  resize: (id: string, raw: ResizeParams, moved: boolean, tableSize?: ResizeSize) => void;
+  fitTableHeight?: (id: string, height: number) => void;
   shapeTransformStart?: (id: string) => boolean;
   shapeTransform?: (id: string, patch: ShapeTransformPatch) => void;
   shapeTransformEnd?: (id: string, cancelled: boolean) => void;
@@ -305,6 +312,11 @@ function ArtifactNode({
   const canvasChart = isBoardChartCard(data) && !presentation;
   const cardHeading = !presentation && hasBoardCardHeading(data);
   const tableCard = !presentation && isBoardTableCard(data);
+  const pendingTableFit = useRef<AbortController | null>(null);
+  const tableCorner = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => () => {
+    pendingTableFit.current?.abort();
+  }, [actions.boardId, id, selected, data, editable]);
   const captionlessTable =
     tableCard && !data.title.trim() && !data.subtitle?.trim();
   const nodeLabel = boardCardLabel(data);
@@ -366,6 +378,11 @@ function ArtifactNode({
           ? target.closest(".react-flow__resize-control")
           : null;
       if (!control) return;
+      const article = content.current?.parentElement;
+      pendingTableFit.current?.abort();
+      tableCorner.current = tableCard && article && control.classList.contains("handle")
+        ? article
+        : null;
       actions.resizeStart(
         id,
         {
@@ -375,16 +392,24 @@ function ArtifactNode({
           bottom: control.classList.contains("bottom"),
         },
         raw,
+        tableCard && article ? measureBoardTableContent(article) : undefined,
       );
     },
-    [id, actions.resizeStart],
+    [id, tableCard, actions.resizeStart],
   );
   const resize = useCallback<OnResize>(
-    (_, raw) => actions.resize(id, raw, true),
+    (_, raw) => {
+      const article = tableCorner.current;
+      actions.resize(id, raw, true, article ? measureBoardTableContent(article, raw.width, raw.height) : undefined);
+    },
     [id, actions.resize],
   );
   const resizeEnd = useCallback<OnResizeEnd>(
-    (_, raw) => actions.resize(id, raw, false),
+    (_, raw) => {
+      const article = tableCorner.current;
+      tableCorner.current = null;
+      actions.resize(id, raw, false, article ? measureBoardTableContent(article, raw.width, raw.height) : undefined);
+    },
     [id, actions.resize],
   );
   function editTextOnDoubleClick(event: MouseEvent<HTMLElement>) {
@@ -396,11 +421,32 @@ function ArtifactNode({
     event.stopPropagation();
     setEditingText(true);
   }
+  function fitTableOnDoubleClick(event: MouseEvent<HTMLElement>) {
+    if (
+      event.button !== 0 || event.ctrlKey ||
+      !(event.target instanceof Element) ||
+      !event.target.closest(".board-resize-line.bottom, .board-resize-handle.bottom, .react-flow__handle-bottom")
+    ) return;
+    event.preventDefault();
+    event.stopPropagation();
+    pendingTableFit.current?.abort();
+    const request = new AbortController();
+    pendingTableFit.current = request;
+    const apply = (size?: ResizeSize) => {
+      if (request.signal.aborted) return;
+      pendingTableFit.current = null;
+      if (size) actions.fitTableHeight?.(id, size.height);
+    };
+    const size = measureBoardTableFit(event.currentTarget, request.signal);
+    if (size instanceof Promise) void size.then(apply);
+    else apply(size);
+  }
   const article = (
     <article
       className={`board-artifact board-artifact-${data.kind}${presentation ? " presentation-artifact" : ""}${selected ? " board-artifact-selected" : ""}${work ? " agent-work-active" : ""}`}
       aria-label={cardHeading ? nodeLabel : data.title || undefined}
       onDoubleClick={data.kind === "note" ? editTextOnDoubleClick : undefined}
+      onDoubleClickCapture={tableCard && selected && editable ? fitTableOnDoubleClick : undefined}
       data-board-table-card={tableCard || undefined}
       data-captionless-table={captionlessTable || undefined}
       data-chart-overview={cardViewport.overview || undefined}
@@ -439,8 +485,8 @@ function ArtifactNode({
       }
     >
       <NodeResizer
-        minWidth={freeform ? 40 : data.kind === "markdown" ? 240 : 280}
-        minHeight={freeform ? 40 : data.kind === "markdown" ? 140 : 180}
+        minWidth={tableCard ? 1 : freeform ? 40 : data.kind === "markdown" ? 240 : 280}
+        minHeight={tableCard ? 1 : freeform ? 40 : data.kind === "markdown" ? 140 : 180}
         isVisible={
           selected &&
           editable &&

@@ -18,6 +18,63 @@ export type ResizeSides = {
   bottom?: boolean;
 };
 
+export type ResizeSize = { width: number; height: number };
+export const TABLE_RESIZE_MAXIMUM = 10_000;
+const TABLE_RESIZE_MINIMUM = { width: 280, height: 180 };
+type ResizeRectangle = ResizeSize & { x: number; y: number };
+
+export function tableResizeMaximum(measured?: ResizeSize): ResizeSize {
+  const maximum = (size?: number) =>
+    size !== undefined && Number.isFinite(size) && size > 0
+      ? Math.min(size, TABLE_RESIZE_MAXIMUM)
+      : TABLE_RESIZE_MAXIMUM;
+  return {
+    width: maximum(measured?.width),
+    height: maximum(measured?.height),
+  };
+}
+
+export function limitTableResize(
+  raw: ResizeRectangle,
+  start: ResizeRectangle,
+  sides: ResizeSides,
+  maximum: ResizeSize,
+): { rectangle: ResizeRectangle; snapSides: ResizeSides } {
+  const movesX =
+    Boolean(sides.left) !== Boolean(sides.right) && raw.width !== start.width;
+  const movesY =
+    Boolean(sides.top) !== Boolean(sides.bottom) && raw.height !== start.height;
+  const width = movesX
+    ? Math.min(maximum.width, Math.max(TABLE_RESIZE_MINIMUM.width, raw.width))
+    : start.width;
+  const height = movesY
+    ? Math.min(maximum.height, Math.max(TABLE_RESIZE_MINIMUM.height, raw.height))
+    : start.height;
+  const snapX = movesX && width === raw.width;
+  const snapY = movesY && height === raw.height;
+  return {
+    rectangle: {
+      x:
+        sides.left && width !== start.width
+          ? start.x + start.width - width
+          : start.x,
+      y:
+        sides.top && height !== start.height
+          ? start.y + start.height - height
+          : start.y,
+      width,
+      height,
+    },
+    // Let the pointer reach either limit even near a guide on that axis.
+    snapSides: {
+      left: snapX && sides.left,
+      right: snapX && sides.right,
+      top: snapY && sides.top,
+      bottom: snapY && sides.bottom,
+    },
+  };
+}
+
 type Axis = "x" | "y";
 type Snap = {
   coordinate: number;
@@ -39,11 +96,15 @@ function nearestSnap(
   edge: number,
   opposite: number,
   isStart: boolean,
-  minimum: number,
+  limits: { minimum: number; maximum: number },
   threshold: number,
   frame?: SnapFrame,
   grid?: ReturnType<typeof presentationGridLines>,
 ): Snap | undefined {
+  const canSnapTo = (coordinate: number) => {
+    const nextSize = isStart ? opposite - coordinate : coordinate - opposite;
+    return nextSize >= limits.minimum && nextSize <= limits.maximum;
+  };
   let best: Snap | undefined;
   for (const target of stationary) {
     const box = getNodeVisualBounds(target);
@@ -51,8 +112,7 @@ function nearestSnap(
     const length = box[axis === "x" ? "right" : "bottom"] - start;
     for (const coordinate of [start, start + length / 2, start + length]) {
       const delta = coordinate - edge;
-      const nextSize = isStart ? opposite - coordinate : coordinate - opposite;
-      if (Math.abs(delta) > threshold || nextSize < minimum) continue;
+      if (Math.abs(delta) > threshold || !canSnapTo(coordinate)) continue;
       if (
         !best ||
         Math.abs(delta) < Math.abs(best.delta) ||
@@ -76,8 +136,7 @@ function nearestSnap(
       frame[axis === "x" ? "right" : "bottom"],
     ]) {
       const delta = coordinate - edge;
-      const nextSize = isStart ? opposite - coordinate : coordinate - opposite;
-      if (Math.abs(delta) > threshold || nextSize < minimum) continue;
+      if (Math.abs(delta) > threshold || !canSnapTo(coordinate)) continue;
       if (
         !best ||
         Math.abs(delta) < Math.abs(best.delta) ||
@@ -88,10 +147,7 @@ function nearestSnap(
     }
   }
   if (grid) {
-    const lines = grid[axis].filter(
-      (coordinate) =>
-        (isStart ? opposite - coordinate : coordinate - opposite) >= minimum,
-    );
+    const lines = grid[axis].filter(canSnapTo);
     // Only the moving edge participates. The opposite edge stays fixed.
     const point = { x: edge, y: edge, right: edge, bottom: edge };
     const guide = nearestPresentationGuide(
@@ -125,6 +181,7 @@ export function snapResizedNode(
   zoom: number,
   frame?: SnapFrame,
   grid?: PresentationGrid,
+  maximum?: ResizeSize,
 ): { nodes: BoardNode[]; guides: AlignmentGuide[] } {
   const moving = nodes.find((node) => node.id === nodeId);
   const stationary = nodes.filter((node) => node.id !== nodeId);
@@ -143,6 +200,8 @@ export function snapResizedNode(
     moving.data.kind === "text" ||
     moving.data.kind === "image" ||
     moving.data.kind === "frame";
+  const maxWidth = maximum?.width ?? Infinity;
+  const maxHeight = maximum?.height ?? Infinity;
   // A resize handle controls one edge on each axis at most.
   const snapX =
     Boolean(sides.left) !== Boolean(sides.right)
@@ -152,7 +211,13 @@ export function snapResizedNode(
           sides.left ? moving.position.x : right,
           sides.left ? right : moving.position.x,
           Boolean(sides.left),
-          freeform ? 40 : markdown ? 240 : 280,
+          {
+            minimum: Math.min(
+              freeform ? 40 : markdown ? 240 : TABLE_RESIZE_MINIMUM.width,
+              maxWidth,
+            ),
+            maximum: maxWidth,
+          },
           6 / scale,
           frame,
           layout,
@@ -166,7 +231,13 @@ export function snapResizedNode(
           sides.top ? moving.position.y : bottom,
           sides.top ? bottom : moving.position.y,
           Boolean(sides.top),
-          freeform ? 40 : markdown ? 140 : 180,
+          {
+            minimum: Math.min(
+              freeform ? 40 : markdown ? 140 : TABLE_RESIZE_MINIMUM.height,
+              maxHeight,
+            ),
+            maximum: maxHeight,
+          },
           6 / scale,
           frame,
           layout,

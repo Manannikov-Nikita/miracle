@@ -60,6 +60,7 @@ import { tableGridCellStyle } from "./tableModel";
 import { useVisualTableEvaluation } from "./useVisualTableEvaluation";
 import { writeClipboardText } from "../clipboard-text";
 import { visualTableMarkdown } from "./visual-table-markdown";
+import { registerBoardTableGrid } from "./table-content-size";
 import "./sql-table.css";
 
 type Props = {
@@ -622,9 +623,11 @@ export default function SqlTableView(props: Props) {
         }));
       },
     });
+    const unregisterSize = registerBoardTableGrid(mountedHost, api);
     grid.current = api;
     installedColumns.current = structureKey;
     return () => {
+      unregisterSize();
       grid.current = undefined;
       api.destroy();
     };
@@ -1320,6 +1323,13 @@ export default function SqlTableView(props: Props) {
           ref={bindGridHost}
           aria-label="Редактируемая таблица"
           aria-busy={evaluation.busy}
+          data-board-table-size-pending={
+            !evaluation.data ||
+            evaluation.busy ||
+            evaluation.stale ||
+            Boolean(evaluation.error) ||
+            undefined
+          }
         />
         {!expanded && addColumnButton}
       </div>
