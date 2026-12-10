@@ -86,11 +86,16 @@ export default function SqlTableFormulaPopover({
     const header = anchor.closest(".ag-header");
     if (header) movement.observe(header, { childList: true, subtree: true });
     const dismissOutside = (event: PointerEvent) => {
-      if (
-        event.composedPath().includes(anchor) ||
-        event.composedPath().includes(element)
-      )
-        return;
+      const path = event.composedPath();
+      if (path.includes(anchor) || path.includes(element)) return;
+      // Radix portals the menu or option list outside the editor's scroll area.
+      for (const trigger of element.querySelectorAll(
+        '[aria-expanded="true"][aria-controls]',
+      )) {
+        const id = trigger.getAttribute("aria-controls");
+        const popup = id && doc.getElementById(id);
+        if (popup && path.includes(popup)) return;
+      }
       onDismiss(anchor);
     };
     doc.addEventListener("pointerdown", dismissOutside, true);

@@ -6,10 +6,13 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type ReactNode,
 } from "react";
 import type { OnMount } from "@monaco-editor/react";
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { DeferredEditor as Editor } from "../components/DeferredEditor";
-import { SlidersHorizontal, Trash, X } from "@phosphor-icons/react";
+import { Select } from "../components/Select";
+import { CaretDown, SlidersHorizontal, Trash, X } from "@phosphor-icons/react";
 import type { TableSpec } from "../../shared/tableTypes";
 import {
   visualTableErrorMessage,
@@ -59,6 +62,11 @@ type Props = {
   onRemove?: (columnId: string) => boolean | void;
 };
 const columnNameLimit = 200;
+const columnTypes = [
+  { value: "number", label: "Число" },
+  { value: "text", label: "Текст" },
+  { value: "boolean", label: "Да / нет" },
+];
 const summaries = {
   none: "Без итога",
   sum: "Сумма",
@@ -91,6 +99,76 @@ function derivedColumnName(spec: VisualTableSpec, sourceName: string) {
   for (let index = 2; names.has(name.toLocaleLowerCase()); index++)
     name = makeName(` (формула ${index})`);
   return name;
+}
+
+function FormulaActionMenu({
+  label,
+  title,
+  trigger,
+  iconOnly = false,
+  groups,
+}: {
+  label: string;
+  title: string;
+  trigger: ReactNode;
+  iconOnly?: boolean;
+  groups: {
+    label?: string;
+    actions: { id: string; label: string; apply: () => boolean }[];
+  }[];
+}) {
+  const actionFocusedEditor = useRef(false);
+  return (
+    <DropdownMenu.Root modal={false}>
+      <DropdownMenu.Trigger
+        aria-label={label}
+        title={title}
+        className={`select-trigger sql-column-action-trigger${iconOnly ? " sql-column-function-trigger" : ""}`}
+      >
+        {trigger}
+        {!iconOnly && (
+          <CaretDown className="select-chevron" size={13} aria-hidden="true" />
+        )}
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content
+          className="menu-surface sql-column-action-menu nodrag nopan nowheel nokey"
+          align="start"
+          sideOffset={6}
+          collisionPadding={8}
+          hideWhenDetached
+          onKeyDown={(event) => event.stopPropagation()}
+          onKeyUp={(event) => event.stopPropagation()}
+          onCloseAutoFocus={(event) => {
+            if (actionFocusedEditor.current) event.preventDefault();
+            actionFocusedEditor.current = false;
+          }}
+        >
+          {groups.map(({ label: groupLabel, actions }) => (
+            <DropdownMenu.Group key={groupLabel ?? ""} aria-label={groupLabel}>
+              {groupLabel && (
+                <DropdownMenu.Label className="sql-column-action-menu-label">
+                  {groupLabel}
+                </DropdownMenu.Label>
+              )}
+              {actions.map((action) => (
+                <DropdownMenu.Item
+                  key={action.id}
+                  className="menu-item"
+                  title={action.label}
+                  onSelect={() => {
+                    actionFocusedEditor.current = action.apply();
+                  }}
+                >
+                  <span>{action.label}</span>
+                </DropdownMenu.Item>
+              ))}
+            </DropdownMenu.Group>
+          ))}
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
+  );
 }
 
 /** Drafts remain local until the complete candidate passes the existing DuckDB evaluator. */
@@ -416,12 +494,16 @@ export default function SqlTableColumnEditor({
     if (item.kind === "function") openSuggestions();
   };
   const handleSuggestionKey = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (source || event.nativeEvent.isComposing || event.defaultPrevented)
+    if (
+      source ||
+      !editor.current?.hasTextFocus() ||
+      event.nativeEvent.isComposing ||
+      event.defaultPrevented
+    )
       return;
     const { key, altKey, ctrlKey, metaKey, shiftKey } = event;
     if (altKey || metaKey || shiftKey) return;
-    if (key === " " && ctrlKey && editor.current?.hasTextFocus())
-      openSuggestions();
+    if (key === " " && ctrlKey) openSuggestions();
     else {
       if (ctrlKey || !suggestionsOpen) return;
       if (key === "Escape") dismissSuggestions();
@@ -522,7 +604,7 @@ export default function SqlTableColumnEditor({
     const selection = instance?.getSelection();
     if (!instance || !model || !selection) {
       setFormula((value) => value + text);
-      return;
+      return false;
     }
     const cursor =
       model.getOffsetAt(selection.getStartPosition()) + text.length;
@@ -534,6 +616,7 @@ export default function SqlTableColumnEditor({
     instance.setPosition(model.getPositionAt(cursor));
     dismissSuggestions();
     instance.focus();
+    return true;
   };
   const applyFunction = (name: string) => {
     invalidate();
@@ -546,7 +629,7 @@ export default function SqlTableColumnEditor({
         : model?.getFullModelRange();
     if (!instance || !model || !range) {
       setFormula((value) => `${name}(${value.trim().replace(/^=/, "")})`);
-      return;
+      return false;
     }
     let argument = model.getValueInRange(range);
     if (model.getOffsetAt(range.getStartPosition()) === 0)
@@ -560,6 +643,7 @@ export default function SqlTableColumnEditor({
     instance.setPosition(model.getPositionAt(cursor));
     dismissSuggestions();
     instance.focus();
+    return true;
   };
   const mountEditor: OnMount = (instance, monaco) => {
     editor.current = instance;
@@ -630,73 +714,61 @@ export default function SqlTableColumnEditor({
   const typeField = (
     <label>
       <span>Тип значений</span>
-      <select
+      <Select
         aria-label="Тип столбца"
+        options={columnTypes}
         value={type}
         disabled={source || needsNumber}
-        onChange={(event) => {
+        onValueChange={(value) => {
           invalidate();
-          const value = event.target.value as VisualTableColumn["type"];
-          setType(value);
+          setType(value as VisualTableColumn["type"]);
           if (value !== "number" && ["sum", "avg"].includes(summary))
             setSummary("none");
         }}
-      >
-        <option value="number">Число</option>
-        <option value="text">Текст</option>
-        <option value="boolean">Да / нет</option>
-      </select>
+      />
     </label>
   );
   const summaryField = !expressionOnly && (
     <label>
       <span>Итог внизу таблицы</span>
-      <select
+      <Select
         aria-label="Итог столбца"
-        value={summary}
-        onChange={(event) => {
-          invalidate();
-          setSummary(event.target.value as typeof summary);
-        }}
-      >
-        {Object.entries(summaries)
+        options={Object.entries(summaries)
           .filter(
             ([value]) => type === "number" || !["sum", "avg"].includes(value),
           )
-          .map(([value, label]) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
-      </select>
+          .map(([value, label]) => ({ value, label }))}
+        value={summary}
+        onValueChange={(value) => {
+          invalidate();
+          setSummary(value as typeof summary);
+        }}
+      />
     </label>
   );
-  const functionSelect = !source && (
-    <select
-      className="sql-column-function-select"
-      aria-label="Выбрать функцию"
+  const functionMenu = source ? (
+    <span className="sql-column-function-trigger" aria-hidden="true">
+      ƒ
+    </span>
+  ) : (
+    <FormulaActionMenu
+      label="Выбрать функцию"
       title="Применить функцию к выделению или ко всему выражению"
-      value=""
-      onChange={(event) => applyFunction(event.target.value)}
-    >
-      <option value="" disabled>
-        Функция…
-      </option>
-      {(
-        [
-          ["Для строки", visualTableScalarFunctions],
-          ["Для всех строк", visualTableAggregateFunctions],
-        ] as const
-      ).map(([label, functions]) => (
-        <optgroup key={label} label={label}>
-          {Array.from(functions, (fn) => (
-            <option key={fn} value={fn.toUpperCase()}>
-              {fn.toUpperCase()}
-            </option>
-          ))}
-        </optgroup>
-      ))}
-    </select>
+      trigger={
+        anchored ? <span aria-hidden="true">ƒ</span> : <span>Функция</span>
+      }
+      iconOnly={anchored}
+      groups={[
+        { label: "Для строки", functions: visualTableScalarFunctions },
+        { label: "Для всех строк", functions: visualTableAggregateFunctions },
+      ].map(({ label, functions }) => ({
+        label,
+        actions: Array.from(functions, (value) => {
+          const name = value.toUpperCase();
+          return { id: value, label: name, apply: () => applyFunction(name) };
+        }),
+      }))}
+    />
   );
   const removeButton = columnId &&
     !source &&
@@ -744,6 +816,8 @@ export default function SqlTableColumnEditor({
       onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => event.stopPropagation()}
       onDoubleClick={(event) => event.stopPropagation()}
+      onCopy={(event) => event.stopPropagation()}
+      onPaste={(event) => event.stopPropagation()}
       onKeyDown={(event) => {
         event.stopPropagation();
         if (
@@ -798,12 +872,11 @@ export default function SqlTableColumnEditor({
         }}
         onKeyDown={(event) => {
           if (
+            !event.defaultPrevented &&
             (event.metaKey || event.ctrlKey) &&
             event.key === "Enter" &&
-            event.nativeEvent.isComposing
-          )
-            return;
-          if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+            !event.nativeEvent.isComposing
+          ) {
             event.preventDefault();
             void save();
           }
@@ -823,7 +896,7 @@ export default function SqlTableColumnEditor({
           {!anchored && (
             <div className="sql-column-expression-label">
               <span>SQL-выражение</span>
-              {source ? <span>Из запроса SQL</span> : functionSelect}
+              {source ? <span>Из запроса SQL</span> : functionMenu}
             </div>
           )}
           <div className="sql-column-formula-row">
@@ -834,12 +907,7 @@ export default function SqlTableColumnEditor({
               onKeyDownCapture={handleSuggestionKey}
               onBlur={dismissSuggestions}
             >
-              {anchored && (
-                <div className="sql-column-function-trigger">
-                  <span aria-hidden="true">ƒ</span>
-                  {functionSelect}
-                </div>
-              )}
+              {anchored && functionMenu}
               <Editor
                 language="sql"
                 theme="miracle-dark"
@@ -896,27 +964,20 @@ export default function SqlTableColumnEditor({
               />
             </div>
             {anchored && !source && availableReferences.length > 0 && (
-              <select
-                className="sql-column-reference-select"
-                aria-label="Вставить столбец"
+              <FormulaActionMenu
+                label="Вставить столбец"
                 title="Вставить ссылку на столбец"
-                value=""
-                onChange={(event) => {
-                  const column = availableReferences.find(
-                    ({ id }) => id === event.target.value,
-                  );
-                  if (column) insertColumn(column);
-                }}
-              >
-                <option value="" disabled>
-                  Столбцы
-                </option>
-                {availableReferences.map((column) => (
-                  <option key={column.id} value={column.id}>
-                    {column.name}
-                  </option>
-                ))}
-              </select>
+                trigger={<span>Столбцы</span>}
+                groups={[
+                  {
+                    actions: availableReferences.map((column) => ({
+                      id: column.id,
+                      label: column.name,
+                      apply: () => insertColumn(column),
+                    })),
+                  },
+                ]}
+              />
             )}
           </div>
           {anchored && settingsOpen && (

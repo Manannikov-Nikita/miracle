@@ -1,5 +1,11 @@
 import { useLayoutEffect, useRef } from "react";
 import {
+  CheckSquare,
+  Function as FunctionIcon,
+  Hash,
+  TextAa,
+} from "@phosphor-icons/react";
+import {
   formatSqlFormulaColumnReference,
   type SqlFormulaFunctionSuggestion,
   type SqlFormulaSuggestion,
@@ -16,9 +22,9 @@ type Props = {
 };
 
 const columnTypes = {
-  number: { icon: "#", label: "Число" },
-  text: { icon: "Aa", label: "Текст" },
-  boolean: { icon: "✓", label: "Да / нет" },
+  number: { icon: Hash, label: "Число" },
+  text: { icon: TextAa, label: "Текст" },
+  boolean: { icon: CheckSquare, label: "Да / нет" },
 };
 
 export default function SqlTableFormulaSuggestions({
@@ -62,6 +68,8 @@ export default function SqlTableFormulaSuggestions({
         >
           {items.map((item, index) => {
             const selected = index === activeIndex;
+            const Icon =
+              item.kind === "function" ? FunctionIcon : columnTypes[item.columnType].icon;
             return (
               <li
                 key={`${item.kind}-${item.id}`}
@@ -71,17 +79,18 @@ export default function SqlTableFormulaSuggestions({
                 aria-selected={selected}
                 aria-describedby={selected ? `${listId}-detail` : undefined}
                 aria-keyshortcuts={selected ? "Tab" : undefined}
-                className="sql-formula-suggestion"
+                className="menu-item"
+                data-highlighted={selected ? "" : undefined}
                 onMouseMove={() => {
                   if (!selected) onActivate(index);
                 }}
                 onClick={() => onAccept(index)}
               >
-                <span className="sql-formula-suggestion-icon" aria-hidden="true">
-                  {item.kind === "function"
-                    ? "ƒ"
-                    : columnTypes[item.columnType].icon}
-                </span>
+                <Icon
+                  className="sql-formula-suggestion-icon"
+                  size={16}
+                  aria-hidden="true"
+                />
                 <span className="sql-formula-suggestion-label" title={item.label}>
                   {item.label}
                   {item.kind === "function" && (

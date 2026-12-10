@@ -694,13 +694,37 @@ it.each([false, true])(
         .set!.call(expression, "Цена * 3");
       expression.dispatchEvent(new Event("input", { bubbles: true }));
     });
+    const functions = popover.querySelector<HTMLButtonElement>(
+      'button[aria-label="Выбрать функцию"]',
+    )!;
+    expect(functions).not.toBeNull();
+    await act(async () => {
+      functions.focus();
+      functions.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "ArrowDown",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    const abs = menuItem("ABS")!;
+    expect(abs).toBeDefined();
+    await act(async () =>
+      abs.dispatchEvent(
+        new MouseEvent("pointerdown", { bubbles: true, composed: true }),
+      ),
+    );
+    expect(popover.isConnected).toBe(true);
+    await act(async () => abs.click());
+    expect(expression.value).toBe("ABS(Цена * 3)");
     await act(async () =>
       popover.querySelector<HTMLButtonElement>('[type="submit"]')!.click(),
     );
     expect(current.columns).toHaveLength(2);
     expect(current.columns[1]).toMatchObject({
       id: "total",
-      formula: "Цена * 3",
+      formula: "ABS(Цена * 3)",
     });
     expect(
       document.querySelector('[aria-label="Редактор формулы"]'),

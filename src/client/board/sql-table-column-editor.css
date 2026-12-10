@@ -114,8 +114,7 @@ aside.sql-column-editor .sql-column-fields label {
   font-size: 12px;
   color: var(--board-muted, var(--muted));
 }
-aside.sql-column-editor .sql-column-fields input,
-aside.sql-column-editor .sql-column-fields select {
+aside.sql-column-editor .sql-column-fields input {
   width: 100%;
   min-width: 0;
   height: 34px;
@@ -126,8 +125,13 @@ aside.sql-column-editor .sql-column-fields select {
   border-radius: 5px;
   font: inherit;
 }
-aside.sql-column-editor .sql-column-fields select:disabled {
-  opacity: 0.7;
+aside.sql-column-editor .sql-column-fields .select-trigger {
+  width: 100%;
+  min-height: 34px;
+  padding: 5px 8px;
+}
+aside.sql-column-editor .sql-column-fields .select-trigger:disabled {
+  opacity: 0.55;
 }
 .sql-column-expression-label {
   display: flex;
@@ -142,14 +146,35 @@ aside.sql-column-editor .sql-column-fields select:disabled {
 .sql-column-expression-label > :last-child {
   color: var(--board-muted, var(--muted));
 }
-.sql-column-function-select {
-  max-width: 9em;
-  padding: 2px 4px;
-  border: 1px solid var(--board-border, var(--border));
-  border-radius: 4px;
-  background: var(--board-bg, var(--bg));
-  font: inherit;
-  cursor: pointer;
+aside.sql-column-editor .sql-column-action-trigger {
+  min-height: 28px;
+  padding: 4px 8px;
+}
+.sql-column-action-menu {
+  min-width: max(132px, var(--radix-dropdown-menu-trigger-width));
+  max-width: min(320px, var(--radix-dropdown-menu-content-available-width));
+  max-height: min(300px, var(--radix-dropdown-menu-content-available-height));
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.sql-column-action-menu .menu-item {
+  min-height: 28px;
+  padding: 5px 8px;
+  font-size: 12px;
+}
+.sql-column-action-menu .menu-item > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sql-column-action-menu-label {
+  padding: 5px 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.sql-column-action-menu [role="group"] + [role="group"] {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-subtle);
 }
 .sql-column-expression {
   flex: 1;
@@ -273,8 +298,7 @@ aside.sql-column-editor .sql-column-remove:hover {
   color: var(--board-danger, var(--danger));
 }
 aside.sql-column-editor button:focus-visible,
-aside.sql-column-editor input:focus-visible,
-aside.sql-column-editor select:focus-visible {
+aside.sql-column-editor input:focus-visible {
   outline: 2px solid var(--board-accent, var(--accent));
   outline-offset: 2px;
 }
@@ -336,17 +360,22 @@ aside.sql-column-inline-editor .sql-column-heading-buttons button {
     transparent
   );
 }
-.sql-column-function-trigger {
-  position: relative;
+aside.sql-column-inline-editor .sql-column-function-trigger {
   display: grid;
-  align-items: center;
-  justify-items: center;
+  place-items: center;
   height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   color: var(--board-muted, var(--muted));
   font-size: 16px;
 }
-.sql-column-function-trigger:has(select):hover,
-.sql-column-function-trigger:has(select:focus-visible) {
+aside.sql-column-inline-editor button.sql-column-function-trigger:is(
+    :hover,
+    :focus-visible,
+    [data-state="open"]
+  ) {
   color: var(--board-text, var(--text));
   background: color-mix(
     in srgb,
@@ -354,16 +383,8 @@ aside.sql-column-inline-editor .sql-column-heading-buttons button {
     transparent
   );
 }
-.sql-column-function-trigger:has(select:focus-visible) {
-  outline: 1px solid var(--board-accent, var(--accent));
+aside.sql-column-inline-editor button.sql-column-function-trigger:focus-visible {
   outline-offset: -2px;
-}
-.sql-column-function-trigger > .sql-column-function-select {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  opacity: 0;
 }
 .sql-column-inline-editor .monaco-editor,
 .sql-column-inline-editor .monaco-editor-background,
@@ -376,18 +397,12 @@ aside.sql-column-inline-editor .sql-column-heading-buttons button {
 .sql-column-inline-editor .sql-column-loading {
   padding: 9px 0;
 }
-aside.sql-column-inline-editor .sql-column-reference-select {
+aside.sql-column-inline-editor
+  .sql-column-formula-row
+  > .sql-column-action-trigger {
   flex: 0 0 auto;
-  align-self: stretch;
-  max-width: min(96px, 30%);
+  max-width: 30%;
   height: 36px;
-  padding: 0 5px;
-  border: 1px solid var(--board-border, var(--border));
-  border-radius: 6px;
-  color: var(--board-muted, var(--muted));
-  background: var(--board-bg, var(--bg));
-  font: inherit;
-  cursor: pointer;
 }
 .sql-column-inline-editor .sql-column-settings {
   display: grid;
@@ -404,9 +419,10 @@ aside.sql-column-inline-editor .sql-column-reference-select {
 .sql-column-inline-editor .sql-column-fields > .sql-column-name-field {
   grid-column: 1 / -1;
 }
-aside.sql-column-inline-editor .sql-column-fields :is(input, select) {
+aside.sql-column-inline-editor .sql-column-fields :is(input, .select-trigger) {
+  min-height: 28px;
   height: 28px;
-  padding: 3px 6px;
+  padding: 3px 7px;
 }
 .sql-column-inline-editor .sql-column-settings-actions {
   display: flex;

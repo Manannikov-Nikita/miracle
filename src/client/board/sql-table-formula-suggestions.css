@@ -3,12 +3,9 @@
   grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
   flex: none;
   min-width: 0;
-  border-top: 1px solid var(--board-border, var(--border));
-  background: color-mix(
-    in srgb,
-    var(--board-bg, var(--bg)) 42%,
-    var(--board-surface, var(--surface))
-  );
+  border-top: 1px solid var(--menu-border);
+  background: var(--menu-bg);
+  color: var(--menu-text);
 }
 
 .sql-formula-suggestions > :only-child {
@@ -28,34 +25,16 @@
   margin: 0;
   padding: 5px;
   list-style: none;
+  font-size: 13px;
 }
 
-.sql-formula-suggestion {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  min-height: 26px;
-  gap: 5px;
-  padding: 2px 6px;
-  border-radius: 4px;
-  cursor: pointer;
+.sql-formula-suggestions-list .menu-item {
   user-select: none;
 }
 
-.sql-formula-suggestion[aria-selected="true"] {
-  background: color-mix(
-    in srgb,
-    var(--board-accent, var(--accent)) 15%,
-    transparent
-  );
-}
-
 .sql-formula-suggestion-icon {
-  flex: 0 0 16px;
-  color: var(--board-muted, var(--muted));
-  font-family: ui-monospace, monospace;
-  font-size: 11px;
-  text-align: center;
+  flex: none;
+  color: var(--muted);
 }
 
 .sql-formula-suggestion-label {
@@ -71,14 +50,14 @@
   font-family: ui-monospace, monospace;
 }
 
-.sql-formula-suggestion kbd {
+.sql-formula-suggestions-list kbd {
   flex: none;
   padding: 1px 3px;
   color: var(--board-muted, var(--muted));
   border: 1px solid var(--board-border, var(--border));
   border-radius: 4px;
   font: inherit;
-  font-size: 9px;
+  font-size: 10px;
   line-height: 1.15;
 }
 
@@ -88,7 +67,7 @@
   gap: 5px;
   padding: 9px 11px;
   color: var(--board-text, var(--text));
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
