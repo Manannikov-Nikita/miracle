@@ -49,6 +49,7 @@ export default function StickyNoteEditor({
         aria-label="Текст заметки"
         value={value}
         readOnly={readOnly}
+        tabIndex={readOnly ? -1 : undefined}
         onFocus={() => { if (!measureText) setActivated(true); }}
         onChange={(event) => onChange(event.target.value)}
         className="board-note-text nokey"

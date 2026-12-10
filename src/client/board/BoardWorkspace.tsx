@@ -5,7 +5,7 @@ import {
   saveDroppedOutput,
   type DroppedOutput,
 } from "../jupyter/output";
-import { requestSlideTextEdit } from "./slide-text-edit";
+import { requestCanvasTextEdit } from "./canvas-text-edit";
 import { wrapInFrame, updateFrameNode } from "./frame-tools";
 import CanvasDragOverlay from "./CanvasDragOverlay";
 import type { TableSettingsTarget } from "./TableSettings";
@@ -2804,7 +2804,7 @@ function Workspace({
           !canvasFocusTarget(event.target) ||
           !canvasRef.current?.contains(event.target) ||
           !event.target.closest(
-            `.board-artifact-frame,.board-node-header,.board-shape-content,.board-text-content,.presentation-artifact,.react-flow__pane,.react-flow__nodesselection-rect,${tableHeaderDragSelector}`,
+            `.board-artifact-frame,.board-artifact-note,.board-node-header,.board-shape-content,.board-text-content,.presentation-artifact,.react-flow__pane,.react-flow__nodesselection-rect,${tableHeaderDragSelector}`,
           )
         )
           return;
@@ -2936,7 +2936,6 @@ function Workspace({
           return;
         }
         if (
-          presentation &&
           !show &&
           !dialog &&
           !gesture.current &&
@@ -2953,7 +2952,7 @@ function Workspace({
           const selectedCard = canvasRef.current?.querySelector(
             ".board-artifact-selected",
           );
-          if (requestSlideTextEdit(selectedCard)) {
+          if (requestCanvasTextEdit(selectedCard)) {
             e.preventDefault();
             e.stopPropagation();
             return;

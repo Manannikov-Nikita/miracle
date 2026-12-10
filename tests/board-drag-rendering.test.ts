@@ -161,6 +161,104 @@ async function move(x: number, dragging = true) {
   );
 }
 
+async function dragFrom(target: HTMLElement) {
+  const view = target.ownerDocument.defaultView!;
+  const events = [
+    [target, "mousedown", 200],
+    [view, "mousemove", 210],
+    [view, "mousemove", 245],
+    [view, "mouseup", 245],
+    [target, "click", 245],
+  ] as const;
+  for (const [element, type, x] of events)
+    await act(async () => {
+      const event = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        clientX: x,
+        clientY: 220,
+      });
+      // D3 uses the view to capture mouse moves outside the original target.
+      // jsdom rejects Vitest's window proxy in MouseEventInit.
+      Object.defineProperty(event, "view", { value: view });
+      element.dispatchEvent(event);
+    });
+  // D3 suppresses the click immediately following a drag for one tick.
+  await act(() => vi.advanceTimersByTimeAsync(0));
+}
+
+async function click(target: HTMLElement, type: "click" | "dblclick") {
+  await act(async () =>
+    target.dispatchEvent(new MouseEvent(type, { bubbles: true })),
+  );
+}
+
+it("moves a sticky note from the text and empty space until text editing starts", async () => {
+  await open(false);
+  const node = host.querySelector<HTMLElement>(
+    '.react-flow__node[data-id="moving"]',
+  )!;
+  const text = node.querySelector("textarea")!;
+  const surface = node.querySelector<HTMLElement>(".board-node-body")!;
+  const position = () =>
+    probe.flow.nodes!.find((item) => item.id === "moving")!.position;
+
+  const initial = position();
+  await dragFrom(text);
+  expect(position().x).toBeGreaterThan(initial.x);
+  const afterText = position();
+  await dragFrom(surface);
+  expect(position().x).toBeGreaterThan(afterText.x);
+  const afterSurface = position();
+  await click(text, "dblclick");
+  expect(text.readOnly).toBe(false);
+  await dragFrom(text);
+  expect(position()).toEqual(afterSurface);
+});
+
+it("edits a sticky note on double-click and returns to display mode on blur or Escape", async () => {
+  await open(false);
+  const workspace = host.querySelector<HTMLElement>(".board-workspace")!;
+  const text = workspace.querySelector("textarea")!;
+  expect(text.readOnly).toBe(true);
+  expect(text.tabIndex).toBe(-1);
+  await click(text, "click");
+  expect(text.readOnly).toBe(true);
+
+  await click(text, "dblclick");
+  expect(text.readOnly).toBe(false);
+  expect(document.activeElement).toBe(text);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      "value",
+    )!.set!.call(text, "Edited note");
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    await project.prepare();
+  });
+  expect(board.document.nodes[0].data.text).toBe("Edited note");
+
+  await act(async () => text.blur());
+  expect(text.readOnly).toBe(true);
+  expect(text.tabIndex).toBe(-1);
+  await click(
+    text.closest("article")!.querySelector<HTMLElement>("header")!,
+    "dblclick",
+  );
+  expect(document.activeElement).toBe(text);
+  await act(async () =>
+    text.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      }),
+    ),
+  );
+  expect(text.readOnly).toBe(true);
+  expect(document.activeElement).toBe(workspace);
+});
+
 it("offers targets only during an arrow drag and clears them after drop or Escape", async () => {
   const existing = {
     id: "attached",
@@ -366,42 +464,17 @@ it("moves a named table by its title or column header and keeps its actions in t
     const cell = node.querySelector<HTMLElement>('[role="gridcell"]')!;
     const tablePosition = () =>
       probe.flow.nodes!.find((n) => n.id === "table")!.position;
-    const drag = async (target: HTMLElement) => {
-      const view = target.ownerDocument.defaultView!;
-      const events = [
-        [target, "mousedown", 200],
-        [view, "mousemove", 210],
-        [view, "mousemove", 245],
-        [view, "mouseup", 245],
-        [target, "click", 245],
-      ] as const;
-      for (const [element, type, x] of events)
-        await act(async () => {
-          const event = new MouseEvent(type, {
-            bubbles: true,
-            cancelable: true,
-            clientX: x,
-            clientY: 220,
-          });
-          // jsdom rejects Vitest's window proxy in MouseEventInit. D3 uses
-          // the view to capture mouse moves outside its original drag handle.
-          Object.defineProperty(event, "view", { value: view });
-          element.dispatchEvent(event);
-        });
-      // D3 suppresses the click immediately following a drag for one tick.
-      await act(() => vi.advanceTimersByTimeAsync(0));
-    };
     expect(cell.textContent).toBe("1");
     expect(heading.textContent).toBe("Таблица 1");
     expect(heading.closest("header")!.querySelector("button")).toBeNull();
-    await drag(cell);
+    await dragFrom(cell);
     expect(tablePosition()).toEqual(position);
     expect(node.querySelector(".board-table-drag-handle")).toBeNull();
-    await drag(column);
+    await dragFrom(column);
     expect(tablePosition().x).toBeGreaterThan(position.x);
     expect(tablePosition().y).toBe(position.y);
     const afterColumnDrag = tablePosition().x;
-    await drag(heading);
+    await dragFrom(heading);
     expect(tablePosition().x).toBeGreaterThan(afterColumnDrag);
     expect(sort.textContent).toBe("↕");
     await act(async () => sort.click());
@@ -485,13 +558,15 @@ it("locks one card without blocking its neighbor or copying and selection", asyn
     }),
   );
   const locked = host.querySelector('article[aria-label="moving"]')!;
+  const lockedText = locked.querySelector("textarea")!;
+  const neighborText = host.querySelector<HTMLTextAreaElement>(
+    'article[aria-label="stationary"] textarea',
+  )!;
   expect(locked.classList.contains("agent-work-active")).toBe(true);
-  expect(locked.querySelector("textarea")!.readOnly).toBe(true);
-  expect(
-    host.querySelector<HTMLTextAreaElement>(
-      'article[aria-label="stationary"] textarea',
-    )!.readOnly,
-  ).toBe(false);
+  await click(lockedText, "dblclick");
+  expect(lockedText.readOnly).toBe(true);
+  await click(neighborText, "dblclick");
+  expect(neighborText.readOnly).toBe(false);
   expect(
     probe.flow.nodes!.find((node) => node.id === "moving")!.draggable,
   ).toBe(false);
@@ -518,11 +593,8 @@ it("locks one card without blocking its neighbor or copying and selection", asyn
   await act(async () =>
     project.emit({ id: 11, type: "agent.work", data: { locks: [] } }),
   );
-  expect(
-    host.querySelector<HTMLTextAreaElement>(
-      'article[aria-label="moving"] textarea',
-    )!.readOnly,
-  ).toBe(false);
+  await click(lockedText, "dblclick");
+  expect(lockedText.readOnly).toBe(false);
 });
 
 it("gives simultaneous card owners distinct work colors and readable names", async () => {

@@ -652,11 +652,11 @@
   pointer-events: none;
 }
 .presentation-node-content,
-.presentation-node-content:not([data-inspectable-chart], [data-slide-text], [data-slide-table]) * {
+.presentation-node-content:not([data-inspectable-chart], [data-editable-text], [data-slide-table]) * {
   pointer-events: none;
 }
 .presentation-node-content[data-slide-table],
-.presentation-artifact:not(.board-artifact-shape) > .presentation-node-content[data-slide-text],
+.presentation-artifact:not(.board-artifact-shape) > .presentation-node-content[data-editable-text],
 .presentation-node-content[data-inspectable-chart] .board-chart {
   pointer-events: auto;
 }
@@ -1703,9 +1703,15 @@
 }
 
 /* The first click selects the block. The active editor owns pointer gestures. */
-.presentation-node-content[data-slide-text]:not([data-slide-text-active]) :is(.board-sticky-editor, .board-markdown-editor),
-.presentation-node-content[data-slide-text]:not([data-slide-text-active]) :is(.board-sticky-editor, .board-markdown-editor) * {
+.board-node-body[data-editable-text]:not([data-text-editing]) :is(.board-sticky-editor, .board-markdown-editor),
+.board-node-body[data-editable-text]:not([data-text-editing]) :is(.board-sticky-editor, .board-markdown-editor) * {
   pointer-events: none;
+}
+.board-artifact-note .board-node-body[data-editable-text]:not([data-text-editing]) {
+  cursor: grab;
+}
+.board-artifact-note .board-node-body[data-editable-text]:not([data-text-editing]):active {
+  cursor: grabbing;
 }
 .presentation-artifact .board-text-content {
   overflow: hidden;

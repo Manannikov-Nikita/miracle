@@ -15,7 +15,7 @@ import {
   ProjectSyncContext,
 } from "../src/client/agents/ProjectSync";
 import { DEFAULT_PRESENTATION_GRID } from "../src/shared/presentation";
-import { slideTextEditEvent } from "../src/client/board/slide-text-edit";
+import { canvasTextEditEvent } from "../src/client/board/canvas-text-edit";
 import { saveAutosaveInterval } from "../src/client/autosave-preferences";
 import BoardWorkspace from "../src/client/board/BoardWorkspace";
 import { findSearchMatch } from "../src/shared/workspace-search";
@@ -1739,9 +1739,9 @@ describe("presentation workspace routing", () => {
     const card = document.createElement("article");
     card.className = "board-artifact-selected";
     const entry = card.appendChild(document.createElement("div"));
-    entry.dataset.slideText = "true";
+    entry.dataset.editableText = "true";
     const startEditing = vi.fn();
-    entry.addEventListener(slideTextEditEvent, startEditing);
+    entry.addEventListener(canvasTextEditEvent, startEditing);
     workspace.querySelector(".board-canvas")!.append(card);
     workspace.focus();
     const key = () => new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });

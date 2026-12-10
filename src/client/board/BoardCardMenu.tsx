@@ -1,4 +1,4 @@
-import { requestSlideTextEdit } from "./slide-text-edit";
+import { requestCanvasTextEdit } from "./canvas-text-edit";
 import { useRef, useState, type ContextType, type ReactElement } from "react";
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import {
@@ -103,7 +103,7 @@ export default function BoardCardMenu({
                 ) ?? workspace?.querySelector<HTMLElement>(".board-inspector");
               field?.focus({ preventScroll: true });
             } else if (destination === "text") {
-              requestSlideTextEdit(trigger.current);
+              requestCanvasTextEdit(trigger.current);
             } else if (destination === "card") {
               trigger.current
                 ?.closest<HTMLElement>(".react-flow__node")

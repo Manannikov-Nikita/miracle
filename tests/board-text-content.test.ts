@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { requestSlideTextEdit } from "../src/client/board/slide-text-edit";
+import { requestCanvasTextEdit } from "../src/client/board/canvas-text-edit";
 import TextBlockContent from "../src/client/board/TextBlockContent";
 import TextBlockSettings from "../src/client/board/TextBlockSettings";
 import type { TextStyleSpec } from "../src/shared/text-style";
@@ -247,7 +247,7 @@ describe("standalone text content", () => {
         await edit();
         expect(document.activeElement).toBe(host.querySelector("textarea"));
         await act(async () => host.querySelector("textarea")!.blur());
-        const entry = host.querySelector<HTMLElement>("[data-slide-text]")!;
+        const entry = host.querySelector<HTMLElement>("[data-editable-text]")!;
         await act(async () => {
           content.dispatchEvent(new MouseEvent("pointerdown", { button: 2, bubbles: true }));
           // Exercise the browser focus transition even if a host makes the body focusable.
@@ -287,7 +287,7 @@ describe("standalone text content", () => {
       }))));
     };
     await draw(true);
-    const entry = host.querySelector<HTMLElement>("[data-slide-text]")!;
+    const entry = host.querySelector<HTMLElement>("[data-editable-text]")!;
     await act(async () => { entry.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
     const control = entry.querySelector<HTMLElement>('textarea,[contenteditable="true"]')!;
     expect(document.activeElement).toBe(control);
@@ -296,11 +296,11 @@ describe("standalone text content", () => {
       expect(update).toHaveBeenCalledWith("block", { text: "One\nTwo" });
     }
     await act(async () => { control.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
-    expect(entry.hasAttribute("data-slide-text-active")).toBe(false);
-    await act(async () => { requestSlideTextEdit(host); });
-    expect(entry.hasAttribute("data-slide-text-active")).toBe(true);
+    expect(entry.hasAttribute("data-text-editing")).toBe(false);
+    await act(async () => { requestCanvasTextEdit(host); });
+    expect(entry.hasAttribute("data-text-editing")).toBe(true);
     await draw(false);
-    expect(host.querySelector("[data-slide-text]")).toBeNull();
+    expect(host.querySelector("[data-editable-text]")).toBeNull();
     expect(host.querySelector('textarea:not([readonly]),[contenteditable="true"]')).toBeNull();
   });
 

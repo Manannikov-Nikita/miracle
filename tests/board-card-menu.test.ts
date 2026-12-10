@@ -11,7 +11,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ReactFlow } from "@xyflow/react";
 import ArtifactNode, { BoardActions } from "../src/client/board/ArtifactNode";
-import { slideTextEditEvent } from "../src/client/board/slide-text-edit";
+import { canvasTextEditEvent } from "../src/client/board/canvas-text-edit";
 import BoardCardMenu from "../src/client/board/BoardCardMenu";
 import { toBoardFlow } from "../src/client/board/edge-flow";
 import {
@@ -433,10 +433,10 @@ it("requests slide text editing after dismissing the menu", async () => {
     presentation: true,
     slideText: true,
     data: { kind: "text", title: "" },
-    contents: createElement("div", { "data-slide-text": true, tabIndex: -1 }),
+    contents: createElement("div", { "data-editable-text": true, tabIndex: -1 }),
   });
   const startEditing = vi.fn();
-  host.querySelector("[data-slide-text]")!.addEventListener(slideTextEditEvent, startEditing);
+  host.querySelector("[data-editable-text]")!.addEventListener(canvasTextEditEvent, startEditing);
   await act(async () =>
     items.find((item) => item.textContent === "Редактировать текст")!.click(),
   );

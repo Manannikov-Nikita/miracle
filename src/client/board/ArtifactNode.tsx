@@ -1,5 +1,5 @@
 import { OutputList } from "../jupyter/NotebookOutputs";
-import { slideTextEditEvent } from "./slide-text-edit";
+import { canvasTextEditEvent } from "./canvas-text-edit";
 import { getBoardFrame } from "../../shared/board-frames";
 import ImageContent from "./ImageContent";
 import {
@@ -12,6 +12,7 @@ import {
   useState,
   Suspense,
   type CSSProperties,
+  type MouseEvent,
 } from "react";
 import {
   Handle,
@@ -211,18 +212,20 @@ function ArtifactNode({
   const slideTableActive =
     presentation && editable && selected && isBoardTableCard(data);
   const inlineEditable = editable && (!presentation || slideTableActive);
-  const canEditSlideText =
-    presentation &&
-    editable &&
-    (data.kind === "text" ||
+  const canEditText = editable && (
+    data.kind === "note" ||
+    (presentation && (
+      data.kind === "text" ||
       (data.kind === "shape" && data.shape?.type !== "line") ||
-      data.kind === "note" ||
-      data.kind === "markdown");
-  const [editingSlideText, setEditingSlideText] = useState(false);
-  const slideTextActive = canEditSlideText && editingSlideText;
+      data.kind === "markdown"
+    ))
+  );
+  const canEditSlideText = presentation && canEditText;
+  const [editingText, setEditingText] = useState(false);
+  const textEditingActive = canEditText && editingText;
   useLayoutEffect(() => {
-    if (!canEditSlideText) setEditingSlideText(false);
-  }, [canEditSlideText]);
+    if (!canEditText) setEditingText(false);
+  }, [canEditText]);
   const colors = presentation
     ? presentationColors(
         actions.frameSurfaces?.get(id) ?? actions.slideBackground ?? "#ffffff",
@@ -234,18 +237,18 @@ function ArtifactNode({
     : undefined;
   const content = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    if (slideTextActive)
+    if (textEditingActive)
       content.current
         ?.querySelector<HTMLElement>('textarea,[contenteditable="true"]')
         ?.focus({ preventScroll: true });
-  }, [slideTextActive]);
+  }, [textEditingActive]);
   useLayoutEffect(() => {
     const entry = content.current;
-    if (!canEditSlideText || !entry) return;
-    const start = () => setEditingSlideText(true);
-    entry.addEventListener(slideTextEditEvent, start);
-    return () => entry.removeEventListener(slideTextEditEvent, start);
-  }, [canEditSlideText]);
+    if (!canEditText || !entry) return;
+    const start = () => setEditingText(true);
+    entry.addEventListener(canvasTextEditEvent, start);
+    return () => entry.removeEventListener(canvasTextEditEvent, start);
+  }, [canEditText]);
   const [textOverflows, setTextOverflows] = useState(false);
   useLayoutEffect(() => {
     if (!canEditSlideText || (data.kind !== "text" && data.kind !== "shape"))
@@ -277,7 +280,7 @@ function ArtifactNode({
     data.text,
     data.textStyle,
     data.shape,
-    slideTextActive,
+    textEditingActive,
   ]);
   const updateNodeInternals = useUpdateNodeInternals();
   const shapeType = data.kind === "shape" ? data.shape?.type : undefined;
@@ -384,10 +387,20 @@ function ArtifactNode({
     (_, raw) => actions.resize(id, raw, false),
     [id, actions.resize],
   );
+  function editTextOnDoubleClick(event: MouseEvent<HTMLElement>) {
+    if (!canEditText || event.button !== 0 || event.ctrlKey) return;
+    if (
+      event.target instanceof Element &&
+      event.target.closest("button, .react-flow__handle, .react-flow__resize-control")
+    ) return;
+    event.stopPropagation();
+    setEditingText(true);
+  }
   const article = (
     <article
       className={`board-artifact board-artifact-${data.kind}${presentation ? " presentation-artifact" : ""}${selected ? " board-artifact-selected" : ""}${work ? " agent-work-active" : ""}`}
       aria-label={cardHeading ? nodeLabel : data.title || undefined}
+      onDoubleClick={data.kind === "note" ? editTextOnDoubleClick : undefined}
       data-board-table-card={tableCard || undefined}
       data-captionless-table={captionlessTable || undefined}
       data-chart-overview={cardViewport.overview || undefined}
@@ -629,45 +642,41 @@ function ArtifactNode({
       <div
         ref={content}
         data-slide-table={slideTableActive || undefined}
-        data-slide-text={canEditSlideText || undefined}
-        data-slide-text-active={slideTextActive || undefined}
-        onDoubleClick={(event) => {
-          if (!canEditSlideText || event.button !== 0 || event.ctrlKey) return;
-          event.stopPropagation();
-          setEditingSlideText(true);
-        }}
+        data-editable-text={canEditText || undefined}
+        data-text-editing={textEditingActive || undefined}
+        onDoubleClick={data.kind === "note" ? undefined : editTextOnDoubleClick}
         onBlur={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget))
-            setEditingSlideText(false);
+            setEditingText(false);
         }}
         onKeyDownCapture={(event) => {
           if (
-            slideTextActive &&
+            textEditingActive &&
             event.key === "Escape" &&
             !event.nativeEvent.isComposing
           ) {
             event.preventDefault();
             event.stopPropagation();
-            setEditingSlideText(false);
+            setEditingText(false);
             event.currentTarget
               .closest<HTMLElement>(".board-workspace")
               ?.focus({ preventScroll: true });
           }
         }}
         onClick={
-          slideTextActive ? (event) => event.stopPropagation() : undefined
+          textEditingActive ? (event) => event.stopPropagation() : undefined
         }
         onContextMenu={
-          tableCard || slideTextActive ? preserveTableTextMenu : undefined
+          tableCard || textEditingActive ? preserveTableTextMenu : undefined
         }
         data-inspectable-chart={inspectable || undefined}
         data-canvas-chart={canvasChart || undefined}
         className={[
           "board-node-body",
-          slideTextActive && "nodrag nopan nowheel nokey",
+          textEditingActive && "nodrag nopan nowheel nokey",
           presentation && "presentation-node-content",
           !presentation && !freeform && "nopan",
-          !presentation && !freeform && !tableCard && "nodrag",
+          !presentation && !freeform && !tableCard && data.kind !== "note" && "nodrag",
           !freeform && !isBoardChartCard(data) && "nowheel",
         ]
           .filter(Boolean)
@@ -776,7 +785,7 @@ function ArtifactNode({
           <StickyNoteEditor
             value={data.text ?? ""}
             measureOnMount={cardViewport.mount}
-            readOnly={!(inlineEditable || slideTextActive)}
+            readOnly={!textEditingActive}
             onChange={(text) => actions.update(id, { text })}
           />
         )}
@@ -787,8 +796,8 @@ function ArtifactNode({
             height={rectangle.height}
             text={data.text ?? ""}
             shape={data.shape}
-            editable={inlineEditable || slideTextActive}
-            active={slideTextActive}
+            editable={inlineEditable || textEditingActive}
+            active={textEditingActive}
             onChange={(text) => actions.update(id, { text })}
           />
         )}
@@ -797,8 +806,8 @@ function ArtifactNode({
             key={`${actions.boardId}:${id}`}
             text={data.text ?? ""}
             textStyle={data.textStyle}
-            editable={inlineEditable || slideTextActive}
-            active={slideTextActive}
+            editable={inlineEditable || textEditingActive}
+            active={textEditingActive}
             onChange={(text) => actions.update(id, { text })}
           />
         )}
@@ -807,7 +816,7 @@ function ArtifactNode({
             key={`${actions.boardId}:${id}`}
             value={data.text ?? ""}
             deferEditor={!cardViewport.mount}
-            readOnly={!(inlineEditable || slideTextActive)}
+            readOnly={!(inlineEditable || textEditingActive)}
             onChange={(text) => actions.update(id, { text })}
           />
         )}

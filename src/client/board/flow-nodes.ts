@@ -54,8 +54,8 @@ export function toArtifactFlowNode(
     }),
     selected: isSelected,
     dragHandle:
-      node.data.kind === "frame"
-        ? ".board-artifact-frame"
+      node.data.kind === "frame" || node.data.kind === "note"
+        ? `.board-artifact-${node.data.kind}`
         : node.data.kind === "shape"
           ? ".board-shape-content"
           : node.data.kind === "image"
