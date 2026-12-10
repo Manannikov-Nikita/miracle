@@ -523,6 +523,78 @@ const sqlSpec = (): VisualTableSpec => ({
   rows: [{ id: "manual", values: { price: "30" } }],
   edits: [],
 });
+it("shows only the error until a retry returns an empty result", async () => {
+  const spec = { ...sqlSpec(), rows: [] };
+  const retry = Promise.withResolvers<VisualTableResult>();
+  evaluate
+    .mockRejectedValueOnce(new Error("Не удалось прочитать данные"))
+    .mockReturnValueOnce(retry.promise);
+  await act(async () => root.render(createElement(SqlTableView, { spec })));
+
+  const alert = host.querySelector('[role="alert"]')!;
+  expect(alert.textContent).toContain("Не удалось прочитать данные");
+  expect.soft(host.textContent).not.toContain("Нет строк");
+  expect.soft(host.textContent).not.toContain("Загрузка…");
+
+  await act(async () => alert.querySelector("button")!.click());
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+  expect(host.querySelector(".sql-table-grid")?.getAttribute("aria-busy")).toBe(
+    "true",
+  );
+  expect.soft(host.textContent).not.toContain("Нет строк");
+
+  await act(async () =>
+    retry.resolve({
+      columns: spec.columns,
+      rows: [],
+      summaries: {},
+      sourceRowCount: 0,
+      totalRowCount: 0,
+      offset: 0,
+      limit: 500,
+      sql: "SELECT * FROM source",
+      parameters: [],
+      elapsedMs: 1,
+    }),
+  );
+  expect(host.textContent).toContain("Нет строк");
+  expect(host.querySelector(".sql-table-footer")?.textContent).toContain(
+    "Строк: 0",
+  );
+
+  await act(async () =>
+    root.render(createElement(SqlTableView, { spec: sqlSpec() })),
+  );
+  expect(host.textContent).not.toContain("Нет строк");
+});
+it("keeps the previous rows visible when a later evaluation fails", async () => {
+  const spec = sqlSpec();
+  await act(async () => root.render(createElement(SqlTableView, { spec })));
+  const cell = '.ag-row[row-index="0"] [col-id="price"]';
+  expect(host.querySelector(cell)?.textContent).toBe("10");
+
+  const refresh = Promise.withResolvers<VisualTableResult>();
+  evaluate.mockReturnValueOnce(refresh.promise);
+  await act(async () =>
+    root.render(
+      createElement(SqlTableView, {
+        spec: { ...spec, sort: { columnId: "price", direction: "desc" } },
+      }),
+    ),
+  );
+
+  expect(host.querySelector(".sql-table-grid")?.getAttribute("aria-busy")).toBe(
+    "true",
+  );
+  expect(host.querySelector(cell)?.textContent).toBe("10");
+  await act(async () =>
+    refresh.reject(new Error("Не удалось пересчитать таблицу")),
+  );
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+    "Показан последний успешный результат.",
+  );
+  expect(host.querySelector(cell)?.textContent).toBe("10");
+});
 it("prevents submitting an invalid numeric filter without changing the grid", async () => {
   await act(async () =>
     root.render(createElement(Harness, { initialSpec: sqlSpec() })),

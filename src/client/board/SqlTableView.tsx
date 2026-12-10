@@ -476,6 +476,8 @@ export default function SqlTableView(props: Props) {
       ...boardTableGridOptions,
       columnDefs: definitions(),
       rowData: [],
+      // The grid cannot distinguish an empty result from a pending request.
+      suppressOverlays: ["noRows"],
       getRowId: (p) => p.data.id,
       defaultColDef: {
         editable: (p) =>
@@ -583,7 +585,10 @@ export default function SqlTableView(props: Props) {
   }, [mountedHost, layout?.density]);
   useEffect(() => {
     const data = evaluation.data;
-    grid.current?.setGridOption("rowData", data?.rows ?? []);
+    grid.current?.updateGridOptions({
+      rowData: data?.rows ?? [],
+      activeOverlay: data?.rows.length === 0 ? "agNoRowsOverlay" : undefined,
+    });
     if (data) {
       const values = { ...data.summaries };
       const label = spec.columns.find(
@@ -1133,7 +1138,7 @@ export default function SqlTableView(props: Props) {
               ? "Пересчёт…"
               : evaluation.data
                 ? `${spec.filters?.length ? "После фильтров" : "Строк"}: ${evaluation.data.totalRowCount.toLocaleString("ru-RU")}`
-                : "Загрузка…"}
+                : null}
           </span>
           {Boolean(spec.edits.length) && (
             <span title="Правки сохранены в проекте, исходный результат SQL не изменён">
