@@ -5,6 +5,8 @@
   --sql-table-muted: var(--board-muted, var(--muted, #a9adb1));
   --sql-table-border: var(--board-border, var(--border, #3b3e43));
   --sql-table-accent: var(--board-accent, var(--accent, #a8c6b8));
+  --sql-table-header-bg: var(--sql-table-bg);
+  --sql-table-formula-active: #8d7ce2;
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -15,10 +17,6 @@
   color: var(--sql-table-text);
   background: var(--sql-table-bg);
   font-size: 12px;
-}
-/* Compact board cards start with the columns on the same surface as the rows. */
-[data-board-table-card] .board-sql-table {
-  --sql-table-header-bg: var(--sql-table-bg);
 }
 .board-sql-table button,
 .board-sql-table select,
@@ -96,6 +94,12 @@
   width: 100%;
 }
 .board-sql-table .ag-root-wrapper {
+  --ag-row-border-color: color-mix(
+    in srgb,
+    var(--sql-table-border) 72%,
+    transparent
+  );
+  --ag-odd-row-background-color: var(--sql-table-bg);
   border: 0;
   border-radius: 0;
 }
@@ -105,6 +109,14 @@
 }
 .board-sql-table .ag-header-cell {
   padding-inline: 8px;
+}
+.board-sql-table .ag-header-cell .ag-header-cell-resize::after {
+  opacity: 0;
+}
+.board-sql-table
+  .ag-header-cell:is(:hover, :focus-within, .ag-column-resizing)
+  .ag-header-cell-resize::after {
+  opacity: 1;
 }
 .board-table-draggable-grid .ag-header,
 .board-table-draggable-grid .ag-header-cell,
@@ -134,9 +146,13 @@
 .sql-table-column-title {
   display: flex;
   align-items: center;
-  gap: 2px;
   width: 100%;
   min-width: 0;
+}
+.is-right-aligned .sql-table-column-title {
+  --sql-table-control-gap-start: 0;
+  --sql-table-control-gap-end: 2px;
+  flex-direction: row-reverse;
 }
 .board-workspace .board-sql-table .sql-table-column-name,
 .board-sql-table .sql-table-column-name {
@@ -149,38 +165,108 @@
   text-overflow: ellipsis;
   text-align: left;
   white-space: nowrap;
-  font-weight: 600;
+  font-weight: 500;
   font-size: 12px;
-  color: var(--sql-table-text);
+  color: var(--sql-table-muted);
   border: 0;
   background: transparent;
 }
 .board-workspace .board-sql-table button.sql-table-column-name:hover,
-.board-sql-table .is-editing .sql-table-column-name {
-  color: var(--sql-table-accent);
+.board-sql-table
+  .sql-table-column-header:is(.is-editing, .is-referenced)
+  .sql-table-column-name {
+  color: var(--sql-table-text);
   background: transparent;
 }
-.board-workspace .board-sql-table .sql-table-column-sort {
-  padding: 0 2px;
-  min-width: 18px;
-  font-size: 14px;
-  color: var(--sql-table-muted);
-}
-.board-sql-table .sql-table-column-title > button.sql-table-column-formula {
-  width: 22px;
-  min-width: 22px;
+.board-sql-table .sql-table-column-title > button.sql-table-column-action {
+  width: 0;
+  min-width: 0;
   height: 24px;
   min-height: 24px;
   padding: 0;
+  border: 0;
+  overflow: hidden;
   color: var(--sql-table-muted);
-  font-size: 16px;
+  font-size: 14px;
   line-height: 1;
+  opacity: 0;
+  pointer-events: none;
+}
+.board-sql-table .sql-table-column-title > button.sql-table-column-formula {
+  font-size: 16px;
+}
+.board-sql-table
+  .sql-table-column-title
+  > button.sql-table-column-sort.is-sorted,
+.board-sql-table
+  .ag-header-cell:is(:hover, :focus-within)
+  button.sql-table-column-action,
+.board-sql-table
+  .sql-table-column-header.is-editing
+  button.sql-table-column-action {
+  width: 22px;
+  margin-inline: var(--sql-table-control-gap-start, 2px)
+    var(--sql-table-control-gap-end, 0);
+  opacity: 1;
+  pointer-events: auto;
+}
+.board-sql-table
+  .ag-header-cell:is(:hover, :focus-within)
+  button.sql-table-column-action:disabled,
+.board-sql-table
+  .sql-table-column-header.is-editing
+  button.sql-table-column-action:disabled {
+  opacity: 0.4;
 }
 .board-sql-table
   .sql-table-column-title
   > button.sql-table-column-formula:is(:hover, [aria-expanded="true"]):enabled {
   color: var(--sql-table-accent);
   background: var(--sql-table-raised);
+}
+.board-sql-table .ag-header-cell:has(.sql-table-column-header.is-editing),
+.board-sql-table .ag-cell.sql-table-column-active {
+  --sql-table-column-mark: var(--sql-table-formula-active);
+}
+.board-sql-table .ag-header-cell:has(.sql-table-column-header.is-referenced),
+.board-sql-table .ag-cell.sql-table-column-reference {
+  --sql-table-column-mark: var(--sql-formula-reference, #79ad95);
+}
+.board-sql-table
+  .ag-header-cell:has(
+    .sql-table-column-header:is(.is-editing, .is-referenced)
+  ) {
+  --sql-table-column-line: color-mix(
+    in srgb,
+    var(--sql-table-column-mark) 54%,
+    transparent
+  );
+  --sql-table-column-header-fill: color-mix(
+    in srgb,
+    var(--sql-table-column-mark) 32%,
+    var(--sql-table-bg)
+  );
+  --ag-header-cell-hover-background-color: var(--sql-table-column-header-fill);
+  background-color: var(--sql-table-column-header-fill);
+  box-shadow:
+    inset 1px 0 var(--sql-table-column-line),
+    inset -1px 0 var(--sql-table-column-line);
+}
+.board-sql-table
+  .ag-cell:is(.sql-table-column-active, .sql-table-column-reference)::before {
+  --sql-table-column-line: color-mix(
+    in srgb,
+    var(--sql-table-column-mark) 40%,
+    transparent
+  );
+  content: "";
+  position: absolute;
+  inset: -1px;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--sql-table-column-mark) 8%, transparent);
+  box-shadow:
+    inset 1px 0 var(--sql-table-column-line),
+    inset -1px 0 var(--sql-table-column-line);
 }
 .sql-table-numeric {
   text-align: right;
@@ -314,18 +400,24 @@
 }
 .board-sql-table button.sql-table-edge-action.nodrag {
   --sql-table-action-unit: var(--board-resize-unit, 1px);
-  --sql-table-action-size: calc(26 * var(--sql-table-action-unit));
+  --sql-table-action-size: calc(24 * var(--sql-table-action-unit));
   /* The resize lines reach 10 screen pixels beyond the card. */
-  --sql-table-action-gap: calc(12 * var(--sql-table-action-unit));
+  --sql-table-action-gap: calc(11 * var(--sql-table-action-unit));
   width: var(--sql-table-action-size);
   height: var(--sql-table-action-size);
   min-width: 0;
   min-height: 0;
   padding: 0;
-  border: var(--sql-table-action-unit) solid var(--sql-table-border);
+  border: var(--sql-table-action-unit) solid transparent;
   border-radius: calc(5 * var(--sql-table-action-unit));
-  background: var(--sql-table-raised);
+  background: transparent;
   color: var(--sql-table-muted);
+}
+.board-sql-table button.sql-table-add-row.nodrag {
+  width: auto;
+  gap: calc(3 * var(--sql-table-action-unit));
+  padding-inline: calc(4 * var(--sql-table-action-unit));
+  font-size: calc(11 * var(--sql-table-action-unit));
 }
 .board-sql-table:not(.sql-table-expanded) button.sql-table-edge-action {
   position: absolute;
@@ -340,7 +432,8 @@
 .react-flow__node:is(:hover, :focus-within)
   .board-sql-table
   button.sql-table-edge-action,
-.board-sql-table button.sql-table-edge-action:focus-visible {
+.board-sql-table
+  button.sql-table-edge-action:is(:focus-visible, [aria-expanded="true"]) {
   opacity: var(--sql-table-action-opacity, 1);
   pointer-events: auto;
 }
@@ -351,7 +444,11 @@
   pointer-events: none;
 }
 .board-sql-table
-  button.sql-table-edge-action:enabled:is(:hover, :focus-visible) {
+  button.sql-table-edge-action:enabled:is(
+    :hover,
+    :focus-visible,
+    [aria-expanded="true"]
+  ) {
   color: var(--sql-table-accent);
   border-color: var(--sql-table-accent);
   background: color-mix(
@@ -381,8 +478,7 @@
 }
 .board-sql-table:not(.sql-table-expanded) .sql-table-add-row {
   top: calc(100% + var(--sql-table-action-gap));
-  left: 50%;
-  transform: translateX(-50%);
+  left: 0;
 }
 /* Bridge the space from the node to each button, below the resize targets. */
 .board-sql-table:not(.sql-table-expanded) .sql-table-edge-action::before {

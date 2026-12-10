@@ -10,6 +10,7 @@ import {
   VISUAL_TABLE_VALUE_UNSUPPORTED,
 } from "../src/shared/visual-table";
 import type { ResultSet } from "../src/shared/types";
+import { visualFormulaColumnReferences } from "../src/shared/visual-table-formula";
 
 const result: ResultSet = {
   id: "28cbf200-a1b9-4ed3-b6ea-d0db36935476",
@@ -27,6 +28,28 @@ const result: ResultSet = {
 };
 
 describe("visual table document", () => {
+  it("finds complete column references in an unfinished formula", () => {
+    const table = createEmptyVisualTable();
+    table.columns = [
+      { id: "price", name: 'Цена "нетто"', type: "number" },
+      { id: "tax", name: "Налог", type: "number" },
+      { id: "sum", name: "SUM", type: "number" },
+      { id: "result", name: "Итого] брутто", type: "number" },
+    ];
+    const formula = `=SUM("Цена ""нетто""", нАЛОГ, [Итого]] брутто], 'Налог') + @"Цена`;
+    const references = visualFormulaColumnReferences(formula, table.columns);
+    expect(
+      references.map(({ columnId, start, end }) => [
+        columnId,
+        formula.slice(start, end),
+      ]),
+    ).toEqual([
+      ["price", '"Цена ""нетто"""'],
+      ["tax", "нАЛОГ"],
+      ["result", "[Итого]] брутто]"],
+    ]);
+  });
+
   it("creates isolated editable empty rows and stores cell changes without mutating the original", () => {
     const table = createEmptyVisualTable();
     expect(table.columns).toHaveLength(3);

@@ -161,6 +161,14 @@ export default function SqlTableView(props: Props) {
     props.initialFormulaColumn ? { id: props.initialFormulaColumn } : undefined,
   );
   const editingColumn = columnEditor?.id;
+  const [formulaReferences, setFormulaReferences] = useState<{
+    editor: ColumnEditorTarget;
+    ids: ReadonlySet<string>;
+  }>();
+  const referencedColumns =
+    editable && formulaReferences?.editor === columnEditor
+      ? formulaReferences?.ids
+      : undefined;
   const columnDraftKey = JSON.stringify([
     editingColumn,
     Boolean(columnEditor?.sourceColumn),
@@ -178,6 +186,7 @@ export default function SqlTableView(props: Props) {
   const [filterOp, setFilterOp] = useState<keyof typeof filterOps>("contains");
   const [filterValue, setFilterValue] = useState("");
   const [selectedRow, setSelectedRow] = useState<string>();
+  const lastFocusedRow = useRef<string>(undefined);
   const [rowNotice, setRowNotice] = useState<string>();
   const [copying, setCopying] = useState(false);
   const pendingRow = useRef<string | undefined>(undefined);
@@ -189,6 +198,7 @@ export default function SqlTableView(props: Props) {
     grid = useRef<GridApi<VisualTableRow> | undefined>(undefined);
   const headers = useRef(new Map<string, SqlTableHeader>());
   const installedColumns = useRef("");
+  const markedColumns = useRef<string[]>([]);
   const bindGridHost = useCallback((element: HTMLDivElement | null) => {
     gridHost.current = element;
     setMountedHost(element);
@@ -200,6 +210,7 @@ export default function SqlTableView(props: Props) {
     spec,
     editable,
     columnEditor,
+    referencedColumns,
     sortScope,
     expanded,
   });
@@ -208,9 +219,27 @@ export default function SqlTableView(props: Props) {
     spec,
     editable,
     columnEditor,
+    referencedColumns,
     sortScope,
     expanded,
   };
+  const updateReferencedColumns = useCallback(
+    (ids: string[]) => {
+      if (!columnEditor?.anchor || latest.current.columnEditor !== columnEditor)
+        return;
+      setFormulaReferences((previous) => {
+        if (!ids.length) return undefined;
+        if (
+          previous?.editor === columnEditor &&
+          previous.ids.size === ids.length &&
+          ids.every((id) => previous.ids.has(id))
+        )
+          return previous;
+        return { editor: columnEditor, ids: new Set(ids) };
+      });
+    },
+    [columnEditor],
+  );
   useLayoutEffect(() => {
     const board = mountedHost?.closest(".board-workspace");
     if (!board) return;
@@ -251,7 +280,13 @@ export default function SqlTableView(props: Props) {
       )
         return;
 
-      grid.current?.stopEditing();
+      const api = grid.current;
+      const focused = api?.getFocusedCell();
+      if (focused && !focused.rowPinned) {
+        const row = api?.getDisplayedRowAtIndex(focused.rowIndex)?.data;
+        if (row) lastFocusedRow.current = row.id;
+      }
+      api?.stopEditing();
       claimColumnEditor();
       formulaTrigger.current = anchor ?? null;
       setColumnEditor({ id, anchor, sourceColumn });
@@ -385,6 +420,8 @@ export default function SqlTableView(props: Props) {
     let visibleIndex = 0;
     return spec.columns.map((column): ColDef<VisualTableRow> => {
       const options = layout?.columns?.[column.id] ?? {};
+      const active =
+        latest.current.editable && latest.current.columnEditor?.id === column.id;
       const pinned =
         !options.hidden && visibleIndex++ < (layout?.frozenColumns ?? 0);
       return {
@@ -401,16 +438,15 @@ export default function SqlTableView(props: Props) {
           definition: column,
           editable: latest.current.editable,
           sortable: latest.current.editable || latest.current.allowReaderSort,
+          align: options.align ?? (column.type === "number" ? "right" : "left"),
+          referenced:
+            !active && latest.current.referencedColumns?.has(column.id),
           direction:
             latest.current.spec.sort?.columnId === column.id
               ? latest.current.spec.sort.direction
               : undefined,
-          selected:
-            latest.current.columnEditor?.id === column.id &&
-            !latest.current.columnEditor.anchor,
-          formulaSelected:
-            latest.current.columnEditor?.id === column.id &&
-            Boolean(latest.current.columnEditor.anchor),
+          selected: active && !latest.current.columnEditor?.anchor,
+          formulaSelected: active && Boolean(latest.current.columnEditor?.anchor),
           formulaDisabled:
             Boolean(column.sourceColumnId) &&
             spec.columns.length >= VISUAL_TABLE_LIMITS.columns,
@@ -487,6 +523,14 @@ export default function SqlTableView(props: Props) {
           ]
             .filter(Boolean)
             .join(" "),
+        cellClassRules: {
+          "sql-table-column-active": () =>
+            latest.current.editable &&
+            latest.current.columnEditor?.id === column.id,
+          "sql-table-column-reference": () =>
+            latest.current.columnEditor?.id !== column.id &&
+            Boolean(latest.current.referencedColumns?.has(column.id)),
+        },
         tooltipValueGetter: ({ data, node, value }) => {
           if (!data || node?.rowPinned) return;
           if (
@@ -506,6 +550,7 @@ export default function SqlTableView(props: Props) {
     editable,
     editingColumn,
     Boolean(columnEditor?.anchor),
+    [...(referencedColumns ?? [])],
   ]);
   const structureKey = JSON.stringify([
     spec.columns.map((column) => [column.id, column.type, column.summary]),
@@ -553,12 +598,14 @@ export default function SqlTableView(props: Props) {
         if (event.data && !event.node.rowPinned)
           editCell(event.data.id, event.column.getColId(), event.newValue);
       },
-      onCellFocused: (event) =>
-        setSelectedRow(
+      onCellFocused: (event) => {
+        const rowId =
           event.rowIndex == null || event.rowPinned
             ? undefined
-            : grid.current?.getDisplayedRowAtIndex(event.rowIndex)?.data?.id,
-        ),
+            : grid.current?.getDisplayedRowAtIndex(event.rowIndex)?.data?.id;
+        if (rowId) lastFocusedRow.current = rowId;
+        setSelectedRow(rowId);
+      },
       onCellContextMenu: ({ data, node }) =>
         setSelectedRow(node.rowPinned ? undefined : data?.id),
       onColumnResized: (event) => {
@@ -628,6 +675,15 @@ export default function SqlTableView(props: Props) {
       );
     }
   }, [columnKey, structureKey, mountedHost, definitions, editable]);
+  useLayoutEffect(() => {
+    const active = editable ? editingColumn : undefined;
+    const next = [...(referencedColumns ?? [])];
+    if (active) next.push(active);
+    const columns = [...new Set([...markedColumns.current, ...next])];
+    markedColumns.current = next;
+    if (columns.length)
+      grid.current?.refreshCells({ columns, suppressFlash: true });
+  }, [editingColumn, editable, mountedHost, referencedColumns]);
   useLayoutEffect(() => {
     grid.current?.setGridOption(
       "rowHeight",
@@ -942,6 +998,19 @@ export default function SqlTableView(props: Props) {
         }
         sourceColumn={columnEditor.sourceColumn}
         anchored={Boolean(columnEditor.anchor)}
+        onReferencedColumnsChange={updateReferencedColumns}
+        previewPage={
+          evaluation.stale || evaluation.error ? undefined : evaluation.data
+        }
+        initialPreviewRow={
+          offset +
+          Math.max(
+            0,
+            evaluation.data?.rows.findIndex(
+              (row) => row.id === lastFocusedRow.current,
+            ) ?? -1,
+          )
+        }
         expressionOnly={Boolean(
           columnEditor.id &&
           !columnEditor.sourceColumn &&
@@ -1022,6 +1091,7 @@ export default function SqlTableView(props: Props) {
       aria-label="Добавить строку"
     >
       <Plus aria-hidden="true" />
+      Строка
     </button>
   );
   const body = (
@@ -1344,9 +1414,6 @@ export default function SqlTableView(props: Props) {
       {editor && columnEditor?.anchor && (
         <SqlTableFormulaPopover
           anchor={columnEditor.anchor}
-          creating={
-            columnEditor.id === null || Boolean(columnEditor.sourceColumn)
-          }
           onDismiss={dismissAnchoredEditor}
         >
           {editor}

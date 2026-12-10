@@ -45,7 +45,7 @@ export const visualTableAggregateFunctions = new Set([
   "max",
   "count",
 ]);
-function tokenize(source: string): Token[] {
+function tokenize(source: string, tolerant = false): Token[] {
   const tokens: Token[] = [];
   for (let i = 0; i < source.length;) {
     if (/\s/u.test(source[i])) {
@@ -78,7 +78,10 @@ function tokenize(source: string): Token[] {
         }
         value += source[i++];
       }
-      if (!closed) throw new Error("Закройте кавычку или скобку в формуле.");
+      if (!closed) {
+        if (tolerant) break;
+        throw new Error("Закройте кавычку или скобку в формуле.");
+      }
       tokens.push({
         kind: open === "'" ? "string" : "name",
         value,
@@ -94,11 +97,13 @@ function tokenize(source: string): Token[] {
       tokens.push({ kind: "name", value: name[0], start, end: i });
       continue;
     }
-    const symbol = rest.match(/^(?:<=|>=|!=|<>|[+*/%,()=<>-])/);
+    const symbol =
+      rest.match(/^(?:<=|>=|!=|<>|[+*/%,()=<>-])/)?.[0] ??
+      (tolerant ? source[i] : undefined);
     if (!symbol)
       throw new Error(`Неподдерживаемый символ в формуле: ${source[i]}`);
-    i += symbol[0].length;
-    tokens.push({ kind: "symbol", value: symbol[0], start, end: i });
+    i += symbol.length;
+    tokens.push({ kind: "symbol", value: symbol, start, end: i });
   }
   return tokens;
 }
@@ -109,6 +114,34 @@ function resolveColumn(value: string, columns: VisualTableColumn[]) {
     ) ?? columns.find((c) => c.id === value)
   );
 }
+function resolveColumnToken(
+  token: Token,
+  next: Token | undefined,
+  columns: VisualTableColumn[],
+) {
+  if (
+    token.kind !== "name" ||
+    (!token.quoted &&
+      ((next?.kind === "symbol" && next.value === "(") ||
+        ["null", "true", "false"].includes(token.value.toLowerCase())))
+  )
+    return;
+  return resolveColumn(token.value, columns);
+}
+
+export function visualFormulaColumnReferences(
+  formula: string,
+  columns: VisualTableColumn[],
+): { start: number; end: number; columnId: string }[] {
+  const tokens = tokenize(formula, true);
+  return tokens.flatMap((token, index) => {
+    const column = resolveColumnToken(token, tokens[index + 1], columns);
+    return column
+      ? [{ start: token.start, end: token.end, columnId: column.id }]
+      : [];
+  });
+}
+
 export function parseVisualTableFormula(
   formula: string,
   columns: VisualTableColumn[],
@@ -244,13 +277,7 @@ export function renameVisualFormulaReferences(
     offset = 0;
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index];
-    if (
-      token.kind !== "name" ||
-      (!token.quoted &&
-        (tokens[index + 1]?.value === "(" ||
-          ["null", "true", "false"].includes(token.value.toLowerCase()))) ||
-      resolveColumn(token.value, columns)?.id !== id
-    )
+    if (resolveColumnToken(token, tokens[index + 1], columns)?.id !== id)
       continue;
     result +=
       formula.slice(offset, token.start) + `[${name.replaceAll("]", "]]")}]`;

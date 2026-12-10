@@ -195,6 +195,43 @@ it("wraps a selection or the whole expression with a picked function", async () 
   expect(instance.setPosition).toHaveBeenLastCalledWith(9);
 });
 
+it("places the caret after an inserted reference and gives it its own undo step", async () => {
+  await act(async () =>
+    root.render(
+      createElement(SqlTableColumnEditor, {
+        spec: table(),
+        onSave: vi.fn(),
+        onClose: vi.fn(),
+      }),
+    ),
+  );
+  const selection = { getStartPosition: () => 4 };
+  const steps: string[] = [];
+  const instance = {
+    getModel: () => ({
+      getOffsetAt: (offset: number) => offset,
+      getPositionAt: (offset: number) => offset,
+    }),
+    getSelection: () => selection,
+    executeEdits: vi.fn(() => steps.push("insert")),
+    setPosition: vi.fn(),
+    pushUndoStop: () => steps.push("undo stop"),
+    focus() {},
+    addAction: () => ({ dispose() {} }),
+    onDidDispose() {},
+  };
+  editorMount.mock.lastCall![0](instance, {
+    KeyMod: { CtrlCmd: 1 },
+    KeyCode: { Enter: 2 },
+  });
+  await act(async () => button("Количество").click());
+  expect(instance.executeEdits).toHaveBeenCalledWith("column-reference", [
+    { range: selection, text: '"Количество"', forceMoveMarkers: true },
+  ]);
+  expect(steps).toEqual(["undo stop", "insert", "undo stop"]);
+  expect(instance.setPosition).toHaveBeenCalledWith(16);
+});
+
 it("keeps the draft when DuckDB rejects the expression and lets it be corrected", async () => {
   const save = vi.fn();
   evaluate.mockRejectedValueOnce(new Error("Неверный тип результата"));
@@ -621,4 +658,81 @@ it("leaves Escape consumed by the SQL editor alone", async () => {
     ),
   );
   expect(close).not.toHaveBeenCalled();
+});
+
+it("inserts a column from the compact formula editor and reveals its settings on demand", async () => {
+  const spec = table();
+  spec.columns.push({
+    id: "total",
+    name: "Стоимость",
+    type: "number",
+    formula: "2 * ",
+  });
+  await act(async () =>
+    root.render(
+      createElement(SqlTableColumnEditor, {
+        spec,
+        columnId: "total",
+        anchored: true,
+        expressionOnly: true,
+        onSave: vi.fn(),
+        onClose: vi.fn(),
+      }),
+    ),
+  );
+  const references = host.querySelector<HTMLSelectElement>(
+    '[aria-label="Вставить столбец"]',
+  )!;
+  await act(async () => {
+    references.value = "quantity";
+    references.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(field("SQL-выражение столбца").value).toBe('2 * "Количество"');
+  expect(field("Тип столбца")).toBeNull();
+  const functions = host.querySelector<HTMLSelectElement>(
+    '[aria-label="Выбрать функцию"]',
+  )!;
+  await act(async () => {
+    functions.value = "ABS";
+    functions.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(field("SQL-выражение столбца").value).toBe('ABS(2 * "Количество")');
+  const settings = host.querySelector<HTMLButtonElement>(
+    '[aria-label="Параметры формулы"]',
+  )!;
+  await act(async () => settings.click());
+  expect(field("Тип столбца").value).toBe("number");
+  expect(field("Название столбца")).toBeNull();
+  await act(async () => settings.click());
+  expect(field("Тип столбца")).toBeNull();
+  expect(field("SQL-выражение столбца").value).toBe('ABS(2 * "Количество")');
+});
+
+it("reports distinct formula references while editing and clears them when closed", async () => {
+  const spec = table();
+  spec.columns.push({
+    id: "total",
+    name: "Стоимость",
+    type: "number",
+    formula: "Количество + ",
+  });
+  const onReferencedColumnsChange = vi.fn();
+  await act(async () =>
+    root.render(
+      createElement(SqlTableColumnEditor, {
+        spec,
+        columnId: "total",
+        anchored: true,
+        expressionOnly: true,
+        onReferencedColumnsChange,
+        onSave: vi.fn(),
+        onClose: vi.fn(),
+      }),
+    ),
+  );
+  expect(onReferencedColumnsChange.mock.calls).toEqual([[["quantity"]]]);
+  await fill("SQL-выражение столбца", '"Количество" + [Количество]');
+  expect(onReferencedColumnsChange.mock.calls).toEqual([[["quantity"]]]);
+  await act(async () => root.render(null));
+  expect(onReferencedColumnsChange.mock.calls).toEqual([[["quantity"]], [[]]]);
 });

@@ -1,24 +1,25 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { OnMount } from "@monaco-editor/react";
 import { DeferredEditor as Editor } from "../components/DeferredEditor";
-import { Trash, X } from "@phosphor-icons/react";
+import { SlidersHorizontal, Trash, X } from "@phosphor-icons/react";
 import type { TableSpec } from "../../shared/tableTypes";
 import {
-  renameVisualTableColumn,
   visualTableErrorMessage,
-  visualTableSpecSchema,
   VISUAL_TABLE_LIMITS,
   type VisualTableColumn,
+  type VisualTableResult,
   type VisualTableSpec,
 } from "../../shared/visual-table";
 import {
   parseVisualTableFormula,
-  renameVisualFormulaReferences,
+  visualFormulaColumnReferences,
   visualFormulaDependencies,
   visualTableAggregateFunctions,
   visualTableScalarFunctions,
 } from "../../shared/visual-table-formula";
 import { evaluateVisualTable } from "../api";
+import { prepareSqlTableColumnCandidate } from "./sql-table-column-candidate";
+import SqlTableFormulaPreview from "./SqlTableFormulaPreview";
 import "./sql-table-column-editor.css";
 
 export type SqlTableColumnDraft = {
@@ -36,7 +37,10 @@ type Props = {
   anchored?: boolean;
   expressionOnly?: boolean;
   draft?: SqlTableColumnDraft;
+  initialPreviewRow?: number;
+  previewPage?: VisualTableResult;
   onDraftChange?: (draft: SqlTableColumnDraft) => void;
+  onReferencedColumnsChange?: (ids: string[]) => void;
   onSave: (column: VisualTableColumn) => void;
   onClose: () => void;
   onRemove?: (columnId: string) => boolean | void;
@@ -85,7 +89,10 @@ export default function SqlTableColumnEditor({
   anchored = false,
   expressionOnly = false,
   draft,
+  initialPreviewRow,
+  previewPage,
   onDraftChange,
+  onReferencedColumnsChange,
   onSave,
   onClose,
   onRemove,
@@ -114,6 +121,7 @@ export default function SqlTableColumnEditor({
   >(draft?.summary ?? initial.current?.summary ?? "none");
   const [error, setError] = useState<string>();
   const [saving, setSaving] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const request = useRef<AbortController | undefined>(undefined);
   const closed = useRef(false);
   const editor = useRef<Parameters<OnMount>[0] | null>(null);
@@ -121,6 +129,63 @@ export default function SqlTableColumnEditor({
   const currentColumn = spec.columns.find((c) => c.id === id);
   const effectiveName =
     expressionOnly && currentColumn ? currentColumn.name : name.trim();
+  const draftColumn = useMemo<VisualTableColumn>(
+    () => ({
+      ...currentColumn,
+      id,
+      name: effectiveName,
+      formula,
+      type,
+      summary:
+        expressionOnly && currentColumn
+          ? type !== "number" &&
+            ["sum", "avg"].includes(currentColumn.summary ?? "")
+            ? undefined
+            : currentColumn.summary
+          : summary,
+    }),
+    [currentColumn, effectiveName, expressionOnly, formula, id, summary, type],
+  );
+  const formulaReferences = useMemo(
+    () =>
+      anchored && !source && formula.length <= VISUAL_TABLE_LIMITS.formulaLength
+        ? visualFormulaColumnReferences(formula, spec.columns)
+        : [],
+    [anchored, formula, source, spec.columns],
+  );
+  const paintReferences = useRef<
+    ((ranges: typeof formulaReferences) => void) | undefined
+  >(undefined);
+  const latestReferences = useRef(formulaReferences);
+  latestReferences.current = formulaReferences;
+  useEffect(
+    () => paintReferences.current?.(formulaReferences),
+    [formulaReferences],
+  );
+  const reportReferences = useRef(onReferencedColumnsChange);
+  reportReferences.current = onReferencedColumnsChange;
+  const reportedIds = useRef<string[] | undefined>(undefined);
+  useEffect(() => {
+    if (!anchored || !onReferencedColumnsChange) return;
+    const ids = [
+      ...new Set(formulaReferences.map(({ columnId }) => columnId)),
+    ].sort();
+    const previous = reportedIds.current;
+    if (
+      previous?.length === ids.length &&
+      previous.every((id, index) => id === ids[index])
+    )
+      return;
+    reportedIds.current = ids;
+    onReferencedColumnsChange(ids);
+  }, [anchored, formulaReferences, onReferencedColumnsChange]);
+  useEffect(
+    () => () => {
+      if (reportedIds.current?.length) reportReferences.current?.([]);
+      reportedIds.current = undefined;
+    },
+    [anchored],
+  );
   const normalizedName = effectiveName.toLocaleLowerCase();
   const pivot = layout?.pivot,
     reshape = layout?.reshape;
@@ -224,43 +289,7 @@ export default function SqlTableColumnEditor({
         throw new Error(
           "Этот столбец уже удалён. Закройте редактор и откройте таблицу заново.",
         );
-      const renamed = existing
-        ? renameVisualTableColumn(current, id, effectiveName)
-        : current;
-      const nextFormula = source
-        ? renamed.columns.find((item) => item.id === id)?.formula
-        : existing
-          ? renameVisualFormulaReferences(
-              formula.trim(),
-              current.columns,
-              id,
-              effectiveName,
-            ) || undefined
-          : formula.trim() || undefined;
-      const column: VisualTableColumn = {
-        ...existing,
-        id,
-        name: effectiveName,
-        type: source ? existing!.type : type,
-        formula: nextFormula,
-        summary:
-          expressionOnly && existing
-            ? type !== "number" &&
-              ["sum", "avg"].includes(existing.summary ?? "")
-              ? undefined
-              : existing.summary
-            : summary,
-      };
-      const candidate = visualTableSpecSchema.parse({
-        ...renamed,
-        columns: existing
-          ? renamed.columns.map((item) => (item.id === id ? column : item))
-          : [...renamed.columns, column],
-      });
-      for (const item of candidate.columns) {
-        if (item.formula?.trim())
-          parseVisualTableFormula(item.formula, candidate.columns);
-      }
+      const candidate = prepareSqlTableColumnCandidate(current, draftColumn);
       const controller = new AbortController();
       request.current?.abort();
       request.current = controller;
@@ -324,13 +353,22 @@ export default function SqlTableColumnEditor({
   const insertColumn = (column: VisualTableColumn) => {
     const text = columnReference(column.name);
     invalidate();
-    const selection = editor.current?.getSelection();
-    if (editor.current && selection) {
-      editor.current.executeEdits("column-reference", [
-        { range: selection, text, forceMoveMarkers: true },
-      ]);
-      editor.current.focus();
-    } else setFormula((value) => value + text);
+    const instance = editor.current;
+    const model = instance?.getModel();
+    const selection = instance?.getSelection();
+    if (!instance || !model || !selection) {
+      setFormula((value) => value + text);
+      return;
+    }
+    const cursor =
+      model.getOffsetAt(selection.getStartPosition()) + text.length;
+    instance.pushUndoStop();
+    instance.executeEdits("column-reference", [
+      { range: selection, text, forceMoveMarkers: true },
+    ]);
+    instance.pushUndoStop();
+    instance.setPosition(model.getPositionAt(cursor));
+    instance.focus();
   };
   const applyFunction = (name: string) => {
     invalidate();
@@ -357,6 +395,155 @@ export default function SqlTableColumnEditor({
     instance.setPosition(model.getPositionAt(cursor));
     instance.focus();
   };
+  const mountEditor: OnMount = (instance, monaco) => {
+    editor.current = instance;
+    const applyAction = instance.addAction({
+      id: "miracle.applyTableColumn",
+      label: "Применить изменения столбца",
+      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter],
+      run: () => void saveRef.current(),
+    });
+    if (anchored) {
+      const decorations = instance.createDecorationsCollection();
+      paintReferences.current = (ranges) => {
+        const model = instance.getModel();
+        if (!model) return;
+        decorations.set(
+          ranges.map(({ start, end }) => {
+            const from = model.getPositionAt(start);
+            const to = model.getPositionAt(end);
+            return {
+              range: new monaco.Range(
+                from.lineNumber,
+                from.column,
+                to.lineNumber,
+                to.column,
+              ),
+              options: { inlineClassName: "sql-column-expression-reference" },
+            };
+          }),
+        );
+      };
+      paintReferences.current(latestReferences.current);
+    }
+    instance.onDidDispose(() => {
+      applyAction.dispose();
+      editor.current = null;
+      paintReferences.current = undefined;
+    });
+    if (
+      (!columnId || expressionOnly) &&
+      (!anchored ||
+        closeButton.current ===
+          closeButton.current?.ownerDocument.activeElement)
+    )
+      instance.focus();
+  };
+  const nameField = !expressionOnly && (
+    <label className="sql-column-name-field">
+      <span>Название</span>
+      <input
+        ref={nameInput}
+        aria-label="Название столбца"
+        value={name}
+        maxLength={columnNameLimit}
+        onChange={(event) => {
+          invalidate();
+          setName(event.target.value);
+        }}
+      />
+    </label>
+  );
+  const typeField = (
+    <label>
+      <span>Тип значений</span>
+      <select
+        aria-label="Тип столбца"
+        value={type}
+        disabled={source || needsNumber}
+        onChange={(event) => {
+          invalidate();
+          const value = event.target.value as VisualTableColumn["type"];
+          setType(value);
+          if (value !== "number" && ["sum", "avg"].includes(summary))
+            setSummary("none");
+        }}
+      >
+        <option value="number">Число</option>
+        <option value="text">Текст</option>
+        <option value="boolean">Да / нет</option>
+      </select>
+    </label>
+  );
+  const summaryField = !expressionOnly && (
+    <label>
+      <span>Итог внизу таблицы</span>
+      <select
+        aria-label="Итог столбца"
+        value={summary}
+        onChange={(event) => {
+          invalidate();
+          setSummary(event.target.value as typeof summary);
+        }}
+      >
+        {Object.entries(summaries)
+          .filter(
+            ([value]) => type === "number" || !["sum", "avg"].includes(value),
+          )
+          .map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+      </select>
+    </label>
+  );
+  const functionSelect = !source && (
+    <select
+      className="sql-column-function-select"
+      aria-label="Выбрать функцию"
+      title="Применить функцию к выделению или ко всему выражению"
+      value=""
+      onChange={(event) => applyFunction(event.target.value)}
+    >
+      <option value="" disabled>
+        Функция…
+      </option>
+      {(
+        [
+          ["Для строки", visualTableScalarFunctions],
+          ["Для всех строк", visualTableAggregateFunctions],
+        ] as const
+      ).map(([label, functions]) => (
+        <optgroup key={label} label={label}>
+          {Array.from(functions, (fn) => (
+            <option key={fn} value={fn.toUpperCase()}>
+              {fn.toUpperCase()}
+            </option>
+          ))}
+        </optgroup>
+      ))}
+    </select>
+  );
+  const removeButton = columnId &&
+    !source &&
+    spec.columns.length > 1 &&
+    onRemove && (
+      <button
+        type="button"
+        className="sql-column-remove"
+        disabled={Boolean(removeHint)}
+        title={removeHint}
+        onClick={remove}
+      >
+        <Trash size={15} aria-hidden="true" />
+        Удалить столбец
+      </button>
+    );
+  const availableReferences = spec.columns.filter((column) => column.id !== id);
+  const expressionHeight = anchored
+    ? 36 + Math.min(3, formula.match(/\n/g)?.length ?? 0) * 22
+    : undefined;
   const diagnostic = error && (
     <div className="sql-column-error" role="alert">
       {error}
@@ -364,7 +551,7 @@ export default function SqlTableColumnEditor({
   );
   return (
     <aside
-      className="sql-column-editor nodrag nopan nowheel nokey"
+      className={`sql-column-editor nodrag nopan nowheel nokey${anchored ? " sql-column-inline-editor" : ""}`}
       role={anchored ? "dialog" : "complementary"}
       aria-label={
         anchored && (columnId || sourceColumn)
@@ -387,20 +574,39 @@ export default function SqlTableColumnEditor({
       }}
     >
       <header className="sql-column-heading">
-        <div>
-          {!!sourceColumn && <span>Столбец «{sourceColumn.name}»</span>}
-          {!anchored && <span>Столбец</span>}
+        <div className="sql-column-heading-title">
+          {anchored ? (
+            <span>Формула столбца</span>
+          ) : (
+            <>
+              {sourceColumn && <span>Столбец «{sourceColumn.name}»</span>}
+              <span>Столбец</span>
+            </>
+          )}
           <h2>{columnId ? (currentColumn?.name ?? name) : "Новый столбец"}</h2>
         </div>
-        <button
-          ref={closeButton}
-          type="button"
-          aria-label="Закрыть редактор столбца"
-          title="Закрыть редактор столбца"
-          onClick={close}
-        >
-          <X size={16} aria-hidden="true" />
-        </button>
+        <div className="sql-column-heading-buttons">
+          {anchored && (
+            <button
+              type="button"
+              aria-expanded={settingsOpen}
+              aria-label="Параметры формулы"
+              title="Параметры формулы"
+              onClick={() => setSettingsOpen((open) => !open)}
+            >
+              <SlidersHorizontal size={15} aria-hidden="true" />
+            </button>
+          )}
+          <button
+            ref={closeButton}
+            type="button"
+            aria-label="Закрыть редактор столбца"
+            title="Закрыть редактор столбца"
+            onClick={close}
+          >
+            <X size={16} aria-hidden="true" />
+          </button>
+        </div>
       </header>
       <form
         onSubmit={(event) => {
@@ -421,156 +627,135 @@ export default function SqlTableColumnEditor({
         }}
       >
         <div className="sql-column-body">
-          <div className="sql-column-fields">
-            {!expressionOnly && (
-              <label>
-                <span>Название</span>
-                <input
-                  ref={nameInput}
-                  aria-label="Название столбца"
-                  value={name}
-                  maxLength={columnNameLimit}
-                  onChange={(event) => {
+          {!anchored && (
+            <div className="sql-column-fields">
+              {nameField}
+              {typeField}
+              {summaryField}
+            </div>
+          )}
+          {anchored && !columnId && (
+            <div className="sql-column-fields">{nameField}</div>
+          )}
+          {!anchored && (
+            <div className="sql-column-expression-label">
+              <span>SQL-выражение</span>
+              {source ? <span>Из запроса SQL</span> : functionSelect}
+            </div>
+          )}
+          <div className="sql-column-formula-row">
+            <div
+              className="sql-column-expression"
+              style={anchored ? { height: expressionHeight } : undefined}
+            >
+              {anchored && (
+                <div className="sql-column-function-trigger">
+                  <span aria-hidden="true">ƒ</span>
+                  {functionSelect}
+                </div>
+              )}
+              <Editor
+                language="sql"
+                theme="miracle-dark"
+                value={formula}
+                onChange={(value) => {
+                  if (!source) {
                     invalidate();
-                    setName(event.target.value);
-                  }}
-                />
-              </label>
-            )}
-            <label>
-              <span>Тип значений</span>
+                    setFormula(value ?? "");
+                  }
+                }}
+                onMount={mountEditor}
+                loading={
+                  <div className="sql-column-loading">Загрузка редактора…</div>
+                }
+                options={{
+                  ariaLabel: "SQL-выражение столбца",
+                  readOnly: source,
+                  fontSize: anchored ? 13 : 14,
+                  fontFamily: '"JetBrains Mono", ui-monospace, monospace',
+                  lineHeight: anchored ? 22 : 24,
+                  minimap: { enabled: false },
+                  automaticLayout: true,
+                  scrollBeyondLastLine: false,
+                  wordWrap: anchored ? "off" : "on",
+                  padding: anchored
+                    ? { top: 6, bottom: 6 }
+                    : { top: 16, bottom: 16 },
+                  tabSize: 2,
+                  stickyScroll: { enabled: false },
+                  ...(anchored && {
+                    placeholder: "Введите формулу",
+                    lineNumbers: "off",
+                    lineDecorationsWidth: 0,
+                    glyphMargin: false,
+                    folding: false,
+                    renderLineHighlight: "none",
+                    overviewRulerLanes: 0,
+                    hideCursorInOverviewRuler: true,
+                    guides: { indentation: false },
+                    scrollbar: {
+                      horizontalScrollbarSize: 5,
+                      verticalScrollbarSize: 5,
+                      alwaysConsumeMouseWheel: false,
+                    },
+                  }),
+                }}
+              />
+            </div>
+            {anchored && !source && availableReferences.length > 0 && (
               <select
-                aria-label="Тип столбца"
-                value={type}
-                disabled={source || needsNumber}
+                className="sql-column-reference-select"
+                aria-label="Вставить столбец"
+                title="Вставить ссылку на столбец"
+                value=""
                 onChange={(event) => {
-                  invalidate();
-                  const value = event.target.value as VisualTableColumn["type"];
-                  setType(value);
-                  if (value !== "number" && ["sum", "avg"].includes(summary))
-                    setSummary("none");
+                  const column = availableReferences.find(
+                    ({ id }) => id === event.target.value,
+                  );
+                  if (column) insertColumn(column);
                 }}
               >
-                <option value="number">Число</option>
-                <option value="text">Текст</option>
-                <option value="boolean">Да / нет</option>
-              </select>
-            </label>
-            {!expressionOnly && (
-              <label>
-                <span>Итог внизу таблицы</span>
-                <select
-                  aria-label="Итог столбца"
-                  value={summary}
-                  onChange={(event) => {
-                    invalidate();
-                    setSummary(event.target.value as typeof summary);
-                  }}
-                >
-                  {Object.entries(summaries)
-                    .filter(
-                      ([value]) =>
-                        type === "number" || !["sum", "avg"].includes(value),
-                    )
-                    .map(([value, label]) => (
-                      <option key={value} value={value}>
-                        {label}
-                      </option>
-                    ))}
-                </select>
-              </label>
-            )}
-          </div>
-          <div className="sql-column-expression-label">
-            <span>SQL-выражение</span>
-            {source ? (
-              <span>Из запроса SQL</span>
-            ) : (
-              <select
-                className="sql-column-function-select"
-                aria-label="Выбрать функцию"
-                title="Применить функцию к выделению или ко всему выражению"
-                value=""
-                onChange={(event) => applyFunction(event.target.value)}
-              >
                 <option value="" disabled>
-                  Функция…
+                  Столбцы
                 </option>
-                {(
-                  [
-                    ["Для строки", visualTableScalarFunctions],
-                    ["Для всех строк", visualTableAggregateFunctions],
-                  ] as const
-                ).map(([label, functions]) => (
-                  <optgroup key={label} label={label}>
-                    {Array.from(functions, (fn) => (
-                      <option key={fn} value={fn.toUpperCase()}>
-                        {fn.toUpperCase()}
-                      </option>
-                    ))}
-                  </optgroup>
+                {availableReferences.map((column) => (
+                  <option key={column.id} value={column.id}>
+                    {column.name}
+                  </option>
                 ))}
               </select>
             )}
           </div>
-          <div className="sql-column-expression">
-            <Editor
-              language="sql"
-              theme="miracle-dark"
-              value={formula}
-              onChange={(value) => {
-                if (!source) {
-                  invalidate();
-                  setFormula(value ?? "");
-                }
-              }}
-              onMount={(instance, monaco) => {
-                editor.current = instance;
-                const applyAction = instance.addAction({
-                  id: "miracle.applyTableColumn",
-                  label: "Применить изменения столбца",
-                  keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter],
-                  run: () => {
-                    void saveRef.current();
-                  },
-                });
-                instance.onDidDispose(() => applyAction.dispose());
-                if (!columnId || expressionOnly) instance.focus();
-              }}
-              loading={
-                <div className="sql-column-loading">Загрузка редактора…</div>
-              }
-              options={{
-                ariaLabel: "SQL-выражение столбца",
-                readOnly: source,
-                fontSize: 14,
-                fontFamily: '"JetBrains Mono", ui-monospace, monospace',
-                lineHeight: 24,
-                minimap: { enabled: false },
-                automaticLayout: true,
-                scrollBeyondLastLine: false,
-                wordWrap: "on",
-                padding: { top: 16, bottom: 16 },
-                tabSize: 2,
-                stickyScroll: { enabled: false },
-              }}
-            />
-          </div>
-          {!source && (
+          {anchored && settingsOpen && (
+            <div className="sql-column-settings">
+              <div className="sql-column-fields">
+                {columnId && nameField}
+                {typeField}
+                {summaryField}
+              </div>
+              {removeButton && (
+                <div className="sql-column-settings-actions">
+                  {removeButton}
+                </div>
+              )}
+              {removeHint && onRemove && (
+                <p className="sql-column-hint">{removeHint}</p>
+              )}
+            </div>
+          )}
+          {!anchored && !source && (
             <div className="sql-column-references">
               <span>Вставить столбец</span>
               <div>
-                {spec.columns
-                  .filter((column) => column.id !== id)
-                  .map((column) => (
-                    <button
-                      type="button"
-                      key={column.id}
-                      onClick={() => insertColumn(column)}
-                    >
-                      {column.name}
-                    </button>
-                  ))}
+                {availableReferences.map((column) => (
+                  <button
+                    type="button"
+                    key={column.id}
+                    onClick={() => insertColumn(column)}
+                  >
+                    {column.name}
+                  </button>
+                ))}
               </div>
             </div>
           )}
@@ -588,35 +773,38 @@ export default function SqlTableColumnEditor({
             </p>
           )}
           {draftHint && <p className="sql-column-hint">{draftHint}</p>}
-          {removeHint && onRemove && (
+          {!anchored && removeHint && onRemove && (
             <p className="sql-column-hint">{removeHint}</p>
           )}
-          {!anchored && diagnostic}
+          {diagnostic}
         </div>
-        {anchored && diagnostic}
-        <div className="sql-column-actions">
-          {columnId && !source && spec.columns.length > 1 && onRemove && (
-            <button
-              type="button"
-              className="sql-column-remove"
-              disabled={Boolean(removeHint)}
-              title={removeHint}
-              onClick={remove}
-            >
-              <Trash size={15} />
-              Удалить столбец
-            </button>
+        <div className="sql-column-footer">
+          {anchored && !source && (
+            <SqlTableFormulaPreview
+              spec={spec}
+              column={draftColumn}
+              blocked={Boolean(draftHint)}
+              initialRow={initialPreviewRow}
+              page={previewPage}
+            />
           )}
-          <button type="button" onClick={close}>
-            Отмена
-          </button>
-          <button
-            type="submit"
-            className="primary"
-            disabled={saving || Boolean(draftHint)}
-          >
-            {saving ? "Проверка…" : columnId ? "Сохранить" : "Добавить столбец"}
-          </button>
+          <div className="sql-column-actions">
+            {!anchored && removeButton}
+            <button type="button" onClick={close}>
+              Отмена
+            </button>
+            <button
+              type="submit"
+              className="primary"
+              disabled={saving || Boolean(draftHint)}
+            >
+              {saving
+                ? "Проверка…"
+                : columnId
+                  ? "Сохранить"
+                  : "Добавить столбец"}
+            </button>
+          </div>
         </div>
       </form>
     </aside>

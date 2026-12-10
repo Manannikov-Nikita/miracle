@@ -7,6 +7,8 @@ export type SqlTableHeaderOptions = {
   selected?: boolean;
   formulaSelected?: boolean;
   formulaDisabled?: boolean;
+  referenced?: boolean;
+  align?: "left" | "center" | "right";
   direction?: "asc" | "desc";
   openEditor?: () => void;
   openFormula?: (trigger: HTMLButtonElement) => void;
@@ -40,7 +42,8 @@ export class SqlTableHeader {
     if (params.editable && params.openFormula) {
       const formula = (this.formula = document.createElement("button"));
       formula.type = "button";
-      formula.className = "sql-table-column-formula nodrag";
+      formula.className =
+        "sql-table-column-action sql-table-column-formula nodrag";
       formula.dataset.columnFormula = params.definition.id;
       formula.textContent = "ƒ";
       formula.setAttribute("aria-haspopup", "dialog");
@@ -57,7 +60,7 @@ export class SqlTableHeader {
         ?.classList.add("nodrag");
       const sort = (this.sort = document.createElement("button"));
       sort.type = "button";
-      sort.className = "sql-table-column-sort nodrag";
+      sort.className = "sql-table-column-action sql-table-column-sort nodrag";
       sort.title = "Сортировка по столбцу";
       sort.addEventListener("click", () => this.params.sort());
       title.append(sort);
@@ -73,7 +76,19 @@ export class SqlTableHeader {
     const column = this.params.definition;
     this.name.textContent = column.name;
     this.name.title = column.name;
-    this.element.classList.toggle("is-editing", Boolean(this.params.selected));
+    this.name.style.textAlign = this.params.align ?? "";
+    this.element.classList.toggle(
+      "is-right-aligned",
+      this.params.align === "right",
+    );
+    this.element.classList.toggle(
+      "is-editing",
+      Boolean(this.params.selected || this.params.formulaSelected),
+    );
+    this.element.classList.toggle(
+      "is-referenced",
+      Boolean(this.params.referenced),
+    );
     if (this.name instanceof HTMLButtonElement) {
       this.name.setAttribute(
         "aria-label",
@@ -97,6 +112,7 @@ export class SqlTableHeader {
         : label;
     }
     if (this.sort) {
+      this.sort.classList.toggle("is-sorted", Boolean(this.params.direction));
       this.params.eGridHeader.setAttribute(
         "aria-sort",
         this.params.direction === "asc"

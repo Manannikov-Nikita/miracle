@@ -265,6 +265,7 @@ it("keeps add controls outside the grid on a compact editable card", async () =>
   const addRow = button("Добавить строку");
   const addColumn = button("Добавить столбец");
   expect(addRow).toBeDefined();
+  expect(addRow.textContent).toBe("Строка");
   expect(addColumn).toBeDefined();
   for (const control of [addRow, addColumn]) {
     expect(control.disabled).toBe(false);
@@ -559,6 +560,85 @@ const sqlSpec = (): VisualTableSpec => ({
   ],
   rows: [{ id: "manual", values: { price: "30" } }],
   edits: [],
+});
+it("opens the formula preview at the last focused row of the evaluated grid", async () => {
+  const table: VisualTableSpec = {
+    version: 1,
+    columns: [
+      { id: "price", name: "Цена", type: "number" },
+      { id: "total", name: "Итог", type: "number", formula: "Цена * 2" },
+    ],
+    rows: [
+      { id: "a", values: { price: "25" } },
+      { id: "b", values: { price: "20" } },
+    ],
+    edits: [],
+  };
+  evaluate.mockResolvedValueOnce({
+    columns: table.columns,
+    rows: [
+      { id: "a", values: { price: "25", total: "50" } },
+      { id: "b", values: { price: "20", total: "40" } },
+    ],
+    totalRowCount: 2,
+    sourceRowCount: 2,
+    offset: 0,
+    limit: 500,
+    summaries: {},
+    parameters: [],
+    sql: "",
+    elapsedMs: 1,
+  } satisfies VisualTableResult);
+  await act(async () => root.render(createElement(Harness, { initialSpec: table })));
+  const api = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
+  await act(async () => api.setFocusedCell(1, "price"));
+  await act(async () => button("Формула столбца Итог").click());
+  const preview = host.querySelector('[aria-label="Результат формулы"]');
+  expect(preview?.textContent).toBe("= 40");
+  expect(host.querySelector(".sql-formula-preview-position")?.textContent).toBe("2 из 2");
+});
+it("keeps the active formula column highlighted until its editor closes", async () => {
+  await act(async () =>
+    root.render(createElement(Harness, { card: true, initialSpec: sqlSpec() })),
+  );
+  const activeHeader = () =>
+    host
+      .querySelector(".ag-header-cell .sql-table-column-header.is-editing")
+      ?.closest("[col-id]")
+      ?.getAttribute("col-id");
+  const activeCells = () =>
+    Array.from(
+      host.querySelectorAll(".ag-cell.sql-table-column-active"),
+      (cell) => cell.getAttribute("col-id"),
+    );
+  const referencedCells = () =>
+    Array.from(
+      host.querySelectorAll(".ag-cell.sql-table-column-reference"),
+      (cell) => cell.getAttribute("col-id"),
+    );
+  const formula = button("Формула столбца Итог");
+  await act(async () => formula.click());
+  expect(activeHeader()).toBe("total");
+  expect(activeCells()).toEqual(["total", "total"]);
+  expect(referencedCells()).toEqual(["price", "price"]);
+  const api = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
+  await act(async () => api.setColumnsVisible(["price"], false));
+  expect(referencedCells()).toEqual([]);
+  await act(async () => api.setColumnsVisible(["price"], true));
+  expect(referencedCells()).toEqual(["price", "price"]);
+  expect(
+    host.querySelector('[col-id="price"] .sql-table-column-header.is-referenced'),
+  ).not.toBeNull();
+  const source = button("Формула столбца Цена");
+  await act(async () => source.click());
+  expect(activeHeader()).toBe("price");
+  expect(activeCells()).toEqual(["price", "price"]);
+  expect(referencedCells()).toEqual([]);
+  await act(async () => source.click());
+  expect(activeHeader()).toBeUndefined();
+  expect(activeCells()).toEqual([]);
+  expect(referencedCells()).toEqual([]);
+  expect(current).toEqual(sqlSpec());
 });
 it.each([false, true])(
   "edits an existing formula from its header (expanded: %s)",

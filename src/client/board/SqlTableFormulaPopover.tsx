@@ -5,12 +5,10 @@ import { createPortal } from "react-dom";
 export default function SqlTableFormulaPopover({
   anchor,
   children,
-  creating,
   onDismiss,
 }: {
   anchor: HTMLButtonElement;
   children: ReactNode;
-  creating: boolean;
   onDismiss: (anchor: HTMLButtonElement) => void;
 }) {
   const popover = useRef<HTMLDivElement>(null);
@@ -45,21 +43,20 @@ export default function SqlTableFormulaPopover({
           view.innerHeight,
           bounds.height ? bounds.bottom : view.innerHeight,
         ) - margin;
-      const width = Math.max(0, Math.min(390, right - left));
-      const maxHeight = creating ? 370 : 285;
+      const width = Math.max(0, Math.min(550, right - left));
+      element.style.width = `${width}px`;
+      const contentHeight =
+        element.firstElementChild?.getBoundingClientRect().height ?? 0;
       const below = bottom - rect.bottom - gap;
       const above = rect.top - top - gap;
-      const placeBelow = below >= maxHeight || below >= above;
-      const height = Math.max(
-        0,
-        Math.min(maxHeight, placeBelow ? below : above),
-      );
+      const placeBelow = below >= contentHeight || below >= above;
+      const availableHeight = Math.max(0, placeBelow ? below : above);
+      const height = Math.min(contentHeight, availableHeight);
       const y = placeBelow ? rect.bottom + gap : rect.top - gap - height;
 
       element.style.left = `${Math.max(left, Math.min(rect.left, right - width))}px`;
       element.style.top = `${Math.max(top, Math.min(y, bottom - height))}px`;
-      element.style.width = `${width}px`;
-      element.style.height = `${height}px`;
+      element.style.maxHeight = `${availableHeight}px`;
     };
 
     position();
@@ -74,6 +71,7 @@ export default function SqlTableFormulaPopover({
     const resize = new ResizeObserver(schedulePosition);
     resize.observe(anchor);
     resize.observe(host);
+    if (element.firstElementChild) resize.observe(element.firstElementChild);
     const gridArea = anchor.closest(".sql-table-grid-area");
     if (gridArea) resize.observe(gridArea);
     const movement = new MutationObserver(schedulePosition);
@@ -109,7 +107,7 @@ export default function SqlTableFormulaPopover({
       view.removeEventListener("resize", schedulePosition);
       view.removeEventListener("scroll", schedulePosition, true);
     };
-  }, [anchor, creating, host, onDismiss]);
+  }, [anchor, host, onDismiss]);
 
   return createPortal(
     <div className="sql-table-column-formula-popover" ref={popover}>
