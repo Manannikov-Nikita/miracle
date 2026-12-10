@@ -605,10 +605,6 @@
   /* The sticky card's :focus-within border already indicates editor focus. */
   outline: none;
 }
-.board-note-text::placeholder {
-  color: #75632f;
-  opacity: 1;
-}
 .board-artifact-markdown {
   --board-artifact-fill: var(--board-bg);
   background: var(--board-bg);
@@ -666,9 +662,6 @@
 }
 .presentation-artifact .board-note-text {
   color: var(--board-text);
-}
-.presentation-artifact .board-note-text::placeholder {
-  color: var(--board-muted);
 }
 .presentation-artifact .board-table-footer,
 .presentation-artifact .board-table-scroll th small {

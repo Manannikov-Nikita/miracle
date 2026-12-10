@@ -7,6 +7,12 @@ export type CanvasTool =
   | { kind: "text" | "note" | "markdown" | "table" | "frame" };
 export type CanvasPoint = { x: number; y: number };
 
+const textBlockSizes = {
+  text: { width: 360, height: 120 },
+  markdown: { width: 360, height: 260 },
+  note: { width: 300, height: 300 },
+};
+
 /** Shared defaults keep the dragged preview and the inserted block identical. */
 export function createToolNode(
   tool: CanvasTool,
@@ -56,16 +62,12 @@ export function createToolNode(
     };
   const shape = tool.kind === "shape" ? tool.shape : undefined;
   const square = shape === "triangle" || shape === "diamond";
-  const width = shape ? (shape === "line" ? 260 : square ? 180 : 240) : 360;
-  const height = shape
-    ? shape === "line"
-      ? 40
-      : square
-        ? 180
-        : 160
-    : tool.kind === "text"
-      ? 120
-      : 260;
+  const { width, height } = tool.kind === "shape"
+    ? {
+        width: shape === "line" ? 260 : square ? 180 : 240,
+        height: shape === "line" ? 40 : square ? 180 : 160,
+      }
+    : textBlockSizes[tool.kind];
   return {
     id: options.id,
     type: "artifact",

@@ -2,8 +2,6 @@ import { useLayoutEffect, useRef, useState } from "react";
 
 import { maxNoteFont, observeNoteFit } from "./sticky-note-fit";
 
-const placeholder = "Запишите наблюдение…";
-
 /** Measure in layout pixels so fitting stays independent of the board's zoom. */
 export default function StickyNoteEditor({
   value,
@@ -44,7 +42,7 @@ export default function StickyNoteEditor({
   return (
     <div className="board-sticky-editor" ref={host}>
       {measureText && <div className="board-note-measure" ref={measure} aria-hidden="true">
-        {(value || placeholder) + "\u200b"}
+        {value + "\u200b"}
       </div>}
       <textarea
         maxLength={200000}
@@ -53,7 +51,6 @@ export default function StickyNoteEditor({
         readOnly={readOnly}
         onFocus={() => { if (!measureText) setActivated(true); }}
         onChange={(event) => onChange(event.target.value)}
-        placeholder={placeholder}
         className="board-note-text nokey"
         style={{
           fontSize: layout.fontSize,

@@ -2060,20 +2060,19 @@ function Workspace({
     )
       return;
     const plainText = kind === "text";
-    const width = 360;
-    const height = plainText ? 120 : 260;
-    const fallback = flow.screenToFlowPosition({
-      x: window.innerWidth * 0.65,
-      y: window.innerHeight * 0.35,
-    });
-    const center =
+    const placeFromCorner =
+      !point && !slideId && (kind === "note" || kind === "markdown");
+    const anchor =
       point ??
       (slideId
         ? { x: PRESENTATION_WIDTH / 2, y: PRESENTATION_HEIGHT / 2 }
-        : plainText || kind === "table" || kind === "frame"
-          ? canvasCenter()
-          : { x: fallback.x + width / 2, y: fallback.y + height / 2 });
-    const node = createToolNode({ kind }, center, {
+        : placeFromCorner
+          ? flow.screenToFlowPosition({
+              x: window.innerWidth * 0.65,
+              y: window.innerHeight * 0.35,
+            })
+          : canvasCenter());
+    const node = createToolNode({ kind }, anchor, {
       id: crypto.randomUUID(),
       slideId,
       textColor: toolTextColor(),
@@ -2082,6 +2081,7 @@ function Workspace({
           ? nextBoardTableTitle(current.document.nodes)
           : undefined,
     });
+    if (placeFromCorner) node.position = anchor;
     const nodes =
       kind === "frame" && !point && selectionRef.current.size
         ? wrapInFrame(current.document.nodes, node, selectionRef.current)
