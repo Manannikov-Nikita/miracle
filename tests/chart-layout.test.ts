@@ -6,6 +6,7 @@ const chartStyles = readFileSync(
   "src/client/board/chart-kit/charts.css",
   "utf8",
 );
+const boardStyles = readFileSync("src/client/board/board.css", "utf8");
 import type { ChartSeriesItem } from "../src/client/board/model";
 import type { ChartSpec } from "../src/shared/types";
 
@@ -28,7 +29,7 @@ const chart = mountBoardChart();
 let styles: HTMLStyleElement;
 beforeEach(() => {
   styles = document.createElement("style");
-  styles.textContent = chartStyles;
+  styles.textContent = `${chartStyles}\n${boardStyles}`;
   document.head.append(styles);
 });
 afterEach(() => styles.remove());
@@ -87,15 +88,23 @@ it.each([
 ] as const)(
   "aligns horizontal and vertical legends at %s",
   async (legendAlign, cssAlign) => {
-    for (const legendPosition of ["top", "right"] as const) {
+    for (const [legendPosition, contentAlignment] of [
+      ["left", "flex-start"],
+      ["right", "flex-start"],
+      ["top", "center"],
+      ["bottom", "center"],
+    ] as const) {
       await chart.render({
         spec: { ...base, legendAlign, legendPosition },
         columns,
         series,
       });
+      chart.host.classList.add("board-workspace");
       const legend = chart.host.querySelector<HTMLElement>(".bk-legend")!;
       expect(getComputedStyle(legend).justifyContent).toBe(cssAlign);
-      if (legendPosition === "right")
+      const button = legend.querySelector("button")!;
+      expect(getComputedStyle(button).justifyContent).toBe(contentAlignment);
+      if (legendPosition === "left" || legendPosition === "right")
         expect(getComputedStyle(legend).flexDirection).toBe("column");
     }
   },
@@ -108,4 +117,18 @@ it("defaults old charts to a centered legend above the plot", async () => {
   expect(
     chart.host.querySelector(".bk-legend")?.getAttribute("data-align"),
   ).toBe("center");
+});
+
+it("reserves the same label offset for plain and styled keys in a side legend", async () => {
+  await chart.render({
+    spec: { ...base, legendPosition: "left" },
+    columns,
+    series: [series[0], { ...series[1], seriesStyle: { opacity: 0.6 } }],
+  });
+  const legend = chart.host.querySelector(".bk-legend")!;
+  const swatch = getComputedStyle(legend.querySelector(".bk-key")!);
+  const styledKey = legend.querySelector("button > svg")!;
+  expect(parseFloat(swatch.width) + parseFloat(swatch.marginInlineEnd)).toBe(
+    Number(styledKey.getAttribute("width")),
+  );
 });
