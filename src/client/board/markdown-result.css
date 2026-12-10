@@ -51,7 +51,4 @@
   .md-result-settings .board-legend-positions {
     grid-template-columns: repeat(4, minmax(0, 2rem));
   }
-  .md-result-settings .board-chart-metric {
-    flex-wrap: wrap;
-  }
 }

@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
   ArrowClockwise,
   CaretRight,
   Columns,
+  DotsThree,
   DownloadSimple,
   File,
   FilePlus,
@@ -16,11 +18,10 @@ import {
   Plus,
 } from "@phosphor-icons/react";
 import type { NotebookDirectoryListing } from "./notebook-search";
-import type { RemoteFileSearchStatus } from "../components/ProjectFileTree";
+import type { RemoteFileMount, RemoteFileSearchStatus } from "../components/ProjectFileTree";
 import type { JupyterEntry, JupyterFileTarget, JupyterNotebookRename } from "../../shared/jupyter";
 import { api, type ApiRequestError } from "../api";
 import { IconButton, Modal, Spinner } from "../components/UI";
-import { ConnectionIcon } from "../components/ConnectionIcon";
 import { connectionPath, type NotebookWorkspace } from "./useJupyterNotebook";
 import { fileOpenEvents } from "../file-open-events";
 import { startCatalogDrag } from "../catalog-drag";
@@ -73,6 +74,7 @@ interface DirectoryProps {
   workspaceId?: string;
   level?: number;
   directoryPath?: string;
+  mount?: RemoteFileMount;
   listingCache?: JupyterDirectoryCache;
   workspace: NotebookWorkspace;
   onConnect: () => void;
@@ -91,7 +93,7 @@ interface DirectoryProps {
 }
 
 export function JupyterDirectory(props: DirectoryProps) {
-  const { workspaceId, directoryPath = "", onListed } = props;
+  const { workspaceId, onListed, directoryPath = "" } = props;
   const id = props.workspace.connection?.id;
   const listings = useMemo<JupyterDirectoryCache>(
     () => props.listingCache ?? new Map(),
@@ -170,6 +172,7 @@ function DirectoryBranch(
     refresh,
     listingCache,
     nested,
+    mount,
   } = props;
   const [expandedFolders, setExpandedFolders] = useState<ReadonlySet<string>>(
     () => listingCache.get(path)?.expanded ?? new Set(),
@@ -281,10 +284,7 @@ function DirectoryBranch(
 
   const search = filter.trim();
   const query = search.toLowerCase();
-  const shown =
-    entries?.filter((entry) =>
-      entry.name.toLowerCase().includes(query),
-    ) ?? [];
+  const shown = entries?.filter((entry) => entry.name.toLowerCase().includes(query)) ?? [];
   const searchStatus = !id ? "disconnected" : status !== "ready" ? status
     : shown.length ? "matches" : "empty";
   useLayoutEffect(() => {
@@ -334,6 +334,76 @@ function DirectoryBranch(
     else if (await workspace.openNotebook(entry.path)) onOpened();
   }
   const firstLoad = !!connection && status === "loading" && !entries;
+  const cannotDisconnect = disconnecting || !workspace.canDisconnect;
+  async function disconnect() {
+    setDisconnecting(true);
+    try {
+      await (onDisconnect ?? workspace.disconnect)();
+    } finally {
+      setDisconnecting(false);
+    }
+  }
+  const actions = !path && !nested && !search && (
+    connection ? (
+      <>
+        <DropdownMenu.Root>
+          <DropdownMenu.Trigger asChild>
+            <IconButton label="Создать в Jupyter" disabled={!!busy || status !== "ready"}>
+              <Plus size={14} />
+            </IconButton>
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Portal>
+            <DropdownMenu.Content
+              className="dropdown-menu project-context-menu"
+              align="end"
+              sideOffset={4}
+              collisionPadding={8}
+            >
+              <DropdownMenu.Item onSelect={() => setCreateIn(path)}>
+                <FilePlus size={16} /> Новый файл…
+              </DropdownMenu.Item>
+              <DropdownMenu.Item onSelect={() => void createNotebook(path)}>
+                <Notebook size={16} /> Новый ноутбук
+              </DropdownMenu.Item>
+            </DropdownMenu.Content>
+          </DropdownMenu.Portal>
+        </DropdownMenu.Root>
+        {mount ? (
+          <DropdownMenu.Root>
+            <DropdownMenu.Trigger asChild>
+              <IconButton label="Действия Jupyter"><DotsThree size={16} weight="bold" /></IconButton>
+            </DropdownMenu.Trigger>
+            <DropdownMenu.Portal>
+              <DropdownMenu.Content className="dropdown-menu project-context-menu"
+                align="end" sideOffset={4} collisionPadding={8}>
+                <DropdownMenu.Item disabled={status === "loading"} onSelect={() => refresh()}>
+                  <ArrowClockwise size={16} /> Обновить каталог
+                </DropdownMenu.Item>
+                <DropdownMenu.Item disabled={cannotDisconnect} onSelect={() => void disconnect()}>
+                  <Plugs size={16} /> Отключить Jupyter
+                </DropdownMenu.Item>
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Root>
+        ) : (
+          <>
+            <IconButton label="Обновить каталог Jupyter" disabled={status === "loading"}
+              onClick={() => refresh()}>
+              <ArrowClockwise size={14} />
+            </IconButton>
+            <IconButton label="Отключить Jupyter" disabled={cannotDisconnect}
+              onClick={() => void disconnect()}>
+              {disconnecting ? <Spinner /> : <Plugs size={14} />}
+            </IconButton>
+          </>
+        )}
+      </>
+    ) : (
+      <IconButton label="Подключить Jupyter" disabled={!!busy} onClick={onConnect}>
+        {busy ? <Spinner /> : <Plugs size={14} />}
+      </IconButton>
+    )
+  );
   return (
     <section
       ref={section}
@@ -341,72 +411,9 @@ function DirectoryBranch(
       aria-label="Каталог Jupyter"
       aria-busy={!!id && status === "loading"}
     >
-      {!path && !search && (
-        <div
-          className="jupyter-directory-heading"
-          style={{ paddingLeft: 12 + (level - 1) * 14 }}
-        >
-          <ConnectionIcon engine="jupyter" />
-          {connection ? (
-            <span className="jupyter-mount-host" title={connection.host}>
-              {connection.host}
-            </span>
-          ) : (
-            <button type="button" className="text-button" onClick={onConnect}>
-              Выбрать подключение
-            </button>
-          )}
-          {connection && (
-            <>
-              <DropdownMenu.Root>
-                <DropdownMenu.Trigger asChild>
-                  <IconButton label="Создать в Jupyter" disabled={!!busy}>
-                    <Plus size={14} />
-                  </IconButton>
-                </DropdownMenu.Trigger>
-                <DropdownMenu.Portal>
-                  <DropdownMenu.Content
-                    className="dropdown-menu project-context-menu"
-                    align="end"
-                    sideOffset={4}
-                    collisionPadding={8}
-                  >
-                    <DropdownMenu.Item onSelect={() => setCreateIn(path)}>
-                      <FilePlus size={16} /> Новый файл…
-                    </DropdownMenu.Item>
-                    <DropdownMenu.Item
-                      onSelect={() => void createNotebook(path)}
-                    >
-                      <Notebook size={16} /> Новый ноутбук
-                    </DropdownMenu.Item>
-                  </DropdownMenu.Content>
-                </DropdownMenu.Portal>
-              </DropdownMenu.Root>
-              <IconButton
-                label="Обновить каталог Jupyter"
-                disabled={status === "loading"}
-                onClick={() => refresh()}
-              >
-                <ArrowClockwise size={14} />
-              </IconButton>
-              <IconButton
-                label="Отключить Jupyter"
-                disabled={disconnecting || !workspace.canDisconnect}
-                onClick={async () => {
-                  setDisconnecting(true);
-                  try {
-                    await (onDisconnect ?? workspace.disconnect)();
-                  } finally {
-                    setDisconnecting(false);
-                  }
-                }}
-              >
-                {disconnecting ? <Spinner /> : <Plugs size={14} />}
-              </IconButton>
-            </>
-          )}
-        </div>
-      )}
+      {actions && (mount
+        ? mount.actionsTarget && createPortal(actions, mount.actionsTarget)
+        : <div className="jupyter-directory-actions">{actions}</div>)}
       {connection && (
         <>
           {firstLoad && nested && !search && (
@@ -416,7 +423,7 @@ function DirectoryBranch(
               aria-label="Загрузка каталога"
             >…</span>
           )}
-          {firstLoad && !nested && (search ? !onSearchStatus : path) && (
+          {firstLoad && !nested && (search ? !onSearchStatus : mount || path) && (
             <div className="jupyter-tree-note" role="status">
               <Spinner /> Загрузка каталога…
             </div>
@@ -700,9 +707,7 @@ function JupyterNameDialog({
       }}
       dismissible={!busy}
       title="Новый файл Jupyter"
-      description={
-        directory ? `Папка ${directory}/` : "Корень каталога Jupyter"
-      }
+      description={directory ? `Папка ${directory}/` : undefined}
     >
       <form
         onSubmit={async (event) => {

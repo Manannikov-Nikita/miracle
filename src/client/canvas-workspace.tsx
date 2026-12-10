@@ -26,9 +26,10 @@ export type CanvasDestination = {
   slideId?: string;
 };
 type Point = { x: number; y: number };
-export type CanvasTabSaveState = "clean" | "dirty" | "saving" | "conflict";
+export type CanvasTabSaveState = "clean" | "dirty" | "saving" | "conflict" | "recovery";
 export interface CanvasHandle {
   tabSaveState?(): CanvasTabSaveState;
+  requestRecoveryClose?(trigger: HTMLElement): void;
   save?(): Promise<void>;
   flush?(): Promise<void>;
   acceptsToolPoint?(point: Point): boolean;
@@ -178,10 +179,18 @@ export class CanvasWorkspace {
     if (handle.destination()?.boardId !== boardId)
       throw new Error("Не удалось открыть выбранный документ.");
   }
+  /** Return false when navigation must retain a local recovery tab. */
   async flushDocument(kind: BoardKind, boardId: string) {
     const handle = await this.waitForHandle(kind, boardId);
+    if (handle.tabSaveState?.() === "recovery") return false;
     if (!handle.flush) throw new Error("Сохранение документа недоступно.");
-    await handle.flush();
+    try {
+      await handle.flush();
+    } catch (error) {
+      if (handle.tabSaveState?.() !== "recovery") throw error;
+      return false;
+    }
+    return handle.tabSaveState?.() !== "recovery";
   }
   toolTarget(point: Point) {
     return [...this.canvases.values()]

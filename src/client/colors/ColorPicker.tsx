@@ -50,6 +50,13 @@ export type ColorPickerProps = {
   allowTransparent?: boolean;
   compact?: boolean;
   className?: string;
+  addTrigger?: boolean;
+  confirmation?: {
+    label: string;
+    error?: string | null;
+    onRemove?: () => boolean;
+    onTriggerRemoved?: () => void;
+  };
 };
 
 export default function ColorPicker({
@@ -60,6 +67,8 @@ export default function ColorPicker({
   allowTransparent = false,
   compact = false,
   className = "",
+  addTrigger = false,
+  confirmation,
 }: ColorPickerProps) {
   const [open, setOpen] = useState(false);
   const [hsv, setHsv] = useState(() =>
@@ -71,6 +80,7 @@ export default function ColorPicker({
   const [position, setPosition] = useState<CSSProperties>({ left: 8, top: 8 });
   const [eyeError, setEyeError] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
+  const [fieldsValid, setFieldsValid] = useState(true);
   const trigger = useRef<HTMLButtonElement>(null);
   const [panel, setPanel] = useState<HTMLDivElement | null>(null);
   const eyeAbort = useRef<AbortController | null>(null);
@@ -157,7 +167,7 @@ export default function ColorPicker({
   const changeHsv = (next: HSV) => {
     if (disabled) return false;
     const hex = rgbToHex(hsvToRgb(next));
-    if (value !== hex && onChange(hex) === false) return false;
+    if (!confirmation && value !== hex && onChange(hex) === false) return false;
     setHsv(next);
     setTransparent(false);
     lastEmitted.current = hex;
@@ -198,8 +208,15 @@ export default function ColorPicker({
       open={open}
       onOpenChange={(next) => {
         if (next && disabled) return;
-        if (next)
+        if (next) {
+          if (confirmation) {
+            setHsv(rgbToHsv(hexToRgb(value) ?? { r: 255, g: 255, b: 255 }));
+            setTransparent(value === "transparent" && allowTransparent);
+            setFieldsValid(true);
+            lastEmitted.current = null;
+          }
           window.dispatchEvent(new CustomEvent(OPEN_EVENT, { detail: id }));
+        }
         setOpen(next);
       }}
     >
@@ -207,7 +224,7 @@ export default function ColorPicker({
         <button
           type="button"
           ref={trigger}
-          className={`miracle-color-trigger nokey nodrag ${compact ? "is-compact" : ""} ${className}`}
+          className={`miracle-color-trigger nokey nodrag ${compact ? "is-compact" : ""} ${addTrigger ? "is-add" : ""} ${className}`}
           aria-label={label}
           title={label}
           disabled={disabled}
@@ -217,20 +234,26 @@ export default function ColorPicker({
           onKeyDown={(event) => event.stopPropagation()}
           onKeyUp={(event) => event.stopPropagation()}
         >
-          <span
-            className={`miracle-color-chip ${transparent ? "is-transparent" : ""}`}
-            style={
-              transparent
-                ? undefined
-                : { backgroundColor: normalizeHex(value) ?? color }
-            }
-          />
-          {!compact && (
-            <span className="miracle-color-trigger-value">
-              {transparent
-                ? "Без заливки"
-                : (normalizeHex(value) ?? color).toUpperCase()}
-            </span>
+          {addTrigger ? (
+            <Plus size={16} aria-hidden="true" />
+          ) : (
+            <>
+              <span
+                className={`miracle-color-chip ${transparent ? "is-transparent" : ""}`}
+                style={
+                  transparent
+                    ? undefined
+                    : { backgroundColor: normalizeHex(value) ?? color }
+                }
+              />
+              {!compact && (
+                <span className="miracle-color-trigger-value">
+                  {transparent
+                    ? "Без заливки"
+                    : (normalizeHex(value) ?? color).toUpperCase()}
+                </span>
+              )}
+            </>
           )}
         </button>
       </Dialog.Trigger>
@@ -242,7 +265,8 @@ export default function ColorPicker({
           aria-describedby={undefined}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            trigger.current?.focus();
+            if (trigger.current?.isConnected) trigger.current.focus();
+            else confirmation?.onTriggerRemoved?.();
           }}
           onPointerDown={(event) => event.stopPropagation()}
           onPointerUp={(event) => event.stopPropagation()}
@@ -306,7 +330,12 @@ export default function ColorPicker({
               </button>
             )}
           </div>
-          <ColorFields color={color} hue={hsv.h} onChange={choose} />
+          <ColorFields
+            color={color}
+            hue={hsv.h}
+            onChange={choose}
+            onValidityChange={confirmation ? setFieldsValid : undefined}
+          />
           {allowTransparent && (
             <button
               type="button"
@@ -314,7 +343,7 @@ export default function ColorPicker({
               aria-label="Без заливки"
               aria-pressed={transparent}
               onClick={() => {
-                if (onChange("transparent") !== false) {
+                if (confirmation || onChange("transparent") !== false) {
                   setTransparent(true);
                   lastEmitted.current = "transparent";
                 }
@@ -400,10 +429,42 @@ export default function ColorPicker({
               <p className="miracle-color-empty">Сохраните цвет кнопкой +</p>
             )}
           </div>
-          {(palette.error || eyeError) && (
+          {(confirmation?.error || palette.error || eyeError) && (
             <p className="miracle-color-error" role="alert">
-              {palette.error || eyeError}
+              {confirmation?.error || palette.error || eyeError}
             </p>
+          )}
+          {confirmation && (
+            <div className="miracle-color-confirmation">
+              {confirmation.onRemove && (
+                <button
+                  type="button"
+                  className="button small danger"
+                  aria-label="Удалить цвет"
+                  onClick={() => {
+                    if (confirmation.onRemove?.()) setOpen(false);
+                  }}
+                >
+                  Удалить
+                </button>
+              )}
+              <Dialog.Close asChild>
+                <button type="button" className="button small">
+                  Отмена
+                </button>
+              </Dialog.Close>
+              <button
+                type="button"
+                className="button primary small"
+                disabled={!fieldsValid || picking}
+                onClick={() => {
+                  if (onChange(transparent ? "transparent" : color) !== false)
+                    setOpen(false);
+                }}
+              >
+                {confirmation.label}
+              </button>
+            </div>
           )}
         </Dialog.Content>
       </Dialog.Portal>

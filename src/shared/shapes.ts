@@ -14,6 +14,20 @@ export const SHAPE_OPTIONS = [
 
 export type ShapeKind = (typeof SHAPE_OPTIONS)[number]["type"];
 
+export function isRectangularShape(
+  type: ShapeKind,
+): type is "rectangle" | "rounded-rectangle" {
+  return type === "rectangle" || type === "rounded-rectangle";
+}
+
+export function rectangleCornerRadius(
+  width: number,
+  height: number,
+  percent: number,
+): number {
+  return Math.min(width, height) * (Math.max(0, Math.min(50, percent)) / 100);
+}
+
 const color = z.string().regex(/^#[0-9a-f]{6}$/i);
 export const shapeSpecSchema = z
   .object({

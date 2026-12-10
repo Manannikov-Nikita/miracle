@@ -46,6 +46,35 @@ const notebookMetadata = contentMetadata.extend({
   type: z.literal("notebook"),
   writable: z.boolean(),
 });
+
+function contentsDirectory(path: string) {
+  const slash = path.lastIndexOf("/");
+  return slash === -1 ? "" : path.slice(0, slash);
+}
+
+function namedNotebookPath(directory: string, name: string) {
+  const stem = name.slice(0, -".ipynb".length).trim();
+  if (!name.endsWith(".ipynb") || !stem || stem === "." || stem === ".." ||
+      name.includes("/") || name.length > 255)
+    throw problem(400, "Введите имя ноутбука с расширением .ipynb.");
+  return directory ? directory + "/" + name : name;
+}
+
+function hasContentsStatus(error: unknown, ...codes: number[]) {
+  return error instanceof Error && "statusCode" in error &&
+    typeof error.statusCode === "number" && codes.includes(error.statusCode);
+}
+
+async function assertContentsAbsent(tunnel: JupyterTunnel, target: string) {
+  try {
+    await tunnel.json(target + "?content=0");
+  } catch (error) {
+    if (hasContentsStatus(error, 404)) return;
+    throw error;
+  }
+  throw problem(409, "Файл с таким именем уже существует в Jupyter.");
+}
+
 const cellShape = z.object({
   id: z.string().optional(), cell_type: z.string(),
   source: z.union([z.string(), z.array(z.string())]), metadata: z.record(z.string(), z.unknown()),
@@ -407,17 +436,7 @@ export class JupyterService {
     const item = this.connection(connectionId);
     const target = contentsPath(path);
     return this.updateContents(item, path, async () => {
-      try {
-        await item.tunnel.json(target + "?content=0");
-        throw problem(409, "Файл с таким именем уже существует в Jupyter.");
-      } catch (error) {
-        if (!(
-          error instanceof Error &&
-          "statusCode" in error &&
-          error.statusCode === 404
-        ))
-          throw error;
-      }
+      await assertContentsAbsent(item.tunnel, target);
       const type = path.endsWith(".ipynb") ? "notebook" : "file";
       const model =
         type === "file"
@@ -528,29 +547,116 @@ export class JupyterService {
       if (item[channel] === search) item[channel] = undefined;
     }
   }
-  async createNotebook(connectionId: string, path: string) {
+  async createNotebook(connectionId: string, path: string, name?: string, signal?: AbortSignal) {
     const item = this.connection(connectionId);
-    const created = contentMetadata.parse(
-      await item.tunnel.json(contentsPath(path), "POST", { type: "notebook" }),
-    );
-    return item.tunnel.json(contentsPath(created.path));
+    const directory = contentsPath(path);
+    const post = async () => {
+      signal?.throwIfAborted();
+      this.connection(connectionId);
+      return contentMetadata.parse(await item.tunnel.json(directory, "POST", { type: "notebook" }));
+    };
+    // Jupyter chooses its Untitled filename during POST. Serialize creation in the same directory.
+    if (name === undefined)
+      return this.updateContents(item, path, async () => this.loadCreatedNotebook(item, await post()), true);
+
+    const destination = namedNotebookPath(path, name);
+    const target = contentsPath(destination);
+    return this.updateContents(item, path, () =>
+      this.updateContents(item, destination, async () => {
+        signal?.throwIfAborted();
+        const work = [{ kind: "notebook" as const, connectionId, id: destination }];
+        await assertContentsAbsent(item.tunnel, target);
+        this.store?.work.check(work);
+        const staged = await this.writeNotebook(connectionId, [destination], post);
+        if (contentsDirectory(staged.path) !== path || !staged.path.endsWith(".ipynb"))
+          throw problem(422, "Jupyter вернул неожиданный путь созданного ноутбука.");
+        if (staged.path === destination)
+          return this.loadCreatedNotebook(item, staged);
+
+        let moved: z.infer<typeof contentMetadata>;
+        try {
+          moved = await this.updateContents(item, staged.path, async () => {
+            signal?.throwIfAborted();
+            await this.notebookAtRevision(item, staged.path, staged.last_modified,
+              "Временный ноутбук Jupyter изменён на сервере.");
+            this.connection(connectionId);
+            this.store?.work.check([...work, { kind: "notebook", connectionId, id: staged.path }]);
+            signal?.throwIfAborted();
+            const result = contentMetadata.safeParse(await this.writeNotebook(
+              connectionId, [staged.path, destination],
+              () => item.tunnel.json(contentsPath(staged.path), "PATCH", { path: destination }),
+            ));
+            if (!result.success || result.data.path !== destination)
+              throw problem(422, "Jupyter не подтвердил имя созданного ноутбука.");
+            return result.data;
+          });
+        } catch (error) {
+          try {
+            await this.removeStagedNotebook(item, connectionId, staged, destination);
+          } catch (cleanupError) {
+            if (hasContentsStatus(cleanupError, 409, 423)) throw cleanupError;
+            // The PATCH may have succeeded before the connection failed.
+            if (!hasContentsStatus(cleanupError, 404))
+              throw problem(422, "Не удалось удалить временный ноутбук Jupyter " + staged.path + ".");
+          }
+          throw error;
+        }
+        return this.loadCreatedNotebook(item, moved);
+      }),
+    true);
+  }
+  private async removeStagedNotebook(
+    item: Connection, connectionId: string, staged: z.infer<typeof contentMetadata>, destination: string,
+  ) {
+    await this.updateContents(item, staged.path, async () => {
+      if (staged.path.normalize().toLowerCase() === destination.normalize().toLowerCase()) {
+        // A case-only rename may still resolve at the old spelling after PATCH.
+        const directory = contentsDirectory(staged.path);
+        const listing = z.object({
+          path: z.literal(directory), type: z.literal("directory"),
+          content: z.array(z.object({ path: z.string() })),
+        }).parse(await item.tunnel.json(contentsPath(directory)));
+        if (!listing.content.some(entry => entry.path === staged.path)) return;
+      }
+      await this.notebookAtRevision(item, staged.path, staged.last_modified,
+        "Временный ноутбук Jupyter изменён на сервере.");
+      this.store?.work.checkStagedNotebookCleanup(connectionId, staged.path);
+      await this.writeNotebook(connectionId, [staged.path],
+        () => item.tunnel.json(contentsPath(staged.path), "DELETE"));
+    });
+  }
+  private async notebookAtRevision(item: Connection, path: string, revision: string, conflictMessage: string) {
+    const current = notebookMetadata.safeParse(await item.tunnel.json(contentsPath(path) + "?content=0"));
+    if (!current.success || current.data.path !== path)
+      throw problem(400, "Выберите ноутбук Jupyter.");
+    if (!current.data.writable)
+      throw problem(403, "Ноутбук Jupyter доступен только для чтения.");
+    if (current.data.last_modified !== revision)
+      throw problem(409, conflictMessage, "REVISION_CONFLICT");
+    return current.data;
+  }
+  private loadCreatedNotebook(item: Connection, created: z.infer<typeof contentMetadata>) {
+    const target = contentsPath(created.path);
+    for (const [id, peer] of this.connections) {
+      if (peer.fileScope !== item.fileScope) continue;
+      this.store?.publish("jupyter.changed", id, {
+        path: created.path, lastModified: created.last_modified, created: true,
+      });
+    }
+    return item.tunnel.json(target);
   }
   async renameNotebook(
     connectionId: string,
     path: string,
     name: string,
     expectedLastModified: string,
+    signal?: AbortSignal,
   ): Promise<JupyterNotebookRename> {
     const item = this.connection(connectionId);
     const source = contentsPath(path);
-    const stem = name.slice(0, -".ipynb".length).trim();
-    if (
-      !path.endsWith(".ipynb") || !name.endsWith(".ipynb") ||
-      !stem || stem === "." || stem === ".." ||
-      name.includes("/") || name.length > 255
-    )
+    if (!path.endsWith(".ipynb"))
       throw problem(400, "Введите имя ноутбука с расширением .ipynb.");
-    const destination = path.slice(0, path.lastIndexOf("/") + 1) + name;
+    const destination = namedNotebookPath(contentsDirectory(path), name);
     contentsPath(destination);
     const paths = path === destination ? [path] : [path, destination];
     const targets = paths.map((id) => ({
@@ -558,25 +664,20 @@ export class JupyterService {
     }));
     this.store?.work.check(targets);
     return this.updateContents(item, paths, async () => {
-      const current = notebookMetadata.safeParse(
-        await item.tunnel.json(source + "?content=0"),
-      );
-      if (!current.success || current.data.path !== path)
-        throw problem(400, "Выберите ноутбук Jupyter.");
-      if (!current.data.writable)
-        throw problem(403, "Ноутбук Jupyter доступен только для чтения.");
-      if (current.data.last_modified !== expectedLastModified)
-        throw problem(409, "Ноутбук изменён на сервере. Обновите каталог перед переименованием.");
+      signal?.throwIfAborted();
+      const current = await this.notebookAtRevision(item, path, expectedLastModified,
+        "Ноутбук изменён на сервере. Обновите каталог перед переименованием.");
       const result: JupyterNotebookRename = {
         path: destination, name,
         previousPath: path,
-        previousLastModified: current.data.last_modified,
-        lastModified: current.data.last_modified,
+        previousLastModified: current.last_modified,
+        lastModified: current.last_modified,
       };
       if (path === destination) return result;
 
       this.connection(connectionId);
       this.store?.work.check(targets);
+      signal?.throwIfAborted();
       const moved = notebookMetadata.safeParse(
         await this.writeNotebook(connectionId, paths, () => item.tunnel.json(source, "PATCH", { path: destination })),
       );

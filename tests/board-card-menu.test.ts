@@ -9,15 +9,17 @@ import {
 import { createPortal } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { BoardActions } from "../src/client/board/ArtifactNode";
-import { slideTextEditEvent } from "../src/client/board/slide-text-edit";
+import { ReactFlow } from "@xyflow/react";
+import ArtifactNode, { BoardActions } from "../src/client/board/ArtifactNode";
+import { canvasTextEditEvent } from "../src/client/board/canvas-text-edit";
 import BoardCardMenu from "../src/client/board/BoardCardMenu";
+import { toBoardFlow } from "../src/client/board/edge-flow";
 import {
   preserveTableTextMenu,
   useBoardTableMenu,
   type BoardTableMenuItem,
 } from "../src/client/board/board-table-menu";
-import type { BoardNodeData } from "../src/shared/types";
+import type { BoardDocument, BoardNodeData } from "../src/shared/types";
 
 let host: HTMLDivElement;
 let root: Root;
@@ -87,6 +89,124 @@ async function open(overrides: CardProps = {}) {
   );
   return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
 }
+
+const nodeTypes = { artifact: ArtifactNode };
+const framedTable: BoardDocument = {
+  schemaVersion: 1,
+  edges: [],
+  nodes: [
+    {
+      id: "frame",
+      type: "artifact",
+      position: { x: 0, y: 0 },
+      width: 480,
+      height: 300,
+      data: {
+        kind: "frame",
+        title: "Каталог на доске",
+        frame: {
+          layout: "free",
+          childIds: ["table"],
+          padding: 20,
+          gap: 0,
+          background: "#ffffff",
+        },
+      },
+    },
+    {
+      id: "table",
+      type: "artifact",
+      position: { x: 20, y: 20 },
+      width: 400,
+      height: 230,
+      data: { kind: "table", title: "Каталог" },
+    },
+  ],
+};
+
+async function renderFrameCanvas(
+  overrides: Partial<ContextType<typeof BoardActions>> = {},
+) {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  function Canvas() {
+    return createElement(
+      BoardActions.Provider,
+      {
+        value: {
+          ...useContext(BoardActions),
+          editable: true,
+          inspect,
+          remove,
+          ...overrides,
+        },
+      },
+      createElement(ReactFlow, {
+        nodes: toBoardFlow(framedTable, new Set()).nodes,
+        width: 800,
+        height: 600,
+        nodeTypes,
+      }),
+    );
+  }
+  await act(async () => root.render(createElement(Canvas)));
+}
+
+it.each([false, true])(
+  "opens the frame menu independently of a member card (presentation=%s)",
+  async (presentation) => {
+    await renderFrameCanvas({ presentation });
+    const frame = host.querySelector(".board-artifact-frame")!;
+    expect((await rightClick(frame)).defaultPrevented).toBe(true);
+    const frameMenu = document.querySelector('[role="menu"]')!;
+    expect(frameMenu.getAttribute("aria-label")).toBe("Действия с фреймом");
+    const [properties, removeFrame] = frameMenu.querySelectorAll<HTMLElement>(
+      '[role="menuitem"]',
+    );
+    expect(properties.textContent).toBe("Свойства фрейма");
+    expect(removeFrame.textContent).toBe("Удалить фрейм");
+    await act(async () => properties.click());
+    expect(inspect).toHaveBeenLastCalledWith("frame");
+
+    const table = host.querySelector(".board-artifact-table")!;
+    await rightClick(table);
+    const tableMenu = document.querySelector('[role="menu"]')!;
+    const tableProperties =
+      tableMenu.querySelector<HTMLElement>('[role="menuitem"]')!;
+    await act(async () => tableProperties.click());
+    expect(inspect).toHaveBeenLastCalledWith("table");
+  },
+);
+
+it("keeps frame properties available on a read-only board", async () => {
+  await renderFrameCanvas({ editable: false });
+  await rightClick(host.querySelector(".board-artifact-frame")!);
+  const items = [...document.querySelectorAll('[role="menuitem"]')];
+  expect(items.map((item) => item.textContent)).toEqual(["Свойства фрейма"]);
+});
+
+it("keeps frame editing actions out of presentation playback", async () => {
+  await renderFrameCanvas({ editable: false, presentation: true });
+  await rightClick(host.querySelector(".board-artifact-frame")!);
+  expect(document.querySelector('[role="menu"]')).toBeNull();
+});
+
+it("disables frame deletion while a member prevents removal", async () => {
+  await renderFrameCanvas({ canRemoveNode: (id) => id !== "frame" });
+  await rightClick(host.querySelector(".board-artifact-frame")!);
+  const items = [...document.querySelectorAll('[role="menuitem"]')];
+  expect(
+    items
+      .filter((item) => item.getAttribute("aria-disabled") === "true")
+      .map((item) => item.textContent),
+  ).toEqual(["Удалить фрейм"]);
+});
 
 it.each([
   ["Свойства графика", inspect],
@@ -299,9 +419,9 @@ it.each(["text", "shape", "frame", "image", "note", "markdown"] as const)(
       data: { kind, title: "" } as BoardNodeData,
     });
     expect(items.map((item) => item.textContent)).toEqual([
-      "Свойства блока",
+      kind === "frame" ? "Свойства фрейма" : "Свойства блока",
       "Дублировать",
-      "Удалить блок",
+      kind === "frame" ? "Удалить фрейм" : "Удалить блок",
     ]);
     await act(async () => items[1].click());
     expect(duplicate).toHaveBeenCalledExactlyOnceWith(id);
@@ -313,10 +433,10 @@ it("requests slide text editing after dismissing the menu", async () => {
     presentation: true,
     slideText: true,
     data: { kind: "text", title: "" },
-    contents: createElement("div", { "data-slide-text": true, tabIndex: -1 }),
+    contents: createElement("div", { "data-editable-text": true, tabIndex: -1 }),
   });
   const startEditing = vi.fn();
-  host.querySelector("[data-slide-text]")!.addEventListener(slideTextEditEvent, startEditing);
+  host.querySelector("[data-editable-text]")!.addEventListener(canvasTextEditEvent, startEditing);
   await act(async () =>
     items.find((item) => item.textContent === "Редактировать текст")!.click(),
   );

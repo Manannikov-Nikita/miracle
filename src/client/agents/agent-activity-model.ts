@@ -40,6 +40,7 @@ const labels: Record<string, string> = {
   jupyter_list_files: "Каталог Jupyter",
   jupyter_read_notebook: "Чтение ноутбука",
   jupyter_create_notebook: "Создание ноутбука",
+  jupyter_rename_notebook: "Переименование ноутбука",
   jupyter_edit_cell: "Редактирование ячейки Python",
   jupyter_run_cell: "Запуск ячейки Python",
   jupyter_execution_status: "Проверка выполнения ячейки",

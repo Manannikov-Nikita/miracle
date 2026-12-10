@@ -18,8 +18,9 @@ import {
   type NotebookSearchNavigation,
 } from "../../shared/workspace-search";
 import { IconButton, Modal, Spinner } from "../components/UI";
-import { NotebookOutputs } from "./NotebookOutputs";
+import { isLongNotebookOutput, NotebookOutputs } from "./NotebookOutputs";
 import { NotebookKernelToolbar, NotebookSaveStatus } from "./NotebookKernelToolbar";
+import { NotebookScrollAnchor } from "./NotebookScrollAnchor";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
 import { NotebookMarkdown, type NotebookMarkdownLocation } from "./NotebookMarkdown";
 import { PythonCellEditor } from "./PythonCellEditor";
@@ -384,6 +385,12 @@ const NotebookCellRow = memo(function NotebookCellRow({
   );
 });
 
+function visibleCellOutput(group: HTMLDivElement | null, index: number) {
+  return group?.querySelector<HTMLElement>(
+    `[data-cell-index="${index}"] .notebook-output-content:not([hidden])`,
+  );
+}
+
 function NotebookCells({
   workspace,
   onHelp,
@@ -411,8 +418,14 @@ function NotebookCells({
     index: number;
     edit: boolean;
     range?: { start: number; end: number };
+    preserveOutputFrom?: number;
   } | null>(focusOnOpen ? { index: 0, edit: false } : null);
   const group = useRef<HTMLDivElement>(null);
+  const [runView, setRunView] = useState<{ key: string; outputs: JupyterCell["outputs"] } | null>(null);
+  const advancingRunFocus = useRef(false);
+  const runViewIndex = runView ? keys.indexOf(runView.key) : -1;
+  const preserveRunView = runViewIndex >= 0 && cells[runViewIndex]?.outputs !== runView?.outputs;
+  const runViewPending = workspace.runningCell === runViewIndex || workspace.queuedCells.includes(runViewIndex);
   const pendingClipboard = useRef<{
     key: string;
     command: ClipboardCommand;
@@ -482,8 +495,8 @@ function NotebookCells({
   const rowActions = { workspace, setEditing, focus, run, split };
   const actions = useRef(rowActions);
   useLayoutEffect(() => { actions.current = rowActions; });
-  function focus(index: number, edit = false) {
-    requestFocus({ index: Math.max(0, index), edit });
+  function focus(index: number, edit = false, preserveOutputFrom?: number) {
+    requestFocus({ index: Math.max(0, index), edit, preserveOutputFrom });
   }
   useLayoutEffect(() => {
     if (!focusRequest) return;
@@ -494,7 +507,17 @@ function NotebookCells({
     const target = focusRequest.edit
       ? article?.querySelector<HTMLElement>(".cm-content, textarea")
       : article;
-    (target ?? group.current)?.focus();
+    const from = focusRequest.preserveOutputFrom;
+    advancingRunFocus.current = from !== undefined;
+    (target ?? group.current)?.focus({ preventScroll: advancingRunFocus.current });
+    advancingRunFocus.current = false;
+    if (from !== undefined) {
+      const output = visibleCellOutput(group.current, from);
+      if (!output || !isLongNotebookOutput(output)) {
+        const reveal = focusRequest.edit ? target : article?.querySelector(".jupyter-cell-heading");
+        reveal?.scrollIntoView?.({ block: "nearest" });
+      }
+    }
     if (target && focusRequest.range) {
       const { start, end } = focusRequest.range;
       if (target instanceof HTMLTextAreaElement) {
@@ -510,21 +533,54 @@ function NotebookCells({
     requestFocus(null);
   }, [focusRequest, keys]);
 
-  function insert(index: number, edit = false, afterRun = false) {
-    if (latest.current.insertCell(index, undefined, afterRun)) focus(index, edit);
+  useLayoutEffect(() => {
+    const viewport = group.current;
+    if (!viewport || !runView || (runViewPending && !preserveRunView)) return;
+    const output = preserveRunView ? visibleCellOutput(viewport, runViewIndex) : null;
+    if (output && isLongNotebookOutput(output)) {
+      const bottom = viewport.getBoundingClientRect().bottom;
+      const revealStart = output.getBoundingClientRect().top + 36 - bottom;
+      if (revealStart > 0) viewport.scrollTop += revealStart;
+    }
+    // Keep anchoring disabled through the layout that displays this result.
+    const frame = requestAnimationFrame(() =>
+      setRunView((view) => view === runView ? null : view),
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [preserveRunView, runView, runViewIndex, runViewPending]);
+
+  function cancelRunView() {
+    if (runView) setRunView(null);
+  }
+
+  function insert(
+    index: number,
+    edit = false,
+    { duringRun, preserveOutputFrom }: { duringRun?: boolean; preserveOutputFrom?: number } = {},
+  ) {
+    if (latest.current.insertCell(index, undefined, duringRun)) focus(index, edit, preserveOutputFrom);
   }
   async function run(index: number, mode: RunCellMode) {
     const current = latest.current;
     const cell = current.document?.content.cells[index];
     if (!cell || (current.busy && current.busy !== "execute" && current.busy !== "runAll")) return;
+    const preserveOutputFrom = cell.cell_type === "code" ? index : undefined;
     if (mode === "next") {
+      const hasNext = index + 1 < current.cellKeys.length;
+      const canAppend = current.document?.writable !== false;
       const advance = () => {
-        if (index + 1 < current.cellKeys.length) focus(index + 1);
-        else if (current.document?.writable !== false) insert(index + 1, true, true);
+        if (hasNext) focus(index + 1, false, preserveOutputFrom);
+        else if (canAppend)
+          insert(index + 1, true, { duringRun: true, preserveOutputFrom });
         else if (cell.cell_type === "markdown") focus(index);
       };
-      if (cell.cell_type === "code") await current.runCell(index, advance);
-      else advance();
+      if (cell.cell_type === "code") {
+        const pending = { key: current.cellKeys[index], outputs: cell.outputs };
+        await current.runCell(index, () => {
+          if (hasNext || canAppend) setRunView(pending);
+          advance();
+        });
+      } else advance();
       return;
     }
     const origin = group.current?.querySelector<HTMLElement>(
@@ -544,7 +600,7 @@ function NotebookCells({
     )
       return;
     if (latest.current.document?.writable !== false)
-      insert(index + 1, true);
+      insert(index + 1, true, { preserveOutputFrom });
     else if (cell.cell_type === "markdown") focus(index);
   }
   function split(index: number, position: number) {
@@ -749,8 +805,14 @@ function NotebookCells({
     <div
       ref={group}
       className="jupyter-cells"
+      data-preserve-run-view={preserveRunView ? "" : undefined}
       tabIndex={cells.length ? -1 : 0}
       aria-label="Ячейки ноутбука"
+      onPointerDownCapture={cancelRunView}
+      onWheelCapture={cancelRunView}
+      onKeyDownCapture={(event) => {
+        if (!["Shift", "Control", "Alt", "Meta"].includes(event.key)) cancelRunView();
+      }}
       onKeyDown={commands}
       onKeyUp={(event) => {
         const pending = pendingClipboard.current;
@@ -761,6 +823,7 @@ function NotebookCells({
           applyClipboard(pending.command, index);
       }}
       onBlurCapture={(event) => {
+        if (!advancingRunFocus.current) cancelRunView();
         pendingClipboard.current = null;
         pendingDelete.current = null;
         if (
@@ -816,6 +879,12 @@ function NotebookCells({
           <Plus size={14} /> Ячейка Python
         </button>
       )}
+      <NotebookScrollAnchor
+        viewport={group}
+        cells={cells}
+        cellKeys={keys}
+        revealingOutput={preserveRunView}
+      />
     </div>
   );
 }

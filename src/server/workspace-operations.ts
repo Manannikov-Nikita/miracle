@@ -39,6 +39,7 @@ import {
   PRESENTATION_LAYOUTS,
 } from "../shared/presentation-layouts.js";
 import { getNodeVisualBounds } from "../shared/board-geometry.js";
+import { updateTextRuns } from "../shared/text-runs.js";
 import type { AgentWorkTarget } from "../shared/agent-work.js";
 import {
   boardKind,
@@ -1021,6 +1022,24 @@ export class WorkspaceOperations {
             if (!node) throw new BoardPatchTargetError(index, "node");
             const patch = field("patch", nodePatchSchema);
             const data = { ...node.data, ...patch.data };
+            if (
+              patch.data &&
+              !Object.hasOwn(patch.data, "textRuns") &&
+              node.data?.kind === "text" &&
+              node.data.textRuns?.length
+            ) {
+              if (data.kind !== "text") delete data.textRuns;
+              else if (
+                typeof node.data.text === "string" &&
+                typeof data.text === "string" &&
+                data.text !== node.data.text
+              )
+                data.textRuns = updateTextRuns(
+                  node.data.text,
+                  data.text,
+                  node.data.textRuns,
+                );
+            }
             const frame =
               hasBoardCardHeading(data) &&
               patch.data?.view === "chart" &&

@@ -130,6 +130,10 @@
   overflow: auto;
   padding: 12px;
 }
+.jupyter-cells[data-preserve-run-view] {
+  /* A focused next cell must not pull the viewport past newly rendered output. */
+  overflow-anchor: none;
+}
 .jupyter-cell {
   --cell-accent: var(--accent);
   border: 1px solid var(--border);
@@ -261,10 +265,6 @@
   flex: 0 0 auto;
   padding-bottom: 12px;
 }
-.jupyter-directory {
-  padding: 4px 0 8px;
-  border-top: 1px solid var(--border);
-}
 .jupyter-directory-pending {
   position: relative;
   padding: 0;
@@ -280,17 +280,17 @@
 .jupyter-directory-entry:has(+ [role="group"] > .jupyter-directory-pending) .project-file-row {
   padding-right: 28px;
 }
-.jupyter-directory-heading,
+.jupyter-directory-actions,
 .jupyter-directory-toggle,
 .jupyter-tree-note {
   display: flex;
   align-items: center;
   gap: 4px;
 }
-.jupyter-directory-heading {
+.jupyter-directory-actions {
   padding: 3px 6px 4px;
 }
-.jupyter-directory-heading .icon-button {
+.jupyter-directory-actions .icon-button {
   width: 22px;
   height: 24px;
 }
@@ -460,8 +460,6 @@
 .jupyter-cell[data-agent-highlight] {
   outline-width: 3px;
 }
-
-.jupyter-mount-host { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-quiet); font-size: 11px; }
 
 .jupyter-cell .jupyter-markdown,
 .jupyter-cell .jupyter-markdown pre,

@@ -20,6 +20,22 @@ export const textStyleSchema = z
 
 export type TextStyleSpec = z.infer<typeof textStyleSchema>;
 
+export const BOARD_TEXT_LIMIT = 200000;
+
+export const textStyleRunSchema = textStyleSchema
+  .pick({ textColor: true, fontSize: true, bold: true })
+  .extend({
+    start: z.number().int().nonnegative().describe("Inclusive UTF-16 offset."),
+    end: z.number().int().positive().describe("Exclusive UTF-16 offset."),
+  })
+  .refine(
+    ({ textColor, fontSize, bold }) =>
+      textColor !== undefined || fontSize !== undefined || bold !== undefined,
+    "Укажите цвет, размер или толщину текста",
+  );
+
+export type TextStyleRun = z.infer<typeof textStyleRunSchema>;
+
 export function resolveTextStyle(
   style?: TextStyleSpec,
 ): Required<TextStyleSpec> {

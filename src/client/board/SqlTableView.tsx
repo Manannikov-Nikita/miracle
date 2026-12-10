@@ -45,6 +45,7 @@ import { useBoardTableMenu, type BoardTableMenuItem } from "./board-table-menu";
 import SqlTableColumnEditor, {
   type SqlTableColumnDraft,
 } from "./SqlTableColumnEditor";
+import SqlTableFormulaPopover from "./SqlTableFormulaPopover";
 import { SqlTableHeader, type SqlTableHeaderOptions } from "./SqlTableHeader";
 import {
   boardTableGridOptions,
@@ -59,6 +60,7 @@ import { tableGridCellStyle } from "./tableModel";
 import { useVisualTableEvaluation } from "./useVisualTableEvaluation";
 import { writeClipboardText } from "../clipboard-text";
 import { visualTableMarkdown } from "./visual-table-markdown";
+import { registerBoardTableGrid } from "./table-content-size";
 import "./sql-table.css";
 
 type Props = {
@@ -73,6 +75,11 @@ type Props = {
   initialFormulaColumn?: string;
 };
 type HistoryEntry = { before: VisualTableSpec; after: VisualTableSpec };
+type ColumnEditorTarget = {
+  id: string | null;
+  anchor?: HTMLButtonElement;
+  sourceColumn?: VisualTableColumn;
+};
 const columnEditorOpened = "miracle:column-editor-opened";
 const equals = (a: unknown, b: unknown) =>
   JSON.stringify(a) === JSON.stringify(b);
@@ -149,9 +156,24 @@ export default function SqlTableView(props: Props) {
     evaluation.errorCode,
     onSourceCapability,
   ]);
-  const [editingColumn, setEditingColumn] = useState<string | null | undefined>(
-    props.initialFormulaColumn,
+  const [columnEditor, setColumnEditor] = useState<
+    ColumnEditorTarget | undefined
+  >(() =>
+    props.initialFormulaColumn ? { id: props.initialFormulaColumn } : undefined,
   );
+  const editingColumn = columnEditor?.id;
+  const [formulaReferences, setFormulaReferences] = useState<{
+    editor: ColumnEditorTarget;
+    ids: ReadonlySet<string>;
+  }>();
+  const referencedColumns =
+    editable && formulaReferences?.editor === columnEditor
+      ? formulaReferences?.ids
+      : undefined;
+  const columnDraftKey = JSON.stringify([
+    editingColumn,
+    Boolean(columnEditor?.sourceColumn),
+  ]);
   const columnDrafts = useRef(new Map<string, SqlTableColumnDraft>());
   const columnEditorOwner = useRef({});
   const formulaTrigger = useRef<HTMLElement | null>(
@@ -165,6 +187,7 @@ export default function SqlTableView(props: Props) {
   const [filterOp, setFilterOp] = useState<keyof typeof filterOps>("contains");
   const [filterValue, setFilterValue] = useState("");
   const [selectedRow, setSelectedRow] = useState<string>();
+  const lastFocusedRow = useRef<string>(undefined);
   const [rowNotice, setRowNotice] = useState<string>();
   const [copying, setCopying] = useState(false);
   const pendingRow = useRef<string | undefined>(undefined);
@@ -176,6 +199,7 @@ export default function SqlTableView(props: Props) {
     grid = useRef<GridApi<VisualTableRow> | undefined>(undefined);
   const headers = useRef(new Map<string, SqlTableHeader>());
   const installedColumns = useRef("");
+  const markedColumns = useRef<string[]>([]);
   const bindGridHost = useCallback((element: HTMLDivElement | null) => {
     gridHost.current = element;
     setMountedHost(element);
@@ -186,7 +210,8 @@ export default function SqlTableView(props: Props) {
     ...props,
     spec,
     editable,
-    editingColumn,
+    columnEditor,
+    referencedColumns,
     sortScope,
     expanded,
   });
@@ -194,16 +219,34 @@ export default function SqlTableView(props: Props) {
     ...props,
     spec,
     editable,
-    editingColumn,
+    columnEditor,
+    referencedColumns,
     sortScope,
     expanded,
   };
+  const updateReferencedColumns = useCallback(
+    (ids: string[]) => {
+      if (!columnEditor?.anchor || latest.current.columnEditor !== columnEditor)
+        return;
+      setFormulaReferences((previous) => {
+        if (!ids.length) return undefined;
+        if (
+          previous?.editor === columnEditor &&
+          previous.ids.size === ids.length &&
+          ids.every((id) => previous.ids.has(id))
+        )
+          return previous;
+        return { editor: columnEditor, ids: new Set(ids) };
+      });
+    },
+    [columnEditor],
+  );
   useLayoutEffect(() => {
     const board = mountedHost?.closest(".board-workspace");
     if (!board) return;
     const closeOtherEditor = (event: Event) => {
       if ((event as CustomEvent).detail !== columnEditorOwner.current)
-        setEditingColumn(undefined);
+        setColumnEditor(undefined);
     };
     board.addEventListener(columnEditorOpened, closeOtherEditor);
     return () =>
@@ -218,21 +261,51 @@ export default function SqlTableView(props: Props) {
     );
   }, []);
   const openColumnEditor = useCallback(
-    (columnId: string | null) => {
-      grid.current?.stopEditing();
+    (id: string | null, anchor?: HTMLButtonElement) => {
+      const current = latest.current;
+      if (!current.editable) return;
+      if (anchor && current.columnEditor?.anchor === anchor) {
+        setColumnEditor(undefined);
+        return;
+      }
+      const column =
+        id === null
+          ? undefined
+          : current.spec.columns.find((item) => item.id === id);
+      if (id !== null && !column) return;
+      const sourceColumn =
+        anchor && column?.sourceColumnId ? column : undefined;
+      if (
+        (id === null || sourceColumn) &&
+        current.spec.columns.length >= VISUAL_TABLE_LIMITS.columns
+      )
+        return;
+
+      const api = grid.current;
+      const focused = api?.getFocusedCell();
+      if (focused && !focused.rowPinned) {
+        const row = api?.getDisplayedRowAtIndex(focused.rowIndex)?.data;
+        if (row) lastFocusedRow.current = row.id;
+      }
+      api?.stopEditing();
       claimColumnEditor();
-      formulaTrigger.current = null;
-      setEditingColumn(columnId);
+      formulaTrigger.current = anchor ?? null;
+      setColumnEditor({ id, anchor, sourceColumn });
     },
     [claimColumnEditor],
   );
+  const dismissAnchoredEditor = useCallback((anchor: HTMLButtonElement) => {
+    setColumnEditor((current) =>
+      current?.anchor === anchor ? undefined : current,
+    );
+  }, []);
   const inspectColumn = useCallback(
     (id: string) => {
       const { expanded, onInspectSettings } = latest.current;
       if (!expanded && onInspectSettings) {
         grid.current?.stopEditing();
         claimColumnEditor();
-        setEditingColumn(undefined);
+        setColumnEditor(undefined);
         onInspectSettings("columns", id);
       } else openColumnEditor(id);
     },
@@ -348,6 +421,8 @@ export default function SqlTableView(props: Props) {
     let visibleIndex = 0;
     return spec.columns.map((column): ColDef<VisualTableRow> => {
       const options = layout?.columns?.[column.id] ?? {};
+      const active =
+        latest.current.editable && latest.current.columnEditor?.id === column.id;
       const pinned =
         !options.hidden && visibleIndex++ < (layout?.frozenColumns ?? 0);
       return {
@@ -364,12 +439,21 @@ export default function SqlTableView(props: Props) {
           definition: column,
           editable: latest.current.editable,
           sortable: latest.current.editable || latest.current.allowReaderSort,
+          align: options.align ?? (column.type === "number" ? "right" : "left"),
+          referenced:
+            !active && latest.current.referencedColumns?.has(column.id),
           direction:
             latest.current.spec.sort?.columnId === column.id
               ? latest.current.spec.sort.direction
               : undefined,
-          selected: latest.current.editingColumn === column.id,
+          selected: active && !latest.current.columnEditor?.anchor,
+          formulaSelected: active && Boolean(latest.current.columnEditor?.anchor),
+          formulaDisabled:
+            Boolean(column.sourceColumnId) &&
+            spec.columns.length >= VISUAL_TABLE_LIMITS.columns,
           openEditor: () => inspectColumn(column.id),
+          openFormula: (anchor: HTMLButtonElement) =>
+            openColumnEditor(column.id, anchor),
           sort: () => {
             const current = latest.current;
             const previous = current.spec.sort;
@@ -440,6 +524,14 @@ export default function SqlTableView(props: Props) {
           ]
             .filter(Boolean)
             .join(" "),
+        cellClassRules: {
+          "sql-table-column-active": () =>
+            latest.current.editable &&
+            latest.current.columnEditor?.id === column.id,
+          "sql-table-column-reference": () =>
+            latest.current.columnEditor?.id !== column.id &&
+            Boolean(latest.current.referencedColumns?.has(column.id)),
+        },
         tooltipValueGetter: ({ data, node, value }) => {
           if (!data || node?.rowPinned) return;
           if (
@@ -452,12 +544,14 @@ export default function SqlTableView(props: Props) {
         },
       };
     });
-  }, [change, inspectColumn]);
+  }, [change, inspectColumn, openColumnEditor]);
   const columnKey = JSON.stringify([
     spec.columns,
     spec.sort,
     editable,
     editingColumn,
+    Boolean(columnEditor?.anchor),
+    [...(referencedColumns ?? [])],
   ]);
   const structureKey = JSON.stringify([
     spec.columns.map((column) => [column.id, column.type, column.summary]),
@@ -476,6 +570,8 @@ export default function SqlTableView(props: Props) {
       ...boardTableGridOptions,
       columnDefs: definitions(),
       rowData: [],
+      // The grid cannot distinguish an empty result from a pending request.
+      suppressOverlays: ["noRows"],
       getRowId: (p) => p.data.id,
       defaultColDef: {
         editable: (p) =>
@@ -493,6 +589,9 @@ export default function SqlTableView(props: Props) {
         sortable: false,
         suppressMovable: true,
         suppressHeaderMenuButton: true,
+        suppressHeaderKeyboardEvent: ({ column, event }) =>
+          headers.current.get(column.getUniqueId())?.handleKeyboard(event) ??
+          false,
       },
       readOnlyEdit: true,
       stopEditingWhenCellsLoseFocus: true,
@@ -500,12 +599,14 @@ export default function SqlTableView(props: Props) {
         if (event.data && !event.node.rowPinned)
           editCell(event.data.id, event.column.getColId(), event.newValue);
       },
-      onCellFocused: (event) =>
-        setSelectedRow(
+      onCellFocused: (event) => {
+        const rowId =
           event.rowIndex == null || event.rowPinned
             ? undefined
-            : grid.current?.getDisplayedRowAtIndex(event.rowIndex)?.data?.id,
-        ),
+            : grid.current?.getDisplayedRowAtIndex(event.rowIndex)?.data?.id;
+        if (rowId) lastFocusedRow.current = rowId;
+        setSelectedRow(rowId);
+      },
       onCellContextMenu: ({ data, node }) =>
         setSelectedRow(node.rowPinned ? undefined : data?.id),
       onColumnResized: (event) => {
@@ -522,9 +623,11 @@ export default function SqlTableView(props: Props) {
         }));
       },
     });
+    const unregisterSize = registerBoardTableGrid(mountedHost, api);
     grid.current = api;
     installedColumns.current = structureKey;
     return () => {
+      unregisterSize();
       grid.current = undefined;
       api.destroy();
     };
@@ -576,6 +679,15 @@ export default function SqlTableView(props: Props) {
     }
   }, [columnKey, structureKey, mountedHost, definitions, editable]);
   useLayoutEffect(() => {
+    const active = editable ? editingColumn : undefined;
+    const next = [...(referencedColumns ?? [])];
+    if (active) next.push(active);
+    const columns = [...new Set([...markedColumns.current, ...next])];
+    markedColumns.current = next;
+    if (columns.length)
+      grid.current?.refreshCells({ columns, suppressFlash: true });
+  }, [editingColumn, editable, mountedHost, referencedColumns]);
+  useLayoutEffect(() => {
     grid.current?.setGridOption(
       "rowHeight",
       layout?.density === "comfortable" ? 38 : boardTableGridOptions.rowHeight,
@@ -583,7 +695,10 @@ export default function SqlTableView(props: Props) {
   }, [mountedHost, layout?.density]);
   useEffect(() => {
     const data = evaluation.data;
-    grid.current?.setGridOption("rowData", data?.rows ?? []);
+    grid.current?.updateGridOptions({
+      rowData: data?.rows ?? [],
+      activeOverlay: data?.rows.length === 0 ? "agNoRowsOverlay" : undefined,
+    });
     if (data) {
       const values = { ...data.summaries };
       const label = spec.columns.find(
@@ -647,8 +762,8 @@ export default function SqlTableView(props: Props) {
       };
     });
     if (saved) {
-      columnDrafts.current.delete(editingColumn ?? "new");
-      setEditingColumn(undefined);
+      columnDrafts.current.delete(columnDraftKey);
+      setColumnEditor(undefined);
     }
   };
   const removeColumn = (columnId: string) => {
@@ -668,8 +783,8 @@ export default function SqlTableView(props: Props) {
       sort: current.sort?.columnId === columnId ? undefined : current.sort,
     }));
     if (removed) {
-      columnDrafts.current.delete(columnId);
-      setEditingColumn(undefined);
+      columnDrafts.current.delete(columnDraftKey);
+      setColumnEditor(undefined);
     }
     return removed;
   };
@@ -755,6 +870,7 @@ export default function SqlTableView(props: Props) {
     editable &&
     Boolean(future.current.length) &&
     equals(spec, future.current.at(-1)?.before);
+  const canAddColumn = spec.columns.length < VISUAL_TABLE_LIMITS.columns;
   const canAddRow =
     (spec.rows?.length ?? 0) < 1000 &&
     !!evaluation.data &&
@@ -765,6 +881,7 @@ export default function SqlTableView(props: Props) {
   const expand = () => {
     grid.current?.stopEditing();
     claimColumnEditor();
+    if (columnEditor?.anchor) setColumnEditor(undefined);
     setExpanded(true);
   };
   const toggleFilters = () => setShowFilters((shown) => !shown);
@@ -815,7 +932,7 @@ export default function SqlTableView(props: Props) {
         {
           label: "Добавить столбец",
           onSelect: () => openColumnEditor(null),
-          disabled: spec.columns.length >= 100,
+          disabled: !canAddColumn,
         },
         {
           label: "Настройки столбцов",
@@ -833,7 +950,7 @@ export default function SqlTableView(props: Props) {
           label: "Фильтры таблицы",
           onSelect: props.onInspectSettings
             ? () => {
-                setEditingColumn(undefined);
+                setColumnEditor(undefined);
                 claimColumnEditor();
                 props.onInspectSettings!("data");
               }
@@ -860,6 +977,7 @@ export default function SqlTableView(props: Props) {
   }
   const boardCard = useBoardTableMenu(menuItems);
   const inlineControls = !boardCard || expanded;
+  const hasPages = (evaluation.data?.totalRowCount ?? 0) > 500;
   const draggableHeader = boardCard && !expanded && editable;
   const focusCard = () =>
     gridHost.current
@@ -873,6 +991,113 @@ export default function SqlTableView(props: Props) {
         "--sql-table-border": "var(--board-border)",
       } as CSSProperties)
     : undefined;
+  const editor =
+    columnEditor && editable ? (
+      <SqlTableColumnEditor
+        key={columnDraftKey}
+        spec={spec}
+        layout={layout}
+        columnId={
+          columnEditor.sourceColumn ? undefined : (columnEditor.id ?? undefined)
+        }
+        sourceColumn={columnEditor.sourceColumn}
+        anchored={Boolean(columnEditor.anchor)}
+        onReferencedColumnsChange={updateReferencedColumns}
+        previewPage={
+          evaluation.stale || evaluation.error ? undefined : evaluation.data
+        }
+        initialPreviewRow={
+          offset +
+          Math.max(
+            0,
+            evaluation.data?.rows.findIndex(
+              (row) => row.id === lastFocusedRow.current,
+            ) ?? -1,
+          )
+        }
+        expressionOnly={Boolean(
+          columnEditor.id &&
+          !columnEditor.sourceColumn &&
+          (columnEditor.anchor || (props.onInspectSettings && !expanded)),
+        )}
+        draft={columnDrafts.current.get(columnDraftKey)}
+        onDraftChange={(draft) =>
+          columnDrafts.current.set(columnDraftKey, draft)
+        }
+        onSave={saveColumn}
+        onClose={() => {
+          const id = columnEditor.id;
+          const selector = columnEditor.anchor
+            ? "[data-column-formula]"
+            : "[data-column-name]";
+          const target = formulaTrigger.current;
+          formulaTrigger.current = null;
+          columnDrafts.current.delete(columnDraftKey);
+          setColumnEditor(undefined);
+          requestAnimationFrame(() => {
+            if (target?.isConnected) {
+              target.focus({ preventScroll: true });
+              return;
+            }
+            if (id) {
+              grid.current?.ensureColumnVisible(id);
+              Array.from(
+                gridHost.current?.querySelectorAll<HTMLButtonElement>(
+                  selector,
+                ) ?? [],
+              )
+                .find(
+                  (element) =>
+                    (element.dataset.columnFormula ??
+                      element.dataset.columnName) === id,
+                )
+                ?.focus({ preventScroll: true });
+            } else if (boardCard && !expanded) {
+              focusCard();
+            } else {
+              gridHost.current
+                ?.closest(".board-sql-table")
+                ?.querySelector<HTMLButtonElement>(".sql-table-add-column")
+                ?.focus();
+            }
+          });
+        }}
+        onRemove={columnEditor.anchor ? undefined : removeColumn}
+      />
+    ) : undefined;
+  const addColumnButton = editable && (
+    <button
+      type="button"
+      className="sql-table-edge-action sql-table-add-column nodrag nopan"
+      onClick={(event) => {
+        event.stopPropagation();
+        openColumnEditor(null, event.currentTarget);
+      }}
+      disabled={!canAddColumn}
+      title="Добавить столбец"
+      aria-label="Добавить столбец"
+      aria-haspopup="dialog"
+      aria-expanded={columnEditor?.id === null && Boolean(columnEditor.anchor)}
+    >
+      <Plus aria-hidden="true" />
+    </button>
+  );
+  const addRowButton = editable && (
+    <button
+      type="button"
+      className="sql-table-edge-action sql-table-add-row nodrag nopan"
+      onClick={(event) => {
+        event.stopPropagation();
+        addRow();
+      }}
+      disabled={!canAddRow}
+      title="Добавить строку"
+      aria-label="Добавить строку"
+    >
+      <Plus aria-hidden="true" />
+      Строка
+    </button>
+  );
   const body = (
     <div
       className={`board-sql-table ${draggableHeader ? "board-table-draggable-grid" : "nodrag"} nopan nowheel nokey${expanded ? " sql-table-expanded" : ""}`}
@@ -981,6 +1206,7 @@ export default function SqlTableView(props: Props) {
               <ArrowsOut size={15} />
             </button>
           )}
+          {expanded && addColumnButton}
         </div>
       )}
       {showFilters && editable && (expanded || !props.onInspectSettings) && (
@@ -1084,37 +1310,30 @@ export default function SqlTableView(props: Props) {
           <button onClick={evaluation.retry}>Повторить</button>
         </div>
       )}
-      <div className="sql-table-grid-area">
+      <div
+        className="sql-table-grid-area"
+        style={
+          {
+            "--sql-table-header-height": `${boardTableGridOptions.headerHeight}px`,
+          } as CSSProperties
+        }
+      >
         <div
           className="sql-table-grid"
           ref={bindGridHost}
           aria-label="Редактируемая таблица"
           aria-busy={evaluation.busy}
+          data-board-table-size-pending={
+            !evaluation.data ||
+            evaluation.busy ||
+            evaluation.stale ||
+            Boolean(evaluation.error) ||
+            undefined
+          }
         />
-        {editable && inlineControls && (
-          <button
-            className="sql-table-add-column"
-            onClick={() => openColumnEditor(null)}
-            disabled={spec.columns.length >= 100}
-            title="Добавить столбец"
-            aria-label="Добавить столбец"
-          >
-            <Plus size={16} />
-          </button>
-        )}
+        {!expanded && addColumnButton}
       </div>
-      {editable && inlineControls && (
-        <button
-          className="sql-table-add-row"
-          onClick={addRow}
-          disabled={!canAddRow}
-          title="Добавить строку"
-          aria-label="Добавить строку"
-        >
-          <Plus size={15} />
-          <span>Строка</span>
-        </button>
-      )}
+      {!expanded && addRowButton}
       {rowNotice && (
         <div className="sql-table-row-notice" role="status">
           <span>{rowNotice}</span>
@@ -1126,47 +1345,51 @@ export default function SqlTableView(props: Props) {
           </button>
         </div>
       )}
-      {(!presentationBackground || expanded) && (
-        <div className="sql-table-footer">
-          <span role="status">
-            {evaluation.busy
-              ? "Пересчёт…"
-              : evaluation.data
-                ? `${spec.filters?.length ? "После фильтров" : "Строк"}: ${evaluation.data.totalRowCount.toLocaleString("ru-RU")}`
-                : "Загрузка…"}
-          </span>
-          {Boolean(spec.edits.length) && (
-            <span title="Правки сохранены в проекте, исходный результат SQL не изменён">
-              Правок: {spec.edits.length}
-            </span>
-          )}
-          {evaluation.data && evaluation.data.totalRowCount > 500 && (
-            <div className="sql-table-pages">
-              <button
-                aria-label="Предыдущие строки"
-                disabled={offset === 0 || evaluation.busy}
-                onClick={() => setOffset(Math.max(0, offset - 500))}
-              >
-                <CaretLeft size={14} />
-              </button>
-              <span>
-                {offset + 1}–
-                {Math.min(offset + 500, evaluation.data.totalRowCount)}
+      {(!presentationBackground || expanded) &&
+        (inlineControls || hasPages) && (
+          <div className="sql-table-footer">
+            {inlineControls && (
+              <span role="status">
+                {evaluation.busy
+                  ? "Пересчёт…"
+                  : evaluation.data
+                    ? `${spec.filters?.length ? "После фильтров" : "Строк"}: ${evaluation.data.totalRowCount.toLocaleString("ru-RU")}`
+                    : null}
               </span>
-              <button
-                aria-label="Следующие строки"
-                disabled={
-                  offset + 500 >= evaluation.data.totalRowCount ||
-                  evaluation.busy
-                }
-                onClick={() => setOffset(offset + 500)}
-              >
-                <CaretRight size={14} />
-              </button>
-            </div>
-          )}
-        </div>
-      )}
+            )}
+            {inlineControls && Boolean(spec.edits.length) && (
+              <span title="Правки сохранены в проекте, исходный результат SQL не изменён">
+                Правок: {spec.edits.length}
+              </span>
+            )}
+            {expanded && addRowButton}
+            {hasPages && evaluation.data && (
+              <div className="sql-table-pages">
+                <button
+                  aria-label="Предыдущие строки"
+                  disabled={offset === 0 || evaluation.busy}
+                  onClick={() => setOffset(Math.max(0, offset - 500))}
+                >
+                  <CaretLeft size={14} />
+                </button>
+                <span>
+                  {offset + 1}–
+                  {Math.min(offset + 500, evaluation.data.totalRowCount)}
+                </span>
+                <button
+                  aria-label="Следующие строки"
+                  disabled={
+                    offset + 500 >= evaluation.data.totalRowCount ||
+                    evaluation.busy
+                  }
+                  onClick={() => setOffset(offset + 500)}
+                >
+                  <CaretRight size={14} />
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       {showSql && (
         <div className="sql-table-query">
           <div>
@@ -1189,60 +1412,11 @@ export default function SqlTableView(props: Props) {
   return (
     <>
       <BoardTableSurface
-        sidePanel={
-          editingColumn !== undefined && editable ? (
-            <SqlTableColumnEditor
-              key={editingColumn ?? "new"}
-              spec={spec}
-              layout={layout}
-              columnId={editingColumn ?? undefined}
-              expressionOnly={Boolean(
-                editingColumn && props.onInspectSettings && !expanded,
-              )}
-              draft={columnDrafts.current.get(editingColumn ?? "new")}
-              onDraftChange={(draft) =>
-                columnDrafts.current.set(editingColumn ?? "new", draft)
-              }
-              onSave={saveColumn}
-              onClose={() => {
-                const id = editingColumn;
-                columnDrafts.current.delete(id ?? "new");
-                setEditingColumn(undefined);
-                requestAnimationFrame(() => {
-                  const trigger = formulaTrigger.current;
-                  formulaTrigger.current = null;
-                  if (trigger?.isConnected) {
-                    trigger.focus({ preventScroll: true });
-                    return;
-                  }
-                  if (id) {
-                    grid.current?.ensureColumnVisible(id);
-                    Array.from(
-                      gridHost.current?.querySelectorAll<HTMLElement>(
-                        "[data-column-name]",
-                      ) ?? [],
-                    )
-                      .find((element) => element.dataset.columnName === id)
-                      ?.focus();
-                  } else if (boardCard && !expanded) {
-                    focusCard();
-                  } else {
-                    gridHost.current
-                      ?.closest(".board-sql-table")
-                      ?.querySelector<HTMLButtonElement>(
-                        ".sql-table-add-column",
-                      )
-                      ?.focus();
-                  }
-                });
-              }}
-              onRemove={removeColumn}
-            />
-          ) : undefined
-        }
+        sidePanel={columnEditor?.anchor ? undefined : editor}
         expanded={expanded}
         onClose={() => {
           grid.current?.stopEditing();
+          if (columnEditor?.anchor) setColumnEditor(undefined);
           setExpanded(false);
           requestAnimationFrame(() =>
             boardCard ? focusCard() : trigger.current?.focus(),
@@ -1251,6 +1425,14 @@ export default function SqlTableView(props: Props) {
       >
         {body}
       </BoardTableSurface>
+      {editor && columnEditor?.anchor && (
+        <SqlTableFormulaPopover
+          anchor={columnEditor.anchor}
+          onDismiss={dismissAnchoredEditor}
+        >
+          {editor}
+        </SqlTableFormulaPopover>
+      )}
     </>
   );
 }

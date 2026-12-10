@@ -148,8 +148,13 @@ it("preserves ordinary files, imports native SQL edits, and follows folder chang
     ...folders,
     query: "analytics/queries",
     notebook: "remote/lab",
+    board: "remote/lab/planning/boards",
+    presentation: "remote/lab",
   });
-  expect((await request("GET", "/api/project/tree")).entries[0].path).toBe("remote");
+  const updatedTree = await request("GET", "/api/project/tree");
+  expect(updatedTree.entries[0].path).toBe("remote");
+  expect(updatedTree.notebookFolder).toBe("remote/lab");
+  expect(updatedTree.notebookFolderShared).toBe(true);
   expect(readFileSync(join(root, path), "utf8")).toBe("select 90");
   expect(readdirSync(join(root, "analytics/queries"))).toEqual([]);
   expect(readFileSync(join(root, "queries/Costs.sql"), "utf8")).toBe(
@@ -158,7 +163,9 @@ it("preserves ordinary files, imports native SQL edits, and follows folder chang
   expect(
     (await request("GET", "/api/project/tree?path=remote")).entries[0]
       .folderKinds,
-  ).toEqual(["notebook"]);
+  ).toEqual(["presentation", "notebook"]);
+  expect((await request("GET", "/api/project/tree?path=remote/lab")).entries[0])
+    .toMatchObject({ name: "planning", containsManagedDocuments: true });
   await request("POST", "/api/project/file/move", {
     path,
     directory: "",

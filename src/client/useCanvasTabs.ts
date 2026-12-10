@@ -249,11 +249,11 @@ export function useCanvasTabs(
     id: string,
     column: 0 | 1,
     signal?: AbortSignal,
-    waitForCanvas?: (
+    prepareCanvas?: (
       kind: BoardKind,
       id: string,
       signal?: AbortSignal,
-    ) => Promise<void>,
+    ) => Promise<boolean | void>,
     replaceId?: string,
     onReveal?: () => void,
   ) {
@@ -266,7 +266,7 @@ export function useCanvasTabs(
     // Each pending open holds the background body until that request completes.
     // The tab strip and persisted layout still contain only committed documents.
     const pending =
-      !tab && waitForCanvas
+      !tab && prepareCanvas
         ? { id, name: doc.name, kind, slot: kind }
         : undefined;
     if (pending) {
@@ -274,8 +274,10 @@ export function useCanvasTabs(
       refresh();
     }
     try {
-      if (waitForCanvas) {
-        await waitForCanvas(kind, id, signal);
+      if (prepareCanvas) {
+        // A deleted document's recovery tab stays available in the column.
+        if ((await prepareCanvas(kind, id, signal)) === false)
+          replaceId = undefined;
         assertCurrent(signal);
       }
       const panes = orderedPanes(latestView.current);

@@ -19,7 +19,7 @@ import { problem } from "../project-store.js";
 import type { AgentManager, ActiveAgent } from "./manager.js";
 import { entityWorkInput } from "./entity-work.js";
 import { shapeSpecSchema } from "../../shared/shapes.js";
-import { textStyleSchema } from "../../shared/text-style.js";
+import { textStyleRunSchema, textStyleSchema } from "../../shared/text-style.js";
 import { miracleToolFailure, miracleToolSummary } from "./tool-activity.js";
 import {
   readBoardScene,
@@ -31,14 +31,18 @@ import {
 } from "../board-agent.js";
 
 const shapeGuide =
-  "Shapes use data {title,kind:'shape',text,shape:{type,...}}. Shape type is rectangle|rounded-rectangle|ellipse|triangle|diamond|hexagon|arrow|line. A line is a standalone visual shape node, not an edge; it has no connection handles. Line fields: lineDirection (horizontal|vertical|diagonal-down|diagonal-up), lineStart/lineEnd (none|arrow). Defaults are horizontal with no arrowheads; set lineEnd:arrow for an arrow. Use width/height to control length and diagonal slope; fill and text are not rendered for lines. Optional shape fields: rotation (0–360 degrees clockwise around the shape center; default 0), fill (#RRGGBB or transparent), stroke/textColor (#RRGGBB), strokeWidth (0-12), strokeStyle (solid|dashed|dotted), opacity (0-1), cornerRadius (0-50 percent), fontSize (8-144), fontFamily (sans|serif|mono|humanist|display), bold/italic/underline (boolean), textAlign (left|center|right), verticalAlign (top|middle|bottom). Shape text is plain text, up to 200000 characters; do not supply SVG or HTML markup as geometry. Use node width/height to resize; interactive shapes have a 40×40 minimum.";
+  "Shapes use data {title,kind:'shape',text,shape:{type,...}}. Shape type is rectangle|rounded-rectangle|ellipse|triangle|diamond|hexagon|arrow|line. A line is a standalone visual shape node, not an edge; it has no connection handles. Line fields: lineDirection (horizontal|vertical|diagonal-down|diagonal-up), lineStart/lineEnd (none|arrow). Defaults are horizontal with no arrowheads; set lineEnd:arrow for an arrow. Use width/height to control length and diagonal slope; fill and text are not rendered for lines. Optional shape fields: rotation (0–360 degrees clockwise around the shape center; default 0), fill (#RRGGBB or transparent), stroke/textColor (#RRGGBB), strokeWidth (0-12), strokeStyle (solid|dashed|dotted), opacity (0-1), cornerRadius (0-50 percent of the shorter side for rectangles), fontSize (8-144), fontFamily (sans|serif|mono|humanist|display), bold/italic/underline (boolean), textAlign (left|center|right), verticalAlign (top|middle|bottom). Shape text is plain text, up to 200000 characters; do not supply SVG or HTML markup as geometry. Use node width/height to resize; interactive shapes have a 40×40 minimum.";
 const textGuide =
-  " Standalone text blocks can be grouped in a frame and use data {title,kind:'text',text,textStyle:{...}}. Text is plain multiline text, up to 200000 characters. Optional textStyle fields: textColor (#RRGGBB), fontSize (8-144), fontFamily (sans|serif|mono|humanist|display), bold/italic/underline (boolean), textAlign (left|center|right), verticalAlign (top|middle|bottom). Settings apply to the whole block. Choose textColor with sufficient contrast against the board or slide background.";
+  "Standalone text blocks can be grouped in a frame and use data {title,kind:'text',text,textStyle:{...}}. Text is plain multiline text, up to 200000 characters. Optional textStyle defaults: textColor (#RRGGBB), fontSize (8-144), fontFamily (sans|serif|mono|humanist|display), bold/italic/underline (boolean), textAlign (left|center|right), verticalAlign (top|middle|bottom). For inline emphasis add data.textRuns, a sorted array of non-overlapping {start,end,textColor?,fontSize?,bold?} ranges. Offsets count UTF-16 code units and exclude end. Choose textColor with sufficient contrast against the board or slide background.";
 
 const boardAuthoringGuide = {
   ...presentationGuide,
   shapes: { usage: shapeGuide, schema: z.toJSONSchema(shapeSpecSchema) },
-  text: { usage: textGuide.trim(), schema: z.toJSONSchema(textStyleSchema) },
+  text: {
+    usage: textGuide,
+    schema: z.toJSONSchema(textStyleSchema),
+    textRun: z.toJSONSchema(textStyleRunSchema),
+  },
   frame: z.toJSONSchema(boardFrameSchema),
 };
 

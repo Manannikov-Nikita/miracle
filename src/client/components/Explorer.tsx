@@ -60,6 +60,7 @@ export default function Explorer({
   onOpenFile,
   onOpenFileBeside,
   remoteFiles,
+  remoteConnected,
   revealNotebookMount,
   onMoveFile,
   onDeleteFile,
@@ -83,6 +84,7 @@ export default function Explorer({
   onOpenFileBeside?: (file: ProjectTextFile) => void;
   revealNotebookMount?: number;
   remoteFiles?: RemoteFileTreeRenderer;
+  remoteConnected?: boolean;
   onMoveFile?: ProjectFileMover;
   onDeleteFile?: ProjectFileDeleter;
   fileRevision?: number;
@@ -324,6 +326,7 @@ export default function Explorer({
             onOpenFileBeside={onOpenFileBeside}
             onOpenDocument={onOpenDocument}
             remoteFiles={remoteFiles}
+            remoteConnected={remoteConnected}
             revealNotebookMount={revealNotebookMount}
             onOpenSource={(source, append) =>
               onOpenSource(source, undefined, append)

@@ -48,6 +48,18 @@
   max-width: 35%;
   max-height: 100%;
 }
+.bk-chart:is([data-legend-position="left"], [data-legend-position="right"])
+  .bk-legend
+  button {
+  justify-content: flex-start;
+}
+/* Styled keys are 20px wide. Give plain 8px swatches the same label offset
+   when both kinds share a vertical legend. */
+.bk-chart:is([data-legend-position="left"], [data-legend-position="right"])
+  .bk-legend:has(button > svg)
+  .bk-key {
+  margin-inline-end: 12px;
+}
 .bk-legend[data-align="start"] {
   justify-content: flex-start;
 }

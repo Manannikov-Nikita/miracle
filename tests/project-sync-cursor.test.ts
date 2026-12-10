@@ -10,6 +10,7 @@ import { api, openEventStream } from "../src/client/api";
 
 vi.mock("../src/client/api", () => ({
   api: vi.fn(async () => ({ revision: 0, locks: [] })),
+  localInstanceRestarted: "miracle:instance-restarted",
   openEventStream: vi.fn(),
 }));
 

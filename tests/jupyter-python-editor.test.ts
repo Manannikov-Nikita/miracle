@@ -581,6 +581,47 @@ it("opens kernel signature help only on Shift+Tab and updates the visible parame
   await vi.waitFor(() => expect(tip()).toBeNull());
 });
 
+it("closes visible kernel signature help on Shift+Tab without inspecting again or changing the cell", async () => {
+  const value = "    report()";
+  const inspect = vi.fn(async () => ({ text: "Signature: report(region)" }));
+  await render({ value, onInspect: inspect });
+  const editor = view();
+  editor.focus();
+  editor.dispatch({ selection: { anchor: value.length - 1 } });
+  const tip = () => document.querySelector(".miracle-python-signature");
+  key(editor, "Tab", { shiftKey: true });
+  await vi.waitFor(() => expect(tip()?.textContent).toBe("report(region)"));
+
+  expect(key(editor, "Tab", { shiftKey: true }).defaultPrevented).toBe(true);
+  await vi.waitFor(() => expect(tip()).toBeNull());
+  expect(inspect).toHaveBeenCalledTimes(1);
+  expect(editor.state.doc.toString()).toBe(value);
+  expect(editor.state.selection.main.head).toBe(value.length - 1);
+  expect(editor.hasFocus).toBe(true);
+
+  key(editor, "Tab", { shiftKey: true });
+  await vi.waitFor(() => expect(tip()?.textContent).toBe("report(region)"));
+  expect(inspect).toHaveBeenCalledTimes(2);
+});
+
+it("cancels a pending kernel inspection on Shift+Tab and ignores its late result", async () => {
+  const value = "report()";
+  const delayed = Promise.withResolvers<{ text: string }>();
+  const inspect = vi.fn((_code: string, _cursor: number, _explicit: boolean, _signal: AbortSignal) => delayed.promise);
+  await render({ value, onInspect: inspect });
+  const editor = view();
+  editor.focus();
+  editor.dispatch({ selection: { anchor: value.length - 1 } });
+  key(editor, "Tab", { shiftKey: true });
+  const signal = inspect.mock.calls[0][3];
+
+  expect(key(editor, "Tab", { shiftKey: true }).defaultPrevented).toBe(true);
+  await act(async () => delayed.resolve({ text: "Signature: report(region)" }));
+  expect(document.querySelector(".miracle-python-signature")).toBeNull();
+  expect(signal.aborted).toBe(true);
+  expect(inspect).toHaveBeenCalledTimes(1);
+});
+
 it("ignores a late nested signature when the cursor leaves and requires another Shift+Tab for the outer call", async () => {
   const delayed = Promise.withResolvers<{ text: string }>();
   const inspect = vi.fn(async (callee: string, _cursor: number, _detail: boolean, _signal: AbortSignal) => callee === "inner"
@@ -615,7 +656,7 @@ it("ignores a late nested signature when the cursor leaves and requires another 
 it.each([
   ["def add(x, y: int = 2):\n    return x + y\nadd(1, )", "y: int = 2", "add(x, y: int = 2)"],
   ["class Basket:\n    def __init__(self, /, size=1, *, color='blue'): pass\nBasket(color=)", "color='blue'", "Basket(size=1, *, color='blue')"],
-])("shows the current cell's unexecuted definition without requesting a kernel signature", async (value, active, expected) => {
+])("toggles help for the current cell's unexecuted definition without requesting a kernel signature", async (value, active, expected) => {
   const inspect = vi.fn(async () => null);
   await render({ value, onInspect: inspect });
   const editor = view();
@@ -626,6 +667,8 @@ it.each([
   key(editor, "Tab", { shiftKey: true });
   await vi.waitFor(() => expect(tip()?.querySelector("strong")?.textContent).toBe(active));
   expect(tip()?.textContent).toBe(expected);
+  expect(key(editor, "Tab", { shiftKey: true }).defaultPrevented).toBe(true);
+  await vi.waitFor(() => expect(tip()).toBeNull());
   expect(inspect).not.toHaveBeenCalled();
 });
 

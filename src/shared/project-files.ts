@@ -20,12 +20,16 @@ export interface ProjectTreeEntry {
   size?: number;
   document?: ProjectDocumentRef;
   folderKinds?: ProjectFolderKind[];
+  /** A managed file or configured project document directory lives below this entry. */
+  containsManagedDocuments?: boolean;
 }
 
 export interface ProjectTree {
   path: string;
   entries: ProjectTreeEntry[];
   truncated: boolean;
+  notebookFolder?: string;
+  notebookFolderShared?: boolean;
 }
 
 export interface ProjectTextFile {

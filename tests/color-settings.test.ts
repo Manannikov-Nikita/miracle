@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -243,6 +244,117 @@ describe("saved color settings", () => {
     expect(document.querySelector('[role="alert"]')?.textContent).toContain(
       "сохранить",
     );
+  });
+  it("keeps the palette name and actions in a compact row when creating or renaming", async () => {
+    const style = document.createElement("style");
+    // SettingsDialog loads its styles before the shared styles in main.tsx.
+    style.textContent =
+      readFileSync("src/client/colors/color-settings.css", "utf8") +
+      readFileSync("src/client/styles.css", "utf8");
+    document.head.append(style);
+
+    function expectCompactForm(submitLabel: string) {
+      const field = element<HTMLInputElement>("Название палитры");
+      const form = field.form!;
+      const layout = getComputedStyle(form);
+      expect(layout.display).toBe("flex");
+      expect(layout.flexDirection).toBe("row");
+      expect(layout.alignItems).toBe("center");
+      expect(parseFloat(layout.gap)).toBeLessThanOrEqual(10);
+      expect(getComputedStyle(field).height).toBe("24px");
+      for (const label of [submitLabel, "Отмена"]) {
+        const action = button(label);
+        expect(action.form).toBe(form);
+        expect(getComputedStyle(action).minHeight).toBe("24px");
+      }
+    }
+
+    try {
+      await render();
+      await click("Новая палитра");
+      expectCompactForm("Создать");
+      await input("Название палитры", "Продажи");
+      await click("Создать");
+      await click("Переименовать палитру · Продажи");
+      expectCompactForm("Сохранить");
+    } finally {
+      style.remove();
+    }
+  });
+  it("adds only the confirmed color to a named chart palette", async () => {
+    await render();
+    await click("Новая палитра");
+    await input("Название палитры", "Продажи");
+    await click("Создать");
+    const swatches = () => element('Цвета палитры «Продажи»');
+    const add = "Добавить цвет · Продажи";
+    expect(swatches().querySelectorAll("button")).toHaveLength(1);
+
+    await click(add);
+    await click("Базовый цвет #EF4444");
+    await act(async () =>
+      element("Насыщенность и яркость").dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
+    expect(swatches().querySelectorAll("button")).toHaveLength(1);
+
+    await click(add);
+    expect(
+      document.querySelector('[aria-label="Текущий цвет #EF4444"]'),
+    ).toBeNull();
+    await click("Базовый цвет #F59E0B");
+    await click("Отмена");
+    expect(swatches().querySelectorAll("button")).toHaveLength(1);
+
+    await click(add);
+    await click("Базовый цвет #EF4444");
+    await act(async () =>
+      element("Насыщенность и яркость").dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "ArrowDown",
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
+    await click("Базовый цвет #22C55E");
+    expect(swatches().querySelectorAll("button")).toHaveLength(1);
+    await click("Добавить");
+    expect(swatches().querySelectorAll("button")).toHaveLength(2);
+    expect(swatches().querySelector("button")?.getAttribute("aria-label")).toContain(
+      "#22C55E",
+    );
+    expect(swatches().lastElementChild?.getAttribute("aria-label")).toBe(add);
+  });
+  it("edits and removes only the selected swatch", async () => {
+    await render();
+    await click("Новая палитра");
+    await input("Название палитры", "Продажи");
+    await click("Создать");
+    const add = "Добавить цвет · Продажи";
+    await click(add);
+    await click("Базовый цвет #EF4444");
+    await click("Добавить");
+    await click(add);
+    await click("Базовый цвет #22C55E");
+    await click("Добавить");
+
+    await click("Изменить цвет 1 · #EF4444 · Продажи");
+    await click("Базовый цвет #F59E0B");
+    await click("Сохранить");
+    expect(button("Изменить цвет 2 · #22C55E · Продажи")).toBeTruthy();
+
+    await click("Изменить цвет 1 · #F59E0B · Продажи");
+    await click("Удалить цвет");
+    const swatches = element('Цвета палитры «Продажи»');
+    expect([...swatches.querySelectorAll("button")].map((item) =>
+      item.getAttribute("aria-label"),
+    )).toEqual(["Изменить цвет 1 · #22C55E · Продажи", add]);
   });
   it("explains an empty palette and immediately persists a named color", async () => {
     await render();

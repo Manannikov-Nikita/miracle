@@ -1,0 +1,58 @@
+.sql-formula-preview {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  min-height: 28px;
+  padding: 2px 6px 2px 8px;
+  color: var(--board-text, var(--text));
+  background: color-mix(in srgb, currentColor 5%, transparent);
+  border: 1px solid var(--board-border, var(--border));
+  border-radius: 6px;
+}
+.sql-formula-preview-value {
+  min-width: 0;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+.sql-formula-preview-value.is-error {
+  color: var(--board-danger, var(--danger));
+}
+.sql-formula-preview-navigation {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  color: var(--board-muted, var(--muted));
+}
+.sql-formula-preview-position {
+  margin-right: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.sql-formula-preview-navigation button {
+  display: grid;
+  width: 22px;
+  height: 22px;
+  min-height: 0;
+  padding: 0;
+  place-items: center;
+  color: var(--board-text, var(--text));
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.sql-formula-preview-navigation button:hover:not(:disabled) {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.sql-formula-preview-navigation button:focus-visible {
+  outline: 2px solid var(--board-accent, var(--accent));
+  outline-offset: -2px;
+}
+.sql-formula-preview-navigation button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}

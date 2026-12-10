@@ -1,0 +1,112 @@
+.sql-formula-suggestions {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  flex: none;
+  min-width: 0;
+  border-top: 1px solid var(--menu-border);
+  background: var(--menu-bg);
+  color: var(--menu-text);
+}
+
+.sql-formula-suggestions > :only-child {
+  grid-column: 1 / -1;
+}
+
+.sql-formula-suggestions-list,
+.sql-formula-suggestion-detail {
+  min-width: 0;
+  max-height: 174px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.sql-formula-suggestions-list {
+  position: relative;
+  margin: 0;
+  padding: 5px;
+  list-style: none;
+  font-size: 13px;
+}
+
+.sql-formula-suggestions-list .menu-item {
+  user-select: none;
+}
+
+.sql-formula-suggestion-icon {
+  flex: none;
+  color: var(--muted);
+}
+
+.sql-formula-suggestion-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sql-formula-suggestion-call {
+  color: var(--board-muted, var(--muted));
+  font-family: ui-monospace, monospace;
+}
+
+.sql-formula-suggestions-list kbd {
+  flex: none;
+  padding: 1px 3px;
+  color: var(--board-muted, var(--muted));
+  border: 1px solid var(--board-border, var(--border));
+  border-radius: 4px;
+  font: inherit;
+  font-size: 10px;
+  line-height: 1.15;
+}
+
+.sql-formula-suggestion-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 11px;
+  color: var(--board-text, var(--text));
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.sql-formula-suggestions-list + .sql-formula-suggestion-detail {
+  border-inline-start: 1px solid var(--board-border, var(--border));
+}
+
+.sql-formula-suggestion-detail :is(p, dl, dd) {
+  margin: 0;
+  color: var(--board-muted, var(--muted));
+}
+
+.sql-formula-suggestion-detail code {
+  color: var(--board-text, var(--text));
+  font-family: ui-monospace, monospace;
+  white-space: pre-wrap;
+}
+
+.sql-formula-suggestion-signature {
+  font-weight: 600;
+}
+
+.sql-formula-suggestion-detail dl {
+  display: grid;
+  gap: 2px;
+}
+
+.sql-formula-suggestion-detail dd + dt {
+  margin-top: 4px;
+}
+
+.sql-formula-suggestion-detail dt {
+  font-size: 10px;
+}
+
+.sql-formula-suggestion-detail dd code {
+  display: block;
+  padding: 3px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, currentColor 5%, transparent);
+}

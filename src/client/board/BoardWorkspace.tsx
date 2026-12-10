@@ -5,7 +5,7 @@ import {
   saveDroppedOutput,
   type DroppedOutput,
 } from "../jupyter/output";
-import { requestSlideTextEdit } from "./slide-text-edit";
+import { requestCanvasTextEdit } from "./canvas-text-edit";
 import { wrapInFrame, updateFrameNode } from "./frame-tools";
 import CanvasDragOverlay from "./CanvasDragOverlay";
 import type { TableSettingsTarget } from "./TableSettings";
@@ -152,7 +152,14 @@ import {
 } from "./alignment";
 import { AlignmentGuides } from "./AlignmentGuides";
 import { AlignmentToolbar } from "./AlignmentToolbar";
-import { snapResizedNode, type ResizeSides } from "./resize-snapping";
+import {
+  limitTableResize,
+  snapResizedNode,
+  TABLE_RESIZE_MAXIMUM,
+  tableResizeMaximum,
+  type ResizeSides,
+  type ResizeSize,
+} from "./resize-snapping";
 import { preserveResizeAspect } from "./resize-aspect";
 import {
   copyBoardSelection,
@@ -207,6 +214,17 @@ function summary(board: BoardSummary | Board, kind: BoardKind): BoardSummary {
   const { id, name, revision, updatedAt } = board;
   return { id, name, revision, updatedAt, kind };
 }
+function downloadDraft(filename: string, value: unknown) {
+  const blob = new Blob([JSON.stringify(value, null, 2)], {
+    type: "application/json",
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 const nodeTypes = { artifact: ArtifactNode, "edge-anchor": () => null };
 const edgeTypes = { board: BoardEdgeView };
 // Documents store explicit sizes, while transient React Flow measurements are not persisted.
@@ -259,10 +277,12 @@ function Workspace({
     onDocumentDeleted,
   };
   const { board, editable, change, flushDraft } = store;
+  const textHistory = useRef({ undo: store.undo, redo: store.redo });
+  textHistory.current = { undo: store.undo, redo: store.redo };
   useEffect(() => {
-    if (board && (!documentId || board.id === documentId))
+    if (board && !store.missing && (!documentId || board.id === documentId))
       tabCallbacks.current.onDocumentChange?.(summary(board, kind));
-  }, [board?.id, board?.name, documentId, kind]);
+  }, [board?.id, board?.name, documentId, kind, store.missing]);
   useEffect(() => {
     if (store.removed && documentId)
       tabCallbacks.current.onDocumentDeleted?.(kind, documentId);
@@ -430,7 +450,7 @@ function Workspace({
     () =>
       projectSync?.register(`canvas-context:${documentId ?? kind}`, {
         context: () => {
-          if (!activeRef.current) return {};
+          if (!activeRef.current || store.isMissing()) return {};
           const current = store.current.current;
           if (!current) return {};
           const selection = selectedEdgeRef.current;
@@ -482,6 +502,7 @@ function Workspace({
     board?.document.edges,
     slideId,
     active,
+    store.missing,
   ]);
   const selectNodes = (ids: ReadonlySet<string>) => {
     selectionRef.current = ids;
@@ -579,12 +600,18 @@ function Workspace({
     moved: boolean;
     canPreserveAspect: boolean;
     minimum?: { width: number; height: number };
+    tableMaximum?: ResizeSize;
     proportional: boolean;
   } | null>(null);
   const editableRef = useRef(editable);
   editableRef.current = editable;
   const resizeStart = useCallback(
-    (id: string, sides: ResizeSides, raw: ResizeParams) => {
+    (
+      id: string,
+      sides: ResizeSides,
+      raw: ResizeParams,
+      tableSize?: ResizeSize,
+    ) => {
       const current = store.current.current;
       if (!editableRef.current || !current || !store.canEditNode(id)) return;
       const node = current.document.nodes.find((item) => item.id === id);
@@ -608,6 +635,10 @@ function Workspace({
           node?.data.kind === "shape" || node?.data.kind === "image"
             ? { width: 40, height: 40 }
             : undefined,
+        tableMaximum:
+          !presentation && node && isBoardTableCard(node.data)
+            ? tableResizeMaximum(tableSize)
+            : undefined,
         proportional: false,
       };
       gesture.current = current.document;
@@ -617,10 +648,10 @@ function Workspace({
       snapCancelled.current = false;
       setGuides([]);
     },
-    [store.current],
+    [store.current, store.canEditNode, presentation],
   );
   const resize = useCallback(
-    (id: string, raw: ResizeParams, moved: boolean) => {
+    (id: string, raw: ResizeParams, moved: boolean, tableSize?: ResizeSize) => {
       const active = resizing.current;
       if (
         !editableRef.current ||
@@ -632,6 +663,8 @@ function Workspace({
         return;
       active.raw = raw;
       active.moved ||= moved;
+      if (active.tableMaximum && tableSize)
+        active.tableMaximum = tableResizeMaximum(tableSize);
       // Latch the modifier for each actual movement, not mouseup: releasing
       // Shift just before the pointer must not undo the displayed proportion.
       if (moved)
@@ -640,6 +673,38 @@ function Workspace({
       // rectangle until onNodesChange consumes it, so release cannot revert it.
     },
     [store.current],
+  );
+  const fitTableHeight = useCallback(
+    (id: string, measuredHeight: number) => {
+      const current = store.current.current;
+      if (
+        presentation ||
+        !editableRef.current ||
+        conflictRef.current ||
+        !current ||
+        !store.canEditNode(id) ||
+        !Number.isFinite(measuredHeight) ||
+        measuredHeight <= 0
+      )
+        return;
+      const node = current.document.nodes.find((item) => item.id === id);
+      if (
+        !node ||
+        node.slideId !== slideRef.current ||
+        !isBoardTableCard(node.data)
+      )
+        return;
+      const height = Math.min(measuredHeight, TABLE_RESIZE_MAXIMUM);
+      if (height === node.height) return;
+      change({
+        ...current.document,
+        nodes: current.document.nodes.map((item) =>
+          item === node ? { ...item, height } : item,
+        ),
+      });
+      workspaceRef.current?.focus({ preventScroll: true });
+    },
+    [change, presentation, store.canEditNode, store.current],
   );
   const shapeGesture = useRef<{
     boardId: string;
@@ -1699,7 +1764,10 @@ function Workspace({
   };
   const tabSaveState = store.conflict ? "conflict" : store.saving ? "saving" : store.hasChanges ? "dirty" : "clean";
   registryHandle.current = {
-    tabSaveState: () => tabSaveState,
+    tabSaveState: () => store.isMissing() ? "recovery" : tabSaveState,
+    requestRecoveryClose: (trigger) => {
+      if (store.isMissing()) openDialog("copy", trigger);
+    },
     save: store.save,
     flush: store.flush,
     openSearchResult,
@@ -1726,7 +1794,7 @@ function Workspace({
       insertTool(tool, destination, point),
     destination: () => {
       const current = store.current.current;
-      return current
+      return current && !store.isMissing()
         ? { kind, boardId: current.id, slideId: slideRef.current }
         : null;
     },
@@ -1754,6 +1822,8 @@ function Workspace({
         kind,
         {
           tabSaveState: () => registryHandle.current!.tabSaveState!(),
+          requestRecoveryClose: (trigger) =>
+            registryHandle.current!.requestRecoveryClose?.(trigger),
           save: () => registryHandle.current!.save!(),
           flush: () => registryHandle.current!.flush!(),
           openSearchResult: (...args) =>
@@ -1783,7 +1853,7 @@ function Workspace({
   );
   useEffect(() => {
     registry?.changed();
-  }, [registry, store.ready, store.loading, active, board?.id, tabSaveState]);
+  }, [registry, store.ready, store.loading, active, board?.id, tabSaveState, store.missing]);
   const addResult = useCallback(
     async (result: ResultSet, position?: { x: number; y: number }) => {
       if (!editable) return;
@@ -2060,20 +2130,19 @@ function Workspace({
     )
       return;
     const plainText = kind === "text";
-    const width = 360;
-    const height = plainText ? 120 : 260;
-    const fallback = flow.screenToFlowPosition({
-      x: window.innerWidth * 0.65,
-      y: window.innerHeight * 0.35,
-    });
-    const center =
+    const placeFromCorner =
+      !point && !slideId && (kind === "note" || kind === "markdown");
+    const anchor =
       point ??
       (slideId
         ? { x: PRESENTATION_WIDTH / 2, y: PRESENTATION_HEIGHT / 2 }
-        : plainText || kind === "table" || kind === "frame"
-          ? canvasCenter()
-          : { x: fallback.x + width / 2, y: fallback.y + height / 2 });
-    const node = createToolNode({ kind }, center, {
+        : placeFromCorner
+          ? flow.screenToFlowPosition({
+              x: window.innerWidth * 0.65,
+              y: window.innerHeight * 0.35,
+            })
+          : canvasCenter());
+    const node = createToolNode({ kind }, anchor, {
       id: crypto.randomUUID(),
       slideId,
       textColor: toolTextColor(),
@@ -2082,6 +2151,7 @@ function Workspace({
           ? nextBoardTableTitle(current.document.nodes)
           : undefined,
     });
+    if (placeFromCorner) node.position = anchor;
     const nodes =
       kind === "frame" && !point && selectionRef.current.size
         ? wrapInFrame(current.document.nodes, node, selectionRef.current)
@@ -2102,6 +2172,8 @@ function Workspace({
     if (plainText || kind === "frame") {
       setSelectedEdge(null);
       if (!presentation) setInspecting(true);
+      if (kind === "frame" && !point)
+        workspaceRef.current?.focus({ preventScroll: true });
     }
   };
   const insertTool = (
@@ -2388,6 +2460,14 @@ function Workspace({
         (c) => c.type === "dimensions" && c.id === activeResize.id,
       );
     if (activeResize && resizeChanges && activeResize.moved) {
+      const tableResize = activeResize.tableMaximum
+        ? limitTableResize(
+            activeResize.raw,
+            activeResize.start,
+            activeResize.sides,
+            activeResize.tableMaximum,
+          )
+        : undefined;
       const rectangle = activeResize.proportional
         ? preserveResizeAspect(
             activeResize.raw,
@@ -2395,7 +2475,7 @@ function Workspace({
             activeResize.sides,
             activeResize.minimum,
           )
-        : activeResize.raw;
+        : (tableResize?.rectangle ?? activeResize.raw);
       // Raw callbacks contain the full rectangle; individual XYFlow changes
       // omit unchanged coordinates and final changes omit setAttributes.
       next = next.map((node) =>
@@ -2416,10 +2496,11 @@ function Workspace({
         const snapped = snapResizedNode(
           next.filter((node) => node.slideId === slideId),
           activeResize.id,
-          activeResize.sides,
+          tableResize?.snapSides ?? activeResize.sides,
           flow.getZoom(),
           presentation ? slideSnapFrame : undefined,
           current.document.slides?.find((slide) => slide.id === slideId)?.grid,
+          activeResize.tableMaximum,
         );
         const visible = new Map(snapped.nodes.map((node) => [node.id, node]));
         next = next.map((node) => visible.get(node.id) ?? node);
@@ -2736,10 +2817,12 @@ function Workspace({
       nodeWork: (id: string) => workIndex?.nodes.get(id),
       resizeStart,
       resize,
+      fitTableHeight,
       shapeTransformStart,
       shapeTransform,
       shapeTransformEnd,
       update,
+      textHistory: (redo: boolean) => (redo ? textHistory.current.redo() : textHistory.current.undo()),
       convertNotebookTable,
       remove,
       duplicate,
@@ -2770,6 +2853,7 @@ function Workspace({
       frameSurfaces,
       resizeStart,
       resize,
+      fitTableHeight,
       shapeTransformStart,
       shapeTransform,
       shapeTransformEnd,
@@ -2787,7 +2871,7 @@ function Workspace({
       metadata,
     ],
   );
-  const saveState = editable ? store.state : "Только просмотр";
+  const saveState = store.state;
   return (
     <section
       ref={workspaceRef}
@@ -2802,7 +2886,7 @@ function Workspace({
           !canvasFocusTarget(event.target) ||
           !canvasRef.current?.contains(event.target) ||
           !event.target.closest(
-            `.board-artifact-frame,.board-node-header,.board-shape-content,.board-text-content,.presentation-artifact,.react-flow__pane,.react-flow__nodesselection-rect,${tableHeaderDragSelector}`,
+            `.board-artifact-frame,.board-artifact-note,.board-node-header,.board-shape-content,.board-text-content,.presentation-artifact,.react-flow__pane,.react-flow__nodesselection-rect,${tableHeaderDragSelector}`,
           )
         )
           return;
@@ -2934,7 +3018,6 @@ function Workspace({
           return;
         }
         if (
-          presentation &&
           !show &&
           !dialog &&
           !gesture.current &&
@@ -2951,7 +3034,7 @@ function Workspace({
           const selectedCard = canvasRef.current?.querySelector(
             ".board-artifact-selected",
           );
-          if (requestSlideTextEdit(selectedCard)) {
+          if (requestCanvasTextEdit(selectedCard)) {
             e.preventDefault();
             e.stopPropagation();
             return;
@@ -3069,25 +3152,14 @@ function Workspace({
             : "Аналитическая доска"
       }
     >
-      {store.parkedDrafts.length > 0 && (
+      {store.parkedDrafts.length > 0 && !store.missing && (
         <div className="board-agent-recovery" role="status">
           <span>
             Агент занял блок с вашим черновиком. Черновик сохранён отдельно;
             остальные блоки доступны.
           </span>
           <button
-            onClick={() => {
-              const blob = new Blob(
-                [JSON.stringify(store.parkedDrafts, null, 2)],
-                { type: "application/json" },
-              );
-              const url = URL.createObjectURL(blob);
-              const link = document.createElement("a");
-              link.href = url;
-              link.download = "board-drafts.json";
-              link.click();
-              setTimeout(() => URL.revokeObjectURL(url), 1000);
-            }}
+            onClick={() => downloadDraft("board-drafts.json", store.parkedDrafts)}
           >
             Скачать черновики
           </button>
@@ -3106,7 +3178,32 @@ function Workspace({
           </button>
         </div>
       )}
-      {store.conflict && (
+      {store.missing ? (
+        <div className="board-conflict" role="alert">
+          <span>
+            {presentation
+              ? "Исходная презентация больше недоступна."
+              : "Исходная доска больше недоступна."}{" "}
+            Сохраните локальный черновик как копию или скачайте его.
+          </span>
+          <button onClick={() => openDialog("copy")}>Сохранить копию</button>
+          <button onClick={() => {
+            const snapshot = store.current.current;
+            if (!snapshot) return;
+            try {
+              downloadDraft(`${snapshot.name} — черновик.json`, {
+                ...snapshot,
+                parkedDrafts: store.parkedDrafts,
+              });
+              store.finishMissingRecovery(snapshot, "archive");
+            } catch (error) {
+              notify((error as Error).message, "error");
+            }
+          }}>
+            Скачать черновик и закрыть
+          </button>
+        </div>
+      ) : store.conflict && (
         <div className="board-conflict" role="alert">
           <span>
             {presentation
@@ -3350,6 +3447,24 @@ function Workspace({
                 )}
                 nodeTypes={nodeTypes}
                 edgeTypes={edgeTypes}
+                onBeforeDelete={async ({ nodes }) => {
+                  const node = nodes[0];
+                  if (
+                    nodes.length !== 1 ||
+                    selectionRef.current.size !== 1 ||
+                    !selectionRef.current.has(node.id) ||
+                    node.type !== "artifact" ||
+                    node.data.kind !== "frame"
+                  )
+                    return true;
+                  // Keep the frame and its attached links in one undo entry.
+                  if (
+                    editableRef.current &&
+                    store.current.current?.id === board.id
+                  )
+                    remove(node.id);
+                  return false;
+                }}
                 onNodesChange={onNodesChange}
                 onEdgesChange={(changes: EdgeChange<BoardFlowEdge>[]) => {
                   const selection = [...changes]
@@ -3798,7 +3913,9 @@ function Workspace({
               }
               presentation={presentation}
               autoFocus={
-                !presentation && tableTarget?.nodeId !== selectedNode.id
+                !presentation &&
+                selectedNode.data.kind !== "frame" &&
+                tableTarget?.nodeId !== selectedNode.id
               }
               tableTarget={
                 tableTarget?.nodeId === selectedNode.id
@@ -3869,15 +3986,17 @@ function Workspace({
           onClose={() => setDialog(null)}
           onSubmit={async (name, mutationId) => {
             if (dialog === "delete") await store.remove();
-            else
-              openCreated(
-                await store.create(
-                  name,
-                  dialog === "copy" ? board!.document : undefined,
-                  false,
-                  mutationId,
-                ),
+            else {
+              const snapshot = dialog === "copy" ? store.current.current : null;
+              if (dialog === "copy" && !snapshot)
+                throw new Error("Черновик больше недоступен.");
+              const created = await store.create(
+                name, snapshot?.document, false, mutationId,
               );
+              if (!mounted.current) return;
+              openCreated(created);
+              if (snapshot) store.finishMissingRecovery(snapshot, "copy");
+            }
           }}
         />
       )}

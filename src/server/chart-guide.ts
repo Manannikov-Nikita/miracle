@@ -119,7 +119,7 @@ export const chartGuide = {
     series:
       "Optional breakdown column ID. Omit to remove breakdown; do not send null.",
     stacked:
-      "Stack breakdown groups within each metric; requires series and applies to bar/line/area. On histograms, stacking adds group counts in each bin. Scatter ignores it. For bar/line/area stacking SQL must supply one row per category/group. Histogram input contains one row per observation.",
+      "Stack breakdown groups within each metric. Set series to the breakdown column. Stacked bars sum repeated metric values for each category and group, ignoring nulls. Stacked line and area charts require one row per category and group. Stacked histograms add group counts in each bin. Scatter ignores stacking.",
     showXAxis:
       "Boolean, defaulttrue. Hide/show physical X axis name, ticks and labels independently of grid, including on horizontal bars.",
     showYAxis:
@@ -139,6 +139,8 @@ export const chartGuide = {
     sort: "none(default: SQL row order), asc or desc by category/X.",
     palette:
       "default, cool, warm or vivid. Palette changes keep explicit seriesColors overrides.",
+    customPalette:
+      "A saved palette snapshot with id, name and ordered HEX colors. Its colors take precedence over the built-in palette and repeat for additional series. Omit customPalette when selecting a built-in palette.",
     seriesColors:
       "Optional HEX map with stable series identities described below. To reset one color, remove that key from a copied map; send {} to reset all. Never use display names, row indexes or null as colors.",
     seriesStyles:
@@ -154,7 +156,7 @@ export const chartGuide = {
     position:
       "first/last on categorical charts selects the first/last displayed X category across breakdowns after sorting. Sparkline uses the first/last slot of each row; scatter selects all points tied at its series' minimum/maximum numeric X. Histogram uses the first/last bin. Missing marks are never created. Rules are reevaluated on refresh.",
     conditions:
-      "field:'value' compares the plotted metric (before stacking) or histogram frequency. field:'x' compares raw X or a histogram bin's lower edge. field:'column' requires the columnId of a field in the transformed chart input, for example a status flag from SQL. A histogram bin aggregates observations and therefore supports position, x and value. Unknown columns and non-scalar cells do not match. Compare numeric columns as decimals, dates as dates, text and booleans with their native types. Use eq/ne and null for missing fields in an existing observation.",
+      "field:'value' compares the plotted metric (before stacking) or histogram frequency. For a stacked bar segment with multiple source rows, value compares their sum and a column rule matches only if the contributing rows agree on that column. field:'x' compares raw X or a histogram bin's lower edge. field:'column' requires the columnId of a field in the transformed chart input, for example a status flag from SQL. A histogram bin aggregates observations and therefore supports position, x and value. Unknown columns and non-scalar cells do not match. Compare numeric columns as decimals, dates as dates, text and booleans with their native types. Use eq/ne and null for missing fields in an existing observation.",
     lines:
       "On lines, sparklines and area charts a conditional point style also paints the incoming segment, up to the matching point. A series style covers the entire line. Gaps stay open.",
     unfinishedPeriod: unfinishedPeriodRule,

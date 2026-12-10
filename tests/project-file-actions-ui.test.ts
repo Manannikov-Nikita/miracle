@@ -391,8 +391,172 @@ it("moves a dragged folder but rejects a drop into its own subtree", async () =>
   expect(row("archive/docs/guide.md")).toBeTruthy();
 });
 
-it("confirms a remote file deletion in the mounted Jupyter tree and refreshes the listing", async () => {
+it("shows the Jupyter root directly in the notebook folder and opens nested files by remote path", async () => {
+  const localNotebook = "notebooks/local-only.ipynb";
+  const boardPath = "notebooks/data/findings.board.json";
+  const board = { kind: "board", id: "findings" } as const;
+  const localEntries: Record<string, ProjectTreeEntry[]> = {
+    "": [{ path: "notebooks", name: "notebooks", kind: "directory", folderKinds: ["notebook"] }],
+    notebooks: [
+      { path: localNotebook, name: "local-only.ipynb", kind: "file" },
+      { path: "notebooks/data", name: "data", kind: "directory", containsManagedDocuments: true },
+    ],
+    "notebooks/data": [{ path: boardPath, name: "findings.board.json", kind: "file", document: board }],
+  };
+  const remoteEntries: Record<string, JupyterEntry[]> = {
+    "": [
+      { path: "notebooks", name: "notebooks", type: "directory" },
+      { path: "data", name: "data", type: "directory" },
+      { path: "README.md", name: "README.md", type: "file" },
+    ],
+    notebooks: [{ path: "notebooks/apartments.ipynb", name: "apartments.ipynb", type: "notebook" }],
+    data: [{ path: "data/2026", name: "2026", type: "directory" }],
+    "data/2026": [{ path: "data/2026/input.csv", name: "input.csv", type: "file" }],
+  };
+  const listed: string[] = [];
+  const openNotebook = vi.fn();
+  const openRemoteFile = vi.fn();
+  const openDocument = vi.fn();
+  vi.mocked(api).mockImplementation(async (url) => {
+    const target = new URL(url, "http://localhost");
+    const directory = target.searchParams.get("path") ?? "";
+    if (target.pathname === "/api/project/tree")
+      return {
+        path: directory,
+        notebookFolder: "notebooks",
+        notebookFolderShared: true,
+        entries: localEntries[directory] ?? [],
+        truncated: false,
+      };
+    if (target.pathname === "/api/project/files") return { files: [], truncated: false };
+    if (target.pathname === "/api/jupyter/connections/c/contents") {
+      listed.push(directory);
+      return { type: "directory", content: remoteEntries[directory] ?? [] };
+    }
+    throw new Error("Unexpected request: " + url);
+  });
+  let workspace = {
+    connection: { id: "c", host: "miracle-stand-local" },
+    revision: 1,
+  } as NotebookWorkspace;
+  props = {
+    ...props,
+    revision: 1,
+    remoteConnected: true,
+    onOpenDocument: openDocument,
+    remoteFiles: (filter, level, onSearchStatus, mount) =>
+      createElement(JupyterDirectory, {
+        workspace, filter, level, onSearchStatus, mount,
+        onOpened: vi.fn(), onOpenFile: openRemoteFile, onConnect: vi.fn(),
+        onOpenNotebook: openNotebook,
+      }),
+  };
+  await render();
+  expect(listed).toEqual([]);
+  await click(row("notebooks"));
+  expect(listed).toEqual([""]);
+  const remoteNotebooks = container.querySelector<HTMLButtonElement>(
+    '[role="treeitem"][title="notebooks"][aria-level="2"]',
+  )!;
+  expect(remoteNotebooks.getAttribute("aria-expanded")).toBe("false");
+  expect(row("data").getAttribute("aria-level")).toBe("2");
+  expect(row("README.md").getAttribute("aria-level")).toBe("2");
+  expect(container.textContent).not.toContain("miracle-stand-local");
+  expect(container.textContent).not.toContain("Корень Jupyter");
+  expect(container.querySelector(`[title="${localNotebook}"]`)).toBeNull();
+
+  const actions = container.querySelector('button[aria-label="Действия Jupyter"]')!;
+  await act(async () => actions.dispatchEvent(new KeyboardEvent("keydown", {
+    key: "Enter", bubbles: true, cancelable: true,
+  })));
+  expect(document.querySelector('[role="menu"]')?.textContent).toContain("Обновить каталог");
+  expect(document.querySelector('[role="menu"]')?.textContent).not.toContain("Показать корень Jupyter");
+  await act(async () => menuItem("Обновить каталог").dispatchEvent(
+    new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+  ));
+
+  await click(row("README.md"));
+  expect(openRemoteFile).toHaveBeenLastCalledWith({ connectionId: "c", path: "README.md" }, false);
+  await click(remoteNotebooks);
+  expect(listed).toEqual(["", "notebooks"]);
+  await click(row("notebooks/apartments.ipynb"));
+  expect(openNotebook).toHaveBeenCalledExactlyOnceWith("notebooks/apartments.ipynb", false);
+
+  await click(row("data"));
+  expect(listed).toEqual(["", "notebooks", "data"]);
+  expect(container.querySelector('[title="data/2026/input.csv"]')).toBeNull();
+  await click(row("data/2026"));
+  expect(listed).toEqual(["", "notebooks", "data", "data/2026"]);
+  expect(row("data/2026/input.csv").getAttribute("aria-level")).toBe("4");
+  await click(row("data/2026/input.csv"));
+  expect(openRemoteFile).toHaveBeenLastCalledWith({ connectionId: "c", path: "data/2026/input.csv" }, false);
+  expect(onOpen).not.toHaveBeenCalled();
+
+  await click(row("notebooks/data"));
+  await click(row(boardPath));
+  expect(openDocument).toHaveBeenCalledExactlyOnceWith(board, false, expect.any(AbortSignal), false);
+
+  props = { ...props, filter: "readme" };
+  await render();
+  expect(row("README.md")).toBeTruthy();
+  expect(container.querySelector('[title="data"]')).toBeNull();
+  props = { ...props, filter: "apartments" };
+  await render();
+  await act(async () => vi.waitFor(() => {
+    expect(api).toHaveBeenCalledWith(
+      "/api/project/files?q=apartments", { signal: expect.any(AbortSignal) },
+    );
+  }));
+  expect(container.textContent).toContain("Файлы не найдены");
+  expect(container.querySelector('[title="notebooks/apartments.ipynb"]')).toBeNull();
+
+  workspace = { ...workspace, connection: null };
+  props = { ...props, filter: "", remoteConnected: false };
+  await render();
+  expect(container.querySelector('[title="README.md"]')).toBeNull();
+  expect(row(localNotebook)).toBeTruthy();
+  expect(container.querySelector('button[aria-label="Подключить Jupyter"]')).toBeTruthy();
+});
+
+it("keeps local search results in a shared notebook folder before its parent is expanded", async () => {
+  const folder = "research/notebooks";
+  const path = folder + "/notes.md";
+  vi.mocked(api).mockImplementation(async (url) => {
+    const target = new URL(url, "http://localhost");
+    if (target.pathname === "/api/project/tree")
+      return {
+        path: "",
+        notebookFolder: folder,
+        notebookFolderShared: true,
+        entries: [{ path: "research", name: "research", kind: "directory" }],
+        truncated: false,
+      };
+    if (target.pathname === "/api/project/files") return { files: [path], truncated: false };
+    if (target.pathname.endsWith("/contents")) return { type: "directory", content: [] };
+    throw new Error("Unexpected request: " + url);
+  });
+  const workspace = { connection: { id: "c", host: "lab" }, revision: 1 } as NotebookWorkspace;
+  props = {
+    ...props,
+    revision: 1,
+    filter: "notes",
+    remoteConnected: true,
+    remoteFiles: (filter, level, onSearchStatus, mount) =>
+      createElement(JupyterDirectory, {
+        workspace, filter, level, onSearchStatus, mount,
+        onOpened: vi.fn(), onOpenFile: vi.fn(), onConnect: vi.fn(),
+      }),
+  };
+  await render();
+  await act(async () => vi.waitFor(() => expect(api).toHaveBeenCalledWith(
+    "/api/project/files?q=notes", { signal: expect.any(AbortSignal) },
+  )));
+  expect(row(path)).toBeTruthy();
+});
+
+it("refreshes the remote root after deleting a file", async () => {
   const path = "remote note.txt";
+  const listed: string[] = [];
   let exists = true;
   const remove = vi.fn(() => {
     exists = false;
@@ -402,6 +566,7 @@ it("confirms a remote file deletion in the mounted Jupyter tree and refreshes th
     if (target.pathname === "/api/project/tree")
       return {
         path: "",
+        notebookFolder: "notebooks",
         entries: target.searchParams.get("path")
           ? []
           : [
@@ -414,7 +579,9 @@ it("confirms a remote file deletion in the mounted Jupyter tree and refreshes th
             ],
         truncated: false,
       };
-    if (target.pathname.endsWith("/contents"))
+    if (target.pathname.endsWith("/contents")) {
+      const directory = target.searchParams.get("path")!;
+      listed.push(directory);
       return {
         type: "directory",
         content: exists
@@ -429,6 +596,7 @@ it("confirms a remote file deletion in the mounted Jupyter tree and refreshes th
             ]
           : [],
       };
+    }
     expect(options?.method).toBe("DELETE");
     expect(target.searchParams.get("path")).toBe(path);
     expect(target.searchParams.get("expectedLastModified")).toBe("t1");
@@ -443,11 +611,13 @@ it("confirms a remote file deletion in the mounted Jupyter tree and refreshes th
   props = {
     ...props,
     revision: 1,
-    remoteFiles: (filter, level) =>
+    remoteConnected: true,
+    remoteFiles: (filter, level, _onSearchStatus, mount) =>
       createElement(JupyterDirectory, {
         workspace,
         filter,
         level,
+        mount,
         onOpened: vi.fn(),
         onOpenFile: vi.fn(),
         onConnect: vi.fn(),
@@ -467,6 +637,7 @@ it("confirms a remote file deletion in the mounted Jupyter tree and refreshes th
   await click(button("Удалить"));
   expect(remove).toHaveBeenCalledOnce();
   expect(onDeleted).toHaveBeenCalledWith({ connectionId: "c", path });
+  expect(listed).toEqual(["", ""]);
   expect(container.querySelector('[title="remote note.txt"]')).toBeNull();
   expect(deleted).not.toHaveBeenCalled();
 });

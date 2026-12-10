@@ -186,6 +186,11 @@ describe("personal board drafts and revisions", () => {
   });
 
   it("reports catalogue access failure without publishing a parallel document response", async () => {
+    const key = draftKey("workspace-a", "first");
+    const localDraft = JSON.stringify({
+      baseRevision: 3, document: documentWith("do not expose this draft"),
+    });
+    localStorage.setItem(key, localDraft);
     const savedFetch = fetch;
     let deny!: (response: Response) => void;
     const catalogue = new Promise<Response>(resolve => { deny = resolve; });
@@ -197,6 +202,8 @@ describe("personal board drafts and revisions", () => {
     await act(async () => deny(response({ error: "Access denied" }, 403)));
     expect(store.board).toBeNull();
     expect(store.ready).toBe(false);
+    expect(store.missing).toBe(false);
+    expect(localStorage.getItem(key)).toBe(localDraft);
     expect(notify).toHaveBeenCalledExactlyOnceWith("Access denied", "error");
   });
 
@@ -258,16 +265,163 @@ describe("personal board drafts and revisions", () => {
     });
     expect(store.removed).toBe(false);
     expect(store.conflict).toBe(true);
+    expect(store.missing).toBe(true);
     expect(store.board?.document.nodes[0].data.text).toBe(
       "draft before deletion",
     );
     boards = boards.filter((board) => board.id !== "second");
     await open("detour", "first");
     await open("workspace-a", "second");
-    expect(store.conflict).toBe(true);
+    expect(store.missing).toBe(true);
     expect(store.board?.document.nodes[0].data.text).toBe(
       "draft before deletion",
     );
+    await expect(project.prepare()).resolves.toEqual({});
+    await act(async () => store.reload());
+    expect(localStorage.getItem(draftKey("workspace-a", "second"))).toContain(
+      "draft before deletion",
+    );
+  });
+
+  it("removes a clean pinned tab after its board disappears", async () => {
+    await open("workspace-a", "second");
+    await act(async () => store.change(documentWith("temporary edit")));
+    await act(async () => store.change(documentWith("server second")));
+    expect(localStorage.getItem(draftKey("workspace-a", "second"))).toBeNull();
+    boards = boards.filter((board) => board.id !== "second");
+    await act(async () => project.rehydrate());
+    expect(store.removed).toBe(true);
+    expect(store.board).toBeNull();
+  });
+
+  it("retires the missing tab and its original draft after creating a recovery copy", async () => {
+    localStorage.setItem(
+      draftKey("workspace-a", "second"),
+      JSON.stringify({ baseRevision: 5, document: documentWith("orphaned note") }),
+    );
+    boards = boards.filter((board) => board.id !== "second");
+    await open("workspace-a", "second");
+    const orphan = store.board!;
+    let copy!: Board;
+    await act(async () => {
+      copy = await store.create("Recovered note", orphan.document);
+      store.finishMissingRecovery(orphan, "copy");
+    });
+    expect(copy.document.nodes[0].data.text).toBe("orphaned note");
+    expect(store.board).toBeNull();
+    expect(store.removed).toBe(true);
+    expect(localStorage.getItem(draftKey("workspace-a", "second"))).toBeNull();
+  });
+
+  it("preserves a newer browser draft of the same original after creating a recovery copy", async () => {
+    const key = draftKey("workspace-a", "second");
+    localStorage.setItem(
+      key, JSON.stringify({ baseRevision: 5, document: documentWith("first version") }),
+    );
+    boards = boards.filter((board) => board.id !== "second");
+    await open("workspace-a", "second");
+    const orphan = store.board!;
+    const laterDraft = JSON.stringify({
+      baseRevision: 5, document: documentWith("new draft from another tab"),
+    });
+    await act(async () => {
+      await store.create("Recovered note", orphan.document);
+      localStorage.setItem(key, laterDraft);
+      store.finishMissingRecovery(orphan, "copy");
+    });
+    expect(store.removed).toBe(true);
+    expect(localStorage.getItem(key)).toBe(laterDraft);
+  });
+
+  it("recognizes a previously conflicting draft when the server catches up", async () => {
+    await open("workspace-a", "second");
+    await act(async () => store.change(documentWith("local note")));
+    const firstEdit = {
+      ...boards[1], revision: 6, document: documentWith("other note"),
+    };
+    await act(async () => store.receive(firstEdit));
+    expect(store.conflict).toBe(true);
+    const matchingEdit = {
+      ...firstEdit, revision: 7, document: documentWith("local note"),
+    };
+    await act(async () => store.receive(matchingEdit));
+    expect(store.conflict).toBe(false);
+    expect(store.board?.revision).toBe(7);
+    expect(localStorage.getItem(draftKey("workspace-a", "second"))).toBeNull();
+  });
+
+  it("preserves the draft when the server copy disappears before reload", async () => {
+    await open("workspace-a", "second");
+    await act(async () => store.change(documentWith("draft to retain")));
+    await act(async () => store.receive({
+      ...boards[1], revision: 6, document: documentWith("conflicting note"),
+    }));
+    expect(store.conflict).toBe(true);
+    expect(store.missing).toBe(false);
+    boards = boards.filter((board) => board.id !== "second");
+    await act(async () => store.reload());
+    expect(store.missing).toBe(true);
+    expect(store.board?.document.nodes[0].data.text).toBe("draft to retain");
+    expect(localStorage.getItem(draftKey("workspace-a", "second"))).toContain(
+      "draft to retain",
+    );
+  });
+
+  it("keeps a browser backup when closing an archived recovery", async () => {
+    localStorage.setItem(
+      draftKey("workspace-a", "second"),
+      JSON.stringify({ baseRevision: 5, document: documentWith("backup note") }),
+    );
+    boards = boards.filter((board) => board.id !== "second");
+    await open("workspace-a", "second");
+    await act(async () => store.finishMissingRecovery(store.board!, "archive"));
+    expect(store.removed).toBe(true);
+    expect(store.board).toBeNull();
+    expect(localStorage.getItem(draftKey("workspace-a", "second"))).toContain(
+      "backup note",
+    );
+  });
+
+  it("allows reload of a missing board only when its current draft is backed up", async () => {
+    const key = draftKey("workspace-a", "second");
+    const warnBeforeReload = () => {
+      const event = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    localStorage.setItem(
+      key, JSON.stringify({ baseRevision: 5, document: documentWith("current draft") }),
+    );
+    boards = boards.filter((board) => board.id !== "second");
+    await open("workspace-a", "second");
+    expect(store.missing).toBe(true);
+    expect(warnBeforeReload()).toBe(false);
+    localStorage.setItem(
+      key, JSON.stringify({ baseRevision: 5, document: documentWith("different draft") }),
+    );
+    expect(warnBeforeReload()).toBe(true);
+    vi.spyOn(localStorage, "getItem").mockImplementation(() => {
+      throw new Error("storage unavailable");
+    });
+    expect(warnBeforeReload()).toBe(true);
+  });
+
+  it("resumes a local draft when its original returns at the same revision", async () => {
+    const original = boards[1];
+    localStorage.setItem(
+      draftKey("workspace-a", "second"),
+      JSON.stringify({ baseRevision: 5, document: documentWith("resume edit") }),
+    );
+    boards = boards.filter((board) => board.id !== "second");
+    await open("workspace-a", "second");
+    expect(store.missing).toBe(true);
+    boards.push(original);
+    await act(async () => project.rehydrate());
+    expect(store.conflict).toBe(false);
+    expect(store.board?.name).toBe("Second");
+    expect(store.board?.document.nodes[0].data.text).toBe("resume edit");
+    await act(async () => store.flush());
+    expect(original.document.nodes[0].data.text).toBe("resume edit");
   });
 
   it("restores the workspace's selected board and stale local draft without overwriting a newer revision", async () => {

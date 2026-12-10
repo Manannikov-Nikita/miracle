@@ -143,6 +143,48 @@ it("inspects real segments, maintains the native value and updates totals when a
 });
 
 it.each(["vertical", "horizontal"] as const)(
+  "draws one %s stack per date with one segment per status",
+  async (orientation) => {
+    const dateColumns = [
+      { id: "x", name: "Дата", type: "Date" },
+      ...columns.slice(1),
+    ];
+    const spec = { ...base, y: ["a"], orientation };
+    const series = chartSeries(
+      dateColumns,
+      [
+        ["2026-12-01", 12, null, "paid"],
+        ["2026-12-02", 3, null, "paid"],
+        ["2026-12-01", -2, null, "pending"],
+        ["2026-12-01", 6, null, "paid"],
+        ["2026-12-01", -3, null, "pending"],
+      ],
+      spec,
+      (value, _column, role) => ({
+        text: role === "metric" ? `${value} шт.` : String(value),
+      }),
+    );
+    await render({
+      columns: dateColumns,
+      spec,
+      series,
+      colors,
+      label: "Статусы",
+    });
+
+    const stacks = [...host.querySelectorAll(".bk-stack-category")];
+    expect(
+      stacks.map((stack) => stack.querySelectorAll(".bk-bar").length),
+    ).toEqual([2, 1]);
+    expect(totals()).toEqual(["13", "3"]);
+    await key("Home");
+    const tooltip = () => host.querySelector('[role="tooltip"]')?.textContent;
+    expect(tooltip()).toContain("18 шт.");
+    expect(tooltip()).toContain("-5 шт.");
+  },
+);
+
+it.each(["vertical", "horizontal"] as const)(
   "keeps labels apart for dense %s stacks with many metrics, shortened totals and coincident extents",
   async (orientation) => {
     const spec: ChartSpec = {

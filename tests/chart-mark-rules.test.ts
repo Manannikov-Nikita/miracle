@@ -101,6 +101,48 @@ describe("conditional chart marks", () => {
       expect(b.seriesStyle).toBeUndefined();
     },
   );
+  it("styles stacked bar segments from the sum and common source values", () => {
+    const [series] = chartSeries(
+      columns,
+      [
+        ["2026-03-01", 4, "A", true],
+        ["2026-01-01", 3, "A", true],
+        ["2026-03-01", 5, "A", false],
+        ["2026-01-01", 4, "A", true],
+      ],
+      {
+        ...chart,
+        stacked: true,
+        seriesStyles: undefined,
+        markRules: [
+          {
+            when: { field: "value", op: "gt", value: 6 },
+            style: { color: "#114477" },
+          },
+          {
+            when: { field: "x", op: "gt", value: "2026-02-01" },
+            style: { pattern: "diagonal" },
+          },
+          {
+            when: { field: "column", columnId: "flag", op: "eq", value: true },
+            style: { borderWidth: 3 },
+          },
+          {
+            when: { field: "column", columnId: "flag", op: "eq", value: false },
+            style: { borderStyle: "dashed" },
+          },
+        ],
+      },
+    );
+    expect(series.data).toEqual([
+      ["2026-01-01", 7],
+      ["2026-03-01", 9],
+    ]);
+    expect(series.pointStyles).toEqual([
+      { color: "#114477", borderWidth: 3 },
+      { color: "#114477", pattern: "diagonal" },
+    ]);
+  });
   it("moves the unfinished period when data refreshes and respects the shared sorted axis", () => {
     const spec = { ...chart, markRules: [unfinishedPeriodRule] };
     const [a, b] = chartSeries(columns, rows, spec);

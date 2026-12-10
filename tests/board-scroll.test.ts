@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, createElement, useContext } from "react";
+import {
+  act,
+  createElement,
+  useContext,
+  type ContextType,
+  type ReactElement,
+} from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { getGridApi } from "ag-grid-community";
 import { getResultRows } from "../src/client/api";
 import { type ReactFlowInstance } from "@xyflow/react";
 import {
@@ -10,9 +17,11 @@ import {
 } from "../src/client/board/board-chart-overview";
 import BoardFlow from "../src/client/board/BoardFlow";
 import ArtifactNode, {
+  BoardActions,
   type ArtifactFlowNode,
 } from "../src/client/board/ArtifactNode";
 import type { BoardNodeData } from "../src/shared/types";
+import type { VisualTableRow } from "../src/shared/visual-table";
 
 // Keep ArtifactNode, ResultView and XYFlow's native wheel handling real.
 // Fail the drawing step only for the error-detail scrolling case.
@@ -154,11 +163,22 @@ describe("board trackpad scrolling", () => {
     gestureScope = "board",
     extras: ArtifactFlowNode[] = [],
     selected = false,
-    { largeChartBoard = false, zoom = 1 } = {},
+    {
+      largeChartBoard = false,
+      zoom = 1,
+      actions,
+    }: {
+      largeChartBoard?: boolean;
+      zoom?: number;
+      actions?: ContextType<typeof BoardActions>;
+    } = {},
   ) {
     if (data.view === "table") await import("../src/client/board/SqlTableView");
+    const withActions = (board: ReactElement) => actions
+      ? createElement(BoardActions.Provider, { value: actions }, board)
+      : board;
     await act(async () =>
-      root.render(
+      root.render(withActions(
         createElement(BoardFlow, {
           gestureScope,
           largeChartBoard,
@@ -185,7 +205,7 @@ describe("board trackpad scrolling", () => {
             flow = instance;
           },
         }),
-      ),
+      )),
     );
   }
   function installVisibilityObserver() {
@@ -400,6 +420,92 @@ describe("board trackpad scrolling", () => {
     expect(host.querySelector(".bk-legend")).not.toBeNull();
     expect(getResultRows).toHaveBeenCalledOnce();
   });
+
+  it("uses the rendered table for its resize limits and bottom-border height fit", async () => {
+    const fitTableHeight = vi.fn();
+    const resizeStart = vi.fn();
+    const noop = () => {};
+    const actions = {
+      boardId: "board",
+      editable: true,
+      update: noop,
+      remove: noop,
+      openSource: noop,
+      inspect: noop,
+      metadata: noop,
+      resizeStart,
+      resize: noop,
+      fitTableHeight,
+    };
+    await render(
+      { ...chart, view: "table" },
+      "board",
+      [],
+      true,
+      { actions },
+    );
+    const gridHost = host.querySelector<HTMLElement>(".sql-table-grid")!;
+    const grid = getGridApi(
+      gridHost.querySelector<HTMLElement>(".ag-root-wrapper")!,
+    )!;
+    // jsdom has no layout. The grid's row model still tracks every row,
+    // including the ones beyond the card's current 300 px viewport.
+    Object.defineProperties(gridHost.closest("article")!, {
+      offsetWidth: { value: 400 },
+      offsetHeight: { value: 300 },
+    });
+    Object.defineProperty(gridHost, "offsetWidth", { value: 400 });
+    Object.defineProperty(gridHost.closest(".board-sql-table")!, "offsetHeight", {
+      value: 300,
+    });
+    Object.defineProperty(gridHost.querySelector(".ag-header")!, "offsetHeight", {
+      value: 36,
+    });
+    const rows: VisualTableRow[] = Array.from({ length: 20 }, (_, i) => ({
+      id: `row-${i}`,
+      values: { x: `Row ${i + 1}`, y: i },
+    }));
+    await act(async () => {
+      grid.setGridOption("rowData", rows);
+      grid.applyColumnState({
+        state: [
+          { colId: "x", width: 240, flex: null },
+          { colId: "y", width: 260, flex: null },
+        ],
+      });
+    });
+    await act(async () => {
+      const handle = host.querySelector(
+        ".react-flow__resize-control.handle.bottom.right",
+      )!;
+      for (const [target, type] of [
+        [handle, "mousedown"],
+        [window, "mouseup"],
+      ] as const) {
+        const event = new MouseEvent(type, { bubbles: true });
+        // D3 installs mouse capture on the event's view during the resize.
+        Object.defineProperty(event, "view", { value: window });
+        target.dispatchEvent(event);
+      }
+    });
+    expect(resizeStart).toHaveBeenCalledExactlyOnceWith(
+      "block",
+      { top: false, left: false, bottom: true, right: true },
+      expect.any(Object),
+      { width: 500, height: 636 },
+    );
+
+    async function doubleClick(selector: string) {
+      const event = new MouseEvent("dblclick", { bubbles: true, cancelable: true });
+      await act(async () => host.querySelector(selector)!.dispatchEvent(event));
+    }
+
+    await doubleClick(".react-flow__resize-control.line.right");
+    expect(fitTableHeight).not.toHaveBeenCalled();
+    await doubleClick(".react-flow__resize-control.line.bottom");
+    expect(fitTableHeight).toHaveBeenCalledExactlyOnceWith("block", 636);
+  });
+
   it("counts only native chart results for the board overview threshold", () => {
     const nodes = Array.from({ length: 20 }, (_, i) => ({
       id: String(i),

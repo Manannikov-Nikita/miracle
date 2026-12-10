@@ -31,6 +31,10 @@ const table = (): VisualTableSpec => ({
 let host: HTMLDivElement, root: Root;
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+    configurable: true,
+    value: vi.fn(),
+  });
   evaluate.mockReset().mockResolvedValue({ rows: [] });
   editorMount.mockClear();
   host = document.createElement("div");
@@ -40,6 +44,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
+  Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
   vi.unstubAllGlobals();
 });
 function field(label: string) {
@@ -65,6 +70,162 @@ const button = (name: string) =>
   Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
     (element) => element.textContent === name,
   )!;
+const actionTrigger = (label: string) =>
+  host.querySelector<HTMLButtonElement>(
+    `button[aria-label="${label}"][aria-haspopup="menu"]`,
+  )!;
+const selectTrigger = (label: string) =>
+  host.querySelector<HTMLButtonElement>(
+    `button[role="combobox"][aria-label="${label}"]`,
+  )!;
+async function press(element: HTMLElement, key: string) {
+  expect(element).not.toBeNull();
+  await act(async () => {
+    element.focus();
+    element.dispatchEvent(
+      new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+    );
+  });
+}
+async function openMenu(trigger: HTMLButtonElement, role: "menu" | "listbox") {
+  await press(trigger, "ArrowDown");
+  const menu = document.getElementById(trigger.getAttribute("aria-controls")!);
+  expect(menu?.getAttribute("role")).toBe(role);
+  return menu!;
+}
+function menuItem(menu: HTMLElement, role: "menuitem" | "option", name: string) {
+  const item = [...menu.querySelectorAll<HTMLElement>(`[role="${role}"]`)].find(
+    (element) => element.textContent?.trim() === name,
+  );
+  expect(item, name).toBeDefined();
+  return item!;
+}
+async function chooseAction(label: string, name: string) {
+  const menu = await openMenu(actionTrigger(label), "menu");
+  await act(async () => menuItem(menu, "menuitem", name).click());
+  expect(menu.isConnected).toBe(false);
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+}
+async function chooseValue(label: string, name: string) {
+  const menu = await openMenu(selectTrigger(label), "listbox");
+  await press(menuItem(menu, "option", name), "Enter");
+  expect(menu.isConnected).toBe(false);
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+}
+
+it("completes a function and its column argument with the keyboard", async () => {
+  const close = vi.fn();
+  const spec = table();
+  spec.columns.push({ id: "price", name: "Цена", type: "number" });
+  await act(async () =>
+    root.render(
+      createElement(SqlTableColumnEditor, {
+        spec,
+        anchored: true,
+        onSave: vi.fn(),
+        onClose: close,
+      }),
+    ),
+  );
+  const expression = field("SQL-выражение столбца") as HTMLTextAreaElement;
+  const updateValue = Object.getOwnPropertyDescriptor(
+    HTMLTextAreaElement.prototype,
+    "value",
+  )!.set!;
+  const position = (offset: number) => ({ lineNumber: 1, column: offset + 1 });
+  const model = {
+    getValue: () => expression.value,
+    getPositionAt: position,
+    getOffsetAt: ({ column }: { column: number }) => column - 1,
+  };
+  const instance = {
+    getModel: () => model,
+    getSelections: () => [
+      {
+        isEmpty: () => expression.selectionStart === expression.selectionEnd,
+        getPosition: () => position(expression.selectionEnd),
+      },
+    ],
+    hasTextFocus: () => document.activeElement === expression,
+    executeEdits: (
+      _source: string,
+      [{ range, text }]: [
+        { range: { startColumn: number; endColumn: number }; text: string },
+      ],
+    ) => {
+      updateValue.call(
+        expression,
+        expression.value.slice(0, range.startColumn - 1) +
+          text +
+          expression.value.slice(range.endColumn - 1),
+      );
+      expression.dispatchEvent(new Event("input", { bubbles: true }));
+      return true;
+    },
+    setPosition: ({ column }: { column: number }) =>
+      expression.setSelectionRange(column - 1, column - 1),
+    focus: () => expression.focus(),
+    pushUndoStop() {},
+    addAction: () => ({ dispose() {} }),
+    createDecorationsCollection: () => ({ set() {} }),
+    onDidChangeCursorSelection: () => ({ dispose() {} }),
+    onDidDispose() {},
+  };
+  await act(async () =>
+    editorMount.mock.lastCall![0](instance, {
+      KeyMod: { CtrlCmd: 1 },
+      KeyCode: { Enter: 2 },
+      Range: class Range {},
+    }),
+  );
+  const type = (value: string, cursor: number) =>
+    act(async () => {
+      updateValue.call(expression, value);
+      expression.setSelectionRange(cursor, cursor);
+      expression.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  const key = async (key: string, modifiers: KeyboardEventInit = {}) => {
+    const event = new KeyboardEvent("keydown", {
+      key,
+      bubbles: true,
+      cancelable: true,
+      ...modifiers,
+    });
+    await act(async () => expression.dispatchEvent(event));
+    return event.defaultPrevented;
+  };
+  const list = () => host.querySelector('[role="listbox"]');
+  const activeOption = () => list()?.querySelector('[aria-selected="true"]');
+
+  expect(list()).toBeNull();
+  await type("SU", 2);
+  expect(activeOption()?.textContent ?? "").toContain("SUM");
+  expect(await key("Tab")).toBe(true);
+  expect(expression.value).toBe("SUM()");
+  expect(expression.selectionStart).toBe(4);
+  expect(activeOption()?.textContent).toContain("Количество");
+  expect(await key("ArrowDown")).toBe(true);
+  expect(activeOption()?.textContent).toContain("Цена");
+  expect(expression.getAttribute("aria-activedescendant")).toBe(
+    activeOption()?.id,
+  );
+  expect(await key("Tab")).toBe(true);
+  expect(expression.value).toBe("SUM([Цена])");
+  expect(document.activeElement).toBe(expression);
+  expect(list()).toBeNull();
+
+  await type("SUM(", 4);
+  expect(list()).not.toBeNull();
+  expect(await key("Escape")).toBe(true);
+  expect(list()).toBeNull();
+  expect(close).not.toHaveBeenCalled();
+  expect(await key(" ", { ctrlKey: true })).toBe(true);
+  expect(list()).not.toBeNull();
+  await key("Escape");
+  expect(await key("Tab")).toBe(false);
+  await key("Escape");
+  expect(close).toHaveBeenCalledOnce();
+});
 
 it("requires a valid expression and saves only after its table evaluates", async () => {
   const save = vi.fn();
@@ -125,7 +286,13 @@ it("scopes the apply shortcut to this formula editor and unregisters it when dis
     ),
   );
   editorMount.mock.lastCall![0](
-    { addAction, onDidDispose, focus() {} },
+    {
+      addAction,
+      onDidDispose,
+      focus() {},
+      hasTextFocus: () => false,
+      onDidChangeCursorSelection: () => ({ dispose() {} }),
+    },
     { KeyMod: { CtrlCmd: 1 }, KeyCode: { Enter: 2 } },
   );
   expect(addAction).toHaveBeenCalledWith(
@@ -136,6 +303,108 @@ it("scopes the apply shortcut to this formula editor and unregisters it when dis
   expect(save).toHaveBeenCalledOnce();
   onDidDispose.mock.calls[0][0]();
   expect(dispose).toHaveBeenCalledOnce();
+});
+
+it("wraps a selection or the whole expression with a picked function", async () => {
+  await act(async () =>
+    root.render(
+      createElement(SqlTableColumnEditor, {
+        spec: table(),
+        onSave: vi.fn(),
+        onClose: vi.fn(),
+      }),
+    ),
+  );
+  const expression = "=2 + 3";
+  const fullRange = { getStartPosition: () => 0 };
+  const selection = { getStartPosition: () => 5, isEmpty: vi.fn(() => false) };
+  const model = {
+    getFullModelRange: () => fullRange,
+    getOffsetAt: (offset: number) => offset,
+    getPositionAt: (offset: number) => offset,
+    getValueInRange: (range: typeof fullRange) =>
+      expression.slice(range.getStartPosition()),
+  };
+  const instance = {
+    getModel: () => model,
+    getSelection: () => selection,
+    executeEdits: vi.fn(),
+    setPosition: vi.fn(),
+    pushUndoStop: vi.fn(),
+    focus: vi.fn(),
+    addAction: () => ({ dispose() {} }),
+    onDidChangeCursorSelection: () => ({ dispose() {} }),
+    onDidDispose() {},
+  };
+  editorMount.mock.lastCall![0](instance, {
+    KeyMod: { CtrlCmd: 1 },
+    KeyCode: { Enter: 2 },
+  });
+  const picker = actionTrigger("Выбрать функцию");
+  const menu = await openMenu(picker, "menu");
+  expect(host.contains(menu)).toBe(false);
+  const groups = [...menu.querySelectorAll<HTMLElement>('[role="group"]')];
+  expect(groups.map((group) => group.getAttribute("aria-label"))).toEqual([
+    "Для строки",
+    "Для всех строк",
+  ]);
+  await act(async () => menuItem(groups[0], "menuitem", "ABS").click());
+  expect(menu.isConnected).toBe(false);
+  expect(instance.executeEdits).toHaveBeenLastCalledWith(
+    "apply-table-function",
+    [{ range: selection, text: "ABS(3)" }],
+  );
+  selection.isEmpty.mockReturnValue(true);
+  const reopened = await openMenu(picker, "menu");
+  const aggregate = reopened.querySelectorAll<HTMLElement>('[role="group"]')[1];
+  await press(menuItem(aggregate, "menuitem", "SUM"), "Enter");
+  expect(instance.executeEdits).toHaveBeenLastCalledWith(
+    "apply-table-function",
+    [{ range: fullRange, text: "SUM(2 + 3)" }],
+  );
+  expect(instance.setPosition).toHaveBeenLastCalledWith(9);
+});
+
+it("returns to the selected expression after inserting a reference from the menu", async () => {
+  await act(async () =>
+    root.render(
+      createElement(SqlTableColumnEditor, {
+        spec: table(),
+        anchored: true,
+        onSave: vi.fn(),
+        onClose: vi.fn(),
+      }),
+    ),
+  );
+  const expression = field("SQL-выражение столбца");
+  const selection = { getStartPosition: () => 4 };
+  const steps: string[] = [];
+  const instance = {
+    getModel: () => ({
+      getOffsetAt: (offset: number) => offset,
+      getPositionAt: (offset: number) => offset,
+    }),
+    getSelection: () => selection,
+    executeEdits: vi.fn(() => steps.push("insert")),
+    setPosition: vi.fn(),
+    pushUndoStop: () => steps.push("undo stop"),
+    focus: () => expression.focus(),
+    addAction: () => ({ dispose() {} }),
+    createDecorationsCollection: () => ({ set() {} }),
+    onDidChangeCursorSelection: () => ({ dispose() {} }),
+    onDidDispose() {},
+  };
+  editorMount.mock.lastCall![0](instance, {
+    KeyMod: { CtrlCmd: 1 },
+    KeyCode: { Enter: 2 },
+  });
+  await chooseAction("Вставить столбец", "Количество");
+  expect(instance.executeEdits).toHaveBeenCalledWith("column-reference", [
+    { range: selection, text: '"Количество"', forceMoveMarkers: true },
+  ]);
+  expect(steps).toEqual(["undo stop", "insert", "undo stop"]);
+  expect(instance.setPosition).toHaveBeenCalledWith(16);
+  expect(document.activeElement).toBe(expression);
 });
 
 it("keeps the draft when DuckDB rejects the expression and lets it be corrected", async () => {
@@ -209,10 +478,7 @@ it("keeps source expressions and types read-only while allowing their display na
     ),
   );
   expect(field("SQL-выражение столбца").readOnly).toBe(true);
-  expect(
-    document.querySelector<HTMLSelectElement>('[aria-label="Тип столбца"]')
-      ?.disabled,
-  ).toBe(true);
+  expect(selectTrigger("Тип столбца").disabled).toBe(true);
   await fill("Название столбца", "Штук");
   await act(async () => button("Сохранить").click());
   expect(save).toHaveBeenCalledWith(
@@ -368,7 +634,7 @@ it("keeps the numeric column used by a pivot editable inside its expression edit
       }),
     ),
   );
-  expect(field("Тип столбца").disabled).toBe(true);
+  expect(selectTrigger("Тип столбца").disabled).toBe(true);
   expect(field("SQL-выражение столбца").readOnly).toBe(false);
   expect(button("Удалить столбец").disabled).toBe(true);
   await act(async () => button("Удалить столбец").click());
@@ -564,4 +830,122 @@ it("leaves Escape consumed by the SQL editor alone", async () => {
     ),
   );
   expect(close).not.toHaveBeenCalled();
+});
+
+it("inserts a column from the compact formula editor and reveals its settings on demand", async () => {
+  const spec = table();
+  spec.columns.push({
+    id: "total",
+    name: "Стоимость",
+    type: "number",
+    formula: "2 * ",
+  });
+  await act(async () =>
+    root.render(
+      createElement(SqlTableColumnEditor, {
+        spec,
+        columnId: "total",
+        anchored: true,
+        expressionOnly: true,
+        onSave: vi.fn(),
+        onClose: vi.fn(),
+      }),
+    ),
+  );
+  await chooseAction("Вставить столбец", "Количество");
+  expect(field("SQL-выражение столбца").value).toBe('2 * "Количество"');
+  expect(selectTrigger("Тип столбца")).toBeNull();
+  await chooseAction("Выбрать функцию", "ABS");
+  await chooseAction("Выбрать функцию", "ABS");
+  expect(field("SQL-выражение столбца").value).toBe('ABS(ABS(2 * "Количество"))');
+  const settings = host.querySelector<HTMLButtonElement>(
+    '[aria-label="Параметры формулы"]',
+  )!;
+  await act(async () => settings.click());
+  expect(selectTrigger("Тип столбца").textContent).toBe("Число");
+  expect(field("Название столбца")).toBeNull();
+  await act(async () => settings.click());
+  expect(selectTrigger("Тип столбца")).toBeNull();
+  expect(field("SQL-выражение столбца").value).toBe('ABS(ABS(2 * "Количество"))');
+});
+
+it("clears a numeric summary when the column changes to text", async () => {
+  const save = vi.fn();
+  await act(async () =>
+    root.render(
+      createElement(SqlTableColumnEditor, {
+        spec: table(),
+        columnId: "quantity",
+        onSave: save,
+        onClose: vi.fn(),
+      }),
+    ),
+  );
+  await chooseValue("Итог столбца", "Сумма");
+  expect(selectTrigger("Итог столбца").textContent).toBe("Сумма");
+  await chooseValue("Тип столбца", "Текст");
+  expect(selectTrigger("Итог столбца").textContent).toBe("Без итога");
+
+  const summaryMenu = await openMenu(selectTrigger("Итог столбца"), "listbox");
+  expect(
+    [...summaryMenu.querySelectorAll('[role="option"]')].map(
+      (option) => option.textContent,
+    ),
+  ).toEqual(["Без итога", "Минимум", "Максимум", "Количество"]);
+  await press(menuItem(summaryMenu, "option", "Количество"), "Enter");
+  await act(async () => button("Сохранить").click());
+  expect(save).toHaveBeenCalledWith(
+    expect.objectContaining({ type: "text", summary: "count" }),
+  );
+});
+
+it("dismisses a portaled formula menu with Escape before closing the editor", async () => {
+  const close = vi.fn();
+  await act(async () =>
+    root.render(
+      createElement(SqlTableColumnEditor, {
+        spec: table(),
+        anchored: true,
+        onSave: vi.fn(),
+        onClose: close,
+      }),
+    ),
+  );
+  const trigger = actionTrigger("Вставить столбец");
+  const menu = await openMenu(trigger, "menu");
+  await press(menuItem(menu, "menuitem", "Количество"), "Escape");
+  expect(menu.isConnected).toBe(false);
+  expect(close).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
+  await press(trigger, "Escape");
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it("reports distinct formula references while editing and clears them when closed", async () => {
+  const spec = table();
+  spec.columns.push({
+    id: "total",
+    name: "Стоимость",
+    type: "number",
+    formula: "Количество + ",
+  });
+  const onReferencedColumnsChange = vi.fn();
+  await act(async () =>
+    root.render(
+      createElement(SqlTableColumnEditor, {
+        spec,
+        columnId: "total",
+        anchored: true,
+        expressionOnly: true,
+        onReferencedColumnsChange,
+        onSave: vi.fn(),
+        onClose: vi.fn(),
+      }),
+    ),
+  );
+  expect(onReferencedColumnsChange.mock.calls).toEqual([[["quantity"]]]);
+  await fill("SQL-выражение столбца", '"Количество" + [Количество]');
+  expect(onReferencedColumnsChange.mock.calls).toEqual([[["quantity"]]]);
+  await act(async () => root.render(null));
+  expect(onReferencedColumnsChange.mock.calls).toEqual([[["quantity"]], [[]]]);
 });

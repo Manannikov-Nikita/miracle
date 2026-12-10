@@ -1,5 +1,5 @@
 import { OutputList } from "../jupyter/NotebookOutputs";
-import { slideTextEditEvent } from "./slide-text-edit";
+import { canvasTextEditEvent } from "./canvas-text-edit";
 import { getBoardFrame } from "../../shared/board-frames";
 import ImageContent from "./ImageContent";
 import {
@@ -12,6 +12,7 @@ import {
   useState,
   Suspense,
   type CSSProperties,
+  type MouseEvent,
 } from "react";
 import {
   Handle,
@@ -49,6 +50,7 @@ import {
 } from "../../shared/board-card-heading";
 import BoardCardMenu from "./BoardCardMenu";
 import { preserveTableTextMenu } from "./board-table-menu";
+import { measureBoardTableContent, measureBoardTableFit } from "./table-content-size";
 import ResultView, { BoardVisualTable, Chart } from "./ResultView";
 import { BoardChartOverviewContext } from "./board-chart-overview";
 import { useCanvasCardViewport } from "./useCanvasCardViewport";
@@ -60,7 +62,7 @@ import ShapeContent from "./ShapeContent";
 import TextBlockContent from "./TextBlockContent";
 import { boardHandleOptions } from "./connection-sides";
 import { BoardEndpointDrag } from "./BoardEndpointDrag";
-import type { ResizeSides } from "./resize-snapping";
+import type { ResizeSides, ResizeSize } from "./resize-snapping";
 import { presentationColors } from "./presentation-colors";
 import ShapeTransformControls, {
   type ShapeTransformPatch,
@@ -93,6 +95,7 @@ export const BoardActions = createContext<{
   canRemoveNode?: (id: string) => boolean;
   nodeWork?: (id: string) => AgentEntityWork | undefined;
   update: (id: string, patch: BoardArtifactEdit) => void;
+  textHistory?: (redo: boolean) => void;
   remove: (id: string) => void;
   duplicate?: (id: string) => void;
   discuss?: (id: string) => void;
@@ -108,8 +111,14 @@ export const BoardActions = createContext<{
   canSwitchView?: (data: BoardNodeData) => boolean;
   metadata: (result: ResultSet) => void;
   sourceCapability?: (id: string, supported: boolean) => void;
-  resizeStart: (id: string, sides: ResizeSides, raw: ResizeParams) => void;
-  resize: (id: string, raw: ResizeParams, moved: boolean) => void;
+  resizeStart: (
+    id: string,
+    sides: ResizeSides,
+    raw: ResizeParams,
+    tableSize?: ResizeSize,
+  ) => void;
+  resize: (id: string, raw: ResizeParams, moved: boolean, tableSize?: ResizeSize) => void;
+  fitTableHeight?: (id: string, height: number) => void;
   shapeTransformStart?: (id: string) => boolean;
   shapeTransform?: (id: string, patch: ShapeTransformPatch) => void;
   shapeTransformEnd?: (id: string, cancelled: boolean) => void;
@@ -211,18 +220,20 @@ function ArtifactNode({
   const slideTableActive =
     presentation && editable && selected && isBoardTableCard(data);
   const inlineEditable = editable && (!presentation || slideTableActive);
-  const canEditSlideText =
-    presentation &&
-    editable &&
-    (data.kind === "text" ||
+  const canEditText = editable && (
+    data.kind === "note" ||
+    data.kind === "text" ||
+    (presentation && (
       (data.kind === "shape" && data.shape?.type !== "line") ||
-      data.kind === "note" ||
-      data.kind === "markdown");
-  const [editingSlideText, setEditingSlideText] = useState(false);
-  const slideTextActive = canEditSlideText && editingSlideText;
+      data.kind === "markdown"
+    ))
+  );
+  const canEditSlideText = presentation && canEditText;
+  const [editingText, setEditingText] = useState(false);
+  const textEditingActive = canEditText && editingText;
   useLayoutEffect(() => {
-    if (!canEditSlideText) setEditingSlideText(false);
-  }, [canEditSlideText]);
+    if (!canEditText) setEditingText(false);
+  }, [canEditText]);
   const colors = presentation
     ? presentationColors(
         actions.frameSurfaces?.get(id) ?? actions.slideBackground ?? "#ffffff",
@@ -234,18 +245,18 @@ function ArtifactNode({
     : undefined;
   const content = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    if (slideTextActive)
+    if (textEditingActive)
       content.current
         ?.querySelector<HTMLElement>('textarea,[contenteditable="true"]')
         ?.focus({ preventScroll: true });
-  }, [slideTextActive]);
+  }, [textEditingActive]);
   useLayoutEffect(() => {
     const entry = content.current;
-    if (!canEditSlideText || !entry) return;
-    const start = () => setEditingSlideText(true);
-    entry.addEventListener(slideTextEditEvent, start);
-    return () => entry.removeEventListener(slideTextEditEvent, start);
-  }, [canEditSlideText]);
+    if (!canEditText || !entry) return;
+    const start = () => setEditingText(true);
+    entry.addEventListener(canvasTextEditEvent, start);
+    return () => entry.removeEventListener(canvasTextEditEvent, start);
+  }, [canEditText]);
   const [textOverflows, setTextOverflows] = useState(false);
   useLayoutEffect(() => {
     if (!canEditSlideText || (data.kind !== "text" && data.kind !== "shape"))
@@ -254,7 +265,7 @@ function ArtifactNode({
       ".board-text-content, .board-shape-text-area",
     );
     const text = area?.querySelector<HTMLElement>(
-      ".board-text-value, .board-shape-text, textarea",
+      ".board-text-value, .board-text-editor, .board-shape-text, textarea",
     );
     if (!area || !text) {
       setTextOverflows(false);
@@ -276,8 +287,9 @@ function ArtifactNode({
     data.kind,
     data.text,
     data.textStyle,
+    data.textRuns,
     data.shape,
-    slideTextActive,
+    textEditingActive,
   ]);
   const updateNodeInternals = useUpdateNodeInternals();
   const shapeType = data.kind === "shape" ? data.shape?.type : undefined;
@@ -302,6 +314,11 @@ function ArtifactNode({
   const canvasChart = isBoardChartCard(data) && !presentation;
   const cardHeading = !presentation && hasBoardCardHeading(data);
   const tableCard = !presentation && isBoardTableCard(data);
+  const pendingTableFit = useRef<AbortController | null>(null);
+  const tableCorner = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => () => {
+    pendingTableFit.current?.abort();
+  }, [actions.boardId, id, selected, data, editable]);
   const captionlessTable =
     tableCard && !data.title.trim() && !data.subtitle?.trim();
   const nodeLabel = boardCardLabel(data);
@@ -363,6 +380,11 @@ function ArtifactNode({
           ? target.closest(".react-flow__resize-control")
           : null;
       if (!control) return;
+      const article = content.current?.parentElement;
+      pendingTableFit.current?.abort();
+      tableCorner.current = tableCard && article && control.classList.contains("handle")
+        ? article
+        : null;
       actions.resizeStart(
         id,
         {
@@ -372,22 +394,61 @@ function ArtifactNode({
           bottom: control.classList.contains("bottom"),
         },
         raw,
+        tableCard && article ? measureBoardTableContent(article) : undefined,
       );
     },
-    [id, actions.resizeStart],
+    [id, tableCard, actions.resizeStart],
   );
   const resize = useCallback<OnResize>(
-    (_, raw) => actions.resize(id, raw, true),
+    (_, raw) => {
+      const article = tableCorner.current;
+      actions.resize(id, raw, true, article ? measureBoardTableContent(article, raw.width, raw.height) : undefined);
+    },
     [id, actions.resize],
   );
   const resizeEnd = useCallback<OnResizeEnd>(
-    (_, raw) => actions.resize(id, raw, false),
+    (_, raw) => {
+      const article = tableCorner.current;
+      tableCorner.current = null;
+      actions.resize(id, raw, false, article ? measureBoardTableContent(article, raw.width, raw.height) : undefined);
+    },
     [id, actions.resize],
   );
+  function editTextOnDoubleClick(event: MouseEvent<HTMLElement>) {
+    if (!canEditText || event.button !== 0 || event.ctrlKey) return;
+    if (
+      event.target instanceof Element &&
+      event.target.closest("button, .react-flow__handle, .react-flow__resize-control")
+    ) return;
+    event.stopPropagation();
+    setEditingText(true);
+  }
+  function fitTableOnDoubleClick(event: MouseEvent<HTMLElement>) {
+    if (
+      event.button !== 0 || event.ctrlKey ||
+      !(event.target instanceof Element) ||
+      !event.target.closest(".board-resize-line.bottom, .board-resize-handle.bottom, .react-flow__handle-bottom")
+    ) return;
+    event.preventDefault();
+    event.stopPropagation();
+    pendingTableFit.current?.abort();
+    const request = new AbortController();
+    pendingTableFit.current = request;
+    const apply = (size?: ResizeSize) => {
+      if (request.signal.aborted) return;
+      pendingTableFit.current = null;
+      if (size) actions.fitTableHeight?.(id, size.height);
+    };
+    const size = measureBoardTableFit(event.currentTarget, request.signal);
+    if (size instanceof Promise) void size.then(apply);
+    else apply(size);
+  }
   const article = (
     <article
       className={`board-artifact board-artifact-${data.kind}${presentation ? " presentation-artifact" : ""}${selected ? " board-artifact-selected" : ""}${work ? " agent-work-active" : ""}`}
       aria-label={cardHeading ? nodeLabel : data.title || undefined}
+      onDoubleClick={data.kind === "note" ? editTextOnDoubleClick : undefined}
+      onDoubleClickCapture={tableCard && selected && editable ? fitTableOnDoubleClick : undefined}
       data-board-table-card={tableCard || undefined}
       data-captionless-table={captionlessTable || undefined}
       data-chart-overview={cardViewport.overview || undefined}
@@ -426,8 +487,8 @@ function ArtifactNode({
       }
     >
       <NodeResizer
-        minWidth={freeform ? 40 : data.kind === "markdown" ? 240 : 280}
-        minHeight={freeform ? 40 : data.kind === "markdown" ? 140 : 180}
+        minWidth={tableCard ? 1 : freeform ? 40 : data.kind === "markdown" ? 240 : 280}
+        minHeight={tableCard ? 1 : freeform ? 40 : data.kind === "markdown" ? 140 : 180}
         isVisible={
           selected &&
           editable &&
@@ -629,45 +690,42 @@ function ArtifactNode({
       <div
         ref={content}
         data-slide-table={slideTableActive || undefined}
-        data-slide-text={canEditSlideText || undefined}
-        data-slide-text-active={slideTextActive || undefined}
-        onDoubleClick={(event) => {
-          if (!canEditSlideText || event.button !== 0 || event.ctrlKey) return;
-          event.stopPropagation();
-          setEditingSlideText(true);
-        }}
+        data-editable-text={canEditText || undefined}
+        data-text-editing={textEditingActive || undefined}
+        onDoubleClick={data.kind === "note" ? undefined : editTextOnDoubleClick}
         onBlur={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget))
-            setEditingSlideText(false);
+          if (data.kind !== "text" && !event.currentTarget.contains(event.relatedTarget))
+            setEditingText(false);
         }}
         onKeyDownCapture={(event) => {
           if (
-            slideTextActive &&
+            textEditingActive &&
+            data.kind !== "text" &&
             event.key === "Escape" &&
             !event.nativeEvent.isComposing
           ) {
             event.preventDefault();
             event.stopPropagation();
-            setEditingSlideText(false);
+            setEditingText(false);
             event.currentTarget
               .closest<HTMLElement>(".board-workspace")
               ?.focus({ preventScroll: true });
           }
         }}
         onClick={
-          slideTextActive ? (event) => event.stopPropagation() : undefined
+          textEditingActive ? (event) => event.stopPropagation() : undefined
         }
         onContextMenu={
-          tableCard || slideTextActive ? preserveTableTextMenu : undefined
+          tableCard || textEditingActive ? preserveTableTextMenu : undefined
         }
         data-inspectable-chart={inspectable || undefined}
         data-canvas-chart={canvasChart || undefined}
         className={[
           "board-node-body",
-          slideTextActive && "nodrag nopan nowheel nokey",
+          textEditingActive && "nodrag nopan nowheel nokey",
           presentation && "presentation-node-content",
           !presentation && !freeform && "nopan",
-          !presentation && !freeform && !tableCard && "nodrag",
+          !presentation && !freeform && !tableCard && data.kind !== "note" && "nodrag",
           !freeform && !isBoardChartCard(data) && "nowheel",
         ]
           .filter(Boolean)
@@ -776,17 +834,19 @@ function ArtifactNode({
           <StickyNoteEditor
             value={data.text ?? ""}
             measureOnMount={cardViewport.mount}
-            readOnly={!(inlineEditable || slideTextActive)}
+            readOnly={!textEditingActive}
             onChange={(text) => actions.update(id, { text })}
           />
         )}
         {data.kind === "shape" && (
           <ShapeContent
             key={`${actions.boardId}:${id}`}
+            width={rectangle.width}
+            height={rectangle.height}
             text={data.text ?? ""}
             shape={data.shape}
-            editable={inlineEditable || slideTextActive}
-            active={slideTextActive}
+            editable={inlineEditable || textEditingActive}
+            active={textEditingActive}
             onChange={(text) => actions.update(id, { text })}
           />
         )}
@@ -795,9 +855,12 @@ function ArtifactNode({
             key={`${actions.boardId}:${id}`}
             text={data.text ?? ""}
             textStyle={data.textStyle}
-            editable={inlineEditable || slideTextActive}
-            active={slideTextActive}
-            onChange={(text) => actions.update(id, { text })}
+            textRuns={data.textRuns}
+            editable={canEditText}
+            active={textEditingActive}
+            onChange={(patch) => actions.update(id, patch)}
+            onFinishEditing={() => setEditingText(false)}
+            onHistory={actions.textHistory}
           />
         )}
         {data.kind === "markdown" && (
@@ -805,14 +868,14 @@ function ArtifactNode({
             key={`${actions.boardId}:${id}`}
             value={data.text ?? ""}
             deferEditor={!cardViewport.mount}
-            readOnly={!(inlineEditable || slideTextActive)}
+            readOnly={!(inlineEditable || textEditingActive)}
             onChange={(text) => actions.update(id, { text })}
           />
         )}
       </div>
     </article>
   );
-  return cardHeading || (presentation && actions.editable) ? (
+  return cardHeading || (presentation ? actions.editable : !!frame) ? (
     <BoardCardMenu
       id={id}
       data={data}

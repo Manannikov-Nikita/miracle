@@ -3,7 +3,10 @@ import JSZip from "jszip";
 import { JSDOM } from "jsdom";
 import { SHAPE_OPTIONS } from "../src/shared/shapes";
 import type { Board, BoardNode } from "../src/shared/types";
-import { buildPresentationPowerPoint } from "../src/client/board/presentation-powerpoint";
+import {
+  buildPresentationPowerPoint,
+  exportPresentationPowerPoint,
+} from "../src/client/board/presentation-powerpoint";
 
 const node = (id: string, data: BoardNode["data"]): BoardNode => ({
   id,
@@ -66,7 +69,13 @@ const board: Board = {
         title: "Продажи",
         resultSetId: "data",
         view: "chart",
-        chart: { kind: "bar", x: "month", y: ["sales"], legend: true },
+        chart: {
+          kind: "bar",
+          x: "month",
+          y: ["sales"],
+          legend: true,
+          customPalette: { id: "local", name: "Продажи", colors: ["#123ABC"] },
+        },
       }),
       node("table", {
         kind: "result",
@@ -143,11 +152,116 @@ it("writes a portable 16:9 PPTX with native charts, tables, geometry, editable t
   );
   expect(await xml("ppt/charts/chart1.xml")).toContain("<c:barChart>");
   expect(await xml("ppt/charts/chart1.xml")).toContain("Февраль");
+  expect(await xml("ppt/charts/chart1.xml")).toContain(
+    '<a:srgbClr val="123ABC"',
+  );
   expect(
     Object.keys(zip.files).some(
       (p) => p.startsWith("ppt/embeddings/") && p.endsWith(".xlsx"),
     ),
   ).toBe(true);
+});
+
+it("keeps inline style overrides and empty lines in one editable text box", async () => {
+  const browser = new JSDOM();
+  vi.stubGlobal("window", browser.window);
+  vi.stubGlobal("document", browser.window.document);
+  const createObjectURL = vi
+    .spyOn(URL, "createObjectURL")
+    .mockReturnValue("blob:test-presentation");
+  const click = vi
+    .spyOn(browser.window.HTMLAnchorElement.prototype, "click")
+    .mockImplementation(() => {});
+  const styledBoard: Board = {
+    ...board,
+    document: {
+      ...board.document,
+      nodes: [
+        node("styled-text", {
+          kind: "text",
+          title: "Текст",
+          text: "До Цвет\nАкцент!\n\nФинал\n",
+          textStyle: {
+            textColor: "#223344",
+            fontSize: 40,
+            bold: true,
+            textAlign: "center",
+          },
+          textRuns: [
+            {
+              start: 3,
+              end: 14,
+              textColor: "#123ABC",
+              fontSize: 30,
+              bold: false,
+            },
+          ],
+        }),
+      ],
+    },
+  };
+  let bytes: ArrayBuffer;
+  try {
+    await exportPresentationPowerPoint(styledBoard);
+    expect(click).toHaveBeenCalledOnce();
+    expect(click.mock.contexts[0].download).toBe("Экспорт.pptx");
+    bytes = await createObjectURL.mock.calls[0][0].arrayBuffer();
+  } finally {
+    createObjectURL.mockRestore();
+    click.mockRestore();
+    browser.window.close();
+  }
+  const zip = await JSZip.loadAsync(bytes);
+  const xml = new JSDOM(
+    await zip.file("ppt/slides/slide1.xml")!.async("string"),
+    { contentType: "text/xml" },
+  );
+  try {
+    const drawing = "http://schemas.openxmlformats.org/drawingml/2006/main";
+    const presentation =
+      "http://schemas.openxmlformats.org/presentationml/2006/main";
+    const boxes = xml.window.document.getElementsByTagNameNS(
+      presentation,
+      "txBody",
+    );
+    expect(boxes).toHaveLength(1);
+    const paragraphs = Array.from(boxes[0].getElementsByTagNameNS(drawing, "p"));
+    const runsByParagraph = paragraphs.map((paragraph) => {
+      const paragraphProperties = paragraph.getElementsByTagNameNS(
+        drawing,
+        "pPr",
+      );
+      expect(paragraphProperties).toHaveLength(1);
+      expect(paragraph.firstElementChild).toBe(paragraphProperties[0]);
+      expect(paragraphProperties[0].getAttribute("algn")).toBe("ctr");
+      return Array.from(paragraph.getElementsByTagNameNS(drawing, "r"), (run) => {
+        const format = run.getElementsByTagNameNS(drawing, "rPr")[0];
+        return {
+          text: run.textContent,
+          color: format
+            .getElementsByTagNameNS(drawing, "srgbClr")[0]
+            .getAttribute("val"),
+          size: format.getAttribute("sz"),
+          bold: format.getAttribute("b") === "1",
+        };
+      });
+    });
+    expect(runsByParagraph).toEqual([
+      [
+        { text: "До ", color: "223344", size: "2400", bold: true },
+        { text: "Цвет", color: "123ABC", size: "1800", bold: false },
+      ],
+      [
+        { text: "Акцент", color: "123ABC", size: "1800", bold: false },
+        { text: "!", color: "223344", size: "2400", bold: true },
+      ],
+      [],
+      [{ text: "Финал", color: "223344", size: "2400", bold: true }],
+      [],
+    ]);
+  } finally {
+    xml.window.close();
+  }
 });
 
 it("rejects decks with no included slides", async () => {
@@ -160,6 +274,84 @@ it("rejects decks with no included slides", async () => {
       },
     }),
   ).rejects.toThrow("Нет слайдов");
+});
+
+it("keeps sparse stacked bar segments aligned by date in the editable chart", async () => {
+  vi.stubGlobal("fetch", async (path: string) =>
+    Response.json(
+      path.endsWith("/table")
+        ? {
+            rows: [
+              ["2026-12-02", 14, "pending"],
+              ["2026-12-01", 3, "paid"],
+              ["2026-12-03", 8, "paid"],
+              ["2026-12-01", 2, "paid"],
+              ["2026-12-02", -1, "pending"],
+            ],
+          }
+        : {
+            id: "status-data",
+            columns: [
+              { id: "day", name: "Дата", type: "String" },
+              { id: "sales", name: "Продажи", type: "Int32" },
+              { id: "status", name: "Статус", type: "String" },
+            ],
+          },
+    ),
+  );
+  const deck = await buildPresentationPowerPoint({
+    ...board,
+    document: {
+      ...board.document,
+      nodes: [
+        node("status-chart", {
+          kind: "result",
+          title: "Оплаты по датам",
+          resultSetId: "status-data",
+          view: "chart",
+          chart: {
+            kind: "bar",
+            x: "day",
+            y: ["sales"],
+            legend: true,
+            series: "status",
+            sort: "asc",
+            stacked: true,
+          },
+        }),
+      ],
+    },
+  });
+  const zip = await JSZip.loadAsync(
+    await deck.write({ outputType: "nodebuffer" }),
+  );
+  const [chart] = zip.file(/^ppt\/charts\/chart\d+\.xml$/);
+  expect(chart).toBeDefined();
+  const xml = await chart.async("string");
+  const dom = new JSDOM(xml, { contentType: "text/xml" });
+  try {
+    const elements = (parent: Document | Element, name: string) => [
+      ...parent.getElementsByTagNameNS("*", name),
+    ];
+    const bar = elements(dom.window.document, "barChart")[0];
+    expect(elements(bar, "grouping")[0].getAttribute("val")).toBe("stacked");
+    const dates = ["2026-12-01", "2026-12-02", "2026-12-03"];
+    const byStatus = Object.fromEntries(
+      elements(bar, "ser").map((series) => {
+        const read = (section: string) =>
+          elements(elements(series, section)[0], "v").map(
+            (value) => value.textContent,
+          );
+        return [read("tx")[0], { dates: read("cat"), values: read("val") }];
+      }),
+    );
+    expect(byStatus).toEqual({
+      "Продажи · paid": { dates, values: ["5", "", "8"] },
+      "Продажи · pending": { dates, values: ["", "13", ""] },
+    });
+  } finally {
+    dom.window.close();
+  }
 });
 
 it("preserves every native shape kind and the endpoint orientation of a line", async () => {
@@ -192,3 +384,78 @@ it("preserves every native shape kind and the endpoint orientation of a line", a
   }
   expect(xml).toContain('type="triangle"');
 });
+
+it.each([
+  {
+    type: "rectangle",
+    width: 360,
+    height: 180,
+    radius: 25.25,
+    preset: "roundRect",
+    adjustment: "val 25250",
+  },
+  {
+    type: "rounded-rectangle",
+    width: 180,
+    height: 360,
+    radius: 50,
+    preset: "roundRect",
+    adjustment: "val 50000",
+  },
+  {
+    type: "rounded-rectangle",
+    width: 360,
+    height: 180,
+    radius: undefined,
+    preset: "roundRect",
+    adjustment: "val 16000",
+  },
+  {
+    type: "rectangle",
+    width: 360,
+    height: 180,
+    radius: 0,
+    preset: "rect",
+    adjustment: null,
+  },
+  {
+    type: "rounded-rectangle",
+    width: 180,
+    height: 360,
+    radius: 0,
+    preset: "rect",
+    adjustment: null,
+  },
+] as const)(
+  "writes $type ($width × $height, radius $radius) with the matching native geometry",
+  async ({ type, width, height, radius, preset, adjustment }) => {
+    const shape = node("shape", {
+      kind: "shape",
+      title: "Фигура",
+      shape: { type, cornerRadius: radius },
+    });
+    const deck = await buildPresentationPowerPoint({
+      ...board,
+      document: { ...board.document, nodes: [{ ...shape, width, height }] },
+    });
+    const zip = await JSZip.loadAsync(
+      await deck.write({ outputType: "nodebuffer" }),
+    );
+    const xml = await zip.file("ppt/slides/slide1.xml")!.async("string");
+    const dom = new JSDOM(xml, { contentType: "text/xml" });
+    try {
+      const [geometry] = dom.window.document.getElementsByTagNameNS(
+        "*",
+        "prstGeom",
+      );
+      expect(geometry.getAttribute("prst")).toBe(preset);
+      const guide = geometry.getElementsByTagNameNS("*", "gd")[0];
+      expect(guide?.getAttribute("name") ?? null).toBe(
+        adjustment === null ? null : "adj",
+      );
+      expect(guide?.getAttribute("fmla") ?? null).toBe(adjustment);
+    } finally {
+      dom.window.close();
+    }
+  },
+);

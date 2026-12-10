@@ -4,6 +4,7 @@ import { compareDateValues } from "../../shared/date-values";
 import { applyChartMarkRules, type ChartSourceRows } from "./chart-mark-rules";
 import { nextBoardTableTitle } from "../../shared/board-card-heading";
 import { DEFAULT_RESULT_SIZE } from "../../shared/chart-size";
+import { decimal } from "../../shared/tableModel";
 import {
   autoHistogramBins,
   histogramBins,
@@ -150,6 +151,26 @@ export type ChartCellFormatter = (
   role: "category" | "metric" | "series",
 ) => { text: string; color?: string };
 
+interface StackedBarPoint {
+  index: number;
+  // Undefined denotes a single source row; a repeated group can still be all NULL.
+  sum?: ReturnType<typeof decimal>;
+}
+
+function hasCategoryKeyCollisions(rows: Cell[][], index: number) {
+  const types = new Map<string, string>();
+  for (const row of rows) {
+    const raw = row[index];
+    if (raw !== null && typeof raw === "object") continue;
+    const label = String(raw ?? "NULL");
+    const type = typeof raw;
+    const previous = types.get(label);
+    if (previous !== undefined && previous !== type) return true;
+    types.set(label, type);
+  }
+  return false;
+}
+
 function histogramSeries(
   columns: Column[],
   rows: Cell[][],
@@ -292,11 +313,29 @@ export function chartSeries(
   )
     ? new WeakMap()
     : undefined;
-  const categoryLabels: Record<string, string> | undefined = formatCell
-    ? Object.create(null)
-    : undefined;
   const stacked =
     supportsChartStacking(spec.kind) && spec.stacked && Boolean(spec.series);
+  const stackedBar = stacked && spec.kind === "bar";
+  // Keep the existing keys unless different raw types share a caption.
+  const categoryAliases =
+    stackedBar && hasCategoryKeyCollisions(rows, xi)
+      ? new Map<string, string>()
+      : undefined;
+  const categoryLabels: Record<string, string> | undefined =
+    formatCell || categoryAliases ? Object.create(null) : undefined;
+  const stackedBarPoints = stackedBar
+    ? new Map<ChartSeriesItem, Map<string | number | null, StackedBarPoint>>()
+    : undefined;
+  const sourceColumns = stackedBar
+    ? columns.flatMap((column, i) =>
+        i === xi ||
+        spec.markRules?.some(
+          ({ when }) => when.field === "column" && when.columnId === column.id,
+        )
+          ? [i]
+          : [],
+      )
+    : [];
   const heatmap = spec.kind === "heatmap";
   const dateCategory =
     spec.kind !== "scatter" &&
@@ -304,32 +343,41 @@ export function chartSeries(
   const compareCategories = (
     a: string | number | null,
     b: string | number | null,
-  ) =>
-    dateCategory
-      ? compareDateValues(a, b, spec.sort === "desc" ? "desc" : "asc")
-      : (typeof a === "number" && typeof b === "number"
-          ? a - b
-          : String(a).localeCompare(String(b), undefined, { numeric: true })) *
-        (spec.sort === "desc" ? -1 : 1);
+  ) => {
+    const left = categoryAliases?.get(String(a)) ?? a;
+    const right = categoryAliases?.get(String(b)) ?? b;
+    return dateCategory
+      ? compareDateValues(left, right, spec.sort === "desc" ? "desc" : "asc")
+      : (typeof left === "number" && typeof right === "number"
+          ? left - right
+          : String(left).localeCompare(String(right), undefined, {
+              numeric: true,
+            })) * (spec.sort === "desc" ? -1 : 1);
+  };
   const needsSharedCategories = spec.kind !== "scatter";
   const seenCategories = new Map<string, Set<string | number | null>>();
   const xCategories = new Set<string>();
+  const metricIndexes = stackedBar ? [...new Set(ys)] : ys;
   for (const row of rows) {
     const rawX = row[xi];
     if (rawX !== null && !["string", "number", "boolean"].includes(typeof rawX))
       throw new Error(`Ось ${categoryAxis} не поддерживает массивы и объекты.`);
+    const rawLabel = String(rawX ?? "NULL");
     const x =
       spec.kind === "scatter"
         ? chartNumber(rawX, columns[xi])
-        : String(rawX ?? "NULL");
+        : categoryAliases
+          ? JSON.stringify([typeof rawX, rawLabel])
+          : rawLabel;
+    categoryAliases?.set(String(x), rawLabel);
     const displayX = formatCell?.(
       rawX,
       columns[xi],
       spec.kind === "scatter" ? "metric" : "category",
     ).text;
-    if (categoryLabels) categoryLabels[String(x)] = displayX!;
+    if (categoryLabels) categoryLabels[String(x)] = displayX ?? rawLabel;
     if (needsSharedCategories) xCategories.add(String(x));
-    for (const yi of ys) {
+    for (const yi of metricIndexes) {
       const rawGroup = si < 0 ? undefined : row[si];
       if (
         rawGroup !== undefined &&
@@ -337,16 +385,8 @@ export function chartSeries(
         typeof rawGroup === "object"
       )
         throw new Error("Разбивка не поддерживает массивы и объекты.");
-      const group =
-        rawGroup === undefined
-          ? ""
-          : formatCell
-            ? formatCell(rawGroup, columns[si], "series").text
-            : rawGroup === null
-              ? "∅ NULL"
-              : String(rawGroup);
       const key = `${columns[yi].id}\u0000${JSON.stringify(rawGroup)}`;
-      if (stacked || heatmap) {
+      if ((stacked && !stackedBar) || heatmap) {
         const categories = seenCategories.get(key) ?? new Set();
         if (categories.has(x))
           throw new Error(
@@ -357,19 +397,52 @@ export function chartSeries(
         categories.add(x);
         seenCategories.set(key, categories);
       }
-      if (!groups.has(key))
-        groups.set(key, {
+      let series = groups.get(key);
+      if (!series) {
+        const group =
+          rawGroup === undefined
+            ? ""
+            : formatCell
+              ? formatCell(rawGroup, columns[si], "series").text
+              : rawGroup === null
+                ? "∅ NULL"
+                : String(rawGroup);
+        series = {
           metricId: columns[yi].id,
           colorKey: chartSeriesColorKey(columns[yi].id, spec.series, rawGroup),
           name: `${columns[yi].name}${group ? ` · ${group}` : ""}`,
           data: [],
-          ...(formatCell ? { displayData: [], categoryLabels } : {}),
-        });
-      const series = groups.get(key)!;
-      const datum: ChartSeriesItem["data"][number] = [
-        x,
-        chartNumber(row[yi], columns[yi]),
-      ];
+          ...(categoryLabels ? { categoryLabels } : {}),
+          ...(formatCell ? { displayData: [] } : {}),
+        };
+        groups.set(key, series);
+        stackedBarPoints?.set(series, new Map());
+      }
+      const points = stackedBarPoints?.get(series);
+      const previous = points?.get(x);
+      const value = chartNumber(row[yi], columns[yi]);
+      if (previous) {
+        const point = series.data[previous.index];
+        if (source && sourceColumns.length > 1) {
+          let common = source.get(point)!;
+          // Retain original values only where the rows in the segment agree.
+          if (previous.sum === undefined) {
+            const first = common;
+            common = [];
+            for (const index of sourceColumns) common[index] = first[index];
+            source.set(point, common);
+          }
+          for (const index of sourceColumns)
+            if (common[index] !== row[index]) delete common[index];
+        }
+        const sum =
+          previous.sum === undefined ? decimal(point[1]) : previous.sum;
+        const number = decimal(value);
+        previous.sum = number === null ? sum : (sum?.plus(number) ?? number);
+        continue;
+      }
+      const datum: ChartSeriesItem["data"][number] = [x, value];
+      points?.set(x, { index: series.data.length });
       series.data.push(datum);
       source?.set(datum, row);
       if (formatCell) {
@@ -383,6 +456,21 @@ export function chartSeries(
     }
   }
   const result = [...groups.values()];
+  if (stackedBarPoints) {
+    for (const series of result) {
+      const metric = columns.find(({ id }) => id === series.metricId)!;
+      for (const { index, sum } of stackedBarPoints.get(series)!.values()) {
+        if (sum === undefined) continue;
+        const value = chartNumber(sum?.toNumber() ?? null, metric);
+        series.data[index][1] = value;
+        if (formatCell && series.displayData) {
+          const display = formatCell(value, metric, "metric");
+          series.displayData[index].value = display.text;
+          series.displayData[index].color = display.color;
+        }
+      }
+    }
+  }
   if (spec.sort && spec.sort !== "none")
     for (const series of result) {
       const ordered = series.data

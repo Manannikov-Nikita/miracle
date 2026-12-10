@@ -169,6 +169,12 @@ function inputValue(
     );
   return text;
 }
+
+// Older VisualTableSpec snapshots stored these newly recognized numeric types
+// as text. Keep their saved type so existing edits and formulas still apply.
+const legacyTextSourceType =
+  /^(?:(?:Nullable|LowCardinality)\(\s*)*(?:FLOAT|U?HUGEINT|U(?:BIGINT|SMALLINT|TINYINT|INTEGER))(?=\s*(?:[(),]|$))/i;
+
 function validateInput(input: EvaluateVisualTableInput) {
   const table = visualTableSpecSchema.parse(input.table);
   const offset = input.offset ?? 0,
@@ -209,13 +215,21 @@ function validateInput(input: EvaluateVisualTableInput) {
     if (new Set(result.columns.map((c) => c.id)).size !== result.columns.length)
       throw issue("В снимке повторяются идентификаторы столбцов.");
     const originalColumns = createResultVisualTable(result).columns;
+    const sourceColumns = new Map(
+      result.columns.map((column, index) => [
+        column.id,
+        { type: originalColumns[index].type, nativeType: column.type },
+      ]),
+    );
     for (const column of table.columns)
       if (column.sourceColumnId) {
-        const original = originalColumns.find(
-          (c) => c.sourceColumnId === column.sourceColumnId,
-        );
+        const original = sourceColumns.get(column.sourceColumnId);
         if (!original) throw issue("Исходный столбец не найден в снимке.");
-        if (original.type !== column.type)
+        const legacyText =
+          column.type === "text" &&
+          original.type === "number" &&
+          legacyTextSourceType.test(original.nativeType);
+        if (original.type !== column.type && !legacyText)
           throw issue(
             "Тип исходного столбца нельзя менять. Добавьте вычисляемый столбец.",
           );

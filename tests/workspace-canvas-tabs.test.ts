@@ -176,7 +176,7 @@ it.each([
     paneMode: "sql-presentation",
   },
 ])(
-  "moves independent $kind documents by their real title and keeps their content by ID",
+  "navigates independent $kind documents and keeps recovered drafts accessible",
   async ({ kind, paneMode }) => {
     const library = new Map(
       records.map((entry) => [entry.id as string, documentFixture(entry)]),
@@ -185,6 +185,8 @@ it.each([
     const deleted: string[] = [];
     let rejectDocumentSaves = false;
     let conflictOnSave = false;
+    let rejectCopy = false;
+    const copyId = `${second.id}-recovered-copy`;
     let pendingRead: Promise<void> | undefined;
     let pendingWrite: Promise<void> | undefined;
     const summaries = (target: BoardKind) =>
@@ -214,6 +216,14 @@ it.each([
     vi.stubGlobal("fetch", async (url: string, options: RequestInit = {}) => {
       if (url === "/api/session")
         return Response.json({ workspaceId, csrfToken: "test-canvas-token" });
+      if (url === "/api/boards" && options.method === "POST") {
+        if (rejectCopy)
+          return Response.json({ error: "Запись временно недоступна" }, { status: 503 });
+        const { name, document } = JSON.parse(options.body as string);
+        const copy = { ...documentFixture(second), id: copyId, name, document };
+        library.set(copyId, copy);
+        return Response.json(copy, { status: 201 });
+      }
       if (url === "/api/boards") return Response.json(summaries("board"));
       if (url === "/api/boards?kind=presentation")
         return Response.json(summaries("presentation"));
@@ -467,6 +477,78 @@ it.each([
             (item) => item.textContent,
           ),
         ).not.toContain(name);
+
+      // On startup the saved tab points to a deleted document with local edits.
+      await act(async () => root.unmount());
+      const missing = library.get(second.id)!;
+      const draft = structuredClone(missing.document);
+      draft.nodes[0].position = { x: 602, y: 170 };
+      library.delete(second.id);
+      const draftKey = `miracle:board-draft:${workspaceId}:${second.id}`;
+      localStorage.setItem(draftKey, JSON.stringify({
+        baseRevision: missing.revision,
+        document: draft,
+      }));
+      localStorage.setItem(`miracle:canvas-tabs:${workspaceId}`, JSON.stringify({
+        version: 1,
+        tabs: [{ id: second.id, name: second.name, kind, slot: kind }],
+        selected: { board: null, presentation: null, [kind]: second.id },
+        library: {},
+      }));
+      localStorage.setItem(`miracle:view:${workspaceId}`, JSON.stringify({
+        paneMode, explorer: "queries", focusedPane: kind,
+      }));
+      root = createRoot(host);
+      await act(async () => root.render(createElement(App)));
+      expect(canvas(second.id)).toBeDefined();
+      const recoveredName = [...host.querySelectorAll(tabSelector)].find(
+        (item) => item.getAttribute("aria-selected") === "true" &&
+          item.parentElement?.querySelector(".board-tab-save"),
+      )?.textContent?.trim();
+      expect(recoveredName).toBeTruthy();
+
+      await selectFromLibrary(column(recoveredName!), first.name);
+      expect(tab(first.name).getAttribute("aria-selected")).toBe("true");
+      expect(tab(recoveredName!).getAttribute("aria-selected")).toBe("false");
+      expect(tab(recoveredName!).parentElement?.querySelector('[data-save-state="recovery"]'))
+        .toBeTruthy();
+      expect(localStorage.getItem(draftKey)).toContain("602");
+      await click(tab(recoveredName!));
+      expect(canvas(second.id)).toBeDefined();
+      await click(tab(first.name));
+
+      const closeRecovered = () =>
+        click(named(column(recoveredName!), "button", `Закрыть вкладку ${recoveredName}`));
+      await closeRecovered();
+      const copyDialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!;
+      await click(named(copyDialog(), "button", "Отмена"));
+      expect(tab(recoveredName!)).toBeDefined();
+
+      await act(async () => root.unmount());
+      root = createRoot(host);
+      await act(async () => root.render(createElement(App)));
+      expect(tab(first.name).getAttribute("aria-selected")).toBe("true");
+      expect(tab(recoveredName!).getAttribute("aria-selected")).toBe("false");
+
+      await closeRecovered();
+      rejectCopy = true;
+      await click(named(copyDialog(), "button", "Сохранить"));
+      expect(copyDialog()).toBeTruthy();
+      expect(localStorage.getItem(draftKey)).toContain("602");
+      expect(library.has(copyId)).toBe(false);
+      rejectCopy = false;
+      await click(named(copyDialog(), "button", "Сохранить"));
+      expect(library.get(copyId)?.document.nodes[0].position).toEqual({ x: 602, y: 170 });
+      expect(tab(library.get(copyId)!.name).getAttribute("aria-selected")).toBe("true");
+      expect(library.has(second.id)).toBe(false);
+      expect([...host.querySelectorAll(tabSelector)].map((item) => item.textContent))
+        .not.toContain(recoveredName);
+      await act(async () => root.unmount());
+      root = createRoot(host);
+      await act(async () => root.render(createElement(App)));
+      expect(tab(library.get(copyId)!.name).getAttribute("aria-selected")).toBe("true");
+      expect([...host.querySelectorAll(tabSelector)].map((item) => item.textContent))
+        .not.toContain(recoveredName);
     } finally {
       await act(async () => root.unmount());
       host.remove();

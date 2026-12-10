@@ -349,6 +349,9 @@ export default function TableView({
         ]
       : [],
   );
+  const inlineControls = !inTableCard || expanded;
+  const showRowCount = !boardGrid || inlineControls;
+  const hasPages = total > pageSize || safeOffset > 0;
   const content = (
     <div
       className={
@@ -581,85 +584,89 @@ export default function TableView({
               )}
             </div>
           )}
-          <div
-            className={boardGrid ? "sql-table-footer" : "board-table-footer"}
-          >
-            <span
-              title={
-                full
-                  ? `Исходный снимок: ${result.rowCount} строк; после фильтров: ${data.filteredRowCount}. Итоги по всему представлению.`
-                  : "Сохранённый снимок запроса"
-              }
+          {(showRowCount || hasPages || copyStatus) && (
+            <div
+              className={boardGrid ? "sql-table-footer" : "board-table-footer"}
             >
-              {boardGrid ? (
-                `${spec.filters?.length ? "После фильтров" : "Строк"}: ${total.toLocaleString("ru-RU")}`
-              ) : (
+              {showRowCount && (
+                <span
+                  title={
+                    full
+                      ? `Исходный снимок: ${result.rowCount} строк; после фильтров: ${data.filteredRowCount}. Итоги по всему представлению.`
+                      : "Сохранённый снимок запроса"
+                  }
+                >
+                  {boardGrid ? (
+                    `${spec.filters?.length ? "После фильтров" : "Строк"}: ${total.toLocaleString("ru-RU")}`
+                  ) : (
+                    <>
+                      {total ? safeOffset + 1 : 0}–
+                      {Math.min(safeOffset + pageRows.length, total)} из{" "}
+                      {total.toLocaleString("ru-RU")}
+                      {spec.pivot
+                        ? " · сводная"
+                        : spec.reshape
+                          ? ` · ${spec.reshape.kind}`
+                          : ""}
+                      {spec.filters?.length
+                        ? ` · от ${result.rowCount.toLocaleString("ru-RU")}`
+                        : ""}
+                      {busy ? " · загрузка" : ""}
+                    </>
+                  )}
+                </span>
+              )}
+              <span className="table-copy-status" role="status">
+                {copyStatus}
+              </span>
+              {inlineControls && (
+                <button
+                  type="button"
+                  aria-label="Скопировать таблицу в Markdown"
+                  title={
+                    copying
+                      ? "Копирование таблицы…"
+                      : "Скопировать всю таблицу в Markdown"
+                  }
+                  disabled={copying || busy}
+                  onClick={() => void copyMarkdown()}
+                >
+                  <MarkdownLogo size={16} aria-hidden="true" />
+                </button>
+              )}
+              {hasPages && (
                 <>
-                  {total ? safeOffset + 1 : 0}–
-                  {Math.min(safeOffset + pageRows.length, total)} из{" "}
-                  {total.toLocaleString("ru-RU")}
-                  {spec.pivot
-                    ? " · сводная"
-                    : spec.reshape
-                      ? ` · ${spec.reshape.kind}`
-                      : ""}
-                  {spec.filters?.length
-                    ? ` · от ${result.rowCount.toLocaleString("ru-RU")}`
-                    : ""}
-                  {busy ? " · загрузка" : ""}
+                  <button
+                    disabled={safeOffset === 0 || busy}
+                    aria-label="Предыдущая страница"
+                    title="Предыдущая страница"
+                    onClick={() => {
+                      setOffset(Math.max(0, safeOffset - pageSize));
+                      scroll.current?.scrollTo(0, 0);
+                    }}
+                  >
+                    <CaretLeft size={16} aria-hidden="true" />
+                  </button>
+                  {boardGrid && (
+                    <span>
+                      {safeOffset + 1}–{Math.min(safeOffset + pageSize, total)}
+                    </span>
+                  )}
+                  <button
+                    disabled={safeOffset + pageSize >= total || busy}
+                    aria-label="Следующая страница"
+                    title="Следующая страница"
+                    onClick={() => {
+                      setOffset(safeOffset + pageSize);
+                      scroll.current?.scrollTo(0, 0);
+                    }}
+                  >
+                    <CaretRight size={16} aria-hidden="true" />
+                  </button>
                 </>
               )}
-            </span>
-            <span className="table-copy-status" role="status">
-              {copyStatus}
-            </span>
-            {(!inTableCard || expanded) && (
-              <button
-                type="button"
-                aria-label="Скопировать таблицу в Markdown"
-                title={
-                  copying
-                    ? "Копирование таблицы…"
-                    : "Скопировать всю таблицу в Markdown"
-                }
-                disabled={copying || busy}
-                onClick={() => void copyMarkdown()}
-              >
-                <MarkdownLogo size={16} aria-hidden="true" />
-              </button>
-            )}
-            {(total > pageSize || safeOffset > 0) && (
-              <>
-                <button
-                  disabled={safeOffset === 0 || busy}
-                  aria-label="Предыдущая страница"
-                  title="Предыдущая страница"
-                  onClick={() => {
-                    setOffset(Math.max(0, safeOffset - pageSize));
-                    scroll.current?.scrollTo(0, 0);
-                  }}
-                >
-                  <CaretLeft size={16} aria-hidden="true" />
-                </button>
-                {boardGrid && (
-                  <span>
-                    {safeOffset + 1}–{Math.min(safeOffset + pageSize, total)}
-                  </span>
-                )}
-                <button
-                  disabled={safeOffset + pageSize >= total || busy}
-                  aria-label="Следующая страница"
-                  title="Следующая страница"
-                  onClick={() => {
-                    setOffset(safeOffset + pageSize);
-                    scroll.current?.scrollTo(0, 0);
-                  }}
-                >
-                  <CaretRight size={16} aria-hidden="true" />
-                </button>
-              </>
-            )}
-          </div>
+            </div>
+          )}
         </>
       )}
     </div>

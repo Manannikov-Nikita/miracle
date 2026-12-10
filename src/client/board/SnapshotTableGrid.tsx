@@ -12,6 +12,7 @@ import {
   userResizedColumnWidths,
 } from "./board-table-grid";
 import { SqlTableHeader, type SqlTableHeaderOptions } from "./SqlTableHeader";
+import { registerBoardTableGrid } from "./table-content-size";
 import { cellText, isNumericColumn } from "./model";
 import {
   formatTableCell,
@@ -104,8 +105,10 @@ export default function SnapshotTableGrid({
         if (widths.size) callbacks.current.onResize(widths);
       },
     });
+    const unregisterSize = registerBoardTableGrid(host.current, api);
     grid.current = api;
     return () => {
+      unregisterSize();
       grid.current = undefined;
       api.destroy();
     };

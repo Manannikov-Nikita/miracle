@@ -21,6 +21,7 @@ export default function ProjectFileContextMenu({
   locked,
   canMove,
   canDelete,
+  canCreate = true,
   canOpenBeside,
   onAction,
   onCloseAutoFocus,
@@ -31,6 +32,7 @@ export default function ProjectFileContextMenu({
   locked: boolean;
   canMove: boolean;
   canDelete: boolean;
+  canCreate?: boolean;
   canOpenBeside?: boolean;
   onAction: (action: ProjectMenuAction) => void;
   onCloseAutoFocus: (event: Event) => void;
@@ -52,7 +54,7 @@ export default function ProjectFileContextMenu({
           {canOpenBeside && !folder && <ContextMenu.Item disabled={busy} onSelect={() => onAction("open-beside")}>
             <Columns size={16}/>Открыть в соседней колонке
           </ContextMenu.Item>}
-          {folder && (
+          {folder && canCreate && (
             <>
               <ContextMenu.Item
                 disabled={busy || locked}

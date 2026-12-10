@@ -120,6 +120,8 @@ export default function CanvasToolPreview({
           )}
           {node.data.kind === "shape" && (
             <ShapeContent
+              width={node.width}
+              height={node.height}
               shape={node.data.shape}
               text={node.data.text ?? ""}
               editable={false}
@@ -130,6 +132,7 @@ export default function CanvasToolPreview({
             <TextBlockContent
               text={node.data.text ?? ""}
               textStyle={{ ...node.data.textStyle, textColor: colors?.text }}
+              textRuns={node.data.textRuns}
               editable={false}
               onChange={ignoreChange}
             />

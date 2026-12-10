@@ -49,9 +49,14 @@ async function setup(store?: ProjectStore) {
         return { id: path.split("/")[2], name: "ds" };
       if (path.startsWith("api/kernels/")) return null;
       if (path === "api/contents") return { path: name, last_modified: "t1" };
-      if (path.startsWith("api/contents/" + name)) {
+      if (path.startsWith("api/contents/" + model.path)) {
         if (method === "PUT") {
           model.content = (body as { content: typeof model.content }).content;
+          model.last_modified = "t" + ++saves;
+        }
+        if (method === "PATCH") {
+          model.path = (body as { path: string }).path;
+          model.name = model.path.split("/").at(-1)!;
           model.last_modified = "t" + ++saves;
         }
         return structuredClone(model);
@@ -246,6 +251,57 @@ it("preserves a chat's running kernel across a rename through another connection
     expect(remote).toHaveBeenLastCalledWith("api/kernels/" + survivor.id, "DELETE");
   } finally {
     await runtime.close();
+  }
+});
+
+it("renames an owned notebook through an alias and replays its receipt without publishing twice", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "miracle-notebook-rename-"));
+  const db = new Database(join(dir, ".miracle"));
+  migrate(db, () => {});
+  const store = new ProjectStore(db, new SecretBox(Buffer.alloc(32)), {
+    projectRoot: dir, dataDir: db.dataDir, workspaceId: crypto.randomUUID(), instanceId: crypto.randomUUID(),
+  });
+  const { runtime, agent, model, connectionId, remote } = await setup(store);
+  const actor = { turnId: crypto.randomUUID(), chatId: "owner", isActive: () => true };
+  const other = { turnId: crypto.randomUUID(), chatId: "other", isActive: () => true };
+  const previousPath = model.path;
+  Object.assign(model, { writable: true });
+  try {
+    const alias = await runtime.connect({
+      sshHost: "remote", token: "secret", baseUrl: "https://jupyter.example/user/alice",
+    });
+    await store.work.runAs(actor, () => runtime.claimNotebook(connectionId, previousPath, "a"));
+    const input = {
+      action: "rename", connectionId: alias.id, path: previousPath,
+      name: "May", expectedLastModified: "t1", mutationId: "rename",
+    };
+    await expect(store.work.runAs(other, () => agent.agentAction(other.chatId, input)))
+      .rejects.toMatchObject({ statusCode: 423, code: "ENTITY_AGENT_LOCKED" });
+    const rename = (name = input.name) =>
+      store.work.runAs(actor, () => agent.agentAction(actor.chatId, { ...input, name }));
+    const receipt = {
+      path: "May.ipynb", name: "May.ipynb", previousPath,
+      lastModified: "t2", previousLastModified: "t1",
+    };
+    await expect(rename()).resolves.toEqual(receipt);
+    await expect(rename("May.ipynb")).resolves.toEqual(receipt);
+    await expect(rename("June")).rejects.toMatchObject({ statusCode: 409 });
+    expect(remote.mock.calls.filter(([, method]) => method === "PATCH")).toHaveLength(1);
+    expect(await agent.agentAction(actor.chatId, { action: "read", connectionId, path: receipt.path }))
+      .toMatchObject({ name: receipt.name, lastModified: "t2", cellCount: 1 });
+    const released = store.work.runAs(actor, () => store.work.end([
+      { kind: "notebook-cell", connectionId: alias.id, path: previousPath, id: "a" },
+    ]));
+    expect(released.locks).toEqual([]);
+    const events = db.query("SELECT entity_id, payload FROM project_events WHERE type='jupyter.changed'").rows;
+    expect(events.map((event) => event.entity_id).sort()).toEqual([connectionId, alias.id].sort());
+    expect(events.map((event) => JSON.parse(event.payload))).toEqual([receipt, receipt]);
+  } finally {
+    store.work.releaseTurn(actor.turnId);
+    await runtime.close();
+    store.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

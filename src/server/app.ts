@@ -25,7 +25,7 @@ import {
   createHash,
   timingSafeEqual,
 } from "node:crypto";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { z } from "zod";
@@ -328,6 +328,17 @@ export async function buildApp(
     const workspaceId = db.query(
       "SELECT value FROM app_settings WHERE key='workspace_id'",
     ).rows[0].value as string;
+    // Copies can share a workspace UUID. Only the same project and database
+    // file may reconnect an open tab automatically after a process restart.
+    const file = statSync(db.path, { bigint: true });
+    const workspaceBinding = file.ino === 0n
+      ? undefined
+      : digest(JSON.stringify([
+          realpathSync(projectRoot),
+          realpathSync(db.path),
+          String(file.dev),
+          String(file.ino),
+        ]));
     const projectStore = new ProjectStore(db, box, {
       workspaceId,
       instanceId,
@@ -414,9 +425,10 @@ export async function buildApp(
       if (!req.sessionId)
         throw err(401, "Локальная сессия завершена", "LOCAL_SESSION_EXPIRED");
       const requestedWorkspace = req.headers["x-miracle-workspace"];
+      const requestedBinding = req.headers["x-miracle-workspace-binding"];
       if (
-        requestedWorkspace !== undefined &&
-        requestedWorkspace !== workspaceId
+        (requestedWorkspace !== undefined && requestedWorkspace !== workspaceId) ||
+        (requestedBinding !== undefined && requestedBinding !== workspaceBinding)
       )
         throw err(
           409,
@@ -502,6 +514,7 @@ export async function buildApp(
       });
       return {
         workspaceId,
+        workspaceBinding,
         instanceId,
         projectRoot,
         csrfToken: browserSession.csrf,

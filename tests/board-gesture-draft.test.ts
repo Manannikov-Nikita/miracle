@@ -382,7 +382,7 @@ describe("gesture draft persistence", () => {
     expect(draft().baseRevision).toBe(2);
     expect(draft().document.nodes[0].position.x).toBe(106);
   });
-  it("undoes a completed gesture in one step and persists the undo instead of its queued movement", async () => {
+  it("undoes a completed gesture in one step without persisting the queued movement", async () => {
     const start = store.current.current!.document;
     await move(110);
     await move(120);
@@ -393,7 +393,7 @@ describe("gesture draft persistence", () => {
     expect(host.textContent).toBe("first:0");
     expect(store.canUndo).toBe(false);
     await act(async () => vi.advanceTimersByTimeAsync(300));
-    expect(draft().document.nodes[0].position.x).toBe(0);
+    expect(draft()).toBeNull();
     await act(async () => store.redo());
     expect(draft().document.nodes[0].position.x).toBe(120);
   });

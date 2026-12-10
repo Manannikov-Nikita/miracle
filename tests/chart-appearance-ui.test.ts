@@ -4,8 +4,14 @@ import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { chartSpecSchema } from "../src/shared/board-schema";
 import { ChartSettings } from "../src/client/board/ResultView";
+import { chartSeries } from "../src/client/board/model";
+import { SAVED_PALETTES_STORAGE_KEY } from "../src/client/colors/saved-palettes";
 import { api } from "../src/client/api";
-import type { ChartSpec, ResultSet } from "../src/shared/types";
+import type {
+  ChartSpec,
+  CustomChartPalette,
+  ResultSet,
+} from "../src/shared/types";
 
 vi.mock("../src/client/api", () => ({ api: vi.fn(), getResultRows: vi.fn() }));
 vi.mock("../src/client/components/Select", () => ({
@@ -52,6 +58,17 @@ const initial: ChartSpec = {
   y: ["value"],
   legend: true,
 };
+const wideResult: ResultSet = {
+  ...result,
+  columns: [
+    ...result.columns,
+    ...Array.from({ length: 30 }, (_, index) => ({
+      id: `metric_${index + 1}`,
+      name: `Метрика ${index + 1}`,
+      type: "Int64",
+    })),
+  ],
+};
 describe("chart appearance controls", () => {
   let root: Root;
   let host: HTMLDivElement;
@@ -72,6 +89,7 @@ describe("chart appearance controls", () => {
   });
   afterEach(async () => {
     await act(async () => root.unmount());
+    window.localStorage.removeItem(SAVED_PALETTES_STORAGE_KEY);
     host.remove();
     vi.unstubAllGlobals();
   });
@@ -124,6 +142,188 @@ describe("chart appearance controls", () => {
   }
   const openColors = () => openSection("Стили серий");
   const openRules = () => openSection("Условное оформление");
+  async function openAxis(name: "Ось X" | "Ось Y") {
+    const summary = host.querySelector<HTMLElement>(
+      `summary[aria-label="${name}"]`,
+    );
+    expect(summary, name).not.toBeNull();
+    if (!summary!.closest("details")!.open)
+      await act(async () => summary!.click());
+  }
+  async function keydown(element: HTMLElement, key: string) {
+    await act(async () => {
+      element.focus();
+      element.dispatchEvent(
+        new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+      );
+    });
+  }
+  function metricOption(name: string) {
+    return [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]'),
+    ].find((option) => option.textContent?.trim() === name);
+  }
+
+  it("chooses multiple metrics from a compact picker and restores the saved selection", async () => {
+    await render(initial, false, wideResult);
+    await openAxis("Ось Y");
+    const picker = control<HTMLButtonElement>("Столбцы Y");
+    expect(picker.getAttribute("aria-expanded")).toBe("false");
+    expect(picker.textContent).toContain("Выручка");
+    expect(metricOption("Метрика 30")).toBeUndefined();
+    await keydown(picker, "ArrowDown");
+    expect(picker.getAttribute("aria-expanded")).toBe("true");
+    expect(metricOption("Метрика 30")?.getAttribute("aria-checked")).toBe(
+      "false",
+    );
+    expect(metricOption("Регион")).toBeUndefined();
+    await keydown(metricOption("Метрика 30")!, "Enter");
+    await keydown(metricOption("Метрика 29")!, "Enter");
+    expect(current.y).toEqual(["value", "metric_30", "metric_29"]);
+    expect(
+      document.getElementById(picker.getAttribute("aria-describedby")!)
+        ?.textContent,
+    ).toBe("Выручка, Метрика 30, Метрика 29");
+    expect(metricOption("Метрика 30")?.getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    await keydown(metricOption("Метрика 29")!, "Escape");
+    expect(picker.getAttribute("aria-expanded")).toBe("false");
+    await vi.waitFor(() => expect(document.activeElement).toBe(picker));
+
+    await render(chartSpecSchema.parse(current), false, wideResult);
+    await openAxis("Ось Y");
+    await keydown(control("Столбцы Y"), "ArrowDown");
+    expect(metricOption("Метрика 29")?.getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    expect(metricOption("Метрика 30")?.getAttribute("aria-checked")).toBe(
+      "true",
+    );
+  });
+
+  it("allows replacing a selected metric when the chart is at its metric limit", async () => {
+    const selected = Array.from(
+      { length: 20 },
+      (_, index) => `metric_${index + 1}`,
+    );
+    await render({ ...initial, y: selected }, false, wideResult);
+    await openAxis("Ось Y");
+    await keydown(control("Столбцы Y"), "ArrowDown");
+    expect(metricOption("Метрика 21")?.getAttribute("aria-disabled")).toBe(
+      "true",
+    );
+    await act(async () => metricOption("Метрика 21")!.click());
+    expect(current.y).toEqual(selected);
+    await keydown(metricOption("Метрика 20")!, "Enter");
+    expect(metricOption("Метрика 21")?.hasAttribute("aria-disabled")).toBe(
+      false,
+    );
+    await keydown(metricOption("Метрика 21")!, "Enter");
+    expect(current.y).toEqual([...selected.slice(0, -1), "metric_21"]);
+  });
+
+  it.each([
+    ["vertical", "Ось X", "Ось Y", "Столбцы Y"],
+    ["horizontal", "Ось Y", "Ось X", "Столбцы X"],
+  ] as const)(
+    "replaces a saved row count with DuckDB sales on %s bars",
+    async (orientation, categoryAxis, metricAxis, pickerName) => {
+      const source: ResultSet = {
+        ...result,
+        id: `sales-${orientation}`,
+        columns: [
+          { id: "month", name: "month", type: "VARCHAR" },
+          { id: "district", name: "district", type: "VARCHAR" },
+          { id: "sales", name: "sales", type: "HUGEINT" },
+        ],
+        source: {
+          connectionId: "connection",
+          sql: "select month, district, sales from sales_by_month",
+        },
+      };
+      const rows = [
+        ["2026-01", "North", "763486000"],
+        ["2026-02", "North", "287316000"],
+      ];
+      vi.mocked(api).mockResolvedValue({ result: source, rows });
+      const saved = chartSpecSchema.parse({
+        kind: "bar",
+        orientation,
+        x: "month",
+        y: [],
+        series: "district",
+        countRows: true,
+        legend: true,
+      });
+      await render(saved, false, source);
+      await openAxis(categoryAxis);
+      const category = host.querySelector<HTMLSelectElement>(
+        `select[aria-label="${categoryAxis}"]`,
+      );
+      expect(category?.value).toBe("month");
+      expect(category?.querySelector('option[value="sales"]')).toBeTruthy();
+      await openAxis(metricAxis);
+      expect(current.countRows).toBe(true);
+      expect(chartSeries(source.columns, rows, current)[0].data).toEqual([
+        ["2026-01", 1],
+        ["2026-02", 1],
+      ]);
+
+      await keydown(control(pickerName), "ArrowDown");
+      const sales = metricOption("sales");
+      expect(sales?.getAttribute("aria-checked")).toBe("false");
+      expect(metricOption("district")).toBeUndefined();
+      await keydown(sales!, "Enter");
+      const updated = chartSpecSchema.parse(current);
+      expect(updated.countRows).toBeUndefined();
+      expect(updated.x).toBe("month");
+      expect(updated.y).toEqual(["sales"]);
+      expect(chartSeries(source.columns, rows, updated)[0].data).toEqual([
+        ["2026-01", 763486000],
+        ["2026-02", 287316000],
+      ]);
+    },
+  );
+
+  it("edits either composed metric from a single style control", async () => {
+    await render(
+      { ...initial, kind: "composed", y: ["value", "metric_30"] },
+      false,
+      wideResult,
+    );
+    await openAxis("Ось Y");
+    await change("Вид метрики · Выручка", "line");
+    await change("Метрика для оформления", "metric_30");
+    expect(
+      host.querySelectorAll('select[aria-label^="Вид метрики ·"]'),
+    ).toHaveLength(1);
+    await change("Вид метрики · Метрика 30", "area");
+    expect(current.metricStyles).toEqual({ value: "line", metric_30: "area" });
+    await change("Метрика для оформления", "value");
+    expect(control<HTMLSelectElement>("Вид метрики · Выручка").value).toBe(
+      "line",
+    );
+  });
+
+  it.each([
+    { spec: initial, text: "До 5 000 точек" },
+    {
+      spec: { kind: "histogram", x: "value", y: [], legend: false },
+      text: "До 50 000 исходных строк",
+    },
+  ] satisfies { spec: ChartSpec; text: string }[])(
+    "shows the data limit on focus for $spec.kind charts",
+    async ({ spec, text }) => {
+      await render(spec);
+      expect(host.textContent).not.toContain(text);
+      const hint = control<HTMLButtonElement>("О данных графика");
+      await act(async () => hint.focus());
+      expect(document.querySelector('[role="tooltip"]')?.textContent).toContain(
+        text,
+      );
+    },
+  );
 
   it("edits and clears individual series properties while keeping other styles and legacy colors", async () => {
     const key = '["value",null,null]';
@@ -274,12 +474,15 @@ describe("chart appearance controls", () => {
   });
   it("keeps old defaults and independently changes axes, grid and labels", async () => {
     await render();
+    await openAxis("Ось X");
+    await openAxis("Ось Y");
+    await openSection("Оформление");
     for (const name of ["Показывать ось X", "Показывать ось Y", "Сетка"])
       expect(control<HTMLInputElement>(name).checked).toBe(true);
-    expect(control<HTMLInputElement>("Подписи значений").checked).toBe(false);
+    expect(control<HTMLInputElement>("Значения").checked).toBe(false);
     await click("Показывать ось X");
     await click("Сетка");
-    await click("Подписи значений");
+    await click("Значения");
     expect(current).toMatchObject({
       ...initial,
       showXAxis: false,
@@ -295,10 +498,10 @@ describe("chart appearance controls", () => {
     async (orientation) => {
       await render({ ...initial, orientation, stacked: true, series: "group" });
       expect(control<HTMLInputElement>("Итоги столбцов").checked).toBe(true);
-      expect(control<HTMLInputElement>("Подписи значений").checked).toBe(false);
+      expect(control<HTMLInputElement>("Значения").checked).toBe(false);
       await click("Итоги столбцов");
       expect(current.showTotals).toBe(false);
-      await click("Подписи значений");
+      await click("Значения");
       expect(current.showLabels).toBe(true);
       expect(control<HTMLInputElement>("Итоги столбцов").checked).toBe(false);
       await click("Итоги столбцов");
@@ -359,6 +562,63 @@ describe("chart appearance controls", () => {
     )!;
     await act(async () => reset.click());
     expect(Object.keys(current.seriesStyles ?? {})).toHaveLength(0);
+  });
+  it("shows a chart palette snapshot from another browser and clears it when choosing a built-in one", async () => {
+    const customPalette = {
+      id: "another-browser-palette",
+      name: "Фирменная",
+      colors: ["#123abc", "#123abc"],
+    };
+    await render({ ...initial, customPalette });
+    const palette = control<HTMLSelectElement>("Палитра");
+    expect(palette.selectedOptions[0].textContent).toBe("Фирменная");
+    expect(
+      Array.from(
+        host.querySelectorAll<HTMLElement>(".board-chart-palette-preview span"),
+        (el) => el.style.backgroundColor,
+      ),
+    ).toEqual(["rgb(18, 58, 188)", "rgb(18, 58, 188)"]);
+    await change("Палитра", "warm");
+    expect(current.palette).toBe("warm");
+    expect(current.customPalette).toBeUndefined();
+  });
+  it("applies library palette changes only when requested", async () => {
+    const palette = { id: "local", name: "Из библиотеки", colors: ["#123abc"] };
+    const revised = { ...palette, name: "Новое название", colors: ["#ba3210"] };
+    const writeLibrary = (palettes: CustomChartPalette[]) =>
+      act(async () => {
+        const key = SAVED_PALETTES_STORAGE_KEY;
+        const newValue = JSON.stringify({ version: 1, palettes });
+        window.localStorage.setItem(key, newValue);
+        window.dispatchEvent(new StorageEvent("storage", { key, newValue }));
+      });
+    await writeLibrary([
+      palette,
+      { id: "empty", name: "Без цветов", colors: [] },
+    ]);
+    await render();
+    const picker = control<HTMLSelectElement>("Палитра");
+    const options = () => [...picker.options].map((item) => item.textContent);
+    expect(options()).not.toContain("Без цветов");
+    const option = [...picker.options].find(
+      (item) => item.textContent === palette.name,
+    )!;
+    await change("Палитра", option.value);
+    expect(current.customPalette).toEqual(palette);
+    await writeLibrary([revised]);
+    expect(current.customPalette).toEqual(palette);
+    expect(picker.selectedOptions[0].textContent).toBe(palette.name);
+    const apply = [...host.querySelectorAll("button")].find(
+      (button) => button.textContent === "Применить изменения палитры",
+    )!;
+    await act(async () => apply.click());
+    expect(current.customPalette).toEqual(revised);
+    expect(picker.selectedOptions[0].textContent).toBe(revised.name);
+    expect(host.contains(apply)).toBe(false);
+    await writeLibrary([]);
+    expect(picker.selectedOptions[0].textContent).toBe(revised.name);
+    expect(chartSpecSchema.parse(current).customPalette).toEqual(revised);
+    expect(api).not.toHaveBeenCalled();
   });
   it("loads saved breakdown values only when opened and preserves each group override", async () => {
     await render({ ...initial, series: "group" });
@@ -469,6 +729,7 @@ describe("chart appearance controls", () => {
     await render({ ...initial, series: "group" });
     await openColors();
     expect(host.textContent).toContain("Не удалось загрузить серии");
+    await openAxis("Ось Y");
     await click("Показывать ось Y");
     expect(current.showYAxis).toBe(false);
     const retry = [...host.querySelectorAll("button")].find(
@@ -480,10 +741,12 @@ describe("chart appearance controls", () => {
   it("disables all appearance editors in read-only mode", async () => {
     await render(initial, true);
     await openColors();
+    const hint = control<HTMLButtonElement>("О данных графика");
+    expect(hint.matches(":disabled")).toBe(false);
     for (const el of host.querySelectorAll<
       HTMLInputElement | HTMLSelectElement | HTMLButtonElement
     >("input, select, button"))
-      expect(el.matches(":disabled")).toBe(true);
+      if (el !== hint) expect(el.matches(":disabled")).toBe(true);
     expect(current).toEqual(initial);
   });
   it("can switch off breakdown after a failed load and edit metric colors", async () => {

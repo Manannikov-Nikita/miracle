@@ -53,6 +53,7 @@ const nodeData = artifact.extend({
   image: settings.optional(),
   shape: settings.optional(),
   textStyle: settings.optional(),
+  textRuns: z.array(settings).optional(),
   table: settings.optional(),
   visualTable: settings.optional(),
   source: settings.optional(),
@@ -134,8 +135,7 @@ const fields = z
     then: { items: { $ref: "#/$defs/operation" } },
   })
   .add(nodeInput, {
-    description:
-      "Complete nodes need position and data.kind/title. Include shape/image/visualTable/frame settings for those block kinds.",
+    description: "Include position and data.kind/title; see the block guides.",
   })
   .add(edgeInput, {
     description: edgeInput.description,

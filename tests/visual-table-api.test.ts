@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../src/server/app.js";
+import { LOCAL_DUCKDB_ID } from "../src/shared/local-duckdb.js";
+import type { ResultSet } from "../src/shared/types.js";
 import {
   createResultVisualTable,
   type VisualTableSpec,
@@ -167,6 +169,113 @@ it("persists table definitions and edits through board save and project reopenin
   });
   expect(calculation.statusCode, calculation.body).toBe(200);
   expect(Number(calculation.json().summaries.amount)).toBe(41000);
+});
+it("keeps saved DuckDB aggregate columns editable as legacy text after reopening", async () => {
+  const source = {
+    connectionId: LOCAL_DUCKDB_ID,
+    sql: `SELECT SUM(n) AS exact, COUNT(*) AS quantity
+          FROM (VALUES (1, 9007199254740992::BIGINT), (1, 1::BIGINT),
+                       (2, 20::BIGINT)) AS items(g, n)
+          GROUP BY g ORDER BY g`,
+  };
+  const started = (await request("POST", "/api/query-runs", source)).json();
+  let run = started;
+  await expect
+    .poll(async () => {
+      run = (await request("GET", `/api/query-runs/${started.id}`)).json();
+      return run.status;
+    })
+    .toBe("completed");
+  const result: ResultSet = (
+    await request("GET", `/api/result-sets/${run.resultSetId}`)
+  ).json();
+  const [exact, quantity] = result.columns;
+  expect([exact.type, quantity.type]).toEqual(["HUGEINT", "BIGINT"]);
+  const numeric = createResultVisualTable(result);
+  expect(numeric.columns.map((column) => column.type)).toEqual([
+    "number",
+    "number",
+  ]);
+  const legacy: VisualTableSpec = {
+    ...numeric,
+    columns: [
+      { ...numeric.columns[0], type: "text" },
+      numeric.columns[1],
+      {
+        id: "label",
+        name: "label",
+        type: "text",
+        formula: "concat('sum: ', exact)",
+      },
+    ],
+    edits: [{ rowId: `${result.id}:1`, columnId: exact.id, value: "pending" }],
+  };
+  const created = await request("POST", "/api/boards", { name: "Legacy totals" });
+  expect(created.statusCode, created.body).toBe(201);
+  const board = created.json();
+  const saved = await request("PATCH", `/api/boards/${board.id}`, {
+    baseRevision: board.revision,
+    document: {
+      schemaVersion: 1,
+      edges: [],
+      nodes: [
+        {
+          id: "aggregate-node",
+          type: "artifact",
+          position: { x: 0, y: 0 },
+          data: {
+            kind: "result",
+            title: "SQL",
+            source: result.source,
+            resultSetId: result.id,
+            visualTable: legacy,
+          },
+        },
+      ],
+    },
+  });
+  expect(saved.statusCode, saved.body).toBe(200);
+  await app.close();
+  cookie = "";
+  csrf = "";
+  await open();
+  const restored = await request("GET", `/api/boards/${board.id}`);
+  expect(restored.statusCode, restored.body).toBe(200);
+  const restoredTable = restored.json().document.nodes[0].data.visualTable;
+  expect(restoredTable).toEqual(legacy);
+  const evaluated = await request("POST", "/api/visual-table/evaluate", {
+    table: restoredTable,
+  });
+  expect(evaluated.statusCode, evaluated.body).toBe(200);
+  expect(
+    evaluated.json().rows.map((row: { values: Record<string, unknown> }) => [
+      row.values[exact.id],
+      row.values.label,
+    ]),
+  ).toEqual([
+    ["9007199254740993", "sum: 9007199254740993"],
+    ["pending", "sum: pending"],
+  ]);
+
+  const newer = await request("POST", "/api/visual-table/evaluate", {
+    table: numeric,
+    rangeColumns: [exact.id],
+  });
+  expect(newer.statusCode, newer.body).toBe(200);
+  expect(newer.json().ranges[exact.id]).toEqual({
+    min: "20",
+    max: "9007199254740993",
+  });
+
+  for (const [index, type] of [[0, "boolean"], [1, "text"]] as const) {
+    const changed = structuredClone(numeric);
+    changed.columns[index].type = type;
+    const rejected = await request("POST", "/api/visual-table/evaluate", {
+      table: changed,
+    });
+    expect(rejected.statusCode, rejected.body).toBe(422);
+    expect(rejected.json().error).toMatch(/Тип исходного столбца нельзя менять/);
+  }
 });
 it("opens a legacy table on the snapshot its edits belong to and preserves it independently", async () => {
   const connection = (

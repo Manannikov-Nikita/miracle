@@ -1,11 +1,92 @@
 import { describe, expect, it } from "vitest";
 import type { BoardNode } from "../src/shared/types";
 import {
+  limitTableResize,
   snapResizedNode,
+  tableResizeMaximum,
   type ResizeSides,
 } from "../src/client/board/resize-snapping";
 
 const slideFrame = { x: 0, y: 0, right: 1600, bottom: 900 };
+
+describe("table resize bounds", () => {
+  const start = { x: 100, y: 150, width: 360, height: 220 };
+
+  it("holds the right and bottom edges while clamping two moving edges", () => {
+    const raw = { x: 40, y: 60, width: 420, height: 310 };
+    const limited = limitTableResize(
+      raw,
+      start,
+      { left: true, top: true },
+      { width: 400, height: 280 },
+    );
+    expect(limited.rectangle).toEqual({ x: 60, y: 90, width: 400, height: 280 });
+    expect(limited.snapSides.left).toBeFalsy();
+    expect(limited.snapSides.top).toBeFalsy();
+  });
+
+  it("preserves an existing oversized width when only the height changes", () => {
+    const raw = { ...start, height: 320 };
+    const limited = limitTableResize(
+      raw,
+      start,
+      { right: true, bottom: true },
+      { width: 300, height: 280 },
+    );
+    expect(limited.rectangle).toEqual({
+      x: 100,
+      y: 150,
+      width: 360,
+      height: 280,
+    });
+    expect(limited.snapSides.right).toBeFalsy();
+  });
+
+  it("continues snapping the height while width is past its cap", () => {
+    const raw = { ...start, width: 450, height: 250 };
+    const limited = limitTableResize(
+      raw,
+      start,
+      { right: true, bottom: true },
+      { width: 400, height: 280 },
+    );
+    expect(limited.rectangle).toEqual({
+      x: 100,
+      y: 150,
+      width: 400,
+      height: 250,
+    });
+    expect(limited.snapSides.right).toBeFalsy();
+    expect(limited.snapSides.bottom).toBe(true);
+  });
+
+  it("keeps the active edge at the minimum when the size is unavailable", () => {
+    const limited = limitTableResize(
+      { ...start, x: 370, width: 90 },
+      start,
+      { left: true },
+      tableResizeMaximum(),
+    );
+    expect(limited.rectangle).toEqual({
+      x: 180,
+      y: 150,
+      width: 280,
+      height: 220,
+    });
+  });
+
+  it("allows measured limits below the default minimum and caps huge tables", () => {
+    const maximum = tableResizeMaximum({ width: 30_000, height: 130 });
+    expect(maximum).toEqual({ width: 10_000, height: 130 });
+    const limited = limitTableResize(
+      { ...start, height: 100 },
+      start,
+      { bottom: true },
+      maximum,
+    );
+    expect(limited.rectangle.height).toBe(130);
+  });
+});
 
 describe("slide edge resize snapping", () => {
   it("snaps small shapes while preserving their 40-unit minimum", () => {
@@ -379,6 +460,51 @@ describe("board resize snapping", () => {
     expect(
       snapResizedNode(nodes, "a", { right: true, bottom: true }, 1),
     ).toEqual({ nodes, guides: [] });
+  });
+
+  it("uses the nearest legal snap independently on each axis of a table", () => {
+    const table = node("table", 100, 100, 399, 299, "table");
+    const result = snapResizedNode(
+      [
+        table,
+        node("past-right", 500, 900),
+        node("inside-right", 495, 900),
+        node("past-bottom", 900, 400),
+        node("inside-bottom", 900, 395),
+      ],
+      table.id,
+      { right: true, bottom: true },
+      1,
+      undefined,
+      undefined,
+      { width: 399, height: 299 },
+    );
+    expect(result.nodes[0]).toMatchObject({
+      position: { x: 100, y: 100 },
+      width: 395,
+      height: 295,
+    });
+    expect(result.guides.map(({ coordinate }) => coordinate)).toEqual([
+      495, 395,
+    ]);
+  });
+
+  it("allows a guide at the exact fit of a table smaller than its default minimum", () => {
+    const table = node("table", 100, 100, 190, 130, "table");
+    const nodes = [table, node("aligned", 290, 230)];
+    const result = snapResizedNode(
+      nodes,
+      table.id,
+      { right: true, bottom: true },
+      1,
+      undefined,
+      undefined,
+      { width: 190, height: 130 },
+    );
+    expect(result.nodes).toBe(nodes);
+    expect(result.guides.map(({ coordinate }) => coordinate)).toEqual([
+      290, 230,
+    ]);
   });
 
   it("uses only the active edge rather than the node center or fixed opposite edge", () => {

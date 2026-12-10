@@ -15,7 +15,7 @@ import {
   ProjectSyncContext,
 } from "../src/client/agents/ProjectSync";
 import { DEFAULT_PRESENTATION_GRID } from "../src/shared/presentation";
-import { slideTextEditEvent } from "../src/client/board/slide-text-edit";
+import { canvasTextEditEvent } from "../src/client/board/canvas-text-edit";
 import { saveAutosaveInterval } from "../src/client/autosave-preferences";
 import BoardWorkspace from "../src/client/board/BoardWorkspace";
 import { findSearchMatch } from "../src/shared/workspace-search";
@@ -302,6 +302,7 @@ describe("presentation workspace routing", () => {
     {
       label: "Добавить текст",
       kind: "text",
+      width: 360,
       height: 120,
       x: 350,
       boardKind: "board",
@@ -310,6 +311,7 @@ describe("presentation workspace routing", () => {
     {
       label: "Добавить таблицу",
       kind: "table",
+      width: 760,
       height: 420,
       x: 350,
       boardKind: "board",
@@ -318,7 +320,8 @@ describe("presentation workspace routing", () => {
     {
       label: "Добавить заметку",
       kind: "note",
-      height: 260,
+      width: 300,
+      height: 300,
       x: 750,
       boardKind: "presentation",
       centerX: 250,
@@ -326,6 +329,7 @@ describe("presentation workspace routing", () => {
     {
       label: "Добавить Markdown",
       kind: "markdown",
+      width: 360,
       height: 260,
       x: 750,
       boardKind: "presentation",
@@ -333,7 +337,7 @@ describe("presentation workspace routing", () => {
     },
   ])(
     "drags the $kind tool once into the $boardKind canvas at the release point",
-    async ({ label, kind, height, x, boardKind, centerX }) => {
+    async ({ label, kind, width, height, x, boardKind, centerX }) => {
       const tool = boardTool(label);
       const target = boardKind === "board" ? board : deck;
       const source = boardKind === "board" ? deck : board;
@@ -355,6 +359,13 @@ describe("presentation workspace routing", () => {
         expect(preview).not.toBeNull();
         expect(preview?.style.left).toBe(`${x}px`);
         expect(preview?.style.top).toBe("225px");
+        expect(preview?.style.width).toBe(`${width}px`);
+        expect(preview?.style.height).toBe(`${height}px`);
+        if (kind === "note") {
+          const editor = preview!.querySelector("textarea")!;
+          expect(editor.value).toBe("");
+          expect(editor.placeholder).toBe("");
+        }
         expect(
           preview?.querySelector(`.board-artifact-${kind}`),
         ).not.toBeNull();
@@ -378,7 +389,6 @@ describe("presentation workspace routing", () => {
           (node) => !originalIds.has(node.id),
         );
         expect(added).toHaveLength(1);
-        const width = kind === "table" ? 760 : 360;
         expect(added[0]).toMatchObject({
           width,
           height,
@@ -393,6 +403,7 @@ describe("presentation workspace routing", () => {
           boardKind === "board" ? ["first-note", "second-note"] : ["source"],
         );
         if (kind === "note") {
+          expect(added[0].data.text).toBe("");
           expect(document.activeElement).toBe(targetPane);
           await render("presentation");
           await act(async () => {
@@ -1728,9 +1739,9 @@ describe("presentation workspace routing", () => {
     const card = document.createElement("article");
     card.className = "board-artifact-selected";
     const entry = card.appendChild(document.createElement("div"));
-    entry.dataset.slideText = "true";
+    entry.dataset.editableText = "true";
     const startEditing = vi.fn();
-    entry.addEventListener(slideTextEditEvent, startEditing);
+    entry.addEventListener(canvasTextEditEvent, startEditing);
     workspace.querySelector(".board-canvas")!.append(card);
     workspace.focus();
     const key = () => new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });

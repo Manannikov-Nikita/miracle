@@ -12,6 +12,8 @@ export const CHART_METRIC_LIMIT = 20;
 export const CHART_POINT_LIMIT = 5000;
 export const HISTOGRAM_BIN_LIMIT = 100;
 export const CHART_MARK_RULE_LIMIT = 32;
+export const MAX_PALETTE_COLORS = 64;
+export const MAX_PALETTE_NAME_LENGTH = 80;
 export const unfinishedPeriodRule: ChartMarkRule = {
   when: { field: "position", op: "last" },
   style: {
@@ -80,7 +82,10 @@ const histogramStackedPalette = {
   colors: [chart2, chart1, chart3, ...otherBlues],
 };
 
-type PaletteSpec = Pick<ChartSpec, "palette" | "series" | "stacked"> & {
+type PaletteSpec = Pick<
+  ChartSpec,
+  "palette" | "customPalette" | "series" | "stacked"
+> & {
   kind?: ChartKind;
 };
 
@@ -94,6 +99,7 @@ export function chartSeriesColorKey(
 }
 
 export function chartPalette(spec: PaletteSpec) {
+  if (spec.customPalette?.colors.length) return spec.customPalette;
   const palette =
     CHART_PALETTES.find((palette) => palette.id === spec.palette) ??
     CHART_PALETTES[0];
