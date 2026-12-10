@@ -3,9 +3,16 @@ import {
   Notebook,
   SquaresFour,
   Presentation,
+  Lifebuoy,
   X,
 } from "@phosphor-icons/react";
-import { useState, useSyncExternalStore, type ComponentProps, type DragEventHandler } from "react";
+import {
+  useState,
+  useSyncExternalStore,
+  type ComponentProps,
+  type DragEventHandler,
+  type MouseEventHandler,
+} from "react";
 import { useCanvasWorkspace, type CanvasTabSaveState } from "../canvas-workspace";
 import type { AgentEntityWork } from "../../shared/agent-work";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
@@ -37,11 +44,29 @@ export function WorkspaceFileTab({
   onSaveCanvas?: () => void;
   work?: AgentEntityWork;
   onSelect: () => void;
-  onClose: () => void;
+  onClose: MouseEventHandler<HTMLButtonElement>;
   onDragStart: DragEventHandler<HTMLButtonElement>;
 }) {
   const documentObject = canvasKind === "presentation" ? "презентацию" : "доску";
   const documentGenitive = canvasKind === "presentation" ? "презентации" : "доски";
+  const saveStatus = {
+    dirty: {
+      label: `Сохранить ${documentObject} «${name}»`,
+      title: "Есть несохранённые изменения. Сохранить",
+    },
+    saving: {
+      label: `Сохранение ${documentGenitive} «${name}»`,
+      title: "Сохранение…",
+    },
+    conflict: {
+      label: `Конфликт версий ${documentGenitive} «${name}»`,
+      title: "Конфликт версий",
+    },
+    recovery: {
+      label: `Локальный черновик ${documentGenitive} «${name}»`,
+      title: "Документ удалён. Доступен локальный черновик",
+    },
+  };
   const Icon =
     canvasKind === "board"
       ? SquaresFour
@@ -75,13 +100,15 @@ export function WorkspaceFileTab({
           type="button"
           className="board-tab-save"
           data-save-state={canvasSaveState}
-          aria-label={canvasSaveState === "dirty" ? `Сохранить ${documentObject} «${name}»` :
-            canvasSaveState === "saving" ? `Сохранение ${documentGenitive} «${name}»` : `Конфликт версий ${documentGenitive} «${name}»`}
-          title={canvasSaveState === "dirty" ? "Есть несохранённые изменения. Сохранить" :
-            canvasSaveState === "saving" ? "Сохранение…" : "Конфликт версий"}
+          aria-label={saveStatus[canvasSaveState].label}
+          title={saveStatus[canvasSaveState].title}
           disabled={canvasSaveState !== "dirty"}
           onClick={onSaveCanvas}
-        ><i className="unsaved-dot" /></button>
+        >
+          {canvasSaveState === "recovery"
+            ? <Lifebuoy size={13} aria-hidden />
+            : <i className="unsaved-dot" />}
+        </button>
       )}
       <IconButton
         data-close-tab
@@ -103,10 +130,11 @@ export function WorkspaceCanvasTab({
   onClose,
   onError,
   ...props
-}: Omit<ComponentProps<typeof WorkspaceFileTab>, "dirty" | "canvasSaveState" | "onSaveCanvas"> & {
+}: Omit<ComponentProps<typeof WorkspaceFileTab>, "dirty" | "canvasSaveState" | "onSaveCanvas" | "onClose"> & {
   boardId: string;
   canvasKind: "board" | "presentation";
   onError: (message: string) => void;
+  onClose: () => void;
 }) {
   const registry = useCanvasWorkspace();
   const state = useSyncExternalStore(
@@ -115,12 +143,12 @@ export function WorkspaceCanvasTab({
     () => "clean" as const,
   );
   const [saving, setSaving] = useState(false);
-  async function close() {
+  async function close(trigger: HTMLButtonElement) {
     if (saving || !registry) return;
     setSaving(true);
     try {
-      await registry.flushDocument(canvasKind, boardId);
-      onClose();
+      if (await registry.flushDocument(canvasKind, boardId)) onClose();
+      else registry.getCanvas(canvasKind, boardId)?.requestRecoveryClose?.(trigger);
     } catch (error) {
       onError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -139,7 +167,7 @@ export function WorkspaceCanvasTab({
         );
       }}
       busy={saving}
-      onClose={() => void close()}
+      onClose={(event) => void close(event.currentTarget)}
     />
   );
 }

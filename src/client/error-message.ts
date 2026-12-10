@@ -60,6 +60,11 @@ export function describeError(
       "Укажите совместимый CLI в команде профиля или исправьте настройку из подробностей ошибки. Версия CLI должна поддерживать параметры config.toml.",
     );
 
+  if (code === "INSTANCE_RESTARTED" || /^Miracle перезапустился\./.test(message))
+    return result(
+      "Miracle перезапустился.",
+      "Проверьте результат действия и при необходимости повторите его.",
+    );
   if (
     code === "INSTANCE_CHANGED" ||
     /новый экземпляр Miracle|экземпляр проекта изменился/i.test(message)

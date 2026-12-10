@@ -8,7 +8,7 @@ import {
 } from "react";
 import type { AgentNotebookReference, AgentTargetContext, ProjectEvent } from "../../shared/agents";
 import type { AgentWorkSnapshot } from "../../shared/agent-work";
-import { api, openEventStream } from "../api";
+import { api, localInstanceRestarted, openEventStream } from "../api";
 import { parseEventFrames } from "./events";
 export type OpenEditorTab = {
   id: string;
@@ -52,6 +52,9 @@ export class ProjectSync {
   }
   async hydrateWork() {
     this.receiveWorkSnapshot(await this.loadWork());
+  }
+  resetWorkRevision() {
+    this.work = { ...this.work, revision: -1 };
   }
   private surfaces = new Map<string, Surface>();
   private listeners = new Set<(event: ProjectEvent) => void>();
@@ -209,26 +212,40 @@ export function ProjectSyncProvider({
   const [connected, setConnected] = useState(true);
   useEffect(() => {
     if (reloadRequired) return;
-    const controller = new AbortController();
+    let active = true;
+    let stream: AbortController | undefined;
     // The initial UI reads current state after opening the session. Replaying
     // older editor updates here would briefly reopen already closed documents.
-    let cursor = initialEventCursor,
-      timer: ReturnType<typeof setTimeout> | undefined;
+    let cursor = initialEventCursor;
     let startupWork: Promise<boolean> | undefined = sync.hydrateWork().then(() => true, () => false);
+    const restarted = (event: Event) => {
+      const eventCursor = (event as CustomEvent<number>).detail;
+      // Events are persisted in the workspace. Keep unseen events across the
+      // restart and recover if the server has pruned its whole event log.
+      if (Number.isSafeInteger(eventCursor)) cursor = Math.min(cursor, eventCursor);
+      startupWork = undefined;
+      sync.resetWorkRevision();
+      stream?.abort();
+    };
+    window.addEventListener(localInstanceRestarted, restarted);
     const reconnect = async () => {
-      while (!controller.signal.aborted) {
+      while (active) {
+        stream = new AbortController();
+        const { signal } = stream;
         let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
         try {
-          const response = await openEventStream(cursor, controller.signal);
+          const response = await openEventStream(cursor, signal);
           reader = response.body?.getReader();
+          signal.throwIfAborted();
           if (!reader) throw new Error("Поток событий недоступен");
           setConnected(true);
           sync.rehydrate(startupWork);
           startupWork = undefined;
           let buffer = "";
           const decoder = new TextDecoder();
-          while (!controller.signal.aborted) {
+          while (!signal.aborted) {
             const { value, done } = await reader.read();
+            signal.throwIfAborted();
             if (done) throw new Error("Связь прервалась");
             buffer += decoder.decode(value, { stream: true });
             const parsed = parseEventFrames(buffer, cursor);
@@ -237,32 +254,34 @@ export function ProjectSyncProvider({
             for (const event of parsed.events) sync.emit(event);
           }
         } catch {
-          if (controller.signal.aborted) return;
-          setConnected(false);
+          if (!signal.aborted) setConnected(false);
         } finally {
           await reader?.cancel().catch(() => {});
         }
+        if (signal.aborted) continue;
         await new Promise<void>((resolve) => {
-          const abort = () => resolve();
-          timer = setTimeout(() => {
-            controller.signal.removeEventListener("abort", abort);
+          const resume = () => {
+            clearTimeout(timer);
+            signal.removeEventListener("abort", resume);
             resolve();
-          }, 1500);
-          controller.signal.addEventListener("abort", abort, { once: true });
+          };
+          const timer = setTimeout(resume, 1500);
+          signal.addEventListener("abort", resume, { once: true });
         });
       }
     };
     void reconnect();
     return () => {
-      controller.abort();
-      clearTimeout(timer);
+      active = false;
+      stream?.abort();
+      window.removeEventListener(localInstanceRestarted, restarted);
     };
   }, [sync, reloadRequired, initialEventCursor]);
   return (
     <Context.Provider value={sync}>
       {!connected && !reloadRequired && (
         <div className="project-connection-status" role="status">
-          Переподключаемся к проекту… Черновики сохранены в браузере.
+          Переподключаемся к проекту…
         </div>
       )}
       {children}

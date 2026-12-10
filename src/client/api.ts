@@ -24,20 +24,24 @@ export interface LocalSession {
   workspaceId: string;
   csrfToken: string;
   instanceId?: string;
+  workspaceBinding?: string;
 }
+export const localInstanceRestarted = "miracle:instance-restarted";
 let sessionRefresh: Promise<LocalSession> | undefined;
-let workspaceId: string | undefined;
-let instanceId: string | undefined;
+let localSession: LocalSession | undefined;
+let instanceVersion = 0;
 let workspaceChanged: ApiRequestError | undefined;
-function isBindingCode(
-  code: unknown,
-): code is "WORKSPACE_CHANGED" | "INSTANCE_CHANGED" {
-  return code === "WORKSPACE_CHANGED" || code === "INSTANCE_CHANGED";
+function instanceRestarted() {
+  return new ApiRequestError(
+    "Miracle перезапустился. Проверьте результат действия и при необходимости повторите его.",
+    503,
+    "INSTANCE_RESTARTED",
+  );
 }
 export function requiresSessionReload(
   error: unknown,
 ): error is ApiRequestError {
-  return error instanceof ApiRequestError && isBindingCode(error.code);
+  return error === workspaceChanged && workspaceChanged !== undefined;
 }
 function changedWorkspace(
   code: "WORKSPACE_CHANGED" | "INSTANCE_CHANGED",
@@ -59,19 +63,44 @@ function changedWorkspace(
   }
   return workspaceChanged;
 }
+function assertCurrentInstance(version: number) {
+  if (workspaceChanged) throw workspaceChanged;
+  if (version !== instanceVersion) throw instanceRestarted();
+}
 export function openLocalSession(): Promise<LocalSession> {
   if (workspaceChanged) return Promise.reject(workspaceChanged);
   if (!sessionRefresh) {
     sessionRefresh = request<LocalSession>("/api/session", {})
       .then((session) => {
-        if (workspaceId && session.workspaceId !== workspaceId)
-          throw changedWorkspace("WORKSPACE_CHANGED");
-        if (instanceId && session.instanceId !== instanceId)
-          throw changedWorkspace("INSTANCE_CHANGED");
         if (workspaceChanged) throw workspaceChanged;
-        workspaceId = session.workspaceId;
-        instanceId = session.instanceId;
+        if (
+          typeof session?.workspaceId !== "string" ||
+          !session.workspaceId ||
+          typeof session.csrfToken !== "string"
+        )
+          throw new ApiRequestError("Не удалось подтвердить сессию Miracle", 502);
+        const previous = localSession;
+        if (
+          previous &&
+          (session.workspaceId !== previous.workspaceId ||
+            (previous.workspaceBinding && session.workspaceBinding &&
+              previous.workspaceBinding !== session.workspaceBinding))
+        )
+          throw changedWorkspace("WORKSPACE_CHANGED");
+        const restarted = previous && session.instanceId !== previous.instanceId;
+        if (
+          (previous?.workspaceBinding && !session.workspaceBinding) ||
+          (restarted && (!previous.workspaceBinding || !session.instanceId))
+        )
+          throw changedWorkspace("INSTANCE_CHANGED");
+        localSession = session;
         setCsrfToken(session.csrfToken);
+        if (restarted) {
+          instanceVersion++;
+          window.dispatchEvent(
+            new CustomEvent(localInstanceRestarted, { detail: session.eventCursor }),
+          );
+        }
         return session;
       })
       .finally(() => {
@@ -81,69 +110,99 @@ export function openLocalSession(): Promise<LocalSession> {
   return sessionRefresh;
 }
 type ApiOptions = RequestInit & { onEventCursor?: (cursor: number) => void };
-async function request<T>(path: string, { onEventCursor, ...options }: ApiOptions): Promise<T> {
-  // A different data directory may reuse the same origin. Keep this tab bound
-  // to its original workspace until reload, including after a failed refresh.
-  if (workspaceChanged) throw workspaceChanged;
-  const headers = new Headers(options.headers);
+function fetchBound(path: string, options: RequestInit, headers: Headers) {
   const endpoint = path.split("?")[0];
   if (
-    workspaceId &&
+    localSession &&
     !["/api/session", "/api/health", "/api/local/control"].includes(endpoint)
-  )
-    headers.set("X-Miracle-Workspace", workspaceId);
-  if (instanceId && endpoint !== "/api/session")
-    headers.set("X-Miracle-Instance", instanceId);
-  if (options.body && !(options.body instanceof FormData))
-    headers.set("Content-Type", "application/json");
-  if (options.method && !["GET", "HEAD"].includes(options.method.toUpperCase()))
-    headers.set("X-CSRF-Token", csrf);
-  const response = await fetch(path, {
+  ) {
+    headers.set("X-Miracle-Workspace", localSession.workspaceId);
+    if (localSession.workspaceBinding)
+      headers.set("X-Miracle-Workspace-Binding", localSession.workspaceBinding);
+  }
+  if (localSession?.instanceId && endpoint !== "/api/session")
+    headers.set("X-Miracle-Instance", localSession.instanceId);
+  return fetch(path, {
     ...options,
     headers,
     credentials: "same-origin",
   });
+}
+function responseError(
+  response: Response,
+  data: { error?: string; code?: string; details?: unknown } | null | undefined,
+  fallback: string,
+): ApiRequestError {
+  if (response.status === 409 && data?.code === "WORKSPACE_CHANGED")
+    return changedWorkspace("WORKSPACE_CHANGED");
+  return new ApiRequestError(
+    data?.error || fallback,
+    response.status,
+    data?.code,
+    typeof data?.details === "string" ? data.details : undefined,
+  );
+}
+function isRead(method?: string) {
+  return !method || ["GET", "HEAD"].includes(method.toUpperCase());
+}
+async function request<T>(
+  path: string,
+  { onEventCursor, ...options }: ApiOptions,
+): Promise<T> {
+  const version = instanceVersion;
+  assertCurrentInstance(version);
+  const headers = new Headers(options.headers);
+  if (options.body && !(options.body instanceof FormData))
+    headers.set("Content-Type", "application/json");
+  if (!isRead(options.method)) headers.set("X-CSRF-Token", csrf);
+  const response = await fetchBound(path, options, headers);
   const data =
     response.status === 204
       ? undefined
       : await response
           .json()
           .catch(() => ({ error: "Сервер вернул некорректный ответ" }));
-  if (response.status === 409 && isBindingCode(data?.code))
-    throw changedWorkspace(data.code);
+  assertCurrentInstance(version);
   if (!response.ok)
-    throw new ApiRequestError(
-      data?.error || `Ошибка ${response.status}`,
-      response.status,
-      data?.code,
-      typeof data?.details === "string" ? data.details : undefined,
-    );
+    throw responseError(response, data, `Ошибка ${response.status}`);
   if (onEventCursor) {
     const header = response.headers.get("X-Miracle-Event-Cursor");
     if (header !== null && /^\d+$/.test(header)) onEventCursor(Number(header));
   }
   return data as T;
 }
+function staleInstance(error: unknown): error is ApiRequestError {
+  return (
+    error instanceof ApiRequestError &&
+    ((error.status === 409 && error.code === "INSTANCE_CHANGED") ||
+      error.code === "INSTANCE_RESTARTED")
+  );
+}
 export async function api<T>(
   path: string,
   options: ApiOptions = {},
 ): Promise<T> {
+  const version = instanceVersion;
   try {
     return await request<T>(path, options);
   } catch (error) {
-    // Only these explicit pre-execution session rejections permit a replay.
-    // Generic 403s and network failures may not safely be retried.
+    // A write can be replayed after an explicit session rejection on the
+    // same instance. A new process must reconcile the write with fresh state.
     if (
+      workspaceChanged ||
       !(error instanceof ApiRequestError) ||
       !(
         error.status === 401 ||
-        (error.status === 403 && error.code === "LOCAL_SESSION_STALE")
+        (error.status === 403 && error.code === "LOCAL_SESSION_STALE") ||
+        staleInstance(error)
       ) ||
       path === "/api/session"
     )
       throw error;
-    await openLocalSession();
+    if (version === instanceVersion) await openLocalSession();
     options.signal?.throwIfAborted();
+    if (!isRead(options.method) && (version !== instanceVersion || staleInstance(error)))
+      throw instanceRestarted();
     return request<T>(path, options);
   }
 }
@@ -204,32 +263,58 @@ export async function openEventStream(
   after: number,
   signal: AbortSignal,
 ): Promise<Response> {
-  const read = () => {
-    if (workspaceChanged) throw workspaceChanged;
-    const headers = new Headers({ Accept: "text/event-stream" });
-    if (workspaceId) headers.set("X-Miracle-Workspace", workspaceId);
-    if (instanceId) headers.set("X-Miracle-Instance", instanceId);
-    return fetch(`/api/events?after=${after}`, {
-      headers,
-      signal,
-      credentials: "same-origin",
-    });
-  };
-  let response = await read();
-  if (response.status === 401 || response.status === 403) {
-    await openLocalSession();
+  const read = async (cursor: number) => {
+    const version = instanceVersion;
+    assertCurrentInstance(version);
     signal.throwIfAborted();
-    response = await read();
-  }
-  if (!response.ok) {
-    const data = await response.json().catch(() => ({}));
-    if (response.status === 409 && isBindingCode(data.code))
-      throw changedWorkspace(data.code);
-    throw new ApiRequestError(
-      data.error || "Не удалось подключиться к событиям проекта",
-      response.status,
-      data.code,
+    const response = await fetchBound(
+      `/api/events?after=${cursor}`,
+      { signal },
+      new Headers({ Accept: "text/event-stream" }),
     );
+    if (!response.ok) {
+      const data = await response.json().catch(() => undefined);
+      assertCurrentInstance(version);
+      throw responseError(
+        response,
+        data,
+        "Не удалось подключиться к событиям проекта",
+      );
+    }
+    if (signal.aborted || workspaceChanged || version !== instanceVersion) {
+      void response.body?.cancel().catch(() => {});
+      signal.throwIfAborted();
+      assertCurrentInstance(version);
+    }
+    return response;
+  };
+  const version = instanceVersion;
+  try {
+    return await read(after);
+  } catch (error) {
+    if (
+      workspaceChanged ||
+      !(error instanceof ApiRequestError) ||
+      !(error.status === 401 || error.status === 403 || staleInstance(error))
+    )
+      throw error;
+    signal.throwIfAborted();
+    if (version === instanceVersion) await openLocalSession();
+    signal.throwIfAborted();
+    const retryVersion = instanceVersion;
+    const cursor = retryVersion === version
+      ? after
+      : Math.min(after, localSession?.eventCursor ?? after);
+    try {
+      return await read(cursor);
+    } catch (retryError) {
+      if (
+        !workspaceChanged &&
+        retryVersion === instanceVersion &&
+        staleInstance(retryError)
+      )
+        await openLocalSession();
+      throw retryError;
+    }
   }
-  return response;
 }

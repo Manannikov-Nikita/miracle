@@ -368,25 +368,32 @@ describe("personal local workspace", () => {
     },
   );
 
-  it("stops reconnecting and lets a user reload the stale tab after an instance change", async () => {
+  it.each([
+    ["WORKSPACE_CHANGED", "Сервер открыл другую рабочую область."],
+    ["INSTANCE_CHANGED", "По этому адресу работает новый экземпляр Miracle."],
+  ])("offers a separate tab and a reload after %s while retaining the original drafts", async (code, message) => {
     await open();
     const reload = vi.fn();
-    vi.stubGlobal("location", { reload });
+    vi.stubGlobal("location", { reload, href: "http://localhost:5178/" });
     localStorage.setItem(
       "miracle:sql-tabs:personal-workspace",
       "unsaved draft",
     );
-    fetcher.mockResolvedValue(response({ code: "INSTANCE_CHANGED" }, 409));
+    fetcher.mockImplementation(async (path: string) =>
+      path === "/api/session"
+        ? response({ workspaceId: "personal-workspace", instanceId: "unknown", csrfToken: "csrf-unknown" })
+        : response({ code }, 409),
+    );
     await act(async () => {
       await expect(api("/api/queries")).rejects.toMatchObject({
-        code: "INSTANCE_CHANGED",
+        code,
       });
     });
-    expect(container.textContent).toContain(
-      "По этому адресу работает новый экземпляр Miracle.",
-    );
-    expect(container.textContent).not.toContain("другую рабочую область");
+    expect(container.textContent).toContain(message);
     expect(container.textContent).not.toContain("Переподключаемся к проекту");
+    const newTab = container.querySelector<HTMLAnchorElement>('a[target="_blank"]');
+    expect(newTab?.href).toBe("http://localhost:5178/");
+    expect(newTab?.rel).toBe("noopener");
     const button = [...container.querySelectorAll("button")].find(
       (b) => b.textContent === "Перезагрузить страницу",
     )!;
@@ -394,13 +401,89 @@ describe("personal local workspace", () => {
     const callsBefore = fetcher.mock.calls.length;
     await expect(
       api("/api/queries", { method: "POST", body: "{}" }),
-    ).rejects.toMatchObject({ code: "INSTANCE_CHANGED" });
+    ).rejects.toMatchObject({ code });
     expect(fetcher).toHaveBeenCalledTimes(callsBefore);
     await act(async () => button.click());
     expect(reload).toHaveBeenCalledOnce();
     expect(localStorage.getItem("miracle:sql-tabs:personal-workspace")).toBe(
       "unsaved draft",
     );
+  });
+  it("restarts the event stream and retains the open workspace and drafts when Miracle restarts", async () => {
+    let instance = "before";
+    const streamPaths: string[] = [];
+    let oldSignal: AbortSignal | undefined;
+    let newSignal: AbortSignal | undefined;
+    const heldStream = (signal?: AbortSignal | null) => new Response(new ReadableStream({
+      start(controller) {
+        signal?.addEventListener("abort", () => controller.close(), { once: true });
+      },
+    }));
+    fetcher.mockImplementation(async (path: string, options: RequestInit = {}) => {
+      if (path === "/api/session") return response({
+        workspaceId: "personal-workspace", workspaceBinding: "db-a", instanceId: instance,
+        csrfToken: `csrf-${instance}`, eventCursor: instance === "before" ? 40 : 35,
+      });
+      const headers = new Headers(options.headers);
+      if (headers.get("X-Miracle-Instance") !== instance)
+        return response({ code: "LOCAL_SESSION_EXPIRED" }, 401);
+      if (path.startsWith("/api/events?")) {
+        streamPaths.push(path);
+        if (instance === "before") oldSignal = options.signal ?? undefined;
+        else newSignal = options.signal ?? undefined;
+        return heldStream(options.signal);
+      }
+      if (path === "/api/agent-work") return response({ revision: 1, locks: [] });
+      return response([]);
+    });
+    await open();
+    const nav = container.querySelector('nav[aria-label="Рабочая область"]');
+    expect(nav).not.toBeNull();
+    localStorage.setItem("miracle:sql-tabs:personal-workspace", "unsaved draft");
+    instance = "after";
+    await act(async () => {
+      await expect(api("/api/queries")).resolves.toEqual([]);
+    });
+    expect(streamPaths).toEqual(["/api/events?after=40", "/api/events?after=35"]);
+    expect(oldSignal?.aborted).toBe(true);
+    expect(newSignal?.aborted).toBe(false);
+    expect(container.querySelector('nav[aria-label="Рабочая область"]')).toBe(nav);
+    expect(container.textContent).not.toContain("Перезагрузите страницу");
+    expect(localStorage.getItem("miracle:sql-tabs:personal-workspace")).toBe("unsaved draft");
+  });
+  it("keeps browser drafts in the original workspace when a copy shares its UUID", async () => {
+    let workspaceBinding = "db-a";
+    const fetchWorkspace = async (path: string, options: RequestInit = {}) => {
+      if (path === "/api/session") return response({
+        workspaceId: "personal-workspace", workspaceBinding, instanceId: workspaceBinding,
+        csrfToken: `csrf-${workspaceBinding}`, eventCursor: 40,
+      });
+      const headers = new Headers(options.headers);
+      if (headers.get("X-Miracle-Instance") !== workspaceBinding)
+        return response({ code: "INSTANCE_CHANGED" }, 409);
+      if (path === "/api/agent-work") return response({ revision: 1, locks: [] });
+      return response([]);
+    };
+    fetcher.mockImplementation(fetchWorkspace);
+    const originalView = "miracle:view:personal-workspace";
+    const originalDraft = "miracle:sql-tabs:personal-workspace";
+    localStorage.setItem(originalDraft, "original workspace draft");
+    await open();
+    const firstView = localStorage.getItem(originalView);
+    expect(firstView).not.toBeNull();
+    workspaceBinding = "db-copy";
+    await act(async () => {
+      await expect(api("/api/queries")).rejects.toMatchObject({ code: "WORKSPACE_CHANGED" });
+    });
+    await act(async () => root?.unmount());
+    root = createRoot(container);
+    vi.resetModules();
+    ({ default: App } = await import("../src/client/App"));
+    await open();
+    expect(container.querySelector('nav[aria-label="Рабочая область"]')).not.toBeNull();
+    expect(localStorage.getItem("miracle:view:personal-workspace.db-copy")).not.toBeNull();
+    expect(localStorage.getItem(originalView)).toBe(firstView);
+    expect(localStorage.getItem(originalDraft)).toBe("original workspace draft");
   });
   it("shows connection failure and permits reconnecting without an account form", async () => {
     fetcher.mockRejectedValueOnce(new TypeError("Service unavailable"));

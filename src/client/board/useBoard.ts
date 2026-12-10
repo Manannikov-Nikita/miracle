@@ -12,7 +12,7 @@ import {
   normalizeTableColumnWidth,
   tableColumnWidths,
 } from "../../shared/tableTypes";
-import { api } from "../api";
+import { api, requiresSessionReload } from "../api";
 import { useAutosaveInterval } from "../autosave-preferences";
 import { readBoardCollection } from "../board-collection";
 import { selectedCanvasKey } from "../canvas-tabs";
@@ -45,11 +45,15 @@ function contentKey(value: unknown) {
       : part,
   );
 }
-function differsFromSaved(document: BoardDocument, baseline: string) {
-  return !baseline || canvasKey(document) !== canvasKey(JSON.parse(baseline));
-}
 function canvasKey({ viewport: _, ...content }: BoardDocument) {
   return contentKey(content);
+}
+type SavedBoardDocument = { snapshot: string; canvas: string };
+function savedBoardDocument(document: BoardDocument, canvas = canvasKey(document)): SavedBoardDocument {
+  return { snapshot: JSON.stringify(document), canvas };
+}
+function differsFromSaved(document: BoardDocument, baseline: SavedBoardDocument | null) {
+  return canvasKey(document) !== baseline?.canvas;
 }
 function persist(key: string, value: unknown) {
   try {
@@ -82,11 +86,25 @@ type AddressedWrite = {
   pending?: Promise<Inserted>;
   outcome?: Inserted;
 };
-type ParkedDraft = {
-  createdAt: string;
+type BrowserDraft = {
   baseRevision: number;
   document: BoardDocument;
 };
+type ParkedDraft = BrowserDraft & { createdAt: string };
+type SaveBlock = "revision" | "missing" | null;
+function decodeDraft(raw: string | null, kind: BoardKind): BrowserDraft | null {
+  const draft = JSON.parse(raw ?? "null") as BrowserDraft | null;
+  const document = draft?.document;
+  return document?.schemaVersion === 1 &&
+    boardKind(document) === kind &&
+    Array.isArray(document.nodes) &&
+    Array.isArray(document.edges)
+    ? draft : null;
+}
+function matchesDraft(draft: BrowserDraft | null, board: Board) {
+  return draft?.baseRevision === board.revision &&
+    canvasKey(draft.document) === canvasKey(board.document);
+}
 // Browser drafts bypass server-side compatibility handling. Repair the freshly
 // decoded data while preserving local edits, formulas and layout.
 function restoreDraftTables(
@@ -129,7 +147,13 @@ export function useBoard(
   const [board, setBoard] = useState<Board | null>(null);
   const [persisted, setPersisted] = useState<Board | null>(null);
   const [state, setState] = useState("Загрузка…");
-  const [conflict, setConflict] = useState(false);
+  const [saveBlock, setSaveBlock] = useState<SaveBlock>(null);
+  const saveBlockRef = useRef<SaveBlock>(null);
+  const blockSave = useCallback((block: SaveBlock) => {
+    saveBlockRef.current = block;
+    setSaveBlock(block);
+  }, []);
+  const conflict = saveBlock !== null;
   const [loading, setLoading] = useState(true);
   const [removed, setRemoved] = useState(false);
   const [collectionLoaded, setCollectionLoaded] = useState(false);
@@ -140,14 +164,13 @@ export function useBoard(
   const creationEvents = useRef(new Set<Map<string, Board>>());
   const addressedWrites = useRef(new Map<string, AddressedWrite>());
   const recordedInsertions = useRef(new WeakSet<Inserted>());
-  const saved = useRef("");
+  const saved = useRef<SavedBoardDocument | null>(null);
   const dirty = useCallback((document: BoardDocument) => differsFromSaved(document, saved.current), []);
   const history = useRef<HistoryEntry[]>([]);
   const future = useRef<HistoryEntry[]>([]);
   const [parkedDrafts, setParkedDrafts] = useState<ParkedDraft[]>([]);
   const parkedRef = useRef<ParkedDraft[]>([]);
   const saving = useRef(false);
-  const inFlightDocument = useRef("");
   const pendingMutation = useRef<{
     id: string;
     boardId: string;
@@ -159,7 +182,7 @@ export function useBoard(
   const savingDone = useRef<Promise<void> | null>(null);
   const pendingDraft = useRef<{
     key: string;
-    value: { baseRevision: number; document: BoardDocument };
+    value: BrowserDraft;
   } | null>(null);
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autosaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -188,8 +211,6 @@ export function useBoard(
     },
     [cancelDraft],
   );
-  const conflictRef = useRef(false);
-  conflictRef.current = conflict;
   const loadSequence = useRef(0);
   const pendingSelection = useRef<{ id: string; updated?: Board } | null>(null);
   const mounted = useRef(true);
@@ -228,13 +249,16 @@ export function useBoard(
     [getWorkIndex],
   );
   const canRename = () =>
-    !!current.current && !boardWork(locks(), current.current.id);
+    !!current.current && saveBlockRef.current !== "missing" &&
+    !boardWork(locks(), current.current.id);
   const canDelete = () =>
-    !!current.current && !boardWork(locks(), current.current.id, true);
+    !!current.current && saveBlockRef.current !== "missing" &&
+    !boardWork(locks(), current.current.id, true);
   const parkProtectedDraft = useCallback(() => {
     const value = current.current;
-    if (!value || !saved.current || unknownRestoredBase.current) return;
-    const base = JSON.parse(saved.current) as BoardDocument;
+    if (!value || !saved.current || unknownRestoredBase.current ||
+        saveBlockRef.current === "missing") return;
+    const base = JSON.parse(saved.current.snapshot) as BoardDocument;
     let document = protectBoardChanges(value.id, base, value.document, locks());
     if (boardValuesEqual(value.document, document)) return;
     flushDraft();
@@ -248,13 +272,12 @@ export function useBoard(
     ];
     // Do not hide the draft unless its recovery copy is durable.
     if (!persist(agentDraftKey(workspaceId, value.id), next)) {
-      conflictRef.current = true;
-      setConflict(true);
+      blockSave("revision");
       notify(
         "Черновик не удалось сохранить в браузере. Сохраните его копию перед продолжением.",
         "error",
       );
-      return;
+      return false;
     }
     parkedRef.current = next;
     setParkedDrafts(next);
@@ -277,9 +300,8 @@ export function useBoard(
       if (!merged.conflicts.length) {
         document = { ...merged.document, viewport: value.document.viewport };
         rebased = remote;
-        saved.current = contentKey(remote.document);
-        conflictRef.current = false;
-        setConflict(false);
+        saved.current = savedBoardDocument(remote.document);
+        blockSave(null);
       }
     }
     assign({ ...rebased, document });
@@ -288,7 +310,7 @@ export function useBoard(
       !dirty(document) ? null : { baseRevision: rebased.revision, document },
     );
     setState("Черновик занятого блока сохранён отдельно");
-  }, [assign, locks, workspaceId, flushDraft, persistDraft, notify]);
+  }, [assign, locks, workspaceId, flushDraft, persistDraft, notify, blockSave]);
   useEffect(() => {
     parkProtectedDraft();
     return projectSync?.subscribeWork?.(() => {
@@ -296,25 +318,31 @@ export function useBoard(
       setRetry((n) => n + 1);
     });
   }, [projectSync, parkProtectedDraft]);
-  const handleMissingPinned = useCallback(() => {
-    if (!pinnedId) return;
+  const retireMissing = useCallback(() => {
+    assign(null);
+    saved.current = null;
+    unknownRestoredBase.current = false;
+    blockSave(null);
+    if (pinnedId) setRemoved(true);
+  }, [assign, blockSave, pinnedId]);
+  const handleMissing = useCallback((id: string) => {
     const previous = current.current;
+    if (pinnedId !== id && previous?.id !== id) return;
+    if (previous && saveBlockRef.current === "missing") return;
     flushDraft();
+    ++loadSequence.current;
+    setList((items) => items.filter((item) => item.id !== id));
+    latestRemote.current = null;
     setPersisted(null);
+    const key = draftKey(workspaceId, id);
     if (!previous) {
       // A file can disappear while the app is closed. Keep a recoverable local draft.
       try {
-        const draft = JSON.parse(
-          localStorage.getItem(draftKey(workspaceId, pinnedId)) ?? "null",
-        );
-        if (
-          draft?.document?.schemaVersion === 1 &&
-          boardKind(draft.document) === kind &&
-          Array.isArray(draft.document.nodes) &&
-          Array.isArray(draft.document.edges)
-        ) {
+        const draft = decodeDraft(localStorage.getItem(key), kind);
+        if (draft) {
+          unknownRestoredBase.current = true;
           assign({
-            id: pinnedId,
+            id,
             name:
               kind === "board"
                 ? "Восстановленная доска"
@@ -328,19 +356,27 @@ export function useBoard(
     }
     const local = current.current;
     if (local && dirty(local.document)) {
-      conflictRef.current = true;
-      setConflict(true);
-      setState("Документ удалён. Локальный черновик сохранён");
+      blockSave("missing");
+      setState("Оригинал удалён");
     } else {
-      assign(null);
-      setRemoved(true);
+      try {
+        // Another tab may have left its own edits under this browser key.
+        const stored = decodeDraft(localStorage.getItem(key), kind);
+        if (stored && !dirty(stored.document)) persistDraft(key, null);
+      } catch {}
+      retireMissing();
     }
     setLoading(false);
-  }, [assign, dirty, flushDraft, kind, pinnedId, workspaceId]);
+  }, [assign, blockSave, dirty, flushDraft, kind, persistDraft, pinnedId,
+    retireMissing, workspaceId]);
   const select = useCallback(
     async (
       id: string,
-      options: { signal?: AbortSignal; catalogue?: Promise<BoardSummary[]> } = {},
+      options: {
+        signal?: AbortSignal;
+        catalogue?: Promise<BoardSummary[]>;
+        discardDraft?: boolean;
+      } = {},
     ) => {
       if (options.signal?.aborted || (pinnedId && pinnedId !== id)) return;
       flushDraft();
@@ -386,13 +422,14 @@ export function useBoard(
           return;
         if (selection.updated && selection.updated.revision > loaded.revision)
           loaded = selection.updated;
-        if (boardKind(loaded.document) !== kind)
+        if (loaded.id !== id || boardKind(loaded.document) !== kind)
           throw new Error("Выбранный документ принадлежит другой панели.");
         flushDraft();
         unknownRestoredBase.current = false;
         latestRemote.current = loaded;
         setPersisted(loaded);
-        saved.current = contentKey(loaded.document);
+        const baseline = savedBoardDocument(loaded.document);
+        saved.current = baseline;
         const sources = new Map<string, QuerySource>();
         for (const { data } of loaded.document.nodes) {
           if (data.kind === "result" && data.resultSetId && data.source)
@@ -412,50 +449,31 @@ export function useBoard(
         future.current = [];
         let local: Board = loaded;
         let restored = false;
-        conflictRef.current = false;
-        setConflict(false);
+        blockSave(null);
+        setRemoved(false);
         try {
-          const raw = localStorage.getItem(draftKey(workspaceId, id));
-          if (raw) {
-            const draft = JSON.parse(raw) as {
-              document: BoardDocument;
-              baseRevision: number;
-            };
-            if (
-              draft.document?.schemaVersion === 1 &&
-              boardKind(draft.document) === kind &&
-              Array.isArray(draft.document.nodes) &&
-              Array.isArray(draft.document.edges)
-            ) {
-              restoreDraftTables(draft.document, sources);
-              if (
-                draft.document.viewport &&
-                !readBoardViewport(workspaceId, id)
-              )
-                saveBoardViewport(workspaceId, id, draft.document.viewport);
+          const key = draftKey(workspaceId, id);
+          if (options.discardDraft) persistDraft(key, null);
+          const draft = options.discardDraft
+            ? null : decodeDraft(localStorage.getItem(key), kind);
+          if (draft) {
+            restoreDraftTables(draft.document, sources);
+            if (draft.document.viewport && !readBoardViewport(workspaceId, id))
+              saveBoardViewport(workspaceId, id, draft.document.viewport);
+            restored = differsFromSaved(draft.document, baseline);
+            if (restored) {
               local = {
                 ...loaded,
                 revision: draft.baseRevision,
-                document: {
-                  ...draft.document,
-                  viewport: loaded.document.viewport,
-                },
+                document: { ...draft.document, viewport: loaded.document.viewport },
               };
-              restored =
-                canvasKey(draft.document) !== canvasKey(loaded.document);
-              if (!restored) {
-                local = loaded;
-                persistDraft(draftKey(workspaceId, id), null);
-              }
-              unknownRestoredBase.current =
-                restored && draft.baseRevision !== loaded.revision;
-              conflictRef.current = unknownRestoredBase.current;
-              setConflict(conflictRef.current);
+              unknownRestoredBase.current = draft.baseRevision !== loaded.revision;
+              if (unknownRestoredBase.current) blockSave("revision");
+            } else {
+              persistDraft(key, null);
             }
-          } else setConflict(false);
-        } catch {
-          setConflict(false);
-        }
+          }
+        } catch {}
         assign(local);
         parkProtectedDraft();
         try {
@@ -464,8 +482,9 @@ export function useBoard(
         setState(restored ? "Восстановлен локальный черновик" : "Сохранено");
       } catch (e) {
         if (sequence === loadSequence.current && !options.signal?.aborted) {
-          if (pinnedId && (e as { status?: number }).status === 404) {
-            handleMissingPinned();
+          if ((pinnedId || current.current?.id === id) &&
+              (e as { status?: number }).status === 404) {
+            handleMissing(id);
           } else {
             notify((e as Error).message, "error");
             setState("Не удалось загрузить");
@@ -485,7 +504,8 @@ export function useBoard(
       parkProtectedDraft,
       selectedKey,
       pinnedId,
-      handleMissingPinned,
+      blockSave,
+      handleMissing,
       kind,
     ],
   );
@@ -535,7 +555,7 @@ export function useBoard(
       options?: { deferDraft?: boolean },
     ) => {
       const old = current.current;
-      if (!old) return;
+      if (!old || saveBlockRef.current === "missing") return;
       const nodes = reconcileFrameNodes(old.document.nodes, document.nodes);
       if (
         nodes.some(
@@ -560,7 +580,8 @@ export function useBoard(
       );
       // Navigation is personal view state, never a document edit.
       document = { ...document, viewport: old.document.viewport };
-      if (canvasKey(document) === canvasKey(old.document)) return;
+      const key = canvasKey(document);
+      if (key === canvasKey(old.document)) return;
       if (record) {
         history.current.push({ before: old.document, after: document });
         if (history.current.length > 60) history.current.shift();
@@ -569,15 +590,20 @@ export function useBoard(
       const next = { ...old, document };
       assign(next);
       setHistoryTick((n) => n + 1);
-      const key = draftKey(workspaceId, old.id);
+      const storageKey = draftKey(workspaceId, old.id);
       const value = { baseRevision: old.revision, document };
+      if (key === saved.current?.canvas && !saving.current) {
+        persistDraft(storageKey, null);
+        setState("Сохранено");
+        return;
+      }
       if (options?.deferDraft) {
-        if (pendingDraft.current && pendingDraft.current.key !== key)
+        if (pendingDraft.current && pendingDraft.current.key !== storageKey)
           flushDraft();
         cancelDraft();
-        pendingDraft.current = { key, value };
+        pendingDraft.current = { key: storageKey, value };
         draftTimer.current = setTimeout(flushDraft, 200);
-      } else if (!persistDraft(key, value))
+      } else if (!persistDraft(storageKey, value))
         notify(
           "Локальный черновик не записан: хранилище браузера недоступно.",
           "error",
@@ -587,8 +613,11 @@ export function useBoard(
     [assign, workspaceId, notify, cancelDraft, flushDraft, persistDraft, locks],
   );
   const receive = useCallback(
-    (value: Board, acknowledged?: BoardDocument) => {
+    (value: Board, acknowledged?: BoardDocument, authoritative = false) => {
       if (boardKind(value.document) !== kind) return;
+      const old = current.current;
+      const missing = old?.id === value.id && saveBlockRef.current === "missing";
+      if (missing && !authoritative) return;
       const selection = pendingSelection.current;
       if (
         selection?.id === value.id &&
@@ -609,11 +638,13 @@ export function useBoard(
             )
           : [value, ...items],
       );
-      const old = current.current;
-      if (!old || old.id !== value.id || value.revision <= old.revision) return;
+      if (!old || old.id !== value.id || value.revision < old.revision ||
+          (!missing && value.revision === old.revision) ||
+          (latestRemote.current?.id === value.id &&
+            latestRemote.current.revision > value.revision)) return;
       latestRemote.current = value;
       setPersisted(value);
-      parkProtectedDraft();
+      if (parkProtectedDraft() === false) return;
       const local = current.current!;
       const pending = pendingMutation.current;
       const sent =
@@ -629,8 +660,10 @@ export function useBoard(
       const base =
         acknowledged ||
         (ownEcho ? sent : undefined) ||
+        (unknownRestoredBase.current && value.revision === local.revision
+          ? value.document : undefined) ||
         (saved.current
-          ? (JSON.parse(saved.current) as BoardDocument)
+          ? (JSON.parse(saved.current.snapshot) as BoardDocument)
           : old.document);
       const localDocument = protectBoardChanges(
         value.id,
@@ -638,25 +671,29 @@ export function useBoard(
         local.document,
         locks(),
       );
-      const merged = mergeBoardDocuments(base, localDocument, value.document);
-      if (merged.conflicts.length || conflictRef.current) {
+      const remoteCanvas = canvasKey(value.document);
+      const alreadySaved = canvasKey(local.document) === remoteCanvas;
+      const merged = alreadySaved ? undefined : mergeBoardDocuments(base, localDocument, value.document);
+      if (merged && (merged.conflicts.length ||
+          (unknownRestoredBase.current && value.revision !== local.revision))) {
         flushDraft();
         persistDraft(draftKey(workspaceId, value.id), {
           baseRevision: local.revision,
           document: local.document,
         });
-        conflictRef.current = true;
-        setConflict(true);
+        blockSave("revision");
         setState("Конфликт версий — локальный черновик сохранён");
         return;
       }
-      saved.current = contentKey(value.document);
+      unknownRestoredBase.current = false;
+      blockSave(null);
+      saved.current = savedBoardDocument(value.document, remoteCanvas);
       const document = {
-        ...merged.document,
+        ...(merged?.document ?? value.document),
         viewport: local.document.viewport,
       };
       assign({ ...value, document });
-      const hasChanges = canvasKey(document) !== canvasKey(value.document);
+      const hasChanges = !alreadySaved && canvasKey(document) !== remoteCanvas;
       persistDraft(
         draftKey(workspaceId, value.id),
         hasChanges ? { baseRevision: value.revision, document } : null,
@@ -670,6 +707,7 @@ export function useBoard(
       parkProtectedDraft,
       persistDraft,
       workspaceId,
+      blockSave,
       locks,
       kind,
     ],
@@ -681,7 +719,8 @@ export function useBoard(
     if (
       !snapshot ||
       saving.current ||
-      conflictRef.current ||
+      saveBlockRef.current ||
+      !saved.current ||
       !dirty(snapshot.document)
     )
       return;
@@ -690,7 +729,6 @@ export function useBoard(
     savingDone.current = new Promise<void>((resolve) => {
       finishSave = resolve;
     });
-    inFlightDocument.current = contentKey(snapshot.document);
     setState("Сохранение…");
     const serialized = contentKey(snapshot.document);
     if (
@@ -703,7 +741,7 @@ export function useBoard(
         boardId: snapshot.id,
         revision: snapshot.revision,
         document: serialized,
-        base: JSON.parse(saved.current) as BoardDocument,
+        base: JSON.parse(saved.current.snapshot) as BoardDocument,
       };
     const mutation = pendingMutation.current;
     try {
@@ -720,15 +758,20 @@ export function useBoard(
         pendingMutation.current = null;
       if (
         current.current?.id === snapshot.id &&
-        !conflictRef.current &&
+        !saveBlockRef.current &&
         dirty(current.current.document)
       )
         setRetry((n) => n + 1);
     } catch (e) {
-      if (current.current?.id !== snapshot.id || !mounted.current) return;
+      if (current.current?.id !== snapshot.id || !mounted.current ||
+          saveBlockRef.current === "missing") return;
       flushDraft();
       const error = e as Error & { status?: number; code?: string };
-      if (error.status === 423 || error.code === "ENTITY_AGENT_LOCKED") {
+      if (requiresSessionReload(error)) {
+        setState("Требуется перезагрузка");
+      } else if (error.status === 404) {
+        handleMissing(snapshot.id);
+      } else if (error.status === 423 || error.code === "ENTITY_AGENT_LOCKED") {
         parkProtectedDraft();
         setState("Агент работает — черновик сохранён");
       } else if (
@@ -738,14 +781,13 @@ export function useBoard(
       ) {
         if (
           current.current.revision > snapshot.revision &&
-          !conflictRef.current
+          !saveBlockRef.current
         ) {
           // A newer event already rebased the local viewport safely.
           setRetry((n) => n + 1);
           return;
         }
-        conflictRef.current = true;
-        setConflict(true);
+        blockSave("revision");
         setState("Конфликт версий");
       } else {
         setState("Не сохранено — повторить");
@@ -753,61 +795,45 @@ export function useBoard(
       }
     } finally {
       saving.current = false;
-      inFlightDocument.current = "";
       finishSave();
       savingDone.current = null;
     }
-  }, [receive, parkProtectedDraft, notify, flushDraft]);
+  }, [receive, parkProtectedDraft, notify, flushDraft, blockSave, handleMissing, dirty]);
   useEffect(() => {
     if (!projectSync) return;
-    const removeRemote = (id: string) => {
-      setList((items) => items.filter((b) => b.id !== id));
-      if (pinnedId === id) {
-        ++loadSequence.current;
-        handleMissingPinned();
-        return;
-      }
-      const old = current.current;
-      if (old?.id !== id) return;
-      setPersisted(null);
-      if (dirty(old.document)) {
-        flushDraft();
-        conflictRef.current = true;
-        setConflict(true);
-        setState("Доска удалена. Локальный черновик сохранён");
-      } else {
-        cancelDraft(draftKey(workspaceId, id));
-        assign(null);
-        saved.current = "";
-      }
-    };
     const unsubscribe = projectSync.subscribe((event) => {
-      if (event.type === "board.updated") receive(event.data as Board);
-      if (event.type === "board.deleted")
-        removeRemote(event.entityId || (event.data as { id: string }).id);
+      if (event.type === "board.updated")
+        receive(event.data as Board, undefined, true);
+      if (event.type === "board.deleted") {
+        const id = event.entityId || (event.data as { id: string }).id;
+        handleMissing(id);
+        setList((items) => items.filter((item) => item.id !== id));
+      }
     });
     let reconnectRequest: AbortController | undefined;
     const reconnect = projectSync.onReconnect(() => {
       reconnectRequest?.abort();
       reconnectRequest = new AbortController();
       const { signal } = reconnectRequest;
-      const requestedBoard = current.current;
+      const requestedId = current.current?.id;
+      const sequence = loadSequence.current;
+      const stillCurrent = () =>
+        !signal.aborted && sequence === loadSequence.current;
       void readBoardCollection(workspaceId, kind, signal, projectSync)
-        .then((items) => {
+        .then(async (items) => {
           if (signal.aborted) return;
           setList(items);
-          const old = current.current;
-          if (
-            old &&
-            old.id === requestedBoard?.id &&
-            old.revision === requestedBoard.revision &&
-            !items.some((b) => b.id === old.id)
-          )
-            removeRemote(old.id);
-          else if (old)
-            return api<Board>(`/api/boards/${old.id}`, { signal }).then(board => {
-              if (!signal.aborted) receive(board);
-            });
+          if (!requestedId || !stillCurrent()) return;
+          try {
+            const value = await api<Board>(`/api/boards/${requestedId}`, { signal });
+            if (stillCurrent() && value.id === requestedId)
+              receive(value, undefined, true);
+          } catch (error) {
+            if (!stillCurrent()) return;
+            if ((error as { status?: number }).status === 404)
+              handleMissing(requestedId);
+            else throw error;
+          }
         })
         .catch((e) => {
           if (!signal.aborted) notify(e.message, "error");
@@ -821,15 +847,10 @@ export function useBoard(
   }, [
     projectSync,
     receive,
-    assign,
     notify,
     workspaceId,
-    cancelDraft,
-    flushDraft,
-    persistDraft,
     kind,
-    pinnedId,
-    handleMissingPinned,
+    handleMissing,
   ]);
   const flush = useCallback(async () => {
     const id = current.current?.id;
@@ -840,7 +861,9 @@ export function useBoard(
       const value = current.current;
       if (value?.id !== id)
         throw new Error("Документ изменился во время сохранения.");
-      if (conflictRef.current)
+      if (saveBlockRef.current === "missing")
+        throw new Error("Оригинал удалён. Сохраните копию или скачайте черновик.");
+      if (saveBlockRef.current)
         throw new Error(
           "Разрешите конфликт версий. Локальный черновик сохранён.",
         );
@@ -852,8 +875,11 @@ export function useBoard(
   useEffect(() => {
     if (!projectSync) return;
     return projectSync.register(`canvas-save:${kind}:${pinnedId ?? ""}`, {
-      context: () => (registerContext ? { boardId: current.current?.id } : {}),
-      flush,
+      context: () => registerContext && saveBlockRef.current !== "missing"
+        ? { boardId: current.current?.id } : {},
+      flush: async () => {
+        if (saveBlockRef.current !== "missing") await flush();
+      },
     });
   }, [projectSync, flush, kind, registerContext, pinnedId]);
   const saveOnInterval = useEffectEvent((boardId: string, interval: number) => {
@@ -887,10 +913,16 @@ export function useBoard(
   useEffect(() => {
     const warn = (e: BeforeUnloadEvent) => {
       flushDraft();
-      if (current.current && dirty(current.current.document)) {
-        e.preventDefault();
-        e.returnValue = "";
+      const board = current.current;
+      if (!board || !dirty(board.document)) return;
+      if (saveBlockRef.current === "missing") {
+        try {
+          const raw = localStorage.getItem(draftKey(workspaceId, board.id));
+          if (matchesDraft(decodeDraft(raw, kind), board)) return;
+        } catch {}
       }
+      e.preventDefault();
+      e.returnValue = "";
     };
     const hidden = () => {
       if (document.visibilityState === "hidden") flushDraft();
@@ -904,7 +936,7 @@ export function useBoard(
       window.removeEventListener("pagehide", flushDraft);
       document.removeEventListener("visibilitychange", hidden);
     };
-  }, [flushDraft]);
+  }, [flushDraft, dirty, kind, workspaceId]);
   const create = async (
     name: string,
     document?: BoardDocument,
@@ -952,9 +984,8 @@ export function useBoard(
     try {
       localStorage.setItem(selectedKey, value.id);
     } catch {}
-    saved.current = contentKey(value.document);
-    conflictRef.current = false;
-    setConflict(false);
+    saved.current = savedBoardDocument(value.document);
+    blockSave(null);
     parkedRef.current = [];
     setParkedDrafts([]);
     history.current = [];
@@ -969,7 +1000,7 @@ export function useBoard(
     if (!canRename()) throw new Error("Агент работает с названием доски");
     if (saving.current) throw new Error("Дождитесь завершения сохранения.");
     await save();
-    if (conflictRef.current)
+    if (saveBlockRef.current)
       throw new Error("Сначала разрешите конфликт версий.");
     const fresh = current.current;
     if (fresh?.id !== value.id)
@@ -1008,9 +1039,12 @@ export function useBoard(
       });
     } catch (error) {
       flushDraft();
-      if ((error as { status?: number }).status === 409) {
-        conflictRef.current = true;
-        setConflict(true);
+      if (requiresSessionReload(error)) throw error;
+      if ((error as { status?: number }).status === 404) {
+        handleMissing(value.id);
+      } else if ((error as { status?: number }).status === 409 &&
+                 saveBlockRef.current !== "missing") {
+        blockSave("revision");
         setState("Доска изменена. Обновите версию перед удалением.");
       }
       throw error;
@@ -1022,8 +1056,8 @@ export function useBoard(
     ++loadSequence.current;
     assign(null);
     setPersisted(null);
-    saved.current = "";
-    setConflict(false);
+    saved.current = null;
+    blockSave(null);
     if (pinnedId) setRemoved(true);
     else if (remaining[0]) await select(remaining[0].id);
   };
@@ -1149,11 +1183,31 @@ export function useBoard(
     return operation.pending;
   };
   const reload = async () => {
-    if (!current.current) return;
-    persistDraft(draftKey(workspaceId, current.current.id), null);
-    conflictRef.current = false;
-    setConflict(false);
-    await select(current.current.id);
+    if (current.current && saveBlockRef.current !== "missing")
+      await select(current.current.id, { discardDraft: true });
+  };
+  const finishMissingRecovery = (snapshot: Board, action: "copy" | "archive") => {
+    if (current.current !== snapshot || saveBlockRef.current !== "missing") return;
+    const key = draftKey(workspaceId, snapshot.id);
+    try {
+      const raw = localStorage.getItem(key);
+      const stored = decodeDraft(raw, kind);
+      if (action === "copy") {
+        if (matchesDraft(stored, snapshot)) persistDraft(key, null);
+      } else if (raw === null && !persistDraft(key, {
+        baseRevision: snapshot.revision,
+        document: snapshot.document,
+      })) {
+        throw new Error("Локальный черновик не записан.");
+      }
+    } catch {
+      if (action === "archive") {
+        notify("Хранилище браузера недоступно. Проверьте скачанный архив.", "error");
+        return;
+      }
+    }
+    ++loadSequence.current;
+    retireMissing();
   };
   const recordHistory = useCallback(
     (
@@ -1287,7 +1341,9 @@ export function useBoard(
       autosaveInterval === null && !!board && !loading && !conflict &&
       !saving.current && hasChanges,
     conflict,
-    editable: true,
+    missing: saveBlock === "missing",
+    isMissing: () => saveBlockRef.current === "missing",
+    editable: saveBlock !== "missing",
     getWorkIndex,
     canEditNode,
     canRemoveNode,
@@ -1303,6 +1359,7 @@ export function useBoard(
     rename,
     remove,
     reload,
+    finishMissingRecovery,
     save,
     flush,
     flushDraft,

@@ -31,6 +31,7 @@ import {
   type ApiRequestError,
 } from "./api";
 import { createMetadataStore } from "./metadata-store";
+import { workspaceStorageId } from "./workspace-storage";
 import { Brand, ErrorBox, Spinner, Toasts } from "./components/UI";
 import { deferredDocument } from "./components/DeferredContent";
 import { prepareSqlEditor } from "./components/DeferredEditor";
@@ -647,7 +648,7 @@ export default function App() {
     try {
       const session = await openLocalSession();
       setInitialEventCursor(session.eventCursor);
-      acceptWorkspace(session.workspaceId);
+      acceptWorkspace(workspaceStorageId(session));
     } catch (e) {
       setLoadError(e instanceof Error ? e : new Error(String(e)));
     } finally {
@@ -1188,7 +1189,7 @@ export default function App() {
             const registry = canvasRegistry.current;
             if (!registry) throw new Error("Рабочая область ещё загружается.");
             await registry.waitForCanvas(kind, id, pendingSignal);
-            if (outgoing) await registry.flushDocument(outgoing.canvas, outgoing.id);
+            if (outgoing) return registry.flushDocument(outgoing.canvas, outgoing.id);
           },
           outgoing?.id,
           sql && (() => setClosingSqlHeaders((current) => [...current, sql])),
@@ -1233,14 +1234,16 @@ export default function App() {
       return true;
     workspaceSignal.throwIfAborted();
     switch (previous.kind) {
-      case "canvas":
-        await canvasRegistry.current?.flushDocument(
+      case "canvas": {
+        const canClose = await canvasRegistry.current?.flushDocument(
           previous.canvas,
           previous.id,
         );
+        if (!canClose) break;
         workspaceSignal.throwIfAborted();
         canvases.close(previous.id);
         break;
+      }
       case "sql":
         await sqlExplorer.current?.close(
           previous.id,
@@ -1682,14 +1685,20 @@ export default function App() {
         </span>
       </div>
     );
-  const reloadAction = (
-    <button
-      type="button"
-      className="button primary"
-      onClick={() => location.reload()}
-    >
-      Перезагрузить страницу
-    </button>
+  const reloadActions = (
+    <>
+      <a
+        className="button primary"
+        href={window.location.href}
+        target="_blank"
+        rel="noopener"
+      >
+        Открыть в новой вкладке
+      </a>
+      <button type="button" className="button" onClick={() => location.reload()}>
+        Перезагрузить страницу
+      </button>
+    </>
   );
   if (loadError)
     return (
@@ -1699,7 +1708,7 @@ export default function App() {
           error={loadError}
           actions={
             requiresSessionReload(loadError) ? (
-              reloadAction
+              reloadActions
             ) : (
               <button className="button primary" onClick={loadWorkspace}>
                 Подключиться снова
@@ -1774,7 +1783,7 @@ export default function App() {
       />
       <div className="app-shell">
         {workspaceError && (
-          <ErrorBox error={workspaceError} actions={reloadAction} />
+          <ErrorBox error={workspaceError} actions={reloadActions} />
         )}
         <div className="workspace-body">
           <WorkspaceRail
@@ -2311,13 +2320,21 @@ function QueryEvents({ onChanged, onDuckDBChanged }: { onChanged: () => void; on
   const sync = useProjectSync();
   const callbacks = useRef({ onChanged, onDuckDBChanged });
   callbacks.current = { onChanged, onDuckDBChanged };
-  useEffect(
-    () =>
-      sync?.subscribe((event) => {
-        if (event.type === "duckdb.exports.changed") callbacks.current.onDuckDBChanged();
-        if (["queries.changed", "board.updated", "board.deleted", "project.folders.changed"].includes(event.type)) callbacks.current.onChanged();
-      }),
-    [sync],
-  );
+  useEffect(() => {
+    if (!sync) return;
+    const events = sync.subscribe((event) => {
+      if (event.type === "duckdb.exports.changed") callbacks.current.onDuckDBChanged();
+      if (["queries.changed", "board.updated", "board.deleted", "project.folders.changed"].includes(event.type)) callbacks.current.onChanged();
+    });
+    const reconnect = sync.onReconnect((firstConnection) => {
+      if (firstConnection) return;
+      callbacks.current.onDuckDBChanged();
+      callbacks.current.onChanged();
+    });
+    return () => {
+      events();
+      reconnect();
+    };
+  }, [sync]);
   return null;
 }

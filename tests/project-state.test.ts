@@ -4,6 +4,7 @@ import {
   rmSync,
   readFileSync,
   cpSync,
+  renameSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -127,6 +128,35 @@ it("imports legacy tabs once without duplicating or overwriting newer server edi
   expect(
     (await s.request("GET", "/api/editor-documents")).json(),
   ).toMatchObject([{ id, sql: "select 2" }]);
+});
+it("recognizes the same project database across restarts but distinguishes a replacement file", async () => {
+  const first = await open();
+  const { workspaceId, workspaceBinding, instanceId } = first.session.json();
+  expect(workspaceBinding).toMatch(/^[a-f0-9]{64}$/);
+  await first.app.close();
+  const restart = await open(first.root);
+  expect(restart.session.json()).toMatchObject({ workspaceId, workspaceBinding });
+  expect(restart.session.json().instanceId).not.toBe(instanceId);
+  await restart.app.close();
+  const database = join(first.root, ".miracle", "miracle.sqlite");
+  cpSync(database, database + ".copy");
+  renameSync(database + ".copy", database);
+  const replacement = await open(first.root);
+  expect(replacement.session.json().workspaceId).toBe(workspaceId);
+  expect(replacement.session.json().workspaceBinding).not.toBe(workspaceBinding);
+  const stale = await replacement.app.inject({
+    method: "POST",
+    url: "/api/boards",
+    headers: {
+      ...replacement.headers,
+      "x-miracle-instance": replacement.session.json().instanceId,
+      "x-miracle-workspace": workspaceId,
+      "x-miracle-workspace-binding": workspaceBinding,
+    },
+    payload: { name: "Old tab", mutationId: randomUUID() },
+  });
+  expect(stale.statusCode).toBe(409);
+  expect(stale.json().code).toBe("WORKSPACE_CHANGED");
 });
 it("isolates cookies by port and rejects an old instance header after a restart", async () => {
   const a = await open(undefined, 3001),

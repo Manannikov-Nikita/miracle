@@ -48,6 +48,7 @@ describe("client instance-bound local session", () => {
       .mockResolvedValueOnce(
         response({
           workspaceId: "workspace",
+          workspaceBinding: "db-a",
           instanceId: "instance",
           csrfToken: "csrf",
         }),
@@ -67,6 +68,7 @@ describe("client instance-bound local session", () => {
     for (const call of fetch.mock.calls.slice(1)) {
       const headers = call[1].headers as Headers;
       expect(headers.get("X-Miracle-Workspace")).toBe("workspace");
+      expect(headers.get("X-Miracle-Workspace-Binding")).toBe("db-a");
       expect(headers.get("X-Miracle-Instance")).toBe("instance");
     }
     expect(
@@ -100,6 +102,108 @@ describe("client instance-bound local session", () => {
     });
     expect(fetch).toHaveBeenCalledTimes(3);
   });
+  it("retries a read after verifying that the restarted instance serves the same workspace", async () => {
+    const fetch = vi.fn(async (path: string, options: RequestInit) => {
+      if (path === "/api/session")
+        return response({
+          workspaceId: "ws",
+          workspaceBinding: "db-a",
+          instanceId: instance,
+          csrfToken: `csrf-${instance}`,
+          eventCursor: 72,
+        });
+      const headers = new Headers(options.headers);
+      expect(headers.get("X-Miracle-Workspace")).toBe("ws");
+      return headers.get("X-Miracle-Instance") === instance
+        ? response([{ id: "current" }])
+        : response({ code: "INSTANCE_CHANGED" }, 409);
+    });
+    vi.stubGlobal("fetch", fetch);
+    const { api, openLocalSession } = await import("../src/client/api");
+    let instance = "first";
+    await openLocalSession();
+    instance = "second";
+    await expect(api("/api/queries")).resolves.toEqual([{ id: "current" }]);
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual([
+      "/api/session", "/api/queries", "/api/session", "/api/queries",
+    ]);
+  });
+  it("does not acknowledge or replay outstanding writes when the same workspace restarts", async () => {
+    let completeOldWrite!: (reply: Response) => void;
+    const oldWrite = new Promise<Response>((resolve) => { completeOldWrite = resolve; });
+    let instance = "first";
+    const writes: [string | null, string | null][] = [];
+    const fetch = vi.fn(async (path: string, options: RequestInit) => {
+      if (path === "/api/session")
+        return response({
+          workspaceId: "ws", workspaceBinding: "db-a", instanceId: instance,
+          csrfToken: `csrf-${instance}`, eventCursor: 72,
+        });
+      const headers = new Headers(options.headers);
+      const requestedInstance = headers.get("X-Miracle-Instance");
+      if (options.method === "POST") {
+        writes.push([requestedInstance, headers.get("X-CSRF-Token")]);
+        if (instance === "first") return oldWrite;
+      }
+      return requestedInstance === instance
+        ? response({ id: "current" })
+        : response({ code: "LOCAL_SESSION_EXPIRED" }, 401);
+    });
+    vi.stubGlobal("fetch", fetch);
+    const { api, openLocalSession } = await import("../src/client/api");
+    await openLocalSession();
+    const save = () => api("/api/queries", { method: "POST", body: "{}" });
+    const inFlight = save().catch((error: unknown) => error);
+    const restarted = { code: "INSTANCE_RESTARTED", status: 503 };
+    instance = "second";
+    await expect(save()).rejects.toMatchObject(restarted);
+    completeOldWrite(response({ id: "old" }));
+    expect(await inFlight).toMatchObject(restarted);
+    await expect(save()).resolves.toEqual({ id: "current" });
+    expect(writes).toEqual([
+      ["first", "csrf-first"], ["first", "csrf-first"], ["second", "csrf-second"],
+    ]);
+  });
+  it("keeps a copied workspace with the same workspace UUID isolated", async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(response({
+        workspaceId: "ws", workspaceBinding: "db-a", instanceId: "first",
+        csrfToken: "csrf-first", eventCursor: 72,
+      }))
+      .mockResolvedValueOnce(response({ code: "INSTANCE_CHANGED" }, 409))
+      .mockResolvedValueOnce(response({
+        workspaceId: "ws", workspaceBinding: "db-copy", instanceId: "second",
+        csrfToken: "csrf-second", eventCursor: 83,
+      }));
+    vi.stubGlobal("fetch", fetch);
+    const { api, openLocalSession } = await import("../src/client/api");
+    await openLocalSession();
+    await expect(api("/api/queries")).rejects.toMatchObject({ code: "WORKSPACE_CHANGED" });
+    await expect(api("/api/queries")).rejects.toMatchObject({ code: "WORKSPACE_CHANGED" });
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual([
+      "/api/session", "/api/queries", "/api/session",
+    ]);
+  });
+  it("replays unseen project events after an SSE request discovers a restart", async () => {
+    const session = {
+      workspaceId: "ws", workspaceBinding: "db-a", instanceId: "first",
+      csrfToken: "csrf-first", eventCursor: 30,
+    };
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(response(session))
+      .mockResolvedValueOnce(response({ code: "LOCAL_SESSION_EXPIRED" }, 401))
+      .mockResolvedValueOnce(response({ ...session, instanceId: "second", eventCursor: 50 }))
+      .mockResolvedValueOnce(new Response("data: {\"id\":42}\n\n"));
+    vi.stubGlobal("fetch", fetch);
+    const { openLocalSession, openEventStream } = await import("../src/client/api");
+    await openLocalSession();
+    const stream = await openEventStream(36, new AbortController().signal);
+    expect(await stream.text()).toContain('"id":42');
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual([
+      "/api/session", "/api/events?after=36", "/api/session", "/api/events?after=36",
+    ]);
+    expect(new Headers(fetch.mock.calls[3][1].headers).get("X-Miracle-Instance")).toBe("second");
+  });
   it("locks the old document when the reauthenticated SSE request sees a new instance", async () => {
     const session = { workspaceId: "ws", instanceId: "a", csrfToken: "csrf" };
     const fetch = vi
@@ -107,7 +211,8 @@ describe("client instance-bound local session", () => {
       .mockResolvedValueOnce(response(session))
       .mockResolvedValueOnce(response({}, 401))
       .mockResolvedValueOnce(response(session))
-      .mockResolvedValueOnce(response({ code: "INSTANCE_CHANGED" }, 409));
+      .mockResolvedValueOnce(response({ code: "INSTANCE_CHANGED" }, 409))
+      .mockResolvedValueOnce(response({ ...session, instanceId: "b" }));
     vi.stubGlobal("fetch", fetch);
     const { api, openLocalSession, openEventStream } =
       await import("../src/client/api");
@@ -121,6 +226,6 @@ describe("client instance-bound local session", () => {
       code: "INSTANCE_CHANGED",
     });
     await expect(stream()).rejects.toMatchObject({ code: "INSTANCE_CHANGED" });
-    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(fetch).toHaveBeenCalledTimes(5);
   });
 });

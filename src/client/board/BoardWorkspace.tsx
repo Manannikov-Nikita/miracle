@@ -214,6 +214,17 @@ function summary(board: BoardSummary | Board, kind: BoardKind): BoardSummary {
   const { id, name, revision, updatedAt } = board;
   return { id, name, revision, updatedAt, kind };
 }
+function downloadDraft(filename: string, value: unknown) {
+  const blob = new Blob([JSON.stringify(value, null, 2)], {
+    type: "application/json",
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 const nodeTypes = { artifact: ArtifactNode, "edge-anchor": () => null };
 const edgeTypes = { board: BoardEdgeView };
 // Documents store explicit sizes, while transient React Flow measurements are not persisted.
@@ -269,9 +280,9 @@ function Workspace({
   const textHistory = useRef({ undo: store.undo, redo: store.redo });
   textHistory.current = { undo: store.undo, redo: store.redo };
   useEffect(() => {
-    if (board && (!documentId || board.id === documentId))
+    if (board && !store.missing && (!documentId || board.id === documentId))
       tabCallbacks.current.onDocumentChange?.(summary(board, kind));
-  }, [board?.id, board?.name, documentId, kind]);
+  }, [board?.id, board?.name, documentId, kind, store.missing]);
   useEffect(() => {
     if (store.removed && documentId)
       tabCallbacks.current.onDocumentDeleted?.(kind, documentId);
@@ -439,7 +450,7 @@ function Workspace({
     () =>
       projectSync?.register(`canvas-context:${documentId ?? kind}`, {
         context: () => {
-          if (!activeRef.current) return {};
+          if (!activeRef.current || store.isMissing()) return {};
           const current = store.current.current;
           if (!current) return {};
           const selection = selectedEdgeRef.current;
@@ -491,6 +502,7 @@ function Workspace({
     board?.document.edges,
     slideId,
     active,
+    store.missing,
   ]);
   const selectNodes = (ids: ReadonlySet<string>) => {
     selectionRef.current = ids;
@@ -1752,7 +1764,10 @@ function Workspace({
   };
   const tabSaveState = store.conflict ? "conflict" : store.saving ? "saving" : store.hasChanges ? "dirty" : "clean";
   registryHandle.current = {
-    tabSaveState: () => tabSaveState,
+    tabSaveState: () => store.isMissing() ? "recovery" : tabSaveState,
+    requestRecoveryClose: (trigger) => {
+      if (store.isMissing()) openDialog("copy", trigger);
+    },
     save: store.save,
     flush: store.flush,
     openSearchResult,
@@ -1779,7 +1794,7 @@ function Workspace({
       insertTool(tool, destination, point),
     destination: () => {
       const current = store.current.current;
-      return current
+      return current && !store.isMissing()
         ? { kind, boardId: current.id, slideId: slideRef.current }
         : null;
     },
@@ -1807,6 +1822,8 @@ function Workspace({
         kind,
         {
           tabSaveState: () => registryHandle.current!.tabSaveState!(),
+          requestRecoveryClose: (trigger) =>
+            registryHandle.current!.requestRecoveryClose?.(trigger),
           save: () => registryHandle.current!.save!(),
           flush: () => registryHandle.current!.flush!(),
           openSearchResult: (...args) =>
@@ -1836,7 +1853,7 @@ function Workspace({
   );
   useEffect(() => {
     registry?.changed();
-  }, [registry, store.ready, store.loading, active, board?.id, tabSaveState]);
+  }, [registry, store.ready, store.loading, active, board?.id, tabSaveState, store.missing]);
   const addResult = useCallback(
     async (result: ResultSet, position?: { x: number; y: number }) => {
       if (!editable) return;
@@ -2854,7 +2871,7 @@ function Workspace({
       metadata,
     ],
   );
-  const saveState = editable ? store.state : "Только просмотр";
+  const saveState = store.state;
   return (
     <section
       ref={workspaceRef}
@@ -3135,25 +3152,14 @@ function Workspace({
             : "Аналитическая доска"
       }
     >
-      {store.parkedDrafts.length > 0 && (
+      {store.parkedDrafts.length > 0 && !store.missing && (
         <div className="board-agent-recovery" role="status">
           <span>
             Агент занял блок с вашим черновиком. Черновик сохранён отдельно;
             остальные блоки доступны.
           </span>
           <button
-            onClick={() => {
-              const blob = new Blob(
-                [JSON.stringify(store.parkedDrafts, null, 2)],
-                { type: "application/json" },
-              );
-              const url = URL.createObjectURL(blob);
-              const link = document.createElement("a");
-              link.href = url;
-              link.download = "board-drafts.json";
-              link.click();
-              setTimeout(() => URL.revokeObjectURL(url), 1000);
-            }}
+            onClick={() => downloadDraft("board-drafts.json", store.parkedDrafts)}
           >
             Скачать черновики
           </button>
@@ -3172,7 +3178,32 @@ function Workspace({
           </button>
         </div>
       )}
-      {store.conflict && (
+      {store.missing ? (
+        <div className="board-conflict" role="alert">
+          <span>
+            {presentation
+              ? "Исходная презентация больше недоступна."
+              : "Исходная доска больше недоступна."}{" "}
+            Сохраните локальный черновик как копию или скачайте его.
+          </span>
+          <button onClick={() => openDialog("copy")}>Сохранить копию</button>
+          <button onClick={() => {
+            const snapshot = store.current.current;
+            if (!snapshot) return;
+            try {
+              downloadDraft(`${snapshot.name} — черновик.json`, {
+                ...snapshot,
+                parkedDrafts: store.parkedDrafts,
+              });
+              store.finishMissingRecovery(snapshot, "archive");
+            } catch (error) {
+              notify((error as Error).message, "error");
+            }
+          }}>
+            Скачать черновик и закрыть
+          </button>
+        </div>
+      ) : store.conflict && (
         <div className="board-conflict" role="alert">
           <span>
             {presentation
@@ -3955,15 +3986,17 @@ function Workspace({
           onClose={() => setDialog(null)}
           onSubmit={async (name, mutationId) => {
             if (dialog === "delete") await store.remove();
-            else
-              openCreated(
-                await store.create(
-                  name,
-                  dialog === "copy" ? board!.document : undefined,
-                  false,
-                  mutationId,
-                ),
+            else {
+              const snapshot = dialog === "copy" ? store.current.current : null;
+              if (dialog === "copy" && !snapshot)
+                throw new Error("Черновик больше недоступен.");
+              const created = await store.create(
+                name, snapshot?.document, false, mutationId,
               );
+              if (!mounted.current) return;
+              openCreated(created);
+              if (snapshot) store.finishMissingRecovery(snapshot, "copy");
+            }
           }}
         />
       )}
