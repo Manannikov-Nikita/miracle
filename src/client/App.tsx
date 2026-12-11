@@ -919,22 +919,6 @@ export default function App() {
     return windows;
   }
 
-  function launcherTabs() {
-    return [
-      ...(sqlExplorer.current?.windows() ?? []).map(tab => ({
-        id: "editor:" + tab.id, name: tab.name, path: tab.path,
-        open: () => { sqlExplorer.current?.select(tab.id, tab.column); showEditor(tab.column, false); },
-      })),
-      ...canvases.layout.tabs.map(tab => ({
-        id: "canvas:" + tab.id, name: tab.name,
-        open: () => canvases.openDocument(tab, tab.kind, tab.slot),
-      })),
-      ...notebookTabs.map(tab => ({ id: tab.key, name: tab.name, path: tab.path, open: () => activateNotebook(tab.id, tab.column) })),
-      ...remote.tabs.map(tab => ({ id: tab.id, name: tab.path.split("/").pop() || tab.path, path: tab.path, open: () => moveRemoteFile(tab.id, tab.column) })),
-      ...terminals.map(tab => ({ id: tab.id, name: tab.name, open: () => activateTerminal(tab.column, tab.id) })),
-    ];
-  }
-
   async function openAgentDocument(link: AgentObjectLink, signal: AbortSignal) {
     let target: WorkspaceFileTarget;
     switch (link.kind) {
@@ -1323,7 +1307,7 @@ export default function App() {
     target: WorkspaceFileTarget,
     append = false,
     external?: AbortSignal,
-    options?: { column: EditorGroup; onError: (error: unknown) => void },
+    options?: { column: EditorGroup; onError?: (error: unknown) => void },
   ) {
     const column = options?.column ?? (focusedPane && visiblePanes[1] === focusedPane ? 1 : 0);
     const scope = fileOpenScope.current.signal;
@@ -1340,6 +1324,11 @@ export default function App() {
       canvasReplacement,
       options?.onError,
     );
+  }
+  function openSearchFile(target: WorkspaceFileTarget, append?: boolean, signal?: AbortSignal) {
+    return openWorkspaceFile(target, append, signal, launcher
+      ? { column: visiblePanes[1] === launcher.pane ? 1 : 0 }
+      : undefined);
   }
   async function selectCreatedInColumn(column: EditorGroup, select: () => void) {
     pendingOpens.current[column]?.canvasReplacement?.abort();
@@ -2083,7 +2072,7 @@ export default function App() {
                 registryRef={canvasRegistry}
                 onOpen={async (kind, id, signal, append) => {
                   if (id && append !== undefined) {
-                    if (!(await openWorkspaceFile({ canvas: kind, id }, append, signal)))
+                    if (!(await openSearchFile({ canvas: kind, id }, append, signal)))
                       throw new Error("Не удалось открыть документ.");
                   } else {
                     await canvases.open(kind, id, signal);
@@ -2108,8 +2097,6 @@ export default function App() {
                   launcher={launcher && {
                     trigger: launcher.trigger,
                     create: kind => createInColumn(kind, launcher.pane, launcher.trigger),
-                    settings: () => setSettingsOpen(true),
-                    tabs: launcherTabs(),
                   }}
                   onNavigate={() => setExplorerDrawer(false)}
                   notebookContext={notebookContext}
@@ -2123,14 +2110,14 @@ export default function App() {
                       );
                       return;
                     }
-                    if (await openWorkspaceFile({ notebook: navigation.target.path }, append))
+                    if (await openSearchFile({ notebook: navigation.target.path }, append))
                       setNotebookNavigation(navigation);
                   }}
                   onOpenFile={async (file, navigation, append) => {
-                    if (await openWorkspaceFile({ file }, append)) setSearchNavigation(navigation);
+                    if (await openSearchFile({ file }, append)) setSearchNavigation(navigation);
                   }}
                   onOpenQuery={async (query, navigation, append) => {
-                    if (await openWorkspaceFile({ queryId: query.id }, append)) setSearchNavigation(navigation);
+                    if (await openSearchFile({ queryId: query.id }, append)) setSearchNavigation(navigation);
                   }}
                 />
                 <Group
@@ -2194,7 +2181,6 @@ export default function App() {
                             onSwap={swapColumns}
                             onClose={() => hideColumn(pane)}
                             onLauncher={trigger => {
-                              focusPane(pane);
                               setLauncher({ pane, trigger });
                               setSearchOpen(true);
                             }}

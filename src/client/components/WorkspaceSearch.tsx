@@ -3,9 +3,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import {
   ArrowElbowDownLeft,
   Code,
-  GearSix,
   TerminalWindow,
-  Tabs,
   FileMd,
   FileText,
   Notebook,
@@ -43,20 +41,11 @@ export type SearchNavigation = {
   requestId: string;
   target: Extract<SearchTarget, { kind: "file" | "query" }>;
 };
-type LocalTab = { id: string; name: string; path?: string; open: () => void };
 type Launcher = {
   trigger: HTMLButtonElement;
   create: (kind: NewDocumentKind | "terminal") => void;
-  settings: () => void;
-  tabs: LocalTab[];
 };
-type LocalResult = Omit<SearchResult, "group" | "target"> & {
-  group: "open";
-  target: { kind: "open"; tab: LocalTab };
-};
-type GroupKey = SearchGroupKey | "open";
-const labels: Record<GroupKey, string> = {
-  open: "Открытые вкладки",
+const labels: Record<SearchGroupKey, string> = {
   boards: "Доски",
   presentations: "Презентации",
   sql: "SQL",
@@ -65,7 +54,6 @@ const labels: Record<GroupKey, string> = {
   files: "Другие файлы",
 };
 const icons = {
-  open: Tabs,
   boards: SquaresFour,
   presentations: ProjectorScreen,
   sql: Code,
@@ -137,7 +125,7 @@ export default function WorkspaceSearch({
   const [error, setError] = useState("");
   const [opening, setOpening] = useState("");
   const [activeKey, setActiveKey] = useState<string>();
-  const [activeType, setActiveType] = useState<GroupKey | "all">("all");
+  const [activeType, setActiveType] = useState<SearchGroupKey | "all">("all");
   const [retry, setRetry] = useState(0);
   const trimmed = query.trim();
   const [submittedQuery, setSubmittedQuery] = useState("");
@@ -147,7 +135,7 @@ export default function WorkspaceSearch({
     retry,
   );
   const notebookItems = notebooks.items;
-  const savedGroups = SEARCH_GROUPS.flatMap((type) => {
+  const groups = SEARCH_GROUPS.flatMap((type) => {
     const saved =
       response?.query === trimmed
         ? response.groups.find((group) => group.type === type)
@@ -163,17 +151,8 @@ export default function WorkspaceSearch({
     }
     return saved?.items.length ? [saved] : [];
   });
-  const needle = trimmed.toLocaleLowerCase();
-  const matches: LocalResult[] = (launcher?.tabs ?? [])
-    .filter(tab => !needle || [tab.name, tab.path].some(text => text?.toLocaleLowerCase().includes(needle)))
-    .map(tab => ({ key: "tab:" + tab.id, group: "open", title: tab.name,
-      subtitle: tab.path || "Открытая вкладка", relevance: Number.MAX_SAFE_INTEGER,
-      target: { kind: "open", tab } }));
-  const groups: { type: GroupKey; total: number; items: (SearchResult | LocalResult)[] }[] = [
-    ...(matches.length ? [{ type: "open" as const, total: matches.length, items: matches }] : []),
-    ...savedGroups,
-  ];
-  const currentItems = matches.length > 0 ||
+  const showResults = !launcher || trimmed.length > 0;
+  const currentItems =
     (response?.query === trimmed && !pending) || Boolean(notebookItems.length);
   const tabs = [
     {
@@ -202,7 +181,7 @@ export default function WorkspaceSearch({
   );
   const setActive = (index: number) => setActiveKey(items[index]?.key);
 
-  const changeType = (type: GroupKey | "all", focusTab = false) => {
+  const changeType = (type: SearchGroupKey | "all", focusTab = false) => {
     if (opening) return;
     setActiveType(type);
     setActiveKey(undefined);
@@ -341,9 +320,8 @@ export default function WorkspaceSearch({
     action();
   }
 
-  async function select(result: SearchResult | LocalResult, append: boolean) {
+  async function select(result: SearchResult, append: boolean) {
     if (!currentItems || opening) return;
-    if (result.target.kind === "open") return runLauncherAction(result.target.tab.open);
     navigation.current?.abort();
     const controller = new AbortController();
     navigation.current = controller;
@@ -467,14 +445,14 @@ export default function WorkspaceSearch({
               role="combobox"
               aria-label="Поиск по проекту"
               aria-autocomplete="list"
-              aria-expanded="true"
-              aria-controls={`${id}-results`}
+              aria-expanded={showResults}
+              aria-controls={showResults ? `${id}-results` : undefined}
               aria-activedescendant={
                 currentItems && items[active]
                   ? `${id}-result-${active}`
                   : undefined
               }
-              placeholder={launcher ? "Поиск вкладок и документов проекта" : "Поиск по проекту"}
+              placeholder={launcher ? "Поиск по документам проекта" : "Поиск по проекту"}
               maxLength={200}
               autoComplete="off"
               spellCheck={false}
@@ -527,7 +505,7 @@ export default function WorkspaceSearch({
             </Dialog.Close>
           </div>
           {launcher && (
-            <div className="workspace-launcher-actions" role="group" aria-label="Создание и настройки">
+            <div className="workspace-launcher-actions" role="group" aria-label="Создать документ или открыть терминал">
               <IconButton label="Открыть терминал" onClick={() => runLauncherAction(() => launcher.create("terminal"))}>
                 <TerminalWindow size={21} />
               </IconButton>
@@ -536,13 +514,10 @@ export default function WorkspaceSearch({
                   <Icon size={21} />
                 </IconButton>
               ))}
-              <IconButton className="launcher-settings" label="Настройки" onClick={() => runLauncherAction(launcher.settings)}>
-                <GearSix size={20} />
-              </IconButton>
             </div>
           )}
           <div
-            hidden={!!launcher && !trimmed}
+            hidden={!showResults}
             className="workspace-search-tabs"
             role="tablist"
             aria-label="Типы документов"
@@ -601,6 +576,7 @@ export default function WorkspaceSearch({
             ))}
           </div>
           <div
+            hidden={!showResults}
             className="workspace-search-panel"
             role="tabpanel"
             id={`${id}-panel`}
@@ -680,7 +656,6 @@ export default function WorkspaceSearch({
                     <p>Попробуйте другое название или фрагмент текста.</p>
                   </div>
                 )}
-              {launcher && !trimmed && matches.length > 0 && <p className="launcher-list-heading">Открытые вкладки</p>}
               {currentItems &&
                 items.map((result, index) => {
                   const Icon = icons[result.group];

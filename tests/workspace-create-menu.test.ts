@@ -533,12 +533,90 @@ it("keeps terminal sessions in the invoking column across document switches", as
   expect(selectedTabName(1)).toBe("Терминал");
   await choose(1, "Открыть терминал");
   expect(selectedTabName(1)).toBe("Терминал 2");
-  const menu = await openMenu(0);
-  await click(named(menu, '[role="option"] strong', "Терминал"));
+  await click(named(columns()[1], '[role="tab"]', "Терминал"));
   expect(selectedTabName(1)).toBe("Терминал");
   await click(named(columns()[1], "button", "Закрыть вкладку Терминал"));
   expect(selectedTabName(1)).toBe("Терминал 2");
   expect(tabNames(0)).toEqual(["исходный.sql"]);
+});
+
+it("shows only the four creation actions and no results in the empty column launcher", async () => {
+  const menu = await openMenu(1);
+  const actions = menu.querySelector('[role="group"]')!;
+  expect([...actions.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"))).toEqual([
+    "Открыть терминал", "Создать SQL-запрос", "Создать доску", "Создать презентацию",
+  ]);
+  expect(menu.querySelector('[aria-label="Настройки"]')).toBeNull();
+  expect(menu.querySelectorAll('[role="option"]')).toHaveLength(0);
+  expect(menu.textContent).not.toContain("Открытые вкладки");
+});
+
+it("keeps the active pane and selected tabs when the other column's launcher receives pointer and keyboard focus", async () => {
+  await choose(1, "SQL-файл");
+  await act(async () => sqlInputIn(0).focus());
+  function expectOriginalSelection() {
+    expect(JSON.parse(localStorage.getItem(`miracle:view:${workspaceId}`)!).focusedPane).toBe("sql");
+    expect(tabNames(0)).toEqual(["исходный.sql"]);
+    expect(tabNames(1)).toEqual([initialBoard.name, "query_2.sql"]);
+    expect(selectedTabName(0)).toBe("исходный.sql");
+    expect(selectedTabName(1)).toBe("query_2.sql");
+  }
+  expectOriginalSelection();
+  const trigger = named(columns()[1], "button", "Создать документ");
+  await act(async () => trigger.focus());
+  expectOriginalSelection();
+  const menu = await openMenu(1, true);
+  const field = menu.querySelector<HTMLInputElement>('[role="combobox"]')!;
+  expect(document.activeElement).toBe(field);
+  expectOriginalSelection();
+  await click(field);
+  expectOriginalSelection();
+  await key(field, "Escape");
+  expect(document.querySelector(".workspace-launcher")).toBeNull();
+  expectOriginalSelection();
+});
+
+it("opens a saved content match in the invoking column only after selecting the result", async () => {
+  const file = { ...localFile("brief.txt"), content: "План закупок", size: 21 };
+  const fallback = fetch;
+  vi.stubGlobal("fetch", (url: string, options?: RequestInit) => {
+    if (url === "/api/search?q=" + encodeURIComponent("План"))
+      return Response.json({
+        query: "План", incomplete: false,
+        groups: [{ type: "files", total: 1, items: [{
+          key: file.path, group: "files", title: file.name, subtitle: file.path,
+          snippet: { text: file.content, start: 0, end: 4 },
+          target: { kind: "file", path: file.path, revision: file.revision },
+        }] }],
+      });
+    if (url === "/api/project/file?path=brief.txt") return Response.json(file);
+    return fallback(url, options);
+  });
+  await act(async () => sqlInputIn(0).focus());
+  const menu = await openMenu(1, true);
+  const field = menu.querySelector<HTMLInputElement>('[role="combobox"]')!;
+  vi.useFakeTimers();
+  try {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "План");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect(menu.querySelector('[role="option"] mark')?.textContent).toBe("План");
+    const options = [...menu.querySelectorAll<HTMLElement>('[role="option"]')];
+    expect(options.map((option) => option.querySelector("strong")?.textContent)).toEqual([file.name]);
+    expect(JSON.parse(localStorage.getItem(`miracle:view:${workspaceId}`)!).focusedPane).toBe("sql");
+    expect(tabNames(0)).toEqual(["исходный.sql"]);
+    expect(tabNames(1)).toEqual([initialBoard.name]);
+    await click(options[0]);
+    // Radix restores focus on a timer, then the search commits navigation on the next frame.
+    await act(async () => vi.advanceTimersByTimeAsync(32));
+    expect(selectedTabName(1)).toBe(file.name);
+    expect(tabNames(0)).toEqual(["исходный.sql"]);
+    expect(selectedTabName(0)).toBe("исходный.sql");
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("leaves both columns untouched on opening, dismissing or cancelling document creation", async () => {

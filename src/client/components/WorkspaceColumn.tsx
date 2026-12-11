@@ -181,7 +181,11 @@ export default function WorkspaceColumn({
     };
   }, [visible]);
 
-  const focusColumn = useEffectEvent(onFocus);
+  const focusColumn = useEffectEvent((event: Event) => {
+    // The launcher selects its destination only when the user chooses an action.
+    if (event.target instanceof Element && event.target.closest(".column-create-document")) return;
+    onFocus();
+  });
   const dropTab = useEffectEvent(onDrop);
   useLayoutEffect(() => {
     const host = hostRef.current;
