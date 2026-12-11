@@ -1,10 +1,29 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import type { PluginBuild } from "esbuild";
+import { fileURLToPath } from "node:url";
+
+// Monaco imports a vendored DOMPurify by relative path, including during dev prebundling.
+const monacoSanitizerImport = /^\.\/dompurify\/dompurify\.js$/;
+const sanitizerModule = fileURLToPath(import.meta.resolve("dompurify"));
 // Preserve the browser's Host so the API can validate the configured app origin.
 const apiProxy = { target: "http://127.0.0.1:3001", changeOrigin: false };
 
 export default defineConfig({
   plugins: [react()],
+  resolve: {
+    alias: [{ find: monacoSanitizerImport, replacement: sanitizerModule }],
+  },
+  optimizeDeps: {
+    esbuildOptions: {
+      plugins: [{
+        name: "monaco-dompurify",
+        setup(build: PluginBuild) {
+          build.onResolve({ filter: monacoSanitizerImport }, () => ({ path: sanitizerModule }));
+        },
+      }],
+    },
+  },
   build: { outDir: "dist/client" },
   server: {
     proxy: {
