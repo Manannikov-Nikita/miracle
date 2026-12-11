@@ -637,7 +637,7 @@ function Workspace({
             ? { width: 40, height: 40 }
             : undefined,
         tableMaximum:
-          !presentation && node && isBoardTableCard(node.data)
+          node && isBoardTableCard(node.data)
             ? tableResizeMaximum(tableSize)
             : undefined,
         proportional: false,
@@ -649,7 +649,7 @@ function Workspace({
       snapCancelled.current = false;
       setGuides([]);
     },
-    [store.current, store.canEditNode, presentation],
+    [store.current, store.canEditNode],
   );
   const resize = useCallback(
     (id: string, raw: ResizeParams, moved: boolean, tableSize?: ResizeSize) => {
@@ -679,7 +679,6 @@ function Workspace({
     (id: string, measuredHeight: number) => {
       const current = store.current.current;
       if (
-        presentation ||
         !editableRef.current ||
         conflictRef.current ||
         !current ||
@@ -705,7 +704,7 @@ function Workspace({
       });
       workspaceRef.current?.focus({ preventScroll: true });
     },
-    [change, presentation, store.canEditNode, store.current],
+    [change, store.canEditNode, store.current],
   );
   const shapeGesture = useRef<{
     boardId: string;
@@ -2461,12 +2460,16 @@ function Workspace({
         (c) => c.type === "dimensions" && c.id === activeResize.id,
       );
     if (activeResize && resizeChanges && activeResize.moved) {
-      const tableResize = activeResize.tableMaximum
+      // Slide tables can span the whole slide even when their columns would fit in less space.
+      const maximum = presentation && activeResize.tableMaximum
+        ? { width: Infinity, height: activeResize.tableMaximum.height }
+        : activeResize.tableMaximum;
+      const tableResize = maximum
         ? limitTableResize(
             activeResize.raw,
             activeResize.start,
             activeResize.sides,
-            activeResize.tableMaximum,
+            maximum,
           )
         : undefined;
       const rectangle = activeResize.proportional
@@ -2501,7 +2504,7 @@ function Workspace({
           flow.getZoom(),
           presentation ? slideSnapFrame : undefined,
           current.document.slides?.find((slide) => slide.id === slideId)?.grid,
-          activeResize.tableMaximum,
+          maximum,
         );
         const visible = new Map(snapped.nodes.map((node) => [node.id, node]));
         next = next.map((node) => visible.get(node.id) ?? node);

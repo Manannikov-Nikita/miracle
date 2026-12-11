@@ -11,6 +11,7 @@ import TextBlockContent from "./TextBlockContent";
 import StickyNoteEditor from "./StickyNoteEditor";
 import MarkdownEditor from "./MarkdownEditor";
 import { presentationColors } from "./presentation-colors";
+import { boardTableGridDimensions } from "./table-content-size";
 import "./canvas-tool-preview.css";
 
 const ignoreChange = () => {};
@@ -101,7 +102,7 @@ export default function CanvasToolPreview({
           {node.data.kind === "table" && (
             <table className="board-table-tool-preview">
               <thead>
-                <tr>
+                <tr style={{ height: boardTableGridDimensions.headerHeight + 1 }}>
                   {node.data.visualTable?.columns.map((column) => (
                     <th key={column.id}>{column.name}</th>
                   ))}
@@ -109,7 +110,7 @@ export default function CanvasToolPreview({
               </thead>
               <tbody>
                 {node.data.visualTable?.rows?.map((row) => (
-                  <tr key={row.id}>
+                  <tr key={row.id} style={{ height: boardTableGridDimensions.rowHeight }}>
                     {node.data.visualTable?.columns.map((column) => (
                       <td key={column.id}>—</td>
                     ))}

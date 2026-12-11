@@ -1,6 +1,8 @@
 import type { BoardNode } from "../../shared/types";
 import { SHAPE_OPTIONS, type ShapeKind } from "../../shared/shapes";
 import { createEmptyVisualTable } from "../../shared/visual-table";
+import { BOARD_CARD_HEADING_SIZES } from "../../shared/board-card-heading";
+import { boardTableGridDimensions } from "./table-content-size";
 
 export type CanvasTool =
   | { kind: "shape"; shape: ShapeKind }
@@ -44,22 +46,33 @@ export function createToolNode(
         },
       },
     };
-  if (tool.kind === "table")
+  if (tool.kind === "table") {
+    const visualTable = createEmptyVisualTable();
+    const { headerHeight, rowHeight } = boardTableGridDimensions;
+    // AG Grid places its header separator below the configured header height.
+    const gridHeight =
+      headerHeight + 1 + rowHeight * (visualTable.rows?.length ?? 0);
+    // A board card adds its one-line caption, vertical padding and outer border.
+    const cardChrome = options.slideId
+      ? 0
+      : Math.ceil(BOARD_CARD_HEADING_SIZES.title * 1.2) + 16 + 2;
+    const height = gridHeight + cardChrome;
     return {
       id: options.id,
       type: "artifact",
       slideId: options.slideId,
-      position: { x: center.x - 380, y: center.y - 210 },
+      position: { x: center.x - 380, y: center.y - height / 2 },
       width: 760,
-      height: 420,
+      height,
       data: {
         kind: "table",
         title: options.slideId
           ? "Таблица"
           : (options.tableTitle ?? "Таблица 1"),
-        visualTable: createEmptyVisualTable(),
+        visualTable,
       },
     };
+  }
   const shape = tool.kind === "shape" ? tool.shape : undefined;
   const square = shape === "triangle" || shape === "diamond";
   const { width, height } = tool.kind === "shape"

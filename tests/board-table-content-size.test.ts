@@ -11,7 +11,7 @@ import {
 type Row = { a: string; b?: string; height?: number };
 const dispose: Array<() => void> = [];
 
-function renderGrid(options: GridOptions<Row>) {
+function renderGrid(options: GridOptions<Row>, canvasNode?: HTMLDivElement) {
   const article = document.createElement("article");
   article.innerHTML = `
     <header></header>
@@ -20,7 +20,12 @@ function renderGrid(options: GridOptions<Row>) {
       <footer class="sql-table-footer"></footer>
     </div>
   `;
-  document.body.append(article);
+  if (canvasNode) {
+    canvasNode.className = "react-flow__node";
+    article.dataset.canvasTable = "true";
+    canvasNode.append(article);
+    document.body.append(canvasNode);
+  } else document.body.append(article);
   const table = article.querySelector<HTMLElement>(".board-sql-table")!;
   const grid = table.querySelector<HTMLElement>(".sql-table-grid")!;
   const footer = table.querySelector<HTMLElement>("footer")!;
@@ -37,6 +42,7 @@ function renderGrid(options: GridOptions<Row>) {
     unregister();
     api.destroy();
     article.remove();
+    canvasNode?.remove();
   });
   return { article, grid, api };
 }
@@ -44,6 +50,19 @@ function renderGrid(options: GridOptions<Row>) {
 afterEach(() => {
   dispose.splice(0).forEach((cleanup) => cleanup());
   vi.restoreAllMocks();
+});
+
+it("limits an existing canvas table to its displayed page while retaining the authored height", () => {
+  const node = document.createElement("div");
+  node.style.height = "420px";
+  const { article } = renderGrid({
+    columnDefs: [{ field: "a" }],
+    rowData: Array.from({ length: 5 }, () => ({ a: "value" })),
+  }, node);
+  const height = measureBoardTableContent(article)!.height;
+  expect(height).toBeLessThan(420);
+  expect(node.style.getPropertyValue("--board-table-content-height")).toBe(`${height}px`);
+  expect(node.style.height).toBe("420px");
 });
 
 it("includes unrendered variable-height rows and pinned totals in the height", () => {

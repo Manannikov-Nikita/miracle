@@ -452,7 +452,9 @@ async function addDataset(
     options: { bold: true, fill: { color: "DBEAFE" } },
   }));
   // A board table scrolls within its card. Export the rows visible at the initial scroll position.
-  const rowCount = Math.max(1, Math.floor((node.height ?? 300) / 28));
+  const cardHeight = node.height ?? 300;
+  const rowHeight = Math.min(28, cardHeight);
+  const rowCount = Math.floor(cardHeight / rowHeight);
   const rows = table.rows.slice(0, rowCount - 1).map((row) =>
     row.map((cell, i) => ({
       text: formatTableCell(cell, table.columns[i], table.columns[i].options)
@@ -463,9 +465,10 @@ async function addDataset(
   const total = widths.reduce((a, b) => a + b, 0);
   slide.addTable([header, ...rows], {
     ...bounds,
+    h: ((rows.length + 1) * rowHeight) / units,
     colW: widths.map((w) => (bounds.w * w) / total),
     autoPage: false,
-    rowH: 28 / units,
+    rowH: rowHeight / units,
     margin: 0.02,
     fontSize: 8,
     color: "182033",

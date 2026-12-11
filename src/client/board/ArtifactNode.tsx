@@ -217,8 +217,8 @@ function ArtifactNode({
     data.kind === "text" ||
     data.kind === "image" ||
     data.kind === "frame";
-  const slideTableActive =
-    presentation && editable && selected && isBoardTableCard(data);
+  const tableNode = isBoardTableCard(data);
+  const slideTableActive = presentation && editable && selected && tableNode;
   const inlineEditable = editable && (!presentation || slideTableActive);
   const canEditText = editable && (
     data.kind === "note" ||
@@ -313,7 +313,7 @@ function ArtifactNode({
   const zoom = useStore(needsZoom ? selectZoom : unitZoom);
   const canvasChart = isBoardChartCard(data) && !presentation;
   const cardHeading = !presentation && hasBoardCardHeading(data);
-  const tableCard = !presentation && isBoardTableCard(data);
+  const tableCard = !presentation && tableNode;
   const pendingTableFit = useRef<AbortController | null>(null);
   const tableCorner = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => () => {
@@ -382,7 +382,7 @@ function ArtifactNode({
       if (!control) return;
       const article = content.current?.parentElement;
       pendingTableFit.current?.abort();
-      tableCorner.current = tableCard && article && control.classList.contains("handle")
+      tableCorner.current = tableNode && article && control.classList.contains("handle")
         ? article
         : null;
       actions.resizeStart(
@@ -394,10 +394,10 @@ function ArtifactNode({
           bottom: control.classList.contains("bottom"),
         },
         raw,
-        tableCard && article ? measureBoardTableContent(article) : undefined,
+        tableNode && article ? measureBoardTableContent(article) : undefined,
       );
     },
-    [id, tableCard, actions.resizeStart],
+    [id, tableNode, actions.resizeStart],
   );
   const resize = useCallback<OnResize>(
     (_, raw) => {
@@ -448,7 +448,8 @@ function ArtifactNode({
       className={`board-artifact board-artifact-${data.kind}${presentation ? " presentation-artifact" : ""}${selected ? " board-artifact-selected" : ""}${work ? " agent-work-active" : ""}`}
       aria-label={cardHeading ? nodeLabel : data.title || undefined}
       onDoubleClick={data.kind === "note" ? editTextOnDoubleClick : undefined}
-      onDoubleClickCapture={tableCard && selected && editable ? fitTableOnDoubleClick : undefined}
+      onDoubleClickCapture={tableNode && selected && editable ? fitTableOnDoubleClick : undefined}
+      data-canvas-table={tableNode || undefined}
       data-board-table-card={tableCard || undefined}
       data-captionless-table={captionlessTable || undefined}
       data-chart-overview={cardViewport.overview || undefined}
@@ -488,7 +489,7 @@ function ArtifactNode({
     >
       <NodeResizer
         minWidth={tableCard ? 1 : freeform ? 40 : data.kind === "markdown" ? 240 : 280}
-        minHeight={tableCard ? 1 : freeform ? 40 : data.kind === "markdown" ? 140 : 180}
+        minHeight={tableNode ? 1 : freeform ? 40 : data.kind === "markdown" ? 140 : 180}
         isVisible={
           selected &&
           editable &&

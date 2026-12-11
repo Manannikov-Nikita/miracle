@@ -1,5 +1,7 @@
 import type { GridApi } from "ag-grid-community";
 
+export const boardTableGridDimensions = { headerHeight: 36, rowHeight: 30 } as const;
+
 const grids = new WeakMap<HTMLElement, GridApi>();
 const scrollbarWidths = new WeakMap<HTMLElement, number>();
 const activeFits = new WeakMap<HTMLElement, () => void>();
@@ -14,9 +16,54 @@ const tableChrome = [
 
 type TableContentSize = { width: number; height: number };
 
+/** Keep a short table flush with its last row, using the authored height as a viewport limit. */
+export function observeBoardTableHeight(
+  content: HTMLElement,
+  elements: HTMLElement[],
+  measure: (article: HTMLElement) => number | undefined,
+) {
+  const article = content.closest<HTMLElement>("article[data-canvas-table]");
+  const node = article?.parentElement;
+  if (!article || !node?.classList.contains("react-flow__node")) return () => {};
+  const view = content.ownerDocument.defaultView;
+  if (!view) return () => {};
+  let frame = 0;
+  const property = "--board-table-content-height";
+  const update = () => {
+    frame = 0;
+    const height = measure(article);
+    if (height === undefined || !article.offsetWidth) return;
+    const value = Math.ceil(height) + "px";
+    if (node.style.getPropertyValue(property) !== value) node.style.setProperty(property, value);
+  };
+  const schedule = () => {
+    if (!frame) frame = view.requestAnimationFrame(update);
+  };
+  const observer = view.ResizeObserver && new view.ResizeObserver(schedule);
+  for (const element of [article, content, ...elements]) observer?.observe(element);
+  // A refresh can finish without changing the displayed number of rows.
+  const pending = new MutationObserver(schedule);
+  pending.observe(content, { attributes: true, attributeFilter: ["data-board-table-size-pending"] });
+  update();
+  return () => {
+    view.cancelAnimationFrame(frame);
+    observer?.disconnect();
+    pending.disconnect();
+    node.style.removeProperty(property);
+  };
+}
+
 export function registerBoardTableGrid<T>(host: HTMLElement, api: GridApi<T>) {
   grids.set(host, api);
+  // The scrolling container tracks the whole page, including wrapped and virtualized rows.
+  const parts = Array.from(host.querySelectorAll<HTMLElement>(
+    ".ag-grid-scrolling-container, .ag-grid-pinned-top-rows, .ag-grid-pinned-bottom-rows",
+  ));
+  const stopObserving = observeBoardTableHeight(host, parts, article =>
+    measureBoardTableContent(article)?.height,
+  );
   return () => {
+    stopObserving();
     activeFits.get(host)?.();
     grids.delete(host);
   };
@@ -71,6 +118,27 @@ function tableGrid(article: HTMLElement) {
   if (grid && !grid.hasAttribute("data-board-table-size-pending")) return grid;
 }
 
+/** Includes headers, summaries and virtual row spacers from the entire displayed page. */
+export function measureHtmlTableContent(article: HTMLElement): TableContentSize | undefined {
+  const viewport = article.querySelector<HTMLElement>(".table-view > .board-table-scroll");
+  if (!viewport || viewport.getAttribute("aria-busy") === "true") return;
+  const table = viewport.querySelector("table");
+  const empty = viewport.querySelector<HTMLElement>(".board-loading");
+  if (!table?.offsetHeight || (!empty && !table.querySelector(".table-view-row"))) return;
+  // The difference includes the card chrome and any horizontal scrollbar.
+  let height = table.offsetHeight + article.offsetHeight - viewport.clientHeight;
+  if (empty) {
+    const style = getComputedStyle(empty);
+    height += empty.offsetHeight +
+      (Number.parseFloat(style.marginTop) || 0) +
+      (Number.parseFloat(style.marginBottom) || 0);
+  }
+  return {
+    height: Math.ceil(height),
+    width: table.offsetWidth + article.offsetWidth - viewport.clientWidth,
+  };
+}
+
 /** Intrinsic size of the displayed page in unscaled board pixels. */
 export function measureBoardTableContent(
   article: HTMLElement,
@@ -78,7 +146,7 @@ export function measureBoardTableContent(
   targetHeight = article.offsetHeight,
 ): TableContentSize | undefined {
   const grid = tableGrid(article);
-  if (!grid) return;
+  if (!grid) return measureHtmlTableContent(article);
   const api = grids.get(grid);
   if (!api || api.isDestroyed()) return;
 

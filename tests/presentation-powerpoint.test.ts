@@ -145,6 +145,8 @@ it("writes a portable 16:9 PPTX with native charts, tables, geometry, editable t
   expect(slide).toContain('prst="diamond"');
   expect(slide).toContain('rot="1800000"');
   expect(slide).toContain("<a:tbl>");
+  // Two data rows plus the header occupy 84px of the 180px card.
+  expect(slide).toContain('<a:ext cx="2743200" cy="640080"/>');
   expect(slide).toContain("Февраль");
   expect(slide).not.toContain("Запасной материал");
   expect(await xml("ppt/notesSlides/notesSlide1.xml")).toContain(

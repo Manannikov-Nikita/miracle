@@ -2,6 +2,7 @@ import {
   lazy,
   Suspense,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -38,6 +39,7 @@ import {
 import { tableToMarkdown } from "../../shared/markdown-table";
 import { writeClipboardText } from "../clipboard-text";
 import { useBoardTableMenu } from "./board-table-menu";
+import { measureHtmlTableContent, observeBoardTableHeight } from "./table-content-size";
 import BoardTableSurface from "./BoardTableSurface";
 import "./table-view.css";
 
@@ -298,6 +300,15 @@ export default function TableView({
     });
   };
   const failure = error || prepared?.error;
+  const rowsReady = !pageRows.length || items.length > 0;
+  useLayoutEffect(() => {
+    const viewport = scroll.current;
+    const table = viewport?.querySelector("table");
+    if (boardGrid || busy || failure || !rowsReady || !host || !viewport || !table) return;
+    const empty = viewport.querySelector<HTMLElement>(".board-loading");
+    const elements = [viewport, table, ...(empty ? [empty] : [])];
+    return observeBoardTableHeight(host, elements, article => measureHtmlTableContent(article)?.height);
+  }, [host, data, boardGrid, busy, failure, rowsReady, pageRows.length]);
   async function copyMarkdown() {
     if (copying || !data) return;
     setCopying(true);

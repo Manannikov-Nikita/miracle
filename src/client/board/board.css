@@ -302,6 +302,9 @@
   overflow: visible;
   box-shadow: 0 3px 12px #0002;
 }
+.react-flow__node:has(> [data-canvas-table]) {
+  max-height: var(--board-table-content-height, none);
+}
 .board-artifact[data-board-table-card] {
   --board-artifact-fill: var(--board-bg);
   background-color: var(--board-artifact-fill);
@@ -531,7 +534,7 @@
 }
 .board-table-tool-preview th,
 .board-table-tool-preview td {
-  padding: 14px;
+  padding: 0 8px;
   border: 1px solid var(--board-border);
   text-align: left;
 }

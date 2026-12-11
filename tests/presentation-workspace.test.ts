@@ -312,7 +312,7 @@ describe("presentation workspace routing", () => {
       label: "Добавить таблицу",
       kind: "table",
       width: 760,
-      height: 420,
+      height: 227,
       x: 350,
       boardKind: "board",
       centerX: -150,

@@ -403,7 +403,7 @@
   min-width: 0;
   min-height: 80px;
 }
-[data-board-table-card]:not(.presentation-artifact) .sql-table-grid-area {
+[data-canvas-table] .sql-table-grid-area {
   min-height: 0;
 }
 /* In a card the React Flow node is the containing block, so the grid and

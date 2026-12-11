@@ -7,6 +7,7 @@ import {
   type IHeaderParams,
 } from "ag-grid-community";
 import { normalizeTableColumnWidth } from "../../shared/tableTypes";
+import { boardTableGridDimensions } from "./table-content-size";
 
 ModuleRegistry.registerModules([AllCommunityModule]);
 
@@ -129,8 +130,7 @@ export const boardTableGridOptions = {
     spacing: 4,
     wrapperBorderRadius: 0,
   }),
-  headerHeight: 36,
-  rowHeight: 30,
+  ...boardTableGridDimensions,
   enableCellTextSelection: true,
   animateRows: false,
   tooltipShowDelay: 300,
