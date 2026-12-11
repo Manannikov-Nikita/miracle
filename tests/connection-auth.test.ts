@@ -127,6 +127,55 @@ describe("connection credentials and browser login", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("requires a fresh choice on each recipient change, including JDBC imports", async () => {
+    const password = 'input[autocomplete="new-password"]';
+    await input(password, "password-for-first-recipient");
+    await input('[aria-label="JDBC URL Trino"]',
+      "jdbc:trino://second.test?SSL=true&externalAuthentication=true");
+    await click("Импортировать JDBC URL");
+    expect(document.querySelector<HTMLInputElement>(password)?.value).toBe("");
+    await click("Проверить");
+    await click("Сохранить");
+    await click("Войти через браузер");
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await input(password, "password-for-second-recipient");
+    await click("Проверить");
+    expect(JSON.parse(requests("/api/connections/test", "POST")[0][1].body).password)
+      .toBe("password-for-second-recipient");
+    await input('input[placeholder="readonly"]', "another-account");
+    expect(document.querySelector<HTMLInputElement>(password)?.value).toBe("");
+    await click("Проверить");
+    expect(requests("/api/connections/test", "POST")).toHaveLength(1);
+    await choosePasswordless();
+    await click("Войти через браузер");
+    expect(JSON.parse(requests("/api/connections/auth/start", "POST")[0][1].body).password).toBe("");
+    await click("Отменить вход");
+    await click("Сохранить");
+    expect(JSON.parse(requests("/api/connections/warehouse", "PATCH")[0][1].body).password).toBe("");
+  });
+
+  it("uses an explicitly empty JDBC password even for the same saved recipient", async () => {
+    await input('[aria-label="JDBC URL Trino"]', "jdbc:trino://warehouse.test:8443?SSL=true&password=");
+    await click("Импортировать JDBC URL");
+    await click("Проверить");
+    expect(JSON.parse(requests("/api/connections/test", "POST")[0][1].body).password).toBe("");
+  });
+
+  it("binds a typed password to the effective path of the original draft", async () => {
+    const password = 'input[autocomplete="new-password"]';
+    await input('input[type="url"]', "https://second.test/warehouse/");
+    await input(password, "password-for-warehouse");
+    await input('input[type="url"]', "https://second.test/warehouse//");
+    expect(document.querySelector<HTMLInputElement>(password)?.value).toBe("");
+  });
+
+  async function choosePasswordless() {
+    const choice = document.querySelector<HTMLInputElement>('input[name="withoutPassword"]');
+    expect(choice).not.toBeNull();
+    await act(async () => choice!.click());
+  }
+
   it("imports JDBC fields and browser authentication while retaining the saved CA", async () => {
     await input(
       '[aria-label="JDBC URL Trino"]',
@@ -141,6 +190,7 @@ describe("connection credentials and browser login", () => {
         '[aria-label="Вход через браузер"]',
       )?.checked,
     ).toBe(true);
+    await choosePasswordless();
     await click("Проверить");
     const body = JSON.parse(
       requests("/api/connections/test", "POST")[0][1].body,
@@ -221,6 +271,7 @@ describe("connection credentials and browser login", () => {
     ).toHaveLength(1);
     await act(async () => finishPoll(response({ status: "authenticated" })));
     expect(document.body.textContent).not.toContain("Вход выполнен");
+    await choosePasswordless();
     await click("Проверить");
     const body = JSON.parse(
       requests("/api/connections/test", "POST")[0][1].body,
@@ -263,6 +314,7 @@ describe("connection credentials and browser login", () => {
 
   it("allows the external identity provider to supply an empty username", async () => {
     await input('input[placeholder="readonly"]', "");
+    await choosePasswordless();
     expect(
       document.querySelector<HTMLFormElement>("form")?.checkValidity(),
     ).toBe(true);

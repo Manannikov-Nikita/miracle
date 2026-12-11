@@ -145,6 +145,7 @@ it.each([{ tls: { caCert: null } }, { tls: null }, null])(
     const response = await request("PATCH", `/api/connections/${id}`, {
       trino,
       url: "http://localhost:8080",
+      password: "",
     });
     expect(response.statusCode, response.body).toBe(200);
     expect(saved(id).options?.tls?.caCert).toBeFalsy();

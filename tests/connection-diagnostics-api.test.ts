@@ -1,9 +1,11 @@
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { createServer, type Server } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
+import { sameSqlPasswordRecipient } from "../src/shared/sql-password.js";
+import * as connectors from "../src/server/connectors.js";
 import { buildApp } from "../src/server/app.js";
 import { trinoConnectionError } from "../src/server/trinoTransport.js";
 
@@ -318,3 +320,71 @@ it.each([
     expect(error.cause).toBeUndefined();
   },
 );
+
+const passwordProfile = {
+  name: "Warehouse",
+  engine: "clickhouse",
+  url: "https://warehouse.test/analytics",
+  username: "reader",
+};
+
+it("binds a saved SQL password to the server, engine and username", async () => {
+  const created = await request("POST", "/api/connections", { ...passwordProfile, password });
+  expect(created.statusCode).toBe(201);
+  const path = `/api/connections/${created.json().id}`;
+  const equivalent = await request("PATCH", path, {
+    name: "Renamed", url: "https://WAREHOUSE.test:443/analytics/",
+  });
+  expect(equivalent.statusCode).toBe(200);
+  expect(equivalent.json().hasPassword).toBe(true);
+  for (const change of [
+    { url: "https://other.test/analytics" },
+    { url: "https://warehouse.test:9443/analytics" },
+    { url: "https://warehouse.test/other" },
+    { url: "https://warehouse.test/analytics//" },
+    { engine: "trino" },
+    { username: "writer" },
+  ]) {
+    const response = await request("PATCH", path, change);
+    expect(response.statusCode).toBe(400);
+    expect(response.json().code).toBe("CONNECTION_PASSWORD_REQUIRED");
+  }
+  const saved = (await request("GET", "/api/connections")).json().find(
+    (row: { id: string }) => row.id === created.json().id,
+  );
+  expect(saved).toMatchObject({ ...passwordProfile, name: "Renamed", hasPassword: true });
+
+  const replaced = await request("PATCH", path, { username: "writer", password: "replacement-fixture" });
+  expect(replaced.statusCode).toBe(200);
+  expect(replaced.json().hasPassword).toBe(true);
+  const cleared = await request("PATCH", path, { engine: "trino", password: "" });
+  expect(cleared.statusCode).toBe(200);
+  expect(cleared.json().hasPassword).toBe(false);
+  expect((await request("PATCH", path, { username: "reader" })).statusCode).toBe(200);
+});
+
+it("requires a password choice before testing a changed draft or starting external login", async () => {
+  const created = await request("POST", "/api/connections", { ...passwordProfile, password });
+  expect(created.statusCode).toBe(201);
+  const draft = { ...passwordProfile, id: created.json().id, username: "writer" };
+  const metadata = vi.spyOn(connectors, "engineMetadata").mockRejectedValue(new Error("synthetic database unavailable"));
+  try {
+    for (const route of ["/api/connections/test", "/api/connections/auth/start"]) {
+      const blocked = await request("POST", route, draft);
+      expect(blocked.statusCode).toBe(400);
+      expect(blocked.json().code).toBe("CONNECTION_PASSWORD_REQUIRED");
+    }
+    expect(metadata).not.toHaveBeenCalled();
+  } finally {
+    metadata.mockRestore();
+  }
+});
+
+it("compares consecutive draft edits against the persisted endpoint path", () => {
+  const oneSlash = { ...passwordProfile, url: passwordProfile.url + "/" };
+  const twoSlashes = { ...passwordProfile, url: passwordProfile.url + "//" };
+  expect(sameSqlPasswordRecipient(passwordProfile, oneSlash, passwordProfile.url)).toBe(true);
+  expect(sameSqlPasswordRecipient(oneSlash, twoSlashes, passwordProfile.url)).toBe(false);
+  expect(sameSqlPasswordRecipient(oneSlash, twoSlashes)).toBe(false);
+  expect(sameSqlPasswordRecipient(oneSlash, passwordProfile, oneSlash.url)).toBe(false);
+});

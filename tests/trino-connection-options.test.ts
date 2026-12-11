@@ -115,6 +115,7 @@ describe("Trino connection CA", () => {
     ).not.toBeNull();
     expect(document.body.textContent).toContain("Сохранён");
     await input('input[type="url"]', "https://changed.test:8443/trino");
+    await click('input[name="withoutPassword"]');
     await act(async () => button("Проверить").click());
     expect(fetchMock.mock.calls.at(-1)![0]).toBe("/api/connections/test");
     expect(requestBody()).toMatchObject({
@@ -125,10 +126,11 @@ describe("Trino connection CA", () => {
     expect(JSON.stringify(requestBody())).not.toContain("caCert");
     expect(document.body.textContent).toContain("Доступно · 478");
     await input('input[type="url"]', "https://next.test/trino");
+    await click('input[name="withoutPassword"]');
     expect(document.body.textContent).not.toContain("Доступно · 478");
     await act(async () => button("Сохранить").click());
     expect(fetchMock.mock.calls.at(-1)![0]).toBe("/api/connections/trino");
-    expect(requestBody().password).toBeUndefined();
+    expect(requestBody().password).toBe("");
     expect(JSON.stringify(requestBody())).not.toContain("caCert");
   });
 
@@ -161,6 +163,7 @@ describe("Trino connection CA", () => {
       "Автоматически — сертификаты системы",
     );
     expect(document.body.textContent).toContain("Указать CA вручную");
+    await click('input[name="withoutPassword"]');
     await act(async () => button("Проверить").click());
     expect(requestBody().trino).toEqual({ tls: { caCert: null } });
     await act(async () => button("Сохранить").click());
