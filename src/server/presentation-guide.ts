@@ -56,6 +56,8 @@ export const presentationGuide = {
   surfaces: {
     background:
       "Use slide.background for an opaque base color. Set backgroundGradient to {endColor:'#27354a',angle:135} for a two-stop gradient; set it to null to restore a solid fill. Check text contrast at both ends.",
+    tables:
+      "On boards and slides, style a table through data.table.appearance. Read the current table layout before patching it. Use headerBackground/headerColor for column headings and rowBackground/rowColor for body cells. Set striped:true to tint alternating rows automatically, or add alternateBackground for a specific stripe color. Colors use #RRGGBB. Set verticalLines and horizontalLines independently. Omit a color to inherit the theme.",
     frame:
       "An artifact node with data.kind='frame' and data.frame groups objects on the same slide. Child IDs are ordered and each child has one parent. Use layout:'free' for manually placed objects, 'row' for a horizontal sequence and 'column' for a vertical one. A nested frame can group a second level. Set cornerRadius (0–200 slide pixels) to round a frame. Use an empty frame or a shape as an editable backplate.",
     example: {

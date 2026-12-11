@@ -3,6 +3,19 @@ import { tableColumnWidths } from "./tableTypes.js";
 
 const field = z.string().min(1).max(10000);
 const color = z.enum(["green", "yellow", "red", "blue", "purple"]);
+const hexColor = z.string().regex(/^#[0-9a-f]{6}$/i);
+const appearance = z
+  .object({
+    headerBackground: hexColor.optional(),
+    headerColor: hexColor.optional(),
+    rowBackground: hexColor.optional(),
+    rowColor: hexColor.optional(),
+    striped: z.boolean().optional(),
+    alternateBackground: hexColor.optional(),
+    verticalLines: z.boolean().optional(),
+    horizontalLines: z.boolean().optional(),
+  })
+  .strict();
 const aggregate = z.enum(["sum", "avg", "min", "max", "count"]);
 const uniqueFields = z
   .array(field)
@@ -101,6 +114,7 @@ export const tableSpecSchema = z
   .object({
     version: z.literal(1),
     sourceSchema: z.string().max(1000000),
+    appearance: appearance.optional(),
     columns: z
       .record(field, column)
       .refine(

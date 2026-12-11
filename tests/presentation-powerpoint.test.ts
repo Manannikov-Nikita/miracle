@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import JSZip from "jszip";
 import { JSDOM } from "jsdom";
 import { SHAPE_OPTIONS } from "../src/shared/shapes";
+import { createTableSpec } from "../src/shared/tableModel";
 import type { Board, BoardNode } from "../src/shared/types";
 import {
   buildPresentationPowerPoint,
@@ -145,6 +146,7 @@ it("writes a portable 16:9 PPTX with native charts, tables, geometry, editable t
   expect(slide).toContain('prst="diamond"');
   expect(slide).toContain('rot="1800000"');
   expect(slide).toContain("<a:tbl>");
+  expect(slide).toContain('<a:srgbClr val="DBEAFE"');
   // Two data rows plus the header occupy 84px of the 180px card.
   expect(slide).toContain('<a:ext cx="2743200" cy="640080"/>');
   expect(slide).toContain("Февраль");
@@ -163,6 +165,94 @@ it("writes a portable 16:9 PPTX with native charts, tables, geometry, editable t
     ),
   ).toBe(true);
 });
+
+it.each([
+  { striped: true, alternateBackground: "#efcdab", secondFill: "EFCDAB" },
+  { striped: true, alternateBackground: undefined, secondFill: "EBEBEB" },
+  { striped: false, alternateBackground: "#efcdab", secondFill: "FFFFFF" },
+  { striped: true, secondFill: "222222", themeOnly: true },
+])(
+  "exports editable table colors, alternating rows and directional borders with $secondFill on the second row",
+  async ({ striped, alternateBackground, secondFill, themeOnly }) => {
+    const columns = [{ id: "city", name: "Город", type: "String" }];
+    vi.stubGlobal("fetch", async (path: string) =>
+      Response.json(
+        path.endsWith("/table")
+          ? { rows: [["Тула"], ["Самара"]] }
+          : { id: "styled-result", columns },
+      ),
+    );
+    const table = node("styled", {
+      kind: "result",
+      title: "Города",
+      view: "table",
+      resultSetId: "styled-result",
+      table: {
+        ...createTableSpec(columns),
+        appearance: themeOnly
+          ? { striped }
+          : {
+              headerColor: "#abcdef",
+              headerBackground: "#112244",
+              rowBackground: "#ffffff",
+              rowColor: "#000000",
+              striped,
+              alternateBackground,
+              horizontalLines: true,
+              verticalLines: false,
+            },
+      },
+    });
+    const deck = await buildPresentationPowerPoint({
+      ...board,
+      document: {
+        ...board.document,
+        slides: [{ ...board.document.slides![0], background: "#101010" }],
+        nodes: [table],
+      },
+    });
+    const zip = await JSZip.loadAsync(
+      await deck.write({ outputType: "nodebuffer" }),
+    );
+    const slide = await zip.file("ppt/slides/slide1.xml")!.async("string");
+    const dom = new JSDOM(slide, { contentType: "text/xml" });
+    try {
+      const rows = [...dom.window.document.getElementsByTagNameNS("*", "tr")];
+      expect(rows).toHaveLength(3);
+      for (const [i, row] of rows.entries()) {
+        const cell = row.getElementsByTagNameNS("*", "tcPr")[0];
+        const fill = [...cell.children].find(
+          (item) => item.localName === "solidFill",
+        );
+        expect(fill?.firstElementChild?.getAttribute("val")).toBe(
+          [
+            themeOnly ? "101010" : "112244",
+            themeOnly ? "101010" : "FFFFFF",
+            secondFill,
+          ][i],
+        );
+        const text = row.getElementsByTagNameNS("*", "rPr")[0];
+        expect(
+          text.getElementsByTagNameNS("*", "srgbClr")[0].getAttribute("val"),
+        ).toBe(
+          (themeOnly ? ["A9ADB1", "EEEFF0"] : ["ABCDEF", "000000"])[
+            i === 0 ? 0 : 1
+          ],
+        );
+        for (const edge of ["lnL", "lnR", "lnT", "lnB"]) {
+          const line = cell.getElementsByTagNameNS("*", edge)[0];
+          expect(line.firstElementChild?.localName).toBe(
+            !themeOnly && ["lnL", "lnR"].includes(edge)
+              ? "noFill"
+              : "solidFill",
+          );
+        }
+      }
+    } finally {
+      dom.window.close();
+    }
+  },
+);
 
 it("keeps inline style overrides and empty lines in one editable text box", async () => {
   const browser = new JSDOM();

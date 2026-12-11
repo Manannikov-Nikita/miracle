@@ -16,6 +16,7 @@ import { decimal, tableReshapeIds } from "./tableModel";
 import { Select } from "../components/Select";
 import { isNumericColumn } from "./model";
 import { TableMappingColor, TableMappingSource } from "./TableMappingControls";
+import TableAppearanceSettings from "./TableAppearanceSettings";
 import TableReshapeSettings from "./TableReshapeSettings";
 import "./table-settings.css";
 
@@ -960,10 +961,11 @@ export default function TableSettings({
               set({ frozenColumns: Number(frozenColumns) })
             }
           />
-          <p className="table-setting-help">
-            Настройки сохраняются в блоке доски. Форматирование меняет только
-            отображение значений.
-          </p>
+          <TableAppearanceSettings
+            appearance={spec.appearance}
+            disabled={disabled}
+            onChange={(appearance) => set({ appearance })}
+          />
         </>
       )}
     </div>

@@ -40,6 +40,7 @@ import { tableToMarkdown } from "../../shared/markdown-table";
 import { writeClipboardText } from "../clipboard-text";
 import { useBoardTableMenu } from "./board-table-menu";
 import { measureHtmlTableContent, observeBoardTableHeight } from "./table-content-size";
+import { tableAppearanceProps } from "./table-appearance";
 import BoardTableSurface from "./BoardTableSurface";
 import "./table-view.css";
 
@@ -371,7 +372,7 @@ export default function TableView({
           : `board-result table-view${spec.wrap ? " table-view-wrap" : ""}`
       }
       ref={setHost}
-      style={{ "--table-row-height": `${rowHeight}px` } as CSSProperties}
+      {...tableAppearanceProps(spec.appearance, { "--table-row-height": `${rowHeight}px` } as CSSProperties)}
     >
       {failure ? (
         <ErrorBox
@@ -464,6 +465,8 @@ export default function TableView({
                         key={column.id}
                         style={{
                           ...cellStyle(column, index),
+                          color: spec.appearance?.headerColor,
+                          backgroundColor: spec.appearance?.headerBackground,
                           zIndex: index < frozen ? 4 : 3,
                         }}
                         aria-sort={
@@ -508,6 +511,7 @@ export default function TableView({
                       data-index={item.index}
                       ref={virtual.measureElement}
                       className="table-view-row"
+                      data-alternate={(spec.appearance?.striped && item.index % 2 === 1) || undefined}
                     >
                       {columns.map((column, index) => {
                         const value = pageRows[item.index][index];
@@ -526,12 +530,13 @@ export default function TableView({
                             key={column.id}
                             style={{
                               ...cellStyle(column, index),
+                              color: spec.appearance?.rowColor,
                               ...(mode === "color-text" && color
                                 ? { color }
                                 : {}),
                               ...(mode === "color-background" && color
                                 ? {
-                                    backgroundColor: `color-mix(in srgb, ${color} 20%, #202329)`,
+                                    backgroundColor: `color-mix(in srgb, ${color} 20%, var(--table-cell-background, #202329))`,
                                   }
                                 : {}),
                             }}

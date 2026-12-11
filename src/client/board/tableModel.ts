@@ -42,7 +42,7 @@ export function tableGridCellStyle(
     color: options.display === "color-text" && tint ? tint : "",
     backgroundColor:
       options.display === "color-background" && tint
-        ? `color-mix(in srgb, ${tint} 20%, var(--sql-table-bg))`
+        ? `color-mix(in srgb, ${tint} 20%, var(--table-cell-background, var(--sql-table-bg)))`
         : "",
     backgroundImage:
       bar === undefined

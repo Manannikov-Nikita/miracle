@@ -60,9 +60,20 @@ export interface TableFilter {
 export type TableReshape =
   | { kind: "melt"; columns: string[]; keyName?: string; valueName?: string }
   | { kind: "pivot"; rows: string[]; column: string; value: string };
+export interface TableAppearance {
+  headerBackground?: string;
+  headerColor?: string;
+  rowBackground?: string;
+  rowColor?: string;
+  striped?: boolean;
+  alternateBackground?: string;
+  verticalLines?: boolean;
+  horizontalLines?: boolean;
+}
 export interface TableSpec {
   version: 1;
   sourceSchema: string;
+  appearance?: TableAppearance;
   columns?: Record<string, TableColumnOptions>;
   order?: string[];
   filters?: TableFilter[];

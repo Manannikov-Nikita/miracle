@@ -16,7 +16,7 @@ import type { TextStyleRun, TextStyleSpec } from "./text-style.js";
 import type { VisualTableSpec } from "./visual-table.js";
 export type { ShapeKind, ShapeSpec } from "./shapes.js";
 export type { TextStyleRun, TextStyleSpec } from "./text-style.js";
-export type { TableSpec, TableColumnOptions } from "./tableTypes.js";
+export type { TableSpec, TableAppearance, TableColumnOptions } from "./tableTypes.js";
 export type Engine = "clickhouse" | "trino" | "duckdb";
 export interface ClickHouseOptions {
   requestTimeoutMs?: number;

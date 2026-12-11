@@ -203,6 +203,23 @@
   flex-direction: column;
   gap: 12px;
 }
+.table-appearance h3 {
+  margin: 0;
+  color: var(--board-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+.table-appearance-color {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  column-gap: 8px;
+  font-size: 13px;
+}
+.table-appearance-value {
+  color: var(--board-muted);
+  font-size: 12px;
+}
 .table-reshape-columns {
   display: flex;
   flex-direction: column;

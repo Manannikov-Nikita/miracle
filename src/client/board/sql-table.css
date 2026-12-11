@@ -5,7 +5,8 @@
   --sql-table-muted: var(--board-muted, var(--muted, #a9adb1));
   --sql-table-border: var(--board-border, var(--border, #3b3e43));
   --sql-table-accent: var(--board-accent, var(--accent, #a8c6b8));
-  --sql-table-header-bg: var(--sql-table-bg);
+  --sql-table-header-bg: var(--table-header-background, var(--sql-table-bg));
+  --table-surface: var(--sql-table-bg);
   --sql-table-formula-active: #8d7ce2;
   display: flex;
   flex-direction: column;
@@ -103,13 +104,52 @@
     var(--sql-table-border) 72%,
     transparent
   );
-  --ag-odd-row-background-color: var(--sql-table-bg);
+  --ag-odd-row-background-color: var(--table-alternate-background, var(--table-row-background, var(--sql-table-bg)));
   border: 0;
   border-radius: 0;
 }
+.board-sql-table[data-table-colored-header] .ag-root-wrapper {
+  --ag-header-text-color: var(--table-header-color);
+}
+.board-sql-table[data-table-styled-rows] .ag-root-wrapper {
+  --ag-data-background-color: var(--table-row-background, var(--sql-table-bg));
+  --ag-cell-text-color: var(--table-row-color, var(--sql-table-text));
+}
+.board-sql-table[data-table-filled-rows] .ag-row {
+  --table-cell-background: var(--table-row-background, var(--table-surface));
+}
+.board-sql-table[data-table-filled-rows] .ag-row-odd:not(.ag-row-pinned) {
+  --table-cell-background: var(--table-alternate-background, var(--table-row-background, var(--table-surface)));
+  /* The pinned lanes paint an opaque layer behind their cells. */
+  --ag-data-background-color: var(--table-cell-background);
+}
+.board-sql-table[data-table-filled-rows] .ag-cell.sql-table-source-cell {
+  background-color: transparent;
+}
+.board-sql-table[data-table-styled-rows] .ag-cell-inline-editing input {
+  color: var(--table-row-color, var(--sql-table-text));
+  background: var(--table-cell-background, var(--sql-table-bg));
+}
+.board-sql-table[data-table-styled-rows] :is(.ag-cell-inline-editing, .ag-popup) {
+  --ag-picker-button-background-color: var(--table-cell-background, var(--table-row-background, var(--sql-table-bg)));
+  --ag-picker-button-focus-background-color: var(--ag-picker-button-background-color);
+  --ag-picker-list-background-color: var(--table-row-background, var(--sql-table-bg));
+  --ag-foreground-color: var(--table-row-color, var(--sql-table-text));
+}
+.board-sql-table[data-table-vertical-lines="false"] .ag-root-wrapper {
+  --ag-column-border: none;
+  --ag-header-column-border: none;
+  --ag-pinned-column-border: none;
+  --ag-header-column-resize-handle-color: transparent;
+}
+.board-sql-table[data-table-horizontal-lines="false"] .ag-root-wrapper {
+  --ag-row-border: none;
+  --ag-header-row-border: none;
+  --ag-pinned-row-border: none;
+}
 /* Cover the fractional pixel above the sticky header when the board is scaled. */
 [data-board-table-card] .ag-grid-pinned-top-rows {
-  box-shadow: 0 -1px var(--sql-table-bg);
+  box-shadow: 0 -1px var(--sql-table-header-bg);
 }
 .board-sql-table .ag-header-cell {
   padding-inline: 8px;
@@ -177,7 +217,7 @@
   white-space: nowrap;
   font-weight: 500;
   font-size: 12px;
-  color: var(--sql-table-muted);
+  color: var(--table-header-color, var(--sql-table-muted));
   border: 0;
   background: transparent;
 }
@@ -185,7 +225,7 @@
 .board-sql-table
   .sql-table-column-header:is(.is-editing, .is-referenced)
   .sql-table-column-name {
-  color: var(--sql-table-text);
+  color: var(--table-header-color, var(--sql-table-text));
   background: transparent;
 }
 .board-sql-table .sql-table-column-title > button.sql-table-column-action {
@@ -196,7 +236,7 @@
   padding: 0;
   border: 0;
   overflow: hidden;
-  color: var(--sql-table-muted);
+  color: var(--table-header-color, var(--sql-table-muted));
   font-size: 14px;
   line-height: 1;
   opacity: 0;
@@ -254,7 +294,7 @@
   --sql-table-column-header-fill: color-mix(
     in srgb,
     var(--sql-table-column-mark) 32%,
-    var(--sql-table-bg)
+    var(--sql-table-header-bg)
   );
   --ag-header-cell-hover-background-color: var(--sql-table-column-header-fill);
   background-color: var(--sql-table-column-header-fill);
@@ -294,7 +334,7 @@
 }
 .board-sql-table .ag-row-pinned {
   font-weight: 600;
-  background: var(--sql-table-raised);
+  background: var(--table-row-background, var(--sql-table-raised));
 }
 .sql-table-footer {
   flex-shrink: 0;

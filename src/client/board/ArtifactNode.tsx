@@ -234,11 +234,10 @@ function ArtifactNode({
   useLayoutEffect(() => {
     if (!canEditText) setEditingText(false);
   }, [canEditText]);
-  const colors = presentation
-    ? presentationColors(
-        actions.frameSurfaces?.get(id) ?? actions.slideBackground ?? "#ffffff",
-      )
+  const slideSurface = presentation
+    ? actions.frameSurfaces?.get(id) ?? actions.slideBackground ?? "#ffffff"
     : undefined;
+  const colors = slideSurface ? presentationColors(slideSurface) : undefined;
   const work = actions.nodeWork?.(id);
   const workColor = work?.worker
     ? agentWorkColor(work.worker.color)
@@ -477,6 +476,7 @@ function ArtifactNode({
             transformOrigin: "center",
           }),
           ...(colors && {
+            "--table-surface": slideSurface,
             "--board-text": colors.text,
             "--board-muted": colors.muted,
             "--board-border": colors.grid,

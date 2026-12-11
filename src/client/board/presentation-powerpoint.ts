@@ -29,6 +29,7 @@ import type {
 } from "../../shared/types";
 import { formatTableCell } from "../../shared/tableModel";
 import { api } from "../api";
+import { hexToRgb, rgbToHex } from "../colors/color-values";
 import {
   evaluatedVisualTableLayout,
   savedBoardSqlTable,
@@ -331,6 +332,16 @@ async function addRenderedNode(
   });
 }
 
+function defaultStripeBackground(background: string, foreground: string) {
+  const base = hexToRgb(background)!;
+  const ink = hexToRgb(foreground)!;
+  return rgbToHex({
+    r: base.r * 0.92 + ink.r * 0.08,
+    g: base.g * 0.92 + ink.g * 0.08,
+    b: base.b * 0.92 + ink.b * 0.08,
+  });
+}
+
 async function addDataset(
   deck: pptxgen,
   slide: pptxgen.Slide,
@@ -447,22 +458,43 @@ async function addDataset(
     });
     return;
   }
+  const appearance = data.table?.appearance;
+  const colors = appearance ? presentationColors(surface) : undefined;
+  const rowColor = appearance?.rowColor ?? colors?.text ?? "#182033";
+  const rowBackground = appearance?.rowBackground ?? surface;
+  const headerBackground = appearance
+    ? (appearance.headerBackground ?? surface)
+    : "#DBEAFE";
   const header: pptxgen.TableRow = table.columns.map((col) => ({
     text: col.name,
-    options: { bold: true, fill: { color: "DBEAFE" } },
+    options: {
+      bold: true,
+      fill: { color: hex(headerBackground) },
+      color: hex(appearance?.headerColor ?? colors?.muted ?? "#182033"),
+    },
   }));
   // A board table scrolls within its card. Export the rows visible at the initial scroll position.
   const cardHeight = node.height ?? 300;
   const rowHeight = Math.min(28, cardHeight);
   const rowCount = Math.floor(cardHeight / rowHeight);
-  const rows = table.rows.slice(0, rowCount - 1).map((row) =>
-    row.map((cell, i) => ({
+  const stripe = appearance?.striped
+    ? (appearance.alternateBackground ??
+      defaultStripeBackground(rowBackground, rowColor))
+    : undefined;
+  const rows = table.rows.slice(0, rowCount - 1).map((row, index) => {
+    const fill = index % 2 === 1 && stripe ? stripe : rowBackground;
+    return row.map((cell, i) => ({
       text: formatTableCell(cell, table.columns[i], table.columns[i].options)
         .text,
-    })),
-  );
+      options: appearance ? { fill: { color: hex(fill) } } : undefined,
+    }));
+  });
   const widths = table.columns.map((c) => c.options.width ?? 120);
   const total = widths.reduce((a, b) => a + b, 0);
+  const line = { color: hex(colors?.grid ?? "#CFD8E3"), pt: 0.5 };
+  const hidden: pptxgen.BorderProps = { type: "none" };
+  const horizontal = appearance?.horizontalLines === false ? hidden : line;
+  const vertical = appearance?.verticalLines === false ? hidden : line;
   slide.addTable([header, ...rows], {
     ...bounds,
     h: ((rows.length + 1) * rowHeight) / units,
@@ -471,8 +503,8 @@ async function addDataset(
     rowH: rowHeight / units,
     margin: 0.02,
     fontSize: 8,
-    color: "182033",
-    border: { color: "CFD8E3", pt: 0.5 },
+    color: hex(rowColor),
+    border: [horizontal, vertical, horizontal, vertical],
   });
 }
 

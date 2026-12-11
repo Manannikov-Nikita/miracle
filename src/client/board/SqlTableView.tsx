@@ -61,6 +61,7 @@ import { useVisualTableEvaluation } from "./useVisualTableEvaluation";
 import { writeClipboardText } from "../clipboard-text";
 import { visualTableMarkdown } from "./visual-table-markdown";
 import { registerBoardTableGrid } from "./table-content-size";
+import { tableAppearanceProps } from "./table-appearance";
 import "./sql-table.css";
 
 type Props = {
@@ -986,6 +987,7 @@ export default function SqlTableView(props: Props) {
   const presentationStyle = presentationBackground
     ? ({
         "--sql-table-bg": presentationBackground,
+        "--table-surface": presentationBackground,
         "--board-control": "var(--sql-table-bg)",
         "--sql-table-text": "var(--board-text)",
         "--sql-table-raised": "var(--board-raised)",
@@ -1102,7 +1104,7 @@ export default function SqlTableView(props: Props) {
   const body = (
     <div
       className={`board-sql-table ${draggableHeader ? "board-table-draggable-grid" : "nodrag"} nopan nowheel nokey${expanded ? " sql-table-expanded" : ""}`}
-      style={presentationStyle}
+      {...tableAppearanceProps(layout?.appearance, presentationStyle)}
       onKeyDown={keydown}
       onCopy={(event) => clipboard(event)}
       onPaste={(event) => clipboard(event, true)}
