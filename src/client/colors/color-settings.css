@@ -427,3 +427,8 @@
 .query-export-settings input {
   width: 100%;
 }
+
+.date-alias-setting { display: grid; gap: 8px; padding-block-end: 18px; margin-block-end: 18px; border-bottom: 1px solid var(--border); }
+.date-alias-setting > div { display: flex; align-items: center; gap: 8px; }
+.date-alias-setting input { min-width: 0; width: min(100%, 19em); }
+.date-alias-setting p { margin: 0; }

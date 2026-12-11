@@ -122,7 +122,7 @@ export function defaultChart(columns: Column[]): ChartSpec {
     y: numeric.slice(0, 1).map((c) => c.id),
     ...(!numeric.length && columns.length > 0 && { countRows: true }),
     legend: true,
-    numberFormat: "auto",
+    numberFormat: "compact",
     sort: "none",
   };
 }
@@ -309,7 +309,8 @@ export function chartSeries(
     );
   const groups = new Map<string, ChartSeriesItem>();
   const source: ChartSourceRows | undefined = spec.markRules?.some(
-    ({ when }) => when.field === "x" || when.field === "column",
+    ({ when }) =>
+      when.field === "x" || when.field === "date" || when.field === "column",
   )
     ? new WeakMap()
     : undefined;

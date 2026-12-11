@@ -7,10 +7,10 @@
   width: max-content;
   overflow: hidden;
   padding: 8px min(11px, 3%);
-  border: 1px solid rgb(255 255 255 / 9%);
+  border: 1px solid var(--tooltip-border, rgb(255 255 255 / 9%));
   border-radius: 9px;
-  background: #242629;
-  color: #f3f4f5;
+  background: var(--tooltip-bg, #242629);
+  color: var(--tooltip-ink, #f3f4f5);
   box-shadow:
     0 3px 12px rgb(0 0 0 / 23%),
     0 1px 3px rgb(0 0 0 / 15%);
@@ -48,7 +48,7 @@
 
 .chart-tooltip-more {
   flex: none;
-  color: #b4b7bd;
+  color: var(--tooltip-muted, #b4b7bd);
   font-size: 10px;
 }
 
@@ -69,11 +69,11 @@
 
 .chart-tooltip-name {
   flex: 1 1 auto;
-  color: #b4b7bd;
+  color: var(--tooltip-muted, #b4b7bd);
 }
 
 .chart-tooltip-row[data-active="true"] .chart-tooltip-name {
-  color: #eff0f2;
+  color: var(--tooltip-ink, #eff0f2);
   font-weight: 550;
 }
 

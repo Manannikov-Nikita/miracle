@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { TerminalWindow } from "@phosphor-icons/react";
 import { Group, Panel, Separator, useGroupRef } from "react-resizable-panels";
 import type {
   BoardKind,
@@ -116,6 +117,7 @@ import {
 } from "./workspace-panes";
 
 const BoardWorkspace = deferredDocument(() => import("./board/BoardWorkspace").then(module => module.default));
+const ProjectTerminal = deferredDocument(() => import("./terminal/ProjectTerminal").then(module => module.default));
 const NotebookPane = deferredDocument(() => import("./jupyter/NotebookPane").then(module => module.NotebookPane));
 
 const PANE_DIVIDER_LABEL: Partial<Record<PairMode, string>> = {
@@ -209,7 +211,29 @@ export default function App() {
   const [activeRemote, setActiveRemote] = useState<
     [string | null, string | null]
   >([null, null]);
+  const [terminals, setTerminals] = useState<{ id: string; name: string; column: EditorGroup }[]>([]);
+  const [selectedTerminal, setSelectedTerminal] = useState<[string | null, string | null]>([null, null]);
+  const nextTerminal = useRef(0);
+  function selectTerminal(column: EditorGroup, id: string | null) {
+    setSelectedTerminal(previous => {
+      if (previous[column] === id && (!id || previous[otherGroup(column)] !== id)) return previous;
+      const next: typeof previous = [...previous];
+      next[column] = id;
+      if (id && next[otherGroup(column)] === id) next[otherGroup(column)] = null;
+      return next;
+    });
+  }
+  function activateTerminal(column: EditorGroup, id: string) {
+    showEditor(column, false);
+    selectTerminal(column, id);
+  }
+  function closeTerminal(column: EditorGroup, id: string) {
+    setTerminals(previous => previous.filter(tab => tab.id !== id));
+    if (selectedTerminal[column] === id)
+      selectTerminal(column, terminals.filter(tab => tab.column === column && tab.id !== id).at(-1)?.id ?? null);
+  }
   function selectRemote(group: EditorGroup, id: string | null) {
+    selectTerminal(group, null);
     setActiveRemote((previous) => {
       const next: [string | null, string | null] = [...previous];
       if (id && next[otherGroup(group)] === id) {
@@ -337,10 +361,19 @@ export default function App() {
   const [helpOpen, setHelpOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [launcher, setLauncher] = useState<{ pane: Pane; trigger: HTMLButtonElement }>();
+  function changeSearchOpen(open: boolean) {
+    setSearchOpen(open);
+    if (!open) setLauncher(undefined);
+  }
   const [searchNavigation, setSearchNavigation] = useState<SearchNavigation>();
   const [linkNavigation, setLinkNavigation] = useState<EditorLinkNavigation>();
   useEffect(() => {
     setSearchOpen(false);
+    setLauncher(undefined);
+    setTerminals([]);
+    setSelectedTerminal([null, null]);
+    nextTerminal.current = 0;
     setSearchNavigation(undefined);
     setNotebookNavigation(undefined);
     setNotebookDirectory(undefined);
@@ -484,12 +517,14 @@ export default function App() {
         (tab) => tab.column === column,
       );
       const remainingFiles = remote.tabs.filter((tab) => tab.column === column);
-      const count =
+      const groupTerminals = terminals.filter(tab => tab.column === column);
+      const count = groupTerminals.length +
         (sqlCounts[column] ?? 0) + remainingNotebooks.length + remainingFiles.length;
       const lostFile = count < previousFileCounts.current[column];
       previousFileCounts.current[column] = count;
       if (
         !lostFile ||
+        selectedTerminal[column] ||
         notebookActive(column) ||
         remoteActive(column) ||
         sqlCounts[column]
@@ -500,6 +535,8 @@ export default function App() {
         selectNotebook(column, true);
       } else if (remainingFiles.length) {
         selectRemote(column, remainingFiles[0].id);
+      } else if (groupTerminals.length) {
+        selectTerminal(column, groupTerminals[0].id);
       }
     }
   });
@@ -510,6 +547,7 @@ export default function App() {
       // can publish new counts in the same commit that changes the pane view.
       if (
         latestSqlCounts.current[column] !== 0 ||
+        terminals.some(tab => tab.column === column) ||
         notebookTabs.some((tab) => tab.column === column) ||
         remote.tabs.some((tab) => tab.column === column) ||
         (sourceToOpen && lastEditor === column) ||
@@ -712,6 +750,7 @@ export default function App() {
   function presetEditorGroup(): EditorGroup {
     const hasFile = (column: EditorGroup) =>
       (latestSqlCounts.current[column] ?? 0) > 0 ||
+      terminals.some(tab => tab.column === column) ||
       notebookTabs.some((tab) => tab.column === column) ||
       remote.tabs.some((tab) => tab.column === column);
     return latestSqlCounts.current[0] === 0 && !hasFile(0) && hasFile(1) ? 1 : 0;
@@ -859,7 +898,7 @@ export default function App() {
     const active = [editors?.active(0), editors?.active(1)];
     for (const tab of editors?.windows() ?? [])
       add({ windowId: "editor:" + tab.id, documentId: tab.id, name: tab.name, kind: tab.kind,
-        pane: editorPanes[tab.column], path: tab.path, queryId: tab.queryId, deleted: tab.deleted }, active[tab.column] === tab.id);
+        pane: editorPanes[tab.column], path: tab.path, queryId: tab.queryId, deleted: tab.deleted }, !selectedTerminal[tab.column] && !remoteActive(tab.column) && !notebookActive(tab.column) && active[tab.column] === tab.id);
     for (const tab of canvases.layout.tabs)
       add({ windowId: "canvas:" + tab.id, documentId: tab.id, name: tab.name, kind: tab.kind,
         pane: tab.slot }, canvases.layout.selected[tab.slot] === tab.id);
@@ -878,6 +917,22 @@ export default function App() {
         column: column === 0 ? 1 : column === 1 ? 2 : undefined });
     }
     return windows;
+  }
+
+  function launcherTabs() {
+    return [
+      ...(sqlExplorer.current?.windows() ?? []).map(tab => ({
+        id: "editor:" + tab.id, name: tab.name, path: tab.path,
+        open: () => { sqlExplorer.current?.select(tab.id, tab.column); showEditor(tab.column, false); },
+      })),
+      ...canvases.layout.tabs.map(tab => ({
+        id: "canvas:" + tab.id, name: tab.name,
+        open: () => canvases.openDocument(tab, tab.kind, tab.slot),
+      })),
+      ...notebookTabs.map(tab => ({ id: tab.key, name: tab.name, path: tab.path, open: () => activateNotebook(tab.id, tab.column) })),
+      ...remote.tabs.map(tab => ({ id: tab.id, name: tab.path.split("/").pop() || tab.path, path: tab.path, open: () => moveRemoteFile(tab.id, tab.column) })),
+      ...terminals.map(tab => ({ id: tab.id, name: tab.name, open: () => activateTerminal(tab.column, tab.id) })),
+    ];
   }
 
   async function openAgentDocument(link: AgentObjectLink, signal: AbortSignal) {
@@ -1142,6 +1197,7 @@ export default function App() {
     }
     if (!isEditorPane(pane)) return;
     const group = pane === "sql" ? 0 : 1;
+    if (selectedTerminal[group]) return;
     const remoteTab = remoteActive(group);
     if (remoteTab) return { kind: "remote", id: remoteTab.id, group };
     const notebook = selectedNotebook[group];
@@ -1323,7 +1379,21 @@ export default function App() {
     });
     return task;
   }
-  function createInColumn(kind: NewDocumentKind, pane: Pane, trigger?: HTMLButtonElement) {
+  function createInColumn(kind: NewDocumentKind | "terminal", pane: Pane, trigger?: HTMLButtonElement) {
+    if (kind === "terminal") {
+      const column = editorGroupForColumn(pane, lastEditor);
+      const id = crypto.randomUUID();
+      const number = ++nextTerminal.current;
+      setTerminals(previous => [...previous, { id, column, name: number === 1 ? "Терминал" : "Терминал " + number }]);
+      setExplorerDrawer(false);
+      selectNotebook(column, false);
+      setLastEditor(column);
+      selectTerminal(column, id);
+      setPaneView(view => view.mode === "none"
+        ? setPaneVisible(view, editorPanes[column], true)
+        : placePaneTab(view, editorPanes[column], pane));
+      return;
+    }
     if (kind !== "sql") {
       canvases.create(kind, pane, trigger);
       return;
@@ -1471,7 +1541,11 @@ export default function App() {
         return;
       }
       const target = editorGroupForColumn(pane, group, edge);
-      if (kind === "notebook") {
+      if (kind === "terminal") {
+        if (!terminals.some(tab => tab.id === id && tab.column === group)) return;
+        setTerminals(previous => previous.map(tab => tab.id === id ? { ...tab, column: target } : tab));
+        activateTerminal(target, id);
+      } else if (kind === "notebook") {
         if (!notebookTabs.some((tab) => tab.id === id && tab.column === group))
           return;
         moveNotebook(id, target);
@@ -1542,7 +1616,7 @@ export default function App() {
       function dragFile(
         event: React.DragEvent,
         id: string,
-        kind: "notebook" | "remote",
+        kind: "notebook" | "remote" | "terminal",
       ) {
         event.dataTransfer.setData(
           editorTabDragType,
@@ -1559,6 +1633,13 @@ export default function App() {
                 node.appendChild(tabHosts[column]);
             }}
           />
+          {terminals.filter(item => item.column === column).map(item => (
+            <WorkspaceFileTab key={item.id} path={item.name} name={item.name} terminal dirty={false}
+              active={pane === tab && selectedTerminal[column] === item.id}
+              onSelect={() => activateTerminal(column, item.id)}
+              onClose={() => closeTerminal(column, item.id)}
+              onDragStart={event => dragFile(event, item.id, "terminal")} />
+          ))}
           {notebookTabs
             .filter((item) => item.column === column)
             .map((item) => (
@@ -1726,6 +1807,14 @@ export default function App() {
     >
       <AgentWindowBridge list={listAgentWindows} reveal={revealAgentWindow} open={openAgentDocument} jupyterConnection={jupyter.connection} />
       {notebooks.controllers}
+      {terminals.map(({ id, column }) => {
+        const active = selectedTerminal[column] === id && visiblePanes.includes(editorPanes[column]);
+        return (
+          <WorkspaceDocumentBody key={id} host={documentHosts[column]} active={active}>
+            <ProjectTerminal active={active && (focusedPane ?? visiblePanes[0]) === editorPanes[column]} />
+          </WorkspaceDocumentBody>
+        );
+      })}
       {notebookTabs.map(({ id, key, column }) => {
         const active =
           notebookActive(column) &&
@@ -1965,6 +2054,10 @@ export default function App() {
                 }}
               >
                 <div className="workbench-create-tiles" role="group" aria-label="Создать документ">
+                  <button type="button" onClick={() => createInColumn("terminal", "sql")}>
+                    <TerminalWindow size={24} aria-hidden="true" />
+                    Открыть терминал
+                  </button>
                   {documentChoices.map(({ kind, action, Icon }) => (
                     <button
                       key={kind}
@@ -2011,7 +2104,13 @@ export default function App() {
                   key={`search:${workspaceId}`}
                   workspaceId={workspaceId}
                   open={searchOpen}
-                  onOpenChange={setSearchOpen}
+                  onOpenChange={changeSearchOpen}
+                  launcher={launcher && {
+                    trigger: launcher.trigger,
+                    create: kind => createInColumn(kind, launcher.pane, launcher.trigger),
+                    settings: () => setSettingsOpen(true),
+                    tabs: launcherTabs(),
+                  }}
                   onNavigate={() => setExplorerDrawer(false)}
                   notebookContext={notebookContext}
                   onOpenNotebook={async (navigation, append) => {
@@ -2094,9 +2193,11 @@ export default function App() {
                             onFocus={() => focusPane(pane)}
                             onSwap={swapColumns}
                             onClose={() => hideColumn(pane)}
-                            onCreate={(kind, trigger) =>
-                              createInColumn(kind, pane, trigger)
-                            }
+                            onLauncher={trigger => {
+                              focusPane(pane);
+                              setLauncher({ pane, trigger });
+                              setSearchOpen(true);
+                            }}
                             onDrop={(data, edge) =>
                               onColumnDrop(data, pane, edge)
                             }
@@ -2111,13 +2212,13 @@ export default function App() {
                                       : setSecondaryDocuments
                                   }
                                   hidden={
-                                    !notebookActive(editor) && !remoteFile
+                                    !notebookActive(editor) && !remoteFile && !selectedTerminal[editor]
                                   }
                                 />
                                 <div
                                   className="workspace-file-content"
                                   hidden={
-                                    notebookActive(editor) || !!remoteFile
+                                    notebookActive(editor) || !!remoteFile || !!selectedTerminal[editor]
                                   }
                                 >
                                   {pane === "secondary" ? (
@@ -2137,18 +2238,18 @@ export default function App() {
                                         notebookActive: [
                                           !visiblePanes.includes("sql") ||
                                             notebookActive(0) ||
-                                            !!remoteActive(0),
+                                            !!selectedTerminal[0] || !!remoteActive(0),
                                           !visiblePanes.includes("secondary") ||
                                             notebookActive(1) ||
-                                            !!remoteActive(1),
+                                            !!selectedTerminal[1] || !!remoteActive(1),
                                         ],
                                         visible: [
                                           visiblePanes.includes("sql") &&
                                             !notebookActive(0) &&
-                                            !remoteActive(0),
+                                            !remoteActive(0) && !selectedTerminal[0],
                                           visiblePanes.includes("secondary") &&
                                             !notebookActive(1) &&
-                                            !remoteActive(1),
+                                            !remoteActive(1) && !selectedTerminal[1],
                                         ],
                                         focused: lastEditor,
                                         onFocus: (group) =>
@@ -2162,7 +2263,7 @@ export default function App() {
                                       visible={
                                         visible &&
                                         !notebookActive(0) &&
-                                        !remoteActive(0)
+                                        !remoteActive(0) && !selectedTerminal[0]
                                       }
                                       connections={connections}
                                       activeConnectionId={connectionId}

@@ -191,6 +191,7 @@ it.each(["vertical", "horizontal"] as const)(
       ...base,
       orientation,
       labelPosition: "outside",
+      numberFormat: "auto",
       y: Array.from({ length: 8 }, (_, i) => `m${i}`),
     };
     const series = spec.y.flatMap((metricId, i) =>

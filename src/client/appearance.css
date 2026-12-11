@@ -1,0 +1,194 @@
+/* Material 3 surface, primary and outline roles. Preview swatches inherit
+   the same roles as the application, including when previewing another theme. */
+:root[data-appearance="material-dark"],
+[data-appearance="material-dark"] {
+  color-scheme: dark;
+  --bg: #141218;
+  --surface: #211f26;
+  --surface-raised: #2b2930;
+  --control-bg: #25232a;
+  --hover: #39363f;
+  --border: #514d59;
+  --border-subtle: #37343e;
+  --muted: #cac4d0;
+  --text-quiet: #aca6b3;
+  --text: #e6e1e9;
+  --accent: #d0bcff;
+  --accent-hover: #e8ddff;
+  --accent-text: #381e72;
+  --mint: #96d5b3;
+  --danger: #ffb4ab;
+  --warning: #edc178;
+  --syntax-keyword: #d0bcff;
+  --syntax-string: #add5a3;
+  --syntax-number: #efb8a2;
+  --syntax-type: #94cced;
+  --syntax-property: #ccc2dc;
+  --editor-selection: #4a3d62;
+}
+
+:root[data-appearance="material-light"],
+[data-appearance="material-light"] {
+  color-scheme: light;
+  --bg: #fdf7ff;
+  --surface: #f3edf7;
+  --surface-raised: #ece6f0;
+  --control-bg: #f7f2fa;
+  --hover: #e5dfeb;
+  --border: #c9c3cf;
+  --border-subtle: #ded8e3;
+  --muted: #49454f;
+  --text-quiet: #625e69;
+  --text: #1d1b20;
+  --accent: #6750a4;
+  --accent-hover: #51388e;
+  --accent-text: #ffffff;
+  --mint: #24674a;
+  --danger: #a92c26;
+  --warning: #785600;
+  --syntax-keyword: #663b91;
+  --syntax-string: #2c6740;
+  --syntax-number: #8b4617;
+  --syntax-type: #185e85;
+  --syntax-property: #534278;
+  --editor-selection: #e1d5f4;
+}
+
+:root[data-appearance^="material-"] {
+  --menu-bg: var(--surface);
+  --menu-border: var(--border);
+  --menu-text: var(--text);
+  --menu-highlight: var(--hover);
+  --menu-highlight-text: var(--text);
+  --agent-error: var(--danger);
+  --agent-warning: var(--warning);
+  --agent-bg: var(--bg);
+  --agent-surface: var(--control-bg);
+  --agent-hover: var(--hover);
+  --agent-line: var(--border-subtle);
+  --agent-text: var(--text);
+  --agent-muted: var(--text-quiet);
+  --agent-soft: var(--muted);
+  --syntax-comment: var(--text-quiet);
+  --tooltip-bg: var(--menu-bg);
+  --tooltip-ink: var(--menu-text);
+  --tooltip-muted: var(--muted);
+  --tooltip-border: var(--border);
+  --status-error-bg: color-mix(in srgb, var(--danger) 13%, var(--surface));
+  --status-error-border: color-mix(in srgb, var(--danger) 48%, var(--surface));
+  --status-success-bg: color-mix(in srgb, var(--mint) 13%, var(--surface));
+  --status-success-border: color-mix(in srgb, var(--mint) 48%, var(--surface));
+}
+
+/* The original Miracle palette keeps its distinctive status and agent colors. */
+:root[data-appearance^="material-"] {
+  .button.danger, .sql-toolbar .run-button.stopping, .error-box, .toast-error {
+    color: var(--danger);
+    background: var(--status-error-bg);
+    border-color: var(--status-error-border);
+  }
+  .toast-success {
+    color: var(--mint);
+    background: var(--status-success-bg);
+    border-color: var(--status-success-border);
+  }
+  .source-symbol.clickhouse { color: var(--warning); }
+  .source-symbol.trino { color: var(--syntax-keyword); }
+  .explorer-search-match { color: var(--accent); }
+  .saved-query-item svg { color: var(--syntax-type); }
+  .agent-send, .agent-panel .agent-actions .button.primary {
+    background: var(--accent);
+    color: var(--accent-text);
+  }
+  .agent-send:hover:not(:disabled) { background: var(--accent-hover); }
+  .agent-send:disabled { background: var(--hover); color: var(--text-quiet); }
+  .agent-menu { background: var(--menu-bg); }
+  .agent-markdown pre, .agent-command-preview, .agent-activity-raw, .agent-approval-details pre {
+    background: var(--surface);
+  }
+  .agent-markdown :not(pre) > code { background: var(--surface-raised); }
+  .agent-question-submit { background: var(--accent); color: var(--accent-text); }
+  .agent-icon-button:hover, .agent-profile-button:hover, .agent-toggle:hover,
+  .agent-menu [data-highlighted] { background: var(--hover); }
+  .agent-panel, .agent-toggle, .agent-menu { border-color: var(--border); }
+  .miracle-color-error { color: var(--danger); }
+  .miracle-color-channels input[aria-invalid="true"] { border-color: var(--danger); }
+
+  .cm-tooltip.miracle-python-completions {
+    --completion-background: var(--menu-bg);
+    --completion-border: var(--menu-border);
+    --completion-foreground: var(--text);
+    --completion-selected-background: var(--editor-selection);
+    --completion-selected-foreground: var(--text);
+    --completion-selected-icon-foreground: var(--accent);
+    --completion-highlight-foreground: var(--accent);
+    --completion-focus-highlight-foreground: var(--accent);
+  }
+}
+
+.appearance-settings {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.appearance-settings legend {
+  margin-bottom: 14px;
+  padding: 0;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.appearance-choice {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.appearance-choice:has(:checked) {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+}
+
+.appearance-choice input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.appearance-preview {
+  display: flex;
+  margin-left: auto;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+}
+
+.appearance-preview[data-appearance="miracle"] {
+  --bg: #202225;
+  --surface-raised: #303338;
+  --accent: #a4c3b2;
+  --text: #eeeff0;
+  --border: #3b3e43;
+}
+
+.appearance-preview i {
+  width: 15px;
+  height: 15px;
+  background: var(--surface-raised);
+}
+.appearance-preview i:first-child { border-radius: 3px 0 0 3px; }
+.appearance-preview i:nth-child(2) { background: var(--accent); }
+.appearance-preview i:last-child { background: var(--text); border-radius: 0 3px 3px 0; }

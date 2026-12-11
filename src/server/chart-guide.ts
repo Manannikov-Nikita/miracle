@@ -45,6 +45,12 @@ export const chartInputSchema = {
       description:
         "Composed charts only. Map numeric metric column IDs to bar, line or area. Without an override the first metric uses bars and subsequent metrics use lines. Each breakdown of a metric shares its mark.",
     },
+    metricAxes: {
+      ...propertySchema("metricAxes"),
+      maxProperties: CHART_METRIC_LIMIT,
+      description:
+        "Composed charts map metric column IDs to left or right Y. The first metric defaults to left, the others to right. Each side scales its own values.",
+    },
     seriesColors: {
       ...propertySchema("seriesColors"),
       maxProperties: CHART_SERIES_COLOR_LIMIT,
@@ -114,6 +120,10 @@ export const chartGuide = {
       "For a histogram, bind x to the numeric observation column and send y: []. Frequencies count non-null observations after table transformations. A series breakdown uses common bin edges for all groups. Groups overlap by default; set stacked:true to accumulate counts. Omit binCount for automatic binning or set an integer from 1 to 100. sort does not affect interval order.",
     metricStyles:
       "For composed charts, use metric column IDs as keys with bar, line or area values. The first metric defaults to bar and others to line.",
+    metricAxes:
+      "Assign each composed metric to left or right Y by column ID. All breakdowns of the metric use that scale.",
+    composedAxes:
+      "Set left and right independently with {visible, numberFormat}. Each side inherits showYAxis and numberFormat when its overrides are omitted. Only sides with visible metrics are drawn.",
     x: "Category column ID; scatter and histogram require a numeric X column. On horizontal bars this category is placed on physical Y.",
     y: "Array of numeric metric column IDs, up to20. Use [] for histograms, which compute their own Y counts. Other kinds need at least one metric to render.",
     series:
@@ -135,7 +145,7 @@ export const chartGuide = {
     legend:
       "Required boolean. On charts with a legend, legendPosition is top (default), bottom, left or right and legendAlign is start, center (default) or end. For histograms these fields retain preferences for other chart types. Histograms show every distribution and identify its color and count in the bin tooltip.",
     numberFormat:
-      "auto(default), integer, decimal(2 digits), percent(value*100) or compact. Applies to axes, values and tooltips; does not change stored rows.",
+      "compact (default), auto, integer, decimal (2 digits) or percent (value*100). Applies to axes, values and tooltips; does not change stored rows.",
     sort: "none(default: SQL row order), asc or desc by category/X.",
     palette:
       "default, cool, warm or vivid. Palette changes keep explicit seriesColors overrides.",
@@ -159,6 +169,13 @@ export const chartGuide = {
       "field:'value' compares the plotted metric (before stacking) or histogram frequency. For a stacked bar segment with multiple source rows, value compares their sum and a column rule matches only if the contributing rows agree on that column. field:'x' compares raw X or a histogram bin's lower edge. field:'column' requires the columnId of a field in the transformed chart input, for example a status flag from SQL. A histogram bin aggregates observations and therefore supports position, x and value. Unknown columns and non-scalar cells do not match. Compare numeric columns as decimals, dates as dates, text and booleans with their native types. Use eq/ne and null for missing fields in an existing observation.",
     lines:
       "On lines, sparklines and area charts a conditional point style also paints the incoming segment, up to the matching point. A series style covers the entire line. Gaps stay open.",
+    labels:
+      "style.showLabel overrides the series and chart label visibility for matching observations. With showLabels:false, set showLabel:true on first/last positions or selected dates to show only those values.",
+    date: "Use {field:'date', op:'eq', value:'YYYY-MM-DD'} to match a full UTC calendar day on the X axis, including timestamps. On a line the matching point colors its incoming segment.",
+    dateHighlight: {
+      when: { field: "date", op: "eq", value: "2026-03-01" },
+      style: { color: "#de823f", showLabel: true },
+    },
     unfinishedPeriod: unfinishedPeriodRule,
     statusFlag: {
       when: {
@@ -192,7 +209,7 @@ export const chartGuide = {
       binCount: 20,
     },
     formatting:
-      "numberFormat applies to interval boundaries. The vertical axis and value labels show integer counts.",
+      "numberFormat applies to interval boundaries. The vertical axis and value labels show counts. Compact notation abbreviates large counts; other X formats retain whole counts.",
     limits:
       "Reads the full table snapshot, up to 50,000 input rows, 1,000,000 cells and 20 MiB. Up to 5,000 resulting bin/group counts.",
   },

@@ -1,3 +1,4 @@
+import { hasChartLabels } from "./point-appearance";
 import { scaleLinear } from "d3-scale";
 import type { ChartSpec } from "../../../shared/types";
 import type { HistogramBin } from "../histogram-bins";
@@ -23,7 +24,7 @@ export function binPath(
 function boundaryLabels(values: number[], format: ChartSpec["numberFormat"]) {
   const text = values.map((v) => {
     if (
-      (!format || format === "auto") &&
+      format === "auto" &&
       v !== 0 &&
       (Math.abs(v) < 1e-6 || Math.abs(v) >= 1e12)
     )
@@ -76,7 +77,7 @@ export function histogramGeometry(
     showY = spec.showYAxis !== false;
   const left = showY ? Math.min(62, width * 0.24) : 8,
     right = Math.max(left + 1, width - 12);
-  const top = spec.showLabels ? 19 : 9,
+  const top = hasChartLabels(series, spec.showLabels) ? 19 : 9,
     bottom = Math.max(top + 1, height - (showX ? 33 : 9));
   const min = bins[0]?.lower ?? 0,
     max = bins.at(-1)?.upper ?? 1;

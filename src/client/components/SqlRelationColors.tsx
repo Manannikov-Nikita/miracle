@@ -2,6 +2,7 @@ import { useEffect, useMemo } from "react";
 import type { editor as Monaco } from "monaco-editor/editor/editor.api.js";
 import type { Engine } from "../../shared/types";
 import { CHART_PALETTES } from "../../shared/chart-appearance";
+import { useAppearance } from "../appearance";
 import { useSavedColors } from "../colors/saved-colors";
 import { useSqlRelationColors } from "../sql-editor-preferences";
 import { sqlRelationHighlights } from "../sql-relations";
@@ -16,6 +17,7 @@ export default function SqlRelationColors({
   engine?: Engine;
 }) {
   const enabled = useSqlRelationColors();
+  const light = useAppearance() === "material-light";
   const { colors } = useSavedColors();
   const palette = useMemo(
     () => [
@@ -73,8 +75,11 @@ export default function SqlRelationColors({
     <style>
       {palette
         .map(
-          (color, index) =>
-            `.editor-area .view-line .sql-relation-${index}{color:${color}}`,
+          (color, index) => {
+            // Light swatches are still recognisable on paper when their hue is preserved.
+            const ink = light ? `oklch(from ${color} min(l, 0.50) c h)` : color;
+            return `.editor-area .view-line .sql-relation-${index}{color:${ink}}`;
+          },
         )
         .join("\n")}
     </style>

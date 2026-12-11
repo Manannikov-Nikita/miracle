@@ -235,7 +235,7 @@ it("uses whole counts independently of the X format and exposes the distribution
   expect(g.columns[0].x1 - g.columns[0].x0).toBeLessThan(g.right - g.left);
   await render(flat);
   await key("Home");
-  expect(title()).toBe("= 1,5");
+  expect(title()).toBe("= 1.5");
   await render({
     ...props,
     series: chartSeries(columns, [[null, "Север"]], spec),

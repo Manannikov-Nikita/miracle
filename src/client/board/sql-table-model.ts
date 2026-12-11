@@ -73,6 +73,14 @@ export function formatVisualTableCell(
   column: VisualTableColumn,
   options?: TableColumnOptions,
 ) {
+  if (
+    column.type === "number" &&
+    !options?.format &&
+    value !== null &&
+    Math.abs(Number(value)) >= 1000
+  )
+    return formatTableCell(value, column, { ...options, format: "compact" })
+      .text;
   if (options) {
     const explicit = options.format && options.format !== "auto";
     const mapped = options.mappings?.some(({ value: key }) =>

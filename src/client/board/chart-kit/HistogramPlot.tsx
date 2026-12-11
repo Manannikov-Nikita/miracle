@@ -11,6 +11,7 @@ import {
 import { presentationColors } from "../presentation-colors";
 import { SkeletonMarks } from "../ChartSkeleton";
 import { usePlotViewport } from "./compact-plot";
+import { formatChartNumber } from "../chart-number";
 import { truncateTick } from "./cartesian-geometry";
 
 import {
@@ -24,12 +25,14 @@ import { useChartPaint } from "./mark-paint";
 import { pointAppearance } from "./point-appearance";
 import "./histogram.css";
 
-const countText = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 });
-
 /** Numeric, adjacent frequency intervals as in shadcn.io histogram-default,
  * histogram-overlay and histogram-stacked. Values are already binned by Miracle. */
 export default function HistogramPlot(props: ChartPlotProps) {
   const { spec, series, colors, columns, loading, label } = props;
+  const countFormat =
+    !spec.numberFormat || spec.numberFormat === "compact"
+      ? "compact"
+      : "integer";
   const viewport = usePlotViewport();
   const paint = useChartPaint(series, colors);
   const width = viewport.width || 460,
@@ -90,10 +93,10 @@ export default function HistogramPlot(props: ChartPlotProps) {
               const y = g.y(from + count),
                 h = g.y(from) - y;
               const { style, color } = pointAppearance(series[j], i, colors[j]);
-              const text = countText.format(count);
+              const text = formatChartNumber(count, countFormat);
               const labelY = g.stacked ? (g.y(from) + y) / 2 : y - 4;
               const fits =
-                spec.showLabels &&
+                (style?.showLabel ?? spec.showLabels) &&
                 text.length * 6 + 3 < w &&
                 (!g.stacked || h >= 15) &&
                 !used.some((pos) => Math.abs(pos - labelY) < 13);
@@ -144,7 +147,7 @@ export default function HistogramPlot(props: ChartPlotProps) {
           </g>
         );
       }),
-    [g, series, colors, paint, spec.showLabels, spec.series],
+    [g, series, colors, paint, spec.showLabels, spec.series, countFormat],
   );
   const axisName = columns.find((c) => c.id === spec.x)?.name ?? spec.x;
   const empty = !g.columns.length && !loading;
@@ -261,7 +264,7 @@ export default function HistogramPlot(props: ChartPlotProps) {
                   y={g.y(t) + 3}
                   textAnchor="end"
                 >
-                  {countText.format(t)}
+                  {formatChartNumber(t, countFormat)}
                 </text>
               )}
             </g>
@@ -372,7 +375,7 @@ export default function HistogramPlot(props: ChartPlotProps) {
             key: s.colorKey ?? String(j),
             name: s.name,
             color: pointAppearance(s, focus.index, colors[j]).color,
-            value: countText.format(active.counts[j]),
+            value: formatChartNumber(active.counts[j], countFormat),
           }))}
         />
       )}

@@ -458,7 +458,7 @@ describe("table snapshot rendering", () => {
         ),
     ).toEqual([
       ["row-205", "Значение", "205"],
-      ["row-205", "Расход", "2050"],
+      ["row-205", "Расход", "2.1k"],
     ]);
     expect(container.textContent).toContain("401–410 из 410");
     expect(api).toHaveBeenCalledExactlyOnceWith(

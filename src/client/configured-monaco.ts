@@ -1,7 +1,8 @@
 import { loader } from "@monaco-editor/react";
 import * as monaco from "monaco-editor/editor/editor.api.js";
 import { clickhouseSqlConfiguration, clickhouseSqlLanguage, clickhouseSqlLanguageId } from "./sql-highlighting";
-import { completionColors } from "./editor-completion-theme";
+import { colorScheme, monacoTheme, readAppearance, subscribeAppearance } from "./appearance";
+import { completionColorRoles, completionColors } from "./editor-completion-theme";
 import "monaco-editor/languages/definitions/sql/register.js";
 import "monaco-editor/editor/contrib/suggest/browser/suggestController.js";
 import "monaco-editor/editor/contrib/snippet/browser/snippetController2.js";
@@ -49,5 +50,50 @@ monaco.editor.defineTheme("miracle-dark", {
     "editorIndentGuide.background1": "#303338",
   },
 });
+
+// Standalone Monaco shares a theme service across all mounted editors, including
+// the raw instance used by Jupyter text files. Switching does not replace models.
+function applyEditorAppearance() {
+  const appearance = readAppearance();
+  const name = monacoTheme(appearance);
+  if (appearance !== "miracle") {
+    const styles = getComputedStyle(document.documentElement);
+    const color = (token: string) => styles.getPropertyValue(token).trim();
+    const syntax = (token: string) => color(token).slice(1);
+    monaco.editor.defineTheme(name, {
+      base: colorScheme(appearance) === "dark" ? "vs-dark" : "vs",
+      inherit: true,
+      rules: [
+        { token: "keyword", foreground: syntax("--syntax-keyword") },
+        { token: "string", foreground: syntax("--syntax-string") },
+        { token: "number", foreground: syntax("--syntax-number") },
+        { token: "comment", foreground: syntax("--syntax-comment"), fontStyle: "italic" },
+        { token: "operator", foreground: syntax("--syntax-property") },
+      ],
+      colors: {
+        "editor.background": color("--bg"),
+        "editor.foreground": color("--text"),
+        "editorLineNumber.foreground": color("--text-quiet"),
+        "editorLineNumber.activeForeground": color("--text"),
+        "editor.lineHighlightBackground": color("--surface"),
+        "editor.selectionBackground": color("--editor-selection"),
+        "editorCursor.foreground": color("--accent"),
+        "editorWidget.background": color("--menu-bg"),
+        "editorWidget.border": color("--menu-border"),
+        "editorHoverWidget.background": color("--menu-bg"),
+        "editorHoverWidget.border": color("--menu-border"),
+        "editorIndentGuide.background1": color("--border-subtle"),
+        ...Object.fromEntries(
+          Object.entries(completionColorRoles).map(([key, token]) => [key, color(token)]),
+        ),
+      },
+    });
+  }
+  monaco.editor.setTheme(name);
+}
+
+applyEditorAppearance();
+const stopAppearance = subscribeAppearance(applyEditorAppearance);
+if (import.meta.hot) import.meta.hot.dispose(stopAppearance);
 
 export { monaco };

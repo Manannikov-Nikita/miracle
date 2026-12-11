@@ -35,20 +35,20 @@
   font-family: "JetBrains Mono", monospace;
 }
 .agent-sql-token-keyword {
-  color: #b9cbc1;
+  color: var(--syntax-keyword, #b9cbc1);
 }
 .agent-sql-token-string {
-  color: #d1c49a;
+  color: var(--syntax-string, #d1c49a);
 }
 .agent-sql-token-number {
-  color: #ddbb9d;
+  color: var(--syntax-number, #ddbb9d);
 }
 .agent-sql-token-comment {
-  color: #92969d;
+  color: var(--syntax-comment, #92969d);
   font-style: italic;
 }
 .agent-sql-token-operator {
-  color: #b1bec9;
+  color: var(--syntax-property, #b1bec9);
 }
 .agent-sql-preview-error {
   margin: 0;

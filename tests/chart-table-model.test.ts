@@ -263,6 +263,7 @@ describe("charts built from table data", () => {
     );
     const next = {
       ...spec,
+      numberFormat: "auto" as const,
       kind: "area" as const,
       stacked: true,
       sort: "asc" as const,
@@ -391,6 +392,6 @@ describe("charts built from table data", () => {
     const series = chartSeries(columns, [["A", "1.2300", "one", 1]], spec);
     expect(series[0]).not.toHaveProperty("displayData");
     expect(categoryText(series[0], 0)).toBe("A");
-    expect(metricText(series[0], 0, spec.numberFormat)).toBe("1,23");
+    expect(metricText(series[0], 0, spec.numberFormat)).toBe("1.2");
   });
 });

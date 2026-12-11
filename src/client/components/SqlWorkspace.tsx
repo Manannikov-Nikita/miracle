@@ -56,7 +56,8 @@ import type { EditorDocument } from "../../shared/agents";
 import { isFileBackedQuery, type EditorTab } from "../agents/editor-sync";
 import { loadEditorDocuments } from "../agents/useEditorSync";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
-import { hasDatePlaceholder } from "../../shared/date-batch";
+import { useDateAlias } from "../date-alias-preference";
+import { DEFAULT_DATE_ALIAS, hasDatePlaceholder, resolveSqlDateAlias } from "../../shared/date-batch";
 import DateBatchDialog from "./DateBatchDialog";
 import SqlDocumentFind from "./SqlDocumentFind";
 import SqlQueryExport from "./SqlQueryExport";
@@ -814,7 +815,9 @@ function SqlColumn({
   useEffect(() => {
     updateExecutableSql();
   }, [active.id, active.sql, connection?.engine]);
-  const dateMode = hasDatePlaceholder(executionSql, connection?.engine);
+  const preferredAlias = useDateAlias();
+  const dateAlias = resolveSqlDateAlias(executionSql, connection?.engine, preferredAlias, active.dateRange?.alias);
+  const dateMode = hasDatePlaceholder(executionSql, connection?.engine, dateAlias);
 
   async function startRun(tabId: string, source: QuerySource) {
     if ((await shared.startRun(tabId, source)) && !resultExpanded) {
@@ -857,12 +860,13 @@ function SqlColumn({
       catalog: tab.catalog ?? conn.catalog,
       schema: tab.schema ?? conn.schema,
     };
-    return { tab, conn, source };
+    const alias = resolveSqlDateAlias(sql, conn.engine, preferredAlias, tab.dateRange?.alias);
+    return { tab, conn, source, alias };
   }
   function openQueryExport(opener: HTMLElement) {
     if (exportRequest) return;
     const query = getActiveQuery();
-    if (!query || hasDatePlaceholder(query.source.sql, query.conn.engine))
+    if (!query || hasDatePlaceholder(query.source.sql, query.conn.engine, query.alias))
       return;
     exportOpener.current = opener;
     setExportRequest({ source: query.source, name: query.tab.name });
@@ -879,10 +883,10 @@ function SqlColumn({
   async function run() {
     const query = getActiveQuery();
     if (!query) return;
-    const { tab, conn, source } = query;
+    const { tab, conn, source, alias } = query;
     p.onConnectionChange(conn.id);
-    if (hasDatePlaceholder(source.sql, conn.engine)) {
-      setBatchRequest({ tabId: tab.id, source, initial: tab.dateRange });
+    if (hasDatePlaceholder(source.sql, conn.engine, alias)) {
+      setBatchRequest({ tabId: tab.id, source, initial: tab.dateRange, alias });
       return;
     }
     try {
@@ -1087,6 +1091,7 @@ function SqlColumn({
         (c) => c.id === (t.connectionId || p.activeConnectionId),
       );
       if (!c) throw new Error("Сначала выберите подключение");
+      const alias = resolveSqlDateAlias(t.sql, c.engine, preferredAlias, t.dateRange?.alias);
       const saved = await api<QueryDocument>(
         `/api/queries${t.queryId ? "/" + t.queryId : ""}`,
         {
@@ -1098,8 +1103,8 @@ function SqlColumn({
             database: t.database ?? c.database,
             catalog: t.catalog ?? c.catalog,
             schema: t.schema ?? c.schema,
-            ...(hasDatePlaceholder(t.sql, c.engine) && t.dateRange
-              ? { dateRange: t.dateRange }
+            ...(hasDatePlaceholder(t.sql, c.engine, alias) && t.dateRange
+              ? { dateRange: { ...t.dateRange, alias: alias === DEFAULT_DATE_ALIAS ? undefined : alias } }
               : {}),
             ...(t.queryId ? { baseRevision: t.revision } : {}),
           }),
@@ -1612,7 +1617,6 @@ function SqlColumn({
                     defaultValue={active.sql}
                     onChange={(value) => patch(active.id, { sql: value || "" })}
                     language={activeLanguage}
-                    theme="miracle-dark"
                     onMount={mount}
                     saveViewState
                     keepCurrentModel
@@ -2008,6 +2012,7 @@ function SqlColumn({
       <DateBatchDialog
         open={Boolean(batchRequest && owns(batchRequest.tabId))}
         initial={batchRequest?.initial}
+        alias={batchRequest?.alias}
         onOpenChange={(open) => {
           if (!open) setBatchRequest(null);
         }}
@@ -2015,7 +2020,7 @@ function SqlColumn({
           if (!batchRequest) return;
           await startRun(batchRequest.tabId, {
             ...batchRequest.source,
-            dateRange: options,
+            dateRange: { ...options, alias: batchRequest.alias === DEFAULT_DATE_ALIAS ? undefined : batchRequest.alias },
           });
           setBatchRequest(null);
         }}

@@ -910,7 +910,6 @@ export default function SqlTableColumnEditor({
               {anchored && functionMenu}
               <Editor
                 language="sql"
-                theme="miracle-dark"
                 value={formula}
                 onChange={(value, event) => {
                   if (!source) {

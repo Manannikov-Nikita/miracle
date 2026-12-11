@@ -17,6 +17,7 @@ import { useCanvasWorkspace, type CanvasHandle } from "../src/client/canvas-work
 import { ProjectSync, ProjectSyncContext } from "../src/client/agents/ProjectSync";
 import { recoveryKey } from "../src/client/agents/editor-recovery";
 import { saveCanvasTabs } from "../src/client/canvas-tabs";
+vi.mock("../src/client/terminal/ProjectTerminal", () => ({ default: () => createElement("section", { className: "project-terminal" }, createElement("textarea", { "aria-label": "Ввод в терминал" })) }));
 import { LOCAL_DUCKDB_ID } from "../src/shared/local-duckdb";
 import { emptyPresentationDocument } from "../src/shared/presentation";
 import { editorApi } from "./helpers/editor-api";
@@ -366,20 +367,19 @@ async function openMenu(column: number, withPointer = false) {
       trigger.click();
     });
   } else {
-    await key(trigger, "Enter");
+    await click(trigger);
   }
-  const menu = document.querySelector<HTMLElement>('[role="menu"]');
+  const menu = document.querySelector<HTMLElement>('[role="dialog"].workspace-launcher');
   expect(menu).not.toBeNull();
-  expect(
-    [...menu!.querySelectorAll('[role="menuitem"]')]
-      .map((item) => item.textContent?.trim())
-      .sort(),
-  ).toEqual(["Доска", "Презентация", "SQL-файл"].sort());
+  expect(menu!.querySelector('input[role="combobox"]')).not.toBeNull();
+  for (const action of ["Создать SQL-запрос", "Создать доску", "Создать презентацию", "Открыть терминал"])
+    named(menu!, "button", action);
   return menu!;
 }
 async function choose(column: number, label: string) {
   const menu = await openMenu(column);
-  await click(named(menu, '[role="menuitem"]', label));
+  const actions: Record<string, string> = { "SQL-файл": "Создать SQL-запрос", "Доска": "Создать доску", "Презентация": "Создать презентацию" };
+  await click(named(menu, "button", actions[label] ?? label));
 }
 function dialog() {
   const element = document.querySelector<HTMLElement>('[role="dialog"]');
@@ -501,7 +501,8 @@ it.each(emptyActions)(
     }
 
     const empty = host.querySelector<HTMLElement>(".workbench-empty")!;
-    expect(empty.querySelectorAll("button")).toHaveLength(emptyActions.length);
+    expect(empty.querySelectorAll("button")).toHaveLength(emptyActions.length + 1);
+    named(empty, "button", "Открыть терминал");
     for (const action of emptyActions) {
       const button = named(empty, "button", action.label);
       expect(button.textContent?.trim()).toBe(action.label);
@@ -521,13 +522,32 @@ it.each(emptyActions)(
   },
 );
 
+it("keeps terminal sessions in the invoking column across document switches", async () => {
+  await choose(1, "Открыть терминал");
+  expect(selectedTabName(1)).toBe("Терминал");
+  expect(tabNames(1)).toContain(initialBoard.name);
+  const input = named(columns()[1], "textarea", "Ввод в терминал");
+  await pressTabShortcut(input, "w", "KeyW", "ctrlKey");
+  await pressTabShortcut(input, "k", "KeyK", "ctrlKey");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(selectedTabName(1)).toBe("Терминал");
+  await choose(1, "Открыть терминал");
+  expect(selectedTabName(1)).toBe("Терминал 2");
+  const menu = await openMenu(0);
+  await click(named(menu, '[role="option"] strong', "Терминал"));
+  expect(selectedTabName(1)).toBe("Терминал");
+  await click(named(columns()[1], "button", "Закрыть вкладку Терминал"));
+  expect(selectedTabName(1)).toBe("Терминал 2");
+  expect(tabNames(0)).toEqual(["исходный.sql"]);
+});
+
 it("leaves both columns untouched on opening, dismissing or cancelling document creation", async () => {
   const menu = await openMenu(0, true);
   expect(created).toEqual([]);
   expect(tabNames(0)).toEqual(["исходный.sql"]);
   expect(tabNames(1)).toEqual([initialBoard.name]);
   await key(menu, "Escape");
-  expect(document.querySelector('[role="menu"]')).toBeNull();
+  expect(document.querySelector(".workspace-launcher")).toBeNull();
   expect(created).toEqual([]);
 
   await choose(1, "Презентация");

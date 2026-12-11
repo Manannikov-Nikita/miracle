@@ -1,8 +1,11 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   ArrowElbowDownLeft,
   Code,
+  GearSix,
+  TerminalWindow,
+  Tabs,
   FileMd,
   FileText,
   Notebook,
@@ -32,6 +35,7 @@ import {
 } from "../jupyter/notebook-search";
 import { api } from "../api";
 import { useCanvasWorkspace } from "../canvas-workspace";
+import { documentChoices, type NewDocumentKind } from "./WorkspaceColumn";
 import { IconButton, Spinner } from "./UI";
 import "./workspace-search.css";
 
@@ -39,7 +43,20 @@ export type SearchNavigation = {
   requestId: string;
   target: Extract<SearchTarget, { kind: "file" | "query" }>;
 };
-const labels: Record<SearchGroupKey, string> = {
+type LocalTab = { id: string; name: string; path?: string; open: () => void };
+type Launcher = {
+  trigger: HTMLButtonElement;
+  create: (kind: NewDocumentKind | "terminal") => void;
+  settings: () => void;
+  tabs: LocalTab[];
+};
+type LocalResult = Omit<SearchResult, "group" | "target"> & {
+  group: "open";
+  target: { kind: "open"; tab: LocalTab };
+};
+type GroupKey = SearchGroupKey | "open";
+const labels: Record<GroupKey, string> = {
+  open: "Открытые вкладки",
   boards: "Доски",
   presentations: "Презентации",
   sql: "SQL",
@@ -48,6 +65,7 @@ const labels: Record<SearchGroupKey, string> = {
   files: "Другие файлы",
 };
 const icons = {
+  open: Tabs,
   boards: SquaresFour,
   presentations: ProjectorScreen,
   sql: Code,
@@ -63,6 +81,7 @@ export default function WorkspaceSearch({
   onOpenFile,
   onOpenQuery,
   notebookContext,
+  launcher,
   onOpenNotebook,
   onNavigate,
 }: {
@@ -80,6 +99,7 @@ export default function WorkspaceSearch({
     append?: boolean,
   ) => void;
   notebookContext?: NotebookSearchContext;
+  launcher?: Launcher;
   onOpenNotebook?: (
     navigation: NotebookSearchNavigation,
     append?: boolean,
@@ -88,6 +108,21 @@ export default function WorkspaceSearch({
 }) {
   const canvas = useCanvasWorkspace();
   const id = useId();
+  const anchor = launcher?.trigger;
+  const [position, setPosition] = useState<{ left: number; top: number; maxHeight: number }>();
+  useLayoutEffect(() => {
+    if (!open || !anchor) return;
+    function update() {
+      const rect = anchor!.getBoundingClientRect();
+      const width = Math.min(440, window.innerWidth - 16);
+      const top = Math.max(8, Math.min(rect.bottom + 5, window.innerHeight - 190));
+      setPosition({ left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)), top,
+        maxHeight: window.innerHeight - top - 8 });
+    }
+    update();
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, [open, anchor]);
   const field = useRef<HTMLInputElement>(null);
   const dialog = useRef<HTMLDivElement>(null);
   const results = useRef<HTMLDivElement>(null);
@@ -102,7 +137,7 @@ export default function WorkspaceSearch({
   const [error, setError] = useState("");
   const [opening, setOpening] = useState("");
   const [activeKey, setActiveKey] = useState<string>();
-  const [activeType, setActiveType] = useState<SearchGroupKey | "all">("all");
+  const [activeType, setActiveType] = useState<GroupKey | "all">("all");
   const [retry, setRetry] = useState(0);
   const trimmed = query.trim();
   const [submittedQuery, setSubmittedQuery] = useState("");
@@ -112,7 +147,7 @@ export default function WorkspaceSearch({
     retry,
   );
   const notebookItems = notebooks.items;
-  const groups = SEARCH_GROUPS.flatMap((type) => {
+  const savedGroups = SEARCH_GROUPS.flatMap((type) => {
     const saved =
       response?.query === trimmed
         ? response.groups.find((group) => group.type === type)
@@ -128,7 +163,17 @@ export default function WorkspaceSearch({
     }
     return saved?.items.length ? [saved] : [];
   });
-  const currentItems =
+  const needle = trimmed.toLocaleLowerCase();
+  const matches: LocalResult[] = (launcher?.tabs ?? [])
+    .filter(tab => !needle || [tab.name, tab.path].some(text => text?.toLocaleLowerCase().includes(needle)))
+    .map(tab => ({ key: "tab:" + tab.id, group: "open", title: tab.name,
+      subtitle: tab.path || "Открытая вкладка", relevance: Number.MAX_SAFE_INTEGER,
+      target: { kind: "open", tab } }));
+  const groups: { type: GroupKey; total: number; items: (SearchResult | LocalResult)[] }[] = [
+    ...(matches.length ? [{ type: "open" as const, total: matches.length, items: matches }] : []),
+    ...savedGroups,
+  ];
+  const currentItems = matches.length > 0 ||
     (response?.query === trimmed && !pending) || Boolean(notebookItems.length);
   const tabs = [
     {
@@ -157,7 +202,7 @@ export default function WorkspaceSearch({
   );
   const setActive = (index: number) => setActiveKey(items[index]?.key);
 
-  const changeType = (type: SearchGroupKey | "all", focusTab = false) => {
+  const changeType = (type: GroupKey | "all", focusTab = false) => {
     if (opening) return;
     setActiveType(type);
     setActiveKey(undefined);
@@ -180,6 +225,7 @@ export default function WorkspaceSearch({
 
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
+      if (event.ctrlKey && event.target instanceof Element && event.target.closest(".project-terminal")) return;
       const searchKey = event.code
         ? event.code === "KeyK"
         : event.key.toLowerCase() === "k";
@@ -289,8 +335,15 @@ export default function WorkspaceSearch({
     }
   }, [open]);
 
-  async function select(result: SearchResult, append: boolean) {
+  function runLauncherAction(action: () => void) {
+    successfulClose.current = true;
+    changeOpen(false);
+    action();
+  }
+
+  async function select(result: SearchResult | LocalResult, append: boolean) {
     if (!currentItems || opening) return;
+    if (result.target.kind === "open") return runLauncherAction(result.target.tab.open);
     navigation.current?.abort();
     const controller = new AbortController();
     navigation.current = controller;
@@ -382,14 +435,15 @@ export default function WorkspaceSearch({
   return (
     <Dialog.Root open={open} onOpenChange={changeOpen}>
       <Dialog.Portal>
-        <Dialog.Overlay className="modal-backdrop workspace-search-backdrop" />
+        <Dialog.Overlay className={launcher ? "workspace-launcher-backdrop" : "modal-backdrop workspace-search-backdrop"} />
         <Dialog.Content
           ref={dialog}
-          className="workspace-search-dialog"
+          className={launcher ? "workspace-search-dialog workspace-launcher" : "workspace-search-dialog"}
+          style={launcher ? position : undefined}
           aria-describedby={undefined}
           onOpenAutoFocus={(event) => {
             event.preventDefault();
-            previousFocus.current = document.activeElement as HTMLElement;
+            previousFocus.current = anchor ?? document.activeElement as HTMLElement;
             field.current?.focus();
           }}
           onCloseAutoFocus={(event) => {
@@ -420,7 +474,7 @@ export default function WorkspaceSearch({
                   ? `${id}-result-${active}`
                   : undefined
               }
-              placeholder="Поиск по проекту"
+              placeholder={launcher ? "Поиск вкладок и документов проекта" : "Поиск по проекту"}
               maxLength={200}
               autoComplete="off"
               spellCheck={false}
@@ -439,7 +493,7 @@ export default function WorkspaceSearch({
                 )
                   return;
                 if (
-                  (event.key === "ArrowLeft" || event.key === "ArrowRight") &&
+                  !launcher && (event.key === "ArrowLeft" || event.key === "ArrowRight") &&
                   !event.metaKey &&
                   !event.ctrlKey &&
                   !event.altKey &&
@@ -472,7 +526,23 @@ export default function WorkspaceSearch({
               </IconButton>
             </Dialog.Close>
           </div>
+          {launcher && (
+            <div className="workspace-launcher-actions" role="group" aria-label="Создание и настройки">
+              <IconButton label="Открыть терминал" onClick={() => runLauncherAction(() => launcher.create("terminal"))}>
+                <TerminalWindow size={21} />
+              </IconButton>
+              {documentChoices.map(({ kind, action, Icon }) => (
+                <IconButton key={kind} label={action} onClick={() => runLauncherAction(() => launcher.create(kind))}>
+                  <Icon size={21} />
+                </IconButton>
+              ))}
+              <IconButton className="launcher-settings" label="Настройки" onClick={() => runLauncherAction(launcher.settings)}>
+                <GearSix size={20} />
+              </IconButton>
+            </div>
+          )}
           <div
+            hidden={!!launcher && !trimmed}
             className="workspace-search-tabs"
             role="tablist"
             aria-label="Типы документов"
@@ -558,7 +628,7 @@ export default function WorkspaceSearch({
                   </button>
                 </div>
               )}
-              {!trimmed && (
+              {!trimmed && !launcher && (
                 <div className="workspace-search-message">
                   <MagnifyingGlass
                     size={32}
@@ -610,6 +680,7 @@ export default function WorkspaceSearch({
                     <p>Попробуйте другое название или фрагмент текста.</p>
                   </div>
                 )}
+              {launcher && !trimmed && matches.length > 0 && <p className="launcher-list-heading">Открытые вкладки</p>}
               {currentItems &&
                 items.map((result, index) => {
                   const Icon = icons[result.group];
@@ -671,7 +742,7 @@ export default function WorkspaceSearch({
                   ))}
             </div>
           </div>
-          <div className="workspace-search-footer">
+          <div className="workspace-search-footer" hidden={!!launcher}>
             <span>
               {notebookContext
                 ? "Документы проекта и ноутбуки подключённого Jupyter"

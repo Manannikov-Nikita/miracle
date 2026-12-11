@@ -148,6 +148,9 @@ export interface QueryRun {
   elapsedMs?: number;
   progress?: string;
 }
+export type ChartAxisSide = "left" | "right";
+export type ChartNumberFormat =
+  "auto" | "integer" | "decimal" | "percent" | "compact";
 export type ChartMetricStyle = "bar" | "line" | "area";
 export type ChartKind =
   | ChartMetricStyle
@@ -174,6 +177,16 @@ export interface ChartSpec {
   binCount?: number;
   /** A composed chart uses the same mark for all breakdowns of a metric. */
   metricStyles?: Record<string, ChartMetricStyle>;
+  metricAxes?: Record<string, ChartAxisSide>;
+  composedAxes?: Partial<
+    Record<
+      ChartAxisSide,
+      {
+        visible?: boolean;
+        numberFormat?: ChartNumberFormat;
+      }
+    >
+  >;
   orientation?: "vertical" | "horizontal";
   x: string;
   y: string[];
@@ -198,7 +211,7 @@ export interface ChartSpec {
   markRules?: ChartMarkRule[];
   xLabel?: string;
   yLabel?: string;
-  numberFormat?: "auto" | "integer" | "decimal" | "percent" | "compact";
+  numberFormat?: ChartNumberFormat;
   sort?: "none" | "asc" | "desc";
 }
 type ArtifactKind =

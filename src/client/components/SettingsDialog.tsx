@@ -10,6 +10,8 @@ import { ErrorBox, IconButton, Modal, Spinner } from "./UI";
 import ChartPaletteSettings from "../colors/ChartPaletteSettings";
 import ColorPicker from "../colors/ColorPicker";
 import ProjectFolderSettings from "./ProjectFolderSettings";
+import DateAliasSetting from "./DateAliasSetting";
+import AppearanceSettings from "./AppearanceSettings";
 import AutosaveSettings from "./AutosaveSettings";
 import { PresentationGridForm } from "../board/PresentationGrid";
 import type { PresentationGrid } from "../../shared/types";
@@ -29,6 +31,7 @@ import {
 import "../colors/color-settings.css";
 
 const sections = [
+  { id: "appearance", label: "Оформление" },
   { id: "colors", label: "Палитра" },
   { id: "sql", label: "SQL-редактор" },
   { id: "project", label: "Проект" },
@@ -280,6 +283,15 @@ export default function SettingsDialog({
       <section
         className="color-settings-section"
         role="tabpanel"
+        id={`${id}-panel-appearance`}
+        aria-labelledby={`${id}-tab-appearance`}
+        hidden={section !== "appearance"}
+      >
+        {open && section === "appearance" && <AppearanceSettings />}
+      </section>
+      <section
+        className="color-settings-section"
+        role="tabpanel"
         id={`${id}-panel-project`}
         aria-labelledby={`${id}-tab-project`}
         hidden={section !== "project"}
@@ -383,6 +395,7 @@ export default function SettingsDialog({
         aria-labelledby={`${id}-tab-sql`}
         hidden={section !== "sql"}
       >
+        {open && section === "sql" && <DateAliasSetting />}
         <div className="sql-relation-color-setting">
           <label htmlFor={`${id}-relation-colors`}>
             Цвета таблиц и алиасов

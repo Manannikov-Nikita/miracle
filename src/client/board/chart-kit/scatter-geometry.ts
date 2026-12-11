@@ -1,7 +1,7 @@
 import { scaleLinear } from "d3-scale";
 import type { ChartPlotProps } from "./plot-types";
 import { formatChartNumber } from "../chart-number";
-import { pointAppearance } from "./point-appearance";
+import { pointAppearance, hasChartLabels } from "./point-appearance";
 import type { ChartMarkStyle, ChartSpec } from "../../../shared/types";
 
 function numericAxis(
@@ -31,7 +31,7 @@ function numericAxis(
 
 export function scatterTick(value: number, format: ChartSpec["numberFormat"]) {
   if (
-    (!format || format === "auto") &&
+    format === "auto" &&
     value !== 0 &&
     (Math.abs(value) < 1e-6 || Math.abs(value) >= 1e12)
   ) {
@@ -65,7 +65,7 @@ export function scatterGeometry(
     showY = spec.showYAxis !== false;
   const left = showY ? Math.min(70, width * 0.25) : 8;
   const right = Math.max(left + 1, width - (showX ? 19 : 8));
-  const top = spec.showLabels ? 21 : 10;
+  const top = hasChartLabels(series, spec.showLabels) ? 21 : 10;
   const bottom = Math.max(top + 1, height - (showX ? 32 : 10));
   let xmin = 0,
     xmax = 0,

@@ -22,6 +22,14 @@ export function registerBoardTableGrid<T>(host: HTMLElement, api: GridApi<T>) {
   };
 }
 
+/** Offline slide export clones the DOM, so complete AG Grid's pending row and cell paint first. */
+export function flushBoardTableRendering(scene: HTMLElement) {
+  for (const host of scene.querySelectorAll<HTMLElement>(".sql-table-grid")) {
+    const grid = grids.get(host);
+    if (grid && !grid.isDestroyed()) grid.flushAllAnimationFrames();
+  }
+}
+
 function gridPartHeight(grid: HTMLElement, selector: string, fallback: number) {
   const element = grid.querySelector<HTMLElement>(selector);
   return (

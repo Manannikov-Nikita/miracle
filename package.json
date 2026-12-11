@@ -1,12 +1,13 @@
 {
   "name": "miracle",
-  "version": "0.21.1",
+  "version": "0.22.0",
   "private": true,
   "type": "module",
   "engines": {
     "node": ">=24.22.2"
   },
   "scripts": {
+    "postinstall": "node scripts/prepare-pty.mjs",
     "dev": "concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"",
     "dev:api": "node scripts/dev-api.mjs",
     "dev:web": "vite --host 127.0.0.1 --port 5178",
@@ -32,8 +33,10 @@
     "fastify": "^5.6.0",
     "gpt-tokenizer": "4.1.2",
     "lossless-json": "^4.2.0",
+    "node-pty": "1.1.0",
     "parse5": "8.0.1",
     "undici": "8.12.3",
+    "ws": "8.23.2",
     "zod": "^4.1.0"
   },
   "devDependencies": {
@@ -64,7 +67,10 @@
     "@types/node": "^24.0.0",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
+    "@types/ws": "8.18.2",
     "@vitejs/plugin-react": "^5.0.4",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
     "@xyflow/react": "^12.9.0",
     "ag-grid-community": "36.3.0",
     "ajv": "8.20.0",

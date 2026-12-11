@@ -60,6 +60,22 @@ export default function ChartMarkStyleFields({
   );
   return (
     <div className="chart-mark-fields">
+      <label className="chart-mark-label-control">
+        Подпись значения
+        <Select
+          aria-label={`Подпись значения · ${context}`}
+          disabled={disabled}
+          value={style.showLabel === undefined ? "" : String(style.showLabel)}
+          options={[
+            { value: "", label: "Как в графике" },
+            { value: "true", label: "Показать" },
+            { value: "false", label: "Скрыть" },
+          ]}
+          onValueChange={(value) =>
+            set("showLabel", value === "" ? undefined : value === "true")
+          }
+        />
+      </label>
       {includeColor && colorField("color", "Цвет")}
       <label>
         Непрозрачность, %

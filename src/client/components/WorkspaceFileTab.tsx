@@ -1,6 +1,7 @@
 import {
   FileText,
   Notebook,
+  TerminalWindow,
   SquaresFour,
   Presentation,
   Lifebuoy,
@@ -23,6 +24,7 @@ export function WorkspaceFileTab({
   name,
   active,
   notebook,
+  terminal,
   canvasKind,
   dirty,
   busy,
@@ -37,6 +39,7 @@ export function WorkspaceFileTab({
   name: string;
   active: boolean;
   notebook?: boolean;
+  terminal?: boolean;
   canvasKind?: "board" | "presentation";
   dirty: boolean;
   busy?: boolean;
@@ -74,7 +77,7 @@ export function WorkspaceFileTab({
         ? Presentation
         : notebook
           ? Notebook
-          : FileText;
+          : terminal ? TerminalWindow : FileText;
   return (
     <div className={`query-tab ${active ? "active" : ""}`} data-notebook-path={notebook ? path : undefined}>
       <button

@@ -1,3 +1,4 @@
+import { registerProjectTerminal } from "./project-terminal.js";
 import { sameSqlPasswordRecipient } from "../shared/sql-password.js";
 import { localDuckDBConnection, localTableForPath } from "./local-duckdb.js";
 import { CHART_POINT_LIMIT } from "../shared/chart-appearance.js";
@@ -472,6 +473,11 @@ export async function buildApp(
     projectStore.documents = new ProjectDocuments(projectStore, operations);
     projectStore.documents.initialize();
     registerProjectRoutes(app, projectStore, need);
+    registerProjectTerminal(app, projectRoot, currentOrigin, (cookies) => {
+      const sid = app.parseCookie(cookies || "")[sessionCookie()];
+      return sid && browserSession && browserSession.expires > Date.now() && digest(sid) === browserSession.id
+        ? browserSession : undefined;
+    });
     app.post("/api/editor-documents/query", async (req, reply) => {
       need(req);
       const editor = await operations.createQueryEditor(req.body);

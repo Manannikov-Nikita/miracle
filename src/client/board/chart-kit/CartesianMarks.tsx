@@ -76,11 +76,9 @@ export default memo(function CartesianMarks({
           paint={paint}
         />
       );
-    const number = (v: number) => formatChartNumber(v, spec.numberFormat);
-    const zero = g.zero;
     return g.marks.map((m) => {
       const inside = spec.labelPosition === "inside" && m.style === "bar";
-      const hasLabels = !!spec.showLabels && g.slot >= (g.horizontal ? 13 : 20);
+      const labelRoom = g.slot >= (g.horizontal ? 13 : 20);
       return (
         <g
           key={m.key}
@@ -136,6 +134,10 @@ export default memo(function CartesianMarks({
           })}
           {m.points.map((p, i) => {
             if (p.value === null) return null;
+            const hasLabels =
+              (p.style?.showLabel ?? spec.showLabels) &&
+              (labelRoom || p.style?.showLabel === true);
+            const zero = p.basePx;
             const marker =
               m.style !== "bar" &&
               (p.keepMarker ||
@@ -148,7 +150,9 @@ export default memo(function CartesianMarks({
             const start = pos + m.offset;
             const length = Math.abs(v - zero);
             const color = p.color ?? m.color;
-            const text = hasLabels ? (p.display ?? number(p.value)) : "";
+            const text = hasLabels
+              ? (p.display ?? formatChartNumber(p.value, m.numberFormat))
+              : "";
             const drawLabel =
               hasLabels &&
               (!inside || length >= (g.horizontal ? text.length * 7 : 14));
@@ -181,7 +185,7 @@ export default memo(function CartesianMarks({
                           : `0 ${zero}px`,
                       } as CSSProperties
                     }
-                    {...barRect(g, start, v)}
+                    {...barRect(g, start, v, zero)}
                     {...paint.fill(p.style, color)}
                   />
                 ) : (
@@ -207,7 +211,14 @@ export default memo(function CartesianMarks({
                         : "middle"
                     }
                   >
-                    {truncateTick(text, g.horizontal ? width * 0.14 : g.slot)}
+                    {truncateTick(
+                      text,
+                      g.horizontal
+                        ? width * 0.14
+                        : p.style?.showLabel
+                          ? Math.max(g.slot, 72)
+                          : g.slot,
+                    )}
                   </text>
                 )}
               </Fragment>

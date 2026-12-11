@@ -693,7 +693,7 @@ export default function SqlTableView(props: Props) {
       layout?.density === "comfortable" ? 38 : boardTableGridOptions.rowHeight,
     );
   }, [mountedHost, layout?.density]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const data = evaluation.data;
     grid.current?.updateGridOptions({
       rowData: data?.rows ?? [],

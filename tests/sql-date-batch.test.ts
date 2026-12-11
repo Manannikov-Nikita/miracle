@@ -1031,6 +1031,15 @@ describe("SQL batch execution", () => {
     expect(container.textContent).toContain("2026-10-01");
     expect(container.textContent).not.toContain("Result unavailable");
   });
+  it("keeps the custom SQL date alias with a launched run", async () => {
+    localStorage.setItem("miracle.sql-editor.date-alias", "report_day");
+    await render("SELECT {{report_day}} AS day");
+    await act(async () => button("По датам").click());
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("{{report_day}}");
+    await act(async () => button("Запустить").click());
+    const posted = requests.find(r => r.path === "/api/query-runs" && r.options.method === "POST");
+    expect(JSON.parse(posted!.options.body as string).dateRange.alias).toBe("report_day");
+  });
   it("uses the executable selection/current statement for button and keyboard launch", async () => {
     await render("SELECT 1; SELECT {{date}} AS day");
     expect(button("Выполнить")).toBeDefined();

@@ -215,7 +215,6 @@ export default function ProjectTextEditor({
             path={modelPath}
             value={file.content}
             language={modelLanguage}
-            theme="miracle-dark"
             onChange={(value) => change(value ?? "")}
             saveViewState
             keepCurrentModel

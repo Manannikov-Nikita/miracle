@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { DateRangeOptions } from "../../shared/types";
-import { dateRangeDates } from "../../shared/date-batch";
+import { datePlaceholder, dateRangeDates } from "../../shared/date-batch";
 import { ErrorBox, Modal, Spinner } from "./UI";
 import DateRangeCalendar from "./DateRangeCalendar";
 import {
@@ -32,11 +32,13 @@ const queryWord = (count: number) => {
 export default function DateBatchDialog({
   open,
   initial,
+  alias,
   onOpenChange,
   onSubmit,
 }: {
   open: boolean;
   initial?: DateRangeOptions;
+  alias?: string;
   onOpenChange: (open: boolean) => void;
   onSubmit: (options: DateRangeOptions) => Promise<void>;
 }) {
@@ -298,7 +300,7 @@ export default function DateBatchDialog({
                 {preview.dates.length > 1 ? ` → ${preview.dates.at(-1)}` : ""}
               </span>
               <small>
-                <code>{"{{date}}"}</code> → <code>'{preview.dates[0]}'</code>
+                <code>{datePlaceholder(alias)}</code> → <code>'{preview.dates[0]}'</code>
               </small>
             </div>
           )}

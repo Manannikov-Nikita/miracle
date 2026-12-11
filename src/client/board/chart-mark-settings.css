@@ -48,8 +48,8 @@
   align-items: center;
   gap: 2px;
 }
-.board-workspace .chart-mark-disclosure,
-.board-workspace .chart-mark-icon {
+:is(.board-workspace, .md-result-settings) .chart-mark-disclosure,
+:is(.board-workspace, .md-result-settings) .chart-mark-icon {
   display: inline-flex;
   align-items: center;
   padding: 2px;
@@ -59,7 +59,7 @@
   background: transparent;
   color: var(--board-muted);
 }
-.board-workspace .chart-mark-disclosure {
+:is(.board-workspace, .md-result-settings) .chart-mark-disclosure {
   gap: 4px;
   justify-content: start;
   text-align: left;
@@ -72,11 +72,12 @@
 .chart-mark-disclosure > svg {
   flex-shrink: 0;
 }
-.board-workspace .chart-mark-icon {
+:is(.board-workspace, .md-result-settings) .chart-mark-icon {
   justify-content: center;
 }
-.board-workspace .chart-mark-icon:hover:enabled,
-.board-workspace .chart-mark-disclosure:hover:enabled {
+:is(.board-workspace, .md-result-settings) .chart-mark-icon:hover:enabled,
+:is(.board-workspace, .md-result-settings)
+  .chart-mark-disclosure:hover:enabled {
   background: var(--board-hover);
   color: var(--board-text);
 }
@@ -84,4 +85,40 @@
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+.chart-mark-series {
+  width: 100%;
+  min-width: 0;
+}
+:is(.board-workspace, .md-result-settings)
+  .board-chart-color-row
+  > .chart-mark-disclosure {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  justify-self: stretch;
+  justify-items: start;
+  justify-content: start;
+  width: 100%;
+  gap: 5px;
+  padding-inline: 0;
+}
+.board-chart-color-row .chart-mark-disclosure > svg {
+  width: 14px;
+  height: 14px;
+}
+.board-chart-color-row .chart-mark-disclosure > span {
+  max-width: 100%;
+}
+
+:is(.board-workspace, .md-result-settings)
+  .board-chart-color-row
+  > .miracle-color-trigger.is-compact {
+  width: 26px;
+  height: 26px;
+  min-width: 0;
+}
+
+.chart-mark-label-control {
+  grid-column: 1 / -1;
 }

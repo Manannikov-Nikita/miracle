@@ -6,11 +6,13 @@ import { splitSignedArea, type BandPoint } from "./stacked-area";
 import { cartesianStacks } from "./cartesian-stacks";
 import { formatChartNumber } from "../chart-number";
 import {
+  axisNumberFormat,
+  metricAxis,
   composedMetricStyle,
   supportsChartStacking,
 } from "../../../shared/chart-appearance";
 import type { ChartPlotProps } from "./plot-types";
-import type { ChartMarkStyle } from "../../../shared/types";
+import type { ChartAxisSide, ChartMarkStyle } from "../../../shared/types";
 import { styledPathRuns } from "./styled-path";
 
 /** Adapted from Bklit UI's series-bar-layout.ts. Allow subpixel bins on dense boards. */
@@ -46,7 +48,17 @@ export function cartesianGeometry(
 ) {
   const horizontal = spec.kind === "bar" && spec.orientation === "horizontal";
   const showX = spec.showXAxis !== false;
-  const showY = spec.showYAxis !== false;
+  const sideOf = (metricId?: string) => metricAxis(spec, metricId ?? spec.y[0]);
+  const assigned = new Set(series.map((s) => sideOf(s.metricId)));
+  const composed = spec.kind === "composed";
+  const showY = composed
+    ? assigned.has("left") &&
+      (spec.composedAxes?.left?.visible ?? spec.showYAxis ?? true)
+    : spec.showYAxis !== false;
+  const showRightY =
+    composed &&
+    assigned.has("right") &&
+    (spec.composedAxes?.right?.visible ?? spec.showYAxis ?? true);
   const labels = new Map<string, string>();
   const categories = new Map<string, number>();
   const categoryLists = new Set(series.map((item) => item.xCategories));
@@ -54,22 +66,35 @@ export function cartesianGeometry(
     for (const x of list ?? [])
       if (!categories.has(x)) categories.set(x, categories.size);
   // Normalize before summing: even two finite same-sign Float64 values can overflow.
-  let magnitude = 0;
-  for (const item of series)
+  const bounds = {
+    left: { unit: 1, magnitude: 0, min: 0, max: 0 },
+    right: { unit: 1, magnitude: 0, min: 0, max: 0 },
+  };
+  for (const item of series) {
+    const bound = bounds[sideOf(item.metricId)];
     for (const [, value] of item.data)
-      if (value !== null) magnitude = Math.max(magnitude, Math.abs(value));
-  const unit =
-    magnitude > 1e290 || (magnitude > 0 && magnitude < 1e-290) ? magnitude : 1;
+      if (value !== null)
+        bound.magnitude = Math.max(bound.magnitude, Math.abs(value));
+  }
+  for (const bound of Object.values(bounds)) {
+    if (
+      bound.magnitude > 1e290 ||
+      (bound.magnitude > 0 && bound.magnitude < 1e-290)
+    )
+      bound.unit = bound.magnitude;
+  }
   const stacked =
     supportsChartStacking(spec.kind) && Boolean(spec.stacked && spec.series);
-  const stacks = stacked ? cartesianStacks(series, spec, unit) : undefined;
-  let min = 0,
-    max = 0;
+  const stacks = stacked
+    ? cartesianStacks(series, spec, bounds.left.unit)
+    : undefined;
   const marks = series.map((s, i) => {
     const style =
       spec.kind === "composed"
         ? composedMetricStyle(spec, s.metricId ?? spec.y[0])
         : spec.kind;
+    const side = sideOf(s.metricId);
+    const bound = bounds[side];
     const seriesColor = s.seriesStyle?.color ?? colors[i];
     const points: Point[] = s.data.map(([raw, value], index) => {
       const key = String(raw);
@@ -79,9 +104,9 @@ export function cartesianGeometry(
       const style = pointStyle ?? s.seriesStyle;
       labels.set(key, display?.x ?? s.categoryLabels?.[key] ?? key);
       const segment = stacks?.segments[i][index];
-      const end = segment?.end ?? (value ?? 0) / unit;
-      min = Math.min(min, end);
-      max = Math.max(max, end);
+      const end = segment?.end ?? (value ?? 0) / bound.unit;
+      bound.min = Math.min(bound.min, end);
+      bound.max = Math.max(bound.max, end);
       return {
         base: segment?.base ?? 0,
         oppositeBase: segment?.oppositeBase ?? 0,
@@ -99,6 +124,8 @@ export function cartesianGeometry(
     return {
       points,
       style,
+      side,
+      numberFormat: axisNumberFormat(spec, side),
       name: s.name,
       key: s.colorKey ?? String(i),
       seriesIndex: i,
@@ -107,8 +134,13 @@ export function cartesianGeometry(
       seriesStyle: s.seriesStyle,
     };
   });
+  const hasLabels = marks.some((mark) =>
+    mark.points.some(
+      (p) => p.value !== null && (p.style?.showLabel ?? spec.showLabels),
+    ),
+  );
   const outside =
-    spec.showLabels &&
+    hasLabels &&
     !(
       spec.kind === "bar" &&
       (spec.labelPosition === "inside" ||
@@ -119,7 +151,11 @@ export function cartesianGeometry(
   if (horizontal && outside) {
     for (const mark of marks) {
       for (const point of mark.points) {
-        if (point.value === null) continue;
+        if (
+          point.value === null ||
+          !(point.style?.showLabel ?? spec.showLabels)
+        )
+          continue;
         const text =
           point.display ?? formatChartNumber(point.value, spec.numberFormat);
         const space = Math.min(width * 0.14, text.length * 7) + 6;
@@ -141,15 +177,19 @@ export function cartesianGeometry(
   }
   const axisLeft = showY ? Math.min(horizontal ? 98 : 58, width * 0.24) : 8;
   const left = axisLeft + before;
-  const right = Math.max(left + 1, width - 12 - after);
+  const right = Math.max(
+    left + 1,
+    width - (showRightY ? Math.min(58, width * 0.24) : 12) - after,
+  );
   const twoLabels = Boolean(outside && totals.length);
   const horizontalPadding = horizontal && twoLabels ? 12 : 0;
   const top =
-    (spec.showLabels || (!horizontal && hasTopTotal) ? 20 : 10) +
+    (hasLabels || (!horizontal && hasTopTotal) ? 20 : 10) +
     (!horizontal && outside && hasTopTotal ? 14 : horizontalPadding);
   const bottomGutter = horizontal
     ? horizontalPadding
-    : (outside && min < 0 ? 14 : 0) + (hasBottomTotal ? 14 : 0);
+    : (outside && (bounds.left.min < 0 || bounds.right.min < 0) ? 14 : 0) +
+      (hasBottomTotal ? 14 : 0);
   const bottom = Math.max(top + 1, height - (showX ? 32 : 10) - bottomGutter);
   const tickCount = Math.max(
     2,
@@ -160,19 +200,26 @@ export function cartesianGeometry(
       ),
     ),
   );
-  const axis = scaleLinear()
-    .domain([min, max === min ? 1 : max])
-    .nice(tickCount)
-    .range(horizontal ? [left, right] : [bottom, top]);
-  const scale = (value: number) => axis(value / unit);
-  const ticks = [
-    ...new Set(
-      axis
-        .ticks(tickCount)
-        .map((t) => t * unit)
-        .filter(Number.isFinite),
-    ),
-  ];
+  function numericAxis(side: ChartAxisSide) {
+    const { min, max, unit } = bounds[side];
+    const axis = scaleLinear()
+      .domain([min, max === min ? 1 : max])
+      .nice(tickCount)
+      .range(horizontal ? [left, right] : [bottom, top]);
+    const scale = (value: number) => axis(value / unit);
+    const ticks = [
+      ...new Set(
+        axis
+          .ticks(tickCount)
+          .map((t) => t * unit)
+          .filter(Number.isFinite),
+      ),
+    ];
+    return { axis, scale, ticks };
+  }
+  const primary = numericAxis("left");
+  const secondary = numericAxis("right");
+  const { axis, scale, ticks } = primary;
   const slot =
     Math.max(1, horizontal ? bottom - top : right - left) /
     Math.max(1, categories.size);
@@ -193,6 +240,7 @@ export function cartesianGeometry(
   const zero = scale(0);
   const plotted = marks
     .map((m) => {
+      const axis = m.side === "left" ? primary.axis : secondary.axis;
       const offset =
         m.style === "bar"
           ? laneOffset(
@@ -227,7 +275,9 @@ export function cartesianGeometry(
         )
           ? styledPathRuns(
               pathPoints.map((p) =>
-                !p.style && p.color !== m.color ? { ...p, color: m.color } : p,
+                !p.style?.color && p.color !== m.color
+                  ? { ...p, color: m.color }
+                  : p,
               ),
               path.curve,
               path.x,
@@ -263,6 +313,10 @@ export function cartesianGeometry(
     }),
     showX,
     showY,
+    showRightY,
+    secondary,
+    primaryAssigned: !composed || assigned.has("left"),
+    hasLabels,
     left,
     right,
     top,

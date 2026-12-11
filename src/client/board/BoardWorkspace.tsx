@@ -1,3 +1,4 @@
+import { colorScheme, useAppearance } from "../appearance";
 import { convertLegacyNotebookTable } from "../../shared/notebook-snapshot";
 import {
   NOTEBOOK_OUTPUT_MIME,
@@ -253,6 +254,7 @@ function Workspace({
   onActivate,
   onDiscussSelection,
 }: BoardWorkspaceProps) {
+  const scheme = colorScheme(useAppearance());
   const notifyRef = useRef(onNotify);
   notifyRef.current = onNotify;
   const notify = useCallback(
@@ -3390,7 +3392,7 @@ function Workspace({
                 largeChartBoard={largeChartBoard}
                 gestureScope={`${workspaceId}:${cameraId}`}
                 presentation={presentation}
-                colorMode="dark"
+                colorMode={scheme}
                 nodes={renderedBoard.nodes}
                 edges={renderedBoard.edges.map(
                   ({ edge: e, source, target }): BoardFlowEdge => ({

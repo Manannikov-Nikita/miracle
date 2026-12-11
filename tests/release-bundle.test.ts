@@ -106,6 +106,8 @@ it.each([
         "dist/client",
         "dist/server",
         "dist/client/snow ☃",
+        "node_modules/node-pty/lib",
+        `node_modules/node-pty/prebuilds/${target}`,
         `upstream/${runtimeTop}/bin`,
       ])
         mkdirSync(join(fixture, path), { recursive: true });
@@ -131,6 +133,10 @@ it.each([
         "THIRD_PARTY_NOTICES.md",
         "docs/local-installation.md",
         "dist/client/index.html",
+        "node_modules/node-pty/lib/index.js",
+        "node_modules/node-pty/package.json",
+        "node_modules/node-pty/LICENSE",
+        `node_modules/node-pty/prebuilds/${target}/pty.node`,
         "dist/server/index.js",
         "release/install.mjs",
         "release/setup-path.mjs",
@@ -213,6 +219,7 @@ syncBuiltinESMExports();
       expect(
         statSync(join(payload, "dist/server/executable.sh")).mode & 0o777,
       ).toBe(0o755);
+      expect(readFileSync(join(payload, `node_modules/node-pty/prebuilds/${target}/pty.node`), "utf8")).toBe("fixture\n");
       expect(readFileSync(join(output, "install.sh"), "utf8")).toBe(
         "#!/bin/sh\nprintf '%s\\n' 'Example/Miracle 0.8.0'\n",
       );

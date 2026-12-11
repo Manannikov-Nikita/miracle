@@ -12,3 +12,15 @@ export const completionColors = {
   "editorSuggestWidget.highlightForeground": "#b5f0d0",
   "editorSuggestWidget.focusHighlightForeground": "#b5f0d0",
 };
+
+// Monaco requires concrete colors. CodeMirror uses these roles directly in CSS.
+export const completionColorRoles = {
+  "editorSuggestWidget.background": "--menu-bg",
+  "editorSuggestWidget.border": "--menu-border",
+  "editorSuggestWidget.foreground": "--text",
+  "editorSuggestWidget.selectedBackground": "--editor-selection",
+  "editorSuggestWidget.selectedForeground": "--text",
+  "editorSuggestWidget.selectedIconForeground": "--accent",
+  "editorSuggestWidget.highlightForeground": "--accent",
+  "editorSuggestWidget.focusHighlightForeground": "--accent",
+} satisfies Record<keyof typeof completionColors, string>;

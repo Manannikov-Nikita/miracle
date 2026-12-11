@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import SettingsDialog from "../src/client/components/SettingsDialog";
+import { initializeAppearance } from "../src/client/appearance";
 import { readAutosaveInterval } from "../src/client/autosave-preferences";
 import { SAVED_COLORS_STORAGE_KEY } from "../src/client/colors/saved-colors";
 import {
@@ -107,6 +108,51 @@ describe("saved color settings", () => {
       }),
     );
   }
+  it("applies the selected appearance to the document and remembers it after reopening settings", async () => {
+    await render();
+    await click("Оформление");
+    const option = (name: string) => document.querySelector<HTMLInputElement>(
+      `[role="tabpanel"]:not([hidden]) input[type="radio"][value="${name}"]`,
+    )!;
+    expect(option("miracle").checked).toBe(true);
+    await act(async () => option("material-light").click());
+    expect(document.documentElement.dataset.appearance).toBe("material-light");
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(localStorage.getItem("miracle.appearance")).toBe("material-light");
+    await click("Закрыть");
+    await click("Открыть настройки");
+    expect(option("material-light").checked).toBe(true);
+    await act(async () => option("material-dark").click());
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(document.documentElement.dataset.appearance).toBe("material-dark");
+  });
+  it("restores the saved theme on startup and follows changes and resets from another tab", async () => {
+    localStorage.setItem("miracle.appearance", "material-light");
+    const cleanup = initializeAppearance();
+    try {
+      expect(document.documentElement.dataset.theme).toBe("light");
+      await render();
+      await click("Оформление");
+      const checked = () => document.querySelector<HTMLInputElement>(
+        '[role="tabpanel"]:not([hidden]) input[type="radio"]:checked',
+      )?.value;
+      expect(checked()).toBe("material-light");
+      await act(async () => {
+        localStorage.setItem("miracle.appearance", "material-dark");
+        window.dispatchEvent(new StorageEvent("storage", { key: "miracle.appearance", storageArea: localStorage }));
+      });
+      expect(checked()).toBe("material-dark");
+      expect(document.documentElement.dataset.theme).toBe("dark");
+      await act(async () => {
+        localStorage.clear();
+        window.dispatchEvent(new StorageEvent("storage", { key: null, storageArea: localStorage }));
+      });
+      expect(checked()).toBe("miracle");
+      expect(document.documentElement.dataset.appearance).toBe("miracle");
+    } finally {
+      cleanup();
+    }
+  });
   it("sets each autosave interval independently and follows changes from another browser tab", async () => {
     await render();
     await click("Автосохранение");

@@ -66,7 +66,7 @@ export default function WorkspaceColumn({
   paired,
   onSwap,
   onClose,
-  onCreate,
+  onLauncher,
   visible,
   activeColumn,
   onFocus,
@@ -80,7 +80,7 @@ export default function WorkspaceColumn({
   paired: boolean;
   onSwap: () => void;
   onClose: () => void;
-  onCreate: (kind: NewDocumentKind, trigger?: HTMLButtonElement) => void;
+  onLauncher: (trigger: HTMLButtonElement) => void;
   visible: boolean;
   activeColumn: boolean;
   onFocus: () => void;
@@ -90,12 +90,11 @@ export default function WorkspaceColumn({
   const label = title ?? paneLabels[pane];
   const [over, setOver] = useState<"left" | "right" | "center" | null>(null);
   const tabList = useRef<HTMLDivElement>(null);
-  const createTrigger = useRef<HTMLButtonElement>(null);
-  const creatingDocument = useRef(false);
   const hostRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (!visible || !activeColumn) return;
     function handleTabShortcut(event: KeyboardEvent) {
+      if (event.ctrlKey && event.target instanceof Element && event.target.closest(".project-terminal")) return;
       if (
         event.metaKey === event.ctrlKey || event.shiftKey || event.altKey ||
         event.isComposing || event.defaultPrevented || !event.cancelable
@@ -266,42 +265,10 @@ export default function WorkspaceColumn({
           {tabs}
         </div>
         {visible && (
-          <Menu.Root
-            onOpenChange={(open) => {
-              if (open) creatingDocument.current = false;
-            }}
-          >
-            <Menu.Trigger ref={createTrigger} asChild>
-              <IconButton label="Создать документ" className="column-create-document">
-                <Plus size={15} aria-hidden="true" />
-              </IconButton>
-            </Menu.Trigger>
-            <Menu.Portal>
-              <Menu.Content
-                className="dropdown-menu"
-                aria-label="Создать документ"
-                align="start"
-                sideOffset={4}
-                collisionPadding={8}
-                onCloseAutoFocus={(event) => {
-                  if (creatingDocument.current) event.preventDefault();
-                }}
-              >
-                {documentChoices.map(({ kind, label, Icon }) => (
-                  <Menu.Item
-                    key={kind}
-                    onSelect={() => {
-                      creatingDocument.current = true;
-                      onCreate(kind, createTrigger.current ?? undefined);
-                    }}
-                  >
-                    <Icon size={16} aria-hidden="true" />
-                    {label}
-                  </Menu.Item>
-                ))}
-              </Menu.Content>
-            </Menu.Portal>
-          </Menu.Root>
+          <IconButton label="Создать документ" className="column-create-document"
+            aria-haspopup="dialog" onClick={(event) => onLauncher(event.currentTarget)}>
+            <Plus size={15} aria-hidden="true" />
+          </IconButton>
         )}
         <Menu.Root>
           <Menu.Trigger asChild>

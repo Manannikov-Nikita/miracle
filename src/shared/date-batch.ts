@@ -2,7 +2,15 @@ import type { Engine } from "./types.js";
 
 export type DateGranularity = "day" | "week" | "month";
 export type WeekStartsOn = "monday" | "sunday";
+export const DEFAULT_DATE_ALIAS = "date";
+export const DATE_ALIAS_PATTERN = /^[\p{L}_][\p{L}\p{N}_]{0,63}$/u;
+export function datePlaceholder(alias = DEFAULT_DATE_ALIAS) {
+  return "{{" + alias + "}}";
+}
+
 export interface DateRangeOptions {
+  /** Snapshot of the SQL template alias for saved queries and resumed runs. */
+  alias?: string;
   startDate: string;
   endDate: string;
   granularity: DateGranularity;
@@ -111,11 +119,19 @@ export function dateRangeDates(options: DateRangeOptions): string[] {
 
 interface Placeholder {
   start: number;
+  length: number;
   quoted: boolean;
 }
-const placeholder = "{{date}}";
+
 /** Recognize parameter values without changing comments or SQL identifiers. */
-function datePlaceholders(sql: string, engine: Engine): Placeholder[] {
+function datePlaceholders(sql: string, engine: Engine, alias: string): Placeholder[] {
+  const legacy = datePlaceholder();
+  const custom = datePlaceholder(alias);
+  function tokenLength(index: number) {
+    if (sql[index] !== "{") return 0;
+    if (sql.startsWith(custom, index)) return custom.length;
+    return sql.startsWith(legacy, index) ? legacy.length : 0;
+  }
   const found: Placeholder[] = [];
   for (let i = 0; i < sql.length;) {
     const c = sql[i];
@@ -148,9 +164,10 @@ function datePlaceholders(sql: string, engine: Engine): Placeholder[] {
             i++;
             break;
           }
-        } else if (quote === "'" && sql.startsWith(placeholder, i)) {
-          found.push({ start: i, quoted: true });
-          i += placeholder.length;
+        } else if (quote === "'" && tokenLength(i)) {
+          const length = tokenLength(i);
+          found.push({ start: i, length, quoted: true });
+          i += length;
         } else i++;
       }
     } else if (
@@ -163,40 +180,54 @@ function datePlaceholders(sql: string, engine: Engine): Placeholder[] {
       const end = sql.indexOf(tag, i);
       const stop = end < 0 ? sql.length : end;
       while (i < stop) {
-        if (sql.startsWith(placeholder, i)) {
-          found.push({ start: i, quoted: true });
-          i += placeholder.length;
+        if (tokenLength(i)) {
+          const length = tokenLength(i);
+          found.push({ start: i, length, quoted: true });
+          i += length;
         } else i++;
       }
       i = end < 0 ? sql.length : end + tag.length;
-    } else if (sql.startsWith(placeholder, i)) {
-      found.push({ start: i, quoted: false });
-      i += placeholder.length;
+    } else if (tokenLength(i)) {
+      const length = tokenLength(i);
+      found.push({ start: i, length, quoted: false });
+      i += length;
     } else i++;
   }
   return found;
 }
+/** Prefer the current spelling, while keeping saved templates runnable after a rename. */
+export function resolveSqlDateAlias(sql: string, engine: Engine | undefined, preferred: string, saved?: string) {
+  for (const alias of [preferred, saved]) {
+    if (!alias || alias === DEFAULT_DATE_ALIAS || !sql.includes(datePlaceholder(alias))) continue;
+    if (datePlaceholders(sql, engine ?? "clickhouse", alias).some(token => sql.startsWith(datePlaceholder(alias), token.start)))
+      return alias;
+  }
+  return DEFAULT_DATE_ALIAS;
+}
+
 export function hasDatePlaceholder(
   sql: string,
   engine: Engine = "clickhouse",
+  alias = DEFAULT_DATE_ALIAS,
 ): boolean {
-  return datePlaceholders(sql, engine).length > 0;
+  return datePlaceholders(sql, engine, alias).length > 0;
 }
 /** Both `date = {{date}}` and `date = '{{date}}'` are supported. */
 export function substituteDate(
   sql: string,
   date: string,
   engine: Engine = "clickhouse",
+  alias = DEFAULT_DATE_ALIAS,
 ): string {
   calendarDate(date);
   const pieces: string[] = [];
   let offset = 0;
-  for (const token of datePlaceholders(sql, engine)) {
+  for (const token of datePlaceholders(sql, engine, alias)) {
     pieces.push(
       sql.slice(offset, token.start),
       token.quoted ? date : `'${date}'`,
     );
-    offset = token.start + placeholder.length;
+    offset = token.start + token.length;
   }
   pieces.push(sql.slice(offset));
   return pieces.join("");

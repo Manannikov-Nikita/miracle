@@ -1,3 +1,4 @@
+import { colorScheme, useAppearance } from "../appearance";
 import { startPaneTabDrag } from "../components/WorkspaceColumn";
 import {
   useEffect,
@@ -44,6 +45,7 @@ export default function AgentAssistant({
   onDockChange?: (docked: boolean) => void;
   onDockFocus?: () => void;
 } = {}) {
+  const scheme = colorScheme(useAppearance());
   const state = useAgentChat();
   const portalContainer = useAgentPortalContainer(state.open);
   const overlayHost = useRef<HTMLDivElement>(null);
@@ -326,7 +328,7 @@ export default function AgentAssistant({
             <ThinkingOrb
               state="working"
               size={32}
-              theme="dark"
+              theme={scheme}
               aria-hidden="true"
             />
           ) : (

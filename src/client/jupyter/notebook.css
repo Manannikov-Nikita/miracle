@@ -337,28 +337,28 @@
   padding: 0 10px;
 }
 .jupyter-python-editor .tok-keyword {
-  color: #d7a4ec;
+  color: var(--syntax-keyword, #d7a4ec);
 }
 .jupyter-python-editor .tok-comment {
-  color: #9caaa0;
+  color: var(--syntax-comment, #9caaa0);
   font-style: italic;
 }
 .jupyter-python-editor .tok-string,
 .jupyter-python-editor .tok-string2 {
-  color: #aed5a7;
+  color: var(--syntax-string, #aed5a7);
 }
 .jupyter-python-editor .tok-number,
 .jupyter-python-editor .tok-bool,
 .jupyter-python-editor .tok-atom {
-  color: #e5ba86;
+  color: var(--syntax-number, #e5ba86);
 }
 .jupyter-python-editor .tok-definition,
 .jupyter-python-editor .tok-typeName,
 .jupyter-python-editor .tok-className {
-  color: #9eccec;
+  color: var(--syntax-type, #9eccec);
 }
 .jupyter-python-editor .tok-propertyName {
-  color: #c3cced;
+  color: var(--syntax-property, #c3cced);
 }
 /* The completion popup is portaled out of the notebook's scroll container. */
 .cm-tooltip.miracle-python-completions.cm-tooltip-autocomplete {
@@ -441,7 +441,7 @@
   color: var(--completion-selected-icon-foreground);
 }
 .jupyter-cell[data-mode="edit"] {
-  --cell-accent: #9eccec;
+  --cell-accent: var(--syntax-type, #9eccec);
 }
 .jupyter-cell:focus-within,
 .jupyter-cell[data-selected="true"],

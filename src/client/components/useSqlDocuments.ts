@@ -291,6 +291,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     tabId: string;
     source: QuerySource;
     initial?: DateRangeOptions;
+    alias?: string;
   } | null>(null);
   const [launchingTabs, setLaunchingTabs] = useState(new Set<string>());
   // A pending launch follows the local text if the user and another window edit it.

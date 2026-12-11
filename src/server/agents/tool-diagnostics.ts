@@ -135,9 +135,13 @@ function boardIssueDescription(issue: z.core.$ZodIssue) {
       if (typeof part === "number") return name + `[${part}]`;
       const parent = parts[index - 1];
       if (
-        ["seriesColors", "seriesStyles", "metricStyles", "values"].includes(
-          String(parent),
-        ) ||
+        [
+          "seriesColors",
+          "seriesStyles",
+          "metricStyles",
+          "metricAxes",
+          "values",
+        ].includes(String(parent)) ||
         (parent === "columns" && parts[index - 2] === "table")
       )
         return name + "[*]";

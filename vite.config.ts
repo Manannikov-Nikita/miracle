@@ -27,7 +27,7 @@ export default defineConfig({
   build: { outDir: "dist/client" },
   server: {
     proxy: {
-      "/api": apiProxy,
+      "/api": { ...apiProxy, ws: true },
       "/agent": apiProxy,
     },
   },

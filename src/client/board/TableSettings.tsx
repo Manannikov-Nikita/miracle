@@ -566,7 +566,9 @@ function ColumnSettings({
         />
         <Choice
           label="Формат"
-          value={options.format ?? "auto"}
+          value={
+            options.format ?? (isNumericColumn(column) ? "compact" : "auto")
+          }
           options={formats}
           disabled={disabled}
           change={(format) => change({ format: format as TableFormat })}

@@ -1,4 +1,4 @@
-/* Agent surfaces use the workspace's dark theme. Layer scale: launcher 80,
+/* Agent surfaces inherit the workspace theme. Layer scale: launcher 80,
    panel 81, menus 2 and modal sheets 4 inside the isolated panel. */
 .agent-overlay-host:not([hidden]),
 .agent-panel-mount {
@@ -40,7 +40,7 @@
   height: 26px;
   border-radius: 5px;
 }
-.agent-panel {
+:root {
   --agent-bg: #202225;
   --agent-surface: #2b2d31;
   --agent-hover: #34373b;
@@ -48,6 +48,8 @@
   --agent-text: #eceef0;
   --agent-muted: #a1a6ae;
   --agent-soft: #bcc0c7;
+}
+.agent-panel {
   position: fixed;
   isolation: isolate;
   inset: 16px 16px 84px auto;
@@ -1014,10 +1016,10 @@
 }
 .agent-activity-item-heading small[data-state="failed"],
 .agent-activity-icon[data-state="failed"] {
-  color: #f0a49c;
+  color: var(--agent-error, #f0a49c);
 }
 .agent-activity-icon[data-state="waiting"] {
-  color: #e3c48b;
+  color: var(--agent-warning, #e3c48b);
 }
 .agent-activity-item-heading {
   cursor: pointer;

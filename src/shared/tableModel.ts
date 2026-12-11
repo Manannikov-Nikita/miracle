@@ -899,7 +899,7 @@ function numericFormat(number: Decimal, options: TableColumnOptions): string {
 }
 export function formatTableCell(
   value: Cell,
-  _column: Column,
+  column: Column,
   options: TableColumnOptions,
 ): { text: string; color?: TableColor } {
   const raw = rawText(value),
@@ -916,6 +916,8 @@ export function formatTableCell(
   let color: TableColor | undefined;
   try {
     const number = decimal(value);
+    const format =
+      options.format ?? (isNumericColumn(column) ? "compact" : "auto");
     if (number) {
       const thresholds = (options.thresholds ?? [])
         .map((t) => ({ ...t, number: decimal(t.value) }))
@@ -923,11 +925,8 @@ export function formatTableCell(
         .sort((a, b) => a.number!.cmp(b.number!));
       for (const threshold of thresholds)
         if (number.gte(threshold.number!)) color = threshold.color;
-      if (
-        options.format &&
-        !["auto", "text", "date", "datetime"].includes(options.format)
-      )
-        text = numericFormat(number, options);
+      if (!["auto", "text", "date", "datetime"].includes(format))
+        text = numericFormat(number, { ...options, format });
     }
     if (
       (options.format === "date" || options.format === "datetime") &&
