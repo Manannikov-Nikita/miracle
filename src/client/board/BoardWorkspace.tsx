@@ -125,7 +125,6 @@ import ArtifactNode, {
 } from "./ArtifactNode";
 import Inspector from "./Inspector";
 import ShapePicker from "./ShapePicker";
-import type { PresentationLayout } from "../../shared/presentation-layouts";
 import { presentationColors } from "./presentation-colors";
 import { type ShapeKind } from "../../shared/shapes";
 import BoardFlow from "./BoardFlow";
@@ -1398,7 +1397,7 @@ function Workspace({
       return { document: { ...document, slides } };
     });
   const pendingGrid = useRef<ReturnType<typeof loadDefaultPresentationGrid> | null>(null);
-  const createSlide = async (layout?: PresentationLayout, sourceId?: string) => {
+  const createSlide = async (sourceId?: string) => {
     if (sourceId) {
       slideMutation(document => {
         const result = duplicatePresentationSlide(document, sourceId);
@@ -1416,7 +1415,7 @@ function Workspace({
       if (!mounted.current || store.current.current?.id !== target ||
           store.selectionSequence() !== sequence || conflictRef.current) return;
       slideMutation(document => {
-        const result = addPresentationSlide(document, layout, grid);
+        const result = addPresentationSlide(document, grid);
         return { document: result.document, selection: result.slide.id };
       });
     } catch (error) {
@@ -3311,8 +3310,8 @@ function Workspace({
             }
             work={slideWork(agentLocks, board.id, slide.id)}
             onSelect={selectSlide}
-            onAdd={(layout) => createSlide(layout)}
-            onDuplicate={(id) => createSlide(undefined, id)}
+            onAdd={() => createSlide()}
+            onDuplicate={createSlide}
             onUpdate={updateSlide}
             onRemove={deleteSlide}
             onReorder={reorderSlide}

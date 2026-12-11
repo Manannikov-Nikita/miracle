@@ -29,11 +29,6 @@ import {
   PRESENTATION_MAX_SLIDES,
   presentationBackground,
 } from "../../shared/presentation";
-import {
-  PRESENTATION_LAYOUT_LABELS,
-  PRESENTATION_LAYOUTS,
-  type PresentationLayout,
-} from "../../shared/presentation-layouts";
 import type { AgentEntityWork } from "../../shared/agent-work";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
 import { PresentationGridSettings } from "./PresentationGrid";
@@ -110,7 +105,7 @@ interface Props {
   presentationActions?: ReactNode;
   work?: AgentEntityWork;
   onSelect(id: string): void;
-  onAdd(layout?: PresentationLayout): void;
+  onAdd(): void;
   onDuplicate(id: string): void;
   onUpdate(
     id: string,
@@ -554,21 +549,6 @@ export default function PresentationSlides({
                     }}
                     onKeyDown={(event) => event.stopPropagation()}
                   >
-                    <ContextMenu.Group>
-                      <ContextMenu.Label className="workspace-menu-heading">
-                        Добавить по макету
-                      </ContextMenu.Label>
-                      {PRESENTATION_LAYOUTS.map((layout) => (
-                        <ContextMenu.Item
-                          key={layout}
-                          disabled={!canAdd}
-                          onSelect={() => onAdd(layout)}
-                        >
-                          {PRESENTATION_LAYOUT_LABELS[layout]}
-                        </ContextMenu.Item>
-                      ))}
-                    </ContextMenu.Group>
-                    <ContextMenu.Separator />
                     <ContextMenu.Item
                       disabled={!metadataEditable || selected.id !== slide.id}
                       onSelect={() => startDialog(slide, "edit")}

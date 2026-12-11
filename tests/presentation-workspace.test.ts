@@ -1556,24 +1556,17 @@ describe("presentation workspace routing", () => {
     expect(writes).toEqual(["/api/boards/deck"]);
   });
 
-  it("adds a layout from the slide menu and keeps the plus button for a blank slide", async () => {
+  it("adds and selects a blank slide with the project grid from the plus button", async () => {
     await render("presentation");
-    const menu = await thumbnailContext("Second");
-    await act(async () => slideMenuItem(menu, "Обложка").click());
-    await act(async () => vi.advanceTimersByTimeAsync(1200));
-    const newSlide = deck.document.slides!.at(-1)!;
-    expect(newSlide.title).toBe("Обложка");
-    expect(newSlide.grid).toMatchObject({ columns: 5, marginX: 120 });
-    expect(host.querySelector('button[title="Обложка"]')?.getAttribute("aria-current")).toBe("true");
-    const blocks = deck.document.nodes.filter((node) => node.slideId === newSlide.id);
-    expect(blocks.map((node) => node.data.kind)).toEqual(["frame", "text", "text"]);
-    expect(blocks[0].data.frame?.childIds).toEqual(blocks.slice(1).map((node) => node.id));
-
     const plus = host.querySelector<HTMLButtonElement>('button[aria-label="Добавить слайд"]')!;
     await act(async () => plus.click());
     await act(async () => vi.advanceTimersByTimeAsync(1200));
-    expect(deck.document.slides!.length).toBe(4);
-    expect(deck.document.nodes.some((node) => node.slideId === deck.document.slides!.at(-1)?.id)).toBe(false);
+    expect(deck.document.slides).toHaveLength(3);
+    const newSlide = deck.document.slides!.at(-1)!;
+    expect(newSlide.title).toBe("Слайд 3");
+    expect(newSlide.grid).toMatchObject({ columns: 5, marginX: 120 });
+    expect(host.querySelector('button[title="Слайд 3"]')?.getAttribute("aria-current")).toBe("true");
+    expect(deck.document.nodes.some((node) => node.slideId === newSlide.id)).toBe(false);
   });
 
   it("selects slide blocks without opening properties and keeps a manually opened panel visible", async () => {

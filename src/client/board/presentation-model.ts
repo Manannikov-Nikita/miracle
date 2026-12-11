@@ -1,8 +1,3 @@
-import {
-  createPresentationLayout,
-  PRESENTATION_LAYOUT_LABELS,
-  type PresentationLayout,
-} from "../../shared/presentation-layouts";
 import { copyFrameNode } from "../../shared/board-frames";
 import type { BoardDocument, PresentationSlide } from "../../shared/types";
 import {
@@ -45,7 +40,6 @@ export function validateCanvasInsertion(document: BoardDocument) {
 
 export function addPresentationSlide(
   document: BoardDocument,
-  layout?: PresentationLayout,
   grid = DEFAULT_PRESENTATION_GRID,
 ) {
   const slides = document.slides ?? [];
@@ -58,18 +52,11 @@ export function addPresentationSlide(
   while (titles.has(`Слайд ${number}`)) number++;
   const slide: PresentationSlide = {
     id: crypto.randomUUID(),
-    title: layout ? PRESENTATION_LAYOUT_LABELS[layout] : `Слайд ${number}`,
+    title: `Слайд ${number}`,
     background: PRESENTATION_BACKGROUND,
     grid: { ...grid },
   };
   const next = { ...document, slides: [...slides, slide] };
-  if (layout) {
-    next.nodes = [
-      ...document.nodes,
-      ...createPresentationLayout(layout, slide),
-    ];
-    validateCanvasInsertion(next);
-  }
   return { slide, document: next };
 }
 
