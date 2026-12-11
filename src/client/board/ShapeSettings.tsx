@@ -11,6 +11,7 @@ import { resolveShape, type ShapeSpec } from "../../shared/shapes";
 import { Select } from "../components/Select";
 import type { TextStyleSpec } from "../../shared/text-style";
 import ColorPicker from "../colors/ColorPicker";
+import { textFontOptions } from "./text-fonts";
 import "./shape-settings.css";
 
 const validColor = (value: string) => /^#[0-9a-f]{6}$/i.test(value);
@@ -163,14 +164,6 @@ function Toggle({
     </button>
   );
 }
-
-const textFontOptions = [
-  { value: "sans", label: "Без засечек" },
-  { value: "serif", label: "С засечками" },
-  { value: "mono", label: "Моноширинный" },
-  { value: "humanist", label: "PT Sans" },
-  { value: "display", label: "Roboto Condensed" },
-] as const;
 
 export function TextSettings({
   value,

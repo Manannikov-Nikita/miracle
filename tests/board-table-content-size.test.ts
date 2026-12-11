@@ -85,6 +85,26 @@ it("distributes extra pixels across rows and restores their natural size on fit"
   await vi.waitFor(() => expect(heights()).toEqual([30, 30, 30, 30, 30]));
 });
 
+it("uses the new font's minimum height even when the previous stretch was exactly that tall", async () => {
+  const node = document.createElement("div");
+  const { article, grid, api } = renderGrid({
+    columnDefs: [{ field: "a" }],
+    rowData: [{ a: "One" }, { a: "Two" }],
+  }, node);
+  Object.defineProperty(grid.querySelector(".ag-grid-viewport")!, "clientHeight", { value: 141 });
+  Object.defineProperty(grid.querySelector(".ag-grid-pinned-top-rows")!, "offsetHeight", { value: 37 });
+  article.dataset.tableFillHeight = "true";
+  await vi.waitFor(() => expect(api.getDisplayedRowAtIndex(0)?.rowHeight).toBe(52));
+  const stretched = measureBoardTableContent(article)!;
+  api.setGridOption("rowHeight", 52);
+  expect(await measureBoardTableFit(article)).toEqual(stretched);
+  delete article.dataset.tableFillHeight;
+  await vi.waitFor(() =>
+    expect(node.style.getPropertyValue("--board-table-content-height")).toBe(`${stretched.height}px`),
+  );
+  expect(api.getDisplayedRowAtIndex(0)?.rowHeight).toBe(52);
+});
+
 it("includes unrendered variable-height rows and pinned totals in the height", () => {
   const { article, grid, api } = renderGrid({
     columnDefs: [{ field: "a", width: 340 }],

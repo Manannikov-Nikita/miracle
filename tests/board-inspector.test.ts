@@ -414,6 +414,44 @@ describe("board inspector settings integration", () => {
     });
   }
   const currentColumn = () => current.data.table!.columns!.month;
+  it("edits header and row typography independently while retaining table settings", async () => {
+    const node = withColumnOptions({ align: "right" });
+    const appearance = { headerBackground: "#112233", striped: true, verticalLines: false };
+    node.data.table!.appearance = appearance;
+    await render(node);
+    await click(button("Вид"));
+    const section = (name: string) =>
+      container.querySelector<HTMLElement>(`summary[aria-label="${name}"]`)!.closest("details")!;
+    const headings = section("Заголовки");
+    const rows = section("Строки");
+    expect(headings.open).toBe(false);
+    expect(rows.open).toBe(false);
+    await click(headings.querySelector("summary")!);
+    await choose("Шрифт заголовков", "Roboto Condensed");
+    await edit(input("Размер текста заголовков"), "22");
+    await click(headings.querySelector('button[aria-label="По центру"]')!);
+    expect(rows.open).toBe(false);
+    await click(rows.querySelector("summary")!);
+    await choose("Шрифт строк", "PT Sans");
+    await edit(input("Размер текста строк"), "16");
+    await click(rows.querySelector('button[aria-label="По левому краю"]')!);
+    expect(current.data.table?.appearance).toEqual({
+      ...appearance,
+      headerFontFamily: "display",
+      headerFontSize: 22,
+      headerAlign: "center",
+      rowFontFamily: "humanist",
+      rowFontSize: 16,
+      rowAlign: "left",
+    });
+    await click(rows.querySelector('button[aria-label="Авто"]')!);
+    expect(current.data.table?.appearance?.rowAlign).toBeUndefined();
+    expect(current.data.table?.appearance?.headerAlign).toBe("center");
+    await click(button("Сбросить оформление"));
+    expect(current.data.table?.appearance).toBeUndefined();
+    expect(currentColumn().align).toBe("right");
+    expect(current.data.table?.wrap).toBe(true);
+  });
   it.each([
     "chart",
     "custom",

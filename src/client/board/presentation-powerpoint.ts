@@ -43,6 +43,7 @@ import {
 import { edgeAppearance, edgeGeometry } from "./edge-appearance";
 import { directionToward } from "./edge-geometry";
 import { presentationColors } from "./presentation-colors";
+import { tableTextHeight } from "./table-appearance";
 import {
   acquireTableSnapshot,
   acquireVisualTableSnapshot,
@@ -67,12 +68,18 @@ const officeFonts = {
   mono: "Courier New",
 } as const;
 
+function officeFont(family?: keyof typeof officeFonts, size?: number) {
+  return {
+    fontFace: family ? officeFonts[family] : undefined,
+    fontSize: size === undefined ? undefined : (size * 72) / units,
+  };
+}
+
 function textOptions(
   style: ReturnType<typeof resolveTextStyle>,
 ): pptxgen.TextPropsOptions {
   return {
-    fontFace: officeFonts[style.fontFamily],
-    fontSize: (style.fontSize * 72) / units,
+    ...officeFont(style.fontFamily, style.fontSize),
     color: hex(style.textColor),
     align: style.textAlign,
     valign: style.verticalAlign,
@@ -465,9 +472,16 @@ async function addDataset(
   const headerBackground = appearance
     ? (appearance.headerBackground ?? surface)
     : "#DBEAFE";
+  const headerFont = officeFont(
+    appearance?.headerFontFamily,
+    appearance?.headerFontSize,
+  );
+  const rowFont = officeFont(appearance?.rowFontFamily, appearance?.rowFontSize);
   const header: pptxgen.TableRow = table.columns.map((col) => ({
     text: col.name,
     options: {
+      ...headerFont,
+      align: appearance?.headerAlign,
       bold: true,
       fill: { color: hex(headerBackground) },
       color: hex(appearance?.headerColor ?? colors?.muted ?? "#182033"),
@@ -475,28 +489,32 @@ async function addDataset(
   }));
   // A board table scrolls within its card. Export the rows visible at the initial scroll position.
   const cardHeight = node.height ?? 300;
-  const rowHeight = Math.min(28, cardHeight);
-  const rowCount = Math.floor(cardHeight / rowHeight);
+  const headerHeight = Math.min(
+    cardHeight,
+    tableTextHeight(appearance?.headerFontSize, 28),
+  );
+  const rowHeight = tableTextHeight(appearance?.rowFontSize, 28);
+  const rowCount = Math.floor((cardHeight - headerHeight) / rowHeight);
   const stripe = appearance?.striped
     ? (appearance.alternateBackground ??
       defaultStripeBackground(rowBackground, rowColor))
     : undefined;
-  const rows = table.rows.slice(0, rowCount - 1).map((row, index) => {
+  const rows = table.rows.slice(0, rowCount).map((row, index) => {
     const fill = index % 2 === 1 && stripe ? stripe : rowBackground;
     return row.map((cell, i) => ({
       text: formatTableCell(cell, table.columns[i], table.columns[i].options)
         .text,
-      options: appearance ? { fill: { color: hex(fill) } } : undefined,
+      options: {
+        ...rowFont,
+        align: table.columns[i].options.align ?? appearance?.rowAlign,
+        fill: appearance ? { color: hex(fill) } : undefined,
+      },
     }));
   });
-  const fillHeight = data.tableFillHeight && rows.length > 0;
-  const tableHeight = fillHeight ? cardHeight : (rows.length + 1) * rowHeight;
-  const rowHeights = fillHeight
-    ? [
-        rowHeight / units,
-        ...rows.map(() => (cardHeight - rowHeight) / rows.length / units),
-      ]
-    : rowHeight / units;
+  const renderedRowHeight =
+    data.tableFillHeight && rows.length
+      ? (cardHeight - headerHeight) / rows.length
+      : rowHeight;
   const widths = table.columns.map((c) => c.options.width ?? 120);
   const total = widths.reduce((a, b) => a + b, 0);
   const line = { color: hex(colors?.grid ?? "#CFD8E3"), pt: 0.5 };
@@ -505,10 +523,10 @@ async function addDataset(
   const vertical = appearance?.verticalLines === false ? hidden : line;
   slide.addTable([header, ...rows], {
     ...bounds,
-    h: tableHeight / units,
+    h: (headerHeight + rows.length * renderedRowHeight) / units,
     colW: widths.map((w) => (bounds.w * w) / total),
     autoPage: false,
-    rowH: rowHeights,
+    rowH: [headerHeight / units, ...rows.map(() => renderedRowHeight / units)],
     margin: 0.02,
     fontSize: 8,
     color: hex(rowColor),

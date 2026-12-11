@@ -81,6 +81,10 @@ export class SqlTableHeader {
       this.params.align === "right",
     );
     this.element.classList.toggle(
+      "is-center-aligned",
+      this.params.align === "center",
+    );
+    this.element.classList.toggle(
       "is-editing",
       Boolean(this.params.selected || this.params.formulaSelected),
     );

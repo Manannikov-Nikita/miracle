@@ -203,11 +203,29 @@
   flex-direction: column;
   gap: 12px;
 }
-.table-appearance h3 {
-  margin: 0;
-  color: var(--board-text);
+.table-appearance {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
   font-size: 13px;
-  font-weight: 600;
+}
+.table-appearance-font,
+.table-appearance-align {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 80px;
+  align-items: center;
+  gap: 8px;
+}
+.table-appearance-font label {
+  min-width: 0;
+}
+.table-appearance-align {
+  grid-template-columns: auto minmax(0, 1fr);
+  margin-top: 4px;
+}
+.table-appearance-align .shape-settings-segments {
+  grid-template-columns: 41px repeat(3, minmax(0, 1fr));
 }
 .table-appearance-color {
   display: grid;

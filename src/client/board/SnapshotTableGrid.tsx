@@ -13,6 +13,7 @@ import {
 } from "./board-table-grid";
 import { SqlTableHeader, type SqlTableHeaderOptions } from "./SqlTableHeader";
 import { registerBoardTableGrid } from "./table-content-size";
+import { tableHeaderHeight, tableRowHeight } from "./table-appearance";
 import { cellText, isNumericColumn } from "./model";
 import {
   formatTableCell,
@@ -52,7 +53,7 @@ export default function SnapshotTableGrid({
           headerComponent: SqlTableHeader,
           headerComponentParams: {
             definition: { id: column.id, name },
-            align: options.align,
+            align: spec.appearance?.headerAlign ?? options.align,
             editable: false,
             sortable: true,
             direction:
@@ -84,7 +85,7 @@ export default function SnapshotTableGrid({
           tooltipValueGetter: ({ value }) => cellText(value),
         };
       }),
-    [data, spec.sort, spec.frozenColumns, spec.wrap],
+    [data, spec.sort, spec.frozenColumns, spec.wrap, spec.appearance?.headerAlign],
   );
   useLayoutEffect(() => {
     if (!host.current) return;
@@ -114,17 +115,19 @@ export default function SnapshotTableGrid({
       api.destroy();
     };
   }, []);
+  const rowHeight = tableRowHeight(spec);
+  const headerHeight = tableHeaderHeight(spec);
   useLayoutEffect(() => {
     grid.current?.updateGridOptions({
       columnDefs: columns,
-      rowHeight:
-        spec.density === "comfortable" ? 38 : boardTableGridOptions.rowHeight,
+      rowHeight,
+      headerHeight,
       rowData: rows,
       pinnedBottomRowData: Object.keys(data.summaries).length
         ? [data.columns.map((c) => data.summaries[c.id] ?? null)]
         : [],
     });
-  }, [columns, rows, data.summaries, spec.density]);
+  }, [columns, rows, data.summaries, headerHeight, rowHeight]);
   return (
     <div
       className="sql-table-grid"

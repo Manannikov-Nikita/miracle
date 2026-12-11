@@ -965,14 +965,14 @@
   opacity: 0.4;
   cursor: default;
 }
-.board-chart-axes {
+.board-inspector-sections {
   min-width: 0;
   border-block: 1px solid var(--board-border-subtle);
 }
-.board-chart-axis + .board-chart-axis {
+.board-inspector-section + .board-inspector-section {
   border-top: 1px solid var(--board-border-subtle);
 }
-.board-chart-axis > summary {
+.board-inspector-section > summary {
   display: grid;
   grid-template-columns: auto auto minmax(0, 1fr);
   align-items: center;
@@ -984,20 +984,20 @@
   color: var(--board-text);
   cursor: pointer;
 }
-.board-chart-axis > summary::-webkit-details-marker {
+.board-inspector-section > summary::-webkit-details-marker {
   display: none;
 }
-.board-chart-axis > summary:hover {
+.board-inspector-section > summary:hover {
   background: var(--board-hover);
 }
-.board-chart-axis > summary:focus-visible {
+.board-inspector-section > summary:focus-visible {
   outline: 2px solid var(--board-accent);
   outline-offset: -1px;
 }
-.board-chart-axis > summary svg {
+.board-inspector-section > summary svg {
   color: var(--board-muted);
 }
-.board-chart-axis[open] > summary svg {
+.board-inspector-section[open] > summary svg {
   transform: rotate(90deg);
 }
 .board-chart-axis-name {
@@ -1014,7 +1014,7 @@
 .board-chart-axis-name[data-axis="Y"]::after {
   transform: rotate(90deg);
 }
-.board-chart-axis-value {
+.board-inspector-section-value {
   min-width: 0;
   padding-left: 6px;
   overflow: hidden;
@@ -1024,14 +1024,14 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.board-chart-axis-fields {
+.board-inspector-section-fields {
   display: grid;
   gap: 6px;
   min-width: 0;
   padding: 3px 5px 9px;
 }
 .board-chart-settings label.board-chart-field,
-.board-chart-axis-fields > label:not(:has(input[type="checkbox"])) {
+.board-chart-settings .board-inspector-section-fields > label:not(:has(input[type="checkbox"])) {
   display: grid;
   grid-template-columns: minmax(0, 4fr) minmax(0, 6fr);
   align-items: center;

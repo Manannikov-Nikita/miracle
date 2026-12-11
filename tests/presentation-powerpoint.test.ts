@@ -166,6 +166,7 @@ it("writes a portable 16:9 PPTX with native charts, tables, geometry, editable t
   ).toBe(true);
 });
 
+const emuPerPixel = 914400 / 120;
 it.each([
   { count: 2, heights: [28, 76, 76] },
   { count: 0, heights: [28] },
@@ -197,7 +198,6 @@ it.each([
       await deck.write({ outputType: "nodebuffer" }),
     );
     const xml = await zip.file("ppt/slides/slide1.xml")!.async("string");
-    const emuPerPixel = 914400 / 120;
     const actual = [...xml.matchAll(/<a:tr h="(\d+)">/g)].map(([, h]) =>
       Number(h),
     );
@@ -207,6 +207,76 @@ it.each([
     expect(xml).toContain(
       `<a:ext cx="2743200" cy="${actual.reduce((sum, h) => sum + h, 0)}"/>`,
     );
+  },
+);
+
+it.each([false, true])(
+  "keeps independent header and row typography and column alignment with tableFillHeight=%s",
+  async (tableFillHeight) => {
+    const id = "typography-" + tableFillHeight;
+    const columns = [
+      { id: "city", name: "Город", type: "String" },
+      { id: "count", name: "Всего", type: "Int32" },
+    ];
+    vi.stubGlobal("fetch", async (path: string) =>
+      Response.json(
+        path.endsWith("/table")
+          ? { rows: [["Тула", 2], ["Омск", 3], ["Казань", 4]] }
+          : { id, columns },
+      ),
+    );
+    const table = node(id, {
+      kind: "result",
+      title: "Города",
+      view: "table",
+      resultSetId: id,
+      tableFillHeight,
+      table: {
+        ...createTableSpec(columns),
+        columns: { count: { align: "right" } },
+        appearance: {
+          headerFontFamily: "serif",
+          headerFontSize: 32,
+          headerAlign: "center",
+          rowFontFamily: "mono",
+          rowFontSize: 24,
+          rowAlign: "left",
+        },
+      },
+    });
+    const deck = await buildPresentationPowerPoint({
+      ...board,
+      document: { ...board.document, nodes: [table] },
+    });
+    const zip = await JSZip.loadAsync(
+      await deck.write({ outputType: "nodebuffer" }),
+    );
+    const xml = await zip.file("ppt/slides/slide1.xml")!.async("string");
+    const dom = new JSDOM(xml, { contentType: "text/xml" });
+    try {
+      const rows = [...dom.window.document.getElementsByTagNameNS("*", "tr")];
+      const height = tableFillHeight ? 62.5 : 44;
+      expect(
+        rows.map((row) => Number(row.getAttribute("h")) / emuPerPixel),
+      ).toEqual([55, height, height]);
+      for (const [index, row] of rows.entries()) {
+        const cells = [...row.getElementsByTagNameNS("*", "tc")];
+        const align = cells.map((cell) =>
+          cell.getElementsByTagNameNS("*", "pPr")[0].getAttribute("algn"),
+        );
+        expect(align).toEqual(index === 0 ? ["ctr", "ctr"] : ["l", "r"]);
+        for (const cell of cells) {
+          const run = cell.getElementsByTagNameNS("*", "rPr")[0];
+          expect(run.getAttribute("sz")).toBe(index === 0 ? "1920" : "1440");
+          const font = run.getElementsByTagNameNS("*", "latin")[0];
+          expect(font.getAttribute("typeface")).toBe(
+            index === 0 ? "Georgia" : "Courier New",
+          );
+        }
+      }
+    } finally {
+      dom.window.close();
+    }
   },
 );
 

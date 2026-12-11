@@ -61,7 +61,11 @@ import { useVisualTableEvaluation } from "./useVisualTableEvaluation";
 import { writeClipboardText } from "../clipboard-text";
 import { visualTableMarkdown } from "./visual-table-markdown";
 import { registerBoardTableGrid } from "./table-content-size";
-import { tableAppearanceProps } from "./table-appearance";
+import {
+  tableAppearanceProps,
+  tableHeaderHeight,
+  tableRowHeight,
+} from "./table-appearance";
 import "./sql-table.css";
 
 type Props = {
@@ -440,7 +444,7 @@ export default function SqlTableView(props: Props) {
           definition: column,
           editable: latest.current.editable,
           sortable: latest.current.editable || latest.current.allowReaderSort,
-          align: options.align,
+          align: layout?.appearance?.headerAlign ?? options.align,
           referenced:
             !active && latest.current.referencedColumns?.has(column.id),
           direction:
@@ -549,6 +553,7 @@ export default function SqlTableView(props: Props) {
   const columnKey = JSON.stringify([
     spec.columns,
     spec.sort,
+    layout?.appearance?.headerAlign,
     editable,
     editingColumn,
     Boolean(columnEditor?.anchor),
@@ -688,12 +693,11 @@ export default function SqlTableView(props: Props) {
     if (columns.length)
       grid.current?.refreshCells({ columns, suppressFlash: true });
   }, [editingColumn, editable, mountedHost, referencedColumns]);
+  const rowHeight = tableRowHeight(layout);
+  const headerHeight = tableHeaderHeight(layout);
   useLayoutEffect(() => {
-    grid.current?.setGridOption(
-      "rowHeight",
-      layout?.density === "comfortable" ? 38 : boardTableGridOptions.rowHeight,
-    );
-  }, [mountedHost, layout?.density]);
+    grid.current?.updateGridOptions({ headerHeight, rowHeight });
+  }, [mountedHost, presentationBackground, headerHeight, rowHeight]);
   useLayoutEffect(() => {
     const data = evaluation.data;
     grid.current?.updateGridOptions({
@@ -1317,7 +1321,7 @@ export default function SqlTableView(props: Props) {
         className="sql-table-grid-area"
         style={
           {
-            "--sql-table-header-height": `${boardTableGridOptions.headerHeight}px`,
+            "--sql-table-header-height": `${headerHeight}px`,
           } as CSSProperties
         }
       >

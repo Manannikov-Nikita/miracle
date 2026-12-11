@@ -1,15 +1,27 @@
 import { z } from "zod";
-import { tableColumnWidths } from "./tableTypes.js";
+import { tableColumnWidths, tableFontSize } from "./tableTypes.js";
+import { textStyleSchema } from "./text-style.js";
 
 const field = z.string().min(1).max(10000);
 const color = z.enum(["green", "yellow", "red", "blue", "purple"]);
 const hexColor = z.string().regex(/^#[0-9a-f]{6}$/i);
+const fontSize = z
+  .number()
+  .min(tableFontSize.min)
+  .max(tableFontSize.max)
+  .optional();
 const appearance = z
   .object({
     headerBackground: hexColor.optional(),
     headerColor: hexColor.optional(),
+    headerFontFamily: textStyleSchema.shape.fontFamily,
+    headerFontSize: fontSize,
+    headerAlign: textStyleSchema.shape.textAlign,
     rowBackground: hexColor.optional(),
     rowColor: hexColor.optional(),
+    rowFontFamily: textStyleSchema.shape.fontFamily,
+    rowFontSize: fontSize,
+    rowAlign: textStyleSchema.shape.textAlign,
     striped: z.boolean().optional(),
     alternateBackground: hexColor.optional(),
     verticalLines: z.boolean().optional(),
@@ -72,7 +84,7 @@ const column = z.object({
     .min(tableColumnWidths.snapshot.min)
     .max(tableColumnWidths.snapshot.max)
     .optional(),
-  align: z.enum(["left", "center", "right"]).optional(),
+  align: textStyleSchema.shape.textAlign,
   dataType: z.enum(["auto", "date"]).optional(),
   format: z
     .enum([

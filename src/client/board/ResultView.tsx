@@ -1,7 +1,6 @@
 import {
   useCallback,
   useEffect,
-  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -9,7 +8,8 @@ import {
   type ComponentProps,
   type ReactNode,
 } from "react";
-import { CaretRight, Info } from "@phosphor-icons/react";
+import { Info } from "@phosphor-icons/react";
+import InspectorSection from "./InspectorSection";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import type { VisualTableSpec } from "../../shared/visual-table";
 import type {
@@ -301,11 +301,12 @@ function ChartAxisSection({
   title?: string;
   children: ReactNode;
 }) {
-  const valueId = useId();
   return (
-    <details className="board-chart-axis">
-      <summary aria-label={name} aria-describedby={valueId}>
-        <CaretRight size={12} aria-hidden="true" />
+    <InspectorSection
+      name={name}
+      value={value}
+      title={title}
+      label={
         <span
           className="board-chart-axis-name"
           data-axis={axis}
@@ -313,12 +314,10 @@ function ChartAxisSection({
         >
           {name}
         </span>
-        <span id={valueId} className="board-chart-axis-value" title={title}>
-          {value}
-        </span>
-      </summary>
-      <div className="board-chart-axis-fields">{children}</div>
-    </details>
+      }
+    >
+      {children}
+    </InspectorSection>
   );
 }
 
@@ -658,7 +657,7 @@ function ChartSettingsFields({
         disabled={disabled}
         onChange={onChange}
       />
-      <div className="board-chart-axes">
+      <div className="board-inspector-sections">
         <ChartAxisSection
           axis="X"
           value={horizontal ? metricValue : categoryValue}

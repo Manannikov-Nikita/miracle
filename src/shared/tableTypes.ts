@@ -1,4 +1,7 @@
 import type { Cell, Column } from "./types.js";
+import type { TextStyleSpec } from "./text-style.js";
+
+export const tableFontSize = { min: 8, max: 48, default: 12 } as const;
 
 export const tableColumnWidths = {
   snapshot: { min: 80, max: 800 },
@@ -63,8 +66,14 @@ export type TableReshape =
 export interface TableAppearance {
   headerBackground?: string;
   headerColor?: string;
+  headerFontFamily?: TextStyleSpec["fontFamily"];
+  headerFontSize?: number;
+  headerAlign?: TextStyleSpec["textAlign"];
   rowBackground?: string;
   rowColor?: string;
+  rowFontFamily?: TextStyleSpec["fontFamily"];
+  rowFontSize?: number;
+  rowAlign?: TextStyleSpec["textAlign"];
   striped?: boolean;
   alternateBackground?: string;
   verticalLines?: boolean;

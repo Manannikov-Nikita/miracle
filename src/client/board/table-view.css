@@ -3,9 +3,13 @@
   height: var(--table-row-height);
   max-width: none;
   box-sizing: border-box;
+  font-family: var(--table-row-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: var(--table-row-font-size, inherit);
 }
 .table-view .board-table-scroll th {
   overflow: hidden;
+  font-family: var(--table-header-font-family, inherit);
+  font-size: var(--table-header-font-size, inherit);
 }
 .table-view[data-table-colored-header] .board-table-scroll th :is(.table-header-sort, small, svg) {
   color: var(--table-header-color);

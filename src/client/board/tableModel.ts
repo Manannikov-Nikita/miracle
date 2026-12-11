@@ -33,12 +33,13 @@ export function tableGridCellStyle(
 ) {
   const { color } = formatTableCell(value, column, options);
   const tint = color && tablePalette[color];
+  const autoAlign = value === null ? "center" : numeric ? "right" : "left";
   const bar =
     options.display === "bar" && range && value !== null
       ? tableBarPercent(value, range)
       : undefined;
   return {
-    textAlign: options.align ?? (value === null ? "center" : numeric ? "right" : "left"),
+    textAlign: options.align ?? `var(--table-row-align, ${autoAlign})`,
     color: options.display === "color-text" && tint ? tint : "",
     backgroundColor:
       options.display === "color-background" && tint

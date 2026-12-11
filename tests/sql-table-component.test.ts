@@ -1097,6 +1097,48 @@ it("keeps layout settings and in-place editing on the same grid across cell and 
   await act(async () => api.startEditingCell({ rowIndex: 0, colKey: "price" }));
   expect(api.getEditingCells()).toHaveLength(1);
 });
+it("updates heading and row typography independently without replacing the grid or column alignment", async () => {
+  const render = (appearance?: TableSpec["appearance"]) =>
+    act(async () =>
+      root.render(createElement(Harness, {
+        initialSpec: sqlSpec(),
+        layout: {
+          version: 1,
+          sourceSchema: "test",
+          columns: { price: { align: "right" } },
+          appearance,
+        },
+      })),
+    );
+  await render();
+  const table = host.querySelector<HTMLElement>(".board-sql-table")!;
+  const wrapper = table.querySelector<HTMLElement>(".ag-root-wrapper")!;
+  const api = getGridApi(wrapper)!;
+  const header = () => table.querySelector<HTMLElement>('[data-column-name="price"]')!;
+  expect(header().style.textAlign).toBe("right");
+  await render({
+    headerAlign: "center",
+    headerFontFamily: "serif",
+    headerFontSize: 30,
+    rowAlign: "left",
+    rowFontFamily: "mono",
+    rowFontSize: 20,
+  });
+  expect(table.querySelector(".ag-root-wrapper")).toBe(wrapper);
+  expect(header().style.textAlign).toBe("center");
+  expect(table.style.getPropertyValue("--table-header-font-family")).toContain("Georgia");
+  expect(table.style.getPropertyValue("--table-row-font-family")).toContain("JetBrains Mono");
+  expect(api.getGridOption("headerHeight")).toBe(52);
+  expect(api.getGridOption("rowHeight")).toBe(38);
+  expect(table.style.getPropertyValue("--table-row-align")).toBe("left");
+  const cell = table.querySelector<HTMLElement>('.ag-row[row-index="0"] [col-id="price"]')!;
+  expect(cell.style.textAlign).toBe("right");
+  await render();
+  expect(header().style.textAlign).toBe("right");
+  expect(api.getGridOption("headerHeight")).toBe(36);
+  expect(api.getGridOption("rowHeight")).toBe(30);
+  expect(table.style.getPropertyValue("--table-row-align")).toBe("");
+});
 it("adds a local row after a SQL snapshot using edge controls and supports undo", async () => {
   await act(async () =>
     root.render(createElement(Harness, { initialSpec: sqlSpec() })),

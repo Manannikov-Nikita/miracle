@@ -40,7 +40,7 @@ import { tableToMarkdown } from "../../shared/markdown-table";
 import { writeClipboardText } from "../clipboard-text";
 import { useBoardTableMenu } from "./board-table-menu";
 import { measureHtmlTableContent, observeBoardTableHeight } from "./table-content-size";
-import { tableAppearanceProps } from "./table-appearance";
+import { tableAppearanceProps, tableRowHeight } from "./table-appearance";
 import BoardTableSurface from "./BoardTableSurface";
 import "./table-view.css";
 
@@ -286,7 +286,7 @@ export default function TableView({
     [data, full, safeOffset],
   );
   const columns = data?.columns ?? [];
-  const rowHeight = spec.density === "comfortable" ? 38 : 28;
+  const rowHeight = tableRowHeight(spec, 28);
   const virtual = useVirtualizer({
     count: boardGrid ? 0 : pageRows.length,
     getScrollElement: () => scroll.current,
@@ -295,7 +295,13 @@ export default function TableView({
   });
   useEffect(() => {
     virtual.measure();
-  }, [spec.wrap, rowHeight, columns.map((c) => c.options.width).join(",")]);
+  }, [
+    spec.wrap,
+    rowHeight,
+    spec.appearance?.rowFontFamily,
+    spec.appearance?.rowFontSize,
+    columns.map((c) => c.options.width).join(","),
+  ]);
   const items = virtual.getVirtualItems();
   const top = items[0]?.start ?? 0;
   const bottom = items.length
@@ -306,10 +312,14 @@ export default function TableView({
   const cellStyle = (
     column: TableViewColumn,
     index: number,
+    section: "header" | "row" = "row",
   ): CSSProperties => ({
     width: width(column),
     textAlign:
-      column.options.align ?? (isNumericColumn(column) ? "right" : "left"),
+      (section === "header"
+        ? spec.appearance?.headerAlign ?? column.options.align
+        : column.options.align ?? spec.appearance?.rowAlign) ??
+      (isNumericColumn(column) ? "right" : "left"),
     ...(index < frozen
       ? {
           position: "sticky",
@@ -508,7 +518,7 @@ export default function TableView({
                       <th
                         key={column.id}
                         style={{
-                          ...cellStyle(column, index),
+                          ...cellStyle(column, index, "header"),
                           color: spec.appearance?.headerColor,
                           backgroundColor: spec.appearance?.headerBackground,
                           zIndex: index < frozen ? 4 : 3,

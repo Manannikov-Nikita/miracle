@@ -62,12 +62,13 @@ export function observeBoardTableHeight(
   };
 }
 
-function naturalRowHeight(row: IRowNode) {
+function naturalRowHeight(row: IRowNode, minimum: number) {
   const previous = stretchedRows.get(row);
   // AG Grid measures wrapped content again when column widths or values change.
+  // A larger font's minimum can exactly match the old stretched height.
   return previous && previous.height === row.rowHeight
-    ? previous.natural
-    : row.rowHeight ?? boardTableGridDimensions.rowHeight;
+    ? Math.max(previous.natural, minimum)
+    : row.rowHeight ?? minimum;
 }
 
 /** Leave headings, pinned totals and scrollbars at their measured heights. */
@@ -75,9 +76,10 @@ function stretchGridRows(grid: HTMLElement, api: GridApi, fill: boolean) {
   const viewport = grid.querySelector<HTMLElement>(".ag-grid-viewport");
   const count = api.getDisplayedRowCount();
   if (!viewport || !count) return;
+  const sizes = api.getSizesForCurrentTheme();
   const available = fill
     ? viewport.clientHeight -
-      gridPartHeight(grid, ".ag-grid-pinned-top-rows", api.getSizesForCurrentTheme().headerHeight) -
+      gridPartHeight(grid, ".ag-grid-pinned-top-rows", sizes.headerHeight) -
       gridPartHeight(grid, ".ag-grid-pinned-bottom-rows", 0)
     : 0;
   const rows: IRowNode[] = [];
@@ -86,14 +88,14 @@ function stretchGridRows(grid: HTMLElement, api: GridApi, fill: boolean) {
     const row = api.getDisplayedRowAtIndex(i);
     if (!row) return;
     rows.push(row);
-    naturalHeight += naturalRowHeight(row);
+    naturalHeight += naturalRowHeight(row, sizes.rowHeight);
   }
   const space = Math.max(0, available - naturalHeight);
   const extra = Math.floor(space / count);
   const remainder = space % count;
   let changed = false;
   rows.forEach((row, index) => {
-    const natural = naturalRowHeight(row);
+    const natural = naturalRowHeight(row, sizes.rowHeight);
     const height = natural + extra + (index < remainder ? 1 : 0);
     if (height > natural) stretchedRows.set(row, { natural, height });
     else stretchedRows.delete(row);
@@ -237,7 +239,8 @@ export function measureBoardTableContent(
   if (natural && article.dataset.tableFillHeight === "true") {
     for (let i = 0; i < rows; i++) {
       const row = api.getDisplayedRowAtIndex(i);
-      if (row?.rowHeight) rowsHeight -= row.rowHeight - naturalRowHeight(row);
+      if (row?.rowHeight)
+        rowsHeight -= row.rowHeight - naturalRowHeight(row, sizes.rowHeight);
     }
   }
   let pinnedTop = 0;
