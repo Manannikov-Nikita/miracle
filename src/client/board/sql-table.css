@@ -336,6 +336,9 @@
   font-weight: 600;
   background: var(--table-row-background, var(--sql-table-raised));
 }
+[data-table-fill-height] .board-sql-table .ag-cell-not-inline-editing {
+  align-content: center;
+}
 .sql-table-footer {
   flex-shrink: 0;
   display: flex;

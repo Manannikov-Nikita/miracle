@@ -75,16 +75,18 @@ describe("table resize bounds", () => {
     });
   });
 
-  it("allows measured limits below the default minimum and caps huge tables", () => {
+  it("stretches from the visible edge of a short table and caps huge tables", () => {
     const maximum = tableResizeMaximum({ width: 30_000, height: 130 });
-    expect(maximum).toEqual({ width: 10_000, height: 130 });
+    expect(maximum).toEqual({ width: 10_000, height: 10_000 });
     const limited = limitTableResize(
-      { ...start, height: 100 },
+      { ...start, height: start.height + 5 },
       start,
-      { bottom: true },
+      { top: true },
       maximum,
+      130,
     );
-    expect(limited.rectangle.height).toBe(130);
+    expect(limited.rectangle).toEqual({ ...start, y: 145, height: 135 });
+    expect(limited.snapSides.top).toBe(true);
   });
 });
 
@@ -499,7 +501,8 @@ describe("board resize snapping", () => {
       1,
       undefined,
       undefined,
-      { width: 190, height: 130 },
+      tableResizeMaximum({ width: 190, height: 130 }),
+      130,
     );
     expect(result.nodes).toBe(nodes);
     expect(result.guides.map(({ coordinate }) => coordinate)).toEqual([

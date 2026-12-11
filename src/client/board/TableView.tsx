@@ -47,6 +47,40 @@ import "./table-view.css";
 const SnapshotTableGrid = lazy(() => import("./SnapshotTableGrid"));
 
 const pageSize = 200;
+
+function stretchHtmlRows(
+  table: HTMLTableElement,
+  viewport: HTMLElement,
+  fill: boolean,
+) {
+  const body = table.tBodies[0];
+  if (!body) return;
+  if (table.dataset.tableNaturalHeight) {
+    for (const row of body.rows) row.style.removeProperty("height");
+    delete table.dataset.tableNaturalHeight;
+  }
+  // A virtual spacer represents offscreen rows. Stretch only a complete page.
+  if (!fill || !body.rows.length || body.querySelector(".table-view-spacer"))
+    return;
+  const naturalHeight = table.offsetHeight;
+  const space = viewport.clientHeight - naturalHeight;
+  if (!naturalHeight || space <= 0) return;
+
+  // Measure before writing so wrapped rows keep their intrinsic height and
+  // sticky headings and totals never receive any of the extra space.
+  const heights = Array.from(
+    body.rows,
+    (row) => Number.parseFloat(getComputedStyle(row).height) || row.offsetHeight,
+  );
+  table.dataset.tableNaturalHeight = String(naturalHeight);
+  const extra = Math.floor(space / heights.length);
+  const remainder = space % heights.length;
+  heights.forEach((height, index) => {
+    const added = index < remainder ? extra + 1 : extra;
+    body.rows[index].style.height = `${height + added}px`;
+  });
+}
+
 function contentKey(value: unknown) {
   return JSON.stringify(value, (_key, part) =>
     part && typeof part === "object" && !Array.isArray(part)
@@ -302,14 +336,24 @@ export default function TableView({
   };
   const failure = error || prepared?.error;
   const rowsReady = !pageRows.length || items.length > 0;
+  const pageRendered = items.length === pageRows.length;
   useLayoutEffect(() => {
     const viewport = scroll.current;
     const table = viewport?.querySelector("table");
     if (boardGrid || busy || failure || !rowsReady || !host || !viewport || !table) return;
     const empty = viewport.querySelector<HTMLElement>(".board-loading");
     const elements = [viewport, table, ...(empty ? [empty] : [])];
-    return observeBoardTableHeight(host, elements, article => measureHtmlTableContent(article)?.height);
-  }, [host, data, boardGrid, busy, failure, rowsReady, pageRows.length]);
+    const stop = observeBoardTableHeight(
+      host,
+      elements,
+      (article) => measureHtmlTableContent(article)?.height,
+      (_, fill) => stretchHtmlRows(table, viewport, fill && pageRendered),
+    );
+    return () => {
+      stop();
+      stretchHtmlRows(table, viewport, false);
+    };
+  }, [host, pageRows, boardGrid, busy, failure, rowsReady, pageRendered]);
   async function copyMarkdown() {
     if (copying || !data) return;
     setCopying(true);

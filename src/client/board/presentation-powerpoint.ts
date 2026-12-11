@@ -489,6 +489,14 @@ async function addDataset(
       options: appearance ? { fill: { color: hex(fill) } } : undefined,
     }));
   });
+  const fillHeight = data.tableFillHeight && rows.length > 0;
+  const tableHeight = fillHeight ? cardHeight : (rows.length + 1) * rowHeight;
+  const rowHeights = fillHeight
+    ? [
+        rowHeight / units,
+        ...rows.map(() => (cardHeight - rowHeight) / rows.length / units),
+      ]
+    : rowHeight / units;
   const widths = table.columns.map((c) => c.options.width ?? 120);
   const total = widths.reduce((a, b) => a + b, 0);
   const line = { color: hex(colors?.grid ?? "#CFD8E3"), pt: 0.5 };
@@ -497,10 +505,10 @@ async function addDataset(
   const vertical = appearance?.verticalLines === false ? hidden : line;
   slide.addTable([header, ...rows], {
     ...bounds,
-    h: ((rows.length + 1) * rowHeight) / units,
+    h: tableHeight / units,
     colW: widths.map((w) => (bounds.w * w) / total),
     autoPage: false,
-    rowH: rowHeight / units,
+    rowH: rowHeights,
     margin: 0.02,
     fontSize: 8,
     color: hex(rowColor),

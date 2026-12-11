@@ -244,6 +244,7 @@ const artifactDataFields = z
     customChart: customChartSchema.optional(),
     visibleColumns: z.array(z.string().max(200)).max(2000).optional(),
     table: tableSpecSchema.optional(),
+    tableFillHeight: z.boolean().optional(),
     visualTable: visualTableSpecSchema.optional(),
     visualTableEnabled: z.boolean().optional(),
   })

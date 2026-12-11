@@ -449,6 +449,7 @@ function ArtifactNode({
       onDoubleClick={data.kind === "note" ? editTextOnDoubleClick : undefined}
       onDoubleClickCapture={tableNode && selected && editable ? fitTableOnDoubleClick : undefined}
       data-canvas-table={tableNode || undefined}
+      data-table-fill-height={(tableNode && data.tableFillHeight) || undefined}
       data-board-table-card={tableCard || undefined}
       data-captionless-table={captionlessTable || undefined}
       data-chart-overview={cardViewport.overview || undefined}

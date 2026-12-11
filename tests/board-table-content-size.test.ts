@@ -65,6 +65,26 @@ it("limits an existing canvas table to its displayed page while retaining the au
   expect(node.style.height).toBe("420px");
 });
 
+it("distributes extra pixels across rows and restores their natural size on fit", async () => {
+  const node = document.createElement("div");
+  const { article, grid, api } = renderGrid({
+    columnDefs: [{ field: "a" }],
+    rowData: Array.from({ length: 5 }, () => ({ a: "value" })),
+  }, node);
+  Object.defineProperty(grid.querySelector(".ag-grid-viewport")!, "clientHeight", { value: 299 });
+  Object.defineProperty(grid.querySelector(".ag-grid-pinned-top-rows")!, "offsetHeight", { value: 37 });
+  const natural = measureBoardTableContent(article);
+  const heights = () => Array.from({ length: 5 }, (_, i) =>
+    api.getDisplayedRowAtIndex(i)?.rowHeight,
+  );
+  article.dataset.tableFillHeight = "true";
+  await vi.waitFor(() => expect(heights()).toEqual([53, 53, 52, 52, 52]));
+  expect(node.style.getPropertyValue("--board-table-content-height")).toBe("");
+  expect(await measureBoardTableFit(article)).toEqual(natural);
+  delete article.dataset.tableFillHeight;
+  await vi.waitFor(() => expect(heights()).toEqual([30, 30, 30, 30, 30]));
+});
+
 it("includes unrendered variable-height rows and pinned totals in the height", () => {
   const { article, grid, api } = renderGrid({
     columnDefs: [{ field: "a", width: 340 }],

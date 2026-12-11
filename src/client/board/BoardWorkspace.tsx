@@ -601,7 +601,12 @@ function Workspace({
     moved: boolean;
     canPreserveAspect: boolean;
     minimum?: { width: number; height: number };
-    tableMaximum?: ResizeSize;
+    table?: {
+      originalHeight?: number;
+      originalFill?: boolean;
+      visibleHeight: number;
+      maximum: ResizeSize;
+    };
     proportional: boolean;
   } | null>(null);
   const editableRef = useRef(editable);
@@ -636,9 +641,17 @@ function Workspace({
           node?.data.kind === "shape" || node?.data.kind === "image"
             ? { width: 40, height: 40 }
             : undefined,
-        tableMaximum:
+        table:
           node && isBoardTableCard(node.data)
-            ? tableResizeMaximum(tableSize)
+            ? {
+                originalHeight: node.height,
+                originalFill: node.data.tableFillHeight,
+                visibleHeight: Math.min(
+                  raw.height,
+                  tableSize?.height ?? Infinity,
+                ),
+                maximum: tableResizeMaximum(tableSize),
+              }
             : undefined,
         proportional: false,
       };
@@ -664,8 +677,8 @@ function Workspace({
         return;
       active.raw = raw;
       active.moved ||= moved;
-      if (active.tableMaximum && tableSize)
-        active.tableMaximum = tableResizeMaximum(tableSize);
+      if (active.table && tableSize)
+        active.table.maximum = tableResizeMaximum(tableSize);
       // Latch the modifier for each actual movement, not mouseup: releasing
       // Shift just before the pointer must not undo the displayed proportion.
       if (moved)
@@ -695,11 +708,13 @@ function Workspace({
       )
         return;
       const height = Math.min(measuredHeight, TABLE_RESIZE_MAXIMUM);
-      if (height === node.height) return;
+      if (height === node.height && !node.data.tableFillHeight) return;
+      const data = { ...node.data };
+      delete data.tableFillHeight;
       change({
         ...current.document,
         nodes: current.document.nodes.map((item) =>
-          item === node ? { ...item, height } : item,
+          item === node ? { ...item, height, data } : item,
         ),
       });
       workspaceRef.current?.focus({ preventScroll: true });
@@ -2461,15 +2476,17 @@ function Workspace({
       );
     if (activeResize && resizeChanges && activeResize.moved) {
       // Slide tables can span the whole slide even when their columns would fit in less space.
-      const maximum = presentation && activeResize.tableMaximum
-        ? { width: Infinity, height: activeResize.tableMaximum.height }
-        : activeResize.tableMaximum;
+      const table = activeResize.table;
+      const maximum = presentation && table
+        ? { ...table.maximum, width: Infinity }
+        : table?.maximum;
       const tableResize = maximum
         ? limitTableResize(
             activeResize.raw,
             activeResize.start,
             activeResize.sides,
             maximum,
+            table?.visibleHeight,
           )
         : undefined;
       const rectangle = activeResize.proportional
@@ -2505,11 +2522,29 @@ function Workspace({
           presentation ? slideSnapFrame : undefined,
           current.document.slides?.find((slide) => slide.id === slideId)?.grid,
           maximum,
+          table?.visibleHeight,
         );
         const visible = new Map(snapped.nodes.map((node) => [node.id, node]));
         next = next.map((node) => visible.get(node.id) ?? node);
         setGuides(completed ? [] : snapped.guides);
       } else setGuides([]);
+      if (table) {
+        // A width-only gesture (or snapping back to the starting edge) must
+        // preserve the saved height limit of an automatically fitted table.
+        next = next.map((node) => {
+          if (node.id !== activeResize.id) return node;
+          const resized = node.height !== table.visibleHeight;
+          const height = resized ? node.height : table.originalHeight;
+          const fill = resized ? true : table.originalFill;
+          if (node.data.tableFillHeight === fill)
+            return height === node.height ? node : { ...node, height };
+          return {
+            ...node,
+            height,
+            data: { ...node.data, tableFillHeight: fill },
+          };
+        });
+      }
     }
     const dragPositions = meaningful.some(
       (c) => c.type === "position" && c.dragging !== undefined,

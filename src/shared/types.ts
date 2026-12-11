@@ -229,6 +229,8 @@ interface BoardArtifactFields {
   subtitleFontSize?: number;
   visualTable?: VisualTableSpec;
   visualTableEnabled?: boolean;
+  /** A vertical resize distributes spare canvas height across data rows. */
+  tableFillHeight?: boolean;
   image?: BoardImage;
   text?: string;
   textStyle?: TextStyleSpec;

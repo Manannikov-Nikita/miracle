@@ -167,6 +167,50 @@ it("writes a portable 16:9 PPTX with native charts, tables, geometry, editable t
 });
 
 it.each([
+  { count: 2, heights: [28, 76, 76] },
+  { count: 0, heights: [28] },
+  { count: 12, heights: [28, 30.4, 30.4, 30.4, 30.4, 30.4] },
+])(
+  "fills resized native tables with $count data rows below a fixed header",
+  async ({ count, heights }) => {
+    const id = "resized-" + count;
+    const columns = [{ id: "n", name: "Номер", type: "Int32" }];
+    vi.stubGlobal("fetch", async (path: string) =>
+      Response.json(
+        path.endsWith("/table")
+          ? { rows: Array.from({ length: count }, (_, i) => [i]) }
+          : { id, columns },
+      ),
+    );
+    const table = node(id, {
+      kind: "result",
+      title: "Таблица",
+      view: "table",
+      resultSetId: id,
+      tableFillHeight: true,
+    });
+    const deck = await buildPresentationPowerPoint({
+      ...board,
+      document: { ...board.document, nodes: [table] },
+    });
+    const zip = await JSZip.loadAsync(
+      await deck.write({ outputType: "nodebuffer" }),
+    );
+    const xml = await zip.file("ppt/slides/slide1.xml")!.async("string");
+    const emuPerPixel = 914400 / 120;
+    const actual = [...xml.matchAll(/<a:tr h="(\d+)">/g)].map(([, h]) =>
+      Number(h),
+    );
+    expect(actual).toEqual(
+      heights.map((height) => Math.round(height * emuPerPixel)),
+    );
+    expect(xml).toContain(
+      `<a:ext cx="2743200" cy="${actual.reduce((sum, h) => sum + h, 0)}"/>`,
+    );
+  },
+);
+
+it.each([
   { striped: true, alternateBackground: "#efcdab", secondFill: "EFCDAB" },
   { striped: true, alternateBackground: undefined, secondFill: "EBEBEB" },
   { striped: false, alternateBackground: "#efcdab", secondFill: "FFFFFF" },
