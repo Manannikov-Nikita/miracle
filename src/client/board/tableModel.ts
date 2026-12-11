@@ -38,7 +38,7 @@ export function tableGridCellStyle(
       ? tableBarPercent(value, range)
       : undefined;
   return {
-    textAlign: options.align ?? (numeric ? "right" : "left"),
+    textAlign: options.align ?? (value === null ? "center" : numeric ? "right" : "left"),
     color: options.display === "color-text" && tint ? tint : "",
     backgroundColor:
       options.display === "color-background" && tint

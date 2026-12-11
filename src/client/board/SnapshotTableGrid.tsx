@@ -52,6 +52,7 @@ export default function SnapshotTableGrid({
           headerComponent: SqlTableHeader,
           headerComponentParams: {
             definition: { id: column.id, name },
+            align: options.align,
             editable: false,
             sortable: true,
             direction:
@@ -59,9 +60,9 @@ export default function SnapshotTableGrid({
             sort: () => callbacks.current.onSort(column),
           } satisfies SqlTableHeaderOptions,
           width: options.width ?? 160,
-          minWidth: options.width ? tableColumnWidths.snapshot.min : 130,
+          minWidth: tableColumnWidths.snapshot.min,
           maxWidth: tableColumnWidths.snapshot.max,
-          flex: options.width ? undefined : 1,
+          flex: options.width === undefined ? 1 : 0,
           pinned: index < (spec.frozenColumns ?? 0) ? "left" : null,
           wrapText: spec.wrap,
           autoHeight: spec.wrap,

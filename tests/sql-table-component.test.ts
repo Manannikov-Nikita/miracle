@@ -360,6 +360,61 @@ it("saves fractional user resizes as whole pixels in one undo step", async () =>
   expect(api.getColumn(second.id)?.getFlex()).toBe(1);
   expect(host.querySelector(".sql-table-error")).toBeNull();
 });
+
+it.each([
+  { shiftKey: false, finish: "pointerup", adjacentWidth: 220 },
+  { shiftKey: true, finish: "pointerup", adjacentWidth: 180 },
+  { shiftKey: true, finish: "pointercancel", adjacentWidth: 180 },
+] as const)("drags a column boundary at 50% canvas zoom (Shift: $shiftKey, $finish)", async ({
+  shiftKey, finish, adjacentWidth,
+}) => {
+  const initialSpec = createEmptyVisualTable();
+  initialSpec.columns[1].width = 220;
+  await act(async () => root.render(createElement(Harness, { card: true, initialSpec })));
+  const api = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
+  const [first, second] = initialSpec.columns.map(({ id }) => api.getColumn(id)!);
+  const header = host.querySelector<HTMLElement>(`.ag-header-cell[col-id="${first.getColId()}"]`)!;
+  const grip = header.querySelector<HTMLElement>(".ag-header-cell-resize")!;
+  const startWidth = first.getActualWidth();
+  // jsdom has no layout. Supply the header's screen bounds at the canvas zoom.
+  vi.spyOn(header, "getBoundingClientRect").mockImplementation(() =>
+    new DOMRect(0, 0, first.getActualWidth() / 2, 18),
+  );
+  const pointer = (type: string, clientX: number) =>
+    new PointerEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      pointerId: 7,
+      pointerType: "mouse",
+      isPrimary: true,
+      button: 0,
+      buttons: type === "pointerdown" || type === "pointermove" ? 1 : 0,
+      clientX,
+      shiftKey,
+    });
+  await act(async () => {
+    grip.dispatchEvent(pointer("pointerdown", 100));
+    document.dispatchEvent(pointer("pointermove", 120));
+    // Let AG Grid deliver the intermediate columnResized event to the component.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(first.getActualWidth()).toBe(startWidth + 40);
+  expect(second.getActualWidth()).toBe(adjacentWidth);
+  expect(current.columns.map((column) => column.width)).toEqual([undefined, 220, undefined]);
+
+  await act(async () => {
+    document.dispatchEvent(pointer(finish, 120));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  if (finish === "pointerup") {
+    expect(current.columns.map((column) => column.width)).toEqual([startWidth + 40, adjacentWidth, undefined]);
+  } else {
+    expect(current.columns.map((column) => column.width)).toEqual([undefined, 220, undefined]);
+    expect(first.getFlex()).toBe(1);
+    expect(second.getActualWidth()).toBe(220);
+  }
+});
+
 it.each([false, true])(
   "keeps the read-only table free of mutating controls (card: %s)",
   async (card) => {

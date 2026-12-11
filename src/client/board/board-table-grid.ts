@@ -4,20 +4,111 @@ import {
   themeQuartz,
   type ColumnResizedEvent,
   type GridOptions,
+  type IHeaderParams,
 } from "ag-grid-community";
 import { normalizeTableColumnWidth } from "../../shared/tableTypes";
 
 ModuleRegistry.registerModules([AllCommunityModule]);
+
+/** AG Grid measures its native header drag in screen pixels. XYFlow scales the whole grid. */
+export function bindScaledColumnResize({ api, column, eGridHeader }: IHeaderParams) {
+  const handle = eGridHeader.querySelector<HTMLElement>(".ag-header-cell-resize");
+  if (!handle) return;
+  handle.classList.add("nodrag", "nopan");
+  const listeners = new AbortController();
+  let drag: AbortController | undefined;
+  handle.addEventListener("pointerdown", (start) => {
+    if (!start.isPrimary || start.button !== 0 || drag) return;
+    const width = column.getActualWidth();
+    const scale = eGridHeader.getBoundingClientRect().width / width;
+    if (!Number.isFinite(scale) || scale <= 0 || Math.abs(scale - 1) < 0.001) return;
+    start.preventDefault();
+    start.stopImmediatePropagation();
+    const adjacent = start.shiftKey ? api.getDisplayedColAfter(column) : null;
+    const pair = adjacent?.isResizable() ? adjacent : null;
+    const pairWidth = pair?.getActualWidth() ?? 0;
+    const minDelta = Math.max(
+      column.getMinWidth() - width,
+      pair ? pairWidth - pair.getMaxWidth() : -Infinity,
+    );
+    const maxDelta = Math.min(
+      column.getMaxWidth() - width,
+      pair ? pairWidth - pair.getMinWidth() : Infinity,
+    );
+    const initial = (pair ? [column, pair] : [column]).map(col => ({
+      colId: col.getColId(),
+      width: col.getActualWidth(),
+      flex: col.getFlex(),
+    }));
+    let delta = 0;
+    let moved = false;
+    drag = new AbortController();
+    const { signal } = drag;
+    if (start.isTrusted) handle.setPointerCapture?.(start.pointerId);
+    const setWidths = (finished: boolean) => {
+      const widths = [{ key: column, newWidth: width + delta }];
+      if (pair) widths.push({ key: pair, newWidth: pairWidth - delta });
+      api.setColumnWidths(widths, finished, "uiColumnResized");
+    };
+    const move = (event: PointerEvent) => {
+      if (event.pointerId !== start.pointerId) return;
+      const localDelta = Math.round((event.clientX - start.clientX) / scale);
+      const next = Math.max(minDelta, Math.min(maxDelta, localDelta));
+      if (next === delta) return;
+      moved = true;
+      delta = next;
+      setWidths(false);
+    };
+    const finish = (commit: boolean) => {
+      drag?.abort();
+      drag = undefined;
+      if (handle.hasPointerCapture?.(start.pointerId)) handle.releasePointerCapture(start.pointerId);
+      if (!moved) return;
+      if (commit && delta) setWidths(true);
+      else api.applyColumnState({ state: initial });
+    };
+    const doc = eGridHeader.ownerDocument;
+    doc.addEventListener("pointermove", move, { signal });
+    doc.addEventListener("pointerup", (event) => {
+      if (event.pointerId !== start.pointerId) return;
+      move(event);
+      finish(true);
+    }, { signal });
+    const cancel = (event: PointerEvent) => {
+      if (event.pointerId === start.pointerId) finish(false);
+    };
+    doc.addEventListener("pointercancel", cancel, { signal });
+    handle.addEventListener("lostpointercapture", cancel, { signal });
+    doc.defaultView?.addEventListener("blur", () => finish(false), { signal });
+    doc.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        finish(false);
+      }
+    }, { capture: true, signal });
+  }, { capture: true, signal: listeners.signal });
+  // A touch pointer also generates touchstart, which would start AG Grid's fallback drag.
+  handle.addEventListener("touchstart", (event) => {
+    if (drag) event.stopImmediatePropagation();
+  }, { capture: true, signal: listeners.signal });
+  return () => {
+    listeners.abort();
+    drag?.abort();
+  };
+}
 
 export function userResizedColumnWidths(
   event: ColumnResizedEvent,
   limits: { min: number; max: number },
 ): Map<string, number> {
   const widths = new Map<string, number>();
-  if (!event.finished || event.source !== "uiColumnResized") return widths;
+  // AG Grid 36 finishes a resize-handle double-click with an autosizeColumns event.
+  const autoSized = event.source === "autosizeColumns";
+  if (!event.finished || (event.source !== "uiColumnResized" && !autoSized)) return widths;
   // Shift-drag can resize two columns together. Neighbours resized by flex stay automatic.
   for (const column of event.columns ?? []) {
-    if (event.flexColumns?.includes(column)) continue;
+    if (event.flexColumns?.includes(column) || (autoSized && column.getFlex())) continue;
     const width = normalizeTableColumnWidth(column.getActualWidth(), limits);
     if (width !== undefined) widths.set(column.getColId(), width);
   }

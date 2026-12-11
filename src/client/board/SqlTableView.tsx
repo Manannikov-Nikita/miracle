@@ -439,7 +439,7 @@ export default function SqlTableView(props: Props) {
           definition: column,
           editable: latest.current.editable,
           sortable: latest.current.editable || latest.current.allowReaderSort,
-          align: options.align ?? (column.type === "number" ? "right" : "left"),
+          align: options.align,
           referenced:
             !active && latest.current.referencedColumns?.has(column.id),
           direction:
@@ -473,8 +473,8 @@ export default function SqlTableView(props: Props) {
           },
         },
         width: column.width ?? (column.formula ? 210 : 160),
-        flex: column.width ? undefined : 1,
-        minWidth: column.width ? tableColumnWidths.visual.min : 130,
+        flex: column.width === undefined ? 1 : 0,
+        minWidth: tableColumnWidths.visual.min,
         maxWidth: tableColumnWidths.visual.max,
         hide: options.hidden ?? false,
         pinned: pinned ? "left" : null,
@@ -656,9 +656,9 @@ export default function SqlTableView(props: Props) {
         const width = latest.current.spec.columns.find(
           (item) => item.id === id,
         )?.width;
-        if (width !== undefined && width !== column.getActualWidth())
-          api.setColumnWidths([{ key: id, newWidth: width }]);
-        else if (editable && width === undefined && !column.getFlex())
+        if (width !== undefined && (column.getFlex() || width !== column.getActualWidth()))
+          api.applyColumnState({ state: [{ colId: id, width, flex: null }] });
+        else if (width === undefined && !column.getFlex())
           api.applyColumnState({ state: [{ colId: id, flex: 1 }] });
       }
     }
