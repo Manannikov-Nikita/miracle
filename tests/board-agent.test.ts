@@ -578,7 +578,7 @@ it("pins the whole saved Pandas, Plotly and Matplotlib cell using local assets a
     position: { x: -40, y: 120 },
     data: {
       kind: "table",
-      title: "analytics.ipynb · ячейка 3",
+      title: "",
       visualTable: {
         columns: [
           { name: "Индекс", type: "text" },
@@ -591,6 +591,7 @@ it("pins the whole saved Pandas, Plotly and Matplotlib cell using local assets a
   expect(plots).toMatchObject({
     data: {
       kind: "notebook-output",
+      title: "analytics.ipynb · ячейка 3",
       outputs: [
         { type: "plotly", figure: { data: [{ type: "bar", y: [3] }] } },
         {

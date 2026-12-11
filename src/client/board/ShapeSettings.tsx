@@ -77,6 +77,7 @@ function ColorField({
 export function NumberField({
   label,
   ariaLabel = label,
+  inlineUnit,
   value,
   min,
   max,
@@ -86,6 +87,7 @@ export function NumberField({
 }: {
   label: string;
   ariaLabel?: string;
+  inlineUnit?: string;
   value: number;
   min: number;
   max: number;
@@ -102,8 +104,8 @@ export function NumberField({
     number >= min &&
     number <= max;
   return (
-    <label>
-      {label}
+    <label title={inlineUnit ? label : undefined}>
+      {!inlineUnit && label}
       <input
         type="number"
         aria-label={ariaLabel}
@@ -134,6 +136,7 @@ export function NumberField({
           }
         }}
       />
+      {inlineUnit && <span aria-hidden="true">{inlineUnit}</span>}
     </label>
   );
 }

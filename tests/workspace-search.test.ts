@@ -86,7 +86,7 @@ const board = (name: string, document: unknown) => {
 const items = async (query: string) =>
   (await searchWorkspace(store, query)).groups.flatMap((group) => group.items);
 
-it("exposes legacy table numbers in search and keeps them stable through renames and concurrent additions", async () => {
+it("keeps table titles optional across search, clearing, saving and concurrent additions", async () => {
   const operations = new WorkspaceOperations(store, async () => {});
   const manual = (id: string, title: string) => ({
     id,
@@ -103,27 +103,28 @@ it("exposes legacy table numbers in search and keeps them stable through renames
     edges: [],
     nodes: [
       manual("first", ""),
-      manual("second", ""),
+      manual("numbered", "Таблица 1"),
       manual("custom", "Воронка"),
     ],
   });
   const initial = operations.board(id);
   expect(initial.document.nodes.map((node) => node.data.title)).toEqual([
+    "",
     "Таблица 1",
-    "Таблица 2",
     "Воронка",
   ]);
-  expect((await items("Таблица 2"))[0]?.target).toMatchObject({
+  expect((await items("Таблица 1"))[0]?.target).toMatchObject({
     id,
-    nodeId: "second",
+    nodeId: "numbered",
+    field: "node.title",
   });
-  const renamed = operations.updateBoard(id, {
+  const cleared = operations.updateBoard(id, {
     baseRevision: initial.revision,
     document: {
       ...initial.document,
       nodes: initial.document.nodes.map((node) =>
-        node.id === "first"
-          ? { ...node, data: { ...node.data, title: "Продажи" } }
+        node.id === "numbered"
+          ? { ...node, data: { ...node.data, title: "", subtitle: "Продажи" } }
           : node,
       ),
     },
@@ -131,26 +132,36 @@ it("exposes legacy table numbers in search and keeps them stable through renames
   const stored = db.query("SELECT document FROM boards WHERE id=?1", [id])
     .rows[0].document as BoardDocument;
   expect(stored.nodes.map((node) => node.data.title)).toEqual([
-    "Продажи",
-    "Таблица 2",
+    "",
+    "",
     "Воронка",
   ]);
+  expect(await items("Таблица 1")).toEqual([]);
+  expect((await items("Продажи"))[0]?.target).toMatchObject({
+    id,
+    nodeId: "numbered",
+    field: "node.subtitle",
+  });
   for (const nodeId of ["left", "right"]) {
     operations.updateBoard(id, {
-      baseRevision: renamed.revision,
+      baseRevision: cleared.revision,
       document: {
-        ...renamed.document,
-        nodes: [...renamed.document.nodes, manual(nodeId, "Таблица 1")],
+        ...cleared.document,
+        nodes: [...cleared.document.nodes, manual(nodeId, "")],
       },
     });
   }
   const nodes = operations.board(id).document.nodes;
-  expect(nodes.find((node) => node.id === "left")?.data.title).toBe(
-    "Таблица 1",
-  );
-  expect(nodes.find((node) => node.id === "right")?.data.title).toBe(
-    "Таблица 3",
-  );
+  expect(
+    Object.fromEntries(nodes.map((node) => [node.id, node.data.title])),
+  ).toEqual({
+    first: "",
+    numbered: "",
+    custom: "Воронка",
+    left: "",
+    right: "",
+  });
+  expect(await items("Таблица")).toEqual([]);
 });
 
 it("searches saved documents in all groups and returns addressable content fragments", async () => {

@@ -312,10 +312,19 @@ describe("presentation workspace routing", () => {
       label: "Добавить таблицу",
       kind: "table",
       width: 760,
-      height: 227,
+      height: 189,
       x: 350,
       boardKind: "board",
       centerX: -150,
+    },
+    {
+      label: "Добавить таблицу",
+      kind: "table",
+      width: 760,
+      height: 187,
+      x: 750,
+      boardKind: "presentation",
+      centerX: 250,
     },
     {
       label: "Добавить заметку",
@@ -369,10 +378,10 @@ describe("presentation workspace routing", () => {
         expect(
           preview?.querySelector(`.board-artifact-${kind}`),
         ).not.toBeNull();
-        if (kind === "table")
-          expect(
-            preview?.querySelector(".board-card-heading h3")?.textContent,
-          ).toBe("Таблица 1");
+        if (kind === "table") {
+          expect(preview!.querySelector("header")).toBeNull();
+          expect(preview!.querySelector("th")?.textContent).toBe("Столбец 1");
+        }
         expect(writes).toEqual([]);
         await act(async () => {
           pointer(window, "pointerup", x, 220);
@@ -395,7 +404,7 @@ describe("presentation workspace routing", () => {
           position: { x: centerX - width / 2, y: 220 - height / 2 },
           data: { kind },
         });
-        if (kind === "table") expect(added[0].data.title).toBe("Таблица 1");
+        if (kind === "table") expect(added[0].data.title).toBe("");
         expect(added[0].slideId).toBe(
           boardKind === "presentation" ? "first" : undefined,
         );

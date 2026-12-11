@@ -109,7 +109,7 @@ export const chartGuide = {
   schema: chartInputSchema,
   cardHeading: {
     fields:
-      "Board cards for tables, standard charts and custom charts show data.title and an optional data.subtitle. Set data.titleFontSize and data.subtitleFontSize independently in board pixels. Set subtitle to an empty string to remove it. Send heading fields directly in update_node.patch.data.",
+      "Board cards for tables, standard charts and custom charts show data.title and an optional data.subtitle. For new tables use an empty string for data.title unless a title was requested. Set either field to an empty string to clear it. A table with both fields empty starts at its column headings. Set data.titleFontSize and data.subtitleFontSize independently in board pixels. Send heading fields directly in update_node.patch.data.",
     fontSizes: BOARD_CARD_HEADING_SIZES,
   },
   workflow:

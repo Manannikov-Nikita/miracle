@@ -803,11 +803,33 @@
 }
 .board-card-heading-fields {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 74px;
-  gap: 10px 8px;
+  grid-template-columns: minmax(0, 1fr) 66px;
+  gap: 8px;
+}
+.board-card-heading-fields > input::placeholder {
+  color: var(--text-quiet, var(--board-muted));
+  opacity: 1;
 }
 .board-card-heading-fields label {
+  position: relative;
   min-width: 0;
+}
+.board-card-heading-fields label > span {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 12px;
+  color: var(--text-quiet, var(--board-muted));
+  pointer-events: none;
+}
+.board-workspace .board-card-heading-fields input[type="number"] {
+  padding-right: 25px;
+  font-variant-numeric: tabular-nums;
+  appearance: textfield;
+}
+.board-card-heading-fields input::-webkit-inner-spin-button {
+  appearance: none;
 }
 :is(.board-inspector, .md-result-settings) label,
 .board-dialog label,

@@ -4,6 +4,7 @@ import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import Inspector from "../src/client/board/Inspector";
 import { createResultNode } from "../src/client/board/model";
+import { createToolNode } from "../src/client/board/canvas-tools";
 import {
   createTableSpec,
   formatTableCell,
@@ -452,6 +453,26 @@ describe("board inspector settings integration", () => {
     expect(currentColumn().align).toBe("right");
     expect(current.data.table?.wrap).toBe(true);
   });
+  it.each([false, true])(
+    "keeps space for rows when editing an optional caption (manually sized %s)",
+    async (fixed) => {
+      const node = createToolNode(
+        { kind: "table" },
+        { x: 0, y: 0 },
+        { id: "sheet" },
+      );
+      if (fixed) node.data.tableFillHeight = true;
+      await render(node, { missingMetadata: true });
+      await edit(input("Заголовок"), "Выручка");
+      expect(current.height).toBe(fixed ? node.height : node.height + 38);
+      await edit(input("Подзаголовок"), "В рублях");
+      expect(current.height).toBe(fixed ? node.height : node.height + 60);
+      await edit(input("Заголовок"), "");
+      expect(current.height).toBe(fixed ? node.height : node.height + 34);
+      await edit(input("Подзаголовок"), "");
+      expect(current.height).toBe(node.height);
+    },
+  );
   it.each([
     "chart",
     "custom",
@@ -484,7 +505,9 @@ describe("board inspector settings integration", () => {
       }
       await render(node, { missingMetadata: true });
       expect(input("Заголовок").value).toBe(node.data.title);
+      expect(input("Заголовок").placeholder).toBe("Заголовок");
       expect(input("Подзаголовок").value).toBe("");
+      expect(input("Подзаголовок").placeholder).toBe("Подзаголовок");
       expect(input("Размер заголовка, пикс.").value).toBe("18");
       expect(input("Размер подзаголовка, пикс.").value).toBe("13");
       await edit(input("Заголовок"), "Годовая выручка");
@@ -500,6 +523,10 @@ describe("board inspector settings integration", () => {
       });
       await edit(input("Размер заголовка, пикс."), "999");
       expect(input("Размер заголовка, пикс.").value).toBe("32");
+      await edit(input("Заголовок"), "");
+      expect(current.data.title).toBe("");
+      expect(current.data.subtitle).toBe("По месяцам");
+      expect(current.data.titleFontSize).toBe(32);
       await edit(input("Подзаголовок"), "");
       expect(current.data.subtitle).toBe("");
       expect(current.data.subtitleFontSize).toBe(16);
@@ -730,7 +757,7 @@ describe("board inspector settings integration", () => {
     const sheet = createEmptyVisualTable();
     const node: BoardNode = {
       ...fixture("table"),
-      data: { title: "Таблица 1", kind: "table", visualTable: sheet },
+      data: { title: "", kind: "table", visualTable: sheet },
     };
     await render(node, { missingMetadata: true });
     await choose("Итог столбца", "Минимум");
@@ -742,6 +769,7 @@ describe("board inspector settings integration", () => {
     expect(current.data.visualTable?.rows).toEqual(sheet.rows);
     await click(button("Таблица"));
     await click(button("Вид"));
+    expect(current.data.title).toBe("");
     expect(checkbox("Переносить текст").checked).toBe(true);
     expect(current.data.visualTable?.columns).toEqual([
       { ...sheet.columns[0], summary: "min" },

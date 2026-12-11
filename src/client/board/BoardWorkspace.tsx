@@ -82,8 +82,6 @@ import {
   isBoardChartCard,
   isBoardTableCard,
   hasBoardCardHeading,
-  nextBoardTableTitle,
-  withBoardTableTitles,
 } from "../../shared/board-card-heading";
 import {
   copyFrameNode,
@@ -1556,11 +1554,7 @@ function Workspace({
           : destination
             ? center
             : { x: 80, y: 80 };
-        const node = createResultNode(
-          result,
-          position ?? centerPoint,
-          target.document,
-        );
+        const node = createResultNode(result, position ?? centerPoint);
         node.slideId = id;
         const grid = target.document.slides?.find(
           (slide) => slide.id === id,
@@ -1796,14 +1790,10 @@ function Workspace({
           ))
       );
     },
-    toolAppearance: (tool) => ({
+    toolAppearance: () => ({
       zoom: flow.getZoom(),
       presentation,
       background: slide?.background,
-      tableTitle:
-        tool.kind === "table" && !presentation
-          ? nextBoardTableTitle(store.current.current?.document.nodes ?? [])
-          : undefined,
     }),
     createTool: (tool, destination, point) =>
       insertTool(tool, destination, point),
@@ -1845,8 +1835,7 @@ function Workspace({
             registryHandle.current!.openSearchResult!(...args),
           acceptsToolPoint: (point) =>
             registryHandle.current!.acceptsToolPoint!(point),
-          toolAppearance: (tool) =>
-            registryHandle.current!.toolAppearance!(tool),
+          toolAppearance: () => registryHandle.current!.toolAppearance!(),
           createTool: (...args) => registryHandle.current!.createTool!(...args),
           destination: () => registryHandle.current!.destination(),
           ready: () => registryHandle.current!.ready!(),
@@ -1893,7 +1882,7 @@ function Workspace({
           x: window.innerWidth * 0.68,
           y: window.innerHeight * 0.35,
         });
-      const node = createResultNode(result, point, existing.document);
+      const node = createResultNode(result, point);
       change({
         ...existing.document,
         nodes: [...existing.document.nodes, node],
@@ -2161,10 +2150,6 @@ function Workspace({
       id: crypto.randomUUID(),
       slideId,
       textColor: toolTextColor(),
-      tableTitle:
-        kind === "table" && !slideId
-          ? nextBoardTableTitle(current.document.nodes)
-          : undefined,
     });
     if (placeFromCorner) node.position = anchor;
     const nodes =
@@ -2237,8 +2222,8 @@ function Workspace({
   const toolPreviewAppearance = toolDrag.preview
     ? (registry
         ?.toolTarget(toolDrag.preview.point)
-        ?.toolAppearance?.(toolDrag.preview.tool) ??
-      registryHandle.current.toolAppearance!(toolDrag.preview.tool))
+        ?.toolAppearance?.() ??
+      registryHandle.current.toolAppearance!())
     : null;
   const onNodesChange = (incoming: NodeChange<BoardCanvasNode>[]) => {
     const current = store.current.current;
@@ -2417,14 +2402,11 @@ function Workspace({
         edgeIds: new Set(edges.map((edge) => edge.id)),
         cancelled: false,
       };
-      workingDocument = withBoardTableTitles(
-        {
-          ...current.document,
-          nodes: [...current.document.nodes, ...copies],
-          edges: [...current.document.edges, ...edges],
-        },
-        current.document.nodes,
-      );
+      workingDocument = {
+        ...current.document,
+        nodes: [...current.document.nodes, ...copies],
+        edges: [...current.document.edges, ...edges],
+      };
       try {
         if (
           presentation ||

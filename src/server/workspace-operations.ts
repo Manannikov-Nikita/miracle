@@ -24,7 +24,6 @@ import {
 import {
   hasBoardCardHeading,
   isBoardChartCard,
-  withBoardTableTitles,
 } from "../shared/board-card-heading.js";
 import { CHART_POINT_LIMIT } from "../shared/chart-appearance.js";
 import { DEFAULT_CHART_SIZE, firstChartFrame } from "../shared/chart-size.js";
@@ -459,7 +458,7 @@ export class WorkspaceOperations {
       if (!source) throw problem(400, "Результат блока не найден");
       return { ...node, data: { ...settings, resultSetId, source } };
     });
-    return withBoardTableTitles({ ...document, nodes }, existing);
+    return { ...document, nodes };
   }
   private boardRow(id: string) {
     const row = this.db.query("SELECT * FROM boards WHERE id=?1", [id]).rows[0];

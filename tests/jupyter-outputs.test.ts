@@ -274,6 +274,8 @@ describe("Jupyter output snapshots", () => {
       "table",
       "notebook-output",
     ]);
+    expect(saved.nodes.map((node) => node.data.title)).toEqual([title, "", title]);
+    expect(saved.nodes[1].data.subtitle).toBe("1 rows × 1 columns");
     expect(saved.nodes[1].data.visualTable?.columns.map((c) => c.name)).toEqual(
       ["Индекс", "score"],
     );

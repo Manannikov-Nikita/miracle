@@ -4,6 +4,8 @@ import type { BoardNode, ResultSet } from "../../shared/types";
 import { Code, X } from "@phosphor-icons/react";
 import { ChartSettings } from "./ResultView";
 import { defaultChart } from "./model";
+import { defaultTableHeight } from "./canvas-tools";
+import { TABLE_RESIZE_MAXIMUM } from "./resize-snapping";
 import { gridForBoardView, withBoardResultView } from "./board-result-view";
 import {
   BOARD_CARD_HEADING_SIZES,
@@ -79,6 +81,22 @@ export default function Inspector({
   const showNameField =
     !showCardHeadings && node.data.kind !== "shape" && node.data.kind !== "text";
   const tableView = isBoardTableCard(node.data);
+  const changeHeading = (data: BoardNode["data"]) => {
+    if (!editable) return;
+    // Let a new table grow with its caption, preserving custom viewport sizes.
+    const autoHeight =
+      tableView &&
+      node.data.kind === "table" &&
+      !node.data.tableFillHeight &&
+      node.height === defaultTableHeight(node.data);
+    change({
+      ...node,
+      ...(autoHeight && {
+        height: Math.min(TABLE_RESIZE_MAXIMUM, defaultTableHeight(data)),
+      }),
+      data,
+    });
+  };
   const source = node.data.kind === "result" ? result : undefined;
   const savedGrid = gridForBoardView(node, source, presentation);
   const storedLayout = node.data.table;
@@ -172,29 +190,23 @@ export default function Inspector({
           <div className="board-card-heading-fields" key={node.id}>
             {cardHeadingFields.map((field) => (
               <Fragment key={field.text}>
-                <label>
-                  {field.label}
-                  <input
-                    aria-label={field.label}
-                    ref={field.text === "title" ? firstField : undefined}
-                    maxLength={field.maxLength}
-                    value={node.data[field.text] ?? ""}
-                    readOnly={!editable}
-                    onChange={(event) => {
-                      if (editable)
-                        change({
-                          ...node,
-                          data: {
-                            ...node.data,
-                            [field.text]: event.target.value,
-                          },
-                        });
-                    }}
-                  />
-                </label>
+                <input
+                  aria-label={field.label}
+                  placeholder={field.label}
+                  ref={field.text === "title" ? firstField : undefined}
+                  maxLength={field.maxLength}
+                  value={node.data[field.text] ?? ""}
+                  readOnly={!editable}
+                  onChange={(event) =>
+                    changeHeading({
+                      ...node.data,
+                      [field.text]: event.target.value,
+                    })
+                  }
+                />
                 <NumberField
-                  label="Размер, px"
-                  ariaLabel={field.sizeLabel}
+                  label={field.sizeLabel}
+                  inlineUnit="px"
                   value={
                     node.data[field.size] ??
                     BOARD_CARD_HEADING_SIZES[field.text]
@@ -202,13 +214,9 @@ export default function Inspector({
                   min={BOARD_CARD_HEADING_SIZES.min}
                   max={BOARD_CARD_HEADING_SIZES.max}
                   disabled={!editable}
-                  onChange={(size) => {
-                    if (editable)
-                      change({
-                        ...node,
-                        data: { ...node.data, [field.size]: size },
-                      });
-                  }}
+                  onChange={(size) =>
+                    changeHeading({ ...node.data, [field.size]: size })
+                  }
                 />
               </Fragment>
             ))}

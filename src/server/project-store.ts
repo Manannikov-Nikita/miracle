@@ -6,7 +6,6 @@ import { join, resolve } from "node:path";
 import { z } from "zod";
 import type { Database } from "./db.js";
 import type { BoardDocument, QuerySource } from "../shared/types.js";
-import { withBoardTableTitles } from "../shared/board-card-heading.js";
 import type { SecretBox } from "./secrets.js";
 import { dateRangeSchema } from "./validation.js";
 import { EntityWork } from "./agents/entity-work.js";
@@ -141,7 +140,7 @@ export class ProjectStore {
       )
         ids.add(id);
     }
-    if (!ids.size) return withBoardTableTitles(document);
+    if (!ids.size) return document;
     const sources = this.resultSources(ids);
     const nodes = document.nodes.map((node) => {
       const data = node.data;
@@ -156,7 +155,7 @@ export class ProjectStore {
         (resultSetId === data.resultSetId ? data.source : undefined);
       return { ...node, data: { ...settings, resultSetId, source } };
     });
-    return withBoardTableTitles({ ...document, nodes });
+    return { ...document, nodes };
   }
   eventCursor(): number {
     return Number(this.db.query("SELECT COALESCE(MAX(id),0) AS id FROM project_events").rows[0].id);

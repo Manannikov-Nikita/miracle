@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import { createToolNode } from "../src/client/board/canvas-tools";
 import { nativeBoardClipboardTarget } from "../src/client/board/clipboard";
 import { boardDocumentSchema } from "../src/shared/board-schema";
-import { nextBoardTableTitle } from "../src/shared/board-card-heading";
 import { createEmptyVisualTable } from "../src/shared/visual-table";
 import type { ResultSet } from "../src/shared/types";
 import { buildTable, createTableSpec } from "../src/shared/tableModel";
@@ -141,17 +140,18 @@ describe("editable table board contract", () => {
     const b = createToolNode(
       { kind: "table" },
       { x: 400, y: 300 },
-      { id: "b", tableTitle: nextBoardTableTitle([a]) },
+      { id: "b" },
     )!;
     expect(a.data.kind).toBe("table");
-    expect(a.data.title).toBe("Таблица 1");
-    expect(b.data.title).toBe("Таблица 2");
+    expect(a.data.title).toBe("");
+    expect(a.height).toBe(189);
+    expect(b.data.title).toBe("");
     const slideTable = createToolNode(
       { kind: "table" },
       { x: 400, y: 300 },
       { id: "slide-table", slideId: "slide" },
     );
-    expect(slideTable.data.title).toBe("Таблица");
+    expect(slideTable.data.title).toBe("");
     expect(slideTable.height).toBe(187);
     expect(slideTable.position.y + slideTable.height / 2).toBe(300);
     expect(a.position.x + a.width! / 2).toBe(400);

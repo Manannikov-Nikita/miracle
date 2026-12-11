@@ -445,7 +445,7 @@ function ArtifactNode({
   const article = (
     <article
       className={`board-artifact board-artifact-${data.kind}${presentation ? " presentation-artifact" : ""}${selected ? " board-artifact-selected" : ""}${work ? " agent-work-active" : ""}`}
-      aria-label={cardHeading ? nodeLabel : data.title || undefined}
+      aria-label={hasBoardCardHeading(data) ? nodeLabel : data.title || undefined}
       onDoubleClick={data.kind === "note" ? editTextOnDoubleClick : undefined}
       onDoubleClickCapture={tableNode && selected && editable ? fitTableOnDoubleClick : undefined}
       data-canvas-table={tableNode || undefined}
