@@ -126,6 +126,16 @@
 .board-sql-table[data-table-filled-rows] .ag-cell.sql-table-source-cell {
   background-color: transparent;
 }
+/* The cell's 1px editing border already marks keyboard focus. */
+.board-sql-table .ag-cell-inline-editing {
+  --ag-cell-editing-shadow: none;
+  --ag-input-focus-shadow: none;
+}
+.board-sql-table .ag-cell-inline-editing input.ag-input-field-input {
+  outline: none;
+  border-color: transparent;
+  border-radius: 0;
+}
 .board-sql-table[data-table-styled-rows] .ag-cell-inline-editing input {
   color: var(--table-row-color, var(--sql-table-text));
   background: var(--table-cell-background, var(--sql-table-bg));
