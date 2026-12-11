@@ -210,7 +210,7 @@ it("completes a function and its column argument with the keyboard", async () =>
     activeOption()?.id,
   );
   expect(await key("Tab")).toBe(true);
-  expect(expression.value).toBe("SUM([Цена])");
+  expect(expression.value).toBe('SUM("Цена")');
   expect(document.activeElement).toBe(expression);
   expect(list()).toBeNull();
 
@@ -244,7 +244,7 @@ it("requires a valid expression and saves only after its table evaluates", async
   expect(evaluate).not.toHaveBeenCalled();
   expect(host.textContent).toContain("Введите SQL-выражение");
   await fill("Название столбца", "Стоимость");
-  await fill("SQL-выражение столбца", '"Количество" * 10');
+  await fill("SQL-выражение столбца", "[Количество] * 10");
   await fill("Название столбца", "Количество");
   expect(button("Добавить столбец").disabled).toBe(true);
   await act(async () =>
@@ -269,6 +269,28 @@ it("requires a valid expression and saves only after its table evaluates", async
       type: "number",
     }),
   );
+});
+
+it("displays legacy references in quotes without changing the saved formula", async () => {
+  const spec = table();
+  const formula = "[Количество] / 2";
+  spec.columns.push({ id: "half", name: "Половина", type: "number", formula });
+  const onSave = vi.fn();
+  await act(async () =>
+    root.render(
+      createElement(SqlTableColumnEditor, {
+        spec,
+        columnId: "half",
+        anchored: true,
+        expressionOnly: true,
+        onSave,
+        onClose: vi.fn(),
+      }),
+    ),
+  );
+  expect(field("SQL-выражение столбца").value).toBe('"Количество" / 2');
+  expect(spec.columns[1].formula).toBe(formula);
+  expect(onSave).not.toHaveBeenCalled();
 });
 
 it("scopes the apply shortcut to this formula editor and unregisters it when disposed", async () => {
@@ -511,7 +533,7 @@ it("renames references in the validation candidate and preserves an empty manual
   );
   await fill("Название столбца", "Штук");
   await act(async () => button("Сохранить").click());
-  expect(evaluate.mock.calls[0][0].table.columns[1].formula).toContain("Штук");
+  expect(evaluate.mock.calls[0][0].table.columns[1].formula).toBe('"Штук" * 2');
   expect(save).toHaveBeenCalledWith(
     expect.objectContaining({
       id: "quantity",
@@ -699,7 +721,7 @@ it("rewrites an unchanged self reference before validating a renamed formula", a
   );
   await fill("Название столбца", "Штук");
   await act(async () => button("Сохранить").click());
-  expect(evaluate.mock.calls[0][0].table.columns[0].formula).toBe("[Штук] + 1");
+  expect(evaluate.mock.calls[0][0].table.columns[0].formula).toBe('"Штук" + 1');
   expect(document.querySelector('[role="alert"]')?.textContent).toContain(
     "Циклическая",
   );

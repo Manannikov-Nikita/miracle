@@ -56,7 +56,7 @@ describe("SQL formula suggestions", () => {
       aggregate: true,
       description: expect.stringMatching(/всем строкам/),
       inputs: expect.stringContaining("числовой столбец"),
-      example: "SUM([Выручка за день])",
+      example: 'SUM("Выручка за день")',
     });
   });
 
@@ -93,15 +93,37 @@ describe("SQL formula suggestions", () => {
     expect(suggestions("ре|() + 1").items).toEqual([]);
   });
 
-  it("completes multiword Unicode column names and escapes closing brackets", () => {
+  it("inserts double-quoted names even when completing legacy bracket notation", () => {
     expect(insert("=1 + [регион [го|] - 2", "Регион [город]")).toBe(
-      "=1 + [Регион [город]]]| - 2",
+      '=1 + "Регион [город]"| - 2',
     );
-    expect(insert("=выР|", "Выручка за день")).toBe("=[Выручка за день]|");
-    expect(insert('="за де|"', "Выручка за день")).toBe("=[Выручка за день]|");
+    expect(insert("=выР|", "Выручка за день")).toBe('="Выручка за день"|');
+    expect(insert('="за де|"', "Выручка за день")).toBe('="Выручка за день"|');
     expect(insert("=[Регион [город]]|", "Регион [город]")).toBe(
-      "=[Регион [город]]]|",
+      '="Регион [город]"|',
     );
+  });
+
+  it("doubles embedded quotes and leaves the caret after the complete name", () => {
+    const column: VisualTableColumn = {
+      id: "net",
+      name: 'Цена "нетто"',
+      type: "number",
+    };
+    const [formula, cursor] = cursorIn('="Цена ""не|" / 2');
+    const { items } = getSqlFormulaSuggestions(formula, cursor, [column]);
+    const edit = getSqlFormulaSuggestionEdit(formula, cursor, items[0]);
+    const reference = '"Цена ""нетто"""';
+    expect(edit).toEqual({
+      start: 1,
+      end: formula.indexOf(" /"),
+      text: reference,
+      cursor: 1 + reference.length,
+    });
+    expect(parseVisualTableFormula(reference, [column])).toEqual({
+      kind: "column",
+      id: column.id,
+    });
   });
 
   it.each([
@@ -111,6 +133,7 @@ describe("SQL formula suggestions", () => {
     "=NU|LL",
     "=TRUE|",
     "=[Выручка за день]| ",
+    '="Выручка за день"| ',
     "=su|[Выручка за день]",
     "=|[Выручка за день]",
     "=1 |",

@@ -1,5 +1,6 @@
 import type { VisualTableColumn } from "../../shared/visual-table";
 import {
+  formatVisualFormulaColumnReference,
   visualTableAggregateFunctions,
   visualTableScalarFunctions,
 } from "../../shared/visual-table-formula";
@@ -203,10 +204,6 @@ const preferredColumnTypes: Partial<Record<string, VisualTableColumn["type"]>> =
     trim: "text",
     length: "text",
   };
-
-export function formatSqlFormulaColumnReference(name: string) {
-  return `[${name.replaceAll("]", "]]")}]`;
-}
 
 type Token = {
   kind: "name" | "number" | "reference" | "string" | "symbol";
@@ -417,7 +414,7 @@ export function getSqlFormulaSuggestions(
     if (!item.aggregate || !column) return item;
     return {
       ...item,
-      example: `${item.label}(${formatSqlFormulaColumnReference(column.name)})`,
+      example: `${item.label}(${formatVisualFormulaColumnReference(column.name)})`,
     };
   };
   const help = enclosingFunction && exampleFor(enclosingFunction);
@@ -464,7 +461,7 @@ export function getSqlFormulaSuggestionEdit(
   if (!range || !matches(item, range, insideAggregate)) return;
   const { start, end, openParen } = range;
   if (item.kind === "column") {
-    const text = formatSqlFormulaColumnReference(item.label);
+    const text = formatVisualFormulaColumnReference(item.label);
     return { start, end, text, cursor: start + text.length };
   }
   if (openParen) {

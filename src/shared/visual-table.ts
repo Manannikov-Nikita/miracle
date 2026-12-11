@@ -2,7 +2,10 @@ import { z } from "zod";
 import type { Column, ResultSet } from "./types.js";
 import { tableColumnWidths } from "./tableTypes.js";
 import { isNumericColumn } from "./column-types.js";
-import { renameVisualFormulaReferences } from "./visual-table-formula.js";
+import {
+  renameVisualFormulaReferences,
+  visualFormulaLengthLimit,
+} from "./visual-table-formula.js";
 
 export type VisualTableScalar = string | number | boolean | null;
 export interface VisualTableColumn {
@@ -66,7 +69,7 @@ export const VISUAL_TABLE_LIMITS = {
   manualRows: 1000,
   edits: 10000,
   filters: 20,
-  formulaLength: 2000,
+  formulaLength: visualFormulaLengthLimit,
   cellLength: 10000,
   specBytes: 1024 * 1024,
   sourceRows: 50000,

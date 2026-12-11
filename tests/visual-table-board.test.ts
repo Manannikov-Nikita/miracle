@@ -112,7 +112,7 @@ describe("editable table board contract", () => {
       name: "Стоимость",
       width: 1200,
     });
-    expect(updated.columns[1].formula).toContain("Стоимость");
+    expect(updated.columns[1].formula).toBe('"Стоимость" * 2');
     expect(updated.sort).toEqual({ columnId: "double", direction: "desc" });
     const stored = storedVisualTableLayout(updated, changed);
     expect(tableSpecSchema.safeParse(stored).success).toBe(true);
