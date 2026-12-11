@@ -295,6 +295,7 @@ describe("connection form", () => {
       document.body.textContent?.match(/Сохранён/g)?.length,
     ).toBeGreaterThanOrEqual(3);
     await input('input[type="url"]', "https://changed.test:8443");
+    await click('input[name="withoutPassword"]');
     await act(async () => button("Проверить").click());
     expect(fetchMock.mock.calls.at(-1)![0]).toBe("/api/connections/test");
     expect(body()).toMatchObject({
@@ -311,14 +312,15 @@ describe("connection form", () => {
     expect(JSON.stringify(body())).not.toContain("caCert");
     expect(document.body.textContent).toContain("Доступно · 25.1");
     await input('input[type="url"]', "https://another.test:8443");
+    await click('input[name="withoutPassword"]');
     expect(document.body.textContent).not.toContain("Доступно · 25.1");
     await act(async () => button("Сохранить").click());
     expect(fetchMock.mock.calls.at(-1)![0]).toBe("/api/connections/ch");
     expect(body().clickhouse.tls).toEqual({ certificateAuth: false });
-    expect(body().password).toBeUndefined();
+    expect(body().password).toBe("");
   });
   it("blocks HTTP with existing TLS material until the user explicitly removes it", async () => {
-    await click('.connection-checkbox input[type="checkbox"]');
+    await click('.connection-options .connection-checkbox input[type="checkbox"]');
     expect(
       (document.querySelector('input[type="url"]') as HTMLInputElement).value,
     ).toBe("http://warehouse.test:8123");
@@ -326,6 +328,7 @@ describe("connection form", () => {
     expect(fetchMock).not.toHaveBeenCalled();
     expect(document.body.textContent).toContain("Сертификаты требуют HTTPS");
     await act(async () => button("Удалить все сертификаты").click());
+    await click('input[name="withoutPassword"]');
     await act(async () => button("Проверить").click());
     expect(body().clickhouse.tls).toBeNull();
   });

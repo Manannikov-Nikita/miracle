@@ -20,6 +20,7 @@ import type { Connection, ConnectionInput } from "../../shared/types";
 import QueryExportSettingsForm from "./QueryExportSettings";
 import { DEFAULT_EXPORT_FOLDER } from "../../shared/query-exports";
 import { LOCAL_DUCKDB_ID } from "../../shared/local-duckdb";
+import { sameSqlPasswordRecipient } from "../../shared/sql-password";
 import { parseTrinoJdbcUrl } from "../../shared/trino-url";
 import { api, json } from "../api";
 import { describeError } from "../error-message";
@@ -38,7 +39,6 @@ const blank: ConnectionInput = {
   engine: "clickhouse",
   url: "http://localhost:8123",
   username: "",
-  password: "",
   database: "",
 };
 type TestStatus = { ok: true; message: string } | { ok: false; error: unknown };
@@ -166,22 +166,38 @@ export default function Connections({
     setJdbcUrl("");
     setJdbcError(undefined);
   }
+  const recipientChanged =
+    !!editing?.hasPassword && !sameSqlPasswordRecipient(editing, form, editing.url);
+  const needsPasswordChoice = recipientChanged && form.password === undefined;
+  const passwordDisabled =
+    (editing?.hasPassword && form.password === "") || !!form.clickhouse?.tls?.certificateAuth;
+  const passwordHint =
+    "Введите пароль для нового адреса или пользователя либо выберите «Без пароля».";
+
+  function changeRecipient(patch: Partial<ConnectionInput>) {
+    setPasswordVisible(false);
+    setForm((current) => {
+      const next = { ...current, ...patch };
+      if (!sameSqlPasswordRecipient(current, next, editing?.url))
+        next.password = patch.password;
+      return next;
+    });
+  }
+
   function importJdbc() {
     try {
       const imported = parseTrinoJdbcUrl(jdbcUrl);
-      setForm((current) => ({
-        ...current,
+      changeRecipient({
         url: imported.url,
-        username: imported.username ?? current.username,
-        password: imported.password ?? current.password,
+        username: imported.username ?? form.username,
+        ...(imported.password !== undefined ? { password: imported.password } : {}),
         catalog: imported.catalog ?? "",
         schema: imported.schema ?? "",
         trino: {
-          ...current.trino,
+          ...form.trino,
           externalAuthentication: imported.externalAuthentication,
         },
-      }));
-      setPasswordVisible(false);
+      });
       setJdbcUrl("");
       setJdbcError(undefined);
     } catch (error) {
@@ -189,9 +205,10 @@ export default function Connections({
     }
   }
   function validate() {
-    return form.engine === "clickhouse"
+    const optionsError = form.engine === "clickhouse"
       ? clickhouseSettingsError || clickhouseFormError(form.url, form.clickhouse, editing?.clickhouse)
       : trinoFormError(form.url, form.trino, editing?.trino);
+    return optionsError || (needsPasswordChoice ? passwordHint : undefined);
   }
   function resetExpiredLogin(error: unknown) {
     if (
@@ -217,7 +234,6 @@ export default function Connections({
           method: "POST",
           body: json({
             ...form,
-            password: form.password || undefined,
             id: editing?.id,
             authSessionId: login.authSessionId,
           }),
@@ -248,7 +264,6 @@ export default function Connections({
     try {
       const body = {
         ...form,
-        password: form.password || undefined,
         authSessionId: login.authSessionId,
       };
       await api(`/api/connections${editing ? "/" + editing.id : ""}`, {
@@ -348,8 +363,7 @@ export default function Connections({
                 onClick={() => {
                   setJupyterForm(false);
                   if (engine !== form.engine)
-                    setForm((f) => ({
-                      ...f,
+                    changeRecipient({
                       engine,
                       clickhouse: undefined,
                       trino: undefined,
@@ -357,7 +371,7 @@ export default function Connections({
                         engine === "clickhouse"
                           ? "http://localhost:8123"
                           : "http://localhost:8080",
-                    }));
+                    });
                 }}
                 disabled={formPending || readingCertificate}
               >
@@ -470,9 +484,7 @@ export default function Connections({
                   required
                   type="url"
                   value={form.url}
-                  onChange={(e) =>
-                    setForm((f) => ({ ...f, url: e.target.value }))
-                  }
+                  onChange={(e) => changeRecipient({ url: e.target.value })}
                   placeholder={
                     form.engine === "clickhouse"
                       ? "https://clickhouse.company.ru:8443"
@@ -503,9 +515,7 @@ export default function Connections({
                     }
                     autoComplete="off"
                     value={form.username}
-                    onChange={(e) =>
-                      setForm((f) => ({ ...f, username: e.target.value }))
-                    }
+                    onChange={(e) => changeRecipient({ username: e.target.value })}
                     placeholder="readonly"
                   />
                 </label>
@@ -515,17 +525,15 @@ export default function Connections({
                     <input
                       id={passwordId}
                       type={passwordVisible ? "text" : "password"}
-                      disabled={
-                        form.engine === "clickhouse" &&
-                        Boolean(form.clickhouse?.tls?.certificateAuth)
-                      }
+                      disabled={passwordDisabled}
+                      aria-describedby={needsPasswordChoice ? passwordId + "-hint" : undefined}
                       autoComplete="new-password"
                       value={form.password || ""}
                       onChange={(e) =>
-                        setForm((f) => ({ ...f, password: e.target.value }))
+                        setForm((f) => ({ ...f, password: e.target.value || undefined }))
                       }
                       placeholder={
-                        editing?.hasPassword
+                        editing?.hasPassword && !recipientChanged && form.password !== ""
                           ? "Сохранён · оставьте пустым"
                           : "Пароль подключения"
                       }
@@ -540,10 +548,7 @@ export default function Connections({
                         passwordVisible ? "Скрыть пароль" : "Показать пароль"
                       }
                       aria-pressed={passwordVisible}
-                      disabled={
-                        form.engine === "clickhouse" &&
-                        !!form.clickhouse?.tls?.certificateAuth
-                      }
+                      disabled={passwordDisabled}
                       onClick={() => setPasswordVisible((visible) => !visible)}
                     >
                       {passwordVisible ? (
@@ -553,6 +558,25 @@ export default function Connections({
                       )}
                     </button>
                   </div>
+                  {editing?.hasPassword && (
+                    <label className="connection-checkbox">
+                      <input
+                        type="checkbox"
+                        name="withoutPassword"
+                        checked={form.password === ""}
+                        onChange={(e) => {
+                          const password = e.target.checked ? "" : undefined;
+                          setForm((current) => ({ ...current, password }));
+                        }}
+                      />
+                      {recipientChanged ? "Без пароля" : "Удалить сохранённый пароль"}
+                    </label>
+                  )}
+                  {needsPasswordChoice && (
+                    <small id={passwordId + "-hint"} className="muted">
+                      {passwordHint}
+                    </small>
+                  )}
                 </div>
               </div>
               {form.engine === "clickhouse" ? (
@@ -690,9 +714,7 @@ export default function Connections({
                   onSettingsError={setClickhouseSettingsError}
                   disabled={busy || draftTesting}
                   onPendingChange={setReadingCertificate}
-                  onUrlChange={(url) =>
-                    setForm((current) => ({ ...current, url }))
-                  }
+                  onUrlChange={(url) => changeRecipient({ url })}
                   onChange={(clickhouse) =>
                     setForm((current) => ({ ...current, clickhouse }))
                   }
@@ -705,9 +727,7 @@ export default function Connections({
                   saved={editing?.trino}
                   disabled={busy || draftTesting}
                   onPendingChange={setReadingCertificate}
-                  onUrlChange={(url) =>
-                    setForm((current) => ({ ...current, url }))
-                  }
+                  onUrlChange={(url) => changeRecipient({ url })}
                   onChange={(trino) =>
                     setForm((current) => ({ ...current, trino }))
                   }

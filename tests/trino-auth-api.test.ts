@@ -231,6 +231,7 @@ it("invalidates rejected tokens and changed settings while preserving other save
     (
       await request("PATCH", `/api/connections/${a}`, {
         username: "different-user",
+        password: "",
       })
     ).statusCode,
   ).toBe(200);
@@ -411,6 +412,7 @@ it("keeps a login made with new settings when saving that same connection edit",
     ...input(),
     id,
     username: "new-user",
+    password: "",
   });
   const authSessionId = start.json().id;
   await request("POST", `/api/connections/auth/${authSessionId}/poll`);
@@ -421,6 +423,7 @@ it("keeps a login made with new settings when saving that same connection edit",
   ).toBe("authenticated");
   const saved = await request("PATCH", `/api/connections/${id}`, {
     username: "new-user",
+    password: "",
     authSessionId,
   });
   expect(saved.statusCode, saved.body).toBe(200);

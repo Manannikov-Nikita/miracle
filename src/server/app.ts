@@ -1,3 +1,4 @@
+import { sameSqlPasswordRecipient } from "../shared/sql-password.js";
 import { localDuckDBConnection, localTableForPath } from "./local-duckdb.js";
 import { CHART_POINT_LIMIT } from "../shared/chart-appearance.js";
 import { registerJupyterProfiles } from "./jupyter-profiles.js";
@@ -599,10 +600,10 @@ export async function buildApp(
       const saved = db.query("SELECT * FROM connections ORDER BY created_at").rows.map(connectionDto);
       return [...saved, { ...localDuckDBConnection, exportFolder: getQueryExportSettings(db).exportFolder }];
     });
-    function validateConnection(input: unknown): EngineConnection {
+    function validateConnection(input: unknown, savedUrl?: string): EngineConnection {
       const b = connectionSchema.parse(input);
       try {
-        b.url = validateConnectionUrl(b.url);
+        b.url = validateConnectionUrl(b.url, savedUrl);
         validateClickHouseConnection(b);
         validateTrinoConnection(b);
       } catch (e: any) {
@@ -620,19 +621,31 @@ export async function buildApp(
       old: EngineConnection,
       patch: z.infer<ReturnType<typeof connectionSchema.partial>>,
     ) {
-      // Public DTO flags never participate in merging: only decrypted saved options do.
-      return validateConnection({
-        name: patch.name ?? old.name,
+      const recipient = {
         engine: patch.engine ?? old.engine,
         url: patch.url ?? old.url,
         username: patch.username ?? old.username,
-        password: patch.password ?? old.password,
+      };
+      // Public DTO flags never participate in merging: only decrypted saved options do.
+      const merged = validateConnection({
+        ...recipient,
+        name: patch.name ?? old.name,
+        password: patch.password,
         database: patch.database ?? old.database,
         catalog: patch.catalog ?? old.catalog,
         schema: patch.schema ?? old.schema,
         clickhouse: mergeClickHouseOptions(old.clickhouse, patch.clickhouse),
         trino: mergeTrinoOptions(old.trino, patch.trino),
-      });
+      }, old.url);
+      if (patch.password === undefined && old.password) {
+        if (!sameSqlPasswordRecipient(old, recipient, old.url))
+          throw new ConnectionDiagnosticError(
+            "Для нового подключения введите пароль или выберите вход без пароля.",
+            "CONNECTION_PASSWORD_REQUIRED",
+          );
+        merged.password = old.password;
+      }
+      return merged;
     }
     const encryptedOptions = (c: EngineConnection) =>
       c.clickhouse ? box.encrypt(JSON.stringify(c.clickhouse)) : null;

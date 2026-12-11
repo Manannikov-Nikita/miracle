@@ -1,3 +1,4 @@
+import { normalizedSqlUrl } from "../shared/sql-password.js";
 import { requireSecureSqlTransport } from "./tlsTrust.js";
 import type { SnapshotFile } from "./snapshot-tables.js";
 import { clickhouseRequest } from "./clickhouseTransport.js";
@@ -76,7 +77,7 @@ export function validateNextUri(uri: string, base: string) {
     throw new Error("Trino returned an unsafe continuation URI");
   return u.href;
 }
-export function validateConnectionUrl(value: string) {
+export function validateConnectionUrl(value: string, savedUrl?: string) {
   let u: URL;
   try {
     u = new URL(value);
@@ -100,7 +101,7 @@ export function validateConnectionUrl(value: string) {
       "url: URL должен быть http(s), без пароля и параметров",
     );
   requireSecureSqlTransport(u);
-  return u.href.replace(/\/$/, "");
+  return normalizedSqlUrl(u, savedUrl);
 }
 async function checked(res: TrinoResponse, connection: EngineConnection) {
   if (!res.ok) {

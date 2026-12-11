@@ -189,6 +189,7 @@ it("rejects reserved settings and invalid secrets safely, supports explicit TLS 
   }
   const cleared = await request("PATCH", "/api/connections/" + id, {
     url: "http://localhost:8123",
+    password: "",
     clickhouse: {
       tls: {
         caCert: null,

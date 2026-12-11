@@ -1,6 +1,6 @@
 {
   "name": "miracle",
-  "version": "0.21.0",
+  "version": "0.21.1",
   "private": true,
   "type": "module",
   "engines": {
@@ -71,6 +71,7 @@
     "concurrently": "^9.2.1",
     "d3-scale": "^4.0.3",
     "d3-shape": "^3.2.1",
+    "dompurify": "3.5.0",
     "hast-util-from-html-isomorphic": "^2.0.0",
     "highlight.js": "11.11.1",
     "jsdom": "^29.1.1",
@@ -89,7 +90,7 @@
     "remark-math": "^6.0.0",
     "remark-parse": "^11.0.0",
     "sql-formatter": "^15.9.0",
-    "tar": "7.5.22",
+    "tar": "8.0.2",
     "thinking-orbs": "0.3.2",
     "tsx": "^4.20.6",
     "typescript": "^5.9.3",
@@ -99,9 +100,15 @@
     "vitest": "^4.1.12"
   },
   "overrides": {
-    "dompurify": "3.4.17",
+    "dompurify": "$dompurify",
     "@fastify/static": {
-      "glob": "14.0.3"
+      "glob": {
+        ".": "14.0.6",
+        "minimatch": "11.0.10"
+      }
+    },
+    "micromark-extension-math": {
+      "katex": "$katex"
     }
   },
   "license": "Apache-2.0"

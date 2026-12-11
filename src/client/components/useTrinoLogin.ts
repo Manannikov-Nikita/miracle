@@ -94,7 +94,6 @@ export function useTrinoLogin(
         method: "POST",
         body: json({
           ...form,
-          password: form.password || undefined,
           id: connectionId,
         }),
       });
