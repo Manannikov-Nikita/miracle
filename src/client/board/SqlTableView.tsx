@@ -986,6 +986,7 @@ export default function SqlTableView(props: Props) {
   const presentationStyle = presentationBackground
     ? ({
         "--sql-table-bg": presentationBackground,
+        "--board-control": "var(--sql-table-bg)",
         "--sql-table-text": "var(--board-text)",
         "--sql-table-raised": "var(--board-raised)",
         "--sql-table-border": "var(--board-border)",
