@@ -89,6 +89,57 @@ describe("SQL files and dialect formatting", () => {
     },
   );
 
+  it("counts indentation when wrapping arithmetic at SQL token boundaries", () => {
+    const sql =
+      "select gross_sales + handling_fees + shipping - campaign_discount as net_sales from sales";
+    const options = { maxLineLength: 40, indent: 8 } as const;
+    const original = formatSql(sql, "trino", { indent: 8 });
+    expect(formatSql(sql, "trino", { ...options, maxLineLength: 0 })).toBe(
+      original,
+    );
+    const result = formatSql(sql, "trino", options);
+    expect(result).not.toBe(original);
+    expect(result.split("\n").every((line) => line.length <= 40)).toBe(true);
+    expect(result.replace(/\s+/g, " ")).toBe(original.replace(/\s+/g, " "));
+    expect(formatSql(result, "trino", options)).toBe(result);
+  });
+
+  it("moves only CTE parentheses, including nested WITH and sibling queries", () => {
+    const sql =
+      "with daily as (with raw_sales as (select id from sales) select id from raw_sales), " +
+      "totals as (select id from daily) select id, 'AS (SELECT 1)' from totals window w as (partition by id)";
+    const original = formatSql(sql, "trino");
+    expect(formatSql(sql, "trino", { cteParentheses: "sameLine" })).toBe(
+      original,
+    );
+    const options = { cteParentheses: "newLine" } as const;
+    const result = formatSql(sql, "trino", options);
+    const ctes = /^([ \t]+)(daily|raw_sales|totals) AS \(/gm;
+    expect(original.match(ctes)).toHaveLength(3);
+    expect(result).toBe(original.replace(ctes, "$1$2 AS\n$1("));
+    expect(formatSql(result, "trino", options)).toBe(result);
+  });
+
+  it("keeps long literals, quoted names, comments and parameters intact", () => {
+    const literal =
+      "'keep this AS (SELECT value FROM source) as a single string'";
+    const name = '"column with a very long name containing spaces"';
+    const comment = "/* keep this AS (SELECT value FROM source) unchanged */";
+    const result = formatSql(
+      `select ${literal}, ${name}, {{report_day}}, {lookup:Map(String, String)} ${comment}`,
+      "clickhouse",
+      { maxLineLength: 40, cteParentheses: "newLine", alignAliases: false },
+    );
+    for (const token of [
+      literal,
+      name,
+      comment,
+      "{{report_day}}",
+      "{lookup:Map(String, String)}",
+    ])
+      expect(result).toContain(token);
+  });
+
   describe.each(["clickhouse", "trino"] as const)(
     "%s alias alignment",
     (engine) => {

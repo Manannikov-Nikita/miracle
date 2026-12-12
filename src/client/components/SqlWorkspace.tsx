@@ -817,7 +817,8 @@ function SqlColumn({
     updateExecutableSql();
   }, [active.id, active.sql, connection?.engine]);
   const preferredAlias = useDateAlias();
-  const formatPreferences = useSqlFormatPreferences();
+  const formatEngine = connection?.engine ?? "clickhouse";
+  const { settings: formatPreferences } = useSqlFormatPreferences(formatEngine);
   const dateAlias = resolveSqlDateAlias(executionSql, connection?.engine, preferredAlias, active.dateRange?.alias);
   const dateMode = hasDatePlaceholder(executionSql, connection?.engine, dateAlias);
 
@@ -913,10 +914,7 @@ function SqlColumn({
     if (!editor || !model) return;
     try {
       const source = model.getValue();
-      const engine =
-        p.connections.find((c) => c.id === activeRef.current.connectionId)
-          ?.engine || "clickhouse";
-      const formatted = formatSql(source, engine, formatPreferences);
+      const formatted = formatSql(source, formatEngine, formatPreferences);
       if (formatted !== source) {
         editor.pushUndoStop();
         editor.executeEdits("miracle.format", [

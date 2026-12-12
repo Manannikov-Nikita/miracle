@@ -1,41 +1,127 @@
+.sql-format-settings {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
 .sql-format-heading {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
 }
 
+.sql-format-scopes {
+  display: flex;
+  padding: 3px;
+  gap: 3px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+.sql-format-scopes button {
+  flex: 1;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  padding: 5px 6px;
+  font-size: 12px;
+}
+
+.sql-format-scopes button:hover {
+  background: var(--hover);
+}
+
+.sql-format-scopes button[aria-pressed="true"] {
+  background: var(--surface-raised);
+  color: var(--accent);
+  font-weight: 600;
+}
+
 .sql-format-layout {
   display: grid;
-  grid-template-columns: minmax(192px, 2fr) minmax(0, 3fr);
-  gap: 24px;
+  grid-template-columns: minmax(210px, 2fr) minmax(0, 3fr);
+  gap: 20px;
 }
 
 .sql-format-controls,
 .sql-format-choice {
   display: grid;
   align-content: start;
-  gap: 15px;
+  gap: 7px;
   min-width: 0;
 }
 
 .sql-format-choice {
-  gap: 6px;
-  color: var(--muted);
+  gap: 3px;
   font-size: 12px;
 }
 
-.sql-format-align {
+.sql-format-label,
+.sql-format-width {
   display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 3px;
+  min-height: 16px;
+}
+
+.sql-format-label:has(.sql-format-inherit) label {
+  color: var(--accent);
+}
+
+.sql-format-inherit {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  font-size: 11px;
+  color: var(--accent);
+}
+
+.sql-format-inherit:hover {
+  text-decoration: underline;
+}
+
+.sql-format-choice .select-trigger,
+.sql-format-choice input[type="number"] {
+  min-height: 28px;
+  height: 28px;
+  padding: 3px 9px;
+  font-size: 12px;
+  border-radius: 6px;
+}
+
+.sql-format-width input {
+  flex: 1;
+  min-width: 66px;
+  width: 0;
+}
+
+.sql-format-width span {
+  color: var(--text-quiet);
+  margin-left: 6px;
+  font-size: 11px;
+}
+
+.sql-format-width:has(input:invalid) span {
+  color: var(--danger);
+}
+
+.sql-format-align {
   flex-direction: row;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   cursor: pointer;
-  font-size: 13px;
 }
 
 .sql-format-align input {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
   margin: 0;
   accent-color: var(--accent);
   cursor: pointer;
@@ -52,21 +138,18 @@
 
 .sql-format-preview-heading {
   display: flex;
-  align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 8px 12px;
+  padding: 7px 12px;
   border-bottom: 1px solid var(--border);
   color: var(--muted);
   font-size: 12px;
 }
 
-.sql-format-preview-heading .select-trigger {
-  width: 120px;
-  max-width: 100%;
-  min-height: 26px;
-  font-size: 12px;
+.sql-format-preview-heading span + span {
+  color: var(--text-quiet);
+  font-size: 11px;
 }
 
 .sql-format-preview .agent-sql-preview {
@@ -75,21 +158,31 @@
 }
 
 .sql-format-preview .agent-sql-preview pre {
-  padding: 12px 14px;
-  max-height: none;
+  padding: 8px 12px;
+  max-height: 365px;
   white-space: pre;
-  font-size: 12px;
-  line-height: 1.5;
+  font-size: 11.5px;
+  line-height: 15px;
   tab-size: 4;
 }
 
+.sql-format-preview:has(.color-settings-note) .agent-sql-preview pre {
+  max-height: 346px;
+}
+
 .sql-format-preview .color-settings-note {
-  padding: 0 14px 12px;
+  padding: 2px 12px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
 }
 
 @media (max-width: 760px) {
   .sql-format-layout {
     grid-template-columns: minmax(0, 1fr);
     gap: 16px;
+  }
+  .sql-format-scopes {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

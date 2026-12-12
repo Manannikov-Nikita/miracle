@@ -2,6 +2,7 @@ import { clickhouse, format } from "sql-formatter";
 import { DATE_ALIAS_PATTERN } from "../shared/date-batch";
 import type { Engine } from "../shared/types";
 import { sqlSelectAliasOffsets } from "./sql-completion-context";
+import { layoutSqlLines } from "./sql-format-layout";
 import {
   defaultSqlFormat,
   type SqlFormatPreferences,
@@ -29,6 +30,9 @@ export function formatSql(
     functionCase: engine === "clickhouse" ? "preserve" : options.functionCase,
     logicalOperatorNewline: options.logicalOperatorNewline,
     linesBetweenQueries: options.linesBetweenQueries,
+    ...(options.maxLineLength
+      ? { expressionWidth: options.maxLineLength }
+      : {}),
     paramTypes: {
       custom:
         engine === "clickhouse"
@@ -36,7 +40,13 @@ export function formatSql(
           : [dateParameter],
     },
   });
-  if (!options.alignAliases) return formatted;
+  const aligned = options.alignAliases
+    ? alignSelectAliases(formatted, engine, options.maxLineLength)
+    : formatted;
+  return layoutSqlLines(aligned, engine, options);
+}
+
+function alignSelectAliases(formatted: string, engine: Engine, margin: number) {
   const edits: { start: number; end: number; spaces: string }[] = [];
   for (const offsets of sqlSelectAliasOffsets(formatted, engine)) {
     const columns = offsets.flatMap((end) => {
@@ -51,6 +61,17 @@ export function formatSql(
       (max, { width }) => Math.max(max, width + 1),
       0,
     );
+    // Avoid adding alignment padding that would force an alias onto a new line.
+    if (
+      margin &&
+      columns.some(({ end }) => {
+        const newline = formatted.indexOf("\n", end);
+        return (
+          column + (newline < 0 ? formatted.length : newline) - end > margin
+        );
+      })
+    )
+      continue;
     for (const { start, end, width } of columns)
       edits.push({ start, end, spaces: " ".repeat(column - width) });
   }
