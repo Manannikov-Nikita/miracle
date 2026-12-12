@@ -41,14 +41,21 @@ type Break = { start: number; end: number; preferred: boolean };
 const operator = /^[+\-*/%=<>|&]$/;
 const displayWidth = (text: string) => text.replace(/\t/g, "    ").length;
 
+// Keep complete tab stops before spaces when the SQL keyword starts between stops.
+function indentation(columns: number, unit: string) {
+  if (unit !== "\t") return " ".repeat(columns);
+  return "\t".repeat(Math.floor(columns / 4)) + " ".repeat(columns % 4);
+}
+
 // Only replace existing whitespace between tokens. Long individual tokens
 // (including quoted strings and comments) may exceed the requested margin.
 function wrapLine(line: string, gaps: Break[], width: number, unit: string) {
   if (!width || !gaps.length || displayWidth(line) <= width) return line;
   const indent = line.match(/^[ \t]*/)?.[0] ?? "";
   if (displayWidth(indent) >= width) return line;
+  const hangingWidth = displayWidth(indent) + displayWidth(unit);
   const hanging =
-    displayWidth(indent + unit) <= width / 2 ? indent + unit : indent;
+    hangingWidth <= width / 2 ? indentation(hangingWidth, unit) : indent;
   const parts: string[] = [];
   let start = 0,
     index = 0;
@@ -87,14 +94,32 @@ export function layoutSqlLines(
   const ctes = adjustCte ? cteOpenings(tokens) : undefined;
   const unit = options.indent === "tab" ? "\t" : " ".repeat(options.indent);
   const output: string[] = [];
+  // Each joined CTE has its own absolute shift from the formatter's indentation.
+  const anchors: { depth: number; shift: number }[] = [];
   let joinNext = false;
   let offset = 0,
     index = 0,
     braces = 0;
-  for (const line of sql.split("\n")) {
+  for (const source of sql.split("\n")) {
     const afterCteOpening = joinNext;
     joinNext = false;
-    const end = offset + line.length;
+    const end = offset + source.length;
+    const first = tokens[index];
+    const originalIndent = source.match(/^[ \t]*/)?.[0] ?? "";
+    let indent = originalIndent;
+    // Only reindent leading SQL tokens, never the contents of multiline literals.
+    if (first?.start === offset + originalIndent.length) {
+      while (anchors.length && anchors[anchors.length - 1].depth > first.depth)
+        anchors.pop();
+      const shift = anchors.at(-1)?.shift;
+      if (shift)
+        indent = indentation(
+          Math.max(0, displayWidth(originalIndent) + shift),
+          unit,
+        );
+    }
+    const line = indent + source.slice(originalIndent.length);
+    const origin = offset + originalIndent.length - indent.length;
     const gaps: Break[] = [];
     let cteBreak: Break | undefined;
     while (index < tokens.length && tokens[index].start < end) {
@@ -121,8 +146,8 @@ export function layoutSqlLines(
         continue;
       if (!/^[ \t]+$/.test(sql.slice(previous.end, current.start))) continue;
       const gap = {
-        start: previous.end - offset,
-        end: current.start - offset,
+        start: previous.end - origin,
+        end: current.start - origin,
         preferred:
           previous.text === "," ||
           operator.test(current.text) ||
@@ -134,7 +159,6 @@ export function layoutSqlLines(
     offset = end + 1;
     let rendered = wrapLine(line.slice(0, cteBreak?.start), gaps, width, unit);
     if (cteBreak) {
-      const indent = line.match(/^[ \t]*/)?.[0] ?? "";
       rendered += "\n" + indent + line.slice(cteBreak.end);
     }
     if (afterCteOpening) {
@@ -143,6 +167,10 @@ export function layoutSqlLines(
       const opening = previous.slice(previous.lastIndexOf("\n") + 1);
       const body = rendered.trimStart();
       if (!width || displayWidth(opening + body.split("\n", 1)[0]) <= width) {
+        anchors.push({
+          depth: first.depth,
+          shift: displayWidth(opening) - displayWidth(originalIndent),
+        });
         output[output.length - 1] += body;
         continue;
       }

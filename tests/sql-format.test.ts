@@ -112,11 +112,14 @@ describe("SQL files and dialect formatting", () => {
       const header = "    report_rows AS (SELECT";
       const exact = { cteBody: "fit", maxLineLength: header.length } as const;
       const result = formatSql(sql, engine, exact);
-      expect(result).toContain(header + "\n            id");
+      const base = " ".repeat(header.indexOf("SELECT"));
+      expect(result).toContain(`${header}\n${base}    id\n${base}FROM\n`);
       expect(formatSql(result, engine, exact)).toBe(result);
       expect(
         formatSql(sql, engine, { ...exact, maxLineLength: header.length - 1 }),
-      ).toContain("    report_rows AS (\n        SELECT\n");
+      ).toContain(
+        "    report_rows AS (\n        SELECT\n            id\n        FROM\n",
+      );
     },
   );
 
@@ -125,7 +128,7 @@ describe("SQL files and dialect formatting", () => {
       "with report_rows as (select id from sales) select * from report_rows";
     const separate = { cteParentheses: "newLine", maxLineLength: 20 } as const;
     expect(formatSql(sql, "trino", separate)).toContain(
-      "report_rows AS\n    (SELECT\n",
+      "report_rows AS\n    (SELECT\n         id\n     FROM\n",
     );
     expect(
       formatSql(sql, "trino", { ...separate, cteBody: "newLine" }),
@@ -133,6 +136,42 @@ describe("SQL files and dialect formatting", () => {
     expect(formatSql(sql, "trino", { cteBody: "newLine" })).toContain(
       "report_rows AS (\n        SELECT\n",
     );
+  });
+
+  it.each([2, 4, "tab"] as const)(
+    "aligns CTE clauses under SELECT with indent %s",
+    (indent) => {
+      const sql =
+        "with daily as (select region, price * qty + tax as amount from sales " +
+        "where day = {{date}} and qty > 0) select * from daily";
+      const result = formatSql(sql, "trino", { indent });
+      const lines = result.replace(/\t/g, "    ").split("\n");
+      expect(lines[1]).toMatch(/daily AS \(SELECT$/);
+      const base = " ".repeat(lines[1].indexOf("SELECT"));
+      const unit = " ".repeat(indent === "tab" ? 4 : indent);
+      const field = base + unit;
+      expect(lines.slice(2, 9)).toEqual([
+        field + "region,",
+        field + "price * qty + tax AS amount",
+        base + "FROM",
+        field + "sales",
+        base + "WHERE",
+        field + "day = {{date}}",
+        field + "AND qty > 0",
+      ]);
+      expect(lines[9]).toBe(unit + ")");
+      expect(lines[10]).toBe("SELECT");
+    },
+  );
+
+  it("preserves multiline literals while shifting the surrounding CTE", () => {
+    const literal = "'first\n  ) FROM text\n    last'";
+    const result = formatSql(
+      `with daily as (select ${literal} from sales) select * from daily`,
+      "trino",
+    );
+    const base = " ".repeat("    daily AS (".length);
+    expect(result).toContain(`${literal}\n${base}FROM\n`);
   });
 
   it("does not join a comment between the opening parenthesis and SELECT", () => {
@@ -143,7 +182,7 @@ describe("SQL files and dialect formatting", () => {
     expect(result).toMatch(/-- keep this line\n +SELECT/);
   });
 
-  it("moves only CTE parentheses, including nested WITH and sibling queries", () => {
+  it("scopes the alignment of nested and sibling CTEs to their own bodies", () => {
     const sql =
       "with daily as (with raw_sales as (select id from sales) select id from raw_sales), " +
       "totals as (select id from daily) select id, 'AS (SELECT 1)' from totals window w as (partition by id)";
@@ -156,9 +195,26 @@ describe("SQL files and dialect formatting", () => {
     );
     const options = { cteParentheses: "newLine" } as const;
     const result = formatSql(sql, "trino", options);
-    const ctes = /^([ \t]+)(daily|raw_sales|totals) AS \(/gm;
-    expect(original.match(ctes)).toHaveLength(3);
-    expect(result).toBe(original.replace(ctes, "$1$2 AS\n$1("));
+    expect(result.match(/(?:daily|raw_sales|totals) AS\n +\(/g)).toHaveLength(3);
+    for (const formatted of [original, result]) {
+      const lines = formatted.split("\n");
+      const nested = lines.find((line) => line.endsWith("(WITH"))!;
+      const withColumn = nested.indexOf("WITH");
+      const selects = lines.filter((line) => line.endsWith("(SELECT"));
+      const from = lines.filter((line) => line.trim() === "FROM");
+      expect(from.map((line) => line.indexOf("FROM"))).toEqual([
+        selects[0].indexOf("SELECT"),
+        withColumn,
+        selects[1].indexOf("SELECT"),
+        0,
+      ]);
+      expect(formatted).toContain(`\n${" ".repeat(withColumn + 4)}raw_sales AS`);
+      expect(formatted).toContain("\n    totals AS");
+      expect(formatted).toContain("'AS (SELECT 1)'");
+    }
+    expect(result.slice(result.lastIndexOf("\nSELECT"))).toBe(
+      original.slice(original.lastIndexOf("\nSELECT")),
+    );
     expect(formatSql(result, "trino", options)).toBe(result);
   });
 
@@ -211,9 +267,10 @@ describe("SQL files and dialect formatting", () => {
           "with sales as (select id as item, sum(amount) as total from orders group by id) select item as identifier, total * 2 as doubled from sales as src",
           engine,
         );
-        expect(result).toContain("    sales AS (");
-        expect(result).toContain("            id          AS item,");
-        expect(result).toContain(`            ${call("sum")}(amount) AS total`);
+        const base = " ".repeat("    sales AS (".length);
+        expect(result).toContain(`\n${base}    id          AS item,`);
+        expect(result).toContain(`\n${base}    ${call("sum")}(amount) AS total`);
+        expect(result).toContain(`\n${base}GROUP BY\n${base}    id\n`);
         expect(result).toContain("    item      AS identifier,");
         expect(result).toContain("    total * 2 AS doubled");
         expect(result).toContain("    sales AS src");
