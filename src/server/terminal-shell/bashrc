@@ -1,6 +1,8 @@
-_miracle_prompt_id=$MIRACLE_PROMPT_ID
-unset MIRACLE_PROMPT_ID
 [[ ! -r ~/.bashrc ]] || builtin source ~/.bashrc
-builtin source "${BASH_SOURCE[0]%/*}/prompt.sh"
-# Keep existing hooks (including subsequent entries in a PROMPT_COMMAND array).
-PROMPT_COMMAND='_miracle_prompt'$'\n'"${PROMPT_COMMAND-}"
+
+# Use Readline's normal completion display, without requiring a second Tab.
+bind 'set show-all-if-ambiguous on'
+for _miracle_cmd in cd pushd; do
+  complete -p "$_miracle_cmd" &>/dev/null || complete -o filenames -d "$_miracle_cmd"
+done
+unset _miracle_cmd

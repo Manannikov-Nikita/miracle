@@ -1,5 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { Folder, Terminal as CommandIcon } from "@phosphor-icons/react";
+import { useEffect, useRef, useState } from "react";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import {
@@ -9,10 +8,6 @@ import {
 import { api } from "../api";
 import { useAppearance } from "../appearance";
 import { completionFont } from "../editor-completion-theme";
-import {
-  attachTerminalCompletion,
-  type TerminalMenu,
-} from "./terminal-completion";
 import "@xterm/xterm/css/xterm.css";
 import "./terminal.css";
 
@@ -55,21 +50,6 @@ export default function ProjectTerminal({ active }: { active: boolean }) {
   const [generation, setGeneration] = useState(0);
   const [status, setStatus] = useState("");
   const [ended, setEnded] = useState(false);
-  const [menu, setMenu] = useState<TerminalMenu>();
-  const listId = useId();
-
-  useLayoutEffect(() => {
-    const textarea = terminal.current?.textarea;
-    if (!textarea || !menu) return;
-    const id = listId + "-" + menu.selected;
-    textarea.setAttribute("aria-controls", listId);
-    textarea.setAttribute("aria-activedescendant", id);
-    document.getElementById(id)?.scrollIntoView({ block: "nearest" });
-    return () => {
-      textarea.removeAttribute("aria-controls");
-      textarea.removeAttribute("aria-activedescendant");
-    };
-  }, [menu, listId]);
 
   useEffect(() => {
     const element = host.current!;
@@ -100,7 +80,6 @@ export default function ProjectTerminal({ active }: { active: boolean }) {
     void document.fonts?.load('13px "JetBrains Mono"').then(resize);
 
     let socket: WebSocket | undefined;
-    let completion: ReturnType<typeof attachTerminalCompletion> | undefined;
     let connecting = true;
     let initialSize = 0;
     const initialInput: Uint8Array<ArrayBuffer>[] = [];
@@ -147,34 +126,23 @@ export default function ProjectTerminal({ active }: { active: boolean }) {
       if (abort.signal.aborted) return;
       connecting = false;
       initialInput.length = 0;
-      completion?.dismiss();
       term.options.disableStdin = true;
       setStatus(message);
       setEnded(true);
     }
     setEnded(false);
     setStatus("Подключение…");
-    void api<{ token: string; promptId?: string }>("/api/terminal/tickets", {
+    void api<{ token: string }>("/api/terminal/tickets", {
       method: "POST",
       signal: abort.signal,
       body: JSON.stringify({ cols: term.cols, rows: term.rows }),
     })
-      .then(({ token, promptId }) => {
+      .then(({ token }) => {
         if (abort.signal.aborted) return;
         const url = new URL("/api/terminal/socket", window.location.href);
         url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
         const connection = new WebSocket(url, [terminalProtocol, token]);
         socket = connection;
-        if (promptId) {
-          completion = attachTerminalCompletion(
-            term,
-            element,
-            connection,
-            promptId,
-            setMenu,
-            abort.signal,
-          );
-        }
         connection.binaryType = "arraybuffer";
         connection.onopen = () => {
           connecting = false;
@@ -198,15 +166,10 @@ export default function ProjectTerminal({ active }: { active: boolean }) {
           data,
         }: MessageEvent<ArrayBuffer | string>) => {
           if (typeof data === "string") {
-            if (data === "input-full") {
-              completion?.dismiss();
+            if (data === "input-full")
               setStatus(
                 "Программа ещё не прочитала предыдущий ввод. Повторите ввод позже.",
               );
-            } else if (data.startsWith("{")) {
-              const result = JSON.parse(data);
-              if (result.type === "completions") completion?.receive(result);
-            }
             return;
           }
           const bytes = new Uint8Array(data);
@@ -259,41 +222,7 @@ export default function ProjectTerminal({ active }: { active: boolean }) {
 
   return (
     <section className="project-terminal" aria-label="Терминал проекта">
-      <div className="project-terminal-body">
-        <div className="project-terminal-viewport" ref={host} />
-        {menu && (
-          <div
-            id={listId}
-            className="terminal-completions"
-            style={{ ...menu.position, fontFamily: completionFont }}
-            role="listbox"
-            aria-label={menu.kind === "directory" ? "Каталоги" : "Команды"}
-            onMouseDown={(event) => event.preventDefault()}
-          >
-            {menu.items.map(({ label }, index) => (
-              <div
-                key={label}
-                id={listId + "-" + index}
-                role="option"
-                aria-selected={menu.selected === index}
-                onClick={() => menu.pick(index)}
-                title={label}
-              >
-                {menu.kind === "directory" ? (
-                  <Folder size={16} aria-hidden="true" />
-                ) : (
-                  <CommandIcon size={16} aria-hidden="true" />
-                )}
-                <span>
-                  <strong>{label.slice(0, menu.highlight)}</strong>
-                  {label.slice(menu.highlight)}
-                </span>
-                {menu.selected === index && <kbd aria-hidden="true">Tab</kbd>}
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+      <div className="project-terminal-viewport" ref={host} />
       {status && (
         <footer className="project-terminal-status">
           <span role="status">{status}</span>

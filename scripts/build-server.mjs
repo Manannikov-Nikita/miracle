@@ -12,7 +12,7 @@ execFileSync(
   ],
   { cwd: root, stdio: "inherit" },
 );
-for (const name of [".zshenv", "bashrc", "prompt.sh"]) {
+for (const name of [".zshenv", "bashrc"]) {
   await cp(
     resolve(root, "src/server/terminal-shell", name),
     resolve(root, "dist/server/server/terminal-shell", name),

@@ -9,68 +9,13 @@
   overflow: hidden;
   background: var(--bg);
 }
-.project-terminal-body {
-  position: relative;
+.project-terminal-viewport {
   flex: 1;
   min-height: 0;
   min-width: 0;
 }
-.project-terminal-viewport,
 .project-terminal-viewport .xterm {
   height: 100%;
-}
-.terminal-completions {
-  position: absolute;
-  z-index: 10;
-  overflow: auto;
-  overscroll-behavior: contain;
-  padding: 4px;
-  background: var(--menu-bg);
-  border: 1px solid var(--menu-border);
-  border-radius: 8px;
-  box-shadow: 0 6px 20px #0003;
-  color: var(--text);
-  font-size: 13px;
-  user-select: none;
-}
-.terminal-completions [role="option"] {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 0 7px;
-  height: 28px;
-  border-radius: 4px;
-  cursor: pointer;
-}
-.terminal-completions [role="option"]:hover {
-  background: var(--menu-highlight);
-}
-.terminal-completions [aria-selected="true"] {
-  background: var(--editor-selection, #35443c);
-}
-.terminal-completions svg {
-  flex: none;
-  color: var(--muted);
-}
-.terminal-completions [aria-selected="true"] svg,
-.terminal-completions strong {
-  color: var(--accent);
-}
-.terminal-completions span {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: pre;
-}
-.terminal-completions kbd {
-  padding: 0 4px;
-  border: 1px solid color-mix(in srgb, currentColor 28%, transparent);
-  border-radius: 4px;
-  color: var(--muted);
-  font:
-    11px/16px Inter,
-    sans-serif;
 }
 .project-terminal-status {
   display: flex;

@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
+import { stripVTControlCharacters } from "node:util";
 import { WebSocket } from "ws";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildApp } from "../src/server/app";
@@ -99,17 +100,20 @@ it("starts a project shell in its own PTY, accepts resize and reports its exit c
 });
 
 it.each(["/bin/bash", "/bin/zsh"].filter((shell) => existsSync(shell)))(
-  "completes commands from %s startup files and directories after cd",
+  "uses a single Tab in %s to complete a command or list command and directory matches",
   async (shell) => {
     const home = join(project, "test home;%");
     const dot = join(home, "zsh");
     mkdirSync(dot, { recursive: true });
     mkdirSync(join(home, "bin"));
-    mkdirSync(join(project, "reports;%3B", "sales data"), { recursive: true });
+    mkdirSync(join(project, "report-east"));
+    mkdirSync(join(project, "report-west"));
     vi.stubEnv("SHELL", shell);
     vi.stubEnv("HOME", home);
     vi.stubEnv("ZDOTDIR", dot);
     vi.stubEnv("HISTFILE", join(home, "history"));
+    vi.stubEnv("INPUTRC", join(home, ".inputrc"));
+    writeFileSync(join(home, ".inputrc"), "");
     vi.stubEnv("PROMPT_COMMAND", "");
     vi.stubEnv("CDPATH", "");
     // The user's .zshenv may change where the interactive .zshrc is found.
@@ -118,45 +122,37 @@ it.each(["/bin/bash", "/bin/zsh"].filter((shell) => existsSync(shell)))(
     writeFileSync(
       join(home, rc),
       // macOS derives HISTFILE from ZDOTDIR before the user's .zshrc.
-      '[[ "$HISTFILE" != */terminal-shell/* ]] && export PATH="$HOME/bin"\n',
+      '[[ "$HISTFILE" != */terminal-shell/* ]] && export PATH="$HOME/bin:/usr/bin:/bin"\nPS1="fixture-ready> "\n',
     );
-    writeFileSync(join(home, "bin", "fixture-tool"), "", { mode: 0o700 });
-
-    const { token, promptId } = (await ticket()).json();
-    const socket = connect(token);
-    let output = "";
-    const replies: unknown[] = [];
-    socket.on("message", (chunk, binary) => {
-      if (binary) output += chunk.toString();
-      else replies.push(JSON.parse(chunk.toString()));
-    });
-    await once(socket, "open");
-    async function complete(
-      id: number,
-      kind: "command" | "directory",
-      prefix: string,
-      expected: string,
-    ) {
-      // The OSC can span PTY frames. Echo its payload just as xterm does.
-      const marker = /\x1b\]6973;([^\x07]+)\x07/;
-      await vi.waitFor(() => expect(output).toMatch(marker));
-      const data = output.match(marker)![1];
-      expect(data.split(";")[0]).toBe(promptId);
-      output = "";
-      socket.send(JSON.stringify({ type: "prompt", data }));
-      socket.send(JSON.stringify({ type: "complete", id, kind, prefix }));
-      await vi.waitFor(() =>
-        expect(replies[id - 1]).toEqual({
-          type: "completions",
-          id,
-          candidates: [expected],
-        }),
-      );
+    for (const command of ["fixture-alpha", "fixture-beta"]) {
+      writeFileSync(join(home, "bin", command), '#!/bin/sh\n: > "$HOME/ran"\n', {
+        mode: 0o700,
+      });
     }
 
-    await complete(1, "command", "fixture-", "fixture-tool");
-    socket.send(Buffer.from("cd 'reports;%3B'\r"));
-    await complete(2, "directory", "sal", "sales data/");
+    const { token } = (await ticket()).json();
+    const socket = connect(token);
+    let output = "";
+    socket.on("message", (chunk, binary) => {
+      if (binary) output += chunk.toString();
+    });
+    await once(socket, "open");
+    await vi.waitFor(() => expect(output).toContain("fixture-ready>"));
+    async function tab(prefix: string, ...matches: string[]) {
+      output = "";
+      // Ctrl+U clears the previous line without submitting it.
+      socket.send(Buffer.from("\x15" + prefix + "\t"));
+      await vi.waitFor(() => {
+        const text = stripVTControlCharacters(output);
+        for (const match of matches) expect(text).toContain(match);
+      });
+    }
+
+    // A shell may redraw only the missing suffix for a unique completion.
+    await tab("fixture-a", "lpha");
+    await tab("fixture-", "fixture-alpha", "fixture-beta");
+    await tab("cd report-", "report-east", "report-west");
+    expect(existsSync(join(home, "ran"))).toBe(false);
   },
 );
 
