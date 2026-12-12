@@ -11,6 +11,7 @@ import {
   localCompletionSource,
 } from "@codemirror/lang-python";
 import { syntaxTree } from "@codemirror/language";
+import { sqlAtCursor, sqlCompletions } from "./notebook-sql";
 import {
   isJupyterKeywordArgument,
   type JupyterCompletion,
@@ -126,6 +127,8 @@ export function pythonCompletions(request: Request) {
     hiddenFallbackNames.clear();
   };
   const fallback: CompletionSource = async (context) => {
+    const sql = sqlAtCursor(context);
+    if (sql) return sqlCompletions(context, sql);
     const result = await localPython(context);
     if (!result) return null;
     // CodeMirror reads the options again when the second source arrives. Keep
@@ -145,6 +148,7 @@ export function pythonCompletions(request: Request) {
     hiddenFallbackNames.clear();
     if (
       context.state.readOnly ||
+      sqlAtCursor(context) ||
       (!context.explicit && !context.matchBefore(/[.\p{ID_Continue}]+$/u))
     )
       return null;

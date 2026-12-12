@@ -8,7 +8,17 @@ export const textStyleSchema = z
       .optional(),
     fontSize: z.number().finite().min(8).max(144).optional(),
     fontFamily: z
-      .enum(["sans", "serif", "mono", "humanist", "display"])
+      .enum([
+        "sans",
+        "serif",
+        "mono",
+        "humanist",
+        "display",
+        "caveat",
+        "marck",
+        "pressStart",
+        "rubikPixels",
+      ])
       .optional(),
     bold: z.boolean().optional(),
     italic: z.boolean().optional(),
@@ -22,16 +32,20 @@ export type TextStyleSpec = z.infer<typeof textStyleSchema>;
 
 export const BOARD_TEXT_LIMIT = 200000;
 
-export const textStyleRunSchema = textStyleSchema
-  .pick({ textColor: true, fontSize: true, bold: true })
+const inlineTextStyle = textStyleSchema
+  .omit({ textAlign: true, verticalAlign: true })
+  .extend({ strikethrough: z.boolean().optional() });
+
+export const textRunStyleKeys = inlineTextStyle.keyof().options;
+
+export const textStyleRunSchema = inlineTextStyle
   .extend({
     start: z.number().int().nonnegative().describe("Inclusive UTF-16 offset."),
     end: z.number().int().positive().describe("Exclusive UTF-16 offset."),
   })
   .refine(
-    ({ textColor, fontSize, bold }) =>
-      textColor !== undefined || fontSize !== undefined || bold !== undefined,
-    "Укажите цвет, размер или толщину текста",
+    (run) => textRunStyleKeys.some((key) => run[key] !== undefined),
+    "Укажите хотя бы одно свойство оформления фрагмента",
   );
 
 export type TextStyleRun = z.infer<typeof textStyleRunSchema>;

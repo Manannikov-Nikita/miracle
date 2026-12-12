@@ -117,6 +117,30 @@ it("advertises only the fields accepted by each board operation", () => {
     }),
   ).toBe(true);
   expect(check({ type: "add_node", node: note })).toBe(true);
+  const textPatch = (fontFamily: string, inline: string) =>
+    check({
+      type: "update_node",
+      id: "heading",
+      patch: {
+        data: {
+          textStyle: { fontFamily },
+          textRuns: [{ start: 0, end: 3, fontFamily: inline, italic: true }],
+        },
+      },
+    });
+  expect(textPatch("caveat", "rubikPixels")).toBe(true);
+  expect(textPatch("caveat", "unknown")).toBe(false);
+  expect(textPatch("unknown", "marck")).toBe(false);
+  const edgePatch = (width: number | string, targetHandle: string) =>
+    check({
+      type: "update_edge",
+      id: "edge",
+      patch: { targetHandle, appearance: { width } },
+    });
+  expect(edgePatch(2, "left")).toBe(true);
+  expect(edgePatch(2, "middle")).toBe(false);
+  expect(edgePatch(4, "left")).toBe(false);
+  expect(edgePatch("2", "left")).toBe(false);
   expect(
     check({
       type: "update_node",

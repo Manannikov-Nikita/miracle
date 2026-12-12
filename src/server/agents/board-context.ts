@@ -69,7 +69,7 @@ export function compactBoardContext(board: Board, targets: AgentTargetContext) {
 }
 
 const textBlockGuidance =
-  "For kind:'text', title is metadata only. Put headings in text. Example data: {text:'Heading\\nBody',textStyle:{fontSize:18},textRuns:[{start:0,end:7,fontSize:24,bold:true}]}. Ranges are flat, sorted, non-overlapping UTF-16 offsets, end excluded. No lineHeight or fontWeight. titleFontSize only affects table and result cards. Board backgrounds change with the user theme. Unless a specific color is required, OMIT textColor in both textStyle and textRuns on free text. Use weight and size for emphasis. If windowTools.available is false, verify persisted objects only. Otherwise use inspect_board_view on visible blocks. A successful write is not a rendering check.";
+  "For kind:'text', title is metadata only. Put headings in text. Example data: {text:'Heading\\nBody',textStyle:{fontSize:18},textRuns:[{start:0,end:7,fontSize:24,bold:true}]}. Ranges are flat, sorted, non-overlapping UTF-16 offsets, end excluded. Use fontFamily, fontSize, bold, italic and underline on blocks or ranges. Use strikethrough only on ranges. No lineHeight or fontWeight. titleFontSize only affects table and result cards. Board backgrounds change with the user theme. Unless a specific color is required, OMIT textColor in both textStyle and textRuns on free text. Use weight and size for emphasis. If windowTools.available is false, verify persisted objects only. Otherwise use inspect_board_view on visible blocks. A successful write is not a rendering check.";
 
 // A board may also be named in the request without a focused board or slide.
 export const boardDiscovery =

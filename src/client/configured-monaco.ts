@@ -3,6 +3,7 @@ import * as monaco from "monaco-editor/editor/editor.api.js";
 import { clickhouseSqlConfiguration, clickhouseSqlLanguage, clickhouseSqlLanguageId } from "./sql-highlighting";
 import { colorScheme, monacoTheme, readAppearance, subscribeAppearance } from "./appearance";
 import { completionColorRoles, completionColors } from "./editor-completion-theme";
+import { readCodeFont, subscribeFonts } from "./font-preferences";
 import "monaco-editor/languages/definitions/sql/register.js";
 import "monaco-editor/editor/contrib/suggest/browser/suggestController.js";
 import "monaco-editor/editor/contrib/snippet/browser/snippetController2.js";
@@ -26,6 +27,13 @@ monaco.languages.setLanguageConfiguration(
   clickhouseSqlLanguageId,
   clickhouseSqlConfiguration,
 );
+// Keep Monaco's active row and suggestion fills without the default focus frames.
+const controlFocusColors = {
+  focusBorder: "#00000000",
+  "list.focusOutline": "#00000000",
+  "list.focusAndSelectionOutline": "#00000000",
+  "editor.lineHighlightBorder": "#00000000",
+};
 monaco.editor.defineTheme("miracle-dark", {
   base: "vs-dark",
   inherit: true,
@@ -37,6 +45,7 @@ monaco.editor.defineTheme("miracle-dark", {
     { token: "operator", foreground: "B1BEC9" },
   ],
   colors: {
+    ...controlFocusColors,
     "editor.background": "#202225",
     "editor.foreground": "#eeeff0",
     "editorLineNumber.foreground": "#92969d",
@@ -71,6 +80,7 @@ function applyEditorAppearance() {
         { token: "operator", foreground: syntax("--syntax-property") },
       ],
       colors: {
+        ...controlFocusColors,
         "editor.background": color("--bg"),
         "editor.foreground": color("--text"),
         "editorLineNumber.foreground": color("--text-quiet"),
@@ -94,6 +104,22 @@ function applyEditorAppearance() {
 
 applyEditorAppearance();
 const stopAppearance = subscribeAppearance(applyEditorAppearance);
-if (import.meta.hot) import.meta.hot.dispose(stopAppearance);
+
+// Monaco caches glyph widths. Refresh them after the new local face is ready.
+let measuredFont = "";
+function measureCodeFont() {
+  const font = readCodeFont();
+  if (font === measuredFont) return;
+  measuredFont = font;
+  void document.fonts?.load(`13px ${font}`, "0Б")
+    .then(() => { if (measuredFont === font) monaco.editor.remeasureFonts(); })
+    .catch(() => {});
+}
+measureCodeFont();
+const stopFonts = subscribeFonts(measureCodeFont);
+if (import.meta.hot) import.meta.hot.dispose(() => {
+  stopAppearance();
+  stopFonts();
+});
 
 export { monaco };

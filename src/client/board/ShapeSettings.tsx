@@ -12,6 +12,7 @@ import { Select } from "../components/Select";
 import type { TextStyleSpec } from "../../shared/text-style";
 import ColorPicker from "../colors/ColorPicker";
 import { textFontOptions } from "./text-fonts";
+import { useBoardFont } from "../font-preferences";
 import "./shape-settings.css";
 
 const validColor = (value: string) => /^#[0-9a-f]{6}$/i.test(value);
@@ -316,7 +317,8 @@ export default function ShapeSettings({
   disabled: boolean;
   onChange: (shape: ShapeSpec) => void;
 }) {
-  const value = resolveShape(shape);
+  const fontFamily = useBoardFont("shape", shape.fontFamily);
+  const value = resolveShape({ ...shape, fontFamily });
   const isLine = value.type === "line";
   const update = (patch: Partial<ShapeSpec>) => {
     if (!disabled) onChange({ ...shape, ...patch });

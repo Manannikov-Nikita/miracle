@@ -1,5 +1,3 @@
-export const completionFont =
-  '"JetBrains Mono", "SFMono-Regular", Consolas, monospace';
 export const completionFontSize = 13;
 export const completionRowHeight = 28;
 export const completionColors = {

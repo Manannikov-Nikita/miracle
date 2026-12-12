@@ -2,7 +2,7 @@ import { z } from "zod";
 import { chartSpecSchema } from "./board-schema.js";
 import { tableSpecSchema } from "./table-schema.js";
 
-const resultBlockSchema = z
+export const resultBlockSchema = z
   .object({
     resultSetId: z.uuid(),
     view: z.enum(["table", "chart"]),

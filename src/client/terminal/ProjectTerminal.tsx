@@ -7,7 +7,7 @@ import {
 } from "../../shared/project-terminal";
 import { api } from "../api";
 import { useAppearance } from "../appearance";
-import { completionFont } from "../editor-completion-theme";
+import { useCodeFont } from "../font-preferences";
 import "@xterm/xterm/css/xterm.css";
 import "./terminal.css";
 
@@ -47,6 +47,8 @@ export default function ProjectTerminal({ active }: { active: boolean }) {
   const host = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal>(null);
   const appearance = useAppearance();
+  const fontFamily = useCodeFont();
+  const refit = useRef<() => void>(null);
   const [generation, setGeneration] = useState(0);
   const [status, setStatus] = useState("");
   const [ended, setEnded] = useState(false);
@@ -56,7 +58,7 @@ export default function ProjectTerminal({ active }: { active: boolean }) {
     const abort = new AbortController();
     const term = new Terminal({
       cursorBlink: true,
-      fontFamily: completionFont,
+      fontFamily,
       fontSize: 13,
       lineHeight: 1.2,
       theme: terminalTheme(),
@@ -77,7 +79,7 @@ export default function ProjectTerminal({ active }: { active: boolean }) {
     resize();
     const observer = new ResizeObserver(resize);
     observer.observe(element);
-    void document.fonts?.load('13px "JetBrains Mono"').then(resize);
+    refit.current = resize;
 
     let socket: WebSocket | undefined;
     let connecting = true;
@@ -206,9 +208,21 @@ export default function ProjectTerminal({ active }: { active: boolean }) {
         socket.close();
       }
       terminal.current = null;
+      refit.current = null;
       term.dispose();
     };
   }, [generation]);
+
+  // Keep the current shell and its scrollback when the editor face changes.
+  useEffect(() => {
+    const term = terminal.current;
+    if (!term) return;
+    term.options.fontFamily = fontFamily;
+    refit.current?.();
+    void document.fonts?.load(`13px ${fontFamily}`, "0Б")
+      .then(() => { if (term === terminal.current) refit.current?.(); })
+      .catch(() => {});
+  }, [fontFamily, generation]);
 
   useEffect(() => {
     if (terminal.current) terminal.current.options.theme = terminalTheme();

@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import {
-  ArrowsLeftRight,
+  ArrowCounterClockwise,
   Check,
   LineSegment,
   Palette,
@@ -180,12 +180,14 @@ function LineIcon({
 
 export default function BoardEdgeToolbar({
   appearance,
+  onResetBend,
   onChange,
   onEdit,
   onDelete,
   onClose,
 }: {
   appearance?: BoardEdgeAppearance;
+  onResetBend?: () => void;
   onChange: (patch: BoardEdgeAppearance) => void;
   onEdit: () => void;
   onDelete: () => void;
@@ -214,6 +216,10 @@ export default function BoardEdgeToolbar({
       role="toolbar"
       aria-label="Оформление стрелки"
       onPointerDown={(event) => event.stopPropagation()}
+      // This portal is a React child of the edge. A bubbled click selects
+      // it again in XYFlow, undoing Close and even referencing deleted edges.
+      onClick={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
       onKeyDown={(event) => {
         event.stopPropagation();
         if (event.key === "Escape") {
@@ -253,6 +259,16 @@ export default function BoardEdgeToolbar({
             update({ path: path as BoardEdgeAppearance["path"] });
         }}
       />
+      {onResetBend && (
+        <button
+          type="button"
+          aria-label="Сбросить изгиб"
+          title="Сбросить изгиб"
+          onClick={onResetBend}
+        >
+          <ArrowCounterClockwise size={18} />
+        </button>
+      )}
       <ColorMenu
         color={appearance?.color}
         choose={(color) => update({ color })}
@@ -283,7 +299,17 @@ export default function BoardEdgeToolbar({
       />
       <ChoiceMenu
         label="Тип линии"
-        icon={<LineIcon dash={current.dash} />}
+        icon={
+          <LineIcon
+            dash={
+              current.line === "dashed"
+                ? "5 4"
+                : current.line === "dotted"
+                  ? "1 4"
+                  : undefined
+            }
+          />
+        }
         value={current.line}
         choices={[
           { value: "solid", label: "Сплошная", icon: <LineIcon /> },
@@ -301,7 +327,7 @@ export default function BoardEdgeToolbar({
       />
       <ChoiceMenu
         label="Наконечники"
-        icon={<ArrowsLeftRight size={18} />}
+        icon={<LineIcon start={current.startArrow} end={current.endArrow} />}
         value={arrows}
         choices={[
           { value: "none", label: "Без наконечников", icon: <LineIcon /> },

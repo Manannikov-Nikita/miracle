@@ -1,4 +1,10 @@
-import { TextB } from "@phosphor-icons/react";
+import {
+  Eraser,
+  TextB,
+  TextItalic,
+  TextStrikethrough,
+  TextUnderline,
+} from "@phosphor-icons/react";
 import {
   useLayoutEffect,
   useState,
@@ -9,6 +15,8 @@ import {
 import { createPortal } from "react-dom";
 import ColorPicker from "../colors/ColorPicker";
 import { clamp } from "../colors/color-values";
+import { Select } from "../components/Select";
+import { textFontOptions } from "./text-fonts";
 import type { TextStyleRun } from "../../shared/text-style";
 import {
   textSelectionRange,
@@ -16,6 +24,17 @@ import {
 } from "./text-editor-selection";
 
 type InlineStyle = Omit<TextStyleRun, "start" | "end">;
+export const selectionMarks = [
+  { style: "bold", label: "Жирный шрифт выделения", Icon: TextB, key: "B" },
+  { style: "italic", label: "Курсив", Icon: TextItalic, key: "I" },
+  { style: "underline", label: "Подчёркнутый", Icon: TextUnderline, key: "U" },
+  {
+    style: "strikethrough",
+    label: "Зачёркнутый",
+    Icon: TextStrikethrough,
+    key: "Shift+X",
+  },
+] as const;
 const stop = (event: SyntheticEvent) => event.stopPropagation();
 const highlightName = "miracle-board-text-selection";
 
@@ -25,7 +44,10 @@ export default function TextSelectionToolbar({
   selection,
   color,
   fontSize,
-  bold,
+  fontFamily,
+  marks,
+  canReset,
+  onReset,
   onChange,
   onReturnToEditor,
   onFinish,
@@ -35,7 +57,10 @@ export default function TextSelectionToolbar({
   selection: TextEditorSelection;
   color: string;
   fontSize?: number;
-  bold?: boolean;
+  fontFamily: InlineStyle["fontFamily"];
+  marks: Pick<InlineStyle, (typeof selectionMarks)[number]["style"]>;
+  canReset: boolean;
+  onReset: () => void;
   onChange: (patch: InlineStyle) => void;
   onReturnToEditor: (collapse?: boolean) => void;
   onFinish: () => void;
@@ -91,6 +116,7 @@ export default function TextSelectionToolbar({
     });
     const resize = new ResizeObserver(place);
     resize.observe(editor);
+    resize.observe(panel);
     view.addEventListener("resize", place);
     view.addEventListener("scroll", place, true);
     view.visualViewport?.addEventListener("resize", place);
@@ -160,12 +186,16 @@ export default function TextSelectionToolbar({
       onCut={stop}
       onPaste={stop}
     >
-      <ColorPicker
-        value={color}
-        compact
-        label="Цвет выделенного текста"
-        confirmation={{ label: "Применить" }}
-        onChange={(textColor) => onChange({ textColor })}
+      <Select
+        className="board-text-format-font"
+        aria-label="Шрифт выделенного текста"
+        options={textFontOptions}
+        value={fontFamily ?? ""}
+        placeholder="Разные"
+        onValueChange={(value) => {
+          const font = textFontOptions.find((option) => option.value === value);
+          if (font) onChange({ fontFamily: font.value });
+        }}
       />
       <label className="board-text-format-size">
         <input
@@ -187,19 +217,51 @@ export default function TextSelectionToolbar({
         />
         <span aria-hidden="true">px</span>
       </label>
+      <span className="board-text-format-divider" aria-hidden="true" />
+      {selectionMarks.map(({ style, label, Icon, key }) => (
+        <button
+          type="button"
+          key={style}
+          className="board-text-format-action"
+          aria-label={label}
+          aria-pressed={marks[style] ?? "mixed"}
+          aria-keyshortcuts={`Meta+${key} Control+${key}`}
+          title={`${label} (⌘/Ctrl+${key})`}
+          onMouseDown={(event) => {
+            if (editor.ownerDocument.activeElement === editor)
+              event.preventDefault();
+          }}
+          onClick={() => onChange({ [style]: marks[style] !== true })}
+        >
+          <Icon
+            size={16}
+            weight={style === "bold" ? "bold" : "regular"}
+            aria-hidden="true"
+          />
+        </button>
+      ))}
+      <span className="board-text-format-divider" aria-hidden="true" />
+      <ColorPicker
+        beside={toolbar}
+        value={color}
+        compact
+        label="Цвет выделенного текста"
+        confirmation={{ label: "Применить" }}
+        onChange={(textColor) => onChange({ textColor })}
+      />
       <button
         type="button"
-        className="board-text-format-bold"
-        aria-label="Жирный шрифт выделения"
-        aria-pressed={bold ?? "mixed"}
-        title="Жирный шрифт выделения"
+        className="board-text-format-action"
+        aria-label="Сбросить форматирование"
+        aria-disabled={!canReset}
+        title="Вернуть стиль блока (⌘/Ctrl+\)"
         onMouseDown={(event) => {
           if (editor.ownerDocument.activeElement === editor)
             event.preventDefault();
         }}
-        onClick={() => onChange({ bold: bold !== true })}
+        onClick={onReset}
       >
-        <TextB size={16} weight="bold" aria-hidden="true" />
+        <Eraser size={16} aria-hidden="true" />
       </button>
     </div>,
     editor.ownerDocument.body,

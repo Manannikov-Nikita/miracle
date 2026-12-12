@@ -4,6 +4,8 @@ import {
   edgeBendPoint,
   edgeGeometry,
 } from "../src/client/board/edge-appearance";
+import { documentEdgeGeometry } from "../src/client/board/edge-geometry";
+import { angularRoute } from "../src/client/board/edge-routing";
 
 const geometry = {
   sourceX: 0,
@@ -14,6 +16,89 @@ const geometry = {
   targetPosition: Position.Left,
 };
 describe("manual arrow bends", () => {
+  it("moves the central segment between facing blocks without extra corners", () => {
+    const wide = { ...geometry, targetX: 600 };
+    expect(edgeBendPoint(wide)).toEqual({ x: 300, y: 50 });
+    const [path] = edgeGeometry(wide, {}, { x: 70, y: 12 });
+    expect(path.match(/Q/g)).toHaveLength(2);
+    expect(path).toContain("Q370,0");
+    expect(path).toContain("Q370,100");
+  });
+  it("keeps the minimum turns for vertical, same-side and mixed handles", () => {
+    const turns = (
+      sourcePosition: Position,
+      targetPosition: Position,
+      x: number,
+      y: number,
+    ) =>
+      edgeGeometry(
+        { ...geometry, sourcePosition, targetPosition },
+        {},
+        { x, y },
+      )[0].match(/Q/g)?.length;
+    expect(turns(Position.Bottom, Position.Top, 25, -10)).toBe(2);
+    expect(turns(Position.Right, Position.Right, 155, 10)).toBe(2);
+    expect(turns(Position.Right, Position.Top, -40, 20)).toBe(3);
+  });
+  it("uses a single detour around an aligned pair of blocks", () => {
+    const [path] = edgeGeometry(
+      { ...geometry, targetY: 0 },
+      {},
+      { x: 0, y: 60 },
+    );
+    expect(path.match(/Q/g)).toHaveLength(4);
+    expect(path).toContain(",60");
+  });
+  it("avoids backtracking when the gap is narrower than two default offsets", () => {
+    const [path] = edgeGeometry({ ...geometry, targetX: 24 });
+    expect(path.match(/Q/g)).toHaveLength(2);
+    expect(path).toContain("Q12,0");
+    expect(path).toContain("Q12,100");
+  });
+  it("handles coinciding free endpoints with finite coordinates", () => {
+    const coinciding = { ...geometry, targetX: 0, targetY: 0 };
+    expect(edgeBendPoint(coinciding)).toEqual({ x: 0, y: 0 });
+    expect(edgeGeometry(coinciding, {}, { x: 0, y: 0 })[0]).not.toMatch(
+      /NaN|Infinity|undefined/,
+    );
+  });
+  it("uses document coordinates for navigation to bent connections and slide export", () => {
+    const edge = {
+      id: "e",
+      source: "block",
+      targetPoint: { x: 2000, y: 1200 },
+      bend: { x: -40, y: 360 },
+    };
+    const input = documentEdgeGeometry(edge, [
+      {
+        id: "block",
+        type: "artifact",
+        position: { x: 1000, y: 900 },
+        width: 200,
+        height: 100,
+        data: { kind: "note", title: "Заметка" },
+      },
+    ]);
+    expect(input).toMatchObject({
+      sourceX: 1200,
+      sourceY: 950,
+      targetX: 2000,
+      targetY: 1200,
+    });
+    expect(edgeBendPoint(input!, {}, edge.bend)).toEqual({ x: 1560, y: 1435 });
+  });
+  it("keeps a waypoint outside the blocks without folding the route back across itself", () => {
+    const from = Position.Left;
+    const bend = { x: -55, y: 200 };
+    const { points } = angularRoute(
+      { ...geometry, sourcePosition: from, targetPosition: from },
+      bend,
+    );
+    expect(points).toHaveLength(6);
+    expect(points[1].x).toBe(bend.x);
+    expect(points[2]).toEqual(bend);
+    expect(points.at(-2)!.x).toBeGreaterThan(bend.x);
+  });
   it("moves the midpoint of a cubic curve through the requested waypoint", () => {
     const [path] = edgeGeometry(geometry, { path: "bezier" }, { x: 0, y: 60 });
     const n = path.match(/[-+]?(?:\d*\.)?\d+(?:e[-+]?\d+)?/gi)!.map(Number);

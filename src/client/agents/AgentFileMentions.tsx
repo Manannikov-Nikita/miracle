@@ -515,50 +515,12 @@ export function AgentContextChips({
           )}
         </span>
       )}
-      {boardNodes.map((node) => (
-        <span
-          className="agent-context-chip"
-          key={`board:${node.id}`}
-          title={node.title}
-        >
-          <ChartLine size={14} />
-          <span>{node.title}</span>
-          {onDismissBoardNode && (
-            <button
-              type="button"
-              aria-label={`Убрать из контекста ${node.title}`}
-              onClick={(event) => {
-                onDismissBoardNode(node.id);
-                focusComposer(event.currentTarget);
-              }}
-            >
-              <X size={12} />
-            </button>
-          )}
-        </span>
-      ))}
-      {boardEdges.map((edge) => (
-        <span
-          className="agent-context-chip"
-          key={`edge:${edge.id}`}
-          title={edge.label}
-        >
-          <ArrowUpRight size={14} aria-hidden="true" />
-          <span>{edge.label}</span>
-          {onDismissBoardEdge && (
-            <button
-              type="button"
-              aria-label={`Убрать стрелку ${edge.label} из контекста`}
-              onClick={(event) => {
-                onDismissBoardEdge(edge.id);
-                focusComposer(event.currentTarget);
-              }}
-            >
-              <X size={12} />
-            </button>
-          )}
-        </span>
-      ))}
+      <BoardChips items={boardNodes} onDismiss={onDismissBoardNode} />
+      <BoardChips
+        edges
+        items={boardEdges.map(({ id, label }) => ({ id, title: label }))}
+        onDismiss={onDismissBoardEdge}
+      />
       {filePaths.map((path) => (
         <span className="agent-context-chip" key={`file:${path}`} title={path}>
           <FileText size={14} />
@@ -578,5 +540,86 @@ export function AgentContextChips({
         </span>
       ))}
     </div>
+  );
+}
+
+function BoardChips({
+  items,
+  edges = false,
+  onDismiss,
+}: {
+  items: { id: string; title: string }[];
+  edges?: boolean;
+  onDismiss?: (id: string) => void;
+}) {
+  const groups = new Map<string, string[]>();
+  for (const { id, title } of items) {
+    const group = groups.get(title);
+    if (group) group.push(id);
+    else groups.set(title, [id]);
+  }
+  return Array.from(groups, ([title, ids]) => (
+    <BoardChipGroup key={title} {...{ title, ids, edges, onDismiss }} />
+  ));
+}
+
+function BoardChipGroup({
+  title,
+  ids,
+  edges,
+  onDismiss,
+}: {
+  title: string;
+  ids: string[];
+  edges: boolean;
+  onDismiss?: (id: string) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const Icon = edges ? ArrowUpRight : ChartLine;
+  const multiple = ids.length > 1;
+  const label = multiple ? `${title} × ${ids.length}` : title;
+  const toggle = multiple && onDismiss;
+  const dismiss = (targets: string[], name: string) =>
+    onDismiss && (
+      <button
+        type="button"
+        aria-label={edges ? `Убрать стрелку ${name} из контекста` : `Убрать из контекста ${name}`}
+        onClick={(event) => {
+          targets.forEach((id) => onDismiss(id));
+          focusComposer(event.currentTarget);
+        }}
+      >
+        <X size={12} />
+      </button>
+    );
+  return (
+    <>
+      <span className="agent-context-chip" title={label}>
+        <Icon size={14} aria-hidden="true" />
+        {toggle ? (
+          <button
+            type="button"
+            className="agent-chip-count"
+            aria-expanded={expanded}
+            onClick={() => setExpanded(!expanded)}
+          >
+            <span>{title}</span>
+            <b>× {ids.length}</b>
+          </button>
+        ) : (
+          <><span>{title}</span>{multiple && <b>× {ids.length}</b>}</>
+        )}
+        {dismiss(ids, label)}
+      </span>
+      {toggle && expanded && ids.map((id, index) => {
+        const name = `${title} №${index + 1}`;
+        return (
+          <span className="agent-context-chip" key={id} title={name}>
+            <span>{name}</span>
+            {dismiss([id], name)}
+          </span>
+        );
+      })}
+    </>
   );
 }

@@ -81,7 +81,7 @@
   text-decoration: line-through;
 }
 .board-markdown-editor .md-preview-inline-code {
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--font-mono, "JetBrains Mono", monospace);
   font-size: 0.9em;
   background: var(--board-raised, #303338);
   border-radius: 4px;
@@ -100,10 +100,6 @@
   pointer-events: auto;
   cursor: pointer;
 }
-.md-preview-link[data-miracle-object]:focus-visible {
-  outline: 1px solid currentColor;
-  outline-offset: 3px;
-}
 .board-markdown-editor .md-preview-bullet {
   display: inline-block;
   text-align: center;
@@ -120,13 +116,13 @@
   color: var(--board-muted, #a9adb1);
 }
 .board-markdown-editor .md-preview-code-line {
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--font-mono, "JetBrains Mono", monospace);
   font-size: 0.9em;
   background: var(--board-raised, #303338);
   padding: 0 12px;
 }
 .board-markdown-editor .md-preview-frontmatter {
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--font-mono, "JetBrains Mono", monospace);
   font-size: 0.9em;
   background: var(--board-raised, #303338);
   border-left: 2px solid var(--board-border, #3b3e43);

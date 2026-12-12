@@ -77,6 +77,7 @@ function PaletteColors({
         <ColorPicker
           key={`${index}:${color}`}
           value={color}
+          paletteId={palette.id}
           label={`Изменить цвет ${index + 1} · ${color.toUpperCase()} · ${palette.name}`}
           compact
           onChange={(next) => updateColor(palette.id, index, next)}
@@ -93,6 +94,7 @@ function PaletteColors({
       ))}
       <ColorPicker
         value="#3b82f6"
+        paletteId={palette.id}
         label={
           full
             ? `В палитре «${palette.name}» максимум цветов (${MAX_PALETTE_COLORS})`

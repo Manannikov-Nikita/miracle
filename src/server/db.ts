@@ -202,10 +202,21 @@ export function migrate(db: Database, initialize?: () => void) {
     initialize();
   });
 }
+/** Used for both scheduled retention and manual snapshot cleanup. */
+export const snapshotKind = `CASE
+  WHEN EXISTS (SELECT 1 FROM board_result_refs WHERE result_set_id = result_sets.id)
+    OR EXISTS (SELECT 1 FROM markdown_result_refs WHERE result_set_id = result_sets.id)
+    THEN 'pinned'
+  WHEN result_sets.id IN (SELECT result_set_id FROM query_runs
+                          WHERE status IN ('running','cancelling','paused'))
+    THEN 'active'
+  ELSE 'temporary' END`;
+
 export function retention(db: Database) {
   db.transaction(() => {
     db.query(
-      "DELETE FROM result_sets WHERE created_at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours') AND NOT EXISTS (SELECT 1 FROM board_result_refs b WHERE b.result_set_id=result_sets.id) AND NOT EXISTS (SELECT 1 FROM markdown_result_refs m WHERE m.result_set_id=result_sets.id) AND NOT EXISTS (SELECT 1 FROM query_runs q WHERE q.result_set_id=result_sets.id AND q.status IN ('running','cancelling','paused'))",
+      `DELETE FROM result_sets WHERE created_at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
+       AND ${snapshotKind} = 'temporary'`,
     );
     db.query(
       "DELETE FROM query_runs WHERE started_at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-30 days') AND status NOT IN ('running','cancelling','paused')",

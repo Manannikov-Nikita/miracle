@@ -3,6 +3,7 @@ import { SHAPE_OPTIONS, type ShapeKind } from "../../shared/shapes";
 import { createEmptyVisualTable } from "../../shared/visual-table";
 import { BOARD_CARD_HEADING_SIZES } from "../../shared/board-card-heading";
 import { boardTableGridDimensions } from "./table-content-size";
+import { readFonts } from "../font-preferences";
 
 export type CanvasTool =
   | { kind: "shape"; shape: ShapeKind }
@@ -86,6 +87,7 @@ export function createToolNode(
     };
   }
   const shape = tool.kind === "shape" ? tool.shape : undefined;
+  const fonts = readFonts();
   const square = shape === "triangle" || shape === "diamond";
   const { width, height } = tool.kind === "shape"
     ? {
@@ -115,10 +117,15 @@ export function createToolNode(
           : tool.kind === "text"
             ? "Текст"
             : "",
-      ...(shape && { shape: { type: shape } }),
+      ...(shape && {
+        shape: {
+          type: shape,
+          ...(shape !== "line" && fonts.shape !== "sans" && { fontFamily: fonts.shape }),
+        },
+      }),
       ...(tool.kind === "text" && {
         textStyle: {
-          fontFamily: "sans" as const,
+          fontFamily: fonts.text,
           fontSize: 32,
           textAlign: "left" as const,
           verticalAlign: "top" as const,

@@ -288,6 +288,10 @@ async function captureFrames(
         canvas.replaceWith(image);
       });
       copy.style.cssText = `background:${presentationBackground(slide)};`;
+      // The standalone slide no longer inherits the application's root styles.
+      for (const name of ["--font-sans", "--font-mono", "--font-table"]) {
+        copy.style.setProperty(name, document.documentElement.style.getPropertyValue(name));
+      }
       copy
         .querySelectorAll("script, style, link")
         .forEach((element) => element.remove());

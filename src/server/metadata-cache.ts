@@ -19,6 +19,8 @@ const pageBytes =
 
 export function createMetadataCache(db: Database, budget = defaultBudget) {
   const versions = new Map<string, symbol>();
+  let generation = 0;
+  let revision = 0;
   const lookup = db.sqlite.prepare(
     "SELECT payload FROM connection_metadata_pages WHERE connection_id=? AND page_key=? AND saved_at>=?",
   );
@@ -54,30 +56,40 @@ export function createMetadataCache(db: Database, budget = defaultBudget) {
   `);
   let estimatedBytes = 0;
   function prune() {
-    expire.run(Date.now() - lifetime);
+    if (expire.run(Date.now() - lifetime).changes) revision++;
     estimatedBytes = Number(total.get()?.bytes);
     if (estimatedBytes > budget) {
       // Make room for a batch to avoid sorting the cache on each new page.
-      trim.run(Math.floor(budget * 0.875));
+      if (trim.run(Math.floor(budget * 0.875)).changes) revision++;
       estimatedBytes = Number(total.get()?.bytes);
     }
   }
   prune();
   return {
     prune,
+    get revision() { return revision; },
+    clearAll() {
+      db.sqlite.exec("DELETE FROM connection_metadata_pages");
+      estimatedBytes = 0;
+      generation++;
+      revision++;
+      versions.clear();
+    },
     connectionChanged(id: string) {
       // The update trigger and the delete cascade clear persisted pages in the
       // same transaction as the credentials. Retire concurrent readers too.
       versions.set(id, Symbol());
+      revision++;
     },
     reader(id: string) {
       // An in-flight query from before a connection edit or refresh must never
       // repopulate invalidated pages. Pending readers keep their own generation.
       const version = versions.get(id);
+      const current = generation;
       return {
         async read<T>(key: string, fetch: () => Promise<T>): Promise<T> {
           const ensureCurrent = () => {
-            if (versions.get(id) !== version)
+            if (current !== generation || versions.get(id) !== version)
               throw Object.assign(
                 new Error("Источник обновился. Повторите загрузку."),
                 { statusCode: 409 },
@@ -96,6 +108,7 @@ export function createMetadataCache(db: Database, budget = defaultBudget) {
             32;
           if (bytes <= 4 * 1024 * 1024) {
             save.run(id, key, Date.now(), payload);
+            revision++;
             estimatedBytes += bytes;
             if (estimatedBytes > budget) prune();
           }
@@ -105,7 +118,7 @@ export function createMetadataCache(db: Database, budget = defaultBudget) {
     },
     invalidate(id: string) {
       versions.set(id, Symbol());
-      clear.run(id);
+      if (clear.run(id).changes) revision++;
     },
   };
 }

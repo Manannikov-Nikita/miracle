@@ -23,6 +23,7 @@ import { acquireTableSnapshot } from "./tableSnapshot";
 import { Select } from "../components/Select";
 import { chartSeries } from "./model";
 import ColorPicker from "../colors/ColorPicker";
+import { ColorPaletteContext } from "../colors/ColorSwatches";
 import { useSavedPalettes } from "../colors/saved-palettes";
 
 import ChartMarkRules from "./ChartMarkRules";
@@ -309,7 +310,7 @@ export default function ChartColors({
       palette: undefined,
       customPalette: { ...item, colors: [...item.colors] },
     });
-  return (
+  const controls = (
     <div className="board-chart-colors">
       <label>
         Палитра
@@ -510,4 +511,5 @@ export default function ChartColors({
       </details>
     </div>
   );
+  return <ColorPaletteContext value={palette}>{controls}</ColorPaletteContext>;
 }

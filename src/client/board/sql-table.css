@@ -46,12 +46,6 @@
   opacity: 0.4;
   cursor: default;
 }
-.board-sql-table button:focus-visible,
-.board-sql-table input:focus-visible,
-.board-sql-table select:focus-visible {
-  outline: 2px solid var(--sql-table-accent);
-  outline-offset: -1px;
-}
 .board-sql-table input,
 .board-sql-table select {
   min-width: 0;
@@ -95,7 +89,7 @@
   width: 100%;
 }
 .board-sql-table .ag-root-wrapper {
-  --ag-cell-font-family: var(--table-row-font-family, var(--ag-font-family));
+  --ag-cell-font-family: var(--table-row-font-family, var(--font-table, var(--ag-font-family)));
   --ag-cell-font-size: var(--table-row-font-size, var(--ag-font-size));
   --ag-header-column-border: 1px solid var(--sql-table-border);
   --ag-header-column-border-height: 100%;
@@ -249,7 +243,7 @@
   text-align: left;
   white-space: nowrap;
   font-weight: 500;
-  font-family: var(--table-header-font-family, inherit);
+  font-family: var(--table-header-font-family, var(--font-table, inherit));
   font-size: var(--table-header-font-size, 12px);
   line-height: 1.4;
   color: var(--table-header-color, var(--sql-table-muted));
@@ -545,16 +539,11 @@
     [aria-expanded="true"]
   ) {
   color: var(--sql-table-accent);
-  border-color: var(--sql-table-accent);
   background: color-mix(
     in srgb,
     var(--sql-table-accent) 8%,
     var(--sql-table-raised)
   );
-}
-.board-sql-table button.sql-table-edge-action:focus-visible {
-  outline-width: calc(2 * var(--sql-table-action-unit));
-  outline-offset: calc(-1 * var(--sql-table-action-unit));
 }
 .sql-table-edge-action > svg {
   width: calc(15 * var(--sql-table-action-unit));

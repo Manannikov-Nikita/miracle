@@ -3,10 +3,82 @@ import {
   applyTextRunStyle,
   normalizeTextRuns,
   textSegments,
+  type TextRunPatch,
   updateTextRuns,
 } from "../src/shared/text-runs";
 
 describe("text block runs", () => {
+  const overrides = {
+    fontFamily: "caveat",
+    fontSize: 24,
+    textColor: "#334455",
+    bold: false,
+    italic: false,
+    underline: false,
+    strikethrough: false,
+  } as const;
+
+  it.each(Object.keys(overrides) as (keyof typeof overrides)[])(
+    "keeps %s distinct, clears only that override and merges matching runs",
+    (key) => {
+      const before = [{ start: 0, end: 4, ...overrides }];
+      const reset: TextRunPatch = { [key]: null };
+      const { [key]: value, ...rest } = overrides;
+      const split = applyTextRunStyle("abcd", before, 3, 1, reset);
+      expect(split).toStrictEqual([
+        { start: 0, end: 1, ...overrides },
+        { start: 1, end: 3, ...rest },
+        { start: 3, end: 4, ...overrides },
+      ]);
+      expect(
+        applyTextRunStyle("abcd", split, 1, 3, { [key]: value }),
+      ).toStrictEqual(before);
+      expect(
+        applyTextRunStyle(
+          "abcd",
+          [{ start: 0, end: 4, [key]: value }],
+          0,
+          4,
+          reset,
+        ),
+      ).toEqual([]);
+    },
+  );
+
+  it("preserves each inline override when typing and resets a selection across runs", () => {
+    const styled = applyTextRunStyle("a🎉c", undefined, 0, 4, overrides);
+    const typed = updateTextRuns("a🎉c", "a🎉bc", styled, { start: 3, end: 3 });
+    expect(typed).toStrictEqual([{ start: 0, end: 5, ...overrides }]);
+    const changed = applyTextRunStyle("a🎉bc", typed, 2, 3, {
+      italic: true,
+      underline: true,
+      strikethrough: true,
+    });
+    expect(textSegments("a🎉bc", changed)[1]).toStrictEqual({
+      start: 1,
+      end: 3,
+      text: "🎉",
+      ...overrides,
+      italic: true,
+      underline: true,
+      strikethrough: true,
+    });
+    expect(
+      applyTextRunStyle("a🎉bc", changed, 1, 4, {
+        fontFamily: null,
+        fontSize: null,
+        textColor: null,
+        bold: null,
+        italic: null,
+        underline: null,
+        strikethrough: null,
+      }),
+    ).toStrictEqual([
+      { start: 0, end: 1, ...overrides },
+      { start: 4, end: 5, ...overrides },
+    ]);
+  });
+
   it("sets only one property across pairs of existing styles and plain text", () => {
     expect(
       applyTextRunStyle(

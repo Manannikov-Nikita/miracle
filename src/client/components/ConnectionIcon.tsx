@@ -25,7 +25,7 @@ export function ConnectionIcon({
       aria-hidden="true"
       focusable="false"
     >
-      <use href={`/connection-engines.svg#${engine}`} />
+      <use href={`${import.meta.env?.BASE_URL ?? "/"}connection-engines.svg#${engine}`} />
     </svg>
   );
 }

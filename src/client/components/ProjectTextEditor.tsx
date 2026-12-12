@@ -237,8 +237,6 @@ export default function ProjectTextEditor({
             options={{
               readOnly: readOnly || Boolean(work),
               fontSize: 13,
-              fontFamily:
-                '"JetBrains Mono", "SFMono-Regular", Consolas, monospace',
               lineHeight: 23,
               minimap: { enabled: false },
               scrollBeyondLastLine: false,

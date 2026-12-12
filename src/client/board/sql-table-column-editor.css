@@ -226,7 +226,7 @@ aside.sql-column-editor .sql-column-references button {
   cursor: pointer;
 }
 aside.sql-column-editor .sql-column-references button:hover {
-  border-color: var(--board-accent, var(--accent));
+  background: var(--board-hover, var(--hover));
 }
 .sql-column-hint {
   display: flex;
@@ -297,11 +297,6 @@ aside.sql-column-editor .sql-column-actions .sql-column-remove {
 aside.sql-column-editor .sql-column-remove:hover {
   color: var(--board-danger, var(--danger));
 }
-aside.sql-column-editor button:focus-visible,
-aside.sql-column-editor input:focus-visible {
-  outline: 2px solid var(--board-accent, var(--accent));
-  outline-offset: 2px;
-}
 aside.sql-column-inline-editor {
   height: auto;
   min-height: 0;
@@ -353,13 +348,6 @@ aside.sql-column-inline-editor .sql-column-heading-buttons button {
   min-width: 0;
   min-height: 36px;
 }
-.sql-column-inline-editor .sql-column-expression:focus-within {
-  border-color: color-mix(
-    in srgb,
-    var(--board-accent, var(--accent)) 70%,
-    transparent
-  );
-}
 aside.sql-column-inline-editor .sql-column-function-trigger {
   display: grid;
   place-content: center;
@@ -382,9 +370,6 @@ aside.sql-column-inline-editor button.sql-column-function-trigger:is(
     var(--board-accent, var(--accent)) 12%,
     transparent
   );
-}
-aside.sql-column-inline-editor button.sql-column-function-trigger:focus-visible {
-  outline-offset: -2px;
 }
 .sql-column-inline-editor .monaco-editor,
 .sql-column-inline-editor .monaco-editor-background,

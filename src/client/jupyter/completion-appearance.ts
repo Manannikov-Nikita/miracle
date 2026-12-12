@@ -5,7 +5,6 @@ import "monaco-editor/base/common/codiconsLibrary.js";
 import { getCodiconFontCharacters } from "monaco-editor/base/common/codiconsUtil.js";
 import {
   completionColors,
-  completionFont,
   completionFontSize,
   completionRowHeight,
 } from "../editor-completion-theme";
@@ -19,7 +18,7 @@ const theme = EditorView.theme({
         color,
       ]),
     ),
-    "--completion-font": completionFont,
+    "--completion-font": 'var(--font-mono, "JetBrains Mono", monospace)',
     "--completion-font-size": completionFontSize + "px",
     "--completion-row-height": completionRowHeight + "px",
   },

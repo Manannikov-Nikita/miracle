@@ -249,13 +249,16 @@ describe("shape inspector", () => {
     await render();
     expect(host.querySelector('input[type="color"]')).toBeNull();
     await click("Цвет · Текст");
-    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
-    expect(document.body.textContent).toContain("Сохранённые цвета");
+    const picker = document.querySelector('[role="dialog"]')!;
+    expect(picker.querySelector('[aria-label="Палитра цветов"]')).toBeTruthy();
+    expect(picker.textContent).toContain("Базовые цвета");
+    expect(picker.textContent).not.toContain("Сохранённые цвета");
+    expect(picker.querySelector('[aria-label="Свой цвет"]')?.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("updates text formatting and both alignments without dropping shape styling", async () => {
     await render();
-    await choose("Шрифт", "Моноширинный");
+    await choose("Шрифт", "JetBrains Mono");
     await input("Размер текста", "42");
     await input("HEX · Текст", "#112233");
     await click("Жирный");

@@ -1,0 +1,48 @@
+.demo-notebook {
+  background: var(--bg);
+  color: var(--text);
+  font:
+    14px/1.3 Inter,
+    -apple-system,
+    system-ui,
+    sans-serif;
+}
+.demo-notebook .spin {
+  animation: none;
+  transform: rotate(var(--spin-angle));
+}
+.demo-notebook .agent-work-indicator svg {
+  color: var(--accent);
+}
+.demo-notebook .jupyter-cells,
+.demo-notebook-preview {
+  overflow: hidden;
+}
+.demo-notebook-preview {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+.demo-notebook-preview .jupyter-cell {
+  flex: none;
+}
+.demo-notebook .jupyter-python-editor .cm-editor {
+  font:
+    14px/1.45 "JetBrains Mono",
+    ui-monospace,
+    monospace;
+}
+.demo-notebook .jupyter-python-editor .cm-scroller {
+  min-height: 0;
+}
+.demo-notebook [data-mode="edit"] .cm-line:last-child::after {
+  content: "";
+  border-right: 2px solid #9eccec;
+}
+.demo-notebook .notebook-output-list svg {
+  width: 100%;
+  height: 213px;
+  fill: currentColor;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}

@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { spawn } from "node:child_process";
 import {
   mkdtempSync,
@@ -10,6 +10,7 @@ import {
   existsSync,
   realpathSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -67,6 +68,57 @@ function fixture() {
   );
   return { root, projectA, projectB, install, run };
 }
+it("lists from an unrelated directory without selecting storage or initializing anything", async () => {
+  const f = fixture();
+  const env = { PORT: "invalid", MIRACLE_DATA_DIR: join(f.root, "absent") };
+  expect(await f.run(f.root, ["list", "--json"], env)).toEqual({
+    code: 0,
+    out: "[]\n",
+  });
+  expect((await f.run(f.root, ["list"], env)).out).toContain("miracle start");
+  expect((await f.run(f.root, ["list", "--port", "1234"])).code).not.toBe(0);
+  expect(existsSync(f.install)).toBe(false);
+  expect(existsSync(env.MIRACLE_DATA_DIR)).toBe(false);
+  expect(existsSync(join(f.root, ".miracle"))).toBe(false);
+  expect((await f.run(f.root, ["status"])).out).toContain("miracle list");
+});
+it("ignores stale, forged and malformed registrations without disclosing secrets to a reused port", async () => {
+  const { createServer } = await import("node:http");
+  const f = fixture();
+  const received: string[] = [];
+  const server = createServer((req, res) => {
+    received.push(JSON.stringify([req.method, req.url, req.headers]));
+    res.setHeader("x-miracle-proof", "f".repeat(64));
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const dir = join(f.install, "run");
+  const token = "b".repeat(64);
+  const stale = JSON.stringify({
+    port: (server.address() as { port: number }).port,
+    projectRoot: f.projectA,
+    dataDir: join(f.projectA, ".miracle"),
+    token,
+    pid: process.pid,
+  });
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "stale.json"), stale);
+    writeFileSync(join(dir, "malformed.json"), "{");
+    const listing = await f.run(f.root, ["list", "--json"]);
+    expect(listing).toEqual({ code: 0, out: "[]\n" });
+    expect(received).toHaveLength(1);
+    expect(received[0]).toContain("x-miracle-probe");
+    expect(received[0]).not.toContain("authorization");
+    expect(received[0]).not.toContain(token);
+    expect(received[0]).not.toContain(f.root);
+    expect(readFileSync(join(dir, "stale.json"), "utf8")).toBe(stale);
+    expect(readFileSync(join(dir, "malformed.json"), "utf8")).toBe("{");
+  } finally {
+    await new Promise<void>((done) => server.close(() => done()));
+  }
+  expect(JSON.parse((await f.run(f.root, ["list", "--json"])).out)).toEqual([]);
+});
 it("runs two canonical cwd projects independently and reuses symlink aliases with isolated ports", async () => {
   const f = fixture();
   const alias = join(f.root, "alias");
@@ -87,6 +139,27 @@ it("runs two canonical cwd projects independently and reuses symlink aliases wit
   expect(second.code, second.out).toBe(0);
   const b = JSON.parse((await f.run(f.projectB, ["status", "--json"])).out);
   expect(b.port).not.toBe(a.port);
+  const projects = [a, b].map(({ projectRoot, dataDir, url, port }) => ({
+    projectRoot,
+    dataDir,
+    url,
+    port,
+  }));
+  const listing = await f.run(f.root, ["list", "--json"]);
+  expect(listing.code, listing.out).toBe(0);
+  expect(JSON.parse(listing.out)).toEqual(projects);
+  expect((await f.run(f.root, ["ls"])).out).toBe(
+    `${a.url}  ${f.projectA}\n${b.url}  ${f.projectB}\n`,
+  );
+  expect(
+    JSON.parse(
+      (
+        await f.run(f.root, ["list", "--json"], {
+          MIRACLE_INSTALL_ROOT: join(f.root, "another installation"),
+        })
+      ).out,
+    ),
+  ).toEqual([]);
   expect((await fetch(a.url + "/api/session")).status).toBe(200);
   expect((await fetch(b.url + "/api/session")).status).toBe(200);
   const states = readdirSync(join(f.install, "run"));
@@ -95,6 +168,9 @@ it("runs two canonical cwd projects independently and reuses symlink aliases wit
     expect(statSync(join(f.install, "run", state)).mode & 0o777).toBe(0o600);
   expect(readdirSync(join(f.install, "logs"))).toHaveLength(2);
   await f.run(f.projectA, ["stop"]);
+  expect(JSON.parse((await f.run(f.root, ["list", "--json"])).out)).toEqual([
+    projects[1],
+  ]);
   expect(
     JSON.parse((await f.run(f.projectB, ["status", "--json"])).out).pid,
   ).toBe(b.pid);
@@ -111,6 +187,9 @@ it("treats data-dir only as storage and rejects another project claiming the sam
   );
   expect(status.projectRoot).toBe(realpathSync(f.projectA));
   expect(status.dataDir).toBe(data);
+  expect((await f.run(f.root, ["list"])).out).toContain(
+    `${status.url}  ${f.projectA}  (data: ${data})`,
+  );
   const foreignStatus = JSON.parse(
     (await f.run(f.projectB, ["status", "--json", "--data-dir", data])).out,
   );
@@ -224,12 +303,64 @@ it("preserves APP_ORIGIN for the direct development server behind Vite", async (
     expect((await fetch(`http://127.0.0.1:${port}/api/session`)).status).toBe(
       403,
     );
+    expect(JSON.parse((await f.run(f.root, ["list", "--json"])).out)).toEqual([
+      {
+        projectRoot: f.projectA,
+        dataDir: join(f.projectA, ".miracle"),
+        url: "http://127.0.0.1:5178",
+        port: 5178,
+      },
+    ]);
   } finally {
     child.kill("SIGTERM");
     child.disconnect();
     await exited;
   }
+  expect(readdirSync(join(f.install, "run", "dev"))).toEqual([]);
+  expect(JSON.parse((await f.run(f.root, ["list", "--json"])).out)).toEqual([]);
 }, 10000);
+it("lists a ready test stand in its original installation while isolating its app data", async () => {
+  const f = fixture();
+  const { buildApp } = await import("../src/server/app.js");
+  const { devInstanceRegistration } =
+    await import("../src/server/runtime-instances.js");
+  const projectRoot = f.projectA;
+  const dataDir = join(f.root, "stand data");
+  const isolated = join(f.root, "stand install");
+  const url = "http://127.0.0.1:5182";
+  vi.stubEnv("MIRACLE_INSTALL_ROOT", f.install);
+  try {
+    const registration = devInstanceRegistration();
+    vi.stubEnv("MIRACLE_INSTALL_ROOT", isolated);
+    const api = await buildApp({
+      projectRoot,
+      dataDir,
+      appOrigin: url,
+      serveStatic: false,
+      instanceProbeKey: registration.key,
+    });
+    api.addHook("onClose", registration.close);
+    try {
+      const address = await api.listen({ host: "127.0.0.1", port: 0 });
+      await registration.publish({
+        projectRoot,
+        dataDir,
+        url,
+        port: Number(new URL(address).port),
+      });
+      const listing = await f.run(f.root, ["list", "--json"]);
+      expect(JSON.parse(listing.out)).toEqual([
+        { projectRoot, dataDir, url, port: 5182 },
+      ]);
+      expect(existsSync(join(isolated, "run"))).toBe(false);
+    } finally {
+      await api.close();
+    }
+    expect(readdirSync(join(f.install, "run", "dev"))).toEqual([]);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
 it("allows one server per canonical project even when storage overrides differ", async () => {
   const f = fixture();
   const custom = join(f.root, "custom state"),

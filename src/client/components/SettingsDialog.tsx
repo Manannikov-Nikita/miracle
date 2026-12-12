@@ -10,9 +10,11 @@ import { ErrorBox, IconButton, Modal, Spinner } from "./UI";
 import ChartPaletteSettings from "../colors/ChartPaletteSettings";
 import ColorPicker from "../colors/ColorPicker";
 import ProjectFolderSettings from "./ProjectFolderSettings";
+import StorageSettings from "./StorageSettings";
 import DateAliasSetting from "./DateAliasSetting";
 import SqlFormatSettings from "./SqlFormatSettings";
 import AppearanceSettings from "./AppearanceSettings";
+import FontSettings from "./FontSettings";
 import AutosaveSettings from "./AutosaveSettings";
 import { PresentationGridForm } from "../board/PresentationGrid";
 import type { PresentationGrid } from "../../shared/types";
@@ -33,10 +35,12 @@ import "../colors/color-settings.css";
 
 const sections = [
   { id: "appearance", label: "Оформление" },
+  { id: "fonts", label: "Шрифты" },
   { id: "colors", label: "Палитра" },
   { id: "sql", label: "SQL-редактор" },
   { id: "sql-format", label: "Форматирование SQL" },
   { id: "project", label: "Проект" },
+  { id: "storage", label: "Хранилище" },
   { id: "autosave", label: "Автосохранение" },
   { id: "presentation", label: "Презентации" },
 ] as const;
@@ -294,11 +298,29 @@ export default function SettingsDialog({
       <section
         className="color-settings-section"
         role="tabpanel"
+        id={`${id}-panel-fonts`}
+        aria-labelledby={`${id}-tab-fonts`}
+        hidden={section !== "fonts"}
+      >
+        {open && section === "fonts" && <FontSettings />}
+      </section>
+      <section
+        className="color-settings-section"
+        role="tabpanel"
         id={`${id}-panel-project`}
         aria-labelledby={`${id}-tab-project`}
         hidden={section !== "project"}
       >
         {open && section === "project" && <ProjectFolderSettings />}
+      </section>
+      <section
+        className="color-settings-section"
+        role="tabpanel"
+        id={`${id}-panel-storage`}
+        aria-labelledby={`${id}-tab-storage`}
+        hidden={section !== "storage"}
+      >
+        {open && section === "storage" && <StorageSettings />}
       </section>
       <section
         className="color-settings-section"

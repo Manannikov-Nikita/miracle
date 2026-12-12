@@ -698,3 +698,134 @@ it.each(["# sales(", 'value = "sales(', "def sales(", "class Basket(", "factory(
     expect(document.querySelector(".miracle-python-signature")).toBeNull();
   },
 );
+
+it("highlights SQL in both triple quote styles, leaving text, comments and Python interpolations alone", async () => {
+  const value = [
+    '# """SELECT bogus"""',
+    'message = "SELECT single_line"',
+    "note = '''Everyday text with SELECT and FROM in it'''",
+    "doc = '''Use this function to read the next query.'''",
+    "doc = '''With this option enabled, include extra rows.'''",
+    "q = r'''-- sample",
+    "SELECT district, 42 FROM apartments'''",
+    'q2 = f"""/* next */',
+    "WITH top_sales AS (SELECT * FROM sales)",
+    "SELECT {obj.name} FROM top_sales WHERE city = '{city}'",
+    '"""',
+  ].join("\n");
+  await render({ value, readOnly: true });
+  const editor = view();
+  const tokens = (selector: string) => Array.from(
+    editor.contentDOM.querySelectorAll(selector), el => el.textContent?.trim(),
+  );
+  expect(tokens(".tok-keyword")).toEqual([
+    "SELECT", "FROM", "WITH", "AS", "SELECT", "FROM", "SELECT", "FROM", "WHERE",
+  ]);
+  expect(tokens(".tok-comment")).toContain("-- sample");
+  expect(tokens(".tok-number")).toContain("42");
+  expect(tokens(".tok-propertyName")).toContain("name");
+  expect(tokens(".tok-sql-identifier")).toContain("district");
+  expect(props.onChange).not.toHaveBeenCalled();
+  expect(editor.state.doc.toString()).toBe(value);
+});
+
+it.each(['"""', 'f"""'])("renders SQL colors inside the Python string style for %s", async opener => {
+  const table = opener.startsWith("f") ? "{table}" : "sales";
+  const value = `q = ${opener}\nSELECT district, 42, 'city' -- sample\nFROM ${table}\n"""`;
+  await render({ value });
+  const content = view().contentDOM;
+  for (const [style, text] of [
+    ["tok-keyword", "SELECT"],
+    ["tok-sql-identifier", "district"],
+    ["tok-number", "42"],
+    ["tok-comment", "-- sample"],
+  ]) {
+    const token = content.querySelector("." + style)!;
+    expect(token.textContent?.trim()).toBe(text);
+    // The innermost span paints the text. An outer SQL class would be
+    // overridden by CodeMirror's string style, even with correct token ranges.
+    expect(token.querySelector(".tok-string, .tok-string2")).toBeNull();
+    expect(token.parentElement?.closest(".tok-string, .tok-string2")).not.toBeNull();
+  }
+});
+
+it("offers SQL automatically while starting a triple-quoted query and keeps Python after it", async () => {
+  const editor = await openAt('query = """\nse|\n"""\npri');
+  type(editor, "l");
+  await vi.waitFor(() => expect(selectedCompletion(editor.state)?.label).toBe("SELECT"));
+  expect(props.onComplete).not.toHaveBeenCalled();
+  key(editor, "Tab");
+  expect(editor.state.doc.toString()).toBe('query = """\nSELECT\n"""\npri');
+  editor.dispatch({ selection: { anchor: editor.state.doc.length } });
+  startCompletion(editor);
+  await vi.waitFor(() => expect(selectedCompletion(editor.state)?.label).toBe("print"));
+  expect(props.onComplete).toHaveBeenCalledOnce();
+});
+
+it("offers SQL on explicit completion before typing the first word of read_sql", async () => {
+  const editor = await openAt('df = pd.read_sql("""\n|\n""", db)');
+  startCompletion(editor);
+  await vi.waitFor(() =>
+    expect(currentCompletions(editor.state).map(item => item.label)).toContain("SELECT"),
+  );
+  expect(props.onComplete).not.toHaveBeenCalled();
+});
+
+it("uses the active SQL source cache after an alias and replaces only the current identifier", async () => {
+  const source = '# 🐍\nquery = """\nSELECT t.di|str\nFROM apartments t\n"""';
+  const editor = await openAt(source);
+  const getTables = vi.fn(() => [{
+    schema: "main", name: "apartments", columns: [{ name: "district", type: "VARCHAR" }],
+  }]);
+  await render({
+    sqlSource: {
+      connection: { id: "local", engine: "duckdb", schema: "main" },
+      metadata: {
+        getTables,
+        getSnapshot: () => ({ status: "ready", schemas: [], complete: true, background: false }),
+      },
+    },
+  });
+  startCompletion(editor);
+  await vi.waitFor(() => expect(selectedCompletion(editor.state)?.label).toBe("district"));
+  expect(getTables).toHaveBeenCalledWith("local");
+  expect(props.onComplete).not.toHaveBeenCalled();
+  key(editor, "Tab");
+  expect(editor.state.doc.toString()).toBe(source.replace("di|str", "district"));
+  expect(undo(editor)).toBe(true);
+  expect(editor.state.doc.toString()).toBe(source.replace("|", ""));
+});
+
+it("keeps Python completion within an f-string expression inside SQL", async () => {
+  vi.mocked(props.onComplete).mockImplementation(async (_code, pos) => ({
+    matches: ["print"], cursorStart: pos - 3, cursorEnd: pos,
+  }));
+  const editor = await openAt('q = fr"""\nSELECT {pri|} FROM sales\n"""');
+  startCompletion(editor);
+  await vi.waitFor(() => expect(selectedCompletion(editor.state)?.label).toBe("print"));
+  expect(props.onComplete).toHaveBeenCalledOnce();
+});
+
+it.each([
+  "text = '''\nSELECT 1\nWHER|",
+  "text = '''\n-- query\nselect 1\nWHER|'''",
+  'sql = f"""SELECT {obj["city"]} FROM data WHER|"""',
+])("completes clauses in multiline SQL at %s", async source => {
+  const editor = await openAt(source);
+  startCompletion(editor);
+  await vi.waitFor(() => expect(selectedCompletion(editor.state)?.label).toBe("WHERE"));
+  expect(props.onComplete).not.toHaveBeenCalled();
+  key(editor, "Tab");
+  expect(editor.state.doc.toString()).toBe(source.replace("WHER|", "WHERE"));
+});
+
+it.each([
+  'q = """SELECT 1 -- WHER|\n"""',
+  'q = """SELECT \'WHER|\'\n"""',
+  'q = """SELECT /* WHER| */ 1"""',
+])("suppresses completions in SQL comments and literals at %s", async source => {
+  const editor = await openAt(source);
+  startCompletion(editor);
+  await vi.waitFor(() => expect(completionStatus(editor.state)).toBeNull());
+  expect(props.onComplete).not.toHaveBeenCalled();
+});

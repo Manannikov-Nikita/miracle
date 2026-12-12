@@ -50,23 +50,41 @@ export async function setupPath(bin) {
   const command = fish
     ? `set -gx PATH ${fishQuote(bin)} $PATH`
     : `export PATH=${quote(bin)}"\${PATH:+:$PATH}"`;
-  console.log(
-    alreadyInPath
-      ? `\nSaving Miracle PATH setup for future terminals: ${bin}`
-      : `\nThe Miracle command directory is not in PATH: ${bin}`,
-  );
-  console.log(
-    `Or run Miracle by its full path:\n  ${fish ? fishQuote(join(bin, "miracle")) : quote(join(bin, "miracle"))} start`,
-  );
+  const standardBin = bin === join(home, ".local", "bin");
+  const launcher = standardBin
+    ? "~/.local/bin/miracle"
+    : (fish ? fishQuote : quote)(join(bin, "miracle"));
   // PATH entries cannot represent a colon. Avoid generating ambiguous or
   // multiline shell commands for unusual installation paths.
   if (/[:\r\n]/.test(bin)) {
     console.log(
-      "Automatic PATH setup is unavailable for paths containing colons or newlines. Use the full command path.",
+      "\n  PATH cannot be configured for this directory. Use the full command path.",
     );
     return;
   }
-  if (!alreadyInPath) console.log(`For this terminal, run:\n  ${command}`);
+  if (!alreadyInPath) {
+    const example =
+      standardBin && !fish && env.PATH
+        ? 'export PATH="$HOME/.local/bin:$PATH"'
+        : command;
+    console.log(`\n  Add Miracle to PATH for this terminal\n  ${example}`);
+    console.log(`  Or run directly: ${launcher} start`);
+  }
+  const mode = env.MIRACLE_MODIFY_PATH || "auto";
+  if (!["auto", "yes", "no"].includes(mode)) {
+    console.log(
+      "  MIRACLE_MODIFY_PATH must be auto, yes or no. Shell configuration unchanged.",
+    );
+    return;
+  }
+  // Avoid opening shell startup files or waiting on /dev/tty during
+  // redirected installs. Explicit opt-in still works for automation.
+  if (
+    mode === "no" ||
+    (mode === "auto" &&
+      (env.CI || !process.stdout.isTTY || !process.stderr.isTTY))
+  )
+    return;
 
   let files;
   switch (shell) {
@@ -104,7 +122,7 @@ export async function setupPath(bin) {
       break;
     default:
       console.log(
-        "Shell not recognized. Add the command above to your shell's startup configuration manually.",
+        "  Shell not recognized. Add the command directory to PATH manually.",
       );
       return;
   }
@@ -120,30 +138,17 @@ export async function setupPath(bin) {
     if (!text.includes(block)) pending.push({ file, text });
   }
   if (!pending.length) {
-    console.log(
-      "PATH is already configured. Open a new terminal, or run the command above here.",
-    );
+    console.log("  PATH is already configured for new terminals.");
     return;
   }
 
-  const mode = env.MIRACLE_MODIFY_PATH || "auto";
-  if (!["auto", "yes", "no"].includes(mode)) {
-    console.log(
-      "MIRACLE_MODIFY_PATH must be auto, yes or no; shell configuration was not changed.",
-    );
-    return;
-  }
   const accepted =
     mode === "yes" ||
-    (mode === "auto" &&
-      !env.CI &&
-      confirmTerminal(
-        `Add Miracle to PATH in ${pending.map(({ file }) => file).join(" and ")}?`,
-      ));
-  if (!accepted) {
-    console.log(
-      "Shell configuration was not changed. To configure it later, rerun the installer and accept PATH setup.",
+    confirmTerminal(
+      `  Add Miracle to PATH in ${pending.map(({ file }) => file).join(" and ")}?`,
     );
+  if (!accepted) {
+    console.log("  Shell configuration unchanged.");
     return;
   }
   for (const { file, text } of pending) {
@@ -153,9 +158,8 @@ export async function setupPath(bin) {
       `${text && !text.endsWith("\n") ? "\n" : ""}\n${block}`,
       { mode: 0o600 },
     );
-    console.log(`PATH configured in ${file}`);
+    console.log(`  PATH configured in ${file}`);
   }
-  console.log(
-    "Open a new terminal to use miracle start / miracle stop, or run the command above in this terminal.",
-  );
+  if (!alreadyInPath)
+    console.log("  Open a new terminal or run the PATH command above.");
 }

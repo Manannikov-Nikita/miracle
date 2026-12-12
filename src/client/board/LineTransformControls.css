@@ -41,10 +41,7 @@
   outline: none;
 }
 .line-transform-endpoint:hover::after,
-.line-transform-endpoint:active::after {
-  background: var(--board-accent);
-}
+.line-transform-endpoint:active::after,
 .line-transform-endpoint:focus-visible::after {
-  outline: calc(2 * var(--board-resize-unit)) solid var(--board-accent);
-  outline-offset: calc(3 * var(--board-resize-unit));
+  background: var(--board-accent);
 }

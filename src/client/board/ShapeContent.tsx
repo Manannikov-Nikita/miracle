@@ -15,6 +15,7 @@ import {
   type ShapeSpec,
 } from "../../shared/shapes";
 import { fontFamilies } from "./text-fonts";
+import { useBoardFont } from "../font-preferences";
 import "./shapes.css";
 import LineShapeContent from "./LineShapeContent";
 import { SHAPE_POLYGON_POINTS } from "./shape-geometry";
@@ -103,7 +104,8 @@ function TextShapeContent({
   active = false,
   onChange,
 }: ShapeContentProps) {
-  const spec = resolveShape(shape);
+  const fontFamily = useBoardFont("shape", shape?.fontFamily);
+  const spec = { ...resolveShape(shape), fontFamily };
   const rectangular = isRectangularShape(spec.type);
   const outerRadius = rectangular
     ? rectangleCornerRadius(width, height, spec.cornerRadius)

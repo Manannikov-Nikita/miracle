@@ -48,10 +48,6 @@
 .sql-formula-preview-navigation button:hover:not(:disabled) {
   background: color-mix(in srgb, currentColor 10%, transparent);
 }
-.sql-formula-preview-navigation button:focus-visible {
-  outline: 2px solid var(--board-accent, var(--accent));
-  outline-offset: -2px;
-}
 .sql-formula-preview-navigation button:disabled {
   opacity: 0.35;
   cursor: default;

@@ -14,7 +14,7 @@
   border-radius: 6px;
   background: var(--board-raised);
 }
-.board-workspace .table-settings-tabs button {
+:is(.board-workspace, .md-result-settings) .table-settings-tabs button {
   border: 0;
   border-radius: 4px;
   min-width: 0;
@@ -23,7 +23,7 @@
   background: transparent;
   font-size: 13px;
 }
-.board-workspace .table-settings-tabs button[aria-pressed="true"] {
+:is(.board-workspace, .md-result-settings) .table-settings-tabs button[aria-pressed="true"] {
   color: var(--board-text);
   background: var(--board-border);
 }
@@ -171,9 +171,8 @@
   border-radius: 4px;
   background: var(--board-control);
 }
-.table-mapping-source-control:focus-within {
-  border-color: var(--board-accent);
-  box-shadow: inset 0 0 0 1px var(--board-accent);
+.table-mapping-source-control:has(input:focus-visible) {
+  box-shadow: var(--control-focus);
 }
 .table-settings .table-mapping-source-control > input {
   border: 0;
@@ -288,8 +287,4 @@
 .table-settings input:disabled {
   opacity: 0.45;
   cursor: default;
-}
-.table-settings :is(button, input, summary):focus-visible {
-  outline: 2px solid var(--board-accent);
-  outline-offset: -1px;
 }

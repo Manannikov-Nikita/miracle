@@ -1,12 +1,8 @@
 @import url("/fonts/fonts.css");
 @import "./agents/agent-work.css";
 :root {
-  font-family:
-    Inter,
-    -apple-system,
-    BlinkMacSystemFont,
-    "Segoe UI",
-    sans-serif;
+  --block-radius: 6px;
+  font-family: var(--font-sans, "Inter Variable", Inter, system-ui, sans-serif);
   font-size: 14px;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
@@ -22,6 +18,8 @@
   --muted: #a9adb1;
   --text-quiet: #9c9fa5;
   --text: #eeeff0;
+  /* A translucent fill keeps the control's own background and validation border. */
+  --control-focus: inset 0 0 0 100vmax color-mix(in srgb, var(--text) 13%, transparent);
   --accent: #a4c3b2;
   --accent-hover: #b9d3c5;
   --accent-text: #20362b;
@@ -76,6 +74,14 @@
 body {
   margin: 0;
 }
+code, pre, kbd, samp {
+  font-family: var(--font-mono, "JetBrains Mono", monospace);
+}
+.monaco-editor,
+.cm-editor {
+  /* Fira Code has no italic face for syntax-highlighted comments. */
+  font-synthesis: style;
+}
 button,
 input,
 textarea,
@@ -90,21 +96,32 @@ button:disabled {
   cursor: not-allowed;
   opacity: 0.42;
 }
-button,
-input,
-textarea,
-select {
+:focus {
   outline: none;
 }
-button:focus-visible,
-a:focus-visible,
-input:focus-visible,
-textarea:focus-visible,
-select:focus-visible,
-[tabindex]:focus-visible {
-  /* Follow the control's edge without a detached ring or a layout shift. */
-  outline: 2px solid var(--accent);
-  outline-offset: -1px;
+:is(
+  button,
+  input,
+  textarea,
+  select,
+  summary,
+  a,
+  [role="link"],
+  [role="treeitem"],
+  [role="tab"],
+  [role="separator"],
+  pre[tabindex],
+  svg[tabindex]
+):focus-visible {
+  box-shadow: var(--control-focus);
+}
+/* System contrast modes suppress shadows and override background colors. */
+@media (forced-colors: active) {
+  :focus-visible,
+  :is(.connection-file-picker, .board-chart-orientation, .board-legend-option):has(input:focus-visible) {
+    outline: 2px solid Highlight !important;
+    outline-offset: -2px;
+  }
 }
 input,
 textarea,
@@ -119,11 +136,6 @@ select {
 input::placeholder,
 textarea::placeholder {
   color: var(--text-quiet);
-}
-input:focus,
-textarea:focus,
-select:focus {
-  border-color: var(--accent);
 }
 label {
   display: flex;
@@ -438,7 +450,6 @@ svg {
 }
 .workbench-create-tiles button:hover {
   background: var(--surface-raised);
-  border-color: var(--accent);
 }
 .pane-host {
   display: flex;
@@ -510,8 +521,6 @@ svg {
 .resize-separator:focus-visible,
 .resize-separator[data-separator="active"] {
   background: var(--accent);
-  border-color: var(--accent);
-  outline: none;
 }
 /* Explorer */
 .explorer-panel {
@@ -599,12 +608,11 @@ svg {
   background: transparent;
   font-size: 12px;
 }
-.explorer-search:focus-within {
-  border-color: var(--accent);
-  box-shadow: inset 0 0 0 1px var(--accent);
+.explorer-search:has(input:focus-visible) {
+  box-shadow: var(--control-focus);
 }
 .explorer-search input:focus-visible {
-  outline: none;
+  box-shadow: none;
 }
 .explorer-search .icon-button {
   width: 24px;
@@ -973,14 +981,17 @@ svg {
   display: flex;
   align-items: center;
   flex-shrink: 0;
-  height: 44px;
-  border-right: 0;
-  border-bottom: 2px solid transparent;
+  height: 36px;
+  margin-inline: 2px;
   padding-right: 4px;
+  border-radius: var(--block-radius);
+}
+.query-tab:hover {
+  background: var(--hover);
 }
 .query-tab.active {
-  background: transparent;
-  border-bottom-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent);
 }
 .query-tab.agent-work-active > button[role="tab"],
 .query-tab.agent-work-active .agent-work-indicator {
@@ -1350,7 +1361,7 @@ kbd {
   border-collapse: separate;
   border-spacing: 0;
   table-layout: fixed;
-  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-family: var(--font-mono, "JetBrains Mono", monospace);
   font-size: 12px;
   min-width: 100%;
 }
@@ -1589,10 +1600,6 @@ kbd {
   font-size: 11px;
   user-select: none;
 }
-.error-details > summary:focus-visible {
-  outline: 2px solid currentColor;
-  outline-offset: -1px;
-}
 .error-details pre,
 .error-full-text {
   margin: 8px 0 0;
@@ -1606,9 +1613,7 @@ kbd {
   border-color: color-mix(in srgb, currentColor 20%, transparent);
   border-radius: 5px;
   background: color-mix(in srgb, var(--surface) 65%, transparent);
-  font:
-    11px/1.55 "JetBrains Mono",
-    monospace;
+  font: 11px/1.55 var(--font-mono, "JetBrains Mono", monospace);
 }
 .error-full-text {
   max-height: 55vh;
@@ -1682,12 +1687,10 @@ kbd {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.select-trigger:hover:not(:disabled) {
+.select-trigger:hover:not(:disabled),
+.select-trigger[data-state="open"] {
   background: var(--surface-raised);
   border-color: var(--menu-border);
-}
-.select-trigger[data-state="open"] {
-  border-color: var(--accent);
 }
 .select-trigger[data-placeholder] {
   color: var(--muted);
@@ -2109,10 +2112,6 @@ kbd {
   padding: 12px;
   font-weight: 550;
 }
-.connection-options > summary:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -1px;
-}
 .connection-options > summary .muted {
   float: right;
   font-weight: 400;
@@ -2205,9 +2204,8 @@ kbd {
   cursor: pointer;
   padding: 0;
 }
-.connection-file-picker:focus-within {
-  outline: 2px solid var(--accent);
-  outline-offset: -1px;
+.connection-file-picker:has(input:focus-visible) {
+  box-shadow: var(--control-focus);
 }
 .connection-settings {
   display: flex;
@@ -2224,7 +2222,7 @@ kbd {
   width: 100%;
   min-width: 0;
   padding: 6px 8px;
-  font: 12px "JetBrains Mono", monospace;
+  font: 12px var(--font-mono, "JetBrains Mono", monospace);
 }
 .connection-setting-headings {
   color: var(--muted);
@@ -2262,7 +2260,7 @@ kbd {
   background: var(--hover);
 }
 .connection-setting-suggestions strong {
-  font: 12px "JetBrains Mono", monospace;
+  font: 12px var(--font-mono, "JetBrains Mono", monospace);
 }
 .connection-setting-suggestions small {
   color: var(--muted);
@@ -2519,7 +2517,7 @@ kbd {
   scrollbar-width: none;
 }
 .workspace-tabs::-webkit-scrollbar { display: none; }
-.workspace-tabs .query-tab { height: 100%; }
+.workspace-tabs .query-tab { height: calc(100% - 6px); }
 .workspace-tabs .sql-tab-host { display: contents; }
 .column-heading { height: 36px; }
 .column-grip { flex: none; }

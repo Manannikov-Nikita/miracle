@@ -1,4 +1,5 @@
 import { monacoTheme, readAppearance } from "../appearance";
+import { useCodeFont } from "../font-preferences";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type * as Monaco from "monaco-editor/editor/editor.api.js";
 import { MonacoHost } from "../components/DeferredEditor";
@@ -503,6 +504,7 @@ function JupyterTextEditor(props: {
 }) {
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<Monaco.editor.IStandaloneCodeEditor | null>(null);
+  const fontFamily = useCodeFont();
   const latest = useRef(props);
   latest.current = props;
   const modelValue = useRef(props.value);
@@ -521,7 +523,7 @@ function JupyterTextEditor(props: {
       ariaLabel: `Редактор файла ${path}`,
       automaticLayout: true,
       fontSize: 13,
-      fontFamily: '"JetBrains Mono", "SFMono-Regular", Consolas, monospace',
+      fontFamily,
       lineHeight: 23,
       minimap: { enabled: false },
       padding: { top: 16, bottom: 12 },
@@ -557,8 +559,8 @@ function JupyterTextEditor(props: {
   }, [props.id]);
 
   useLayoutEffect(() => {
-    editor.current?.updateOptions({ readOnly: props.readOnly });
-  }, [props.readOnly]);
+    editor.current?.updateOptions({ readOnly: props.readOnly, fontFamily });
+  }, [props.readOnly, fontFamily]);
 
   useLayoutEffect(() => {
     const model = editor.current?.getModel();

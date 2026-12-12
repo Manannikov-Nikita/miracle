@@ -130,11 +130,15 @@ it("materializes an exact multi-chunk result for aggregate SQL, preserving preci
   expect(readdirSync(root)).toEqual([".miracle"]);
   const privateFiles = readdirSync(join(db.dataDir, "snapshot-cache-v1"));
   expect(privateFiles).toHaveLength(1);
+  expect(cache.cacheBytes()).toBe(
+    statSync(join(db.dataDir, "snapshot-cache-v1", privateFiles[0]!)).size,
+  );
   expect(
     statSync(join(db.dataDir, "snapshot-cache-v1", privateFiles[0]!)).mode &
       0o777,
   ).toBe(0o600);
   cache.prune(Date.parse(receipt.expiresAt));
+  expect(cache.cacheBytes()).toBe(0);
   expect(readdirSync(join(db.dataDir, "snapshot-cache-v1"))).toEqual([]);
   await expect(
     query("SELECT count(*) FROM " + receipt.table),
@@ -309,4 +313,22 @@ it("keeps the workspace usable with an invalid cache directory and preserves unk
     rowCount: 1,
   });
   expect(readdirSync(abandoned)).toEqual(["other"]);
+});
+
+it("cleans only registered cache files and preserves the original snapshot", async () => {
+  const { db, cache, seed, signal } = fixture();
+  const initial = cache.revision;
+  const result = seed([column("i", "INTEGER")], [[42]]);
+  await cache.materialize(result, signal);
+  const old = cache.files()[0]!;
+  expect(cache.revision).not.toBe(initial);
+  const keep = join(db.dataDir, "snapshot-cache-v1", "keep.parquet");
+  writeFileSync(keep, "keep");
+  cache.prune(Infinity);
+  expect(cache.cacheBytes()).toBe(0);
+  expect(() => statSync(old.path)).toThrow();
+  expect(readFileSync(keep, "utf8")).toBe("keep");
+  expect(
+    db.query("SELECT 1 FROM result_sets WHERE id=?1", [result.id]).rowCount,
+  ).toBe(1);
 });

@@ -429,6 +429,9 @@ it("validates the typed background color before saving slide settings", async ()
   expect(onUpdate).not.toHaveBeenCalled();
 
   await act(async () => picker.click());
+  await act(async () =>
+    document.querySelector<HTMLButtonElement>('button[aria-label="Свой цвет"]')!.click(),
+  );
   const pickerHex = document.querySelector<HTMLInputElement>(
     'input[aria-label="HEX"]',
   )!;

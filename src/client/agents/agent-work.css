@@ -34,7 +34,7 @@
   inset: calc(-1 * var(--unit));
   z-index: 1;
   pointer-events: none;
-  border-radius: inherit;
+  border-radius: max(var(--block-radius), calc(6 * var(--unit)));
   box-shadow:
     0 0 0 calc(1.5 * var(--unit)) var(--light),
     0 0 calc(7 * var(--unit)) color-mix(in srgb, var(--light) 75%, transparent),
@@ -54,6 +54,12 @@
 }
 .board-artifact-shape.agent-work-active .board-shape-outline {
   filter: drop-shadow(0 0 5px var(--board-work-accent));
+}
+/* Respect the corners the author chose. A square shape gets a rounded
+   work indicator for the duration of the edit only. */
+.board-artifact-shape.agent-work-active .board-shape-outline > rect[rx="0"] {
+  rx: var(--block-radius);
+  stroke-linejoin: round;
 }
 .board-edge-agent-glow {
   opacity: 0.8;

@@ -1,0 +1,161 @@
+.demo-app {
+  width: 1280px;
+  aspect-ratio: var(--demo-ratio);
+  background: var(--bg);
+  color: var(--text);
+  display: grid;
+  grid-template-columns: 52px 840px 5px 383px;
+  grid-template-rows: 100%;
+  transform-origin: top left;
+  pointer-events: none;
+  position: absolute;
+  inset: 0 auto auto 0;
+  font:
+    400 14px/normal "Inter Variable",
+    sans-serif;
+  text-align: left;
+  letter-spacing: normal;
+}
+.demo-split {
+  grid-template-columns: 52px 613px 5px 610px;
+}
+.demo-divider {
+  background: var(--surface);
+}
+.demo-app .sql-workspace {
+  position: relative;
+}
+.demo-app .sql-connection .select-trigger {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.demo-app .sql-connection svg:last-child {
+  margin-left: auto;
+}
+.demo-code {
+  padding: 18px 0;
+  font:
+    15px/25px "JetBrains Mono",
+    monospace;
+  flex: none;
+  height: 292px;
+}
+.demo-code > div {
+  display: flex;
+  white-space: pre;
+}
+.demo-code > div:last-child {
+  background: #ffffff06;
+}
+.demo-code > div > span {
+  display: inline-block;
+  width: 49px;
+  flex-shrink: 0;
+  text-align: center;
+  color: #8f959f;
+}
+.demo-code code {
+  font: inherit;
+}
+.demo-code > div:last-child code::after {
+  content: "";
+  border-right: 2px solid #b8bfc8;
+}
+.demo-app .editor-status {
+  margin-bottom: 4px;
+}
+.demo-app .result-table {
+  table-layout: fixed;
+  width: 100%;
+}
+.demo-app .result-table td {
+  height: 34px;
+  padding: 7px 11px;
+}
+.demo-app .result-table th {
+  height: 44px;
+  padding-block: 2px;
+}
+.demo-app .demo-results {
+  color: #bac6c2;
+  font-size: 12px;
+}
+.demo-app .demo-results svg:not(:first-child) {
+  margin-left: 7px;
+  font-size: 15px;
+  color: var(--muted);
+}
+.demo-empty {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  flex: 1;
+  color: var(--muted);
+  font-size: 13px;
+}
+.demo-empty strong {
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 500;
+}
+.agent-hand {
+  position: absolute;
+  z-index: 4;
+  color: #b29aff;
+  filter: drop-shadow(0 1px 3px #0004);
+}
+.agent-hand svg {
+  stroke: #312165;
+  stroke-width: 12px;
+}
+.agent-hand b {
+  font-size: 12px;
+  font-weight: 550;
+  position: absolute;
+  left: 19px;
+  top: 21px;
+  padding: 4px 7px;
+  background: #b29aff;
+  color: #170b35;
+  border-radius: 3px 6px 6px;
+}
+.demo-app .agent-composer-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 8px;
+  color: #a8adb2;
+}
+.demo-app .agent-composer-toolbar span {
+  margin-left: auto;
+  font-size: 12px;
+}
+.demo-app .agent-composer textarea {
+  min-height: 60px;
+}
+.demo-app .agent-log {
+  overflow: hidden;
+  padding: 18px;
+}
+.demo-app .agent-message.user {
+  max-width: 95%;
+  margin-bottom: 14px;
+}
+.demo-app .agent-message.assistant {
+  margin-top: 12px;
+  font-size: 14px;
+}
+.demo-activity {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 14px;
+  color: #c0c3c8;
+  padding: 8px 0;
+}
+.demo-app .agent-markdown {
+  line-height: 1.5;
+}

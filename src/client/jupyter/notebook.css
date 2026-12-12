@@ -170,9 +170,7 @@
   min-height: 3.8em;
   overflow: hidden;
   overflow-wrap: anywhere;
-  font:
-    12px/1.55 ui-monospace,
-    monospace;
+  font: 12px/1.55 var(--font-mono, "JetBrains Mono", monospace);
   tab-size: 4;
   border: 0;
   border-radius: 0 0 6px 6px;
@@ -314,9 +312,7 @@
   color: var(--accent);
 }
 .jupyter-python-editor .cm-editor {
-  font:
-    12px/1.55 ui-monospace,
-    monospace;
+  font: 12px/1.55 var(--font-mono, "JetBrains Mono", monospace);
   color: var(--text);
   border-radius: 0 0 6px 6px;
 }
@@ -338,6 +334,9 @@
 }
 .jupyter-python-editor .tok-keyword {
   color: var(--syntax-keyword, #d7a4ec);
+}
+.jupyter-python-editor .tok-sql-identifier {
+  color: var(--text);
 }
 .jupyter-python-editor .tok-comment {
   color: var(--syntax-comment, #9caaa0);
@@ -440,10 +439,12 @@
 .miracle-python-completions li[aria-selected] .miracle-completion-symbol {
   color: var(--completion-selected-icon-foreground);
 }
+.jupyter-cells[tabindex="0"]:focus-visible {
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+}
 .jupyter-cell[data-mode="edit"] {
   --cell-accent: var(--syntax-type, #9eccec);
 }
-.jupyter-cell:focus-within,
 .jupyter-cell[data-selected="true"],
 .jupyter-cell[data-agent-highlight] {
   border-color: var(--cell-accent);
@@ -452,13 +453,9 @@
 .jupyter-cell[data-selected="true"] .jupyter-cell-heading {
   box-shadow: inset 3px 0 var(--cell-accent);
 }
-.jupyter-cell:focus-visible,
 .jupyter-cell[data-agent-highlight] {
-  outline: 2px solid var(--cell-accent);
+  outline: 3px solid var(--cell-accent);
   outline-offset: -1px;
-}
-.jupyter-cell[data-agent-highlight] {
-  outline-width: 3px;
 }
 
 .jupyter-cell .jupyter-markdown,
@@ -515,7 +512,7 @@
   border-radius: 4px;
   background: var(--surface);
   color: var(--text);
-  font: 12px/1.5 var(--mono, monospace);
+  font: 12px/1.5 var(--font-mono, monospace);
 }
 .miracle-python-signature strong {
   text-decoration: underline;

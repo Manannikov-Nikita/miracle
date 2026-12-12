@@ -28,14 +28,6 @@
 .agent-context-trigger[aria-expanded="true"] {
   color: var(--agent-text);
 }
-.agent-context-trigger:focus-visible,
-.agent-context-close:focus-visible,
-.agent-context-hint:focus-visible,
-.agent-context-body:focus-visible,
-.agent-context-details summary:focus-visible {
-  outline: 2px solid var(--mint);
-  outline-offset: 4px;
-}
 .agent-context-summary {
   display: flex;
   align-items: center;
@@ -151,7 +143,7 @@
   padding: 0 16px 14px;
 }
 .agent-context-body:focus-visible {
-  outline-offset: -2px;
+  background: color-mix(in srgb, var(--agent-text) 5%, transparent);
 }
 .agent-context-heading h3 {
   margin: 0;

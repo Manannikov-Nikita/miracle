@@ -1,0 +1,225 @@
+.market {
+  position: relative;
+  background:
+    radial-gradient(#414347 0.9px, transparent 1px) 2px 2px / 18px 18px,
+    var(--board-bg);
+  font-size: 12px;
+}
+.market-chart {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  position: absolute;
+  overflow: hidden;
+  padding: 12px 14px;
+  border: 1px solid #ffffff0f;
+  border-radius: 6px;
+  background: #27292d;
+  box-shadow: 0 1px 5px #0001;
+}
+.market-chart > strong {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  font-size: 15px;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+  font-weight: 550;
+}
+.market-chart > strong small {
+  color: #adafb8;
+  font-weight: 400;
+  font-size: 11px;
+  letter-spacing: 0;
+}
+.market .trends {
+  padding-bottom: 7px;
+}
+.trends svg {
+  min-height: 0;
+  flex: 1;
+  width: 100%;
+  margin-top: 3px;
+}
+.trends text {
+  fill: #afb5bc;
+  font-size: 12.5px;
+}
+.trends text:last-child {
+  letter-spacing: -0.02em;
+}
+.market-small .trends {
+  inset: 14px 14px auto;
+  height: 334px;
+}
+.market-small .rank,
+.market-small .heat {
+  top: 362px;
+  bottom: 86px;
+  width: calc(50% - 20px);
+}
+.market-small .rank {
+  left: 14px;
+}
+.market-small .heat {
+  right: 14px;
+}
+.market-small .market-chart:not(.trends) {
+  padding: 10px;
+}
+.market .board-tools-dock {
+  bottom: 13px;
+}
+.market .map-zoom {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  bottom: 10px;
+  left: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 6px;
+  padding: 4px;
+  gap: 5px;
+  font-size: 12px;
+}
+.heat > div,
+.rank > div {
+  display: grid;
+  flex: 1;
+  margin-top: 8px;
+  gap: 3px;
+}
+.heat > div > div,
+.rank > div > div {
+  display: grid;
+  grid-template-columns: 69px repeat(12, 1fr);
+  align-items: center;
+  gap: 2px;
+  color: #c6c8cf;
+  font-size: 11px;
+}
+.heat i,
+.heat small {
+  height: 100%;
+  display: grid;
+  place-items: center;
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.04em;
+  border-radius: 2px;
+  font-style: normal;
+}
+.heat small {
+  font-size: 9px;
+  color: #abaeb3;
+}
+.rank > div > div {
+  grid-template-columns: 70px 1fr 54px;
+  gap: 5px;
+}
+.rank b {
+  text-align: right;
+  color: #e5e6eb;
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.rank > div > div > div {
+  background: #ffffff08;
+}
+.rank i {
+  display: block;
+  height: 11px;
+  transform-origin: left;
+  border-radius: 1px;
+}
+.market-full .trends {
+  top: 51px;
+  left: 25px;
+  width: 478px;
+  height: 304px;
+}
+.market-full .heat {
+  top: 373px;
+  left: 25px;
+  height: 199px;
+  width: 334px;
+}
+.compare-panel {
+  position: absolute;
+  top: 134px;
+  left: 523px;
+  width: 292px;
+  height: 221px;
+}
+.compare-panel .rank {
+  inset: 0;
+}
+.market-text {
+  position: absolute;
+  left: 395px;
+  top: 422px;
+  letter-spacing: -0.04em;
+}
+.market-text > strong {
+  font-size: 17px;
+  font-weight: 530;
+  letter-spacing: -0.03em;
+}
+.market-text > div {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.market-text b {
+  font-weight: 550;
+  font-size: 36px;
+  color: #fff;
+  letter-spacing: -0.055em;
+}
+.market-text span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #5ae8c3;
+  font-size: 13px;
+}
+.market-text p {
+  color: #abb1ba;
+  font-size: 12px;
+  letter-spacing: -0.02em;
+}
+.market-arrows {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+.market .sticky {
+  width: 151px;
+  height: 76px;
+  position: absolute;
+  border-radius: 2px;
+  box-shadow: 2px 4px 12px #0004;
+  z-index: 2;
+}
+.market .board-sticky-editor {
+  padding: 10px;
+}
+.market .board-note-text {
+  font-size: 15px !important;
+  line-height: 1.22 !important;
+  height: 38px !important;
+}
+.peak-note {
+  left: 562px;
+  top: 30px;
+}
+.check-note {
+  left: 635px;
+  top: 431px;
+  background: #c9bffa;
+}
+.check-note .board-note-text {
+  color: #29195d;
+}

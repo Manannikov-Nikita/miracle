@@ -138,7 +138,10 @@ export class SnapshotTables {
     for (const [name, entry] of this.entries) {
       if (entry.expires <= now) {
         this.ensureDirectory();
-        rmSync(entry.path, { force: true });
+        const file = lstatSync(entry.path, { throwIfNoEntry: false });
+        // Never unlink a replacement file at a former cache path.
+        if (file?.isFile() && file.dev === entry.dev && file.ino === entry.ino)
+          rmSync(entry.path, { force: true });
         this.entries.delete(name);
       }
     }
@@ -147,6 +150,16 @@ export class SnapshotTables {
   files(): SnapshotFile[] {
     this.prune();
     return [...this.entries.values()];
+  }
+
+  cacheBytes() {
+    return [...this.entries.values()].reduce((sum, entry) => sum + entry.size, 0);
+  }
+
+  get revision() {
+    // Entries have unique random names and immutable contents. Unlike files(),
+    // checking the revision must not prune anything during a read-only scan.
+    return [...this.entries.keys()].join(",");
   }
 
   async materialize(
@@ -168,10 +181,7 @@ export class SnapshotTables {
         429,
         "Уже создаётся временная таблица. Повторите после её завершения.",
       );
-    const used = [...this.entries.values()].reduce(
-      (total, entry) => total + entry.size,
-      0,
-    );
+    const used = this.cacheBytes();
     // Every local query pins the registered descriptors. Bound their count as well as file storage.
     if (
       this.entries.size >= 64 ||

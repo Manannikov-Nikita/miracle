@@ -1,7 +1,6 @@
 import pptxgen from "pptxgenjs";
 import JSZip from "jszip";
-import { Position } from "@xyflow/react";
-import { getNodeLineEndpoints, rotatePoint } from "../../shared/board-geometry";
+import { getNodeLineEndpoints } from "../../shared/board-geometry";
 import { frameChildSurfaces } from "../../shared/board-frames";
 import { boardImageUrl } from "../../shared/board-images";
 import {
@@ -23,12 +22,12 @@ import type {
   Board,
   BoardNode,
   BoardEdge,
-  BoardHandleSide,
   PresentationSlide,
   ResultSet,
 } from "../../shared/types";
 import { formatTableCell } from "../../shared/tableModel";
 import { api } from "../api";
+import { readFonts } from "../font-preferences";
 import { hexToRgb, rgbToHex } from "../colors/color-values";
 import {
   evaluatedVisualTableLayout,
@@ -42,7 +41,7 @@ import {
   tableChartSeries,
 } from "./chartTableModel";
 import { edgeAppearance, edgeGeometry } from "./edge-appearance";
-import { directionToward } from "./edge-geometry";
+import { documentEdgeGeometry } from "./edge-geometry";
 import { presentationColors } from "./presentation-colors";
 import { tableInk, tableTextHeight } from "./table-appearance";
 import {
@@ -60,13 +59,17 @@ const box = (node: BoardNode) => ({
   objectName: node.data.title || node.id,
 });
 // A PowerPoint text run names one installed face; CSS fallback lists and web fonts
-// do not travel with the file. Use common Office faces for the five editor roles.
+// do not travel with the file. Use common Office faces for the five base roles.
 const officeFonts = {
   sans: "Arial",
   serif: "Georgia",
   display: "Arial Narrow",
   humanist: "Trebuchet MS",
   mono: "Courier New",
+  caveat: "Caveat",
+  marck: "Marck Script",
+  pressStart: "Press Start 2P",
+  rubikPixels: "Rubik Pixels",
 } as const;
 
 function officeFont(family?: keyof typeof officeFonts, size?: number) {
@@ -111,9 +114,17 @@ function powerPointTextRuns(
       result.push({
         text: line,
         options: {
+          ...officeFont(
+            segment.fontFamily ?? style.fontFamily,
+            segment.fontSize ?? style.fontSize,
+          ),
           color: hex(segment.textColor ?? style.textColor),
-          fontSize: ((segment.fontSize ?? style.fontSize) * 72) / units,
           bold: segment.bold ?? style.bold,
+          italic: segment.italic ?? style.italic,
+          underline: (segment.underline ?? style.underline)
+            ? { style: "sng" }
+            : undefined,
+          strike: segment.strikethrough,
           breakLine,
         },
       });
@@ -151,69 +162,15 @@ function layerCanvas(width: number, height: number) {
   return context;
 }
 
-function endpoint(node: BoardNode | undefined, side: BoardHandleSide) {
-  if (!node) return undefined;
-  const { x, y } = node.position,
-    w = node.width ?? 480,
-    h = node.height ?? 300;
-  const shape = node.data.shape;
-  const relativeX =
-    side === "left"
-      ? shape?.type === "triangle"
-        ? 0.25
-        : 0
-      : side === "right"
-        ? shape?.type === "triangle"
-          ? 0.75
-          : 1
-        : shape?.type === "arrow"
-          ? 0.62
-          : 0.5;
-  return rotatePoint(
-    {
-      x: x + w * relativeX,
-      y: y + h * (side === "top" ? 0 : side === "bottom" ? 1 : 0.5),
-    },
-    { x: x + w / 2, y: y + h / 2 },
-    shape?.rotation ?? 0,
-  );
-}
-
 function drawEdge(
   context: CanvasRenderingContext2D,
   edge: BoardEdge,
   nodes: BoardNode[],
 ) {
-  const source =
-    edge.sourcePoint ??
-    endpoint(
-      nodes.find((node) => node.id === edge.source),
-      edge.sourceHandle ?? "right",
-    );
-  const target =
-    edge.targetPoint ??
-    endpoint(
-      nodes.find((node) => node.id === edge.target),
-      edge.targetHandle ?? "left",
-    );
-  if (!source || !target) return;
+  const geometry = documentEdgeGeometry(edge, nodes);
+  if (!geometry) return;
   const style = edgeAppearance(edge.appearance);
-  const [path] = edgeGeometry(
-    {
-      sourceX: source.x,
-      sourceY: source.y,
-      targetX: target.x,
-      targetY: target.y,
-      sourcePosition:
-        (edge.sourceHandle as Position) ??
-        (edge.sourcePoint ? directionToward(source, target) : Position.Right),
-      targetPosition:
-        (edge.targetHandle as Position) ??
-        (edge.targetPoint ? directionToward(target, source) : Position.Left),
-    },
-    edge.appearance,
-    edge.bend,
-  );
+  const [path] = edgeGeometry(geometry, edge.appearance, edge.bend);
   context.save();
   context.strokeStyle = context.fillStyle = edge.appearance?.color ?? "#708090";
   context.lineWidth = style.width;
@@ -357,6 +314,7 @@ async function addDataset(
   source: PresentationSlide,
   node: BoardNode,
   surface: string,
+  tableFont: keyof typeof officeFonts,
 ) {
   const { data } = node,
     bounds = box(node);
@@ -477,10 +435,10 @@ async function addDataset(
     ? (appearance.headerBackground ?? surface)
     : "#DBEAFE";
   const headerFont = officeFont(
-    appearance?.headerFontFamily,
+    appearance?.headerFontFamily ?? tableFont,
     appearance?.headerFontSize,
   );
-  const rowFont = officeFont(appearance?.rowFontFamily, appearance?.rowFontSize);
+  const rowFont = officeFont(appearance?.rowFontFamily ?? tableFont, appearance?.rowFontSize);
   const header: pptxgen.TableRow = table.columns.map((col) => ({
     text: col.name,
     options: {
@@ -540,6 +498,7 @@ async function addDataset(
 }
 
 async function buildPowerPointDeck(board: Board) {
+  const fonts = readFonts();
   const deck = new pptxgen();
   deck.layout = "LAYOUT_WIDE";
   deck.theme = {
@@ -574,7 +533,7 @@ async function buildPowerPointDeck(board: Board) {
         else if (data.view === "custom")
           await addRenderedNode(slide, board, source, node);
         else if (data.kind === "table" || data.kind === "result")
-          await addDataset(deck, slide, board, source, node, surface);
+          await addDataset(deck, slide, board, source, node, surface, fonts.table);
         else if (data.kind === "frame")
           slide.addShape(
             data.frame.cornerRadius
@@ -589,6 +548,7 @@ async function buildPowerPointDeck(board: Board) {
           );
         else if (data.kind === "shape") {
           const shape = resolveShape(data.shape);
+          shape.fontFamily = data.shape?.fontFamily ?? fonts.shape;
           const line: pptxgen.ShapeLineProps = {
             color: hex(shape.stroke),
             width: (shape.strokeWidth * 72) / units,
@@ -656,6 +616,7 @@ async function buildPowerPointDeck(board: Board) {
           const style = resolveTextStyle({
             textColor: presentationColors(surface).text,
             ...data.textStyle,
+            fontFamily: data.textStyle?.fontFamily ?? (data.kind === "text" ? fonts.text : undefined),
           });
           const text = data.text ?? "";
           const formatted =
@@ -667,8 +628,13 @@ async function buildPowerPointDeck(board: Board) {
           slide.addText(runs ?? text, {
             ...bounds,
             ...textOptions(style),
-            // PptxGenJS inherits the box's bold when a run sets bold: false.
-            ...(runs && { bold: undefined }),
+            // PptxGenJS inherits box flags even when a run explicitly clears
+            // them. Rich text already resolves the defaults for each run.
+            ...(runs && {
+              bold: undefined,
+              italic: undefined,
+              underline: undefined,
+            }),
             ...(data.kind === "note" && {
               fill: { color: hex(data.color ?? "#fff2ad") },
             }),

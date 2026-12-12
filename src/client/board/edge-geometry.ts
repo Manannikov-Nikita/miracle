@@ -3,11 +3,13 @@ import {
   type EdgeProps,
   type InternalNode,
 } from "@xyflow/react";
+import { rotatePoint } from "../../shared/board-geometry";
 import type { BoardCanvasNode } from "./edge-flow";
 import type {
   BoardEdge,
   BoardEdgeAppearance,
   BoardHandleSide,
+  BoardNode,
 } from "../../shared/types";
 
 export type EdgePoint = { x: number; y: number };
@@ -63,6 +65,59 @@ export function directionToward(point: EdgePoint, other: EdgePoint): Position {
     : dy >= 0
       ? Position.Bottom
       : Position.Top;
+}
+
+// Navigation and presentation export can run before XYFlow measures the handles.
+function endpoint(node: BoardNode | undefined, side: BoardHandleSide) {
+  if (!node) return undefined;
+  const { x, y } = node.position,
+    w = node.width ?? 480,
+    h = node.height ?? 300;
+  const shape = node.data.shape;
+  const relativeX =
+    side === "left"
+      ? shape?.type === "triangle"
+        ? 0.25
+        : 0
+      : side === "right"
+        ? shape?.type === "triangle"
+          ? 0.75
+          : 1
+        : shape?.type === "arrow"
+          ? 0.62
+          : 0.5;
+  return rotatePoint(
+    {
+      x: x + w * relativeX,
+      y: y + h * (side === "top" ? 0 : side === "bottom" ? 1 : 0.5),
+    },
+    { x: x + w / 2, y: y + h / 2 },
+    shape?.rotation ?? 0,
+  );
+}
+
+export function documentEdgeGeometry(edge: BoardEdge, nodes: BoardNode[]) {
+  const source =
+    edge.sourcePoint ??
+    endpoint(
+      nodes.find((node) => node.id === edge.source),
+      edge.sourceHandle ?? "right",
+    );
+  const target =
+    edge.targetPoint ??
+    endpoint(
+      nodes.find((node) => node.id === edge.target),
+      edge.targetHandle ?? "left",
+    );
+  if (!source || !target) return;
+  return canonicalEdgeGeometry({
+    sourceX: source.x,
+    sourceY: source.y,
+    targetX: target.x,
+    targetY: target.y,
+    sourcePosition: (edge.sourceHandle as Position) ?? Position.Right,
+    targetPosition: (edge.targetHandle as Position) ?? Position.Left,
+  }, edge);
 }
 
 export function canonicalEdgeGeometry(

@@ -1,0 +1,61 @@
+.font-settings {
+  display: grid;
+  min-width: 0;
+  gap: 16px;
+  container-type: inline-size;
+}
+.font-settings .color-settings-heading {
+  align-items: center;
+  flex-wrap: wrap;
+}
+.font-settings-group {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--control-bg);
+}
+.font-settings-group + .color-settings-heading {
+  margin-top: 8px;
+}
+.font-setting {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(148px, 30%) 30px;
+  align-items: center;
+  padding: 14px 12px 14px 18px;
+  gap: 10px;
+}
+.font-setting + .font-setting {
+  border-top: 1px solid var(--border);
+}
+.font-example {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.font-example strong {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.font-example span {
+  overflow: hidden;
+  white-space: pre;
+  text-overflow: ellipsis;
+  font-size: 17px;
+  line-height: 24px;
+  font-variant-numeric: tabular-nums;
+}
+.font-example span[data-font="pressStart"] {
+  font-size: 12px;
+}
+.font-example span:is([data-font="caveat"], [data-font="marck"]) {
+  font-size: 21px;
+}
+@container (max-width: 490px) {
+  .font-setting {
+    grid-template-columns: minmax(0, 1fr) 30px;
+  }
+  .font-example {
+    grid-column: 1 / -1;
+  }
+}

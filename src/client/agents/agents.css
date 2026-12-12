@@ -194,7 +194,7 @@
   max-height: 280px;
 }
 .agent-markdown code {
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--font-mono, "JetBrains Mono", monospace);
   font-size: 0.86em;
 }
 .agent-markdown :not(pre) > code {
@@ -336,11 +336,10 @@
   border: 1px solid #ffffff16;
   background: var(--agent-surface);
   border-radius: 20px;
-  transition: border-color 160ms;
+  transition: background-color 160ms;
 }
-.agent-composer:focus-within {
-  border-color: var(--mint);
-  box-shadow: inset 0 0 0 1px var(--mint);
+.agent-composer:has(textarea:focus-visible) {
+  background: color-mix(in srgb, var(--agent-surface) 94%, var(--agent-text));
 }
 .agent-context-chips {
   display: flex;
@@ -643,10 +642,6 @@
   color: var(--agent-text);
   background: var(--agent-hover);
 }
-.agent-composer-toolbar .agent-composer-control:focus-visible {
-  outline: 2px solid var(--mint);
-  outline-offset: -1px;
-}
 .agent-composer-toolbar .agent-composer-control:disabled {
   color: var(--agent-muted);
   background: transparent;
@@ -836,7 +831,7 @@
   padding: 10px 12px;
 }
 .agent-profiles textarea {
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--font-mono, "JetBrains Mono", monospace);
   font-size: 12px;
   line-height: 1.7;
   resize: vertical;
@@ -880,9 +875,8 @@
   border-radius: 9px;
   color: var(--agent-muted);
 }
-.agent-history-search:focus-within {
-  border-color: var(--mint);
-  box-shadow: inset 0 0 0 1px var(--mint);
+.agent-history-search:has(input:focus-visible) {
+  box-shadow: var(--control-focus);
 }
 .agent-history-search input {
   min-width: 0;
@@ -1134,13 +1128,6 @@
 .agent-approval-actions button:disabled {
   opacity: 0.55;
 }
-.agent-approval-trigger:focus-visible,
-.agent-approvals-summary:focus-visible,
-.agent-approval-actions button:focus-visible,
-.agent-activity-trigger:focus-visible {
-  outline: 2px solid var(--mint);
-  outline-offset: -1px;
-}
 .agent-approval-content {
   margin: 8px 0 12px;
   padding-left: 20px;
@@ -1348,4 +1335,28 @@
 }
 .agent-profile-delete-dialog .button.danger {
   color: var(--danger);
+}
+
+.agent-context-chip .agent-chip-count {
+  display: inline-flex;
+  gap: 6px;
+  min-width: 0;
+  width: auto;
+  flex: 0 1 auto;
+  color: inherit;
+  font: inherit;
+}
+.agent-chip-count > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-context-chip b {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--agent-hover);
+  color: var(--agent-text);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }

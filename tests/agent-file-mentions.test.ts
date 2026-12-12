@@ -431,3 +431,26 @@ it("shows persisted references without removal controls in message history", asy
   expect(host.textContent).toContain("Поездки по дням");
   expect(host.querySelector("button")).toBeNull();
 });
+
+it("collapses identical board titles, keeps arrows separate and removes actual IDs", async () => {
+  const nodes = Array.from({ length: 7 }, (_, i) => ({ id: String(i), title: "Блок" }));
+  const dismiss = vi.fn();
+  const renderGroup = async (editable: boolean) => {
+    await act(async () => root.render(createElement(AgentContextChips, {
+      filePaths: [], boardNodes: nodes,
+      boardEdges: [{ id: "arrow", label: "Блок" }],
+      onDismissBoardNode: editable ? dismiss : undefined,
+    })));
+  };
+  await renderGroup(false);
+  expect(host.querySelectorAll(".agent-context-chip")).toHaveLength(2);
+  expect(host.textContent).toContain("× 7");
+  expect(host.querySelector("button")).toBeNull();
+  await renderGroup(true);
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!.click());
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Убрать из контекста Блок №3"]')!.click());
+  expect(dismiss.mock.calls).toEqual([["2"]]);
+  dismiss.mockClear();
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Убрать из контекста Блок × 7"]')!.click());
+  expect(dismiss.mock.calls.flat()).toEqual(nodes.map((n) => n.id));
+});

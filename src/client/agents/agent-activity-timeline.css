@@ -87,11 +87,6 @@
 .agent-activity-details-trigger:hover {
   color: var(--agent-text);
 }
-.agent-activity-details-trigger:focus-visible,
-.agent-activity-sources a:focus-visible {
-  outline: 2px solid var(--mint);
-  outline-offset: 3px;
-}
 .agent-activity-step-duration {
   flex: none;
   margin-left: auto;

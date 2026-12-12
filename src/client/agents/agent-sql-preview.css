@@ -14,10 +14,6 @@
   height: 28px;
   flex: none;
 }
-.agent-sql-preview-open:focus-visible {
-  outline: 2px solid var(--mint);
-  outline-offset: -2px;
-}
 .agent-sql-preview-open:disabled {
   cursor: wait;
 }
@@ -32,7 +28,7 @@
   line-height: 1.6;
 }
 .agent-sql-preview code {
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--font-mono, "JetBrains Mono", monospace);
 }
 .agent-sql-token-keyword {
   color: var(--syntax-keyword, #b9cbc1);

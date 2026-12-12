@@ -47,7 +47,7 @@
 
 .sql-formula-suggestion-call {
   color: var(--board-muted, var(--muted));
-  font-family: ui-monospace, monospace;
+  font-family: var(--font-mono, "JetBrains Mono", monospace);
 }
 
 .sql-formula-suggestions-list kbd {
@@ -83,7 +83,7 @@
 
 .sql-formula-suggestion-detail code {
   color: var(--board-text, var(--text));
-  font-family: ui-monospace, monospace;
+  font-family: var(--font-mono, "JetBrains Mono", monospace);
   white-space: pre-wrap;
 }
 

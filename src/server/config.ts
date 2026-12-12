@@ -1,4 +1,17 @@
 import { join, resolve } from "node:path";
+import { homedir } from "node:os";
+
+export function installRoot() {
+  if (process.env.MIRACLE_INSTALL_ROOT)
+    return resolve(process.env.MIRACLE_INSTALL_ROOT);
+  if (process.platform === "darwin")
+    return join(homedir(), "Library", "Application Support", "Miracle");
+  return join(
+    process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"),
+    "miracle",
+  );
+}
+
 export function resolveDataDir(
   env: NodeJS.ProcessEnv = process.env,
   projectRoot = process.cwd(),

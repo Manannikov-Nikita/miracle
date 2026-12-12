@@ -92,7 +92,7 @@ export const presentationGuide = {
   },
   typography: {
     settings:
-      "Colors below assume a light slide. For free text on a theme-dependent board, omit textColor on textStyle and all textRuns. For editable copy use a text node with data.text and data.textStyle. Use display (Roboto Condensed) for a compact large title, humanist (PT Sans) for longer Cyrillic copy, or sans, serif and mono. Pick one family for running text. Set fontSize in slide pixels. Override textColor, fontSize or bold for selected words with data.textRuns.",
+      "Colors below assume a light slide. For free text on a theme-dependent board, omit textColor on textStyle and all textRuns. For editable copy use a text node with data.text and data.textStyle. Use display (Roboto Condensed) for a compact large title, humanist (PT Sans) for longer Cyrillic copy, or sans (Inter), serif (Georgia) and mono (JetBrains Mono). For short accents use caveat or marck (handwritten), pressStart or rubikPixels (pixel). Pick one family for running text. Set fontSize in slide pixels. Override textColor, fontSize, fontFamily, bold, italic or underline for selected words with data.textRuns. Use strikethrough only on these ranges.",
     example: {
       fontFamily: "display",
       fontSize: 64,
