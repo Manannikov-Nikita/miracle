@@ -1,4 +1,10 @@
-import { clickhouse, format } from "sql-formatter";
+import {
+  clickhouse,
+  duckdb,
+  formatDialect,
+  trino,
+  type DialectOptions,
+} from "sql-formatter";
 import { DATE_ALIAS_PATTERN } from "../shared/date-batch";
 import type { Engine } from "../shared/types";
 import { sqlSelectAliasOffsets } from "./sql-completion-context";
@@ -15,6 +21,35 @@ const dateParameter = {
 const clickhouseParameters =
   clickhouse.tokenizerOptions.paramTypes?.custom ?? [];
 
+// ClickHouse's keyword dictionary also includes interval abbreviations (N, Q,
+// etc.) and ordinary relation names such as EVENTS. In identifier positions
+// their case matters. Keep the upstream token handling for literals and syntax.
+const clickhouseDialect: DialectOptions = {
+  ...clickhouse,
+  tokenizerOptions: {
+    ...clickhouse.tokenizerOptions,
+    postProcess(tokens) {
+      const processed =
+        clickhouse.tokenizerOptions.postProcess?.(tokens) ?? tokens;
+      for (const [index, token] of processed.entries()) {
+        if (token.type !== "RESERVED_KEYWORD") continue;
+        const previous = processed[index - 1];
+        if (
+          token.raw.length === 1 ||
+          previous?.text === "FROM" ||
+          previous?.type === "RESERVED_JOIN"
+        ) {
+          // sql-formatter exposes the dialect hook but not its TokenType enum.
+          token.type = "IDENTIFIER" as (typeof tokens)[number]["type"];
+          token.text = token.raw;
+        }
+      }
+      return processed;
+    },
+  },
+};
+const dialects = { clickhouse: clickhouseDialect, duckdb, trino };
+
 /** Dialect-aware whitespace formatting; callers apply only successful edits. */
 export function formatSql(
   sql: string,
@@ -22,8 +57,8 @@ export function formatSql(
   preferences: Partial<SqlFormatPreferences> = {},
 ): string {
   const options = { ...defaultSqlFormat, ...preferences };
-  const formatted = format(sql, {
-    language: engine,
+  const formatted = formatDialect(sql, {
+    dialect: dialects[engine],
     tabWidth: options.indent === "tab" ? 4 : options.indent,
     useTabs: options.indent === "tab",
     keywordCase: options.keywordCase,

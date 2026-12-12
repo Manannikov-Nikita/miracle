@@ -382,7 +382,9 @@ export default function AgentFileMentions({
               else if (e.key === "Tab") {
                 const name = commandMenu.options[active].name;
                 setSelected(0);
-                setCaret({ start: name.length, end: name.length });
+                // React can report the old selection during keydown. Restore it
+                // after the controlled textarea has committed the longer value.
+                restoreCaret.current = name.length;
                 onDraftChange(name);
               } else onCommand(commandMenu.options[active]);
               return;

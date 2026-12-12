@@ -126,6 +126,10 @@ it("filters / commands, autocompletes with Tab and routes them locally", async (
   await input("/ne");
   await key("Tab");
   expect(textarea().value).toBe("/new");
+  expect(textarea().selectionStart).toBe("/new".length);
+  expect(options()[0].id).toBe(
+    textarea().getAttribute("aria-activedescendant"),
+  );
   expect(newChat).not.toHaveBeenCalled();
   await key("Enter");
   expect(newChat).toHaveBeenCalledWith("profile");

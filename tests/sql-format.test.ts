@@ -77,6 +77,13 @@ describe("SQL files and dialect formatting", () => {
     );
     expect(result).toContain("sum(n)");
     expect(result).toContain("uniqExact(id)");
+    expect(result).toContain("FROM\n    events");
+    const lower = formatSql("SELECT sum(N) FROM Events", "clickhouse", {
+      keywordCase: "lower",
+      functionCase: "lower",
+    });
+    expect(lower).toContain("sum(N)");
+    expect(lower).toContain("from\n    Events");
   });
 
   it.each(["clickhouse", "trino", "duckdb"] as const)(
@@ -195,7 +202,9 @@ describe("SQL files and dialect formatting", () => {
     );
     const options = { cteParentheses: "newLine" } as const;
     const result = formatSql(sql, "trino", options);
-    expect(result.match(/(?:daily|raw_sales|totals) AS\n +\(/g)).toHaveLength(3);
+    expect(result.match(/(?:daily|raw_sales|totals) AS\n +\(/g)).toHaveLength(
+      3,
+    );
     for (const formatted of [original, result]) {
       const lines = formatted.split("\n");
       const nested = lines.find((line) => line.endsWith("(WITH"))!;
@@ -208,7 +217,9 @@ describe("SQL files and dialect formatting", () => {
         selects[1].indexOf("SELECT"),
         0,
       ]);
-      expect(formatted).toContain(`\n${" ".repeat(withColumn + 4)}raw_sales AS`);
+      expect(formatted).toContain(
+        `\n${" ".repeat(withColumn + 4)}raw_sales AS`,
+      );
       expect(formatted).toContain("\n    totals AS");
       expect(formatted).toContain("'AS (SELECT 1)'");
     }
@@ -269,7 +280,9 @@ describe("SQL files and dialect formatting", () => {
         );
         const base = " ".repeat("    sales AS (".length);
         expect(result).toContain(`\n${base}    id          AS item,`);
-        expect(result).toContain(`\n${base}    ${call("sum")}(amount) AS total`);
+        expect(result).toContain(
+          `\n${base}    ${call("sum")}(amount) AS total`,
+        );
         expect(result).toContain(`\n${base}GROUP BY\n${base}    id\n`);
         expect(result).toContain("    item      AS identifier,");
         expect(result).toContain("    total * 2 AS doubled");

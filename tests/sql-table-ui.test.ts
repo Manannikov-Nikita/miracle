@@ -240,6 +240,7 @@ it("keeps read-only headers as plain names without editor or sorting controls", 
   const { SqlTableHeader } = await import("../src/client/board/SqlTableHeader");
   const header = new SqlTableHeader();
   header.init({
+    eGridHeader: document.createElement("div"),
     definition: {
       id: "amount",
       name: "Сумма",

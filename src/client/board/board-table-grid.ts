@@ -36,10 +36,11 @@ export function bindScaledColumnResize({ api, column, eGridHeader }: IHeaderPara
       column.getMaxWidth() - width,
       pair ? pairWidth - pair.getMinWidth() : Infinity,
     );
-    const initial = (pair ? [column, pair] : [column]).map(col => ({
+    const initial = (pair ? [column, pair] : [column]).map((col) => ({
       colId: col.getColId(),
       width: col.getActualWidth(),
-      flex: col.getFlex(),
+      // applyColumnState ignores width when flex is present, even if it is zero.
+      flex: col.getFlex() || null,
     }));
     let delta = 0;
     let moved = false;

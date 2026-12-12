@@ -113,6 +113,13 @@ it("creates a chat and steers another in parallel without switching existing tab
   expect(left.selected).toBe("left");
   expect(right.selected).toBe("right");
   expect(right.chats[0].id).toBe("created");
+  // All three fixtures share a timestamp. Refreshing existing metadata must
+  // not lift that chat over the newly created one.
+  await act(async () => project.emit({
+    id: 2, type: "chat.updated", data: { ...chat("left"), title: "Обновлённый" },
+  }));
+  expect(right.chats.map(item => item.id)).toEqual(["created", "left", "right"]);
+  expect(right.chats[1].title).toBe("Обновлённый");
   expect(right.active?.status).toBe("waiting");
   expect(api).toHaveBeenCalledWith("/api/chats/created/messages", expect.objectContaining({ method: "POST" }));
   expect(api).toHaveBeenCalledWith("/api/agent-turns/turn-left/steer", expect.objectContaining({ method: "POST" }));

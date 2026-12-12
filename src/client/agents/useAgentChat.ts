@@ -78,14 +78,16 @@ function mergeChat(previous: AgentChat | undefined, change: ChatUpdate) {
 }
 
 function upsertChat(chats: AgentChat[], chat: AgentChat) {
-  const index = chats.findIndex(item => item.id === chat.id);
+  const index = chats.findIndex((item) => item.id === chat.id);
   if (index >= 0 && chats[index].updatedAt === chat.updatedAt) {
     const next = chats.slice();
     next[index] = chat;
     return next;
   }
-  const next = chats.filter(item => item.id !== chat.id);
-  const position = next.findIndex(item => item.updatedAt < chat.updatedAt);
+  const next = chats.filter((item) => item.id !== chat.id);
+  // New activity goes first even when two events have the same timestamp.
+  // The early return above preserves order for metadata-only refreshes.
+  const position = next.findIndex((item) => item.updatedAt <= chat.updatedAt);
   next.splice(position === -1 ? next.length : position, 0, chat);
   return next;
 }
