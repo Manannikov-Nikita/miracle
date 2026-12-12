@@ -319,6 +319,13 @@
 .workspace-launcher .workspace-search-input-row input { font-size: 15px; }
 .workspace-launcher-actions { display: flex; flex: none; align-items: center; gap: 8px; padding: 8px 12px; }
 .workspace-launcher-actions .icon-button { width: 36px; height: 34px; }
+.workspace-launcher-recent {
+  border-top: 1px solid var(--border);
+  padding: 10px 14px 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
 .workspace-launcher .workspace-search-tabs { min-height: 34px; padding: 0 8px; border-top: 1px solid var(--border); }
 .workspace-launcher .workspace-search-tabs button { padding: 6px; }
 .workspace-launcher .workspace-search-results { max-height: 340px; padding: 6px; scrollbar-gutter: auto; }

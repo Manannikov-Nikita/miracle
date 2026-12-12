@@ -1578,12 +1578,22 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       setCloseFileId((current) => (current === removed ? null : current));
     });
   }
+  // Only an explicit, successful close belongs in the launcher. Automatic
+  // replacement and cleanup of a cancelled open also use removeEditorTab.
+  async function closeDocumentTab(id: string) {
+    const file = filesRef.current.find((entry) => entry.id === id);
+    const tab = documentSync.sync.tabs.find((entry) => entry.id === id);
+    const path = file?.path ?? tab?.projectPath;
+    const removed = file ? await removeProjectFile(id) : await removeEditorTab(id);
+    if (removed && path && !file?.deleted)
+      p.onFileClosed?.(path, tab?.projectPath ? tab.queryId : undefined);
+  }
   function closeProjectFile(file: ProjectFileDraft) {
     if (workForId(file.id)) return;
     if (fileSavingRef.current.has(file.id) || fileQueryActive(file.id)) return;
     const content = projectDraftContent(file, tabsRef.current);
     if (file.deleted || content !== file.savedContent) setCloseFileId(file.id);
-    else void removeProjectFile(file.id);
+    else void closeDocumentTab(file.id);
   }
   async function startRun(tabId: string, source: QuerySource) {
     const file = filesRef.current.find((item) => item.id === tabId);
@@ -2015,12 +2025,11 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     startRun,
     actOnRun,
     createQuery,
-    removeEditorTab,
+    closeDocumentTab,
     closeProjectFile,
     saveProjectFile,
     reloadProjectFile,
     downloadProjectDraft,
-    removeProjectFile,
     contexts,
     placement,
     selectDocument,

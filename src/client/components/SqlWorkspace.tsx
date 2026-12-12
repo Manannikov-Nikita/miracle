@@ -284,12 +284,11 @@ function SqlColumn({
     fileQueryActive,
     createQuery,
     track,
-    removeEditorTab,
+    closeDocumentTab,
     closeProjectFile,
     saveProjectFile,
     reloadProjectFile,
     downloadProjectDraft,
-    removeProjectFile,
     contexts,
     placement,
     selectDocument,
@@ -1186,7 +1185,7 @@ function SqlColumn({
               }
               onClick={() => {
                 if (file) closeProjectFile(file);
-                else void removeEditorTab(t.id);
+                else void closeDocumentTab(t.id);
               }}
             >
               <X size={12} />
@@ -1910,7 +1909,7 @@ function SqlColumn({
               (fileSaving.has(closeFileId) || workForId(closeFileId)),
             )}
             onClick={() => {
-              if (closeFileId) void removeProjectFile(closeFileId);
+              if (closeFileId) void closeDocumentTab(closeFileId);
             }}
           >
             Закрыть без сохранения
@@ -1932,7 +1931,7 @@ function SqlColumn({
               onClick={async () => {
                 if (!closeFileId) return;
                 const id = closeFileId;
-                if (await saveProjectFile(id)) await removeProjectFile(id);
+                if (await saveProjectFile(id)) await closeDocumentTab(id);
               }}
             >
               Сохранить и закрыть

@@ -148,6 +148,7 @@ beforeEach(async () => {
     value: () => {},
   });
   localStorage.clear();
+  sessionStorage.clear();
   localStorage.setItem(
     `miracle:view:${workspaceId}`,
     JSON.stringify({
@@ -560,6 +561,41 @@ it("offers the terminal, agent chat and document actions without empty search re
   expect(menu.textContent).not.toContain("Открытые вкладки");
 });
 
+it("previews only the two latest closed documents and reopens beside the current tab", async () => {
+  const fallback = fetch;
+  vi.stubGlobal("fetch", (url: string, options?: RequestInit) =>
+    url === "/api/project/file?path=notes.md"
+      ? Response.json(localFile("notes.md"))
+      : fallback(url, options),
+  );
+  for (const name of ["older.txt", "notes.md"]) {
+    await act(async () => explorer.onOpenFile!(localFile(name), true));
+    await click(named(columns()[0], "button", "Закрыть вкладку " + name));
+  }
+  await choose(1, "Открыть терминал");
+  await click(named(columns()[1], "button", "Закрыть вкладку Терминал"));
+  await act(async () => named(columns()[1], '[role="tab"]', initialBoard.name).focus());
+  await openBoardFromTree(nextBoard.id, true);
+  await vi.waitFor(() => expect(tabNames(1)).toContain(nextBoard.name));
+  await click(named(columns()[1], "button", "Закрыть вкладку " + nextBoard.name));
+  const names = (menu: HTMLElement) =>
+    [...menu.querySelectorAll('[role="option"] strong')].map((item) => item.textContent);
+  const menu = await openMenu(1);
+  expect(names(menu)).toEqual([nextBoard.name, "notes.md"]);
+  const field = menu.querySelector<HTMLInputElement>("input")!;
+  await key(field, "ArrowDown");
+  await key(field, "Enter");
+  await vi.waitFor(() => expect(selectedTabName(1)).toBe("notes.md"));
+  expect(tabNames(1)).toEqual([initialBoard.name, "notes.md"]);
+  expect(tabNames(0)).toEqual(["исходный.sql"]);
+  const next = await openMenu(0);
+  expect(names(next)).toEqual([nextBoard.name, "older.txt"]);
+  await click(next.querySelector<HTMLElement>('[role="option"]')!);
+  await vi.waitFor(() => expect(selectedTabName(0)).toBe(nextBoard.name));
+  expect(tabNames(0)).toContain("исходный.sql");
+  expect(tabNames(1)).toEqual([initialBoard.name, "notes.md"]);
+});
+
 it("keeps the active pane and selected tabs when the other column's launcher receives pointer and keyboard focus", async () => {
   await choose(1, "SQL-файл");
   await act(async () => sqlInputIn(0).focus());
@@ -621,6 +657,7 @@ it("opens a saved content match in the invoking column only after selecting the 
     // Radix restores focus on a timer, then the search commits navigation on the next frame.
     await act(async () => vi.advanceTimersByTimeAsync(32));
     expect(selectedTabName(1)).toBe(file.name);
+    expect(tabNames(1)).toEqual([initialBoard.name, file.name]);
     expect(tabNames(0)).toEqual(["исходный.sql"]);
     expect(selectedTabName(0)).toBe("исходный.sql");
   } finally {
@@ -763,6 +800,9 @@ it("closes only the current tab in the last active column with Cmd or Ctrl W", a
   const fromEditor = await pressTabShortcut(sqlInputIn(1), "w", "KeyW", "ctrlKey");
   expect(tabNames(1)).toEqual([initialBoard.name]);
   expect(fromEditor.defaultPrevented).toBe(true);
+  const menu = await openMenu(1);
+  expect(menu.querySelector('[role="option"] strong')?.textContent).toBe("query_2.sql");
+  await key(menu.querySelector("input")!, "Escape");
   expect(selectedTabName(0)).toBe("исходный.sql");
   const repeating = await pressTabShortcut(document.body, "w", "KeyW", "ctrlKey", true);
   expect(repeating.defaultPrevented).toBe(true);
@@ -796,6 +836,9 @@ it("prompts before closing a modified Markdown file with Cmd W and keeps its edi
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(editor.state.doc.toString()).toBe(draft);
   expect(selectedTabName(0)).toBe(name);
+  const menu = await openMenu(0);
+  expect(menu.querySelector('[role="option"]')).toBeNull();
+  await key(menu.querySelector("input")!, "Escape");
 
   await pressTabShortcut(editor.contentDOM, "w", "KeyW", "metaKey");
   await click(named(dialog(), "button", "Закрыть без сохранения"));

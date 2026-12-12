@@ -60,6 +60,7 @@ export interface SqlWorkspaceProps {
   onSearchNavigationConsumed?: (requestId: string) => void;
   onFileConsumed?: () => void;
   onProjectFileSaved?: () => void;
+  onFileClosed?: (path: string, queryId?: string) => void;
   onFileMoverChange?: (move: ProjectFileMover | null) => void;
   onFileDeleterChange?: (remove: ProjectFileDeleter | null) => void;
   onGitEditorStateChange?: (state: ProjectGitEditorState | null) => void;

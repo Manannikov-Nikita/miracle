@@ -33,6 +33,7 @@ import {
 } from "./api";
 import { createMetadataStore } from "./metadata-store";
 import { workspaceStorageId } from "./workspace-storage";
+import { closedDocuments, type ClosedDocument } from "./closed-documents";
 import { Brand, ErrorBox, Spinner, Toasts } from "./components/UI";
 import { deferredDocument } from "./components/DeferredContent";
 import { prepareSqlEditor } from "./components/DeferredEditor";
@@ -149,6 +150,7 @@ export default function App() {
   const [chatWindow] = useState(() => window.location.hash === "#agent-chat");
   const viewStorage = chatWindow ? sessionStorage : localStorage;
   const [workspaceId, setWorkspaceId] = useState("");
+  const closed = useMemo(() => closedDocuments(workspaceId), [workspaceId]);
   const [initialEventCursor, setInitialEventCursor] = useState(0);
   const jupyterProfiles = useJupyterProfiles(workspaceId);
   const notebooks = useNotebookTabs(
@@ -270,8 +272,11 @@ export default function App() {
     showEditor(target, false);
     selectRemote(target, id);
   }
-  async function closeRemoteFile(id: string, group: EditorGroup) {
+  async function closeRemoteFile(id: string, group: EditorGroup, explicit = false) {
+    const file = remote.tabs.find((tab) => tab.id === id);
     if (!(await remote.close(id))) return;
+    if (explicit && file && !file.deleted)
+      closed.remember({ kind: "remote-file", path: file.path, connectionId: file.connectionId });
     setActiveRemote((previous) => {
       if (previous[group] !== id) return previous;
       const next: [string | null, string | null] = [...previous];
@@ -363,7 +368,11 @@ export default function App() {
   const [helpOpen, setHelpOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [launcher, setLauncher] = useState<{ pane: Pane; trigger: HTMLButtonElement }>();
+  const [launcher, setLauncher] = useState<{
+    pane: Pane;
+    trigger: HTMLButtonElement;
+    recent: ClosedDocument[];
+  }>();
   function changeSearchOpen(open: boolean) {
     setSearchOpen(open);
     if (!open) setLauncher(undefined);
@@ -400,8 +409,11 @@ export default function App() {
       throw new Error(
         "Редактор ещё загружается. Повторите перемещение через несколько секунд.",
       );
-    return fileMover.current(input);
-  }, []);
+    return fileMover.current(input).then((moved) => {
+      closed.changePath(moved.from, moved.path);
+      return moved;
+    });
+  }, [closed]);
   const fileDeleter = useRef<ProjectFileDeleter | null>(null);
   const registerFileDeleter = useCallback(
     (remove: ProjectFileDeleter | null) => {
@@ -414,8 +426,11 @@ export default function App() {
       throw new Error(
         "Редактор ещё загружается. Повторите удаление через несколько секунд.",
       );
-    return fileDeleter.current(input);
-  }, []);
+    return fileDeleter.current(input).then((deleted) => {
+      closed.changePath(deleted.path);
+      return deleted;
+    });
+  }, [closed]);
   const [gitEditorState, setGitEditorState] =
     useState<ProjectGitEditorState | null>(null);
   const projectFilesChanged = useCallback(
@@ -863,7 +878,9 @@ export default function App() {
     showEditor(group, true);
   }
   async function closeNotebook(id: string) {
-    await notebooks.close(id);
+    const connectionId = jupyter.connection?.id;
+    if (await notebooks.close(id) && connectionId)
+      closed.remember({ kind: "notebook", connectionId, path: id });
   }
   function showNotebookRename(
     path: string,
@@ -914,7 +931,7 @@ export default function App() {
     await afterOpenRender();
     signal.throwIfAborted();
   }
-  function listAgentWindows(): AgentWindow[] {
+  function listWorkspaceWindows(): AgentWindow[] {
     const windows: AgentWindow[] = [];
     const chatting = document.activeElement?.closest(".agent-panel");
     const add = (data: Omit<AgentWindow, "visible" | "focused" | "column">, selected: boolean) => {
@@ -967,24 +984,26 @@ export default function App() {
     return windows;
   }
 
-  async function openAgentDocument(link: AgentObjectLink, signal: AbortSignal) {
-    let target: WorkspaceFileTarget;
+  async function resolveDocument(link: AgentObjectLink, signal: AbortSignal): Promise<WorkspaceFileTarget> {
     switch (link.kind) {
       case "file": {
         const path = encodeURIComponent(link.path);
         const mapped = isSqlProjectFile(link.path)
           ? await api<{ document: ProjectDocumentRef | null }>(`/api/project/document?path=${path}`, { signal })
           : undefined;
-        target = mapped?.document?.kind === "query" ? { queryId: mapped.document.id }
+        return mapped?.document?.kind === "query" ? { queryId: mapped.document.id }
           : { file: await api<ProjectTextFile>(`/api/project/file?path=${path}`, { signal }) };
-        break;
       }
-      case "query": target = { queryId: link.id }; break;
+      case "query": return { queryId: link.id };
       case "board":
-      case "presentation": target = { canvas: link.kind, id: link.id }; break;
-      case "notebook": target = { notebook: link.path, connectionId: link.connectionId }; break;
-      case "remote-file": target = { remote: link }; break;
+      case "presentation": return { canvas: link.kind, id: link.id };
+      case "notebook": return { notebook: link.path, connectionId: link.connectionId };
+      case "remote-file": return { remote: link };
     }
+  }
+
+  async function openAgentDocument(link: AgentObjectLink, signal: AbortSignal) {
+    const target = await resolveDocument(link, signal);
     const chatPane = agents.currentPane;
     const pane = isChatPane(focusedPane) ? visiblePanes.find(p => !isChatPane(p)) : focusedPane;
     const column = pane && pane === visiblePanes[1] ? 1 : 0;
@@ -1641,7 +1660,10 @@ export default function App() {
               name={doc.name}
               active={pane === tab && canvases.layout.selected[tab] === doc.id}
               onSelect={() => canvases.openDocument(doc, doc.kind, tab)}
-              onClose={() => canvases.close(doc.id)}
+              onClose={() => {
+                canvases.close(doc.id);
+                closed.remember({ kind: doc.kind, id: doc.id, name: doc.name });
+              }}
               onDragStart={(event) => {
                 event.dataTransfer.setData(
                   editorTabDragType,
@@ -1730,7 +1752,7 @@ export default function App() {
                 dirty={item.dirty}
                 active={pane === tab && remoteActive(column)?.id === item.id}
                 onSelect={() => moveRemoteFile(item.id, column)}
-                onClose={() => void closeRemoteFile(item.id, column)}
+                onClose={() => void closeRemoteFile(item.id, column, true)}
                 onDragStart={(event) => dragFile(event, item.id, "remote")}
               />
             ))}
@@ -1760,7 +1782,10 @@ export default function App() {
               canvases.changed(doc, kind, slot, documentId)
             }
             onDocumentsChanged={(docs) => canvases.setCatalog(kind, docs)}
-            onDocumentDeleted={(_, id) => canvases.close(id)}
+            onDocumentDeleted={(_, id) => {
+              closed.forgetCanvas(id);
+              canvases.close(id);
+            }}
             onOpenDocument={(doc, append) => {
               if (append === undefined) void canvases.openCreated(doc, kind, slot);
               else void openWorkspaceFile({ canvas: kind, id: doc.id }, append);
@@ -1864,7 +1889,7 @@ export default function App() {
       initialEventCursor={initialEventCursor}
       reloadRequired={!!workspaceError}
     >
-      <AgentWindowBridge panel={showAgentPanel} list={listAgentWindows} reveal={revealAgentWindow} open={openAgentDocument} jupyterConnection={jupyter.connection} />
+      <AgentWindowBridge panel={showAgentPanel} list={listWorkspaceWindows} reveal={revealAgentWindow} open={openAgentDocument} jupyterConnection={jupyter.connection} />
       {notebooks.controllers}
       {terminals.map(({ id, column }) => {
         const active = selectedTerminal[column] === id && visiblePanes.includes(editorPanes[column]);
@@ -2086,6 +2111,7 @@ export default function App() {
                       openRemoteFile(file, otherGroup(lastEditor), true)
                     }
                     onDeleted={({ connectionId, path }) => {
+                      closed.changePath(path, undefined, connectionId);
                       remote.markDeleted(connectionId, path);
                       notebooks.editors.get(path)?.onRemoteChange(connectionId, { path, deleted: true });
                     }}
@@ -2193,6 +2219,11 @@ export default function App() {
                   onOpenChange={changeSearchOpen}
                   launcher={launcher && {
                     trigger: launcher.trigger,
+                    recent: launcher.recent,
+                    reopen: async (document, signal) => {
+                      const target = await resolveDocument(document, signal);
+                      return openSearchFile(target, true, signal);
+                    },
                     create: kind => createInColumn(kind, launcher.pane, launcher.trigger),
                   }}
                   onNavigate={() => setExplorerDrawer(false)}
@@ -2283,7 +2314,10 @@ export default function App() {
                               if (tab) agents.remove(tab, true);
                             } : undefined}
                             onLauncher={trigger => {
-                              setLauncher({ pane, trigger });
+                              setLauncher({
+                                pane, trigger,
+                                recent: closed.suggestions(listWorkspaceWindows(), jupyter.connection?.id),
+                              });
                               setSearchOpen(true);
                             }}
                             onDrop={(data, edge) =>
@@ -2383,6 +2417,9 @@ export default function App() {
                                         setFileTargetColumn(undefined);
                                       }}
                                       onProjectFileSaved={projectFilesChanged}
+                                      onFileClosed={(path, queryId) => closed.remember(queryId
+                                        ? { kind: "query", id: queryId, path }
+                                        : { kind: "file", path })}
                                       onFileMoverChange={registerFileMover}
                                       onFileDeleterChange={registerFileDeleter}
                                       onGitEditorStateChange={setGitEditorState}
