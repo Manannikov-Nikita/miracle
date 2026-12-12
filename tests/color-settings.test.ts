@@ -318,7 +318,7 @@ describe("saved color settings", () => {
     await click("Форматирование SQL");
     const preview = () => element("Предпросмотр SQL").querySelector("code")!.textContent;
     await click("DuckDB");
-    expect(preview()).toContain("src AS\n    (");
+    expect(preview()).toContain("sales_data AS\n    (SELECT");
     expect(preview()).toMatch(/price \* qty \+ tax\n +AS amount/);
     const width = document.querySelector<HTMLInputElement>(".sql-format-width input")!;
     expect(width.value).toBe("30");

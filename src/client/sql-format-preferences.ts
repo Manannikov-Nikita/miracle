@@ -22,6 +22,7 @@ const schema = z.object({
     z.number().int().min(MIN_SQL_WIDTH).max(MAX_SQL_WIDTH),
   ]),
   cteParentheses: z.enum(["sameLine", "newLine"]),
+  cteBody: z.enum(["fit", "newLine"]),
 });
 
 export type SqlFormatPreferences = z.infer<typeof schema>;
@@ -36,6 +37,7 @@ export const defaultSqlFormat: SqlFormatPreferences = {
   alignAliases: true,
   maxLineLength: 0,
   cteParentheses: "sameLine",
+  cteBody: "fit",
 };
 
 function read(engine?: Engine) {

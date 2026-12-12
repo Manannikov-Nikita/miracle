@@ -1,9 +1,9 @@
 .modal.color-settings {
   display: grid;
-  grid-template-columns: clamp(110px, 23%, 190px) minmax(0, 1fr);
+  grid-template-columns: clamp(110px, 22%, 220px) minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
-  width: min(840px, calc(100vw - 24px));
-  height: min(600px, calc(100dvh - 32px));
+  width: min(1080px, calc(100vw - clamp(24px, 4vw, 56px)));
+  height: min(800px, calc(100dvh - clamp(24px, 5dvh, 48px)));
   max-height: none;
   padding: 0;
   overflow: hidden;
@@ -24,9 +24,9 @@
 .settings-tabs {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
   min-height: 0;
-  padding: 12px 8px;
+  padding: 16px 10px;
   overflow-y: auto;
   border-right: 1px solid var(--border);
 }
@@ -38,7 +38,7 @@
   color: var(--muted);
   font-size: 13px;
   text-align: left;
-  padding: 8px 10px;
+  padding: 10px 12px;
 }
 
 .settings-tabs button:hover {
@@ -98,6 +98,12 @@
   padding: var(--modal-padding);
   gap: 16px;
   min-width: 0;
+}
+
+@media (min-width: 960px) {
+  .modal.color-settings {
+    --modal-padding: 28px;
+  }
 }
 
 .color-settings-heading {

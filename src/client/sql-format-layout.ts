@@ -79,57 +79,75 @@ export function layoutSqlLines(
   options: SqlFormatPreferences,
 ) {
   const width = options.maxLineLength;
-  if (!width && options.cteParentheses === "sameLine") return sql;
+  const adjustCte =
+    (options.cteParentheses === "newLine" || options.cteBody === "fit") &&
+    /\bwith\b/i.test(sql);
+  if (!width && !adjustCte) return sql;
   const { tokens } = tokenizeSqlContext(sql, engine);
-  const ctes =
-    options.cteParentheses === "newLine" ? cteOpenings(tokens) : undefined;
+  const ctes = adjustCte ? cteOpenings(tokens) : undefined;
   const unit = options.indent === "tab" ? "\t" : " ".repeat(options.indent);
+  const output: string[] = [];
+  let joinNext = false;
   let offset = 0,
     index = 0,
     braces = 0;
-  return sql
-    .split("\n")
-    .map((line) => {
-      const end = offset + line.length;
-      const gaps: Break[] = [];
-      let cteBreak: Break | undefined;
-      while (index < tokens.length && tokens[index].start < end) {
-        const current = tokens[index];
-        const previous = tokens[index - 1];
-        const cte = ctes?.has(index);
-        index++;
-        // ClickHouse typed parameters can contain whitespace, commas and parentheses.
-        const insideParameter = braces > 0;
-        if (current.text === "{") braces++;
-        else if (current.text === "}") braces = Math.max(0, braces - 1);
-        if (
-          insideParameter ||
-          !previous ||
-          previous.end <= offset ||
-          previous.end === current.start
-        )
-          continue;
-        if (!/^[ \t]+$/.test(sql.slice(previous.end, current.start))) continue;
-        const gap = {
-          start: previous.end - offset,
-          end: current.start - offset,
-          preferred:
-            previous.text === "," ||
-            operator.test(current.text) ||
-            word(current) === "AS",
-        };
-        if (cte) cteBreak = gap;
-        else if (width && !cteBreak) gaps.push(gap);
+  for (const line of sql.split("\n")) {
+    const afterCteOpening = joinNext;
+    joinNext = false;
+    const end = offset + line.length;
+    const gaps: Break[] = [];
+    let cteBreak: Break | undefined;
+    while (index < tokens.length && tokens[index].start < end) {
+      const current = tokens[index];
+      const previous = tokens[index - 1];
+      const cte = ctes?.has(index);
+      index++;
+      if (cte && options.cteBody === "fit") {
+        // The lexer skips comments. Join only across a single plain line break.
+        joinNext = /^[ \t]*\r?\n[ \t]*$/.test(
+          sql.slice(current.end, tokens[index].start),
+        );
       }
-      offset = end + 1;
-      if (!cteBreak) return wrapLine(line, gaps, width, unit);
+      // ClickHouse typed parameters can contain whitespace, commas and parentheses.
+      const insideParameter = braces > 0;
+      if (current.text === "{") braces++;
+      else if (current.text === "}") braces = Math.max(0, braces - 1);
+      if (
+        insideParameter ||
+        !previous ||
+        previous.end <= offset ||
+        previous.end === current.start
+      )
+        continue;
+      if (!/^[ \t]+$/.test(sql.slice(previous.end, current.start))) continue;
+      const gap = {
+        start: previous.end - offset,
+        end: current.start - offset,
+        preferred:
+          previous.text === "," ||
+          operator.test(current.text) ||
+          word(current) === "AS",
+      };
+      if (cte && options.cteParentheses === "newLine") cteBreak = gap;
+      else if (width && !cteBreak) gaps.push(gap);
+    }
+    offset = end + 1;
+    let rendered = wrapLine(line.slice(0, cteBreak?.start), gaps, width, unit);
+    if (cteBreak) {
       const indent = line.match(/^[ \t]*/)?.[0] ?? "";
-      return (
-        wrapLine(line.slice(0, cteBreak.start), gaps, width, unit) +
-        "\n" +
-        indent +
-        line.slice(cteBreak.end)
-      );
-    })
-    .join("\n");
+      rendered += "\n" + indent + line.slice(cteBreak.end);
+    }
+    if (afterCteOpening) {
+      // Measure the actual opening line after placement, including indentation.
+      const previous = output[output.length - 1];
+      const opening = previous.slice(previous.lastIndexOf("\n") + 1);
+      const body = rendered.trimStart();
+      if (!width || displayWidth(opening + body.split("\n", 1)[0]) <= width) {
+        output[output.length - 1] += body;
+        continue;
+      }
+    }
+    output.push(rendered);
+  }
+  return output.join("\n");
 }

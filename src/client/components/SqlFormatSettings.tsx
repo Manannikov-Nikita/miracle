@@ -15,11 +15,11 @@ import {
 import { Select } from "./Select";
 import "./sql-format-settings.css";
 
-const example = `with src as (
+const example = `with sales_data as (
   select region, price * qty + tax as amount FROM sales
   where day = {{date}} and qty > 0
 )
-select region as area, sum(amount) as total from src GROUP BY region;
+select region as area, sum(amount) as total from sales_data GROUP BY region;
 SELECT ROUND(12.345, 2);`;
 
 const scopes = [
@@ -34,7 +34,8 @@ const labels: Record<FormatKey, string> = {
   keywordCase: "Ключевые слова",
   functionCase: "Регистр функций",
   maxLineLength: "Длина строки",
-  cteParentheses: "Скобки CTE",
+  cteParentheses: "Открывающая скобка CTE",
+  cteBody: "Текст после скобки CTE",
   logicalOperatorNewline: "Положение AND и OR",
   linesBetweenQueries: "Между запросами",
   alignAliases: "Выравнивать AS в SELECT",
@@ -219,6 +220,10 @@ export default function SqlFormatSettings() {
           {choice("cteParentheses", [
             ["sameLine", "После AS"],
             ["newLine", "С новой строки"],
+          ])}
+          {choice("cteBody", [
+            ["fit", "В той же строке, если помещается"],
+            ["newLine", "Всегда с новой строки"],
           ])}
           {choice("logicalOperatorNewline", [
             ["before", "В начале строки"],

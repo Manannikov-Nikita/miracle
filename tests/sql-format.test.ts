@@ -104,11 +104,53 @@ describe("SQL files and dialect formatting", () => {
     expect(formatSql(result, "trino", options)).toBe(result);
   });
 
+  it.each(["clickhouse", "trino", "duckdb"] as const)(
+    "fits the first CTE line at the exact margin including indentation in %s",
+    (engine) => {
+      const sql =
+        "with report_rows as (select id from sales) select * from report_rows";
+      const header = "    report_rows AS (SELECT";
+      const exact = { cteBody: "fit", maxLineLength: header.length } as const;
+      const result = formatSql(sql, engine, exact);
+      expect(result).toContain(header + "\n            id");
+      expect(formatSql(result, engine, exact)).toBe(result);
+      expect(
+        formatSql(sql, engine, { ...exact, maxLineLength: header.length - 1 }),
+      ).toContain("    report_rows AS (\n        SELECT\n");
+    },
+  );
+
+  it("places the CTE body independently of the opening parenthesis", () => {
+    const sql =
+      "with report_rows as (select id from sales) select * from report_rows";
+    const separate = { cteParentheses: "newLine", maxLineLength: 20 } as const;
+    expect(formatSql(sql, "trino", separate)).toContain(
+      "report_rows AS\n    (SELECT\n",
+    );
+    expect(
+      formatSql(sql, "trino", { ...separate, cteBody: "newLine" }),
+    ).toContain("report_rows AS\n    (\n        SELECT\n");
+    expect(formatSql(sql, "trino", { cteBody: "newLine" })).toContain(
+      "report_rows AS (\n        SELECT\n",
+    );
+  });
+
+  it("does not join a comment between the opening parenthesis and SELECT", () => {
+    const sql =
+      "with daily as (\n-- keep this line\nselect id from sales) select * from daily";
+    const result = formatSql(sql, "trino", { cteBody: "fit" });
+    expect(result).toBe(formatSql(sql, "trino", { cteBody: "newLine" }));
+    expect(result).toMatch(/-- keep this line\n +SELECT/);
+  });
+
   it("moves only CTE parentheses, including nested WITH and sibling queries", () => {
     const sql =
       "with daily as (with raw_sales as (select id from sales) select id from raw_sales), " +
       "totals as (select id from daily) select id, 'AS (SELECT 1)' from totals window w as (partition by id)";
     const original = formatSql(sql, "trino");
+    expect(original).toContain("daily AS (WITH\n");
+    expect(original).toContain("raw_sales AS (SELECT\n");
+    expect(original).toContain("totals AS (SELECT\n");
     expect(formatSql(sql, "trino", { cteParentheses: "sameLine" })).toBe(
       original,
     );
