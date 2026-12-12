@@ -22,7 +22,7 @@ export const agentWindowSchema = z.object({
     "chat",
   ]),
   name: z.string().max(512),
-  pane: z.enum(["sql", "secondary", "board", "presentation", "chat"]),
+  pane: z.enum(["sql", "secondary", "board", "presentation", "chat", "chat2"]),
   column: z.union([z.literal(1), z.literal(2)]).optional(),
   visible: z.boolean(),
   focused: z.boolean(),

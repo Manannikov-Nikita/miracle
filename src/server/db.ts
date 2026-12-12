@@ -8,11 +8,12 @@ import {
   agentQueryRunsSchema,
   projectSchema,
   workspace11Schema,
+  workspace12Schema,
   projectDocumentSchema,
   agentModelSettingsMigration,
 } from "./project-schema.js";
 const timestamp = "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))";
-export const WORKSPACE_SCHEMA_VERSION = 11;
+export const WORKSPACE_SCHEMA_VERSION = 12;
 // Schema 9 shipped exclusively in 0.12.0-beta.1 with an incompatible layout.
 export const isSupportedWorkspaceSchema = (version: number) =>
   Number.isInteger(version) &&
@@ -142,9 +143,12 @@ export function migrate(db: Database, initialize?: () => void) {
   if (version > WORKSPACE_SCHEMA_VERSION)
     throw new Error("Workspace schema is newer than this version of Miracle");
   if (version === WORKSPACE_SCHEMA_VERSION) return validateDocumentSchema(db);
-  if (version === 10) {
+  if (version === 10 || version === 11) {
     validateDocumentSchema(db, version);
-    db.transaction(() => db.sqlite.exec(workspace11Schema));
+    db.transaction(() => {
+      if (version === 10) db.sqlite.exec(workspace11Schema);
+      db.sqlite.exec(workspace12Schema);
+    });
     return;
   }
   if (version >= 4 && version <= 8) {
@@ -157,7 +161,7 @@ export function migrate(db: Database, initialize?: () => void) {
       if (version < 6) db.sqlite.exec(agentQueryRunsSchema);
       if (version < 7) db.sqlite.exec(agentModelSettingsMigration);
       db.sqlite.exec(
-        `${boardImagesSchema} ${projectDocumentSchema} ${workspace11Schema}`,
+        `${boardImagesSchema} ${projectDocumentSchema} ${workspace11Schema} ${workspace12Schema}`,
       );
     });
     return;

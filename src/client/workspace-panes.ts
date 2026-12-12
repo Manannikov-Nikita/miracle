@@ -1,4 +1,7 @@
-export type Pane = "sql" | "board" | "presentation" | "secondary" | "chat";
+export type ChatPane = "chat" | "chat2";
+export const isChatPane = (pane?: Pane | null): pane is ChatPane =>
+  pane === "chat" || pane === "chat2";
+export type Pane = "sql" | "board" | "presentation" | "secondary" | ChatPane;
 export type PairMode =
   | "split"
   | "sql-presentation"
@@ -7,6 +10,11 @@ export type PairMode =
   | "sql-chat"
   | "board-chat"
   | "presentation-chat"
+  | "chats"
+  | "sql-chat2"
+  | "secondary-chat2"
+  | "board-chat2"
+  | "presentation-chat2"
   | "secondary-board"
   | "secondary-presentation"
   | "secondary-chat";
@@ -18,6 +26,7 @@ export const PANE_ORDER: readonly Pane[] = [
   "board",
   "presentation",
   "chat",
+  "chat2",
 ];
 export const PANES_BY_MODE: Record<PaneMode, readonly Pane[]> = {
   split: ["sql", "board"],
@@ -25,11 +34,17 @@ export const PANES_BY_MODE: Record<PaneMode, readonly Pane[]> = {
   "sql-chat": ["sql", "chat"],
   "board-chat": ["board", "chat"],
   "presentation-chat": ["presentation", "chat"],
+  chats: ["chat", "chat2"],
+  "sql-chat2": ["sql", "chat2"],
+  "secondary-chat2": ["secondary", "chat2"],
+  "board-chat2": ["board", "chat2"],
+  "presentation-chat2": ["presentation", "chat2"],
   "secondary-board": ["secondary", "board"],
   "secondary-presentation": ["secondary", "presentation"],
   "secondary-chat": ["secondary", "chat"],
   secondary: ["secondary"],
   chat: ["chat"],
+  chat2: ["chat2"],
   "sql-presentation": ["sql", "presentation"],
   "board-presentation": ["board", "presentation"],
   sql: ["sql"],
@@ -42,6 +57,7 @@ export const PANE_MIN_WIDTH: Record<Pane, number> = {
   sql: 340,
   secondary: 340,
   chat: 285,
+  chat2: 285,
   board: 400,
   presentation: 400,
 };
@@ -85,7 +101,8 @@ export function readTabGroups(
     if (
       !group.every((pane) => PANE_ORDER.includes(pane) && !seen.has(pane)) ||
       new Set(group).size !== group.length ||
-      (group.includes("sql") && group.includes("secondary"))
+      (group.includes("sql") && group.includes("secondary")) ||
+      (group.includes("chat") && group.includes("chat2"))
     )
       continue;
     for (const pane of group) seen.add(pane);
@@ -144,7 +161,8 @@ export function placePaneTab(
   // An editor group's documents move separately; two editor groups never share a header.
   if (
     (source === "sql" && targetTabs.includes("secondary")) ||
-    (source === "secondary" && targetTabs.includes("sql"))
+    (source === "secondary" && targetTabs.includes("sql")) ||
+    (isChatPane(source) && targetTabs.some(isChatPane))
   )
     return view;
   const remainingSourceTabs = sourceTabs.filter((tab) => tab !== source);
@@ -258,7 +276,7 @@ export function readPaneLayout(
   workspaceId: string,
   mode: PaneMode,
 ): Record<Pane, number> {
-  const layout = { sql: 0, secondary: 0, board: 0, presentation: 0, chat: 0 };
+  const layout = { sql: 0, secondary: 0, board: 0, presentation: 0, chat: 0, chat2: 0 };
   const [left, right] = PANES_BY_MODE[mode];
   if (left && right && isPairMode(mode)) {
     try {

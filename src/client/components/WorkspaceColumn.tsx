@@ -1,5 +1,7 @@
 import {
   ArrowsLeftRight,
+  ArrowsOutSimple,
+  Columns,
   DotsSixVertical,
   DotsThree,
   FileText,
@@ -51,6 +53,7 @@ export const paneLabels: Record<Pane, string> = {
   board: "Доска",
   presentation: "Презентация",
   chat: "Чат с агентом",
+  chat2: "Чат с агентом",
 };
 
 export function startColumnDrag(data: DataTransfer, pane: Pane) {
@@ -63,6 +66,8 @@ export default function WorkspaceColumn({
   tabs,
   title,
   onMaximize,
+  onPopOutChat,
+  onNewChatBeside,
   paired,
   onSwap,
   onClose,
@@ -77,6 +82,8 @@ export default function WorkspaceColumn({
   tabs: ReactNode;
   title?: string;
   onMaximize?: () => void;
+  onPopOutChat?: () => void;
+  onNewChatBeside?: () => void;
   paired: boolean;
   onSwap: () => void;
   onClose: () => void;
@@ -91,6 +98,7 @@ export default function WorkspaceColumn({
   const [over, setOver] = useState<"left" | "right" | "center" | null>(null);
   const tabList = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
+  const openingChat = useRef(false);
   useLayoutEffect(() => {
     if (!visible || !activeColumn) return;
     function handleTabShortcut(event: KeyboardEvent) {
@@ -120,14 +128,12 @@ export default function WorkspaceColumn({
         tabs[Number(digit[1]) - 1]?.click();
         return;
       }
-      const close = pane === "chat"
-        ? hostRef.current?.querySelector<HTMLButtonElement>("[data-close-docked-chat]")
-        : strip?.querySelector<HTMLButtonElement>('.query-tab.active [data-close-tab]');
+      const close = strip?.querySelector<HTMLButtonElement>('.query-tab.active [data-close-tab]');
       close?.click();
     }
     window.addEventListener("keydown", handleTabShortcut, true);
     return () => window.removeEventListener("keydown", handleTabShortcut, true);
-  }, [visible, activeColumn, pane]);
+  }, [visible, activeColumn]);
   useLayoutEffect(() => {
     const strip = tabList.current;
     if (!strip || !visible) return;
@@ -285,7 +291,29 @@ export default function WorkspaceColumn({
               className="dropdown-menu column-menu"
               align="end"
               sideOffset={4}
+              onCloseAutoFocus={(event) => {
+                if (openingChat.current) event.preventDefault();
+                openingChat.current = false;
+              }}
             >
+              {onNewChatBeside && (
+                <Menu.Item onSelect={() => {
+                  openingChat.current = true;
+                  onNewChatBeside();
+                }}>
+                  <Columns size={15} />
+                  Новый чат рядом
+                </Menu.Item>
+              )}
+              {onPopOutChat && (
+                <Menu.Item onSelect={() => {
+                  openingChat.current = true;
+                  onPopOutChat();
+                }}>
+                  <ArrowsOutSimple size={15} />
+                  Вернуть в плавающее окно
+                </Menu.Item>
+              )}
               <Menu.Item disabled={!paired} onSelect={onSwap}>
                 <ArrowsLeftRight size={15} />
                 Поменять колонки местами

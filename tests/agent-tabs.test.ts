@@ -1,0 +1,234 @@
+// @vitest-environment jsdom
+import { act, createElement, useState } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { readAgentTabs, useAgentTabs } from "../src/client/agents/useAgentTabs";
+import AgentHistoryPanel from "../src/client/agents/AgentHistoryPanel";
+import {
+  orderedPanes,
+  panesInTabGroup,
+  setPaneVisible,
+  type PaneView,
+} from "../src/client/workspace-panes";
+
+let root: Root, view: PaneView, agents: ReturnType<typeof useAgentTabs>;
+let host: HTMLDivElement;
+const rememberView = vi.fn();
+const sql: PaneView = { mode: "sql", focusedPane: "sql" };
+const pair: PaneView = { mode: "chats", focusedPane: "chat2" };
+const left = { key: "left", chatId: "sales", slot: "chat" };
+const right = { key: "right", chatId: "traffic", slot: "chat2" };
+
+function Workspace({ initial }: { initial: PaneView }) {
+  const [current, setView] = useState(initial);
+  view = current;
+  agents = useAgentTabs(
+    current,
+    setView,
+    (slot) => setView((previous) => setPaneVisible(previous, slot, false)),
+    rememberView,
+  );
+  return null;
+}
+
+async function restore(initial: PaneView, saved?: unknown) {
+  await act(async () => root.render(createElement(Workspace, { initial })));
+  await act(async () => agents.restore(saved, initial));
+}
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  host = document.createElement("div");
+  root = createRoot(host);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
+
+it("keeps a document in the same strip, splits one chat out and merges it back by stable key", async () => {
+  await restore(sql);
+  await act(async () => agents.open({ target: "sql" }));
+  const first = agents.current;
+  expect(first.chatId).toBe("");
+  expect(panesInTabGroup(view, "chat")).toEqual(["sql", "chat"]);
+  await act(async () => agents.identify(first.key, "sales"));
+  await act(async () => agents.open({ target: "chat" }));
+  const second = agents.current;
+  expect(second.key).not.toBe(first.key);
+  expect(second.chatId).toBe("");
+  expect(agents.tabs).toHaveLength(2);
+  await act(async () => agents.open({ chatId: "sales" }));
+  expect(agents.current.key).toBe(first.key);
+  expect(agents.tabs).toHaveLength(2);
+
+  await act(async () =>
+    agents.open({ key: first.key, target: "chat", edge: "left" }),
+  );
+  expect(orderedPanes(view)).toEqual(["chat2", "chat"]);
+  expect(agents.selected).toEqual({ chat: second.key, chat2: first.key });
+  expect(agents.tabs.filter(agents.visible)).toHaveLength(2);
+  await act(async () => agents.open({ key: first.key, target: "chat" }));
+  expect(orderedPanes(view)).toEqual(["chat"]);
+  expect(agents.current.key).toBe(first.key);
+  expect(agents.tabs.filter(agents.visible)).toHaveLength(1);
+  expect(rememberView).toHaveBeenCalledTimes(1);
+
+  await act(async () => agents.remove(second));
+  expect(agents.current.key).toBe(first.key);
+  await act(async () => agents.remove(agents.current));
+  expect(orderedPanes(view)).toEqual(["sql"]);
+  expect(agents.launcher?.slot).toBeNull();
+});
+
+it("opens a new tab beside the focused conversation and leaves the other tab available", async () => {
+  await restore(pair, { tabs: [left, right] });
+  await act(async () => agents.open({ target: "chat2", beside: true }));
+  const fresh = agents.current;
+  expect(fresh).toMatchObject({ slot: "chat", chatId: "" });
+  expect(agents.selected).toEqual({ chat: fresh.key, chat2: right.key });
+  expect(agents.tabs).toHaveLength(3);
+  await act(async () => agents.remove(fresh));
+  expect(agents.selected).toEqual({ chat: left.key, chat2: right.key });
+  expect(orderedPanes(view)).toEqual(["chat", "chat2"]);
+  await act(async () => agents.open({ chatId: right.chatId }));
+  expect(view.focusedPane).toBe("chat2");
+  expect(agents.tabs).toHaveLength(2);
+});
+
+it("uses the focused column for a new conversation and keeps draft labels stable across a split", async () => {
+  await restore(pair, { tabs: [left, right] });
+  await act(async () => agents.open());
+  const first = agents.current;
+  expect(first.slot).toBe("chat2");
+  expect(agents.selected.chat).toBe(left.key);
+  const firstLabel = agents.title(first);
+  await act(async () => agents.open({ beside: true }));
+  const second = agents.current;
+  expect(second.slot).toBe("chat");
+  const secondLabel = agents.title(second);
+  expect(secondLabel).not.toBe(firstLabel);
+  await act(async () => agents.remove(first));
+  expect(agents.title(agents.tabs.find((tab) => tab.key === second.key)!)).toBe(
+    secondLabel,
+  );
+  expect(agents.selected.chat2).toBe(right.key);
+});
+
+it("preserves a floating draft when another conversation opens from history", async () => {
+  await restore(sql);
+  const floating = agents.launcher!;
+  const focus = vi.fn();
+  agents.handles.current.set(floating.key, {
+    hasDraft: () => true,
+    isOpen: () => false,
+    open: focus,
+    refresh: vi.fn(),
+  });
+  await act(async () => agents.open({ chatId: "sales" }));
+  expect(agents.current.chatId).toBe("sales");
+  expect(agents.tabs.map((tab) => tab.key)).toContain(floating.key);
+  await act(async () => agents.open({ key: floating.key }));
+  expect(focus).toHaveBeenCalledTimes(1);
+  await act(async () => agents.remove(agents.current, true));
+  expect(agents.launcher?.key).toBe(floating.key);
+  expect(agents.current.chatId).toBe("sales");
+  expect(agents.tabs).toHaveLength(2);
+});
+
+it("filters history by provider and title and opens the requested chat beside the current one", async () => {
+  const onOpen = vi.fn();
+  const createdAt = "2026-12-11T00:00:00Z";
+  const base = { createdAt, updatedAt: createdAt, profileId: "local" };
+  await act(async () =>
+    root.render(
+      createElement(AgentHistoryPanel, {
+        catalog: {
+          chats: [
+            { ...base, id: "sales", provider: "codex", title: "Продажи" },
+            { ...base, id: "traffic", provider: "claude", title: "Трафик" },
+          ],
+          activeTurns: [
+            {
+              id: "t1",
+              chatId: "sales",
+              createdAt,
+              context: {},
+              status: "running",
+            },
+            {
+              id: "t2",
+              chatId: "traffic",
+              createdAt,
+              context: {},
+              status: "waiting",
+            },
+          ],
+          loading: false,
+          error: "",
+        },
+        selected: "sales",
+        onOpen,
+        onNew: vi.fn(),
+        onNewWindow: vi.fn(),
+        onRetry: vi.fn(),
+      }),
+    ),
+  );
+  expect(host.querySelector('[aria-current="true"]')?.textContent).toContain(
+    "Работает",
+  );
+  const input = host.querySelector("input")!;
+  const filter = (value: string) =>
+    act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  await filter("CLAUDE");
+  expect(host.textContent).not.toContain("Продажи");
+  expect(host.textContent).toContain("Ждёт ответа");
+  await act(async () =>
+    host
+      .querySelector<HTMLButtonElement>('[aria-label="Открыть рядом: Трафик"]')!
+      .click(),
+  );
+  expect(onOpen).toHaveBeenCalledWith("traffic", true);
+  await filter("прод");
+  await act(async () => {
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+  });
+  expect(onOpen).toHaveBeenLastCalledWith("sales", false);
+});
+
+it("rejects duplicate or invalid restored tabs and supports legacy layouts", () => {
+  const restored = readAgentTabs(
+    {
+      tabs: [
+        left,
+        { ...left, key: "duplicate" },
+        { ...right, key: left.key },
+        { ...right, key: "../bad" },
+        { ...right, chatId: "invalid/id" },
+        right,
+      ],
+      selected: { chat: "missing", chat2: right.key },
+    },
+    pair,
+  );
+  expect(restored.tabs).toMatchObject([left, right]);
+  expect(restored.selected).toEqual({ chat: left.key, chat2: right.key });
+  const legacy = readAgentTabs(null, { mode: "sql-chat", focusedPane: "chat" });
+  expect(legacy.tabs).toHaveLength(1);
+  expect(legacy.tabs[0]).toMatchObject({
+    slot: "chat",
+    key: legacy.selected.chat,
+  });
+  expect(legacy.tabs[0].chatId).toBeUndefined();
+});

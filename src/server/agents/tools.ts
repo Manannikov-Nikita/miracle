@@ -329,7 +329,7 @@ export const miracleTools = [
   ),
   tool(
     "cancel_query",
-    "Cancel a query in this project.",
+    "Cancel a query in this project. A query owned by another active chat cannot be cancelled.",
     { id },
     ["id"],
     "destructive",
@@ -522,8 +522,7 @@ export async function callMiracleTool(
           { ...details, ...extra },
         );
       const stillOwned = () =>
-        (manager.active === active ||
-          (active.worker && manager.active?.turn.id === active.turn.id)) &&
+        manager.owns(active) &&
         !active.ending &&
         ["running", "waiting"].includes(
           manager.store.turn(active.turn.id).status,
@@ -762,9 +761,22 @@ async function executeMiracleTool(
       }
       break;
     }
-    case "cancel_query":
-      result = queryReceipt(active, services.cancel(key()));
+    case "cancel_query": {
+      const runId = key();
+      if (
+        store.db.query(
+          "SELECT 1 FROM agent_query_runs a JOIN agent_turns t ON t.id=a.turn_id WHERE a.run_id=?1 AND a.chat_id<>?2 AND t.status IN ('running','waiting')",
+          [runId, active.turn.chatId],
+        ).rowCount
+      )
+        throw problem(
+          409,
+          "Запрос выполняется в другом чате",
+          "AGENT_QUERY_BUSY",
+        );
+      result = queryReceipt(active, services.cancel(runId));
       break;
+    }
     case "read_result":
       result = await readResultPage(services, args);
       break;

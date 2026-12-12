@@ -1,7 +1,7 @@
 /* Agent surfaces inherit the workspace theme. Layer scale: launcher 80,
    panel 81, menus 2 and modal sheets 4 inside the isolated panel. */
 .agent-overlay-host:not([hidden]),
-.agent-panel-mount {
+.agent-panel-mount:not([hidden]) {
   display: contents;
 }
 .agent-panel-mount > .agent-panel.agent-panel-docked {

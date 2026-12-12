@@ -154,7 +154,10 @@ describe("local agent panel", () => {
       expect(subscribe).toHaveBeenCalledTimes(listeners);
       await click(host, "Открыть в колонке");
       await render(true);
-      await click(column, "Закрыть чат агента");
+      expect(column.querySelector("[data-close-docked-chat]")).toBeNull();
+      await act(async () => {
+        draft.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
       expect(changeDock).toHaveBeenLastCalledWith(false);
       await render(false);
       expect(document.querySelector("#agent-panel")).toBeNull();

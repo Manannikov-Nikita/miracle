@@ -38,7 +38,6 @@ import { deferredDocument } from "./components/DeferredContent";
 import { prepareSqlEditor } from "./components/DeferredEditor";
 import Connections from "./components/Connections";
 import Explorer, {
-  type ExplorerKind,
   type ExplorerSourceView,
   type ProjectExplorerView,
 } from "./components/Explorer";
@@ -58,18 +57,18 @@ import type { AgentWindow } from "../shared/agent-windows";
 import type { AgentObjectLink } from "../shared/agent-object-link";
 import type { EditorLinkNavigation } from "./components/text-editor-reveal";
 import AgentAssistant from "./agents/AgentAssistant";
+import AgentHistoryPanel from "./agents/AgentHistoryPanel";
+import { useAgentTabs } from "./agents/useAgentTabs";
 import { WorkspaceDocumentBody } from "./components/WorkspaceDocumentBody";
 import { CanvasLibrary } from "./components/CanvasLibrary";
 import { WorkspaceCanvasTab, WorkspaceFileTab } from "./components/WorkspaceFileTab";
 import { useJupyterFileTabs } from "./jupyter/JupyterFileTabs";
 import type { JupyterFileTarget, JupyterNotebookRename } from "../shared/jupyter";
-import WorkspaceRail from "./components/WorkspaceRail";
+import WorkspaceRail, { type RailSection } from "./components/WorkspaceRail";
 import WorkspaceColumn, {
   columnDragType,
   documentChoices,
   paneTabDragType,
-  startPaneTabDrag,
-  paneLabels,
   type NewDocumentKind,
 } from "./components/WorkspaceColumn";
 import {
@@ -104,6 +103,8 @@ import {
   openBeside,
   PANES_BY_MODE,
   isPairMode,
+  isChatPane,
+  type ChatPane,
   isPaneMode,
   readPaneLayout,
   resetPaneLayout,
@@ -144,7 +145,9 @@ type OpenTab =
   | { kind: "canvas"; id: string; canvas: BoardKind };
 
 export default function App() {
-  const agentComposer = useRef<{ open: () => void }>(null);
+  // A standalone agent window has its own layout, even on reload.
+  const [chatWindow] = useState(() => window.location.hash === "#agent-chat");
+  const viewStorage = chatWindow ? sessionStorage : localStorage;
   const [workspaceId, setWorkspaceId] = useState("");
   const [initialEventCursor, setInitialEventCursor] = useState(0);
   const jupyterProfiles = useJupyterProfiles(workspaceId);
@@ -278,7 +281,6 @@ export default function App() {
       return next;
     });
   }
-  const [chatHost, setChatHost] = useState<HTMLDivElement | null>(null);
   const dropDocument = useRef<SqlDocumentDrop | null>(null);
   const registerDocumentDrop = useCallback(
     (handler: typeof dropDocument.current) => {
@@ -355,7 +357,7 @@ export default function App() {
     [workspaceId, jupyter.connection?.id],
   );
   useEffect(() => () => metadata.dispose(), [metadata]);
-  const [explorer, setExplorer] = useState<ExplorerKind | null>("sources");
+  const [explorer, setExplorer] = useState<RailSection | null>("sources");
   const [explorerDrawer, setExplorerDrawer] = useState(false);
   const [connectionsOpen, setConnectionsOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -442,7 +444,7 @@ export default function App() {
   const visiblePanes = orderedPanes(paneView);
   const lastContentPane = useRef<Pane | null>(null);
   const activePane = focusedPane ?? visiblePanes[0];
-  if (activePane !== "chat") lastContentPane.current = activePane;
+  if (!isChatPane(activePane)) lastContentPane.current = activePane;
   const saveNotebookShortcut = useEffectEvent((event: KeyboardEvent) => {
     if (!isNotebookSaveShortcut(event)) return;
     const target = event.target instanceof Element ? event.target : document.activeElement;
@@ -562,9 +564,10 @@ export default function App() {
     focusedPane && isCanvasPane(focusedPane)
       ? focusedPane
       : visiblePanes.find(isCanvasPane);
-  const docked = visiblePanes.some((pane) =>
-    panesInTabGroup(paneView, pane).includes("chat"),
-  );
+  const agents = useAgentTabs(paneView, setPaneView, hideChatSlot, () => {
+    lastWithoutChat.current = paneView;
+  });
+  const { docked } = agents;
   // A pane keeps its React identity when the two visible siblings exchange places.
   const panelOrder =
     paneView.reversed && visiblePanes.length === 2
@@ -602,31 +605,33 @@ export default function App() {
   function acceptWorkspace(next: string) {
     if (next) {
       try {
-        const saved = JSON.parse(
-          localStorage.getItem(`miracle:view:${next}`) || "{}",
-        );
+        const serialized = viewStorage.getItem(`miracle:view:${next}`);
+        const saved = serialized ? JSON.parse(serialized) : chatWindow ? {
+          paneMode: "chat", focusedPane: "chat", explorer: null,
+          agentTabs: { tabs: [{ key: crypto.randomUUID(), slot: "chat", chatId: "" }] },
+        } : {};
         const savedMode: unknown = saved.paneMode;
         const mode = isPaneMode(savedMode) ? savedMode : "split";
         const canvasLayout = readCanvasTabs(next);
-        setPaneView(
-          removeEmptyCanvasSlots(
-            {
-              mode,
-              reversed: saved.reversed === true && isPairMode(mode),
-              tabGroups: readTabGroups(saved.tabGroups, PANES_BY_MODE[mode]),
-              focusedPane: PANES_BY_MODE[mode].includes(saved.focusedPane)
-                ? saved.focusedPane
-                : null,
-            },
-            canvasLayout,
-          ),
+        const restored = removeEmptyCanvasSlots(
+          {
+            mode,
+            reversed: saved.reversed === true && isPairMode(mode),
+            tabGroups: readTabGroups(saved.tabGroups, PANES_BY_MODE[mode]),
+            focusedPane: PANES_BY_MODE[mode].includes(saved.focusedPane)
+              ? saved.focusedPane
+              : null,
+          },
+          canvasLayout,
         );
+        agents.restore(saved.agentTabs, restored);
+        setPaneView(restored);
         setLastEditor(
           saved.lastEditor === 1 || saved.focusedPane === "secondary" ? 1 : 0,
         );
         lastWithoutChat.current =
           isPaneMode(saved.beforeChat?.mode) &&
-          !PANES_BY_MODE[saved.beforeChat.mode as PaneMode].includes("chat")
+          !PANES_BY_MODE[saved.beforeChat.mode as PaneMode].some(isChatPane)
             ? {
                 mode: saved.beforeChat.mode,
                 reversed: saved.beforeChat.reversed === true,
@@ -639,11 +644,12 @@ export default function App() {
             : null;
         setExplorer(
           saved.explorer === null ||
-            ["sources", "queries", "history"].includes(saved.explorer)
+            ["sources", "queries", "history", "agents"].includes(saved.explorer)
             ? saved.explorer
             : "sources",
         );
       } catch {
+        agents.restore(null, { mode: "split", focusedPane: null });
         setPaneView({ mode: "split", focusedPane: null });
         setExplorer("sources");
       }
@@ -658,7 +664,7 @@ export default function App() {
   }
   useEffect(() => {
     if (workspaceId)
-      localStorage.setItem(
+      viewStorage.setItem(
         `miracle:view:${workspaceId}`,
         JSON.stringify({
           paneMode,
@@ -667,6 +673,7 @@ export default function App() {
           reversed: paneView.reversed,
           tabGroups: paneView.tabGroups,
           lastEditor,
+          agentTabs: agents.layout,
           beforeChat: docked ? lastWithoutChat.current : undefined,
         }),
       );
@@ -678,6 +685,8 @@ export default function App() {
     paneView.tabGroups,
     lastEditor,
     docked,
+    agents.layout,
+    viewStorage,
     explorer,
   ]);
   async function loadWorkspace() {
@@ -885,8 +894,7 @@ export default function App() {
   }
   function listAgentWindows(): AgentWindow[] {
     const windows: AgentWindow[] = [];
-    const panel = document.getElementById("agent-panel");
-    const chatting = !!panel?.contains(document.activeElement);
+    const chatting = document.activeElement?.closest(".agent-panel");
     const add = (data: Omit<AgentWindow, "visible" | "focused" | "column">, selected: boolean) => {
       const index = visiblePanes.findIndex((pane) => panesInTabGroup(paneView, pane).includes(data.pane));
       const visible = selected && visiblePanes.includes(data.pane);
@@ -910,11 +918,18 @@ export default function App() {
       add({ windowId: "remote:" + tab.windowKey, documentId: tab.path, path: tab.path,
         name: tab.path.split("/").pop() ?? tab.path, kind: "remote-file",
         pane: editorPanes[tab.column], connectionId: tab.connectionId, deleted: tab.deleted }, remoteActive(tab.column)?.id === tab.id);
-    if (panel) {
-      const column = visiblePanes.indexOf("chat");
-      windows.push({ windowId: "chat", documentId: "chat", name: "Чат агента", kind: "chat", pane: "chat",
-        focused: chatting || focusedPane === "chat", visible: !panel.closest("[hidden],[inert]"),
-        column: column === 0 ? 1 : column === 1 ? 2 : undefined });
+    for (const tab of agents.tabs) {
+      const windowId = "chat:" + tab.key;
+      const column = visiblePanes.findIndex(p => tab.slot && panesInTabGroup(paneView, p).includes(tab.slot));
+      const visible = agents.visible(tab);
+      if (!tab.slot && !visible) continue;
+      windows.push({
+        windowId, documentId: tab.chatId || tab.key, name: agents.title(tab).slice(0, 512),
+        kind: "chat", pane: tab.slot ?? "chat", visible,
+        focused: visible && (chatting ? chatting.getAttribute("data-agent-window") === windowId
+          : !!tab.slot && tab.slot === activePane),
+        column: column === 0 ? 1 : column === 1 ? 2 : undefined,
+      });
     }
     return windows;
   }
@@ -937,17 +952,18 @@ export default function App() {
       case "notebook": target = { notebook: link.path, connectionId: link.connectionId }; break;
       case "remote-file": target = { remote: link }; break;
     }
-    const pane = focusedPane === "chat" ? visiblePanes.find((candidate) => candidate !== "chat") : focusedPane;
+    const chatPane = agents.currentPane;
+    const pane = isChatPane(focusedPane) ? visiblePanes.find(p => !isChatPane(p)) : focusedPane;
     const column = pane && pane === visiblePanes[1] ? 1 : 0;
     let openError: unknown;
     if (!(await openWorkspaceFile(target, true, signal, { column, onError: (error) => { openError = error; } }))) {
       signal.throwIfAborted();
       throw openError ?? new Error("Не удалось открыть документ по ссылке.");
     }
-    if (paneMode === "chat") {
+    if (chatPane && visiblePanes.every(isChatPane)) {
       setPaneView((view) => {
-        const pane = orderedPanes(view).find((candidate) => candidate !== "chat");
-        return pane ? openBeside(view, "chat", pane) : view;
+        const pane = orderedPanes(view).find(p => !isChatPane(p));
+        return pane ? openBeside(view, chatPane, pane) : view;
       });
     }
     // The bridge looks up the committed tab, including the new editor or notebook UUID.
@@ -975,13 +991,17 @@ export default function App() {
   async function revealAgentWindow(item: AgentWindow, target: WindowRevealTarget, signal: AbortSignal, fromLink = false) {
     const { pane, kind, documentId } = item;
     if (kind === "chat") {
-      if (docked) setPaneVisibility("chat", true);
-      agentComposer.current?.open();
+      const tab = agents.tabs.find(t => "chat:" + t.key === item.windowId);
+      if (!tab) throw new Error("Вкладка чата уже закрыта.");
+      if (tab.slot) agents.open({ key: tab.key });
+      else agents.handles.current.get(tab.key)?.open();
       return visibleAgentTarget(item.windowId, "", signal);
     }
     const group = pane === "secondary" ? 1 : 0;
-    const chatOpen = !!document.getElementById("agent-panel");
-    if (chatOpen && !docked) lastWithoutChat.current = paneView;
+    const overlay = agents.launcher;
+    const chatPane = agents.currentPane;
+    const showOverlay = !chatPane && overlay && agents.handles.current.get(overlay.key)?.isOpen();
+    if (showOverlay) agents.open({ key: overlay.key });
     if (kind === "board" || kind === "presentation") {
       const tab = canvases.layout.tabs.find((tab) => tab.id === documentId && tab.kind === kind);
       if (!tab) throw new Error("Вкладка уже закрыта.");
@@ -997,12 +1017,12 @@ export default function App() {
       if (!sqlExplorer.current?.select(documentId, group, !fromLink)) throw new Error("Вкладка уже закрыта.");
       showEditor(group, false);
     }
-    if (chatOpen) {
+    if (chatPane || showOverlay) {
       // Keep the text and Next button alongside the object, also when starting from a floating chat.
       setPaneView((view) => {
-        const pair = visiblePanes.includes("chat")
-          ? openBeside(paneView, "chat", pane)
-          : openBeside(view, pane, "chat");
+        const pair = chatPane
+          ? openBeside(paneView, chatPane, pane)
+          : openBeside(view, pane, overlay?.slot ?? "chat");
         return { ...pair, focusedPane: pane };
       });
     }
@@ -1087,50 +1107,49 @@ export default function App() {
       isPairMode(view.mode) ? { ...view, reversed: !view.reversed } : view,
     );
   }
-  function dockChat(show: boolean) {
-    if (show === docked) return;
-    if (!show && paneView.tabGroups?.some((tabs) => tabs.includes("chat"))) {
-      setPaneVisibility("chat", false);
-      lastWithoutChat.current = null;
-      return;
-    }
-    if (show) {
-      lastWithoutChat.current = paneView;
-      const anchor = focusedPane ?? visiblePanes[0];
-      setPaneView(
-        anchor
-          ? openBeside(paneView, anchor, "chat")
-          : { mode: "chat", focusedPane: "chat" },
-      );
-    } else {
-      const anchor = visiblePanes.find((pane) => pane !== "chat");
-      const prior = lastWithoutChat.current;
-      if (prior && anchor && orderedPanes(prior).includes(anchor)) {
-        const original = orderedPanes(prior);
-        const reverse =
-          original.length === 2 &&
-          original.indexOf(anchor) !== visiblePanes.indexOf(anchor);
-        setPaneView(
-          removeEmptyCanvasSlots(
-            {
-              ...prior,
-              reversed: reverse ? !prior.reversed : prior.reversed,
-              focusedPane: anchor,
-            },
-            canvases.layout,
-          ),
-        );
-      } else setPaneVisibility("chat", false);
-      lastWithoutChat.current = null;
-    }
+  function hideChatSlot(slot: ChatPane) {
+    const otherChat = visiblePanes.some(p =>
+      panesInTabGroup(paneView, p).some(t => isChatPane(t) && t !== slot));
+    const anchor = visiblePanes.find(pane => !isChatPane(pane));
+    const prior = lastWithoutChat.current;
+    if (!otherChat && !paneView.tabGroups?.some(group => group.includes(slot))
+      && prior && anchor && orderedPanes(prior).includes(anchor)) {
+      const original = orderedPanes(prior);
+      const reverse = original.length === 2 &&
+        original.indexOf(anchor) !== visiblePanes.indexOf(anchor);
+      setPaneView(removeEmptyCanvasSlots({
+        ...prior, reversed: reverse ? !prior.reversed : prior.reversed,
+        focusedPane: anchor,
+      }, canvases.layout));
+    } else setPaneVisibility(slot, false);
+    if (!otherChat) lastWithoutChat.current = null;
   }
   function hideColumn(pane: Pane) {
-    if (
-      pane === "chat" &&
-      !paneView.tabGroups?.some((tabs) => tabs.includes("chat"))
-    )
-      dockChat(false);
+    if (isChatPane(pane)) hideChatSlot(pane);
     else setPaneVisibility(pane, false);
+  }
+  function openHistory(chatId?: string) {
+    if (chatId) {
+      agents.open({ chatId });
+      setExplorerDrawer(false);
+    } else {
+      setExplorer("agents");
+      setExplorerDrawer(true);
+      requestAnimationFrame(() => document.querySelector<HTMLInputElement>(".chat-history-panel input")?.focus());
+    }
+  }
+  function newChatWindow() {
+    const popup = window.open("", "_blank", "popup,width=760,height=860");
+    if (!popup) {
+      notify("Браузер заблокировал новое окно чата. Разрешите всплывающие окна для Miracle.", "error");
+      return;
+    }
+    popup.opener = null;
+    // A popup opened from another chat inherits a copy of its session storage.
+    popup.sessionStorage.removeItem(`miracle:view:${workspaceId}`);
+    const url = new URL(window.location.href);
+    url.hash = "agent-chat";
+    popup.location.replace(url.href);
   }
   type DropPlacement = { pane: Pane; edge?: "left" | "right" };
   async function openManagedDocument(
@@ -1368,7 +1387,12 @@ export default function App() {
     });
     return task;
   }
-  function createInColumn(kind: NewDocumentKind | "terminal", pane: Pane, trigger?: HTMLButtonElement) {
+  function createInColumn(kind: NewDocumentKind | "terminal" | "chat", pane: Pane, trigger?: HTMLButtonElement) {
+    if (kind === "chat") {
+      agents.open({ target: pane });
+      setExplorerDrawer(false);
+      return;
+    }
     if (kind === "terminal") {
       const column = editorGroupForColumn(pane, lastEditor);
       const id = crypto.randomUUID();
@@ -1499,7 +1523,10 @@ export default function App() {
         canvases.drop(source, pane, edge);
         return;
       }
-      if (source === "chat" && !docked) lastWithoutChat.current = paneView;
+      if (isChatPane(source)) {
+        if (agents.launcher) agents.open({ key: agents.launcher.key, target: pane, edge });
+        return;
+      }
       const tabs = panesInTabGroup(paneView, pane);
       const effective =
         source === "sql" && tabs.includes("secondary") && !edge
@@ -1523,6 +1550,11 @@ export default function App() {
         (group !== 0 && group !== 1)
       )
         return;
+      if (kind === "chat") {
+        const tab = agents.tabs.find(t => t.key === id && t.slot === (group ? "chat2" : "chat"));
+        if (tab) agents.open({ key: id, target: pane, edge });
+        return;
+      }
       if (kind === "canvas") {
         const tab = canvases.layout.tabs.find((item) => item.id === id);
         if (tab && (tab.slot === "board" ? 0 : 1) === group)
@@ -1582,25 +1614,21 @@ export default function App() {
               }}
             />
           ));
-      if (!isEditorPane(tab))
-        return (
-          <div
-            key={tab}
-            className={`query-tab pane-tab ${pane === tab ? "active" : ""}`}
-          >
-            <button
-              role="tab"
-              aria-selected={pane === tab}
-              draggable
-              onDragStart={(event) => startPaneTabDrag(event.dataTransfer, tab)}
-              onClick={() =>
-                setPaneView((view) => placePaneTab(view, tab, pane))
-              }
-            >
-              <span>{paneLabels[tab]}</span>
-            </button>
-          </div>
-        );
+      if (isChatPane(tab))
+        return agents.tabs.filter(item => item.slot === tab).map(item => (
+          <WorkspaceFileTab key={item.key} chat path={agents.title(item)}
+            chatStatus={agents.status(item)}
+            name={agents.title(item)} dirty={false}
+            active={pane === tab && agents.selected[tab] === item.key}
+            onSelect={() => agents.open({ key: item.key })}
+            onClose={() => agents.remove(item)}
+            onDragStart={event => {
+              event.dataTransfer.setData(editorTabDragType, JSON.stringify({
+                workspaceId, kind: "chat", id: item.key, group: tab === "chat" ? 0 : 1,
+              }));
+              event.dataTransfer.effectAllowed = "move";
+            }} />
+        ));
       const column: EditorGroup = tab === "sql" ? 0 : 1;
       function dragFile(
         event: React.DragEvent,
@@ -1701,7 +1729,7 @@ export default function App() {
             onActivate={() => focusPane(slot)}
             onDiscussSelection={() => {
               focusPane(slot);
-              agentComposer.current?.open();
+              agents.openComposer();
             }}
             onOpenSource={(source, name) => {
               setSourceToOpen({ source, name });
@@ -1894,7 +1922,7 @@ export default function App() {
               setExplorerDrawer(false);
             }}
             onSwapColumns={swapColumns}
-            onOpenChat={() => dockChat(true)}
+            onOpenChat={() => agents.open(docked ? {} : { key: agents.launcher?.key })}
             onToggleExplorer={(kind) => {
               if (narrow) {
                 setExplorerDrawer(explorer !== kind || !explorerDrawer);
@@ -1922,7 +1950,23 @@ export default function App() {
                 ) + (isPairMode(paneMode) ? 5 : 0)
               }
             >
-              <Explorer
+              {explorer === "agents" ? (
+                <AgentHistoryPanel
+                  catalog={agents.catalog}
+                  onNewWindow={newChatWindow}
+                  selected={agents.current?.chatId}
+                  onNew={beside => {
+                    agents.open({ beside });
+                    setExplorerDrawer(false);
+                  }}
+                  onOpen={(chatId, beside) => {
+                    agents.open({ chatId, beside });
+                    setExplorerDrawer(false);
+                  }}
+                  onRetry={() => agents.handles.current.get(agents.tabs[0]?.key)?.refresh()}
+                  onClose={narrow ? () => setExplorerDrawer(false) : undefined}
+                />
+              ) : <Explorer
                 onClose={narrow ? () => setExplorerDrawer(false) : undefined}
                 key={workspaceId}
                 kind={explorer}
@@ -2010,7 +2054,7 @@ export default function App() {
                 }}
                 queryRevision={queryRevision}
                 onNotify={notify}
-              />
+              />}
             </ExplorerPanel>
           )}
           <main className="workbench">
@@ -2038,6 +2082,7 @@ export default function App() {
                   if (pane) {
                     event.preventDefault();
                     if (isCanvasSlot(pane)) void canvases.open(pane);
+                    else if (isChatPane(pane)) agents.open({ key: agents.launcher?.key });
                     else setPaneVisibility(pane, true);
                   }
                 }}
@@ -2180,6 +2225,11 @@ export default function App() {
                             onFocus={() => focusPane(pane)}
                             onSwap={swapColumns}
                             onClose={() => hideColumn(pane)}
+                            onNewChatBeside={isChatPane(pane) ? () => agents.open({ target: pane, beside: true }) : undefined}
+                            onPopOutChat={isChatPane(pane) && !agents.floating ? () => {
+                              const tab = agents.tabs.find(t => t.key === agents.selected[pane]);
+                              if (tab) agents.remove(tab, true);
+                            } : undefined}
                             onLauncher={trigger => {
                               setLauncher({ pane, trigger });
                               setSearchOpen(true);
@@ -2310,10 +2360,10 @@ export default function App() {
                                   )}
                                 </div>
                               </>
-                            ) : pane === "chat" ? (
+                            ) : isChatPane(pane) ? (
                               <div
                                 className="docked-chat-host"
-                                ref={setChatHost}
+                                ref={pane === "chat" ? agents.setHost : agents.setSecondHost}
                               />
                             ) : (
                               <div
@@ -2382,22 +2432,43 @@ export default function App() {
           items={toasts}
           onDismiss={(id) => setToasts((s) => s.filter((t) => t.id !== id))}
         />
-        <AgentAssistant
-          notebookConnectionId={jupyter.connection?.id}
-          composerRef={agentComposer}
-          docked={docked}
-          dockHost={chatHost}
-          onDockChange={dockChat}
-          onDockFocus={() => focusPane("chat")}
-          onOpenRun={async (id) => {
-            const run = await api<QueryRun>(
-              `/api/query-runs/${encodeURIComponent(id)}`,
-            );
-            setExplorerDrawer(false);
-            setSourceToOpen({ source: run.source, run });
-            showSql();
-          }}
-        />
+        {agents.tabs.map((tab, index) => {
+          const slot = tab.slot;
+          const inColumn = !!slot && visiblePanes.some(p => panesInTabGroup(paneView, p).includes(slot));
+          const launcher = tab === agents.launcher;
+          return (
+            <AgentAssistant
+              key={tab.key}
+              tab={tab}
+              notebookConnectionId={jupyter.connection?.id}
+              composerRef={handle => {
+                if (handle) agents.handles.current.set(tab.key, handle);
+                else agents.handles.current.delete(tab.key);
+              }}
+              launcher={launcher}
+              docked={inColumn}
+              inactive={inColumn ? !agents.visible(tab) : !launcher}
+              dockHost={slot === "chat" ? agents.host : agents.secondHost}
+              onDockChange={show => {
+                if (show) agents.open({ key: tab.key });
+                else agents.remove(tab);
+              }}
+              onDockFocus={() => { if (slot) focusPane(slot); }}
+              onIdentify={agents.identify}
+              onCatalog={index === 0 ? agents.setCatalog : undefined}
+              onNewChat={profileId => agents.open({ profileId, target: inColumn && slot ? slot : undefined })}
+              onOpenHistory={openHistory}
+              onOpenRun={async (id) => {
+                const run = await api<QueryRun>(
+                  `/api/query-runs/${encodeURIComponent(id)}`,
+                );
+                setExplorerDrawer(false);
+                setSourceToOpen({ source: run.source, run });
+                showSql();
+              }}
+            />
+          );
+        })}
       </div>
     </ProjectSyncProvider>
   );

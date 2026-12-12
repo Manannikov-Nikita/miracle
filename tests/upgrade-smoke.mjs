@@ -713,8 +713,8 @@ try {
     const after = await sqliteSnapshot(newNode);
     assert.equal(
       after.schema,
-      11,
-      "Updated release uses the native project document schema",
+      12,
+      "Updated release uses the per-chat turn schema",
     );
     assert(after.tables.includes("board_images"));
     for (const column of ["model_settings_json", "native_session_reset"])

@@ -131,21 +131,24 @@ it("returns fresh Git state and emits an action event after each successful muta
   expect(store.since(0).every((e) => e.type === "git.changed")).toBe(true);
 });
 
-it("blocks Git writes while an agent is active, including the status explanation", async () => {
+it("keeps Git writes blocked until the last running or waiting chat finishes", async () => {
   const id = randomUUID(),
+    other = randomUUID(),
     time = new Date().toISOString();
   db.query("INSERT INTO agent_profiles VALUES(?1,'test','codex','unused',?2)", [
     id,
     time,
   ]);
   db.query(
-    "INSERT INTO agent_chats(id,title,profile_id,provider,created_at,updated_at) VALUES(?1,'test',?1,'codex',?2,?2)",
-    [id, time],
+    "INSERT INTO agent_chats(id,title,profile_id,provider,created_at,updated_at) VALUES(?1,'test',?1,'codex',?2,?2),(?3,'other',?1,'codex',?2,?2)",
+    [id, time, other],
   );
   db.query(
-    "INSERT INTO agent_turns(id,chat_id,request_id,status,context_json,created_at) VALUES(?1,?1,?1,'running','{}',?2)",
-    [id, time],
+    "INSERT INTO agent_turns(id,chat_id,request_id,status,context_json,created_at) VALUES(?1,?1,?1,'running','{}',?2),(?3,?3,?3,'waiting','{}',?2)",
+    [id, time, other],
   );
+  expect((await request("GET", "/api/project/git")).json().canMutate).toBe(false);
+  db.query("UPDATE agent_turns SET status='completed' WHERE id=?1", [id]);
   const status = (await request("GET", "/api/project/git")).json();
   expect(status.canMutate).toBe(false);
   expect(status.mutationBlockedReason).toContain("агент");
@@ -161,6 +164,8 @@ it("blocks Git writes while an agent is active, including the status explanation
     expect(response.statusCode).toBe(409);
     expect(response.json().code).toBe("GIT_AGENT_ACTIVE");
   }
+  db.query("UPDATE agent_turns SET status='cancelled' WHERE id=?1", [other]);
+  expect((await request("GET", "/api/project/git")).json().canMutate).toBe(true);
   expect(store.since(0)).toEqual([]);
 });
 

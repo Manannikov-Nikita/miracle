@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useImperativeHandle, useState, type Ref } from "react";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { CaretDown, Check, ArrowClockwise } from "@phosphor-icons/react";
 import type {
@@ -29,6 +29,7 @@ export default function AgentModelSettings({
   disabled = false,
   saving = false,
   onChange,
+  openRef,
 }: {
   profileId: string;
   trusted: boolean;
@@ -36,6 +37,7 @@ export default function AgentModelSettings({
   disabled?: boolean;
   saving?: boolean;
   onChange: (settings: ModelSettings) => Promise<void>;
+  openRef?: Ref<() => void>;
 }) {
   const portalContainer = useAgentPortalContainer();
   const [open, setOpen] = useState(false);
@@ -47,6 +49,9 @@ export default function AgentModelSettings({
   const [attempt, setAttempt] = useState(0);
   const unavailable = disabled || !trusted || !profileId;
   const pending = saving || changing;
+  useImperativeHandle(openRef, () => () => {
+    if (!unavailable && !pending) setOpen(true);
+  });
   useEffect(() => {
     if (unavailable) setOpen(false);
   }, [unavailable]);

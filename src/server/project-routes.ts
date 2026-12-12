@@ -318,7 +318,8 @@ export function registerProjectRoutes(
   app.get("/api/agent-state", async (req, reply) => {
     need(req);
     reply.header("X-Miracle-Event-Cursor", store.eventCursor());
-    return { activeTurn: store.activeTurn() };
+    const activeTurns = store.activeTurns();
+    return { activeTurn: activeTurns[0] ?? null, activeTurns };
   });
   app.get("/api/agent-work", async (req) => {
     need(req);

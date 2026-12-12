@@ -620,11 +620,21 @@ export class ProjectStore {
       finishedAt: r.finished_at || undefined,
     };
   }
-  activeTurn(): AgentTurn | null {
+  activeTurns(): AgentTurn[] {
+    return this.db
+      .query(
+        "SELECT * FROM agent_turns WHERE status IN ('running','waiting') ORDER BY rowid",
+      )
+      .rows.map((row) => this.turnRow(row));
+  }
+  activeTurn(chatId?: string): AgentTurn | null {
     const row = this.db.query(
-      "SELECT id FROM agent_turns WHERE status IN ('running','waiting')",
+      "SELECT * FROM agent_turns WHERE status IN ('running','waiting')" +
+        (chatId === undefined ? "" : " AND chat_id=?1") +
+        " ORDER BY rowid LIMIT 1",
+      chatId === undefined ? [] : [chatId],
     ).rows[0];
-    return row ? this.turn(row.id) : null;
+    return row ? this.turnRow(row) : null;
   }
   message(
     chatId: string,

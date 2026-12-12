@@ -4,6 +4,7 @@ import {
   ArrowElbowDownLeft,
   Code,
   TerminalWindow,
+  Robot,
   FileMd,
   FileText,
   Notebook,
@@ -43,7 +44,7 @@ export type SearchNavigation = {
 };
 type Launcher = {
   trigger: HTMLButtonElement;
-  create: (kind: NewDocumentKind | "terminal") => void;
+  create: (kind: NewDocumentKind | "terminal" | "chat") => void;
 };
 const labels: Record<SearchGroupKey, string> = {
   boards: "Доски",
@@ -508,6 +509,9 @@ export default function WorkspaceSearch({
             <div className="workspace-launcher-actions" role="group" aria-label="Создать документ или открыть терминал">
               <IconButton label="Открыть терминал" onClick={() => runLauncherAction(() => launcher.create("terminal"))}>
                 <TerminalWindow size={21} />
+              </IconButton>
+              <IconButton label="Новый чат с агентом" onClick={() => runLauncherAction(() => launcher.create("chat"))}>
+                <Robot size={21} />
               </IconButton>
               {documentChoices.map(({ kind, action, Icon }) => (
                 <IconButton key={kind} label={action} onClick={() => runLauncherAction(() => launcher.create(kind))}>

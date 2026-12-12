@@ -2,6 +2,7 @@ import {
   FileText,
   Notebook,
   TerminalWindow,
+  Robot,
   SquaresFour,
   Presentation,
   Lifebuoy,
@@ -25,6 +26,8 @@ export function WorkspaceFileTab({
   active,
   notebook,
   terminal,
+  chat,
+  chatStatus,
   canvasKind,
   dirty,
   busy,
@@ -40,6 +43,8 @@ export function WorkspaceFileTab({
   active: boolean;
   notebook?: boolean;
   terminal?: boolean;
+  chat?: boolean;
+  chatStatus?: "running" | "waiting";
   canvasKind?: "board" | "presentation";
   dirty: boolean;
   busy?: boolean;
@@ -77,7 +82,7 @@ export function WorkspaceFileTab({
         ? Presentation
         : notebook
           ? Notebook
-          : terminal ? TerminalWindow : FileText;
+          : terminal ? TerminalWindow : chat ? Robot : FileText;
   return (
     <div className={`query-tab ${active ? "active" : ""}`} data-notebook-path={notebook ? path : undefined}>
       <button
@@ -90,6 +95,10 @@ export function WorkspaceFileTab({
       >
         <Icon size={14} />
         <span>{name}</span>
+        {chatStatus && (
+          <i className={`agent-status-dot ${chatStatus}`} role="status"
+            aria-label={chatStatus === "running" ? "Работает" : "Ждёт ответа"} />
+        )}
         {work && <AgentWorkIndicator work={work} compact />}
         {dirty && !canvasSaveState && (
           <i

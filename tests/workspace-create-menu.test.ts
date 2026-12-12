@@ -396,7 +396,7 @@ it("keeps search, explorer and workspace controls on the rail after removing the
     expect(labels).not.toContain(removed);
   expect(labels).toEqual(expect.arrayContaining([
     "Вид и раскладка", "Источники данных", "Проводник проекта", "История запросов",
-    "Git проекта", "Подключения", "Настройки", "Сочетания клавиш",
+    "История чатов", "Git проекта", "Подключения", "Настройки", "Сочетания клавиш",
   ]));
   await click(named(rail, "button", "Поиск по проекту (⌘K / Ctrl+K)"));
   expect(dialog().querySelector('input[aria-label="Поиск по проекту"]')).not.toBeNull();
@@ -522,6 +522,15 @@ it.each(emptyActions)(
   },
 );
 
+it("closes a chat from its tab and leaves the other documents open", async () => {
+  await choose(1, "Новый чат с агентом");
+  expect(selectedTabName(1)).toBe("Чат с агентом");
+  expect(tabNames(1)).toContain(initialBoard.name);
+  await click(named(columns()[1], "button", "Закрыть вкладку Чат с агентом"));
+  expect(selectedTabName(1)).toBe(initialBoard.name);
+  expect(selectedTabName(0)).toBe("исходный.sql");
+});
+
 it("keeps terminal sessions in the invoking column across document switches", async () => {
   await choose(1, "Открыть терминал");
   expect(selectedTabName(1)).toBe("Терминал");
@@ -540,11 +549,11 @@ it("keeps terminal sessions in the invoking column across document switches", as
   expect(tabNames(0)).toEqual(["исходный.sql"]);
 });
 
-it("shows only the four creation actions and no results in the empty column launcher", async () => {
+it("offers the terminal, agent chat and document actions without empty search results", async () => {
   const menu = await openMenu(1);
   const actions = menu.querySelector('[role="group"]')!;
   expect([...actions.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"))).toEqual([
-    "Открыть терминал", "Создать SQL-запрос", "Создать доску", "Создать презентацию",
+    "Открыть терминал", "Новый чат с агентом", "Создать SQL-запрос", "Создать доску", "Создать презентацию",
   ]);
   expect(menu.querySelector('[aria-label="Настройки"]')).toBeNull();
   expect(menu.querySelectorAll('[role="option"]')).toHaveLength(0);

@@ -1,0 +1,164 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { AgentChat, AgentTurn } from "../src/shared/agents";
+import { api } from "../src/client/api";
+import { ProjectSync, ProjectSyncContext } from "../src/client/agents/ProjectSync";
+import { useAgentChat, type AgentChatState } from "../src/client/agents/useAgentChat";
+
+vi.mock("../src/client/api", () => ({ api: vi.fn(), json: JSON.stringify }));
+
+const chat = (id: string): AgentChat => ({
+  id, profileId: "profile", provider: "codex", title: id, createdAt: "now", updatedAt: "now",
+});
+const turn = (chatId: string): AgentTurn => ({
+  id: `turn-${chatId}`, chatId, status: "running", context: {}, createdAt: "now",
+});
+let project: ProjectSync, root: Root;
+let chats: AgentChat[], turns: AgentTurn[];
+let left: AgentChatState, right: AgentChatState, draft: AgentChatState;
+
+function ThreeTabs() {
+  left = useAgentChat("left");
+  right = useAgentChat("right");
+  draft = useAgentChat("");
+  return null;
+}
+
+beforeEach(async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  project = new ProjectSync();
+  root = createRoot(document.createElement("div"));
+  chats = [chat("left"), chat("right")];
+  turns = [turn("left"), { ...turn("right"), status: "waiting" }];
+  vi.mocked(api).mockImplementation(async (path, options) => {
+    if (path === "/api/project") return { projectRoot: "/project" } as never;
+    if (path === "/api/agent-profiles") return [{ id: "profile" }] as never;
+    if (path === "/api/chats" && options?.method === "POST") {
+      const created = chat("created");
+      chats = [created, ...chats];
+      project.emit({ id: 1, type: "chat.updated", data: created });
+      return created as never;
+    }
+    if (path === "/api/chats") return chats as never;
+    if (path === "/api/agent-state")
+      return { activeTurn: turns[0] ?? null, activeTurns: turns } as never;
+    const item = chats.find(item => path === `/api/chats/${item.id}`);
+    if (item) return {
+      chat: item, turns: turns.filter(value => value.chatId === item.id), messages: [],
+    } as never;
+    if (path === "/api/agent-turns/turn-right/cancel") {
+      turns = turns.filter(value => value.chatId !== "right");
+      project.emit({ id: 10, type: "turn.updated", data: { ...turn("right"), status: "cancelled" } });
+      return { ok: true } as never;
+    }
+    if (path === "/api/agent-turns/turn-left/steer") return turn("left") as never;
+    if (path === "/api/chats/created/messages") return turn("created") as never;
+    throw new Error(`Unexpected request ${path}`);
+  });
+  await act(async () => root.render(createElement(
+    ProjectSyncContext.Provider, { value: project }, createElement(ThreeTabs),
+  )));
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
+
+it("isolates pending interactions, messages, unread status and cancellation across chat tabs", async () => {
+  const reads = vi.mocked(api).mock.calls.map(([path]) => path);
+  expect(reads.filter(path => path === "/api/chats")).toHaveLength(1);
+  expect(reads.filter(path => path === "/api/agent-state")).toHaveLength(1);
+  expect(reads.filter(path => path.startsWith("/api/chats/")).sort()).toEqual([
+    "/api/chats/left", "/api/chats/right",
+  ]);
+  expect(left.active).toEqual(turns[0]);
+  expect(right.active).toEqual(turns[1]);
+  expect(draft.selected).toBe("");
+  expect(draft.active).toBeNull();
+  expect(draft.activeTurns).toEqual(turns);
+  expect(draft.conversation).toBeNull();
+  await act(async () => {
+    project.emit({ id: 1, type: "agent.event", data: {
+      chatId: "right", id: "question", turnId: "turn-right", role: "question",
+      content: "Продолжить?", createdAt: "today",
+    } });
+    project.emit({ id: 2, type: "turn.updated", data: turn("right") });
+  });
+  expect(left.unread).toBe(false);
+  expect(draft.unread).toBe(false);
+  expect(right.unread).toBe(true);
+  expect(left.conversation?.messages).toEqual([]);
+  expect(right.conversation?.messages[0].content).toBe("Продолжить?");
+  expect(left.active?.id).toBe("turn-left");
+  expect(right.active?.status).toBe("running");
+  await act(async () => right.stop());
+  expect(api).toHaveBeenCalledWith("/api/agent-turns/turn-right/cancel", { method: "POST" });
+  expect(right.active).toBeNull();
+  expect(left.active?.id).toBe("turn-left");
+  expect(draft.activeTurns).toEqual([turn("left")]);
+});
+
+it("creates a chat and steers another in parallel without switching existing tabs", async () => {
+  await act(async () => {
+    await Promise.all([
+      draft.send("Новая задача", "profile", "new-request"),
+      left.send("Уточнение", "profile", "steer-request"),
+    ]);
+  });
+  expect(draft.selected).toBe("created");
+  expect(draft.active?.chatId).toBe("created");
+  expect(left.selected).toBe("left");
+  expect(right.selected).toBe("right");
+  expect(right.chats[0].id).toBe("created");
+  expect(right.active?.status).toBe("waiting");
+  expect(api).toHaveBeenCalledWith("/api/chats/created/messages", expect.objectContaining({ method: "POST" }));
+  expect(api).toHaveBeenCalledWith("/api/agent-turns/turn-left/steer", expect.objectContaining({ method: "POST" }));
+});
+
+it("does not steal focus or a newer waiting status when POST responses arrive late", async () => {
+  const original = vi.mocked(api).getMockImplementation()!;
+  let release!: () => void;
+  vi.mocked(api).mockImplementation(async (path, options) => {
+    if (path === "/api/chats" && options?.method === "POST")
+      await new Promise<void>(resolve => { release = resolve; });
+    if (path === "/api/chats/created/messages") {
+      turns = [...turns, { ...turn("created"), status: "waiting" }];
+      project.emit({ id: 2, type: "turn.updated", data: turns.at(-1) });
+    }
+    return original(path, options);
+  });
+  let pending!: Promise<void>;
+  await act(async () => { pending = draft.send("Новая задача", "profile", "request"); });
+  await act(async () => draft.setSelected("right"));
+  await act(async () => {
+    release();
+    await pending;
+  });
+  expect(draft.selected).toBe("right");
+  expect(draft.conversation?.chat.id).toBe("right");
+  expect(draft.active?.chatId).toBe("right");
+  expect(draft.activeTurns.find(item => item.chatId === "created")?.status).toBe("waiting");
+});
+
+it("keeps a newer event for one chat while refreshing another from the same snapshot", async () => {
+  const original = vi.mocked(api).getMockImplementation()!;
+  let release!: () => void;
+  vi.mocked(api).mockImplementation(async (path, options) => {
+    if (path !== "/api/agent-state") return original(path, options);
+    options?.onEventCursor?.(5);
+    await new Promise<void>(resolve => { release = resolve; });
+    return { activeTurns: [turn("left"), turn("right")] } as never;
+  });
+  await act(async () => {
+    const pending = right.refresh();
+    project.emit({ id: 6, type: "turn.updated", data: { ...turn("left"), status: "completed" } });
+    release();
+    await pending;
+  });
+  expect(right.active).toEqual(turn("right"));
+  expect(right.activeTurns).toEqual([turn("right")]);
+  expect(right.unread).toBe(false);
+});

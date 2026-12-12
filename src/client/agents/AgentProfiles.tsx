@@ -4,6 +4,7 @@ import { CheckCircle, Plus, ShieldCheck, Trash } from "@phosphor-icons/react";
 import type { AgentProfile, AgentProvider } from "../../shared/agents";
 import { api, json } from "../api";
 import { ErrorBox } from "../components/UI";
+import { useAgentPortalContainer } from "./useAgentPortalContainer";
 export default function AgentProfiles({
   profiles,
   initialProfileId,
@@ -15,6 +16,7 @@ export default function AgentProfiles({
   onChanged: () => Promise<void>;
   onBusyChange?: (busy: boolean) => void;
 }) {
+  const portalContainer = useAgentPortalContainer();
   const initial =
     profiles.find((p) => p.id === initialProfileId) || profiles[0];
   const [id, setId] = useState(initial?.id || ""),
@@ -232,7 +234,7 @@ export default function AgentProfiles({
           if (!busy) setDeleting(open);
         }}
       >
-        <Dialog.Portal container={document.getElementById("agent-panel")}>
+        <Dialog.Portal container={portalContainer}>
           <Dialog.Overlay className="agent-dialog-overlay" />
           <Dialog.Content
             className="agent-dialog agent-profile-delete-dialog"

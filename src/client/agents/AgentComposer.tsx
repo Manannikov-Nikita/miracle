@@ -22,7 +22,8 @@ import type { OpenEditorTab } from "./ProjectSync";
 import { waitingForAnswer } from "./AgentQuestion";
 import AgentModelSettings from "./AgentModelSettings";
 import AgentContextUsage from "./AgentContextUsage";
-import AgentChatMenu from "./AgentChatMenu";
+import AgentChatMenu, { type ActivitySection } from "./AgentChatMenu";
+import { matchAgentCommands, type AgentCommand } from "./AgentSlashCommands";
 import { AgentPendingInteractions } from "./AgentMessages";
 
 function* contextHistory(messages: AgentMessage[]) {
@@ -41,6 +42,9 @@ export interface ComposerProps {
   onDraftChange: (value: string) => void;
   onSend: () => Promise<void>;
   onSettings: () => void;
+  onNewChat?: (profileId?: string) => void;
+  onOpenHistory?: (chatId?: string) => void;
+  messageId?: string;
   filePaths?: string[];
   onFilesChange?: (paths: string[]) => void;
   jupyterNotebook?: AgentTargetContext["jupyterNotebook"];
@@ -70,6 +74,9 @@ export default function AgentComposer({
   onDraftChange,
   onSend,
   onSettings,
+  onNewChat,
+  onOpenHistory,
+  messageId = "agent-message",
   filePaths = [],
   onFilesChange,
   jupyterNotebook,
@@ -91,6 +98,12 @@ export default function AgentComposer({
 }: ComposerProps) {
   const portalContainer = useAgentPortalContainer();
   const [history, setHistory] = useState(false);
+  const [profilesOpen, setProfilesOpen] = useState(false);
+  const changingChat = useRef(false);
+  const openActivity = useRef<(section: ActivitySection) => void>(null);
+  const openContext = useRef<() => void>(null);
+  const openModels = useRef<() => void>(null);
+  const form = useRef<HTMLFormElement>(null);
   const [dragging, setDragging] = useState(false);
   const imageInput = useRef<HTMLInputElement>(null);
   const profileId =
@@ -115,6 +128,57 @@ export default function AgentComposer({
   }, [profileId, state.setModelProfile]);
   const hasContent = Boolean(draft.trim() || images.length);
   const stopping = steering && !hasContent;
+  const modelDisabled =
+    state.busy ||
+    steering ||
+    Boolean(state.selected && state.conversation?.chat.id !== state.selected);
+  const newChat = () => {
+    if (onNewChat) onNewChat(profileId);
+    else state.setSelected("");
+  };
+  const openHistory = () => {
+    if (onOpenHistory) onOpenHistory();
+    else setHistory(true);
+  };
+  const waiting = state.busy ? "Дождитесь отправки" : undefined;
+  const commands = matchAgentCommands(draft, [
+    { name: "/new", label: "Новый чат", run: newChat, unavailable: onNewChat ? undefined : waiting },
+    { name: "/history", label: "История чатов", run: openHistory, unavailable: onOpenHistory ? undefined : waiting },
+    {
+      name: "/model",
+      label: "Модель и рассуждение",
+      run: () => openModels.current?.(),
+      unavailable: !profile?.trusted || !state.setModelSettings
+        ? "Сначала настройте агента"
+        : modelDisabled || state.modelSettingsBusy
+          ? "Дождитесь завершения задачи"
+          : undefined,
+    },
+    { name: "/profile", label: "Выбрать агента", run: () => setProfilesOpen(true), unavailable: waiting },
+    { name: "/context", label: "Использование контекста", run: () => openContext.current?.() },
+    { name: "/settings", label: "Настройки агента", run: onSettings },
+    { name: "/sql", label: "SQL-запросы чата", run: () => openActivity.current?.("sql") },
+    { name: "/agents", label: "Саб-агенты задачи", run: () => openActivity.current?.("agents") },
+    {
+      name: "/stop",
+      label: "Остановить задачу",
+      run: () => void state.stop().catch(() => {}),
+      unavailable: !steering ? "Нет активной задачи" : state.interactionBusy ? "Дождитесь ответа" : undefined,
+    },
+    {
+      name: "/help",
+      label: "Все команды",
+      run: () => {
+        onDraftChange("/");
+        form.current?.querySelector("textarea")?.focus();
+      },
+    },
+  ]);
+  const runCommand = (command: AgentCommand) => {
+    if (command.unavailable) return;
+    onDraftChange("");
+    command.run();
+  };
   const canSend =
     !state.busy &&
     !state.modelSettingsBusy &&
@@ -122,22 +186,36 @@ export default function AgentComposer({
     !imagesLoading &&
     hasContent &&
     Boolean(profile?.trusted);
+  const canSubmit = commands?.local
+    ? Boolean(commands.exact && !commands.exact.unavailable)
+    : canSend;
   const submit = () => {
-    if (canSend) void onSend();
+    if (!canSubmit) return;
+    if (commands?.exact) runCommand(commands.exact);
+    else void onSend();
   };
   const selectProfile = (id: string) => {
-    if (id !== profileId && state.selected) state.setSelected("");
+    if (id !== profileId && state.selected) {
+      if (onNewChat) {
+        changingChat.current = true;
+        onNewChat(id);
+        return;
+      }
+      state.setSelected("");
+    }
     onProfileChange(id);
   };
   return (
     <div className="agent-composer-zone">
       <AgentPendingInteractions state={state} />
       <AgentContextUsage
+        openRef={openContext}
         usage={contextUsage}
         chatKey={state.selected || `new:${profileId}`}
         updating={steering}
       />
       <form
+        ref={form}
         className={`agent-composer${dragging ? " dragging" : ""}`}
         onPaste={(event) => {
           const files = Array.from(event.clipboardData.files);
@@ -185,7 +263,10 @@ export default function AgentComposer({
             {state.active.chatId !== state.selected && (
               <button
                 type="button"
-                onClick={() => state.setSelected(state.active!.chatId)}
+                onClick={() => {
+                  if (onOpenHistory) onOpenHistory(state.active!.chatId);
+                  else state.setSelected(state.active!.chatId);
+                }}
               >
                 Открыть
               </button>
@@ -235,6 +316,9 @@ export default function AgentComposer({
           </p>
         )}
         <AgentFileMentions
+          messageId={messageId}
+          commands={commands}
+          onCommand={runCommand}
           notebookConnectionId={notebookConnectionId}
           draft={draft}
           draftKey={state.selected || "new"}
@@ -298,9 +382,11 @@ export default function AgentComposer({
             </Menu.Root>
             <AgentChatMenu
               key={state.selected}
+              openSectionRef={openActivity}
               state={state}
               onOpenRun={onOpenRun}
-              onHistory={() => setHistory(true)}
+              onNewChat={onNewChat && newChat}
+              onHistory={openHistory}
             />
             <button
               type="button"
@@ -332,24 +418,18 @@ export default function AgentComposer({
             {state.setModelSettings && (
               <AgentModelSettings
                 key={`${state.selected || "new"}:${profileId}`}
+                openRef={openModels}
                 profileId={profileId}
                 trusted={Boolean(profile?.trusted)}
                 settings={state.modelSettings}
                 saving={state.modelSettingsBusy}
-                disabled={
-                  state.busy ||
-                  steering ||
-                  Boolean(
-                    state.selected &&
-                    state.conversation?.chat.id !== state.selected,
-                  )
-                }
+                disabled={modelDisabled}
                 onChange={(settings) =>
                   state.setModelSettings(settings, profileId)
                 }
               />
             )}
-            <Menu.Root modal={false}>
+            <Menu.Root modal={false} open={profilesOpen} onOpenChange={setProfilesOpen}>
               <Menu.Trigger asChild>
                 <button
                   type="button"
@@ -367,6 +447,10 @@ export default function AgentComposer({
                   collisionBoundary={portalContainer}
                   collisionPadding={4}
                   className="agent-menu agent-profile-menu"
+                  onCloseAutoFocus={(event) => {
+                    if (changingChat.current) event.preventDefault();
+                    changingChat.current = false;
+                  }}
                   side="top"
                   align="start"
                   sideOffset={12}
@@ -412,20 +496,24 @@ export default function AgentComposer({
               type={stopping ? "button" : "submit"}
               className={`agent-send agent-composer-control${stopping ? " agent-stop" : ""}`}
               aria-label={
-                stopping
-                  ? "Остановить"
-                  : steering
-                    ? "Направить агента"
-                    : "Отправить сообщение"
+                commands?.local
+                  ? "Выполнить команду"
+                  : stopping
+                    ? "Остановить"
+                    : steering
+                      ? "Направить агента"
+                      : "Отправить сообщение"
               }
               title={
-                stopping
-                  ? "Остановить задачу"
-                  : steering
-                    ? "Уточнить задачу без остановки · ⌘ / Ctrl + Enter"
-                    : "Отправить · ⌘ / Ctrl + Enter"
+                commands?.local
+                  ? commands.exact?.unavailable ?? "Выполнить команду"
+                  : stopping
+                    ? "Остановить задачу"
+                    : steering
+                      ? "Уточнить задачу без остановки · ⌘ / Ctrl + Enter"
+                      : "Отправить · ⌘ / Ctrl + Enter"
               }
-              disabled={stopping ? state.interactionBusy : !canSend}
+              disabled={stopping ? state.interactionBusy : !canSubmit}
               onClick={
                 stopping ? () => void state.stop().catch(() => {}) : undefined
               }

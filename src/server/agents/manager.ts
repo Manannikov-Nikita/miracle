@@ -221,10 +221,17 @@ export interface ActiveAgent {
 export class AgentManager {
   readonly windows = new AgentWindows((viewId, requestId, turnId) =>
     this.store.publish("agent.window.request", viewId, { requestId, turnId }));
-  active?: ActiveAgent;
+  // Each chat owns its CLI process, permissions and pool of board workers.
+  private readonly sessions = new Map<
+    string,
+    { root: ActiveAgent; workers: BoardWorkers }
+  >();
+  /** First running root for callers that only inspect one chat. */
+  get active(): ActiveAgent | undefined {
+    return this.sessions.values().next().value?.root;
+  }
   readonly walkthroughs: Walkthroughs;
   private closing = false;
-  private workers?: BoardWorkers;
   constructor(
     readonly store: ProjectStore,
     readonly operations: WorkspaceOperations,
@@ -281,8 +288,8 @@ export class AgentManager {
   updateChat(chatId: string, input: unknown) {
     const chat = this.store.updateChat(chatId, input);
     if (chat.autoApprove)
-      for (const active of this.capabilityAgents())
-        if (active.turn.chatId === chatId && this.isActive(active))
+      for (const active of this.chatAgents(chatId))
+        if (this.isActive(active))
           for (const approval of [...active.approvals.values()])
             this.decideApproval(active, approval, "allow", true);
     return chat;
@@ -364,10 +371,10 @@ export class AgentManager {
       message.details?.answerHash === answerHash
     )
       return message;
-    const active = this.capabilityAgents().find((owner) =>
-        owner.questions.has(id),
-      ),
-      pending = active?.questions.get(id);
+    const active = this.chatAgents(message.chatId).find((owner) =>
+      owner.questions.has(id),
+    );
+    const pending = active?.questions.get(id);
     if (
       !active ||
       !pending ||
@@ -426,6 +433,7 @@ export class AgentManager {
   async steer(turnId: string, input: unknown): Promise<AgentTurn> {
     const b = agentInputSchema.parse(input);
     const turn = this.store.turn(turnId);
+    const active = this.sessions.get(turn.chatId)?.root;
     const prepared = prepareAgentImages(b.images, turn.chatId);
     const images = prepared.map((image) => image.attachment);
     const identity = JSON.stringify({
@@ -446,7 +454,7 @@ export class AgentManager {
           "Идентификатор сообщения уже использован",
           "MUTATION_CONFLICT",
         );
-      const inFlight = this.active?.steers.get(b.clientRequestId);
+      const inFlight = active?.steers.get(b.clientRequestId);
       if (inFlight) return inFlight;
       if (receipt.status === "accepted") return this.store.turn(turnId);
       if (receipt.retryable === true)
@@ -472,7 +480,6 @@ export class AgentManager {
         "Идентификатор сообщения уже использован",
         "MUTATION_CONFLICT",
       );
-    const active = this.active;
     if (
       !active ||
       active.turn.id !== turnId ||
@@ -532,7 +539,7 @@ export class AgentManager {
           steer: { requestId: b.clientRequestId, identity, status: "accepted" },
         });
         if (
-          this.active === active &&
+          this.sessions.get(turn.chatId)?.root === active &&
           !active.cancelled &&
           active.process === agentProcess
         ) {
@@ -632,10 +639,10 @@ export class AgentManager {
       return this.store.turn(old.id);
     }
     assertProjectGitIdle(this.store.context);
-    if (this.active || this.store.activeTurn())
+    if (this.sessions.has(chatId) || this.store.activeTurn(chatId))
       throw problem(
         409,
-        "В проекте уже выполняется задача агента",
+        "В этом чате уже выполняется задача агента",
         "AGENT_BUSY",
       );
     if (!profile.trusted)
@@ -686,8 +693,7 @@ export class AgentManager {
       buffer: "",
       images,
     };
-    this.active = active;
-    this.workers = new BoardWorkers(
+    const workers = new BoardWorkers(
       this.store,
       active,
       (worker, task) =>
@@ -701,9 +707,11 @@ export class AgentManager {
         this.syncInteractionStatus(worker);
       },
     );
+    this.sessions.set(chatId, { root: active, workers });
     active.completion = Promise.resolve().then(() =>
       this.execute(
         active,
+        workers,
         profile.provider,
         profile.command,
         b.content,
@@ -1062,7 +1070,6 @@ export class AgentManager {
     }
   }
   private event(active: ActiveAgent, event: AdapterEvent) {
-    if (this.active !== active || active.cancelled || active.ending) return;
     if (event.type === "context-usage") {
       const previous = event.refresh ? active.lastContextUsage : undefined;
       if (event.refresh && !previous) return;
@@ -1179,6 +1186,7 @@ export class AgentManager {
   }
   private async execute(
     active: ActiveAgent,
+    workers: BoardWorkers,
     provider: "codex" | "claude",
     command: string,
     content: string,
@@ -1248,13 +1256,7 @@ export class AgentManager {
               : undefined,
           mcp: { url: `${this.origin()}/agent/mcp`, token: active.token },
           onEvent: (event) => {
-            if (
-              currentLaunch !== launchId ||
-              this.active !== active ||
-              active.cancelled ||
-              active.ending
-            )
-              return;
+            if (currentLaunch !== launchId || !this.isActive(active)) return;
             if (event.type === "session") {
               const sessionKey = hash(event.sessionId);
               if (
@@ -1350,14 +1352,14 @@ export class AgentManager {
           [active.turn.chatId],
         );
       this.flush(active);
-      if (this.workers?.hasPending())
+      if (workers.hasPending())
         throw problem(
           409,
           "Агент завершил ход до окончания задач исполнителей. Незавершённые задачи остановлены, сохранённые изменения остаются на доске.",
           "AGENT_BOARD_TASKS_UNFINISHED",
         );
       active.ending = true;
-      await this.workers?.stopAll();
+      await workers.stopAll();
       await Promise.allSettled(active.steers.values());
       if (
         provider === "claude" &&
@@ -1375,7 +1377,7 @@ export class AgentManager {
       this.setStatus(active, active.cancelled ? "cancelled" : "completed");
     } catch (error) {
       active.ending = true;
-      await this.workers?.stopAll();
+      await workers.stopAll();
       await Promise.allSettled(active.steers.values());
       this.flush(active);
       const message = (error instanceof Error ? error.message : "Ошибка агента")
@@ -1397,11 +1399,10 @@ export class AgentManager {
       this.flush(active);
       if (active.contextDelivered) this.saveAccounting(active);
       this.revokeInteractions(active);
-      await this.workers?.stopAll();
-      this.workers = undefined;
+      await workers.stopAll();
       active.token = "";
       this.store.work.releaseTurn(active.turn.id);
-      if (this.active === active) this.active = undefined;
+      this.sessions.delete(active.turn.chatId);
     }
   }
   private imagesForTurn(
@@ -1472,20 +1473,30 @@ export class AgentManager {
     if (!active) throw problem(401, "Invalid agent capability");
     return active;
   }
+  private chatAgents(chatId: string): ActiveAgent[] {
+    const session = this.sessions.get(chatId);
+    return session ? [session.root, ...session.workers.activeAgents()] : [];
+  }
   private capabilityAgents() {
-    return this.active
-      ? [this.active, ...(this.workers?.activeAgents() || [])]
-      : [];
+    return [...this.sessions.keys()].flatMap((chatId) =>
+      this.chatAgents(chatId),
+    );
+  }
+  owns(active: ActiveAgent) {
+    const session = this.sessions.get(active.turn.chatId);
+    return Boolean(
+      session && (session.root === active || session.workers.owns(active)),
+    );
   }
   isActive(active: ActiveAgent) {
-    const root = this.active;
+    const root = this.sessions.get(active.turn.chatId)?.root;
     return Boolean(
       root &&
       !root.cancelled &&
       !root.ending &&
       !active.cancelled &&
       !active.ending &&
-      (root === active || this.workers?.owns(active)) &&
+      this.owns(active) &&
       ["running", "waiting"].includes(root.turn.status),
     );
   }
@@ -1503,7 +1514,9 @@ export class AgentManager {
   ): T | Promise<T> {
     if (!this.isActive(active))
       throw problem(401, "Задача агента уже завершена", "AGENT_TASK_ENDED");
-    return active.worker ? this.workers!.track(active, run) : run();
+    return active.worker
+      ? this.sessions.get(active.turn.chatId)!.workers.track(active, run)
+      : run();
   }
   availableTools(active: ActiveAgent) {
     return active.worker
@@ -1637,13 +1650,14 @@ export class AgentManager {
     }
   }
   private boardTasks(active: ActiveAgent) {
-    if (this.active !== active || !this.isActive(active) || !this.workers)
+    const session = this.sessions.get(active.turn.chatId);
+    if (session?.root !== active || !this.isActive(active))
       throw problem(
         403,
         "Управление исполнителями доступно родительскому агенту",
         "AGENT_WORK_SCOPE",
       );
-    return this.workers;
+    return session.workers;
   }
   startBoardTask(active: ActiveAgent, input: unknown) {
     return this.boardTasks(active).start(input);
@@ -1804,11 +1818,12 @@ export class AgentManager {
     this.syncInteractionStatus(active);
   }
   private syncInteractionStatus(active: ActiveAgent) {
-    if (active.worker && this.workers?.owns(active))
-      this.workers.interactionChanged(active);
-    const root = this.active;
-    if (!root || !this.isActive(root)) return;
-    const waiting = this.capabilityAgents().some(
+    const session = this.sessions.get(active.turn.chatId);
+    if (!session || !this.owns(active)) return;
+    const { root, workers } = session;
+    if (active.worker) workers.interactionChanged(active);
+    if (!this.isActive(root)) return;
+    const waiting = this.chatAgents(root.turn.chatId).some(
       (owner) =>
         this.isActive(owner) && (owner.approvals.size || owner.questions.size),
     );
@@ -1826,12 +1841,13 @@ export class AgentManager {
     active.approvals.clear();
   }
   async cancel(id: string) {
-    const turn = this.store.turn(id),
-      active = this.active;
-    if (!active || active.turn.id !== id) return turn;
+    const turn = this.store.turn(id);
+    const session = this.sessions.get(turn.chatId);
+    if (!session || session.root.turn.id !== id) return turn;
+    const active = session.root;
     active.cancelled = true;
     this.walkthroughs.stopTurn(turn.chatId, turn.id);
-    const stopWorkers = this.workers?.stopAll();
+    const stopWorkers = session.workers.stopAll();
     this.revokeInteractions(active);
     for (const runId of active.runIds) this.services.cancel(runId);
     await active.process?.cancel();
@@ -1844,6 +1860,10 @@ export class AgentManager {
   }
   async close() {
     this.closing = true;
-    if (this.active) await this.cancel(this.active.turn.id);
+    const stopped = await Promise.allSettled(
+      [...this.sessions.values()].map(({ root }) => this.cancel(root.turn.id)),
+    );
+    const failure = stopped.find((item) => item.status === "rejected");
+    if (failure) throw failure.reason;
   }
 }

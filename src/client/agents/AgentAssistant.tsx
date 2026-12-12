@@ -23,7 +23,8 @@ import {
   type OpenEditorTab,
 } from "./ProjectSync";
 import { useAgentImageDrafts } from "./useAgentImageDrafts";
-import { useAgentPortalContainer } from "./useAgentPortalContainer";
+import { AgentPanelId, useAgentPortalContainer } from "./useAgentPortalContainer";
+import type { AgentCatalog, AgentHandle, AgentTab } from "./useAgentTabs";
 import "./agents.css";
 import "./agent-images.css";
 import { waitingForAnswer } from "./AgentQuestion";
@@ -36,9 +37,23 @@ export default function AgentAssistant({
   dockHost = null,
   onDockChange,
   onDockFocus,
+  tab,
+  inactive = false,
+  launcher = true,
+  onIdentify,
+  onCatalog,
+  onNewChat,
+  onOpenHistory,
 }: {
   notebookConnectionId?: string;
-  composerRef?: Ref<{ open: () => void }>;
+  composerRef?: Ref<AgentHandle>;
+  tab?: AgentTab;
+  inactive?: boolean;
+  launcher?: boolean;
+  onIdentify?: (key: string, chatId: string) => void;
+  onCatalog?: (catalog: AgentCatalog) => void;
+  onNewChat?: (profileId?: string) => void;
+  onOpenHistory?: (chatId?: string) => void;
   onOpenRun?: (id: string) => Promise<void>;
   docked?: boolean;
   dockHost?: HTMLElement | null;
@@ -46,8 +61,21 @@ export default function AgentAssistant({
   onDockFocus?: () => void;
 } = {}) {
   const scheme = colorScheme(useAppearance());
-  const state = useAgentChat();
-  const portalContainer = useAgentPortalContainer(state.open);
+  const state = useAgentChat(tab?.chatId);
+  const panelId = tab ? "agent-panel-" + tab.key : "agent-panel";
+  const messageId = tab ? "agent-message-" + tab.key : "agent-message";
+  const portalContainer = useAgentPortalContainer(state.open, panelId);
+  useLayoutEffect(() => {
+    if (tab && !state.loading) onIdentify?.(tab.key, state.selected);
+  }, [tab?.key, state.loading, state.selected, onIdentify]);
+  useLayoutEffect(() => {
+    onCatalog?.({
+      chats: state.chats,
+      activeTurns: state.activeTurns,
+      loading: state.loading,
+      error: state.error,
+    });
+  }, [onCatalog, state.chats, state.activeTurns, state.loading, state.error]);
   const overlayHost = useRef<HTMLDivElement>(null);
   const [panelMount] = useState(() => {
     const element = document.createElement("div");
@@ -55,6 +83,7 @@ export default function AgentAssistant({
     return element;
   });
   const previousDocked = useRef(false);
+  const pendingFocus = useRef(false);
   const popOut = useRef(false);
   const placementButton = useRef<HTMLButtonElement>(null);
   const project = useProjectSync();
@@ -62,7 +91,7 @@ export default function AgentAssistant({
   const editorTabs = useOpenEditorTabs();
   const [settings, setSettings] = useState(false),
     [settingsBusy, setSettingsBusy] = useState(false),
-    [profileId, setProfileId] = useState("");
+    [profileId, setProfileId] = useState(tab?.profileId ?? "");
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [files, setFiles] = useState<Record<string, string[]>>({});
   const [notebooks, setNotebooks] = useState<Record<string, AgentNotebookReference[]>>({});
@@ -163,29 +192,40 @@ export default function AgentAssistant({
     if (docked !== previousDocked.current) {
       previousDocked.current = docked;
       if (docked) state.show();
-      else if (!popOut.current) {
+      else if (!popOut.current && tab?.slot !== null) {
         returnToLauncher.current = false;
         state.close();
       }
       popOut.current = false;
     }
-  }, [docked, dockHost, panelMount, state.show, state.close]);
+  }, [docked, dockHost, panelMount, state.show, state.close, tab?.slot]);
   useLayoutEffect(() => () => panelMount.remove(), [panelMount]);
+  useLayoutEffect(() => {
+    panelMount.hidden = inactive;
+    panelMount.inert = inactive;
+  }, [inactive, panelMount]);
   useEffect(() => {
     if (state.open) {
-      if (!previousDocked.current)
-        document.getElementById("agent-message")?.focus();
+      if (!inactive && !state.loading && (!previousDocked.current || pendingFocus.current)) {
+        pendingFocus.current = false;
+        document.getElementById(messageId)?.focus({ preventScroll: true });
+      }
     } else {
       if (wasOpen.current && returnToLauncher.current) toggle.current?.focus();
       returnToLauncher.current = true;
     }
     wasOpen.current = state.open;
-  }, [state.open, state.loading]);
+  }, [state.open, state.loading, messageId, inactive]);
   useImperativeHandle(composerRef, () => ({
-    open() {
-      setDismissed({ key: "", ids: [] });
+    hasDraft: () => Boolean(draft || files[draftKey]?.length || imageDraft.images.length ||
+      notebooks[draftKey]?.length || editorTargets[draftKey] || state.busy || settingsBusy),
+    isOpen: () => state.open,
+    refresh: () => void state.refresh().catch(e => state.setError(e.message)),
+    open(resetSelection = false) {
+      if (resetSelection) setDismissed({ key: "", ids: [] });
+      pendingFocus.current = !state.open || state.loading || inactive;
       if (!state.open) state.show();
-      else document.getElementById("agent-message")?.focus();
+      else if (!pendingFocus.current) document.getElementById(messageId)?.focus({ preventScroll: true });
     },
   }));
   const dismiss = () => {
@@ -305,8 +345,8 @@ export default function AgentAssistant({
     } catch {}
   };
   return (
-    <>
-      {!docked && (
+    <AgentPanelId.Provider value={panelId}>
+      {!docked && launcher && (
         <button
           ref={toggle}
           draggable
@@ -317,7 +357,7 @@ export default function AgentAssistant({
             state.open ? "Закрыть чат агента" : `Чат агента: ${status}`
           }
           aria-expanded={state.open}
-          aria-controls="agent-panel"
+          aria-controls={panelId}
           onClick={state.toggle}
           disabled={settingsBusy}
           title={state.open ? "Закрыть чат" : status}
@@ -343,8 +383,8 @@ export default function AgentAssistant({
       {state.open &&
         createPortal(
           <aside
-            id="agent-panel"
-            data-agent-window="chat"
+            id={panelId}
+            data-agent-window={tab ? "chat:" + tab.key : "chat"}
             className={
               docked ? "agent-panel agent-panel-docked" : "agent-panel"
             }
@@ -355,12 +395,12 @@ export default function AgentAssistant({
             onKeyDown={(e) => {
               if (e.key === "Escape" && !e.defaultPrevented) {
                 e.stopPropagation();
-                dismiss();
+                if (!docked || !tab) dismiss();
               }
             }}
           >
             <div className="agent-main-pane">
-              {onDockChange && (
+              {onDockChange && (!docked || !tab) && (
                 <header className="agent-placement-bar">
                   <span>{state.conversation?.chat.title || "Новый чат"}</span>
                   <button
@@ -385,19 +425,6 @@ export default function AgentAssistant({
                       <Columns size={16} />
                     )}
                   </button>
-                  {docked && (
-                    <button
-                      type="button"
-                      className="agent-icon-button"
-                      aria-label="Закрыть чат агента"
-                      data-close-docked-chat
-                      title="Закрыть чат агента"
-                      disabled={settingsBusy}
-                      onClick={dismiss}
-                    >
-                      <X size={16} />
-                    </button>
-                  )}
                 </header>
               )}
               {state.error && (
@@ -422,6 +449,9 @@ export default function AgentAssistant({
                 </div>
               ) : (
                 <AgentChatView
+                  messageId={messageId}
+                  onNewChat={onNewChat}
+                  onOpenHistory={onOpenHistory}
                   onOpenRun={onOpenRun}
                   state={state}
                   selectedProfile={selectedProfile}
@@ -482,7 +512,7 @@ export default function AgentAssistant({
                   }}
                   onCloseAutoFocus={(event) => {
                     event.preventDefault();
-                    document.getElementById("agent-message")?.focus();
+                    document.getElementById(messageId)?.focus();
                   }}
                 >
                   <div className="agent-dialog-heading">
@@ -514,6 +544,6 @@ export default function AgentAssistant({
           </aside>,
           panelMount,
         )}
-    </>
+    </AgentPanelId.Provider>
   );
 }

@@ -11,15 +11,36 @@ import type {
   ProjectContext,
 } from "../../shared/agents";
 import { api, json } from "../api";
-import { useProjectSync } from "./ProjectSync";
+import { useProjectSync, type ProjectSync } from "./ProjectSync";
 import type { AgentContextUpdate } from "../../shared/agent-context";
 import type { WalkthroughAction } from "../../shared/agent-walkthrough";
 type Snapshot<T> = { value: T; cursor?: number };
+type AgentState = { activeTurn: AgentTurn | null; activeTurns?: AgentTurn[] };
 async function readSnapshot<T>(path: string): Promise<Snapshot<T>> {
   let cursor: number | undefined;
   const value = await api<T>(path, { onEventCursor: id => { cursor = id; } });
   return { value, cursor };
 }
+// Restoring tabs and reconnecting the event stream refresh every chat in the
+// same dispatch. Share just that batch of directory reads, never transcripts.
+function sharedRead<T>(read: () => Promise<T>) {
+  const pending = new WeakMap<ProjectSync, Promise<T>>();
+  return (project: ProjectSync | null) => {
+    if (!project) return read();
+    const request = pending.get(project);
+    if (request) return request;
+    const value = read();
+    pending.set(project, value);
+    queueMicrotask(() => pending.delete(project));
+    return value;
+  };
+}
+const readProfiles = sharedRead(() => api<AgentProfile[]>("/api/agent-profiles"));
+const readDirectory = sharedRead(() => Promise.all([
+  readSnapshot<AgentChat[]>("/api/chats"),
+  readSnapshot<AgentState>("/api/agent-state"),
+  api<ProjectContext>("/api/project"),
+]));
 const covered = (event: number | undefined, snapshot: number | undefined) =>
   event !== undefined && snapshot !== undefined && event <= snapshot;
 
@@ -32,6 +53,18 @@ function latestMessage(current: AgentMessage, incoming: AgentMessage) {
 }
 function replaceTurn(turns: AgentTurn[], turn: AgentTurn) {
   const index = turns.findIndex(item => item.id === turn.id);
+  if (index < 0) return [...turns, turn];
+  const next = turns.slice();
+  next[index] = turn;
+  return next;
+}
+
+// A chat has at most one running or waiting turn. A late completion of the
+// previous turn must not clear a newer turn in the same chat.
+function updateActiveTurn(turns: AgentTurn[], turn: AgentTurn) {
+  if (turn.status !== "running" && turn.status !== "waiting")
+    return turns.filter(item => item.id !== turn.id);
+  const index = turns.findIndex(item => item.chatId === turn.chatId);
   if (index < 0) return [...turns, turn];
   const next = turns.slice();
   next[index] = turn;
@@ -57,7 +90,8 @@ function upsertChat(chats: AgentChat[], chat: AgentChat) {
   return next;
 }
 
-export function useAgentChat() {
+/** Omit the argument to restore the most recent chat, or pass "" for a fresh tab. */
+export function useAgentChat(initialChatId?: string) {
   const project = useProjectSync();
   const [resolvedApprovals, setResolvedApprovals] = useState(
     new Map<string, "allow" | "deny">(),
@@ -65,11 +99,12 @@ export function useAgentChat() {
   const [profiles, setProfiles] = useState<AgentProfile[]>([]),
     [chats, setChats] = useState<AgentChat[]>([]);
   const [projectRoot, setProjectRoot] = useState(""),
-    [selected, setSelected] = useState("");
+    [selected, setSelected] = useState(initialChatId ?? "");
   const [conversation, setConversation] = useState<AgentConversation | null>(
       null,
     ),
-    [active, setActive] = useState<AgentTurn | null>(null);
+    [activeTurns, setActiveTurns] = useState<AgentTurn[]>([]);
+  const active = activeTurns.find(turn => turn.chatId === selected) ?? null;
   const [error, setError] = useState(""),
     [loading, setLoading] = useState(true),
     [busy, setBusy] = useState(false);
@@ -103,8 +138,10 @@ export function useAgentChat() {
   const chatCursors = useRef(new Map<string, number>());
   const currentTranscript = useRef<{ id: string; cursor?: number } | null>(null);
   const stateCursor = useRef<number | undefined>(undefined);
-  const lastTurnEvent = useRef<number | undefined>(undefined);
-  const transcriptTurnCursors = useRef(new Map<string, number>());
+  // A transcript or a live update can be newer than the global state for
+  // just one chat. Preserve that chat without discarding the other results.
+  const turnCursors = useRef(new Map<string, number>());
+  const pendingTurnChanges = useRef<Set<string> | null>(null);
   const transcriptRead = useRef<{
     id: string;
     turns: Map<string, Snapshot<AgentTurn>>;
@@ -112,15 +149,15 @@ export function useAgentChat() {
   } | null>(null);
   const approvalChanging = useRef(false);
   const selectedRef = useRef(selected);
+  const selectionVersion = useRef(0);
   selectedRef.current = selected;
-  const activeRef = useRef(active);
-  activeRef.current = active;
+  const activeTurnsRef = useRef(activeTurns);
+  activeTurnsRef.current = activeTurns;
   const openRef = useRef(open);
   openRef.current = open;
   const mounted = useRef(true);
-  const initialized = useRef(false);
+  const initialized = useRef(initialChatId !== undefined);
   const startupRead = useRef<Promise<void> | null>(null);
-  const turnEpoch = useRef(0);
   const profileRead = useRef(0);
   const terminalTurns = useRef(new Set<string>());
   const contextEpoch = useRef(0);
@@ -144,6 +181,12 @@ export function useAgentChat() {
     setNewModelDraft(modelDraftRef.current);
   }, []);
   const selectChat = useCallback((id: string) => {
+    initialized.current = true;
+    selectionVersion.current++;
+    if (selectedRef.current !== id) {
+      setUnread(false);
+      contextUpdates.current.clear();
+    }
     selectedRef.current = id;
     setSelected(id);
     if (!id) {
@@ -184,19 +227,18 @@ export function useAgentChat() {
   }, []);
   const refreshProfiles = useCallback(async () => {
     const sequence = ++profileRead.current;
-    const profiles = await api<AgentProfile[]>("/api/agent-profiles");
+    const profiles = await readProfiles(project);
     if (mounted.current && sequence === profileRead.current) setProfiles(profiles);
-  }, []);
+  }, [project]);
   const refresh = useCallback(async () => {
-    const epoch = turnEpoch.current;
+    const turnChanges = new Set<string>();
+    pendingTurnChanges.current = turnChanges;
     const changes = new Map<string, Snapshot<ChatUpdate>>();
     listUpdates.current = changes;
     try {
-      const [, list, state, context] = await Promise.all([
+      const [, [list, state, context]] = await Promise.all([
         refreshProfiles(),
-        readSnapshot<AgentChat[]>("/api/chats"),
-        readSnapshot<{ activeTurn: AgentTurn | null }>("/api/agent-state"),
-        api<ProjectContext>("/api/project"),
+        readDirectory(project),
       ]);
       if (!mounted.current || changes !== listUpdates.current) return;
       const s = state.value;
@@ -217,25 +259,22 @@ export function useAgentChat() {
         return current && chat ? { ...current, chat } : current;
       });
       stateCursor.current = state.cursor;
-      for (const [id, cursor] of transcriptTurnCursors.current)
-        if (covered(cursor, state.cursor)) transcriptTurnCursors.current.delete(id);
-      if (state.cursor === undefined ? epoch === turnEpoch.current :
-          lastTurnEvent.current === undefined || covered(lastTurnEvent.current, state.cursor)) {
-        const next = s.activeTurn && !terminalTurns.current.has(s.activeTurn.id) ? s.activeTurn : null;
-        setActive(current => {
-          if (current && covered(state.cursor, transcriptTurnCursors.current.get(current.chatId))) return current;
-          if (next && covered(state.cursor, transcriptTurnCursors.current.get(next.chatId))) return current;
-          return next;
-        });
-      }
+      for (const [id, cursor] of turnCursors.current)
+        if (covered(cursor, state.cursor)) turnCursors.current.delete(id);
+      const keep = state.cursor === undefined ? turnChanges : new Set(turnCursors.current.keys());
+      const running = s.activeTurns ?? (s.activeTurn ? [s.activeTurn] : []);
+      const next = running.filter(turn => !keep.has(turn.chatId) && !terminalTurns.current.has(turn.id));
+      setActiveTurns(current => [...next, ...current.filter(turn => keep.has(turn.chatId))]);
       setProjectRoot(context.projectRoot);
       const firstLoad = !initialized.current;
       initialized.current = true;
-      setSelected(id => c.some(x => x.id === id) ? id : firstLoad ? s.activeTurn?.chatId || c[0]?.id || "" : "");
+      const initial = firstLoad ? running[0]?.chatId || c[0]?.id || "" : "";
+      setSelected(id => c.some(x => x.id === id) ? id : initial);
     } finally {
       if (listUpdates.current === changes) listUpdates.current = null;
+      if (pendingTurnChanges.current === turnChanges) pendingTurnChanges.current = null;
     }
-  }, [refreshProfiles]);
+  }, [project, refreshProfiles]);
   const receiveMessage = useCallback((incoming: AgentMessage, cursor?: number) => {
     const snapshot = currentTranscript.current;
     if (snapshot?.id === incoming.chatId && covered(cursor, snapshot.cursor)) return;
@@ -256,6 +295,7 @@ export function useAgentChat() {
     });
   }, []);
   const loadConversation = useCallback(async (id: string) => {
+    if (id !== selectedRef.current) return;
     if (!id) {
       transcriptRead.current = null;
       currentTranscript.current = null;
@@ -266,7 +306,7 @@ export function useAgentChat() {
     transcriptRead.current = read;
     const contextAtRead = contextEpoch.current, metadataEpoch = chatEpoch.current;
     try {
-      const { value, cursor } = await readSnapshot<AgentConversation>(`/api/chats/${id}`);
+      const { value, cursor } = await readSnapshot<AgentConversation>(`/api/chats/${encodeURIComponent(id)}`);
       if (!mounted.current || transcriptRead.current !== read || id !== selectedRef.current) return;
       const knownChat = chatsRef.current.find(item => item.id === id);
       currentTranscript.current = { id, cursor };
@@ -296,16 +336,20 @@ export function useAgentChat() {
           if (!covered(eventId, cursor)) merged.set(turn.id, turn);
         turns = [...merged.values()];
       }
-      if (cursor !== undefined && !covered(cursor, stateCursor.current)) {
-        transcriptTurnCursors.current.set(id, cursor);
-        if (lastTurnEvent.current === undefined || covered(lastTurnEvent.current, cursor)) {
-          const running = turns.find(turn => turn.status === "running" || turn.status === "waiting");
-          setActive(current => running ?? (current?.chatId === id ? null : current));
-        }
+      if (cursor !== undefined && !covered(cursor, stateCursor.current) && !covered(cursor, turnCursors.current.get(id))) {
+        turnCursors.current.set(id, cursor);
+        pendingTurnChanges.current?.add(id);
+        const running = turns.find(turn => turn.status === "running" || turn.status === "waiting");
+        setActiveTurns(current => running
+          ? updateActiveTurn(current, running)
+          : current.filter(turn => turn.chatId !== id));
       }
       setConversation({ ...value, chat, turns, messages: messages.map(message => applyContextUpdate(message, contextAtRead)) });
       for (const [messageId, update] of contextUpdates.current)
         if (update.chatId === id && (update.epoch <= contextAtRead || covered(update.eventId, cursor))) contextUpdates.current.delete(messageId);
+    } catch (error) {
+      if (mounted.current && transcriptRead.current === read && selectedRef.current === id)
+        throw error;
     } finally {
       if (transcriptRead.current === read) transcriptRead.current = null;
     }
@@ -320,10 +364,12 @@ export function useAgentChat() {
       mounted.current = false;
     };
   }, [refresh]);
+  const selectedInHistory = chats.some(chat => chat.id === selected);
   useEffect(() => {
     setConversation(null);
-    void loadConversation(selected).catch((e) => setError(e.message));
-  }, [selected, loadConversation]);
+    if (!selected || selectedInHistory)
+      void loadConversation(selected).catch((e) => setError(e.message));
+  }, [selected, selectedInHistory, loadConversation]);
   useEffect(() => {
     if (!project) return;
     const reconnect = project.onReconnect(firstConnection => {
@@ -340,6 +386,7 @@ export function useAgentChat() {
         const update = event.data as AgentContextUpdate;
         if (
           !update?.chatId ||
+          update.chatId !== selectedRef.current ||
           !update.messageId ||
           update.contextUsage === undefined
         )
@@ -350,41 +397,41 @@ export function useAgentChat() {
           epoch: ++contextEpoch.current,
           eventId: event.id,
         });
-        if (update.chatId === selectedRef.current)
-          setConversation((current) =>
-            current?.chat.id === update.chatId
-              ? {
-                  ...current,
-                  messages: current.messages.map((message) =>
-                    message.id === update.messageId ? applyContextUpdate(message) : message,
-                  ),
-                }
-              : current,
-          );
+        setConversation((current) =>
+          current?.chat.id === update.chatId
+            ? {
+                ...current,
+                messages: current.messages.map((message) =>
+                  message.id === update.messageId ? applyContextUpdate(message) : message,
+                ),
+              }
+            : current,
+        );
       }
       if (event.type === "turn.updated") {
         const turn = event.data as AgentTurn;
-        if (!covered(event.id, stateCursor.current) && !covered(event.id, transcriptTurnCursors.current.get(turn.chatId))) {
-          turnEpoch.current++;
-          lastTurnEvent.current = event.id;
+        if (!covered(event.id, stateCursor.current) && !covered(event.id, turnCursors.current.get(turn.chatId))) {
+          turnCursors.current.set(turn.chatId, event.id);
+          pendingTurnChanges.current?.add(turn.chatId);
           const running = turn.status === "running" || turn.status === "waiting";
           if (!running) terminalTurns.current.add(turn.id);
-          setActive(current => running && !terminalTurns.current.has(turn.id) ? turn :
-            current?.id === turn.id ? null : current);
+          else if (terminalTurns.current.has(turn.id)) return;
+          setActiveTurns(current => updateActiveTurn(current, turn));
         }
+        if (turn.chatId !== selectedRef.current) return;
         if (currentTranscript.current?.id === turn.chatId && covered(event.id, currentTranscript.current.cursor)) return;
         if (!openRef.current) setUnread(true);
         const read = transcriptRead.current;
         if (read?.id === turn.chatId) read.turns.set(turn.id, { value: turn, cursor: event.id });
-        if (turn.chatId === selectedRef.current)
-          setConversation(current => current?.chat.id === turn.chatId
-            ? { ...current, turns: replaceTurn(current.turns, turn) } : current);
+        setConversation(current => current?.chat.id === turn.chatId
+          ? { ...current, turns: replaceTurn(current.turns, turn) } : current);
       }
       if (event.type === "agent.event") {
         const message = event.data as AgentMessage;
         receiveChat({ id: message.chatId, updatedAt: message.createdAt }, event.id);
+        if (message.chatId !== selectedRef.current) return;
         if (currentTranscript.current?.id === message.chatId && covered(event.id, currentTranscript.current.cursor)) return;
-        if (!openRef.current || message.chatId !== selectedRef.current) setUnread(true);
+        if (!openRef.current) setUnread(true);
         receiveMessage(message, event.id);
       }
       if (event.type === "chat.updated") {
@@ -415,7 +462,7 @@ export function useAgentChat() {
       if (!interaction) busyRef.current = false;
     }
   };
-  const create = async (profileId: string) => {
+  const create = async (profileId: string, selection = selectionVersion.current) => {
     const modelSettings =
       modelDraftRef.current.profileId === profileId
         ? modelDraftRef.current.settings
@@ -425,6 +472,9 @@ export function useAgentChat() {
       body: json({ profileId, autoApprove: newAutoApprove, modelSettings }),
     });
     receiveChat(chat);
+    // Completing a POST must not navigate away from another selection made
+    // while the editor was flushing or the new conversation was being saved.
+    if (selection !== selectionVersion.current) return chat;
     selectChat(chat.id);
     setNewAutoApprove(false);
     modelDraftRef.current = { profileId };
@@ -450,7 +500,7 @@ export function useAgentChat() {
     profileId: string,
   ) => {
     const id = selectedRef.current;
-    if (activeRef.current?.chatId === id && id)
+    if (activeTurnsRef.current.some(turn => turn.chatId === id))
       throw new Error(
         "Дождитесь завершения текущей задачи, чтобы изменить модель.",
       );
@@ -488,14 +538,15 @@ export function useAgentChat() {
   ) =>
     action(async () => {
       const selectedChat = selectedRef.current;
+      const selection = selectionVersion.current;
       const settingsWrite = modelSaving.current;
       if (settingsWrite?.chatId === selectedChat) await settingsWrite.promise;
       const retry = sendRequests.current.get(clientRequestId);
       // Capture the destination before flushing editor/board writes. A turn
       // ending while prepare() awaits must not turn this input into a new task.
-      const activeTurn = activeRef.current;
-      if (!retry && activeTurn && activeTurn.chatId !== selectedChat)
-        throw new Error("Откройте работающий чат, чтобы направить агента");
+      const activeTurn = activeTurnsRef.current.find(turn => turn.chatId === selectedChat);
+      if (retry && retry.chatId !== selectedChat)
+        throw new Error("Повторите отправку из исходного чата.");
       const turnId = retry ? retry.turnId : activeTurn?.id;
       const context =
         retry?.context ||
@@ -503,7 +554,7 @@ export function useAgentChat() {
         structuredClone(references);
       let chatId = retry?.chatId || selectedChat;
       if (!chatId) {
-        const chat = await create(profileId);
+        const chat = await create(profileId, selection);
         chatId = chat.id;
         onCreated?.(chat.id);
       }
@@ -520,8 +571,12 @@ export function useAgentChat() {
       if (
         ["running", "waiting"].includes(turn.status) &&
         !terminalTurns.current.has(turn.id)
-      )
-        setActive(turn);
+      ) {
+        // Live events may already have advanced this turn to a pending prompt.
+        setActiveTurns(current => current.some(item => item.chatId === turn.chatId)
+          ? current
+          : [...current, turn]);
+      }
       sendRequests.current.delete(clientRequestId);
       await loadConversation(chatId).catch((e) => setError(e.message));
     });
@@ -569,8 +624,9 @@ export function useAgentChat() {
     projectRoot,
     selected,
     setSelected: selectChat,
-    conversation,
+    conversation: conversation?.chat.id === selected ? conversation : null,
     active,
+    activeTurns,
     error,
     setError,
     loading,
@@ -619,7 +675,7 @@ export function useAgentChat() {
       }, true),
     stop: () =>
       action(async () => {
-        if (!active) return;
+        if (!active || active.chatId !== selectedRef.current) return;
         await api(`/api/agent-turns/${active.id}/cancel`, { method: "POST" });
         await refresh();
       }, true),
