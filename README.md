@@ -12,6 +12,8 @@ Miracle работает на вашем компьютере и открыва�
 
 **English:** Miracle is a personal local SQL workspace for ClickHouse and Trino. Run queries and turn result snapshots into charts, tables, and notes on boards and presentation slides. It serves a Russian-language browser interface on loopback, stores its workspace in SQLite, and ships with its own runtime.
 
+**В версии 0.22.0** меню «+» открывает документы в новых вкладках и позволяет вернуться к двум недавно закрытым файлам. В проекте появились терминал, три темы, настройки SQL для разных диалектов и параллельные чаты с агентами. На доске можно настроить обе оси Y и оформление таблиц. [Что нового](.github/release-notes/0.22.0.md) · [Пример исследования от SQL до презентации](docs/agent-research-0.22.0.md).
+
 **В версии 0.21.1** Miracle привязывает сохранённый пароль ClickHouse или Trino к серверу и пользователю. При смене получателя Miracle запрашивает пароль или явный выбор «Без пароля» ещё до проверки подключения. Обновлены зависимости сборки, сервера и SQL-редактора. [Что нового](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.21.1) · [Проверки 0.21.1](docs/release-validation.md).
 
 **В версии 0.21.0** формулы в SQL-таблицах на доске получили подсказки и предпросмотр по строкам. Для графиков можно сохранить свои палитры, а для отдельных слов на доске или слайде выбрать цвет, размер и начертание. Каталог подключённого Jupyter раскрывается в дереве проекта. [Что нового](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.21.0) · [Проверки 0.21.0](docs/release-validation-0.21.0-public.md).
@@ -72,7 +74,7 @@ Miracle работает на вашем компьютере и открыва�
 
 ## Установка
 
-Готовый установщик и архивы доступны в [стабильном выпуске 0.21.1](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.21.1). Команда ниже устанавливает последний стабильный выпуск.
+Готовый установщик и архивы доступны в [последнем стабильном выпуске](https://github.com/Manannikov-Nikita/miracle/releases/latest). Команда ниже устанавливает последний стабильный выпуск.
 
 macOS на Apple Silicon, GNU/Linux x64/ARM64 и Windows через терминал WSL 2:
 
