@@ -1,15 +1,42 @@
-import { format } from "sql-formatter";
+import { clickhouse, format } from "sql-formatter";
+import { DATE_ALIAS_PATTERN } from "../shared/date-batch";
 import type { Engine } from "../shared/types";
 import { sqlSelectAliasOffsets } from "./sql-completion-context";
+import {
+  defaultSqlFormat,
+  type SqlFormatPreferences,
+} from "./sql-format-preferences";
+
+// Keep a template intact as one SQL token, including aliases in other scripts.
+const dateParameter = {
+  regex: String.raw`\{\{${DATE_ALIAS_PATTERN.source.slice(1, -1)}\}\}`,
+};
+const clickhouseParameters =
+  clickhouse.tokenizerOptions.paramTypes?.custom ?? [];
+
 /** Dialect-aware whitespace formatting; callers apply only successful edits. */
-export function formatSql(sql: string, engine: Engine): string {
+export function formatSql(
+  sql: string,
+  engine: Engine,
+  preferences: Partial<SqlFormatPreferences> = {},
+): string {
+  const options = { ...defaultSqlFormat, ...preferences };
   const formatted = format(sql, {
     language: engine,
-    tabWidth: 4,
-    keywordCase: "upper",
-    functionCase: engine === "clickhouse" ? "preserve" : "upper",
-    linesBetweenQueries: 2,
+    tabWidth: options.indent === "tab" ? 4 : options.indent,
+    useTabs: options.indent === "tab",
+    keywordCase: options.keywordCase,
+    functionCase: engine === "clickhouse" ? "preserve" : options.functionCase,
+    logicalOperatorNewline: options.logicalOperatorNewline,
+    linesBetweenQueries: options.linesBetweenQueries,
+    paramTypes: {
+      custom:
+        engine === "clickhouse"
+          ? [dateParameter, ...clickhouseParameters]
+          : [dateParameter],
+    },
   });
+  if (!options.alignAliases) return formatted;
   const edits: { start: number; end: number; spaces: string }[] = [];
   for (const offsets of sqlSelectAliasOffsets(formatted, engine)) {
     const columns = offsets.flatMap((end) => {

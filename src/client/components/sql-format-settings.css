@@ -1,0 +1,95 @@
+.sql-format-heading {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sql-format-layout {
+  display: grid;
+  grid-template-columns: minmax(192px, 2fr) minmax(0, 3fr);
+  gap: 24px;
+}
+
+.sql-format-controls,
+.sql-format-choice {
+  display: grid;
+  align-content: start;
+  gap: 15px;
+  min-width: 0;
+}
+
+.sql-format-choice {
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.sql-format-align {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.sql-format-align input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.sql-format-preview {
+  min-width: 0;
+  align-self: start;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.sql-format-preview-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.sql-format-preview-heading .select-trigger {
+  width: 120px;
+  max-width: 100%;
+  min-height: 26px;
+  font-size: 12px;
+}
+
+.sql-format-preview .agent-sql-preview {
+  margin: 0;
+  background: transparent;
+}
+
+.sql-format-preview .agent-sql-preview pre {
+  padding: 12px 14px;
+  max-height: none;
+  white-space: pre;
+  font-size: 12px;
+  line-height: 1.5;
+  tab-size: 4;
+}
+
+.sql-format-preview .color-settings-note {
+  padding: 0 14px 12px;
+}
+
+@media (max-width: 760px) {
+  .sql-format-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+}

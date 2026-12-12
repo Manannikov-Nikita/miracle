@@ -40,6 +40,55 @@ describe("SQL files and dialect formatting", () => {
     expect(() => formatSql("SELECT 'unclosed", "trino")).toThrow();
   });
 
+  it("applies case and indentation choices without forcing AS alignment", () => {
+    const sql = "SELECT id AS item, SUM(amount) AS total FROM orders";
+    const result = formatSql(sql, "trino", {
+      indent: 2,
+      keywordCase: "lower",
+      functionCase: "lower",
+      alignAliases: false,
+    });
+    expect(result).toBe(
+      "select\n  id as item,\n  sum(amount) as total\nfrom\n  orders",
+    );
+    expect(formatSql(result, "trino")).toBe(formatSql(sql, "trino"));
+  });
+
+  it("places logical operators at line ends and removes empty lines on request", () => {
+    const sql = "select id from orders where x = 1 and y = 2; select 3";
+    const result = formatSql(sql, "duckdb", {
+      indent: "tab",
+      logicalOperatorNewline: "after",
+      linesBetweenQueries: 0,
+    });
+    expect(result).toContain("\tx = 1 AND\n\ty = 2;\nSELECT\n\t3");
+    expect(formatSql(sql, "duckdb")).toContain(
+      "x = 1\n    AND y = 2;\n\n\nSELECT",
+    );
+  });
+
+  it("protects ClickHouse function case even with uppercase functions enabled", () => {
+    const result = formatSql(
+      "select sum(n), uniqExact(id) from events",
+      "clickhouse",
+      {
+        functionCase: "upper",
+      },
+    );
+    expect(result).toContain("sum(n)");
+    expect(result).toContain("uniqExact(id)");
+  });
+
+  it.each(["clickhouse", "trino", "duckdb"] as const)(
+    "keeps unquoted date templates and quoted text intact in %s",
+    (engine) => {
+      const sql = "select {{date}}, {{отчёт}}, 'SELECT {{date}}; AS'";
+      const result = formatSql(sql, engine, { keywordCase: "lower" });
+      expect(result).toContain("    {{date}},\n    {{отчёт}},");
+      expect(result).toContain("'SELECT {{date}}; AS'");
+    },
+  );
+
   describe.each(["clickhouse", "trino"] as const)(
     "%s alias alignment",
     (engine) => {

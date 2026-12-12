@@ -57,6 +57,7 @@ import { isFileBackedQuery, type EditorTab } from "../agents/editor-sync";
 import { loadEditorDocuments } from "../agents/useEditorSync";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
 import { useDateAlias } from "../date-alias-preference";
+import { useSqlFormatPreferences } from "../sql-format-preferences";
 import { DEFAULT_DATE_ALIAS, hasDatePlaceholder, resolveSqlDateAlias } from "../../shared/date-batch";
 import DateBatchDialog from "./DateBatchDialog";
 import SqlDocumentFind from "./SqlDocumentFind";
@@ -816,6 +817,7 @@ function SqlColumn({
     updateExecutableSql();
   }, [active.id, active.sql, connection?.engine]);
   const preferredAlias = useDateAlias();
+  const formatPreferences = useSqlFormatPreferences();
   const dateAlias = resolveSqlDateAlias(executionSql, connection?.engine, preferredAlias, active.dateRange?.alias);
   const dateMode = hasDatePlaceholder(executionSql, connection?.engine, dateAlias);
 
@@ -914,7 +916,7 @@ function SqlColumn({
       const engine =
         p.connections.find((c) => c.id === activeRef.current.connectionId)
           ?.engine || "clickhouse";
-      const formatted = formatSql(source, engine);
+      const formatted = formatSql(source, engine, formatPreferences);
       if (formatted !== source) {
         editor.pushUndoStop();
         editor.executeEdits("miracle.format", [

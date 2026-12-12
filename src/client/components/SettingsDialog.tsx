@@ -11,6 +11,7 @@ import ChartPaletteSettings from "../colors/ChartPaletteSettings";
 import ColorPicker from "../colors/ColorPicker";
 import ProjectFolderSettings from "./ProjectFolderSettings";
 import DateAliasSetting from "./DateAliasSetting";
+import SqlFormatSettings from "./SqlFormatSettings";
 import AppearanceSettings from "./AppearanceSettings";
 import AutosaveSettings from "./AutosaveSettings";
 import { PresentationGridForm } from "../board/PresentationGrid";
@@ -34,6 +35,7 @@ const sections = [
   { id: "appearance", label: "Оформление" },
   { id: "colors", label: "Палитра" },
   { id: "sql", label: "SQL-редактор" },
+  { id: "sql-format", label: "Форматирование SQL" },
   { id: "project", label: "Проект" },
   { id: "autosave", label: "Автосохранение" },
   { id: "presentation", label: "Презентации" },
@@ -423,6 +425,15 @@ export default function SettingsDialog({
             и повторите попытку.
           </p>
         )}
+      </section>
+      <section
+        className="color-settings-section"
+        role="tabpanel"
+        id={`${id}-panel-sql-format`}
+        aria-labelledby={`${id}-tab-sql-format`}
+        hidden={section !== "sql-format"}
+      >
+        {open && section === "sql-format" && <SqlFormatSettings />}
       </section>
       <section
         className="color-settings-section"

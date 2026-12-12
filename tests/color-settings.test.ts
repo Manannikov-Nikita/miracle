@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import SettingsDialog from "../src/client/components/SettingsDialog";
 import { initializeAppearance } from "../src/client/appearance";
 import { readAutosaveInterval } from "../src/client/autosave-preferences";
+import { SQL_FORMAT_STORAGE_KEY } from "../src/client/sql-format-preferences";
 import { SAVED_COLORS_STORAGE_KEY } from "../src/client/colors/saved-colors";
 import {
   SQL_RELATION_COLORS_STORAGE_KEY,
@@ -225,6 +226,35 @@ describe("saved color settings", () => {
     expect(fields[0].disabled).toBe(true);
     await act(async () => saving.resolve(next));
     expect(panel.textContent).toContain("Настройки сетки сохранены");
+  });
+  it("previews saved SQL formatting, follows other windows and resets only formatting", async () => {
+    localStorage.setItem(SQL_FORMAT_STORAGE_KEY, "broken");
+    localStorage.setItem(SQL_RELATION_COLORS_STORAGE_KEY, "false");
+    await render();
+    await click("Форматирование SQL");
+    const preview = () => element("Предпросмотр SQL").querySelector("code")!.textContent;
+    const original = preview();
+    expect(original).toContain("SELECT\n    region      AS area,");
+    expect(original).toContain("{{date}}");
+    const toggle = document.querySelector<HTMLInputElement>(".sql-format-align input")!;
+    await act(async () => toggle.click());
+    expect(preview()).toContain("    region AS area,");
+    expect(JSON.parse(localStorage.getItem(SQL_FORMAT_STORAGE_KEY)!)).toMatchObject({ alignAliases: false });
+    await click("Закрыть");
+    await click("Открыть настройки");
+    expect(preview()).toContain("    region AS area,");
+    await act(async () => {
+      localStorage.setItem(SQL_FORMAT_STORAGE_KEY, JSON.stringify({
+        keywordCase: "lower", indent: 2, linesBetweenQueries: -1,
+      }));
+      window.dispatchEvent(new StorageEvent("storage", { key: SQL_FORMAT_STORAGE_KEY }));
+    });
+    expect(preview()).toContain("select\n  region      as area,");
+    expect(preview()).toContain(";\n\n\nselect");
+    await click("Сбросить");
+    expect(preview()).toBe(original);
+    expect(localStorage.getItem(SQL_FORMAT_STORAGE_KEY)).toBeNull();
+    expect(localStorage.getItem(SQL_RELATION_COLORS_STORAGE_KEY)).toBe("false");
   });
   it("enables SQL relation colors by default and preserves explicit choices", async () => {
     await render();
