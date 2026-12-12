@@ -4,7 +4,7 @@
 
 Miracle — локальный сервис для одного человека. Готовая сборка содержит runtime; PostgreSQL, Docker, Node.js, npm и Git устанавливать не нужно. Codex CLI и Claude CLI для работы агентов устанавливаются отдельно.
 
-**Инструкция для 0.8.1 и последующих выпусков.** Установщик `latest` загружает последний стабильный опубликованный выпуск. [Архивы 0.22.0](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.22.0) · [Проверка установки и обновления](release-validation.md). Для обновления установленной программы используйте `miracle update`.
+**Инструкция для 0.8.1 и последующих выпусков.** Установщик `latest` загружает последний стабильный опубликованный выпуск. [Архивы 0.23.0](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.23.0) · [Проверка установки и обновления](release-validation.md). Для обновления установленной программы используйте `miracle update`.
 
 ## macOS и Linux
 
@@ -241,7 +241,7 @@ miracle update --beta
 Скачайте `.tar.gz`, соседний `.sha256` и `install.sh` из одного релиза. Для локального кандидата используйте эти же три файла из каталога сборки. Например, для macOS Apple Silicon:
 
 ```sh
-MIRACLE_ARCHIVE="$PWD/miracle-0.22.0-darwin-arm64.tar.gz" sh ./install.sh
+MIRACLE_ARCHIVE="$PWD/miracle-0.23.0-darwin-arm64.tar.gz" sh ./install.sh
 ```
 
 SHA-256 проверяется до запуска установщика из архива. `MIRACLE_INSTALL_ROOT` и `MIRACLE_BIN_DIR` задают каталоги установки и launcher; сохраняйте их при последующих установках. Установщик и runtime входят в архив/комплект, системный Node.js не нужен.
