@@ -138,6 +138,9 @@ async function tick(ms = 250) {
 it("focuses the search field, debounces typing, and shows highlighted results with type tabs", async () => {
   await open();
   expect(document.activeElement).toBe(input());
+  const filters = document.querySelector<HTMLElement>('[role="tablist"]')!;
+  expect(filters.hidden).toBe(true);
+  expect(document.querySelector('[role="tabpanel"]')).toBeNull();
   expect(mocks.api).not.toHaveBeenCalled();
   await type("rev");
   await tick(150);
@@ -147,6 +150,10 @@ it("focuses the search field, debounces typing, and shows highlighted results wi
   await tick(1);
   expect(mocks.api).toHaveBeenCalledTimes(1);
   expect(mocks.api.mock.calls[0][0]).toBe("/api/search?q=revenue");
+  expect(filters.hidden).toBe(false);
+  expect(
+    document.querySelector('[role="tabpanel"]')?.getAttribute("aria-labelledby"),
+  ).toBe(tab("Все").id);
   expect(tab("SQL")).toBeDefined();
   expect(document.querySelector("mark")?.textContent).toBe("revenue");
   expect(document.body.textContent).toContain(

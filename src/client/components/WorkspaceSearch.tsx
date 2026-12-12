@@ -175,6 +175,7 @@ export default function WorkspaceSearch({
         }))
       : []),
   ];
+  const showTabs = !recent && tabs.length > 1;
   const visibleGroups = groups.filter(
     (group) => activeType === "all" || group.type === activeType,
   );
@@ -521,20 +522,23 @@ export default function WorkspaceSearch({
           {launcher && (
             <div className="workspace-launcher-actions" role="group" aria-label="Создать документ или открыть терминал">
               <IconButton label="Открыть терминал" onClick={() => runLauncherAction(() => launcher.create("terminal"))}>
-                <TerminalWindow size={21} />
+                <TerminalWindow size={20} />
+                <span>Терминал</span>
               </IconButton>
               <IconButton label="Новый чат с агентом" onClick={() => runLauncherAction(() => launcher.create("chat"))}>
-                <Robot size={21} />
+                <Robot size={20} />
+                <span>Чат</span>
               </IconButton>
-              {documentChoices.map(({ kind, action, Icon }) => (
+              {documentChoices.map(({ kind, action, label, Icon }) => (
                 <IconButton key={kind} label={action} onClick={() => runLauncherAction(() => launcher.create(kind))}>
-                  <Icon size={21} />
+                  <Icon size={20} />
+                  <span>{kind === "presentation" ? "Слайды" : label}</span>
                 </IconButton>
               ))}
             </div>
           )}
           <div
-            hidden={Boolean(recent)}
+            hidden={!showTabs}
             className="workspace-search-tabs"
             role="tablist"
             aria-label="Типы документов"
@@ -595,9 +599,9 @@ export default function WorkspaceSearch({
           <div
             hidden={!showResults}
             className="workspace-search-panel"
-            role={recent ? undefined : "tabpanel"}
+            role={showTabs ? "tabpanel" : undefined}
             id={`${id}-panel`}
-            aria-labelledby={recent ? undefined : `${id}-tab-${activeType}`}
+            aria-labelledby={showTabs ? `${id}-tab-${activeType}` : undefined}
           >
             {recent && showResults && (
               <div className="workspace-launcher-recent">Недавно закрытые</div>
@@ -626,12 +630,6 @@ export default function WorkspaceSearch({
               )}
               {!trimmed && !launcher && (
                 <div className="workspace-search-message">
-                  <MagnifyingGlass
-                    size={32}
-                    weight="light"
-                    aria-hidden="true"
-                  />
-                  <strong>Найдите нужный документ</strong>
                   <p>Введите название, путь или фрагмент текста.</p>
                   <span>Доски, презентации, SQL, ноутбуки и файлы проекта</span>
                 </div>

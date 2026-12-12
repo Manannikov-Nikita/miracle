@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 const style = document.createElement("style");
 beforeAll(() => {
   style.textContent = [
+    "components/workspace-search.css",
     "styles.css",
     "agents/agents.css",
     "board/text-block.css",
@@ -18,6 +19,28 @@ beforeAll(() => {
 });
 afterEach(() => document.body.replaceChildren());
 afterAll(() => style.remove());
+
+it.each(["", "workspace-launcher"])(
+  "uses a single search surface without stacking focus fills (%s)",
+  (variant) => {
+    document.body.innerHTML = `
+    <div class="workspace-search-dialog ${variant}">
+      <div class="workspace-search-input-row"><input role="combobox"></div>
+      <div class="workspace-search-tabs" hidden></div>
+    </div>`;
+    const input = document.querySelector("input")!;
+    input.focus();
+    for (const element of [input, input.parentElement!]) {
+      expect(getComputedStyle(element).boxShadow).not.toMatch(
+        /inset|var\(--control-focus\)/,
+      );
+    }
+    expect(
+      getComputedStyle(document.querySelector(".workspace-search-tabs")!)
+        .display,
+    ).toBe("none");
+  },
+);
 
 it("keeps the font selector quiet when focused and when its menu opens", () => {
   document.body.innerHTML = `
