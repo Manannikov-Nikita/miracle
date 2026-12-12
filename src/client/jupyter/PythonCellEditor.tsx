@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef } from "react";
+import { useCodeFont } from "../font-preferences";
 import {
   acceptCompletion,
   autocompletion,
@@ -41,6 +42,7 @@ import {
 import type { JupyterCompletion } from "../../shared/jupyter";
 import { pythonSignatureHelp, type InspectPython } from "./python-signature-help";
 import { pythonCompletions } from "./python-completion";
+import { notebookSql, notebookSqlSource, type NotebookSqlSource } from "./notebook-sql";
 import {
   pythonCompletionAppearance,
   pythonCompletionPortal,
@@ -48,6 +50,7 @@ import {
 
 export interface PythonCellProps {
   value: string;
+  sqlSource?: NotebookSqlSource;
   label: string;
   readOnly: boolean;
   kernelGeneration?: number;
@@ -67,8 +70,9 @@ export interface PythonCellProps {
 const external = Annotation.define<boolean>();
 const access = new Compartment();
 
-function accessMode(readOnly: boolean, label: string) {
+function cellOptions({ readOnly, label, sqlSource }: PythonCellProps) {
   return [
+    notebookSqlSource.of(sqlSource),
     EditorState.readOnly.of(readOnly),
     EditorView.contentAttributes.of({
       role: "textbox",
@@ -85,6 +89,7 @@ function accessMode(readOnly: boolean, label: string) {
 }
 
 export function PythonCellEditor(props: PythonCellProps) {
+  const fontFamily = useCodeFont();
   const host = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const helpRef = useRef<ReturnType<typeof pythonSignatureHelp> | null>(null);
@@ -104,13 +109,16 @@ export function PythonCellEditor(props: PythonCellProps) {
       extensions: [
         python(),
         syntaxHighlighting(classHighlighter),
+        // CodeMirror's syntax highlighter already uses Prec.high. SQL marks
+        // must be inside the Python string spans so their color takes effect.
+        Prec.highest(notebookSql),
         indentUnit.of("    "),
         indentOnInput(),
         bracketMatching(),
         closeBrackets(),
         history(),
         EditorView.lineWrapping,
-        access.of(accessMode(latest.current.readOnly, latest.current.label)),
+        access.of(cellOptions(latest.current)),
         pythonCompletionPortal(host.current.ownerDocument),
         signatures.extension,
         autocompletion({
@@ -210,6 +218,15 @@ export function PythonCellEditor(props: PythonCellProps) {
     };
   }, []);
 
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.requestMeasure();
+    void document.fonts?.ready.then(() => {
+      if (viewRef.current === view) view.requestMeasure();
+    });
+  }, [fontFamily]);
+
   // A completion list can survive a React render. Drop matches from the
   // previous process even when its replacement uses the same kernel name.
   useLayoutEffect(() => {
@@ -217,15 +234,16 @@ export function PythonCellEditor(props: PythonCellProps) {
       closeCompletion(viewRef.current);
       helpRef.current?.close(viewRef.current);
     }
-  }, [props.kernelGeneration]);
+  }, [props.kernelGeneration, props.sqlSource]);
 
   useLayoutEffect(() => {
     const view = viewRef.current;
     if (!view) return;
-    const { value, readOnly, label } = latest.current;
+    const { value, readOnly, label, sqlSource } = latest.current;
     const changed = value !== view.state.doc.toString();
     const reconfigure =
       readOnly !== view.state.readOnly ||
+      sqlSource !== view.state.facet(notebookSqlSource) ||
       label !== view.contentDOM.getAttribute("aria-label");
     if (changed || reconfigure) {
       view.dispatch({
@@ -233,13 +251,13 @@ export function PythonCellEditor(props: PythonCellProps) {
           ? { from: 0, to: view.state.doc.length, insert: value }
           : undefined,
         effects: reconfigure
-          ? access.reconfigure(accessMode(readOnly, label))
+          ? access.reconfigure(cellOptions(latest.current))
           : undefined,
         annotations: [external.of(true), Transaction.addToHistory.of(false)],
       });
       if (readOnly) closeCompletion(view);
     }
-  }, [props.value, props.readOnly, props.label]);
+  }, [props.value, props.readOnly, props.label, props.sqlSource]);
 
   return <div ref={host} className="jupyter-python-editor" />;
 }

@@ -147,12 +147,6 @@
   font: inherit;
   font-size: 12px;
 }
-.agent-question input:focus-visible,
-.agent-question textarea:focus-visible,
-.agent-question button:focus-visible {
-  outline: 2px solid var(--mint);
-  outline-offset: 3px;
-}
 .agent-question-submit {
   background: var(--mint);
   color: #202225;

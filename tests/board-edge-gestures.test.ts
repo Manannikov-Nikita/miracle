@@ -512,6 +512,21 @@ describe("board arrow gestures", () => {
     expect(changes).toEqual([]);
     expect(visiblePath().getAttribute("d")).toBe("M 100,200L 600,200");
   });
+  it("resets a manual route from the toolbar without deleting or restyling the edge", async () => {
+    await render();
+    expect(endpoint("Сбросить изгиб")).toBeNull();
+    const appearance = { path: "smoothstep", color: "#91b5ff", width: 3 } as const;
+    await act(async () => external({ appearance, bend: { x: 0, y: 80 } }));
+    expect(visiblePath().getAttribute("d")).toContain("Q");
+    await act(async () => endpoint("Сбросить изгиб").click());
+    expect(changes).toEqual([{
+      patch: { bend: undefined },
+      expected: { ...initial, appearance, bend: { x: 0, y: 80 } },
+    }]);
+    expect(endpoint("Сбросить изгиб")).toBeNull();
+    expect(visiblePath().getAttribute("d")).not.toContain("Q");
+    expect(visiblePath().style.strokeWidth).toBe("3");
+  });
   it("adjusts a bend with the keyboard and resets it without deleting the arrow", async () => {
     await render();
     const grip = endpoint("Изгиб стрелки");

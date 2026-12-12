@@ -74,9 +74,3 @@
 .shape-settings [aria-invalid="true"] {
   border-color: var(--danger, #dc2626);
 }
-.shape-settings button:focus-visible,
-.shape-settings input:focus-visible,
-.shape-settings textarea:focus-visible {
-  outline: 2px solid var(--board-accent);
-  outline-offset: 2px;
-}

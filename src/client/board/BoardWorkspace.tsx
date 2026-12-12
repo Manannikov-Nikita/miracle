@@ -132,6 +132,8 @@ import BoardEdgeView, {
   type BoardFlowEdge,
   type BoardEdgeGeometryPatch,
 } from "./BoardEdgeView";
+import { edgeBendPoint } from "./edge-appearance";
+import { documentEdgeGeometry } from "./edge-geometry";
 import {
   edgeGeometryKey,
   toBoardFlow,
@@ -1215,7 +1217,10 @@ function Workspace({
             y: item.position.y + (item.height ?? 1),
           },
         ]);
-        if (edge.bend) points.push(edge.bend);
+        if (edge.bend && edge.appearance?.path !== "straight") {
+          const geometry = documentEdgeGeometry(edge, current.document.nodes);
+          if (geometry) points.push(edgeBendPoint(geometry, edge.appearance, edge.bend));
+        }
         if (points.length) {
           const left = Math.min(...points.map((point) => point.x));
           const top = Math.min(...points.map((point) => point.y));
@@ -3491,7 +3496,7 @@ function Workspace({
                     data: {
                       edge: e,
                       gestureScope: `${workspaceId}:${cameraId}`,
-                      editable: !workIndex?.edges.has(e.id),
+                      editable: editable && !workIndex?.edges.has(e.id),
                       work: workIndex?.edges.get(e.id),
                       editing: editingEdge === e.id,
                       onSelect: () => selectEdge(e.id),

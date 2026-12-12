@@ -1,0 +1,182 @@
+.storage-group,
+.storage-more {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.storage-group + .storage-group,
+.storage-more {
+  border-top: 1px solid var(--border);
+  padding-top: 16px;
+}
+.storage-group h4 {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4px 16px;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+}
+.storage-group h4 strong {
+  font-size: 16px;
+  font-weight: 600;
+}
+.storage-meter {
+  display: flex;
+  overflow: hidden;
+  border-radius: 6px;
+  height: 9px;
+  background: var(--surface-raised);
+  margin-bottom: 14px;
+}
+.storage-breakdown dl {
+  margin: 0;
+  display: grid;
+  gap: 10px;
+  font-size: 13px;
+}
+.storage-breakdown dl div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+}
+.storage-breakdown dd {
+  margin: 0;
+  white-space: nowrap;
+}
+.storage-breakdown dt span {
+  color: var(--text-quiet);
+}
+.storage-meter + dl dt::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 9px;
+  border-radius: 50%;
+  vertical-align: 1px;
+  background: var(--part);
+}
+.storage-breakdown :is(span, div):nth-child(1) {
+  --part: var(--accent);
+}
+.storage-breakdown :is(span, div):nth-child(2) {
+  --part: #8caee0;
+}
+.storage-breakdown :is(span, div):nth-child(3) {
+  --part: var(--warning);
+}
+.storage-breakdown :is(span, div):nth-child(4) {
+  --part: #bb9bd1;
+}
+.storage-meter > span {
+  background: var(--part);
+}
+.storage-warning {
+  margin: 0;
+  color: var(--warning);
+  font-size: 12px;
+}
+.storage-more summary {
+  cursor: pointer;
+  font-weight: 500;
+  font-size: 13px;
+}
+.storage-more .storage-breakdown {
+  margin-block: 14px;
+}
+
+.storage-buttons,
+.storage-success,
+.storage-review > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.storage-buttons {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.color-settings-heading .storage-buttons {
+  flex-shrink: 0;
+}
+.storage-options {
+  display: grid;
+  gap: 8px;
+}
+.storage-options label {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.storage-options label:hover,
+.storage-options label:focus-within {
+  background: var(--hover);
+}
+.storage-options label:has(:checked) {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+}
+.storage-options label:has(:disabled):not(:has(:checked)) {
+  color: var(--text-quiet);
+  background: transparent;
+  cursor: default;
+}
+.storage-options input {
+  accent-color: var(--accent);
+  margin: 0;
+  width: 15px;
+  height: 15px;
+}
+.storage-options small {
+  display: block;
+  margin-top: 5px;
+  font-size: 12px;
+  color: var(--text-quiet);
+  font-weight: 400;
+}
+.storage-options strong {
+  font-size: 14px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.storage-success,
+.storage-review > div:first-child {
+  align-items: flex-start;
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.storage-success {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.storage-success svg {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.storage-review > div:first-child {
+  background: color-mix(in srgb, var(--warning) 8%, transparent);
+  margin-bottom: 16px;
+}
+.storage-review svg {
+  color: var(--warning);
+  flex-shrink: 0;
+}
+.storage-review strong {
+  font-weight: 600;
+}
+.storage-review p {
+  margin: 4px 0 0;
+}

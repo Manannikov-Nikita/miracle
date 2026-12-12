@@ -6,6 +6,7 @@ interface SelectOption {
   value: string;
   label: string;
   icon?: ReactNode;
+  fontFamily?: string;
   disabled?: boolean;
 }
 
@@ -93,6 +94,7 @@ export function Select({
                   value={encode(option.value)}
                   disabled={option.disabled}
                   textValue={option.label}
+                  style={option.fontFamily ? { fontFamily: option.fontFamily } : undefined}
                   className="select-item menu-item"
                 >
                   <SelectPrimitive.ItemIndicator className="select-indicator">

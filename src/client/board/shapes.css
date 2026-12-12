@@ -2,7 +2,7 @@
 .board-artifact.board-artifact-shape:hover,
 .board-artifact.board-artifact-shape:focus-within {
   border: 0;
-  border-radius: 0;
+  border-radius: var(--block-radius);
   background: transparent;
   box-shadow: none;
 }
@@ -90,6 +90,7 @@
   border: 0;
   border-radius: 0;
   outline: none;
+  box-shadow: none;
   background: transparent;
   color: inherit;
   font: inherit;

@@ -1,0 +1,209 @@
+.changelog-section {
+  max-width: 1140px;
+  margin-block: 72px;
+  padding-top: 52px;
+  border-top: 1px solid var(--line);
+}
+.changelog-section h2 {
+  margin: 0 0 28px;
+  color: var(--heading);
+  font-size: clamp(36px, 4vw, 56px);
+  font-weight: 535;
+  line-height: 1.13;
+  letter-spacing: -0.058em;
+}
+.changelog-list {
+  --changelog-width: 88px;
+  --changelog-gap: clamp(14px, 2vw, 24px);
+}
+.release-screens {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr));
+  align-items: start;
+  gap: 18px;
+  margin: 2px 0 24px;
+}
+.release-screens > button {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  display: grid;
+  gap: 10px;
+  color: #d3d5dc;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.4;
+  border-radius: 9px;
+  cursor: zoom-in;
+}
+.release-screens > button span {
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+  align-items: baseline;
+}
+.release-screens > button svg {
+  flex: none;
+  color: var(--dim);
+}
+.release-screens > button img {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 3 / 2;
+  object-fit: contain;
+  background: #131419;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.release-screens > button:is(:hover, :focus-visible) :is(span, svg) {
+  color: #94d4c9;
+}
+.release-screens > button:is(:hover, :focus-visible) img {
+  border-color: #94d4c9;
+}
+.viewer:has(.release-preview) {
+  width: min(96vw, 135vh, 1483px);
+}
+.release-preview {
+  width: 100%;
+  max-height: calc(94vh - 50px);
+  object-fit: contain;
+  display: block;
+}
+.changelog-entry {
+  border-bottom: 1px solid var(--line);
+}
+.changelog-list summary {
+  display: grid;
+  align-items: baseline;
+  padding-block: 20px;
+  grid-template-columns: var(--changelog-width) minmax(0, 1fr) auto;
+  gap: var(--changelog-gap);
+  cursor: pointer;
+  list-style: none;
+  color: #e7e8eb;
+  font-size: clamp(17px, 1.65vw, 21px);
+  font-weight: 525;
+  letter-spacing: -0.034em;
+  line-height: 1.3;
+}
+.changelog-list > .changelog-entry:first-child > summary {
+  padding-top: 10px;
+}
+.changelog-list summary::-webkit-details-marker {
+  display: none;
+}
+.changelog-list summary:focus-visible {
+  border-radius: 6px;
+}
+.changelog-list summary::after {
+  content: "";
+  align-self: center;
+  width: 9px;
+  height: 9px;
+  margin-right: 6px;
+  border: solid var(--dim);
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+.changelog-list details[open] > summary::after {
+  transform: translateY(2px) rotate(225deg);
+}
+.changelog-version {
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: #ffffff0b;
+  color: #c1c4cb;
+  text-align: center;
+  font:
+    13px/1.3 "JetBrains Mono",
+    monospace;
+  letter-spacing: -0.02em;
+}
+.changelog-entry[open] > summary .changelog-version {
+  color: #9be2e2;
+  background: #183137;
+}
+.changelog-list summary:hover {
+  color: white;
+}
+.changelog-topic::first-letter {
+  text-transform: uppercase;
+}
+.changelog-body {
+  padding-left: calc(var(--changelog-width) + var(--changelog-gap));
+  padding-bottom: 28px;
+  font-size: 15px;
+  line-height: 1.6;
+  letter-spacing: -0.012em;
+  color: #b7b9c1;
+  overflow-wrap: anywhere;
+}
+.changelog-body :is(h3, h4) {
+  color: var(--heading);
+  font-size: 18px;
+  margin: 24px 0 8px;
+  font-weight: 525;
+  letter-spacing: -0.027em;
+}
+.changelog-body :is(ul, ol) {
+  padding-left: 1.2em;
+}
+.changelog-body li + li {
+  margin-top: 0.65em;
+}
+.changelog-body li::marker {
+  color: #94d9c8;
+}
+.changelog-body strong {
+  color: var(--heading);
+  font-weight: 540;
+}
+.changelog-body code {
+  color: #e3e7ec;
+  background: #ffffff0b;
+  padding: 0.08em 0.3em;
+  border-radius: 4px;
+  font:
+    13px/1.6 "JetBrains Mono",
+    monospace;
+}
+.changelog-body pre {
+  white-space: pre-wrap;
+}
+.changelog-body table {
+  font-size: 13px;
+  border-collapse: collapse;
+}
+.changelog-body :is(th, td) {
+  text-align: left;
+  padding: 8px;
+  border: 1px solid var(--line);
+}
+.changelog-body blockquote {
+  margin-inline: 0;
+  padding-left: 1em;
+  border-left: 2px solid var(--dim);
+}
+.changelog-body > :first-child {
+  margin-top: 0;
+}
+.changelog-body a {
+  color: #9be2d7;
+}
+.changelog-body a:hover {
+  color: white;
+}
+.changelog-link {
+  font-size: 14px;
+  display: inline-block;
+  margin-top: 6px;
+}
+@media (max-width: 960px) {
+  .changelog-body {
+    padding-left: 0;
+  }
+}

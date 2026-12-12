@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import SettingsDialog from "../src/client/components/SettingsDialog";
+import * as client from "../src/client/api";
 import { initializeAppearance } from "../src/client/appearance";
 import { readAutosaveInterval } from "../src/client/autosave-preferences";
 import {
@@ -112,6 +113,89 @@ describe("saved color settings", () => {
       }),
     );
   }
+  function storageReport() {
+    return {
+      cleanup: { temporary: "reviewed", metadata: "schemas", duckdb: "cache", compact: "sqlite" },
+      compact: { walBytes: 512, scratchBytes: 0, estimatedSavings: 128 },
+      disk: {
+        project: { bytes: 1024, count: 1 }, database: 6144, auxiliary: 512, cache: 512,
+      },
+      partial: false,
+      snapshots: {
+        pinned: { bytes: 2048, count: 1 },
+        active: { bytes: 512, count: 1 },
+        temporary: { bytes: 512, count: 2 },
+        quotaBytes: 4096,
+      },
+      database: { images: 512, messages: 200, documents: 10, history: 16, metadata: 0, reusable: 0 },
+    };
+  }
+  it("loads storage on demand, keeps quota separate from disk usage and refreshes after failure", async () => {
+    const data = storageReport();
+    const api = vi.spyOn(client, "api")
+      .mockResolvedValueOnce(data)
+      .mockRejectedValueOnce(new Error("Недоступно"))
+      .mockResolvedValueOnce({
+        ...data, partial: true,
+        snapshots: { ...data.snapshots, quotaBytes: 3072 },
+      });
+    await render();
+    expect(api).not.toHaveBeenCalled();
+    await click("Хранилище");
+    expect(api).toHaveBeenCalledWith("/api/settings/storage", { signal: expect.anything() });
+    const panel = document.querySelector('[role="tabpanel"]:not([hidden])')!;
+    expect(panel.textContent).toContain("8 КиБ");
+    expect(panel.textContent).toContain("3 КиБ из 4 КиБ");
+    expect(panel.textContent).toContain("Временные · 2");
+    expect(panel.textContent).not.toContain("исчерпана");
+    await click("Обновить");
+    expect(panel.textContent).toContain("Повторить");
+    await click("Повторить");
+    expect(panel.textContent).toContain("≥ 8 КиБ");
+    expect(panel.textContent).toContain("Квота снимков исчерпана");
+    expect(panel.textContent).not.toContain("Повторить");
+    await click("Палитра");
+    expect(api.mock.calls[2]![1]?.signal?.aborted).toBe(true);
+  });
+  it("shows consequences before cleanup, allows cancellation and sends only the confirmed selection", async () => {
+    const initial = storageReport();
+    const after = storageReport();
+    after.snapshots.temporary = { bytes: 0, count: 0 };
+    const api = vi.spyOn(client, "api")
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(after);
+    await render();
+    await click("Хранилище");
+    const panel = document.querySelector('[role="tabpanel"]:not([hidden])')!;
+    await click("Очистить…");
+    expect(panel.querySelector("input:checked")).toBeNull();
+    expect(panel.textContent).toContain("≈ 128 Б");
+    expect(element<HTMLInputElement>("Кэш схем подключений").disabled).toBe(true);
+    await act(async () => element("Кэш снимков DuckDB").click());
+    expect(panel.textContent).toContain("таблицам перестанут работать");
+    await click("Отмена");
+    expect(api).toHaveBeenCalledTimes(1);
+    await click("Очистить…");
+    await act(async () => element("Временные снимки SQL").click());
+    expect(panel.textContent).toContain("без возможности отмены");
+    expect(api).toHaveBeenCalledTimes(1);
+    await click("Удалить снимки");
+    expect(api.mock.calls[1]).toEqual(["/api/settings/storage/cleanup", {
+      method: "POST", body: JSON.stringify({ action: "temporary", revision: "reviewed" }),
+    }]);
+    expect(api).toHaveBeenCalledTimes(3);
+    expect(panel.textContent).toContain("Временные · 0");
+    expect(panel.textContent).toContain("освободилось 512 Б");
+    const compacted = storageReport();
+    compacted.compact.walBytes = 0;
+    compacted.disk.database += 128;
+    api.mockResolvedValueOnce(undefined).mockResolvedValueOnce(compacted);
+    await click("Очистить…");
+    await act(async () => element("Сжатие базы SQLite").click());
+    await click("Сжать базу");
+    expect(panel.textContent).toContain("База и журнал занимают на 384 Б меньше");
+  });
   it("applies the selected appearance to the document and remembers it after reopening settings", async () => {
     await render();
     await click("Оформление");
@@ -446,6 +530,7 @@ describe("saved color settings", () => {
 
     await click(add);
     await click("Базовый цвет #EF4444");
+    await click("Свой цвет");
     await act(async () =>
       element("Насыщенность и яркость").dispatchEvent(
         new KeyboardEvent("keydown", {
@@ -467,6 +552,7 @@ describe("saved color settings", () => {
 
     await click(add);
     await click("Базовый цвет #EF4444");
+    await click("Свой цвет");
     await act(async () =>
       element("Насыщенность и яркость").dispatchEvent(
         new KeyboardEvent("keydown", {
@@ -537,6 +623,7 @@ describe("saved color settings", () => {
     await act(async () => name.blur());
     expect(saved()[0].name).toBe("Акцент");
     await click("Изменить цвет · Акцент");
+    await click("Свой цвет");
     const hex = await input("HEX", "#123abc");
     await act(async () =>
       hex.dispatchEvent(

@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import ColorPicker from "../src/client/colors/ColorPicker";
+import ChartColors from "../src/client/board/ChartColors";
+import { SAVED_PALETTES_STORAGE_KEY } from "../src/client/colors/saved-palettes";
 import { Modal } from "../src/client/components/UI";
 
 describe("color picker", () => {
@@ -28,7 +30,11 @@ describe("color picker", () => {
   });
   async function render(
     value = "#ff0000",
-    options: { disabled?: boolean; allowTransparent?: boolean } = {},
+    options: {
+      disabled?: boolean;
+      allowTransparent?: boolean;
+      beside?: { current: HTMLElement };
+    } = {},
   ) {
     function Harness() {
       const [color, setColor] = useState(value);
@@ -83,9 +89,136 @@ describe("color picker", () => {
     });
   }
 
+  it("starts with palette and base swatches and reveals custom controls in the same dialog", async () => {
+    await render("#aabbcc");
+    await click("Цвет");
+    const dialog = document.querySelector('[role="dialog"]')!;
+    const disclosure = element("Свой цвет");
+    const controls = document.getElementById(
+      disclosure.getAttribute("aria-controls")!,
+    )!;
+    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+    expect(controls.hasAttribute("inert")).toBe(true);
+    expect(element("HEX").matches(":disabled")).toBe(true);
+    expect(element("Насыщенность и яркость").tabIndex).toBe(-1);
+    expect(dialog.querySelector('[aria-label="Сохранённые цвета"]')).toBeNull();
+    expect(
+      dialog.querySelector('[role="group"]')?.getAttribute("aria-label"),
+    ).toBe("Палитра «Стандартная»");
+    await click("Стандартная · #82AAFF");
+    expect(current).toBe("#82aaff");
+    await click("Свой цвет");
+    expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+    expect(controls.hasAttribute("inert")).toBe(false);
+    expect(element<HTMLInputElement>("HEX").value).toBe("82AAFF");
+    await input("HEX", "aa0022");
+    await click("Свой цвет");
+    expect(element("HEX").matches(":disabled")).toBe(true);
+    expect(disclosure.textContent).toContain("#AA0022");
+    expect(document.querySelector('[role="dialog"]')).toBe(dialog);
+    await click("Свой цвет");
+    await click("Закрыть выбор цвета");
+    await click("Цвет");
+    expect(element("Свой цвет").getAttribute("aria-expanded")).toBe("false");
+    expect(current).toBe("#aa0022");
+  });
+
+  it("offers user palettes first, skips empty ones and switches palettes without committing a color", async () => {
+    localStorage.setItem(
+      SAVED_PALETTES_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        palettes: [
+          { id: "empty", name: "Пустая", colors: [] },
+          { id: "live", name: "Моя", colors: ["#143456"] },
+        ],
+      }),
+    );
+    await render();
+    await click("Цвет");
+    const select = element<HTMLSelectElement>("Палитра цветов");
+    expect(select.value).toBe("saved:live");
+    expect(select.textContent).not.toContain("Пустая");
+    await click("Моя · #143456");
+    await act(async () => {
+      select.value = "default:cool";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(current).toBe("#143456");
+    await click("Холодная · #75B9F2");
+    expect(current).toBe("#75b9f2");
+  });
+
+  it("puts the chart's embedded palette first even after its library entry was removed", async () => {
+    const onChange = vi.fn();
+    await act(async () =>
+      root.render(
+        createElement(ChartColors, {
+          result: {
+            columns: [{ id: "count", name: "Продажи", type: "Int32" }],
+          },
+          spec: {
+            kind: "bar",
+            x: "date",
+            y: ["count"],
+            legend: true,
+            customPalette: {
+              id: "removed",
+              name: "Отчёт",
+              colors: ["#123abc", "#321cab"],
+            },
+          },
+          disabled: false,
+          onChange,
+        }),
+      ),
+    );
+    const section = host.querySelector("details")!;
+    await act(async () => {
+      section.open = true;
+      section.dispatchEvent(new Event("toggle"));
+    });
+    await click("Цвет · Продажи");
+    expect(element<HTMLSelectElement>("Палитра цветов").value).toBe(
+      "chart:removed",
+    );
+    await click("Отчёт · #321CAB");
+    expect(onChange).toHaveBeenCalledOnce();
+    expect(JSON.stringify(onChange.mock.calls[0])).toContain("#321cab");
+  });
+
+  it("discards invalid drafts on collapse without confirming another color", async () => {
+    const onChange = vi.fn();
+    await act(async () =>
+      root.render(
+        createElement(ColorPicker, {
+          value: "#123456",
+          label: "Цвет",
+          confirmation: { label: "Применить" },
+          onChange,
+        }),
+      ),
+    );
+    await click("Цвет");
+    await click("Свой цвет");
+    await input("HEX", "invalid");
+    await key("HEX", "Enter");
+    const confirm = document.querySelector<HTMLButtonElement>(
+      ".miracle-color-confirmation .primary",
+    )!;
+    expect(confirm.disabled).toBe(true);
+    await click("Свой цвет");
+    expect(onChange).not.toHaveBeenCalled();
+    expect(confirm.disabled).toBe(false);
+    await click("Свой цвет");
+    expect(element<HTMLInputElement>("HEX").value).toBe("123456");
+    expect(element("HEX").hasAttribute("aria-invalid")).toBe(false);
+  });
+
   it("opens a custom dialog and commits only valid HEX drafts", async () => {
     await render();
     await click("Цвет");
+    await click("Свой цвет");
     expect(document.querySelector('input[type="color"]')).toBeNull();
     await input("HEX", "#12");
     await key("HEX", "Enter");
@@ -99,6 +232,7 @@ describe("color picker", () => {
   it("validates RGB/HSL channels without treating empty as zero", async () => {
     await render();
     await click("Цвет");
+    await click("Свой цвет");
     await mode("RGB");
     await input("Красный (R)", "");
     await key("Красный (R)", "Enter");
@@ -120,6 +254,7 @@ describe("color picker", () => {
   it("retains a chosen hue and saturation while passing through black", async () => {
     await render("#0000ff");
     await click("Цвет");
+    await click("Свой цвет");
     await key("Насыщенность и яркость", "End");
     expect(current).toBe("#000000");
     await input("Оттенок", "120");
@@ -149,6 +284,7 @@ describe("color picker", () => {
     document.addEventListener("keydown", boardKey);
     await render();
     await click("Цвет");
+    await click("Свой цвет");
     await key("HEX", "Delete");
     document.removeEventListener("keydown", boardKey);
     expect(boardKey).not.toHaveBeenCalled();
@@ -184,6 +320,7 @@ describe("color picker", () => {
   it("hides unsupported eyedropper and does not report cancellation as an error", async () => {
     await render();
     await click("Цвет");
+    await click("Свой цвет");
     expect(document.querySelector('[aria-label="Пипетка"]')).toBeNull();
     await click("Закрыть выбор цвета");
     vi.stubGlobal(
@@ -195,6 +332,7 @@ describe("color picker", () => {
       },
     );
     await click("Цвет");
+    await click("Свой цвет");
     await click("Пипетка");
     expect(changes).toEqual([]);
     expect(document.querySelector('[role="alert"]')).toBeNull();
@@ -211,6 +349,7 @@ describe("color picker", () => {
       ),
     );
     await click("Цвет");
+    await click("Свой цвет");
     await input("HEX", "abcdef");
     expect(element<HTMLInputElement>("HEX").value).toBe("123456");
     expect(
@@ -225,6 +364,7 @@ describe("color picker", () => {
   it("retains HSL hue intent for gray before saturation is increased", async () => {
     await render("#808080");
     await click("Цвет");
+    await click("Свой цвет");
     await mode("HSL");
     await input("Оттенок (H)", "120");
     await key("Насыщенность и яркость", "ArrowRight", true);
@@ -234,6 +374,7 @@ describe("color picker", () => {
   it("clamps captured pointer drags and stops updating after pointer cancellation", async () => {
     await render();
     await click("Цвет");
+    await click("Свой цвет");
     const surface = element("Насыщенность и яркость");
     surface.getBoundingClientRect = () => ({
       left: 0,
@@ -276,6 +417,59 @@ describe("color picker", () => {
     expect(current).toBe("#000000");
   });
 
+  it("keeps the selected text visible beside a floating toolbar on either side", async () => {
+    let toolbarX = 45;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: HTMLElement) {
+        if (this === host) return new DOMRect(toolbarX, 100, 415, 38);
+        return this.classList.contains("miracle-color-picker")
+          ? new DOMRect(0, 0, 258, 279)
+          : new DOMRect(toolbarX + 350, 105, 28, 28);
+      },
+    );
+    await render("#143a37", { beside: { current: host } });
+    await click("Цвет");
+    const panel = document.querySelector<HTMLElement>(".miracle-color-picker")!;
+    expect(panel.style.left).toBe("468px");
+    expect(panel.style.top).toBe("100px");
+    toolbarX = 570;
+    window.dispatchEvent(new Event("resize"));
+    expect(panel.style.left).toBe("304px");
+    expect(panel.style.top).toBe("100px");
+  });
+
+  it("keeps the same side of the trigger through expansion and clamps at the edge", async () => {
+    let panelHeight = 170;
+    let resize!: () => void;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private readonly callback: () => void) {}
+        observe(target: HTMLElement) {
+          if (target.classList.contains("miracle-color-picker"))
+            resize = this.callback;
+        }
+        disconnect() {}
+      },
+    );
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: HTMLElement) {
+        return this.classList.contains("miracle-color-picker")
+          ? new DOMRect(0, 0, 258, panelHeight)
+          : new DOMRect(850, 492, 30, 30);
+      },
+    );
+    await render();
+    await click("Цвет");
+    const panel = document.querySelector<HTMLElement>(".miracle-color-picker")!;
+    expect(panel.style.top).toBe("314px");
+    await click("Свой цвет");
+    for (panelHeight of [220, 260, 380, 520, 460, 315, 170]) {
+      resize();
+      expect(parseFloat(panel.style.top)).toBe(Math.max(8, 484 - panelHeight));
+    }
+  });
+
   it("anchors the panel on its first portal mount and clamps it inside the viewport", async () => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
       function (this: HTMLElement) {
@@ -316,6 +510,7 @@ describe("color picker", () => {
       ),
     );
     await click("Цвет");
+    await click("Свой цвет");
     expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(2);
     await key("HEX", "Escape");
     await act(async () => {
@@ -339,6 +534,7 @@ describe("color picker", () => {
     );
     await render();
     await click("Цвет");
+    await click("Свой цвет");
     await click("Пипетка");
     await click("Закрыть выбор цвета");
     await act(async () => {
@@ -351,6 +547,7 @@ describe("color picker", () => {
   it("retains HSL saturation intent at black until brightness increases", async () => {
     await render("#000000");
     await click("Цвет");
+    await click("Свой цвет");
     await mode("HSL");
     await input("Оттенок (H)", "240");
     await input("Насыщенность (S)", "100");

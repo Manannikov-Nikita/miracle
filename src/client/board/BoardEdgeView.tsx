@@ -204,7 +204,8 @@ function EdgeToolbarAnchor({
   }, [toolbar, width]);
   const centerX = x * viewport.zoom + viewport.x;
   const centerY = y * viewport.zoom + viewport.y;
-  const toolbarWidth = Math.min(304, Math.max(168, width - 24));
+  const resettable = !!data.edge.bend && data.edge.appearance?.path !== "straight";
+  const toolbarWidth = Math.min(resettable ? 340 : 304, Math.max(168, width - 24));
   const toolbarX = clamp(
     centerX - toolbarWidth / 2,
     12,
@@ -228,6 +229,9 @@ function EdgeToolbarAnchor({
     >
       <BoardEdgeToolbar
         appearance={data.edge.appearance}
+        onResetBend={resettable
+          ? () => data.onGeometryChange({ bend: undefined }, data.edge)
+          : undefined}
         onEdit={data.onEdit}
         onClose={data.onClose}
         onDelete={data.onDelete}

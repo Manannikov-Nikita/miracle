@@ -22,7 +22,9 @@ function cli(...args: string[]) {
   });
 }
 it("prints help without accessing or initializing a workspace", () => {
-  expect(cli("--help")).toContain("backup DIRECTORY");
+  const help = cli("--help");
+  expect(help).toContain("backup DIRECTORY");
+  expect(help).toContain("list [--json]");
 });
 it("reports installed version without a service", () => {
   const manifest = JSON.parse(readFileSync(resolve("package.json"), "utf8"));

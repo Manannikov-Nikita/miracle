@@ -20,7 +20,7 @@
 }
 .date-batch-dialog .date-batch-range input {
   font-variant-numeric: tabular-nums;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--font-mono, "JetBrains Mono", monospace);
   font-size: 13px;
 }
 .date-week-start {

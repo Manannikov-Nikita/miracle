@@ -1,5 +1,6 @@
 .board-workspace,
 .md-result,
+.md-result-editor,
 .board-dialog {
   --board-bg: var(--bg, #202225);
   --board-surface: var(--surface, #27292d);
@@ -32,7 +33,7 @@
   overflow: hidden;
 }
 .board-workspace[tabindex="-1"]:focus {
-  /* Canvas focus routes shortcuts; only its controls need a focus ring. */
+  /* The canvas receives focus for keyboard shortcuts. */
   outline: none;
 }
 :is(.board-workspace, .md-result-settings) button:not(.select-trigger),
@@ -59,15 +60,6 @@
 .board-dialog button:disabled {
   opacity: 0.4;
   cursor: default;
-}
-.board-workspace button:focus-visible,
-.board-workspace input:focus-visible,
-.board-workspace .select-trigger:focus-visible,
-.board-workspace textarea:focus-visible,
-.board-dialog input:focus-visible,
-.board-dialog button:focus-visible {
-  outline: 2px solid var(--board-accent);
-  outline-offset: -1px;
 }
 :is(.board-workspace, .md-result-settings) .select-trigger {
   min-width: 0;
@@ -153,9 +145,6 @@
   height: 36px;
   padding: 0;
   border-radius: 7px;
-}
-.board-workspace .board-tools button:focus-visible {
-  outline-offset: -2px;
 }
 .board-workspace .board-tools button[aria-pressed="true"] {
   color: var(--board-accent);
@@ -289,6 +278,9 @@
 }
 .board-workspace button.board-empty-create:hover {
   background: var(--accent-hover, var(--board-accent));
+}
+.board-workspace :is(.react-flow__selection, .react-flow__nodesselection-rect, .react-flow__node) {
+  border-radius: var(--block-radius);
 }
 .board-artifact {
   width: 100%;
@@ -495,6 +487,7 @@
   width: 100%;
   border-collapse: collapse;
   color: var(--board-text);
+  font-family: var(--font-table, inherit);
 }
 .board-table-tool-preview th,
 .board-table-tool-preview td {
@@ -505,12 +498,11 @@
 .board-artifact-note {
   background: #f4df88;
   border-color: #d4b951;
-  border-radius: 3px;
+  border-radius: var(--block-radius);
   color: #382f16;
   box-shadow: 0 5px 10px #0002;
 }
-.board-artifact-note.board-artifact-selected,
-.board-artifact-note:focus-within {
+.board-artifact-note.board-artifact-selected {
   border-color: var(--board-accent);
 }
 .board-artifact-note .board-node-header {
@@ -568,20 +560,19 @@
   padding: 0;
 }
 .board-workspace textarea.board-note-text:focus-visible {
-  /* The sticky card's :focus-within border already indicates editor focus. */
-  outline: none;
+  /* Preserve the note's own fill while typing. */
+  box-shadow: none;
 }
 .board-artifact-markdown {
   background: var(--board-bg);
   border-color: transparent;
-  border-radius: 4px;
+  border-radius: var(--block-radius);
   box-shadow: none;
 }
 .board-artifact-markdown:hover {
   border-color: var(--board-border);
 }
-.board-artifact-markdown.board-artifact-selected,
-.board-artifact-markdown:focus-within {
+.board-artifact-markdown.board-artifact-selected {
   border-color: var(--board-accent);
 }
 .board-artifact-markdown .board-node-header {
@@ -604,7 +595,7 @@
 .board-artifact.presentation-artifact:hover,
 .board-artifact.presentation-artifact:focus-within {
   border: 0;
-  border-radius: 0;
+  border-radius: var(--block-radius);
   background: transparent;
   box-shadow: none;
   color: var(--board-text);
@@ -663,7 +654,7 @@
 }
 .board-table-scroll th small {
   display: block;
-  font: 9px/1.3 monospace;
+  font: 9px/1.3 var(--font-mono, monospace);
   color: var(--board-muted);
   margin-top: 2px;
 }
@@ -676,7 +667,7 @@
   padding: 4px 10px;
   border-right: 1px solid var(--board-border-subtle);
   border-bottom: 1px solid var(--board-border-subtle);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono, "JetBrains Mono", monospace);
 }
 .board-table-scroll tr:hover td {
   background: var(--board-raised);
@@ -882,8 +873,7 @@
   color: var(--board-accent);
 }
 .board-chart-orientation:has(input:focus-visible) {
-  outline: 2px solid var(--board-accent);
-  outline-offset: -1px;
+  box-shadow: var(--control-focus);
 }
 .board-chart-orientation:has(input:disabled) {
   opacity: 0.4;
@@ -937,8 +927,6 @@
 }
 .board-chart-type-option[data-highlighted] {
   background: var(--menu-highlight);
-  outline: 2px solid var(--menu-highlight-text);
-  outline-offset: -3px;
 }
 .board-chart-type-check {
   position: absolute;
@@ -973,10 +961,6 @@
 }
 .board-inspector-section > summary:hover {
   background: var(--board-hover);
-}
-.board-inspector-section > summary:focus-visible {
-  outline: 2px solid var(--board-accent);
-  outline-offset: -1px;
 }
 .board-inspector-section > summary svg {
   color: var(--board-muted);
@@ -1051,11 +1035,6 @@
   color: var(--board-text);
   font-size: 13px;
   min-height: 24px;
-}
-.board-chart-appearance > summary:focus-visible,
-.board-source-details > summary:focus-visible {
-  outline: 2px solid var(--board-accent);
-  outline-offset: -1px;
 }
 .board-chart-appearance-fields,
 .board-source-content {
@@ -1135,11 +1114,10 @@
   background: var(--board-hover);
 }
 .board-legend-option:has(input:focus-visible) {
-  outline: 2px solid var(--board-accent);
-  outline-offset: -1px;
+  box-shadow: var(--control-focus);
 }
 .board-legend-option:has(input:enabled):hover {
-  border-color: var(--board-accent);
+  background: var(--board-hover);
 }
 .board-legend-option:has(input:disabled) {
   opacity: 0.4;
@@ -1162,10 +1140,6 @@
   font-size: 12px;
   color: var(--board-muted);
   cursor: pointer;
-}
-.board-chart-series-colors > summary:focus-visible {
-  outline: 2px solid var(--board-accent);
-  outline-offset: -1px;
 }
 .board-chart-series-fields {
   padding-top: 10px;
@@ -1391,7 +1365,15 @@
   border: 0;
   z-index: 4;
 }
-.board-resize-line::before,
+.board-artifact:not(.board-artifact-shape):has(> .board-resize-line)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border: var(--board-resize-unit) solid var(--board-accent);
+  border-radius: max(var(--block-radius), calc(5 * var(--board-resize-unit)));
+  z-index: 4;
+}
 .board-resize-handle::before {
   content: "";
   position: absolute;
@@ -1419,30 +1401,6 @@
 .board-workspace .board-resize-line.bottom {
   transform: translate(0, calc(-2 * var(--board-resize-unit)));
 }
-.board-resize-line.left::before,
-.board-resize-line.right::before {
-  top: 0;
-  height: 100%;
-  width: var(--board-resize-unit);
-}
-.board-resize-line.left::before {
-  left: calc(10 * var(--board-resize-unit));
-}
-.board-resize-line.right::before {
-  left: calc(2 * var(--board-resize-unit));
-}
-.board-resize-line.top::before,
-.board-resize-line.bottom::before {
-  left: 0;
-  width: 100%;
-  height: var(--board-resize-unit);
-}
-.board-resize-line.top::before {
-  top: calc(10 * var(--board-resize-unit));
-}
-.board-resize-line.bottom::before {
-  top: calc(2 * var(--board-resize-unit));
-}
 .board-workspace .board-resize-handle {
   width: calc(16 * var(--board-resize-unit));
   height: calc(16 * var(--board-resize-unit));
@@ -1456,7 +1414,7 @@
   width: calc(5 * var(--board-resize-unit));
   height: calc(5 * var(--board-resize-unit));
   border: var(--board-resize-unit) solid var(--board-surface);
-  border-radius: var(--board-resize-unit);
+  border-radius: 50%;
   transform: translate(-50%, -50%);
 }
 @media (prefers-reduced-motion: reduce) {

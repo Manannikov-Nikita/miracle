@@ -41,6 +41,7 @@ import { writeClipboardText } from "../clipboard-text";
 import { useBoardTableMenu } from "./board-table-menu";
 import { measureHtmlTableContent, observeBoardTableHeight } from "./table-content-size";
 import { tableAppearanceProps, tableRowHeight } from "./table-appearance";
+import { useBoardFont } from "../font-preferences";
 import BoardTableSurface from "./BoardTableSurface";
 import "./table-view.css";
 
@@ -289,6 +290,7 @@ export default function TableView({
   );
   const columns = data?.columns ?? [];
   const rowHeight = tableRowHeight(spec, 28);
+  const rowFont = useBoardFont("table", spec.appearance?.rowFontFamily);
   const virtual = useVirtualizer({
     count: boardGrid ? 0 : pageRows.length,
     getScrollElement: () => scroll.current,
@@ -300,7 +302,7 @@ export default function TableView({
   }, [
     spec.wrap,
     rowHeight,
-    spec.appearance?.rowFontFamily,
+    rowFont,
     spec.appearance?.rowFontSize,
     columns.map((c) => c.options.width).join(","),
   ]);

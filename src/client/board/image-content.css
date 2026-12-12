@@ -2,9 +2,12 @@
 .board-artifact.board-artifact-image:hover,
 .board-artifact.board-artifact-image:focus-within {
   border: 0;
-  border-radius: 0;
+  border-radius: var(--block-radius);
   background: transparent;
   box-shadow: none;
+}
+.board-artifact-image:not(.presentation-artifact) > .board-node-body {
+  border-radius: inherit;
 }
 .board-artifact-image > .board-node-body {
   padding: 0;

@@ -103,7 +103,7 @@ button.board-edge-endpoint-snapping {
   z-index: 9;
   min-height: 32px;
   padding: 5px 8px;
-  border: 1px solid var(--board-accent);
+  border: 1px solid var(--board-border);
   background: var(--board-surface);
   font-size: 13px;
   line-height: 20px;
@@ -136,6 +136,9 @@ button.board-edge-endpoint-snapping {
   border: 0;
   background: transparent;
   border-radius: 4px;
+}
+.board-workspace .react-flow .board-edge-toolbar button:is(:hover, [data-state="open"]) {
+  background: var(--board-hover);
 }
 .board-edge-toolbar-separator {
   width: 1px;

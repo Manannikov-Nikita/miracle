@@ -9,7 +9,7 @@
   position: absolute;
   inset: 0;
   border: var(--board-resize-unit) solid var(--board-accent);
-  border-radius: inherit;
+  border-radius: var(--block-radius);
   pointer-events: none;
 }
 
@@ -67,17 +67,10 @@
 .board-artifact .shape-transform-controls .shape-rotation-handle:active {
   cursor: grabbing;
 }
-.board-artifact .shape-transform-controls .shape-rotation-handle:hover::after {
-  background: var(--board-accent);
-}
-.board-artifact .shape-transform-controls .shape-rotation-handle:focus-visible {
-  outline: none;
-}
 .board-artifact
   .shape-transform-controls
-  .shape-rotation-handle:focus-visible::after {
-  outline: calc(2 * var(--board-resize-unit)) solid var(--board-accent);
-  outline-offset: calc(3 * var(--board-resize-unit));
+  .shape-rotation-handle:is(:hover, :focus-visible)::after {
+  background: var(--board-accent);
 }
 
 .board-artifact .shape-transform-controls .shape-transform-resize {
@@ -94,7 +87,7 @@
   width: calc(5 * var(--board-resize-unit));
   height: calc(5 * var(--board-resize-unit));
   border: var(--board-resize-unit) solid var(--board-surface);
-  border-radius: var(--board-resize-unit);
+  border-radius: 50%;
   background: var(--board-accent);
   transform: translate(-50%, -50%);
 }

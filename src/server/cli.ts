@@ -12,10 +12,11 @@ import {
   stat,
 } from "node:fs/promises";
 import { join, resolve, dirname, basename } from "node:path";
-import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { createHttpTransport } from "./http-transport.js";
+import { installRoot, resolveDataDir, resolvePort } from "./config.js";
+import { runningInstances } from "./runtime-instances.js";
 
 const controlTransport = createHttpTransport();
 
@@ -38,16 +39,6 @@ interface State {
   version: string;
   projectRoot?: string;
   instanceId?: string;
-}
-function installRoot() {
-  if (process.env.MIRACLE_INSTALL_ROOT)
-    return resolve(process.env.MIRACLE_INSTALL_ROOT);
-  if (process.platform === "darwin")
-    return join(homedir(), "Library", "Application Support", "Miracle");
-  return join(
-    process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"),
-    "miracle",
-  );
 }
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 type ControlState = "running" | "stopped" | "unknown";
@@ -167,6 +158,12 @@ function openBrowser(url: string) {
   child.on("error", () => console.error("Open the URL above in your browser."));
   child.unref();
 }
+// Keep project names containing control characters on a single terminal line.
+const displayPath = (path: string) =>
+  path.replace(
+    /\p{Cc}/gu,
+    (ch) => `\\x${ch.charCodeAt(0).toString(16).padStart(2, "0")}`,
+  );
 let startupLock: string | undefined;
 async function main() {
   const args = process.argv.slice(2);
@@ -192,6 +189,7 @@ Project
   restore DIRECTORY   Restore a backup into fresh project storage
 
 Installation
+  list [--json]       Show running projects and URLs from any directory (alias: ls)
   update              Install the latest stable release
     --check           Check availability without installing
     --beta            Include numbered beta releases
@@ -206,6 +204,24 @@ Project options
     );
   if (process.platform === "win32")
     throw new Error("On Windows, run Miracle inside a WSL2 Linux terminal.");
+  if (["list", "ls", "ps", "instances"].includes(command)) {
+    if (args.length > 1 || (args.length === 1 && args[0] !== "--json"))
+      throw new Error("Usage: miracle list [--json]");
+    const instances = await runningInstances(installRoot());
+    if (args[0] === "--json") return console.log(JSON.stringify(instances));
+    if (!instances.length)
+      return console.log(
+        "No running Miracle instances. Run miracle start in a project directory.",
+      );
+    for (const { url, projectRoot, dataDir } of instances) {
+      const storage =
+        dataDir === join(projectRoot, ".miracle")
+          ? ""
+          : `  (data: ${displayPath(dataDir)})`;
+      console.log(`${url}  ${displayPath(projectRoot)}${storage}`);
+    }
+    return;
+  }
   if (command === "update") {
     const { updateInstallation } = await import("./update.js");
     return updateInstallation({
@@ -242,12 +258,11 @@ Project options
   if (positional.length !== (["backup", "restore"].includes(command) ? 1 : 0))
     throw new Error(`Invalid arguments for ${command}. Run miracle --help.`);
   const root = installRoot();
-  const config = await import("./config.js");
   const projectRoot = await realpath(resolve(projectArgument || process.cwd()));
   if (!(await stat(projectRoot)).isDirectory())
     throw new Error("Project path must be a directory");
   const dataDir = await canonicalPath(
-    config.resolveDataDir(
+    resolveDataDir(
       {
         ...process.env,
         ...(dataArgument ? { MIRACLE_DATA_DIR: dataArgument } : {}),
@@ -257,9 +272,7 @@ Project options
   );
   await assertProjectStorage(root, projectRoot, dataDir);
   const explicitPort = portArgument || process.env.PORT;
-  const configuredPort = explicitPort
-    ? config.resolvePort({ PORT: explicitPort })
-    : 0;
+  const configuredPort = explicitPort ? resolvePort({ PORT: explicitPort }) : 0;
   const stateFile = join(
     root,
     "run",
@@ -314,6 +327,10 @@ Project options
         ? JSON.stringify(result)
         : `${result.status}${running ? `: http://127.0.0.1:${state!.port}` : ""}`,
     );
+    if (!json && health === "stopped")
+      console.log(
+        "Run miracle list to find running projects in other directories.",
+      );
     if (health === "unknown") process.exitCode = 1;
     return;
   }

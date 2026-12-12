@@ -59,8 +59,10 @@
   outline: none;
   box-shadow: none;
 }
-.workspace-search-input-row input:focus {
-  outline: none;
+.workspace-search-input-row:has(input:focus-visible) {
+  box-shadow: var(--control-focus);
+}
+.workspace-search-input-row input:focus-visible {
   box-shadow: none;
 }
 .workspace-search-input-row input::placeholder {
@@ -102,8 +104,6 @@
   border-bottom-color: var(--accent);
 }
 .workspace-search-tabs [role="tab"]:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -4px;
   border-radius: 4px;
 }
 .workspace-search-tabs [role="tab"][aria-disabled="true"] {

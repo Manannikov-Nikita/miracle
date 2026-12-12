@@ -88,7 +88,8 @@ describe("inline board edge editing", () => {
       };
       return createElement(
         "svg",
-        null,
+        // A React portal still bubbles through the owning XYFlow edge.
+        { onClick: () => setSelected(true) },
         createElement(BoardEdgeView, {
           id: edge.id,
           source: edge.source,

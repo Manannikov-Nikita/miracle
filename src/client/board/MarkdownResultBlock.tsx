@@ -1,17 +1,23 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChartBar,
   Code,
   SlidersHorizontal,
   Table,
 } from "@phosphor-icons/react";
-import type { MarkdownResult } from "../../shared/markdown-result";
+import {
+  resultBlockSchema,
+  type MarkdownResult,
+} from "../../shared/markdown-result";
 import type { ResultPage } from "../../shared/types";
 import { api } from "../api";
-import { ErrorBox, IconButton, Spinner } from "../components/UI";
+import { ErrorBox, IconButton, Modal, Spinner } from "../components/UI";
 import { defaultChart } from "./model";
 import { Chart, ChartSettings } from "./ResultView";
+import TableSettings from "./TableSettings";
+import { createTableSpec, snapshotTableSpec } from "./tableModel";
 import TableView from "./TableView";
+import "./board.css";
 import "./markdown-result.css";
 
 export default function MarkdownResultBlock({
@@ -28,7 +34,20 @@ export default function MarkdownResultBlock({
   const [page, setPage] = useState<ResultPage>();
   const [error, setError] = useState<Error>();
   const [retry, setRetry] = useState(0);
-  const [settings, setSettings] = useState(false);
+  const [draft, setDraft] = useState<MarkdownResult>();
+  const original = useRef<MarkdownResult | undefined>(undefined);
+  // A read-only transition or an external edit invalidates the open draft.
+  useEffect(() => {
+    if (
+      draft &&
+      (readOnly ||
+        (original.current !== block &&
+          JSON.stringify(original.current) !== JSON.stringify(block)))
+    ) {
+      setDraft(undefined);
+    }
+  }, [block, readOnly, draft]);
+  const trigger = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     setError(undefined);
@@ -79,11 +98,18 @@ export default function MarkdownResultBlock({
         >
           <ChartBar size={16} />
         </IconButton>
-        {block.view === "chart" && !readOnly && (
+        {!readOnly && (
           <IconButton
-            label="Настройки графика"
-            aria-expanded={settings}
-            onClick={() => setSettings((open) => !open)}
+            label={
+              block.view === "chart" ? "Настройки графика" : "Настройки таблицы"
+            }
+            aria-haspopup="dialog"
+            disabled={!result}
+            onClick={(event) => {
+              trigger.current = event.currentTarget;
+              original.current = block;
+              setDraft(block);
+            }}
           >
             <SlidersHorizontal size={16} />
           </IconButton>
@@ -132,19 +158,154 @@ export default function MarkdownResultBlock({
               />
             )}
           </div>
-          {settings && block.view === "chart" && chart && !readOnly && (
-            <div className="md-result-settings">
-              <ChartSettings
-                result={result}
-                spec={chart}
-                table={block.table}
-                onChange={(chart) => onChange({ ...block, chart })}
-                onTableChange={(table) => onChange({ ...block, table })}
+          {draft && !readOnly && (
+            <Modal
+              open
+              title="Редактор результата SQL"
+              className="md-result-editor"
+              onOpenChange={(open) => {
+                if (!open) setDraft(undefined);
+              }}
+              onCloseAutoFocus={(event) => {
+                event.preventDefault();
+                trigger.current?.focus({ preventScroll: true });
+              }}
+            >
+              <ResultEditor
+                page={page}
+                draft={draft}
+                update={setDraft}
+                cancel={() => setDraft(undefined)}
+                apply={() => {
+                  setDraft(undefined);
+                  if (draft !== block) onChange(draft);
+                }}
               />
-            </div>
+            </Modal>
           )}
         </>
       )}
     </section>
+  );
+}
+
+function ResultEditor({
+  page,
+  draft,
+  update,
+  cancel,
+  apply,
+}: {
+  page: ResultPage;
+  draft: MarkdownResult;
+  update: (next: MarkdownResult) => void;
+  cancel: () => void;
+  apply: () => void;
+}) {
+  const { result } = page;
+  const chart = useMemo(
+    () => draft.chart ?? defaultChart(result.columns),
+    [draft.chart, result],
+  );
+  const table = useMemo(
+    () =>
+      draft.table
+        ? snapshotTableSpec(result.columns, draft.table)
+        : createTableSpec(result.columns),
+    [result.columns, draft.table],
+  );
+  // Invalid fenced blocks are treated as plain Markdown and lose their
+  // snapshot reference. Validate against the same schema the reader uses.
+  const validation = useMemo(() => resultBlockSchema.safeParse(draft), [draft]);
+  const isChart = draft.view === "chart";
+  const changeTable = (next: MarkdownResult["table"]) =>
+    update({ ...draft, table: next });
+  return (
+    <>
+      <div className="md-result-workbench">
+        <div className="md-result-preview">
+          <div className="md-result-toolbar">
+            <div role="group" aria-label="Вид результата">
+              <button
+                type="button"
+                aria-pressed={!isChart}
+                onClick={() => update({ ...draft, view: "table" })}
+              >
+                <Table size={16} /> Таблица
+              </button>
+              <button
+                type="button"
+                aria-pressed={isChart}
+                onClick={() => update({ ...draft, view: "chart", chart })}
+              >
+                <ChartBar size={16} /> График
+              </button>
+            </div>
+            <small>
+              {result.rowCount.toLocaleString("ru-RU")} ×{" "}
+              {result.columns.length}
+            </small>
+          </div>
+          <div className="md-result-body">
+            {isChart ? (
+              <Chart
+                result={result}
+                spec={chart}
+                table={draft.table}
+                waitingForMetadata={false}
+              />
+            ) : (
+              <TableView
+                result={result}
+                initialRows={page.rows}
+                spec={draft.table}
+                onChange={changeTable}
+              />
+            )}
+          </div>
+        </div>
+        <aside
+          key={draft.view}
+          className="md-result-settings"
+          aria-label={isChart ? "Параметры графика" : "Параметры таблицы"}
+        >
+          {isChart ? (
+            <ChartSettings
+              result={result}
+              spec={chart}
+              table={draft.table}
+              onChange={(chart) => update({ ...draft, chart })}
+              onTableChange={changeTable}
+            />
+          ) : (
+            <TableSettings
+              result={result}
+              spec={table}
+              onChange={changeTable}
+            />
+          )}
+        </aside>
+      </div>
+      <div className="modal-actions">
+        {!validation.success && (
+          <span role="alert" className="md-result-invalid">
+            {validation.error.issues[0]?.path.includes("thresholds")
+              ? "Проверьте пороги. Порядок числа должен быть от −1000 до 1000."
+              : "Проверьте настройки таблицы и графика. Эти параметры нельзя сохранить в Markdown."}
+          </span>
+        )}
+        <button type="button" className="button" onClick={cancel}>
+          Отмена
+        </button>
+        <button
+          type="button"
+          className="button primary"
+          disabled={!validation.success}
+          onClick={apply}
+        >
+          Применить
+        </button>
+      </div>
+    </>
   );
 }

@@ -95,3 +95,23 @@ it("keeps recent catalog pages within the workspace budget", async () => {
   expect(Number(total?.pages)).toBeLessThanOrEqual(4);
   expect(Number(total?.pages)).toBeGreaterThan(0);
 });
+
+it("clears every connection and prevents pending or previously unused readers from restoring old pages", async () => {
+  const { cache, db } = fixture();
+  const old = cache.reader("b");
+  await cache.reader("a").read("tables", async () => ["table"]);
+  const revision = cache.revision;
+  let resolve!: (value: string[]) => void;
+  const reading = old.read(
+    "schemas",
+    () => new Promise<string[]>((done) => (resolve = done)),
+  );
+  cache.clearAll();
+  expect(cache.revision).not.toBe(revision);
+  resolve(["old"]);
+  await expect(reading).rejects.toMatchObject({ statusCode: 409 });
+  expect(db.query("SELECT 1 FROM connection_metadata_pages").rowCount).toBe(0);
+  expect(await cache.reader("b").read("schemas", async () => ["new"])).toEqual([
+    "new",
+  ]);
+});

@@ -390,7 +390,10 @@ it("keeps inline style overrides and empty lines in one editable text box", asyn
           textStyle: {
             textColor: "#223344",
             fontSize: 40,
+            fontFamily: "serif",
             bold: true,
+            italic: true,
+            underline: true,
             textAlign: "center",
           },
           textRuns: [
@@ -399,7 +402,11 @@ it("keeps inline style overrides and empty lines in one editable text box", asyn
               end: 14,
               textColor: "#123ABC",
               fontSize: 30,
+              fontFamily: "caveat",
               bold: false,
+              italic: false,
+              underline: false,
+              strikethrough: true,
             },
           ],
         }),
@@ -442,6 +449,15 @@ it("keeps inline style overrides and empty lines in one editable text box", asyn
       expect(paragraphProperties[0].getAttribute("algn")).toBe("ctr");
       return Array.from(paragraph.getElementsByTagNameNS(drawing, "r"), (run) => {
         const format = run.getElementsByTagNameNS(drawing, "rPr")[0];
+        const emphasized =
+          run.textContent === "Цвет" || run.textContent === "Акцент";
+        const face = format.getElementsByTagNameNS(drawing, "latin")[0];
+        expect(face.getAttribute("typeface")).toBe(
+          emphasized ? "Caveat" : "Georgia",
+        );
+        expect(format.getAttribute("i") === "1").toBe(!emphasized);
+        expect(format.getAttribute("u") === "sng").toBe(!emphasized);
+        expect(format.getAttribute("strike") === "sngStrike").toBe(emphasized);
         return {
           text: run.textContent,
           color: format

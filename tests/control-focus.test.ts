@@ -1,0 +1,94 @@
+// @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
+
+const style = document.createElement("style");
+beforeAll(() => {
+  style.textContent = [
+    "styles.css",
+    "agents/agents.css",
+    "board/text-block.css",
+    "colors/color-picker.css",
+    "jupyter/notebook.css",
+    "agents/agent-window-focus.css",
+  ]
+    .map((file) => readFileSync(`src/client/${file}`, "utf8"))
+    .join("\n");
+  document.head.append(style);
+});
+afterEach(() => document.body.replaceChildren());
+afterAll(() => style.remove());
+
+it("keeps the font selector quiet when focused and when its menu opens", () => {
+  document.body.innerHTML = `
+    <div class="board-text-format">
+      <button class="select-trigger board-text-format-font">Inter</button>
+    </div>`;
+  const trigger = document.querySelector("button")!;
+  trigger.focus();
+  expect(getComputedStyle(trigger).outline).toBe("none");
+  expect(getComputedStyle(trigger).boxShadow).toBe("var(--control-focus)");
+  trigger.dataset.state = "open";
+  expect(getComputedStyle(trigger).outline).toBe("none");
+  const rules = Array.from(style.sheet!.cssRules).filter(
+    (rule) =>
+      rule instanceof CSSStyleRule &&
+      rule.selectorText.includes(".select-trigger"),
+  );
+  expect(
+    rules.some((rule) => rule.cssText.includes("border-color: var(--accent)")),
+  ).toBe(false);
+});
+
+it("keeps the composer border steady while typing and switching tools", () => {
+  document.body.innerHTML = `
+    <div class="agent-panel">
+      <div class="agent-composer">
+        <textarea></textarea>
+        <div class="agent-composer-toolbar"><button class="agent-composer-control"></button></div>
+      </div>
+    </div>`;
+  const composer = document.querySelector(".agent-composer")!;
+  const border = getComputedStyle(composer).borderColor;
+  for (const control of composer.querySelectorAll<HTMLElement>(
+    "textarea, button",
+  )) {
+    control.focus();
+    expect(getComputedStyle(control).outline).toBe("none");
+    expect(getComputedStyle(composer).borderColor).toBe(border);
+    expect(getComputedStyle(composer).boxShadow).not.toContain("inset");
+  }
+});
+
+it("keeps color previews accurate and preserves invalid input and agent markings", () => {
+  document.body.innerHTML = `
+    <div class="miracle-color-picker">
+      <button class="miracle-color-swatch"></button>
+      <div class="miracle-color-channels"><input aria-invalid="true"></div>
+    </div>
+    <div class="jupyter-cell" data-agent-highlight></div>
+    <div class="board-artifact" data-agent-highlight></div>`;
+  const swatch = document.querySelector("button")!;
+  swatch.focus();
+  expect(getComputedStyle(swatch).outline).toBe("none");
+  expect(getComputedStyle(swatch).boxShadow).not.toMatch(
+    /inset|var\(--control-focus\)/,
+  );
+  const input = document.querySelector("input")!;
+  const errorBorder = getComputedStyle(input).borderColor;
+  input.focus();
+  expect(getComputedStyle(input).borderColor).toBe(errorBorder);
+  for (const target of document.querySelectorAll("[data-agent-highlight]")) {
+    expect(getComputedStyle(target).outline).toContain("solid");
+  }
+});
+
+it("provides a system focus indicator when forced colors suppress shadows", () => {
+  const forced = Array.from(style.sheet!.cssRules).find(
+    (rule) =>
+      rule instanceof CSSMediaRule &&
+      rule.conditionText === "(forced-colors: active)",
+  );
+  expect(forced?.cssText).toContain(":focus-visible");
+  expect(forced?.cssText).toContain("solid Highlight");
+});

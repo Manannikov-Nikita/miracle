@@ -10,9 +10,11 @@ import {
 } from "./color-values";
 
 export function ColorSurface({
+  active,
   value,
   onChange,
 }: {
+  active: boolean;
   value: HSV;
   onChange: (value: HSV) => void;
 }) {
@@ -37,7 +39,7 @@ export function ColorSurface({
       className="miracle-color-surface"
       style={{ backgroundColor: `hsl(${value.h} 100% 50%)` }}
       role="slider"
-      tabIndex={0}
+      tabIndex={active ? 0 : -1}
       aria-label="Насыщенность и яркость"
       aria-valuemin={0}
       aria-valuemax={100}
@@ -96,11 +98,13 @@ function channelValues(mode: ColorMode, color: string, hue: number): string[] {
 }
 
 export function ColorFields({
+  active,
   color,
   hue,
   onChange,
   onValidityChange,
 }: {
+  active: boolean;
   color: string;
   hue: number;
   onChange: (color: string, intent?: HSV) => boolean;
@@ -111,16 +115,17 @@ export function ColorFields({
   const [invalid, setInvalid] = useState(false);
   const lastSent = useRef<string | null>(null);
   useEffect(() => {
-    if (lastSent.current === color) {
+    if (active && lastSent.current === color) {
       lastSent.current = null;
       return;
     }
+    lastSent.current = null;
     setDrafts(channelValues(mode, color, hue));
     setInvalid(false);
-  }, [color, hue, mode]);
+  }, [active, color, hue, mode]);
   const parse = (values: string[]) =>
     mode === "HEX" ? normalizeHex(values[0]) : parseColorChannels(mode, values);
-  const valid = !onValidityChange || parse(drafts) !== null;
+  const valid = !active || !onValidityChange || parse(drafts) !== null;
   useEffect(() => onValidityChange?.(valid), [valid, onValidityChange]);
   const emit = (next: string, values: string[]) => {
     lastSent.current = next;

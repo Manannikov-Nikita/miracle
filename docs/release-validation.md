@@ -1,5 +1,7 @@
 # Проверка Miracle 0.22.0
 
+[Проверка локального кандидата 0.23.0](release-validation-0.23.0-candidate.md)
+
 Стабильный выпуск опубликован 12 декабря 2026 года в 20:21 МСК. Тег `v0.22.0` указывает на коммит `04dfcbf1d5060eda0984b2fc84f60b15c5df09a7`. При проверке GitHub выдавал этот выпуск по адресу `releases/latest`. [Релиз](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.22.0) · [Проверки кандидата](release-validation-0.22.0-candidate.md) · [Проверки 0.21.1](release-validation-0.21.1-public.md).
 
 ## Переход с 0.21.1

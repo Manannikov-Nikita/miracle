@@ -1,0 +1,139 @@
+.rb-board.board-workspace {
+  width: 100%;
+  height: 100%;
+  font-variant-numeric: tabular-nums;
+}
+.rb-board .board-artifact {
+  position: absolute;
+  height: auto;
+  padding: 14px;
+  border-color: #ffffff10;
+  box-shadow: 0 2px 6px #0001;
+}
+.rb-board svg text {
+  font-size: 12px;
+  letter-spacing: -0.02em;
+}
+.rb-board svg text:not([fill]) {
+  fill: #b6bbc3;
+}
+.rb-heading {
+  position: absolute;
+  inset: 24px 24px auto;
+  display: grid;
+  grid-template-columns: 1fr 218px;
+  align-items: baseline;
+  letter-spacing: -0.04em;
+}
+.rb-heading .board-text-content:last-child {
+  letter-spacing: -0.01em;
+}
+.rb-board .rb-mix {
+  left: 22px;
+  width: 502px;
+  top: 82px;
+  bottom: 86px;
+  justify-content: space-between;
+}
+.rb-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 7px;
+  font-size: 13.5px;
+  line-height: 22px;
+}
+.rb-legend span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.rb-legend i {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+}
+.rb-board .rb-legend span:first-child {
+  color: #62ecc8;
+  font-weight: 600;
+}
+.rb-board .rb-mix svg .rb-name {
+  font-size: 13.5px;
+  fill: #e3e5e9;
+}
+.rb-board .rb-mix svg .rb-first {
+  font-size: 15px;
+  fill: #62ecc8;
+  font-weight: 650;
+}
+.rb-board .rb-mix svg .rb-main-pct {
+  fill: #133831;
+  font-size: 14px;
+  font-weight: 700;
+}
+.rb-board .rb-mix svg .rb-pct {
+  fill: #141d37;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.rb-compare {
+  position: absolute;
+  left: 545px;
+  top: 92px;
+  width: 266px;
+}
+.rb-compare > strong,
+.rb-scatter > strong {
+  font-size: 17px;
+  line-height: 22px;
+  font-weight: 550;
+  letter-spacing: -0.02em;
+}
+.rb-compare > b {
+  position: absolute;
+  top: -3px;
+  right: 0;
+  background: #47e5bf1a;
+  color: #62ecc8;
+  border-radius: 6px;
+  padding: 5px 8px;
+  font-weight: 600;
+  font-size: 14px;
+}
+.rb-compare > div {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  margin-top: 22px;
+}
+.rb-compare > div > div {
+  display: grid;
+  gap: 7px;
+  color: #bdc3cf;
+  font-size: 14px;
+}
+.rb-compare > div > div + div {
+  border-left: 1px solid #44474d;
+  padding-left: 17px;
+}
+.rb-compare > div strong {
+  font-size: 37px;
+  letter-spacing: -0.045em;
+  font-weight: 550;
+  line-height: 1.12;
+  color: #e9ebed;
+}
+.rb-compare > div > div:first-child strong {
+  color: #47e5bf;
+}
+.rb-board .rb-scatter {
+  right: 22px;
+  width: 280px;
+  top: 256px;
+  bottom: 86px;
+  justify-content: space-between;
+}
+.rb-scatter > svg,
+.rb-mix > svg {
+  width: 100%;
+  height: auto;
+}

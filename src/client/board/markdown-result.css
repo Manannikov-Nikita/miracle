@@ -37,9 +37,12 @@
 .md-result-settings {
   container-type: inline-size;
   min-width: 0;
-  max-height: 360px;
   overflow: auto;
-  padding: 10px;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding: 16px;
+  font-size: 13px;
+  border-left: 1px solid var(--border);
 }
 .md-result-settings .board-chart-settings {
   max-width: 32rem;
@@ -51,4 +54,77 @@
   .md-result-settings .board-legend-positions {
     grid-template-columns: repeat(4, minmax(0, 2rem));
   }
+}
+.modal.md-result-editor {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  width: min(1200px, calc(100vw - 48px));
+  height: min(780px, calc(100dvh - 60px));
+  padding: 0;
+  overflow: hidden;
+}
+.md-result-editor .modal-heading,
+.md-result-editor .modal-actions {
+  align-items: center;
+  padding: 14px 20px;
+  margin: 0;
+}
+.md-result-editor .modal-title {
+  margin: 0;
+  font-size: 16px;
+}
+.md-result-workbench {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(310px, 30vw, 370px);
+  grid-template-rows: minmax(0, 1fr);
+  border-block: 1px solid var(--border);
+}
+.md-result-preview {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-width: 0;
+  gap: 14px;
+  padding: 16px;
+  background: var(--bg);
+}
+.md-result-preview .md-result-toolbar {
+  justify-content: space-between;
+  padding: 0;
+  border: 0;
+}
+.md-result-preview .md-result-toolbar small {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.md-result-preview [role="group"] {
+  display: flex;
+  padding: 3px;
+  gap: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+.md-result-preview .md-result-toolbar button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  font-size: 13px;
+  color: var(--muted);
+  border-radius: 5px;
+}
+.md-result-preview button[aria-pressed="true"] {
+  color: var(--text);
+  background: var(--hover);
+}
+.md-result-preview .md-result-body {
+  height: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.md-result-invalid {
+  flex: 1;
+  color: var(--danger);
+  font-size: 13px;
 }

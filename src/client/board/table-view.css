@@ -3,12 +3,12 @@
   height: var(--table-row-height);
   max-width: none;
   box-sizing: border-box;
-  font-family: var(--table-row-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-family: var(--table-row-font-family, var(--font-table, inherit));
   font-size: var(--table-row-font-size, inherit);
 }
 .table-view .board-table-scroll th {
   overflow: hidden;
-  font-family: var(--table-header-font-family, inherit);
+  font-family: var(--table-header-font-family, var(--font-table, inherit));
   font-size: var(--table-header-font-size, inherit);
 }
 .table-view[data-table-colored-header] .board-table-scroll th :is(.table-header-sort, small, svg) {
@@ -124,10 +124,6 @@
 .table-view .board-error button {
   display: block;
   margin-top: 8px;
-}
-.table-view .table-header-sort:focus-visible {
-  outline: 1px solid var(--board-accent);
-  outline-offset: -1px;
 }
 .table-copy-status {
   min-width: 0;

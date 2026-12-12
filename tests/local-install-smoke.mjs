@@ -21,6 +21,7 @@ if (!process.argv[2])
 const root = await realpath(
   await mkdtemp(join(tmpdir(), "miracle native Проверка ")),
 );
+const outside = await mkdtemp(join(tmpdir(), "miracle list Проверка "));
 const install = join(root, "installed code"),
   bin = join(root, "bin"),
   data = join(root, ".miracle"),
@@ -44,11 +45,11 @@ const safePath = "/usr/bin:/bin";
 async function command(
   executable,
   args,
-  { allowFailure = false, customEnv = env } = {},
+  { allowFailure = false, customEnv = env, cwd = root } = {},
 ) {
   return await new Promise((res, rej) => {
     const child = spawn(executable, args, {
-      cwd: root,
+      cwd,
       env: customEnv,
     });
     let stdout = "",
@@ -73,6 +74,17 @@ async function run(...args) {
     customEnv: { ...env, PATH: safePath },
   });
 }
+async function list(...args) {
+  const { stdout } = await command(join(bin, "miracle"), ["list", ...args], {
+    cwd: outside,
+    customEnv: { ...env, PATH: safePath },
+  });
+  assert.deepEqual(await readdir(outside), []);
+  return stdout;
+}
+const listed = ({ projectRoot, dataDir, url, port }) => ({
+  projectRoot, dataDir, url, port,
+});
 
 try {
   await installArchive();
@@ -289,7 +301,18 @@ try {
   assert.equal(second.status, "running");
   assert.notEqual(second.port, port);
   assert.equal(second.dataDir, join(secondProject, ".miracle"));
+  const summary = await list();
+  for (const project of [state, second]) {
+    assert(summary.includes(project.url));
+    assert(summary.includes(project.projectRoot));
+  }
+  assert.deepEqual(JSON.parse(await list("--json")), [
+    listed(state),
+    listed(second),
+  ]);
+  console.log("Bundled miracle list: both running projects visible from another directory");
   await installArchive();
+  assert.deepEqual(JSON.parse(await list("--json")), []);
   assert.equal(
     JSON.parse((await run("status", "--json")).stdout).status,
     "stopped",
@@ -326,6 +349,7 @@ try {
   );
   assert.equal(legacyState.dataDir, legacyData);
   assert.equal(legacyState.projectRoot, root);
+  assert.deepEqual(JSON.parse(await list("--json")), [listed(legacyState)]);
   const wrongStorage = await command(
     join(bin, "miracle"),
     ["status", "--json"],
@@ -361,5 +385,6 @@ try {
     trinoServer.closeAllConnections();
     await new Promise((resolve) => trinoServer.close(resolve));
   }
+  await rm(outside, { recursive: true, force: true });
   await rm(root, { recursive: true, force: true });
 }

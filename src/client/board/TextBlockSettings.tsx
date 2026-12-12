@@ -1,5 +1,6 @@
 import { resolveTextStyle, type TextStyleSpec } from "../../shared/text-style";
 import { TextSettings } from "./ShapeSettings";
+import { useBoardFont } from "../font-preferences";
 
 const typographyPresets = [
   {
@@ -33,7 +34,8 @@ export default function TextBlockSettings({
   disabled: boolean;
   onChange: (style: TextStyleSpec) => void;
 }) {
-  const resolved = resolveTextStyle(textStyle);
+  const fontFamily = useBoardFont("text", textStyle?.fontFamily);
+  const resolved = resolveTextStyle({ ...textStyle, fontFamily });
   const updateStyle = (patch: TextStyleSpec) => {
     if (!disabled) onChange({ ...textStyle, ...patch });
   };

@@ -24,6 +24,7 @@ import { NotebookScrollAnchor } from "./NotebookScrollAnchor";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
 import { NotebookMarkdown, type NotebookMarkdownLocation } from "./NotebookMarkdown";
 import { PythonCellEditor } from "./PythonCellEditor";
+import type { NotebookSqlSource } from "./notebook-sql";
 import { sourceText, type NotebookWorkspace } from "./useJupyterNotebook";
 import type { JupyterCell } from "../../shared/jupyter";
 import { notebookCellId } from "../../shared/notebook-cells";
@@ -41,6 +42,7 @@ import "./notebook.css";
 
 export function NotebookPane({
   workspace,
+  sqlSource,
   active,
   documentKey,
   onRename,
@@ -50,6 +52,7 @@ export function NotebookPane({
   onSearchHandled,
 }: {
   workspace: NotebookWorkspace;
+  sqlSource?: NotebookSqlSource;
   active: boolean;
   documentKey?: string;
   onRename?: (trigger: HTMLButtonElement) => void;
@@ -130,6 +133,7 @@ export function NotebookPane({
           <NotebookCells
             key={connection.id + ":" + (documentKey ?? document.path)}
             workspace={workspace}
+            sqlSource={sqlSource}
             onHelp={openHelp}
             focusOnOpen={focusOnOpen}
             onOpenNotebook={onOpenNotebook}
@@ -164,6 +168,7 @@ export function NotebookPane({
 
 interface NotebookCellsProps {
   workspace: NotebookWorkspace;
+  sqlSource?: NotebookSqlSource;
   onHelp: () => void;
   focusOnOpen: boolean;
   onOpenNotebook?: (path: string, append?: boolean) => void;
@@ -208,6 +213,7 @@ interface CellActions {
 
 interface CellRowProps {
   cell: JupyterCell;
+  sqlSource?: NotebookSqlSource;
   index: number;
   cellId?: string;
   isSelected: boolean;
@@ -231,7 +237,7 @@ interface CellRowProps {
 const NotebookCellRow = memo(function NotebookCellRow({
   cell, index, cellId, isSelected, editing, showMarkdown, cellWork, queued, running, agentRun,
   sourceWritable, writable, runDisabled, markdownDisabled, kernelGeneration,
-  notebookName, markdownLocation, saveFromOutput, actions,
+  notebookName, markdownLocation, saveFromOutput, actions, sqlSource,
 }: CellRowProps) {
   const code = cell.cell_type === "code";
   const markdown = cell.cell_type === "markdown";
@@ -334,6 +340,7 @@ const NotebookCellRow = memo(function NotebookCellRow({
       {code ? (
         <PythonCellEditor
           value={source}
+          sqlSource={sqlSource}
           label={"Исходный текст ячейки " + (index + 1)}
           readOnly={!sourceWritable}
           onChange={(value) => actions.current.workspace.editCell(index, value)}
@@ -398,6 +405,7 @@ function visibleCellOutput(group: HTMLDivElement | null, index: number) {
 
 function NotebookCells({
   workspace,
+  sqlSource,
   onHelp,
   focusOnOpen,
   onOpenNotebook,
@@ -851,6 +859,7 @@ function NotebookCells({
           <NotebookCellRow
             key={keys[index]}
             cell={cell}
+            sqlSource={sqlSource}
             index={index}
             cellId={cellIds[index]}
             isSelected={isSelected}

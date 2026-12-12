@@ -157,6 +157,86 @@ describe("standalone text content", () => {
     expect(host.querySelector(textEditor)!.textContent).toBe(current.text);
   });
 
+  it("keeps a backward selection across the font popup, toggles inherited marks and resets only that selection", async () => {
+    await render();
+    await edit();
+    const editor = host.querySelector<HTMLElement>(textEditor)!;
+    await act(async () => {
+      document.getSelection()!.setBaseAndExtent(editor.firstChild!, 12, editor.firstChild!, 3);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    const button = (label: string) =>
+      document.querySelector<HTMLButtonElement>(`[role="toolbar"] button[aria-label="${label}"]`)!;
+    const family = button("Шрифт выделенного текста");
+    expect(family.textContent).toContain("Georgia");
+    await act(async () => {
+      family.focus();
+      family.click();
+    });
+    const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+      .find((item) => item.textContent?.trim() === "Marck Script")!;
+    await act(async () => option.click());
+    await vi.waitFor(() => expect(document.activeElement).toBe(family));
+    for (const label of ["Курсив", "Подчёркнутый", "Зачёркнутый"]) {
+      await act(async () => button(label).click());
+    }
+    expect(current.textRuns).toEqual([
+      { start: 3, end: 12, fontFamily: "marck", italic: false, underline: false, strikethrough: true },
+    ]);
+    expect(current.textStyle).toEqual(style);
+    expect(editor.parentElement!.style.textDecoration).toBe("none");
+    const spans = editor.querySelectorAll("span");
+    expect(spans[0].style.textDecoration).toBe("underline");
+    expect(spans[1].textContent).toBe("Заголовок");
+    expect(spans[1].style.fontFamily).toContain("Marck Script");
+    expect(spans[1].style.fontStyle).toBe("normal");
+    expect(spans[1].style.textDecoration).toBe("line-through");
+    expect(spans[2].style.textDecoration).toBe("underline");
+    await act(async () => {
+      editor.focus();
+      document.getSelection()!.setBaseAndExtent(spans[1].firstChild!, 3, spans[1].firstChild!, 6);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    await act(async () => button("Сбросить форматирование").click());
+    expect(current.textRuns?.map(({ start, end }) => [start, end])).toEqual([[3, 6], [9, 12]]);
+    expect(document.getSelection()!.toString()).toBe("оло");
+    expect(button("Сбросить форматирование").getAttribute("aria-disabled")).toBe("true");
+    await act(async () => editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    const preview = host.querySelector<HTMLElement>(".board-text-value")!;
+    expect(preview.textContent).toBe(current.text);
+    expect(preview.querySelectorAll("span")[1].style.textDecoration).toBe("line-through");
+  });
+
+  it("uses keyboard formatting on mixed runs without invoking browser or canvas shortcuts", async () => {
+    await render();
+    await edit();
+    const editor = host.querySelector<HTMLElement>(textEditor)!;
+    const select = async (all = false) => act(async () => {
+      const selection = document.getSelection()!;
+      if (all) selection.selectAllChildren(editor);
+      else selection.setBaseAndExtent(editor.firstChild!, 3, editor.firstChild!, 12);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    const key = async (code: string, shiftKey = false) => {
+      const event = new KeyboardEvent("keydown", { code, shiftKey, ctrlKey: true, cancelable: true, bubbles: true });
+      await act(async () => { editor.dispatchEvent(event); });
+      expect(event.defaultPrevented).toBe(true);
+    };
+    await select();
+    await key("KeyI");
+    await key("KeyU");
+    await key("KeyX", true);
+    expect(current.textRuns?.[0]).toMatchObject({ italic: false, underline: false, strikethrough: true });
+    await select(true);
+    expect(document.querySelector('[aria-label="Курсив"]')?.getAttribute("aria-pressed")).toBe("mixed");
+    await key("KeyI");
+    expect(current.textRuns?.every((run) => run.italic)).toBe(true);
+    await key("Backslash");
+    expect(current.textRuns).toBeUndefined();
+    expect(current.textStyle).toEqual(style);
+    expect(document.getSelection()!.toString()).toBe(current.text);
+  });
+
   it("preserves offsets when applying a color then pasting literal multiline text", async () => {
     await render();
     await edit();

@@ -349,6 +349,10 @@ export default function App() {
     ),
     [workspaceId],
   );
+  const notebookSqlSource = useMemo(() => {
+    const connection = connections.find(item => item.id === connectionId);
+    return connection && { connection, metadata };
+  }, [connections, connectionId, metadata]);
   const sourceViews = useMemo(
     () => new Map<string, ExplorerSourceView>(),
     [workspaceId],
@@ -1143,6 +1147,7 @@ export default function App() {
     return (
       <NotebookPane
         documentKey={key}
+        sqlSource={notebookSqlSource}
         workspace={workspace}
         active
         focusOnOpen={active && focusedPane === editorPanes[column]}

@@ -41,8 +41,8 @@ jobs:
             [[ "$run_id" =~ ^[0-9]+$ ]] || break
             if [[ "$status" == completed ]]; then
               if [[ "$conclusion" == success ]] && timeout 20s gh api "$api/runs/$run_id/artifacts?per_page=100" | jq -e \
-                '[.artifacts[] | select(.expired == false and (.name | startswith("native-"))) | .name] | sort ==
-                 ["native-darwin-arm64", "native-linux-arm64", "native-linux-x64"]' >/dev/null; then
+                '[.artifacts[] | select(.expired == false and (.name == "landing" or (.name | startswith("native-")))) | .name] | sort ==
+                 ["landing", "native-darwin-arm64", "native-linux-arm64", "native-linux-x64"]' >/dev/null; then
                 echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
                 echo "Reusing verified artifacts from $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id"
                 exit 0
@@ -97,3 +97,37 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node scripts/publish-release.mjs "$GITHUB_REF_NAME" .local/releases
+  pages:
+    needs: [source, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency: miracle-pages
+    permissions:
+      actions: read
+      contents: write
+      pages: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.source.outputs.run_id || github.run_id }}
+          name: landing
+          path: landing/dist
+      - name: Update the existing GitHub Pages branch for the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          api="repos/$GITHUB_REPOSITORY"
+          latest=$(gh api "$api/releases/latest" --jq .tag_name)
+          if [ "$latest" != "$GITHUB_REF_NAME" ]; then
+            echo "Keeping the site for the newer release $latest"
+            exit 0
+          fi
+          gh api "$api/pages" | jq -e '.build_type == "legacy" and .source.branch == "codex/gh-pages" and .source.path == "/"'
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          sh landing/publish.sh --built
+          # A branch push by GITHUB_TOKEN does not start a legacy Pages build.
+          gh api --method POST "$api/pages/builds"

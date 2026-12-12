@@ -21,5 +21,4 @@
 }
 .shape-picker-option[data-highlighted] {
   background: var(--board-raised);
-  box-shadow: inset 0 0 0 1px var(--board-accent);
 }

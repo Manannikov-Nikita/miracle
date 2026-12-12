@@ -1,8 +1,15 @@
-import { textStyleRunSchema, type TextStyleRun } from "./text-style.js";
+import {
+  textRunStyleKeys,
+  textStyleRunSchema,
+  type TextStyleRun,
+} from "./text-style.js";
 
 type TextRange = Pick<TextStyleRun, "start" | "end">;
 type TextRunStyle = Omit<TextStyleRun, keyof TextRange>;
-type TextRunPatch = { [K in keyof TextRunStyle]?: TextRunStyle[K] | null };
+/** null restores the block default. An explicit false overrides a true default. */
+export type TextRunPatch = {
+  [K in keyof TextRunStyle]?: TextRunStyle[K] | null;
+};
 
 export function isTextRunBoundary(text: string, offset: number): boolean {
   const before = text.charCodeAt(offset - 1);
@@ -20,29 +27,23 @@ function makeRun(
   end: number,
   style: TextRunPatch,
 ): TextStyleRun {
-  const { textColor, fontSize, bold } = style;
-  return {
-    start,
-    end,
-    ...(textColor != null && { textColor }),
-    ...(fontSize != null && { fontSize }),
-    ...(bold != null && { bold }),
-  };
+  const run: TextStyleRun = { start, end };
+  function copy<K extends keyof TextRunStyle>(key: K) {
+    const value = style[key];
+    if (value != null) run[key] = value;
+  }
+  textRunStyleKeys.forEach(copy);
+  return run;
 }
 
 function appendRun(runs: TextStyleRun[], run: TextStyleRun) {
-  const { start, end, textColor, fontSize, bold } = run;
-  if (
-    start >= end ||
-    (textColor === undefined && fontSize === undefined && bold === undefined)
-  )
+  const { start, end } = run;
+  if (start >= end || textRunStyleKeys.every((key) => run[key] === undefined))
     return;
   const previous = runs.at(-1);
   if (
     previous?.end === start &&
-    previous.textColor === textColor &&
-    previous.fontSize === fontSize &&
-    previous.bold === bold
+    textRunStyleKeys.every((key) => previous[key] === run[key])
   )
     previous.end = end;
   else runs.push(run);

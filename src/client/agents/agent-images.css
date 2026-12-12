@@ -53,9 +53,3 @@
   outline: 1px dashed var(--mint);
   outline-offset: -1px;
 }
-.agent-image-preview button:focus-visible,
-.agent-auto-approve:focus-visible,
-.agent-message-images a:focus-visible {
-  outline: 2px solid var(--mint);
-  outline-offset: -1px;
-}

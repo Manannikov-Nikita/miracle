@@ -10,6 +10,7 @@ import {
 import {
   BOARD_TEXT_LIMIT,
   resolveTextStyle,
+  textRunStyleKeys,
   type TextStyleRun,
   type TextStyleSpec,
 } from "../../shared/text-style";
@@ -18,52 +19,62 @@ import {
   isTextRunBoundary,
   textSegments,
   updateTextRuns,
+  type TextRunPatch,
 } from "../../shared/text-runs";
 import type { BoardArtifactEdit } from "../../shared/types";
 import { rgbToHex } from "../colors/color-values";
 import { fontFamilies } from "./text-fonts";
+import { useBoardFont } from "../font-preferences";
 import {
   editorOffset,
   readTextSelection,
   restoreTextSelection,
   type TextEditorSelection,
 } from "./text-editor-selection";
-import TextSelectionToolbar from "./TextSelectionToolbar";
+import TextSelectionToolbar, { selectionMarks } from "./TextSelectionToolbar";
 import "./text-block.css";
 
 const stopPropagation = (event: SyntheticEvent) => event.stopPropagation();
 type InlineStyle = Omit<TextStyleRun, "start" | "end">;
+const resetPatch: TextRunPatch = Object.fromEntries(
+  textRunStyleKeys.map((key) => [key, null]),
+);
 
-function runAppearance(run: InlineStyle): CSSProperties {
+function runAppearance(run: InlineStyle, underline: boolean): CSSProperties {
+  const lines = [
+    (run.underline ?? underline) && "underline",
+    run.strikethrough && "line-through",
+  ].filter(Boolean);
   return {
     color: run.textColor,
     fontSize: run.fontSize === undefined ? undefined : `${run.fontSize}px`,
+    fontFamily: run.fontFamily && fontFamilies[run.fontFamily],
     fontWeight: run.bold === undefined ? undefined : run.bold ? 700 : 400,
+    fontStyle:
+      run.italic === undefined ? undefined : run.italic ? "italic" : "normal",
+    textDecoration: lines.join(" ") || undefined,
   };
 }
 
 function styled(run: InlineStyle) {
-  return (
-    run.textColor !== undefined ||
-    run.fontSize !== undefined ||
-    run.bold !== undefined
-  );
+  return textRunStyleKeys.some((key) => run[key] !== undefined);
 }
 
 function renderEditor(
   editor: HTMLElement,
   segments: ReturnType<typeof textSegments>,
   endsInNewline: boolean,
+  underline: boolean,
 ) {
   // The browser owns this subtree while typing and composing. React never
   // reconciles the browser's transient text nodes or element wrappers.
   const owner = editor.ownerDocument;
   const contents = owner.createDocumentFragment();
   for (const segment of segments) {
-    if (styled(segment)) {
+    if (underline || styled(segment)) {
       const span = owner.createElement("span");
       span.textContent = segment.text;
-      Object.assign(span.style, runAppearance(segment));
+      Object.assign(span.style, runAppearance(segment, underline));
       contents.append(span);
     } else {
       contents.append(owner.createTextNode(segment.text));
@@ -102,7 +113,8 @@ export default function TextBlockContent({
   onFinishEditing?: () => void;
   onHistory?: (redo: boolean) => void;
 }) {
-  const spec = resolveTextStyle(textStyle);
+  const fontFamily = useBoardFont("text", textStyle?.fontFamily);
+  const spec = resolveTextStyle({ ...textStyle, fontFamily });
   const [editing, setEditing] = useState(false);
   const isEditing = editable && (editing || active);
   const root = useRef<HTMLDivElement>(null);
@@ -116,6 +128,9 @@ export default function TextBlockContent({
     () => textSegments(text, textRuns),
     [text, textRuns],
   );
+  // CSS cannot undo a decoration painted by a parent on just one child.
+  const inlineUnderline =
+    spec.underline && segments.some((run) => run.underline !== undefined);
 
   useLayoutEffect(() => {
     if (isEditing) editor.current?.focus({ preventScroll: true });
@@ -134,10 +149,10 @@ export default function TextBlockContent({
     const offsets = pendingSelection.current ??
       readTextSelection(input) ?? { start: text.length, end: text.length };
     pendingSelection.current = undefined;
-    renderEditor(input, segments, text.endsWith("\n"));
+    renderEditor(input, segments, text.endsWith("\n"), inlineUnderline);
     if (input.ownerDocument.activeElement === input)
       restoreTextSelection(input, offsets);
-  }, [isEditing, text, segments]);
+  }, [isEditing, text, segments, inlineUnderline]);
 
   function syncSelection() {
     const input = editor.current;
@@ -189,7 +204,7 @@ export default function TextBlockContent({
     }
   }
 
-  function applyStyle(patch: InlineStyle) {
+  function applyStyle(patch: TextRunPatch) {
     if (!editable || !selection) return;
     const nextRuns = applyTextRunStyle(
       text,
@@ -207,7 +222,7 @@ export default function TextBlockContent({
     if (next.length > BOARD_TEXT_LIMIT) {
       const input = editor.current;
       if (input) {
-        renderEditor(input, segments, text.endsWith("\n"));
+        renderEditor(input, segments, text.endsWith("\n"), inlineUnderline);
         if (range) restoreTextSelection(input, range);
       }
       return;
@@ -303,7 +318,7 @@ export default function TextBlockContent({
     fontFamily: fontFamilies[spec.fontFamily],
     fontWeight: spec.bold ? 700 : 400,
     fontStyle: spec.italic ? "italic" : "normal",
-    textDecoration: spec.underline ? "underline" : "none",
+    textDecoration: spec.underline && !inlineUnderline ? "underline" : "none",
     textAlign: spec.textAlign,
     justifyContent:
       spec.verticalAlign === "top"
@@ -317,13 +332,25 @@ export default function TextBlockContent({
         ({ start, end }) => start < selection.end && end > selection.start,
       )
     : [];
-  const selectedFontSize = selectedSegments[0]?.fontSize ?? spec.fontSize;
-  const selectedBold = selectedSegments[0]?.bold ?? spec.bold;
-  const bold = selectedSegments.every(
-    (segment) => (segment.bold ?? spec.bold) === selectedBold,
-  )
-    ? selectedBold
-    : undefined;
+  function common<K extends keyof InlineStyle>(
+    key: K,
+    base: Required<InlineStyle>[K],
+  ) {
+    const first = selectedSegments[0]?.[key] ?? base;
+    return selectedSegments.every((run) => (run[key] ?? base) === first)
+      ? first
+      : undefined;
+  }
+  const marks = {
+    bold: common("bold", spec.bold),
+    italic: common("italic", spec.italic),
+    underline: common("underline", spec.underline),
+    strikethrough: common("strikethrough", false),
+  };
+  const canReset = selectedSegments.some(styled);
+  function resetStyle() {
+    if (canReset) applyStyle(resetPatch);
+  }
 
   return (
     <div
@@ -339,7 +366,6 @@ export default function TextBlockContent({
       onKeyDownCapture={(event) => {
         const target = event.target as HTMLElement;
         if (
-          !onHistory ||
           event.nativeEvent.isComposing ||
           composing.current ||
           event.altKey ||
@@ -351,27 +377,46 @@ export default function TextBlockContent({
         const key = /^[a-z]$/i.test(event.key)
           ? `Key${event.key.toUpperCase()}`
           : event.code;
-        if (key === "KeyZ" || (event.ctrlKey && key === "KeyY")) {
+        if (
+          onHistory &&
+          (key === "KeyZ" || (event.ctrlKey && key === "KeyY"))
+        ) {
           event.preventDefault();
           event.stopPropagation();
           onHistory(key === "KeyY" || event.shiftKey);
+        } else if (selection) {
+          const shortcut =
+            (event.shiftKey ? "Shift+" : "") + key.replace(/^Key/, "");
+          const mark = selectionMarks.find(
+            (item) => item.key === shortcut,
+          )?.style;
+          if (mark || shortcut === "Backslash") {
+            event.preventDefault();
+            event.stopPropagation();
+            if (mark) applyStyle({ [mark]: marks[mark] !== true });
+            else resetStyle();
+          }
         }
       }}
       onBlur={(event) => {
         const next = event.relatedTarget;
-        const pickerId = toolbar.current
-          ?.querySelector(".miracle-color-trigger")
-          ?.getAttribute("aria-controls");
-        const picker =
-          pickerId &&
-          event.currentTarget.ownerDocument.getElementById(pickerId);
-        if (
-          !(next instanceof Node) ||
-          (!event.currentTarget.contains(next) &&
-            !toolbar.current?.contains(next) &&
-            !(picker && picker.contains(next)))
-        )
-          finishEditing();
+        if (next instanceof Node) {
+          if (
+            event.currentTarget.contains(next) ||
+            toolbar.current?.contains(next)
+          )
+            return;
+          // Both the font list and the color dialog render in a portal.
+          for (const trigger of toolbar.current?.querySelectorAll(
+            "[aria-controls]",
+          ) ?? []) {
+            const popup = trigger.ownerDocument.getElementById(
+              trigger.getAttribute("aria-controls")!,
+            );
+            if (popup?.contains(next)) return;
+          }
+        }
+        finishEditing();
       }}
     >
       {isEditing ? (
@@ -409,14 +454,6 @@ export default function TextBlockContent({
               toolbar.current
                 .querySelector<HTMLButtonElement>("button")
                 ?.focus();
-            } else if ((event.ctrlKey || event.metaKey) && !event.altKey) {
-              const key = /^[a-z]$/i.test(event.key)
-                ? `Key${event.key.toUpperCase()}`
-                : event.code;
-              if (key === "KeyB") {
-                event.preventDefault();
-                if (selection) applyStyle({ bold: bold !== true });
-              }
             }
           }}
           onKeyUp={(event) => {
@@ -443,8 +480,11 @@ export default function TextBlockContent({
       ) : (
         <div key="preview" className="board-text-value">
           {segments.map((segment) =>
-            styled(segment) ? (
-              <span style={runAppearance(segment)} key={segment.start}>
+            inlineUnderline || styled(segment) ? (
+              <span
+                style={runAppearance(segment, inlineUnderline)}
+                key={segment.start}
+              >
                 {segment.text}
               </span>
             ) : (
@@ -467,15 +507,11 @@ export default function TextBlockContent({
               textStyle?.textColor ??
               (computedTextColor(editor.current) || spec.textColor)
             }
-            fontSize={
-              selectedSegments.every(
-                (segment) =>
-                  (segment.fontSize ?? spec.fontSize) === selectedFontSize,
-              )
-                ? selectedFontSize
-                : undefined
-            }
-            bold={bold}
+            fontSize={common("fontSize", spec.fontSize)}
+            fontFamily={common("fontFamily", spec.fontFamily)}
+            marks={marks}
+            canReset={canReset}
+            onReset={resetStyle}
             onChange={applyStyle}
             onReturnToEditor={focusEditor}
             onFinish={() => finishEditing(true)}

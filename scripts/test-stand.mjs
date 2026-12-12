@@ -195,14 +195,22 @@ async function start() {
     profile = await dockerJupyterProfile(repo, credentials, services.sshPort);
   }
   signal.throwIfAborted();
+  // Advertise the ready stand to the invoking installation while keeping
+  // workspace data and agent trust isolated in the stand's own install root.
+  const { devInstanceRegistration } = await import(
+    "../src/server/runtime-instances.ts"
+  );
+  const registration = devInstanceRegistration();
   process.env.MIRACLE_INSTALL_ROOT = join(root, "install");
   const { buildApp } = await import("../src/server/app.ts");
   api = await buildApp({
     projectRoot: project,
     dataDir: workspace,
     appOrigin: origin,
+    instanceProbeKey: registration.key,
     serveStatic: false,
   });
+  api.addHook("onClose", registration.close);
   await api.listen({ host: "127.0.0.1", port: apiPort });
 
   const headers = { host: new URL(origin).host, origin };
@@ -273,6 +281,12 @@ async function start() {
     await request("DELETE", base);
   }
   signal.throwIfAborted();
+  await registration.publish({
+    projectRoot: project,
+    dataDir: workspace,
+    port: apiPort,
+    url: origin,
+  });
   state.phase = "ready";
   state.connectors = external.length === 2;
   await recordState();

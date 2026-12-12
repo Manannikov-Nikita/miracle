@@ -58,9 +58,7 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   color: inherit;
-  font:
-    12px/1.5 "JetBrains Mono",
-    monospace;
+  font: 12px/1.5 var(--font-mono, "JetBrains Mono", monospace);
 }
 .notebook-output-list pre[data-error] {
   color: var(--danger, #db776d);

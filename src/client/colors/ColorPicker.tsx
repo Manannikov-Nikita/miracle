@@ -1,14 +1,15 @@
 import * as Dialog from "@radix-ui/react-dialog";
-import { Check, Eyedropper, Plus, X } from "@phosphor-icons/react";
+import { CaretDown, Check, Eyedropper, Plus, X } from "@phosphor-icons/react";
 import {
   useEffect,
   useId,
   useLayoutEffect,
   useRef,
   useState,
-  type CSSProperties,
+  type RefObject,
 } from "react";
 import { ColorFields, ColorSurface } from "./ColorControls";
+import { ColorSwatches } from "./ColorSwatches";
 import {
   clamp,
   hexToRgb,
@@ -21,20 +22,6 @@ import {
 import { MAX_SAVED_COLORS, useSavedColors } from "./saved-colors";
 import "./color-picker.css";
 
-const BASE_COLORS = [
-  "#ffffff",
-  "#dbeafe",
-  "#dcfce7",
-  "#fef3c7",
-  "#fee2e2",
-  "#172033",
-  "#000000",
-  "#3b82f6",
-  "#22c55e",
-  "#f59e0b",
-  "#ef4444",
-  "#a78bfa",
-];
 type EyeDropperConstructor = new () => {
   open: (options?: { signal?: AbortSignal }) => Promise<{ sRGBHex: string }>;
 };
@@ -51,6 +38,8 @@ export type ColorPickerProps = {
   compact?: boolean;
   className?: string;
   addTrigger?: boolean;
+  paletteId?: string;
+  beside?: RefObject<HTMLElement | null>;
   confirmation?: {
     label: string;
     error?: string | null;
@@ -68,6 +57,8 @@ export default function ColorPicker({
   compact = false,
   className = "",
   addTrigger = false,
+  paletteId,
+  beside,
   confirmation,
 }: ColorPickerProps) {
   const [open, setOpen] = useState(false);
@@ -77,7 +68,7 @@ export default function ColorPicker({
   const [transparent, setTransparent] = useState(
     value === "transparent" && allowTransparent,
   );
-  const [position, setPosition] = useState<CSSProperties>({ left: 8, top: 8 });
+  const [expanded, setExpanded] = useState(false);
   const [eyeError, setEyeError] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
   const [fieldsValid, setFieldsValid] = useState(true);
@@ -132,20 +123,27 @@ export default function ColorPicker({
         y = viewport?.offsetTop ?? 0;
       const available = Math.max(0, height - 16);
       const panelHeight = Math.min(content.height, available);
+      // Pick a side by the available space, independent of the animated
+      // height. ResizeObserver runs before paint, so move the upper edge
+      // synchronously to keep the opposite edge fixed while growing upward.
       const below = anchor.bottom + 8;
-      const top =
-        below + panelHeight <= y + height - 8
-          ? below
-          : anchor.top - panelHeight - 8;
-      setPosition({
-        left: clamp(
-          anchor.left,
-          x + 8,
-          Math.max(x + 8, x + width - content.width - 8),
-        ),
-        top: clamp(top, y + 8, Math.max(y + 8, y + height - panelHeight - 8)),
-        maxHeight: available,
-      });
+      const above = anchor.top - 8;
+      const upwards = above - y > y + height - below;
+      let top = upwards ? above - panelHeight : below;
+      let left = anchor.left;
+      // Keep the text visible when the picker fits beside a floating toolbar.
+      const bar = beside?.current?.getBoundingClientRect();
+      if (bar) {
+        const after = bar.right + 8;
+        const before = bar.left - 8 - content.width;
+        if (after + content.width <= x + width - 8 || before >= x + 8) {
+          left = after + content.width <= x + width - 8 ? after : before;
+          top = upwards ? bar.bottom - panelHeight : bar.top;
+        }
+      }
+      panel.style.left = `${clamp(left, x + 8, Math.max(x + 8, x + width - content.width - 8))}px`;
+      panel.style.top = `${clamp(top, y + 8, Math.max(y + 8, y + height - panelHeight - 8))}px`;
+      panel.style.maxHeight = `${available}px`;
     };
     place();
     const observer =
@@ -162,7 +160,7 @@ export default function ColorPicker({
       window.visualViewport?.removeEventListener("resize", place);
       window.visualViewport?.removeEventListener("scroll", place);
     };
-  }, [open, panel]);
+  }, [open, panel, beside]);
 
   const changeHsv = (next: HSV) => {
     if (disabled) return false;
@@ -209,6 +207,7 @@ export default function ColorPicker({
       onOpenChange={(next) => {
         if (next && disabled) return;
         if (next) {
+          setExpanded(false);
           if (confirmation) {
             setHsv(rgbToHsv(hexToRgb(value) ?? { r: 255, g: 255, b: 255 }));
             setTransparent(value === "transparent" && allowTransparent);
@@ -261,7 +260,6 @@ export default function ColorPicker({
         <Dialog.Content
           ref={setPanel}
           className="miracle-color-picker nokey nodrag"
-          style={position}
           aria-describedby={undefined}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
@@ -293,48 +291,11 @@ export default function ColorPicker({
               </button>
             </Dialog.Close>
           </div>
-          <ColorSurface value={hsv} onChange={changeHsv} />
-          <div className="miracle-color-hue-row">
-            <span
-              className={`miracle-color-preview ${transparent ? "is-transparent" : ""}`}
-              aria-label={
-                transparent
-                  ? "Без заливки"
-                  : `Текущий цвет ${color.toUpperCase()}`
-              }
-              style={transparent ? undefined : { backgroundColor: color }}
-            />
-            <input
-              type="range"
-              className="miracle-color-hue"
-              aria-label="Оттенок"
-              min={0}
-              max={360}
-              step={1}
-              value={hsv.h}
-              aria-valuetext={`${Math.round(hsv.h)}°`}
-              onChange={(event) =>
-                changeHsv({ ...hsv, h: Number(event.target.value) })
-              }
-            />
-            {getEyeDropper() && (
-              <button
-                type="button"
-                className="miracle-color-icon"
-                aria-label="Пипетка"
-                title="Выбрать цвет с экрана"
-                disabled={picking}
-                onClick={() => void pickFromScreen()}
-              >
-                <Eyedropper size={17} />
-              </button>
-            )}
-          </div>
-          <ColorFields
-            color={color}
-            hue={hsv.h}
-            onChange={choose}
-            onValidityChange={confirmation ? setFieldsValid : undefined}
+          <ColorSwatches
+            current={transparent ? null : color}
+            select={choose}
+            saved={palette.colors}
+            paletteId={paletteId}
           />
           {allowTransparent && (
             <button
@@ -353,32 +314,35 @@ export default function ColorPicker({
               Без заливки{transparent && <Check size={14} />}
             </button>
           )}
-          <div className="miracle-color-palette-section">
-            <span className="miracle-color-section-label">Базовые цвета</span>
-            <div
-              className="miracle-color-swatches"
-              role="group"
-              aria-label="Базовые цвета"
-            >
-              {BASE_COLORS.map((hex) => (
-                <button
-                  type="button"
-                  key={hex}
-                  className="miracle-color-swatch"
-                  aria-label={`Базовый цвет ${hex.toUpperCase()}`}
-                  title={hex.toUpperCase()}
-                  aria-pressed={!transparent && color === hex}
-                  style={{ backgroundColor: hex }}
-                  onClick={() => choose(hex)}
+          <div className="miracle-color-custom">
+            <div className="miracle-color-current">
+              <button
+                type="button"
+                aria-label="Свой цвет"
+                className="miracle-color-disclosure"
+                aria-controls={id}
+                aria-describedby={`${id}-value`}
+                aria-expanded={expanded}
+                onClick={() => setExpanded(!expanded)}
+              >
+                <span
+                  className={`miracle-color-preview ${transparent ? "is-transparent" : ""}`}
+                  aria-label={
+                    transparent
+                      ? "Текущий цвет без заливки"
+                      : `Текущий цвет ${color.toUpperCase()}`
+                  }
+                  style={transparent ? undefined : { backgroundColor: color }}
                 />
-              ))}
-            </div>
-          </div>
-          <div className="miracle-color-palette-section">
-            <div className="miracle-color-saved-heading">
-              <span className="miracle-color-section-label">
-                Сохранённые цвета
-              </span>
+                Свой цвет
+                <span
+                  className="miracle-color-trigger-value"
+                  id={`${id}-value`}
+                >
+                  {transparent ? "Без заливки" : color.toUpperCase()}
+                </span>
+                <CaretDown size={14} aria-hidden="true" />
+              </button>
               <button
                 type="button"
                 className="miracle-color-icon"
@@ -404,30 +368,56 @@ export default function ColorPicker({
                 )}
               </button>
             </div>
-            {palette.colors.length ? (
-              <div
-                className="miracle-color-swatches"
-                role="group"
-                aria-label="Сохранённые цвета"
-              >
-                {palette.colors.map((saved) => (
-                  <button
-                    type="button"
-                    key={saved.id}
-                    className="miracle-color-swatch"
-                    aria-label={`${saved.name} · ${saved.color.toUpperCase()}`}
-                    title={`${saved.name} · ${saved.color.toUpperCase()}`}
-                    aria-pressed={
-                      !transparent && color === normalizeHex(saved.color)
-                    }
-                    style={{ backgroundColor: saved.color }}
-                    onClick={() => choose(saved.color)}
+            <div
+              className="miracle-color-more"
+              id={id}
+              aria-hidden={!expanded}
+              inert={!expanded}
+            >
+              <div>
+                <fieldset disabled={!expanded}>
+                  <ColorSurface
+                    active={expanded}
+                    value={hsv}
+                    onChange={changeHsv}
                   />
-                ))}
+                  <div className="miracle-color-hue-row">
+                    <input
+                      type="range"
+                      className="miracle-color-hue"
+                      aria-label="Оттенок"
+                      min={0}
+                      max={360}
+                      step={1}
+                      value={hsv.h}
+                      aria-valuetext={`${Math.round(hsv.h)}°`}
+                      onChange={(event) =>
+                        changeHsv({ ...hsv, h: Number(event.target.value) })
+                      }
+                    />
+                    {getEyeDropper() && (
+                      <button
+                        type="button"
+                        className="miracle-color-icon"
+                        aria-label="Пипетка"
+                        title="Выбрать цвет с экрана"
+                        disabled={picking}
+                        onClick={() => void pickFromScreen()}
+                      >
+                        <Eyedropper size={17} />
+                      </button>
+                    )}
+                  </div>
+                  <ColorFields
+                    active={expanded}
+                    color={color}
+                    hue={hsv.h}
+                    onChange={choose}
+                    onValidityChange={confirmation ? setFieldsValid : undefined}
+                  />
+                </fieldset>
               </div>
-            ) : (
-              <p className="miracle-color-empty">Сохраните цвет кнопкой +</p>
-            )}
+            </div>
           </div>
           {(confirmation?.error || palette.error || eyeError) && (
             <p className="miracle-color-error" role="alert">

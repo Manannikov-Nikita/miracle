@@ -125,10 +125,6 @@
   width: 100%;
   height: 100%;
 }
-.bk-cartesian svg:focus-visible {
-  outline: 1px solid var(--bk-muted);
-  outline-offset: -2px;
-}
 .bk-cartesian svg text {
   fill: var(--bk-muted);
   font-size: 10px;

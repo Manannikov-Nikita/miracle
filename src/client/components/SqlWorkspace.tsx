@@ -63,7 +63,6 @@ import DateBatchDialog from "./DateBatchDialog";
 import SqlDocumentFind from "./SqlDocumentFind";
 import SqlQueryExport from "./SqlQueryExport";
 import {
-  completionFont,
   completionFontSize,
   completionRowHeight,
 } from "../editor-completion-theme";
@@ -1631,7 +1630,6 @@ function SqlColumn({
                       overflowWidgetsDomNode: editorOverlays,
                       fixedOverflowWidgets: true,
                       fontSize: 13,
-                      fontFamily: completionFont,
                       lineHeight: 23,
                       minimap: { enabled: false },
                       scrollBeyondLastLine: false,

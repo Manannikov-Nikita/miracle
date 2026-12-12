@@ -29,9 +29,7 @@ export const edgePatchSchema = z.strictObject({
   targetHandle: edge.targetHandle.nullable(),
   bend: edge.bend
     .nullable()
-    .describe(
-      "Offset from the endpoint midpoint. Null restores automatic routing.",
-    ),
+    .describe("Offset from midpoint. Null resets routing."),
 });
 
 export const slidePatchSchema = presentationSlideSchema
@@ -119,11 +117,14 @@ const fields = z
   .add(edge.sourceHandle.unwrap(), { id: "handle" })
   .add(grid, {
     id: "grid",
-    description: "See presentation_guide section grid.",
+    description: "presentation_guide: grid",
   })
   .add(slide.backgroundGradient, { id: "gradient" })
   .add(node.position.shape.x, { id: "coord" })
   .add(node.position, { id: "position" })
+  .add(nodeData.shape.textStyle.unwrap().shape.fontFamily.unwrap(), {
+    id: "font",
+  })
   .add(editableData, { id: "nodeData" })
   .add(newNodeData, { $ref: "#/$defs/nodeData", required: ["kind", "title"] })
   .add(operations, { id: "operation" })
@@ -137,7 +138,7 @@ const fields = z
     })),
   })
   .add(nodeData.shape.chart, {
-    description: "Complete chart; see chart_guide section schema.",
+    description: "Complete chart. See chart_guide: schema.",
   })
   .add(edgePatchSchema.shape.bend, {
     description: edgePatchSchema.shape.bend.description,
@@ -158,10 +159,10 @@ export const boardPatchInputSchema = z.toJSONSchema(
     override: ({ jsonSchema: schema }) => {
       // Keep field constraints while omitting redundant JSON Schema keywords.
       if (
-        schema.type === "string" &&
-        (typeof schema.const === "string" ||
+        (schema.type === "string" || schema.type === "number") &&
+        (typeof schema.const === schema.type ||
           (Array.isArray(schema.enum) &&
-            schema.enum.every((value) => typeof value === "string")))
+            schema.enum.every((value) => typeof value === schema.type)))
       )
         delete schema.type;
       if (schema.properties && !Object.keys(schema.properties).length)

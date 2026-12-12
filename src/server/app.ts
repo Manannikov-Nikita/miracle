@@ -44,8 +44,10 @@ import {
 } from "./db.js";
 import { loadKey, SecretBox, verifyEncryptionKey } from "./secrets.js";
 import { resolveDataDir, resolvePort } from "./config.js";
+import { instanceProof } from "./runtime-instances.js";
 import { ProjectStore } from "./project-store.js";
 import { registerQueryExportSettings } from "./query-export-settings.js";
+import { cleanStorage, getStorageUsage } from "./storage-usage.js";
 import { getDefaultPresentationGrid, saveDefaultPresentationGrid } from "./presentation-grid-settings.js";
 import { ProjectDocuments } from "./project-documents.js";
 import { registerProjectRoutes } from "./project-routes.js";
@@ -113,6 +115,7 @@ export interface AppOptions {
   projectRoot?: string;
   instanceId?: string;
   runtimeOrigin?: () => string;
+  instanceProbeKey?: string;
   controlToken?: string;
   onShutdown?: () => void;
   encryptionKey?: Buffer;
@@ -214,6 +217,7 @@ export async function buildApp(
       runtimeOrigin: z
         .custom<() => string>((value) => typeof value === "function")
         .optional(),
+      instanceProbeKey: z.string().min(1).optional(),
       controlToken: z
         .string()
         .min(1)
@@ -484,6 +488,25 @@ export async function buildApp(
       return reply.code(201).send(editor);
     });
     registerQueryExportSettings(app, projectStore);
+    const metadataCache = createMetadataCache(db);
+    const storage = { store: projectStore, quotaBytes: limits.quotaBytes, tables: snapshotTables, metadata: metadataCache };
+    let storageScan: ReturnType<typeof getStorageUsage> | undefined;
+    app.get("/api/settings/storage", async (req) => {
+      need(req);
+      if (!storageScan) {
+        const scan = getStorageUsage(storage).finally(() => {
+          if (storageScan === scan) storageScan = undefined;
+        });
+        storageScan = scan;
+      }
+      return storageScan;
+    });
+    app.post("/api/settings/storage/cleanup", async (req, reply) => {
+      need(req);
+      storageScan = undefined;
+      cleanStorage(storage, req.body, live.size > 0);
+      return reply.code(204).send();
+    });
     app.get("/api/settings/presentation-grid", async (req) => {
       need(req);
       return getDefaultPresentationGrid(db);
@@ -497,7 +520,25 @@ export async function buildApp(
     const jupyter = registerJupyterRoutes(app, need, jupyterRuntime);
     registerJupyterProfiles(app, need, db, box, jupyterRuntime);
     registerProjectGitRoutes(app, projectStore, need);
-    app.get("/api/health", async () => ({ ok: true }));
+    app.get("/api/health", async (req, reply) => {
+      const nonce = req.headers["x-miracle-probe"];
+      if (
+        options.instanceProbeKey &&
+        typeof nonce === "string" &&
+        /^[a-f0-9]{32}$/.test(nonce)
+      )
+        reply.header(
+          "x-miracle-proof",
+          instanceProof(
+            options.instanceProbeKey,
+            nonce,
+            projectRoot,
+            dataDir,
+            new URL(currentOrigin()).origin,
+          ),
+        );
+      return { ok: true };
+    });
     app.get("/api/session", async (_req, reply) => {
       if (!browserSession || browserSession.expires <= Date.now()) {
         const token = randomBytes(32).toString("base64url");
@@ -724,7 +765,6 @@ export async function buildApp(
       reply.code(201);
       return connectionDto(r);
     });
-    const metadataCache = createMetadataCache(db);
     app.patch("/api/connections/:id", async (req) => {
       need(req);
       const id = uuid(req);

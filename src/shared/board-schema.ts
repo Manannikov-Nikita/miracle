@@ -152,6 +152,7 @@ export const chartSpecSchema = z.object({
   numberFormat: chartNumberFormat.optional(),
   sort: z.enum(["none", "asc", "desc"]).optional(),
 });
+const edgeHandle = z.enum(["top", "right", "bottom", "left"]);
 export const boardEdgeAppearanceSchema = z
   .object({
     path: z.enum(["smoothstep", "straight", "bezier"]).optional(),
@@ -160,7 +161,7 @@ export const boardEdgeAppearanceSchema = z
       .string()
       .regex(/^#[0-9a-f]{6}$/i)
       .optional(),
-    width: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
+    width: z.literal([1, 2, 3]).optional(),
     startArrow: z.boolean().optional(),
     endArrow: z.boolean().optional(),
   })
@@ -375,8 +376,8 @@ export const boardDocumentSchema = z
             sourcePoint: boardEdgePointSchema.optional(),
             targetPoint: boardEdgePointSchema.optional(),
             bend: boardEdgePointSchema.optional(),
-            sourceHandle: z.enum(["top", "right", "bottom", "left"]).optional(),
-            targetHandle: z.enum(["top", "right", "bottom", "left"]).optional(),
+            sourceHandle: edgeHandle.optional(),
+            targetHandle: edgeHandle.optional(),
             label: z.string().max(500).optional(),
             labelPosition: z.number().finite().min(0).max(1).optional(),
             appearance: boardEdgeAppearanceSchema.optional(),

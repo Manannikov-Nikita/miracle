@@ -932,7 +932,6 @@ export default function SqlTableColumnEditor({
                   wordBasedSuggestions: "off",
                   parameterHints: { enabled: false },
                   fontSize: anchored ? 13 : 14,
-                  fontFamily: '"JetBrains Mono", ui-monospace, monospace',
                   lineHeight: anchored ? 22 : 24,
                   minimap: { enabled: false },
                   automaticLayout: true,

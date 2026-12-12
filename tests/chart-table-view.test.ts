@@ -124,6 +124,136 @@ it("keeps a selected pivot metric when reopening a Markdown chart", async () => 
   await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Построить график"]')!.click());
   expect(onChange.mock.lastCall?.[0].chart.y).toEqual([metric.id]);
 });
+
+async function markdownEditor(view: "chart" | "table") {
+  vi.stubGlobal("ResizeObserver", class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  });
+  Object.defineProperty(HTMLElement.prototype, "scrollTo", {
+    configurable: true, value: vi.fn(),
+  });
+  onTestFinished(() => Reflect.deleteProperty(HTMLElement.prototype, "scrollTo"));
+  const block = { resultSetId: result.id, view, chart };
+  const onChange = vi.fn(), onSource = vi.fn();
+  const render = async (readOnly: boolean) => {
+    await act(async () => root.render(createElement(MarkdownResultBlock, {
+      block, readOnly, onChange, onSource,
+    })));
+  };
+  await render(false);
+  const open = async () => {
+    const trigger = host.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!;
+    expect(trigger.getAttribute("aria-label")).toBe(
+      view === "chart" ? "Настройки графика" : "Настройки таблицы",
+    );
+    await act(async () => trigger.click());
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.textContent).toContain("Редактор результата SQL");
+    expect(host.contains(dialog)).toBe(false);
+    const click = async (label: string) => {
+      const button = [...dialog.querySelectorAll("button")].find(
+        item => item.textContent?.trim() === label || item.getAttribute("aria-label") === label,
+      );
+      expect(button).toBeDefined();
+      await act(async () => button!.click());
+    };
+    return { trigger, dialog, click };
+  };
+  return { open, render, block, onChange, onSource };
+}
+
+it("previews both Markdown result modes and applies their settings in a single change", async () => {
+  const { open, onChange, block } = await markdownEditor("table");
+  const { dialog, click } = await open();
+  expect(dialog.querySelector('[aria-label="Параметры таблицы"]')).not.toBeNull();
+  await click("Вид");
+  const wrap = [...dialog.querySelectorAll("label")].find(
+    label => label.textContent?.includes("Переносить текст"),
+  )!.querySelector("input")!;
+  await act(async () => wrap.click());
+  expect(dialog.querySelector(".table-view-wrap")).not.toBeNull();
+  expect(host.querySelector(".table-view-wrap")).toBeNull();
+  await click("График");
+  expect(dialog.querySelector('[aria-label="Параметры графика"]')).not.toBeNull();
+  expect(dialog.querySelector(".bk-chart")).not.toBeNull();
+  const axis = () => dialog.querySelector<HTMLInputElement>('[aria-label="Показывать ось X"]')!;
+  await act(async () => axis().click());
+  await click("Таблица");
+  expect(dialog.querySelector(".table-view-wrap")).not.toBeNull();
+  await click("График");
+  expect(axis().checked).toBe(false);
+  expect(onChange).not.toHaveBeenCalled();
+  await click("Применить");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(onChange).toHaveBeenCalledExactlyOnceWith({
+    resultSetId: block.resultSetId, view: "chart",
+    table: expect.objectContaining({ wrap: true }),
+    chart: { ...chart, showXAxis: false },
+  });
+  expect(block).toEqual({ resultSetId: result.id, view: "table", chart });
+});
+
+it.each(["Отмена", "Закрыть", "Escape"])(
+  "discards a Markdown chart draft on %s and restores focus",
+  async action => {
+    const { open, onChange } = await markdownEditor("chart");
+    const { trigger, dialog, click } = await open();
+    await act(async () => dialog.querySelector<HTMLInputElement>('[aria-label="Показывать ось X"]')!.click());
+    if (action === "Escape") {
+      await act(async () => {
+        dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+    } else await click(action);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
+    const reopened = await open();
+    expect(reopened.dialog.querySelector<HTMLInputElement>('[aria-label="Показывать ось X"]')!.checked).toBe(true);
+    await reopened.click("Применить");
+    expect(onChange).not.toHaveBeenCalled();
+  },
+);
+
+it("prevents a malformed threshold from detaching the Markdown snapshot", async () => {
+  const { open, onChange } = await markdownEditor("table");
+  const { dialog, click } = await open();
+  await click("Порог");
+  const field = dialog.querySelector<HTMLInputElement>('[aria-label="Порог 1 · от"]')!;
+  const setThreshold = async (value: string) => {
+    await act(async () => {
+      field.focus();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => field.blur());
+  };
+  await setThreshold("1e-1001");
+  expect(dialog.querySelector('.modal-actions [role="alert"]')?.textContent).toContain("пороги");
+  await click("Применить");
+  expect(onChange).not.toHaveBeenCalled();
+  await setThreshold("100");
+  await click("Применить");
+  expect(onChange).toHaveBeenCalledOnce();
+});
+
+it("drops a Markdown draft when the document becomes read-only", async () => {
+  const { render, open, onChange, onSource } = await markdownEditor("chart");
+  const { click } = await open();
+  await click("Таблица");
+  await render(true);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(host.querySelector('[aria-haspopup="dialog"]')).toBeNull();
+  expect(host.querySelector('[aria-label="Редактировать Markdown блока"]')).toBeNull();
+  for (const label of ["Показать таблицу", "Построить график"]) {
+    expect(host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.disabled).toBe(true);
+  }
+  await render(false);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(onChange).not.toHaveBeenCalled();
+  expect(onSource).not.toHaveBeenCalled();
+});
+
 const pointValues = () =>
   [...host.querySelectorAll(".bk-value")].map((node) =>
     Number(node.textContent),

@@ -285,8 +285,6 @@
 }
 
 .saved-color-fields input:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: 1px;
   background: var(--bg);
 }
 

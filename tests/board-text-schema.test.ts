@@ -51,6 +51,10 @@ const textRun = {
   textColor: "#224466",
   bold: false,
   fontSize: 64,
+  fontFamily: "marck",
+  italic: false,
+  underline: false,
+  strikethrough: true,
 };
 const textRunDocument = (...textRuns: unknown[]) => {
   const document = textDocument();
@@ -105,6 +109,7 @@ describe("standalone text blocks", () => {
     { bold: 1 },
     { italic: "true" },
     { underline: null },
+    { strikethrough: true },
     { textAlign: "justify" },
     { verticalAlign: "center" },
     { css: "position:fixed" },
@@ -127,13 +132,28 @@ describe("standalone text blocks", () => {
     [{ start: 0, end: 24, bold: true }],
     [{ start: 0, end: 1, fontSize: 200 }],
     [{ start: 0, end: 1, textColor: "red" }],
-    [{ start: 0, end: 1, fontFamily: "serif" }],
+    [{ start: 0, end: 1, fontFamily: "unsupported" }],
+    [{ start: 0, end: 1, italic: "false" }],
+    [{ start: 0, end: 1, underline: null }],
+    [{ start: 0, end: 1, strikethrough: 1 }],
+    [{ start: 0, end: 1, textAlign: "left" }],
+    [{ start: 0, end: 1, verticalAlign: "top" }],
     [{ start: 0, end: 1 }],
     [textRun, { start: 7, end: 10, bold: true }],
   ])("rejects invalid text run ranges or overrides (%j)", (...runs) => {
     expect(
       boardDocumentSchema.safeParse(textRunDocument(...runs)).success,
     ).toBe(false);
+  });
+
+  it("accepts a single inline property, including explicit false", () => {
+    const document = textRunDocument(
+      { start: 0, end: 1, fontFamily: "serif" },
+      { start: 1, end: 2, italic: false },
+      { start: 2, end: 3, underline: false },
+      { start: 3, end: 4, strikethrough: false },
+    );
+    expect(boardDocumentSchema.parse(document)).toEqual(document);
   });
 
   it("rejects a run boundary inside a surrogate pair", () => {
@@ -214,7 +234,7 @@ describe("text block persistence and copy", () => {
     },
   );
 
-  it.each(["humanist", "display"])(
+  it.each(["humanist", "display", "caveat", "marck", "pressStart", "rubikPixels"])(
     "persists local Cyrillic font %s",
     (fontFamily) => {
       const created = operations.createBoard({

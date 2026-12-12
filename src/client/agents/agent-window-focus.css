@@ -1,4 +1,5 @@
 [data-agent-highlight]:not(.jupyter-cell) {
+  border-radius: var(--block-radius) !important;
   outline: 3px solid var(--accent, #6acaa1) !important;
   outline-offset: -3px;
 }
