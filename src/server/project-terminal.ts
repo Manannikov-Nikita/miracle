@@ -2,14 +2,17 @@ import { randomBytes } from "node:crypto";
 import { writeSync } from "node:fs";
 import { createRequire } from "node:module";
 import { userInfo } from "node:os";
-import { isAbsolute } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { isIP } from "node:net";
 import type { FastifyInstance } from "fastify";
 import type { IPty } from "node-pty";
 import {
   terminalProtocol,
   terminalPasteLimit,
+  type TerminalCompletionRequest,
+  type TerminalCompletionResult,
 } from "../shared/project-terminal.js";
+import { createTerminalCandidates } from "./terminal-candidates.js";
 import { WebSocket, WebSocketServer } from "ws";
 import { z } from "zod";
 
@@ -20,6 +23,13 @@ const size = z.object({
 const control = z.discriminatedUnion("type", [
   size.extend({ type: z.literal("resize") }),
   z.object({ type: z.literal("ack"), bytes: z.int().positive() }),
+  z.object({ type: z.literal("prompt"), data: z.string().max(65536) }),
+  z.object({
+    type: z.literal("complete"),
+    id: z.int().positive(),
+    kind: z.enum(["command", "directory"]),
+    prefix: z.string().max(4096),
+  }),
 ]);
 const require = createRequire(import.meta.url);
 const maxOutstanding = 256 * 1024;
@@ -87,12 +97,74 @@ function boundedPtyInput(pty: UnixPty, socket: WebSocket) {
   };
 }
 
+// Keep at most one lookup running and one pending per terminal, even when
+// a slow PATH entry or a mounted directory stalls a read.
+function completions(socket: WebSocket, shell: string, promptId: string) {
+  const candidates = createTerminalCandidates();
+  let context: { cwd: string; home: string; path: string } | undefined;
+  let queued: TerminalCompletionRequest | undefined;
+  let busy = false;
+  async function lookup() {
+    if (busy) return;
+    busy = true;
+    try {
+      while (queued && context && socket.readyState === WebSocket.OPEN) {
+        const prompt = context;
+        const request = queued;
+        queued = undefined;
+        const names = await candidates({ ...prompt, ...request, shell }).catch(
+          () => [],
+        );
+        if (
+          prompt === context &&
+          !queued &&
+          socket.readyState === WebSocket.OPEN
+        ) {
+          socket.send(
+            JSON.stringify({
+              type: "completions",
+              id: request.id,
+              candidates: names,
+            } satisfies TerminalCompletionResult),
+          );
+        }
+      }
+    } finally {
+      busy = false;
+    }
+  }
+  return (
+    message: TerminalCompletionRequest | { type: "prompt"; data: string },
+  ) => {
+    if (message.type === "prompt") {
+      queued = context = undefined;
+      const [id, cwd, home, path, extra] = message.data
+        .split(";")
+        .map((value) => value.replaceAll("%3B", ";").replaceAll("%25", "%"));
+      if (
+        id === promptId &&
+        path !== undefined &&
+        extra === undefined &&
+        isAbsolute(cwd) &&
+        !/\p{Cc}/u.test(message.data)
+      ) {
+        context = { cwd, home, path };
+      }
+    } else if (context) {
+      queued = message;
+      void lookup();
+    }
+  };
+}
+
 function attachShell(
   socket: WebSocket,
   cwd: string,
   dimensions: z.infer<typeof size>,
+  promptId: string,
 ) {
   let pty: UnixPty;
+  let complete: ReturnType<typeof completions> | undefined;
   try {
     const env: NodeJS.ProcessEnv = {
       ...process.env,
@@ -114,8 +186,21 @@ function attachShell(
       env.SHELL && isAbsolute(env.SHELL)
         ? env.SHELL
         : userInfo().shell || "/bin/sh";
+    const args: string[] = [];
+    const name = basename(shell);
+    if (name === "zsh" || name === "bash") {
+      const scripts = join(import.meta.dirname, "terminal-shell");
+      env.MIRACLE_PROMPT_ID = promptId;
+      if (name === "zsh") {
+        if (env.ZDOTDIR !== undefined) env.MIRACLE_ZDOTDIR = env.ZDOTDIR;
+        env.ZDOTDIR = scripts;
+      } else {
+        args.push("--rcfile", join(scripts, "bashrc"));
+      }
+      complete = completions(socket, shell, promptId);
+    }
     const { spawn } = require("node-pty") as typeof import("node-pty");
-    pty = spawn(shell, [], {
+    pty = spawn(shell, args, {
       ...dimensions,
       cwd,
       env,
@@ -155,13 +240,15 @@ function attachShell(
       const message = control.parse(JSON.parse(data.toString()));
       if (message.type === "resize") {
         pty.resize(message.cols, message.rows);
-      } else {
+      } else if (message.type === "ack") {
         if (message.bytes > pending) throw new Error("Invalid acknowledgement");
         pending -= message.bytes;
         if (paused && pending < maxOutstanding / 2) {
           paused = false;
           pty.resume();
         }
+      } else {
+        complete?.(message);
       }
     } catch {
       socket.close(1008, "input");
@@ -192,7 +279,12 @@ export function registerProjectTerminal(
 ) {
   const tickets = new Map<
     string,
-    { sessionId: string; expires: number; dimensions: z.infer<typeof size> }
+    {
+      sessionId: string;
+      expires: number;
+      dimensions: z.infer<typeof size>;
+      promptId: string;
+    }
   >();
   const sockets = new WebSocketServer({
     noServer: true,
@@ -219,12 +311,14 @@ export function registerProjectTerminal(
         .code(429)
         .send({ error: "Открыто слишком много терминалов" });
     const token = randomBytes(32).toString("base64url");
+    const promptId = randomBytes(16).toString("hex");
     tickets.set(token, {
       sessionId: req.sessionId,
       expires: now + 15_000,
       dimensions,
+      promptId,
     });
-    return reply.code(201).send({ token });
+    return reply.code(201).send({ token, promptId });
   });
   app.server.on("upgrade", (req, socket, head) => {
     if (req.url !== "/api/terminal/socket") {
@@ -260,7 +354,7 @@ export function registerProjectTerminal(
       );
       expiry.unref();
       client.once("close", () => clearTimeout(expiry));
-      attachShell(client, projectRoot, ticket.dimensions);
+      attachShell(client, projectRoot, ticket.dimensions, ticket.promptId);
     });
   });
   app.addHook("preClose", async () => {

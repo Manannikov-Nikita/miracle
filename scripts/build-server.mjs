@@ -1,4 +1,4 @@
-import { rm } from "node:fs/promises";
+import { cp, rm } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 const root = resolve(import.meta.dirname, "..");
@@ -12,3 +12,9 @@ execFileSync(
   ],
   { cwd: root, stdio: "inherit" },
 );
+for (const name of [".zshenv", "bashrc", "prompt.sh"]) {
+  await cp(
+    resolve(root, "src/server/terminal-shell", name),
+    resolve(root, "dist/server/server/terminal-shell", name),
+  );
+}

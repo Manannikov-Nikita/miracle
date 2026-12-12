@@ -1,9 +1,11 @@
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -95,6 +97,68 @@ it("starts a project shell in its own PTY, accepts resize and reports its exit c
   expect(output).toContain(project);
   expect(output).toContain("31 99");
 });
+
+it.each(["/bin/bash", "/bin/zsh"].filter((shell) => existsSync(shell)))(
+  "completes commands from %s startup files and directories after cd",
+  async (shell) => {
+    const home = join(project, "test home;%");
+    const dot = join(home, "zsh");
+    mkdirSync(dot, { recursive: true });
+    mkdirSync(join(home, "bin"));
+    mkdirSync(join(project, "reports;%3B", "sales data"), { recursive: true });
+    vi.stubEnv("SHELL", shell);
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("ZDOTDIR", dot);
+    vi.stubEnv("HISTFILE", join(home, "history"));
+    vi.stubEnv("PROMPT_COMMAND", "");
+    vi.stubEnv("CDPATH", "");
+    // The user's .zshenv may change where the interactive .zshrc is found.
+    writeFileSync(join(dot, ".zshenv"), 'ZDOTDIR="$HOME"\n');
+    const rc = shell.endsWith("zsh") ? ".zshrc" : ".bashrc";
+    writeFileSync(
+      join(home, rc),
+      // macOS derives HISTFILE from ZDOTDIR before the user's .zshrc.
+      '[[ "$HISTFILE" != */terminal-shell/* ]] && export PATH="$HOME/bin"\n',
+    );
+    writeFileSync(join(home, "bin", "fixture-tool"), "", { mode: 0o700 });
+
+    const { token, promptId } = (await ticket()).json();
+    const socket = connect(token);
+    let output = "";
+    const replies: unknown[] = [];
+    socket.on("message", (chunk, binary) => {
+      if (binary) output += chunk.toString();
+      else replies.push(JSON.parse(chunk.toString()));
+    });
+    await once(socket, "open");
+    async function complete(
+      id: number,
+      kind: "command" | "directory",
+      prefix: string,
+      expected: string,
+    ) {
+      // The OSC can span PTY frames. Echo its payload just as xterm does.
+      const marker = /\x1b\]6973;([^\x07]+)\x07/;
+      await vi.waitFor(() => expect(output).toMatch(marker));
+      const data = output.match(marker)![1];
+      expect(data.split(";")[0]).toBe(promptId);
+      output = "";
+      socket.send(JSON.stringify({ type: "prompt", data }));
+      socket.send(JSON.stringify({ type: "complete", id, kind, prefix }));
+      await vi.waitFor(() =>
+        expect(replies[id - 1]).toEqual({
+          type: "completions",
+          id,
+          candidates: [expected],
+        }),
+      );
+    }
+
+    await complete(1, "command", "fixture-", "fixture-tool");
+    socket.send(Buffer.from("cd 'reports;%3B'\r"));
+    await complete(2, "directory", "sal", "sales data/");
+  },
+);
 
 it("reaps a running foreground job and shell when their browser tab closes", async () => {
   const issued = await ticket();
