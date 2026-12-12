@@ -352,6 +352,18 @@ export default function BoardEdgeView(props: EdgeProps<BoardFlowEdge>) {
             pointerEvents="none"
           />
         )}
+        {data.work?.target.kind === "board-edge" && (
+          <path
+            className="board-edge-agent-glow"
+            d={path}
+            fill="none"
+            stroke={workColor ?? "var(--agent-glow)"}
+            strokeWidth={appearance.width + 4}
+            strokeLinecap="round"
+            pointerEvents="none"
+            aria-hidden="true"
+          />
+        )}
         {props.selected && (
           <path
             className="board-edge-selection"

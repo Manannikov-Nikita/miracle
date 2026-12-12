@@ -163,6 +163,28 @@ it("keeps slide contents readable without card controls or keyboard tab stops", 
   expect(article.style.getPropertyValue("--board-text")).toBe("#eeeff0");
 });
 
+it("marks a claimed slide without moving selection or painting the slide contents", async () => {
+  const claim = (boardId: string, id: string) => ({
+    target: { kind: "board-slide" as const, boardId, id },
+    chatId: "chat",
+    turnId: "turn",
+    startedAt: "now",
+  });
+  await render(initialDocument, vi.fn(), {
+    agentLocks: [claim("other", "first"), claim("deck", "second")],
+  });
+  await setVisible("План", true);
+  expect(thumbnail("Итоги").getAttribute("aria-current")).toBe("true");
+  expect(thumbnail("Итоги").matches(".agent-work-active")).toBe(false);
+  expect(thumbnail("План").matches(".agent-work-active")).toBe(true);
+  expect(
+    host.querySelector(".presentation-thumbnail-frame .agent-work-active"),
+  ).toBeNull();
+  expect(onSelect).not.toHaveBeenCalled();
+  await render();
+  expect(host.querySelector(".agent-work-active")).toBeNull();
+});
+
 it("renders slide content only while its thumbnail is visible, including live edits", async () => {
   await render();
   expect(previewTexts()).toEqual([]);

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
+import { textStyleSchema, textStyleRunSchema } from "../src/shared/text-style";
 import type { ActiveAgent } from "../src/server/agents/manager.js";
 import {
   queryReceipt,
@@ -46,6 +47,20 @@ describe("MCP diagnostics", () => {
     expect(diagnostic.error).toContain("maximum 5");
     expect(diagnostic.error).toContain("offset: expected number");
     expect(diagnostic.error).not.toContain("USER_INPUT_SHOULD_STAY_PRIVATE");
+  });
+
+  it("shows allowed text fields without reflecting unknown keys", () => {
+    const result = z
+      .object({ textStyle: textStyleSchema, textRuns: z.array(textStyleRunSchema) })
+      .safeParse({
+        textStyle: { PRIVATE_STYLE: 1 },
+        textRuns: [{ start: 0, end: 3, bold: true, PRIVATE_RUN: true }],
+      });
+    if (result.success) throw Error("Expected invalid text style");
+    const diagnostic = toolDiagnostic(owner(), result.error, "board_patch");
+    expect(diagnostic.error).toContain("fontFamily");
+    expect(diagnostic.error).toContain("start, end");
+    expect(diagnostic.error).not.toContain("PRIVATE");
   });
 
   it("gives board agents the valid operation choices and hides authored record keys", () => {

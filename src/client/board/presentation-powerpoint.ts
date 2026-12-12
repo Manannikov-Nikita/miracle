@@ -33,6 +33,7 @@ import { hexToRgb, rgbToHex } from "../colors/color-values";
 import {
   evaluatedVisualTableLayout,
   savedBoardSqlTable,
+  selectedTableLayout,
   visualTableResultColumns,
 } from "./board-sql-table";
 import {
@@ -43,7 +44,7 @@ import {
 import { edgeAppearance, edgeGeometry } from "./edge-appearance";
 import { directionToward } from "./edge-geometry";
 import { presentationColors } from "./presentation-colors";
-import { tableTextHeight } from "./table-appearance";
+import { tableInk, tableTextHeight } from "./table-appearance";
 import {
   acquireTableSnapshot,
   acquireVisualTableSnapshot,
@@ -364,7 +365,7 @@ async function addDataset(
         "/api/result-sets/" + encodeURIComponent(data.resultSetId),
       )
     : undefined;
-  const grid = savedBoardSqlTable(data, result);
+  const grid = savedBoardSqlTable(data, result, data.kind === "result");
   if (!grid && !result) throw new Error("Нет данных таблицы.");
   const read = grid
     ? acquireVisualTableSnapshot(grid)
@@ -380,7 +381,9 @@ async function addDataset(
           result?.columns,
           data.visibleColumns,
         )
-      : data.table,
+      : (data.view ?? "table") === "table" && data.visibleColumns
+        ? selectedTableLayout(result!.columns, data.table, data.visibleColumns)
+        : data.table,
     data.visibleColumns,
   );
   if (data.view === "chart") {
@@ -467,7 +470,8 @@ async function addDataset(
   }
   const appearance = data.table?.appearance;
   const colors = appearance ? presentationColors(surface) : undefined;
-  const rowColor = appearance?.rowColor ?? colors?.text ?? "#182033";
+  const ink = tableInk(appearance);
+  const rowColor = ink.row ?? colors?.text ?? "#182033";
   const rowBackground = appearance?.rowBackground ?? surface;
   const headerBackground = appearance
     ? (appearance.headerBackground ?? surface)
@@ -484,7 +488,7 @@ async function addDataset(
       align: appearance?.headerAlign,
       bold: true,
       fill: { color: hex(headerBackground) },
-      color: hex(appearance?.headerColor ?? colors?.muted ?? "#182033"),
+      color: hex(ink.header ?? colors?.muted ?? "#182033"),
     },
   }));
   // A board table scrolls within its card. Export the rows visible at the initial scroll position.
@@ -506,6 +510,7 @@ async function addDataset(
         .text,
       options: {
         ...rowFont,
+        ...(index % 2 === 1 && ink.alternate && { color: hex(ink.alternate) }),
         align: table.columns[i].options.align ?? appearance?.rowAlign,
         fill: appearance ? { color: hex(fill) } : undefined,
       },

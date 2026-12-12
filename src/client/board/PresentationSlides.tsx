@@ -31,6 +31,7 @@ import {
 } from "../../shared/presentation";
 import type { AgentEntityWork } from "../../shared/agent-work";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
+import { slideWork } from "./agent-work";
 import { PresentationGridSettings } from "./PresentationGrid";
 import PresentationThumbnail from "./PresentationThumbnail";
 import ColorPicker from "../colors/ColorPicker";
@@ -103,7 +104,7 @@ interface Props {
   metadataEditable: boolean;
   deletionEditable: boolean;
   presentationActions?: ReactNode;
-  work?: AgentEntityWork;
+  agentLocks?: AgentEntityWork[];
   onSelect(id: string): void;
   onAdd(): void;
   onDuplicate(id: string): void;
@@ -133,7 +134,7 @@ export default function PresentationSlides({
   metadataEditable,
   deletionEditable,
   presentationActions,
-  work,
+  agentLocks = [],
   onSelect,
   onAdd,
   onDuplicate,
@@ -387,9 +388,16 @@ export default function PresentationSlides({
 
   return (
     <nav className="presentation-slides" aria-label="Слайды презентации">
-      <div className="presentation-slide-tools" role="group" aria-label="Команды презентации">
+      <div
+        className="presentation-slide-tools"
+        role="group"
+        aria-label="Команды презентации"
+      >
         {presentationActions}
-        <AgentWorkIndicator work={work} compact />
+        <AgentWorkIndicator
+          work={slideWork(agentLocks, boardId, selected.id)}
+          compact
+        />
         <PresentationGridSettings
           key={selected.id}
           grid={selected.grid}
@@ -475,7 +483,7 @@ export default function PresentationSlides({
               >
                 <button
                   type="button"
-                  className="presentation-slide-thumbnail"
+                  className={`presentation-slide-thumbnail${slideWork(agentLocks, boardId, slide.id) ? " agent-work-active" : ""}`}
                   aria-current={slide.id === selected.id ? "true" : undefined}
                   title={
                     slide.skipped

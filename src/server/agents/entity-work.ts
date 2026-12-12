@@ -20,6 +20,11 @@ import {
 } from "../../shared/agent-work.js";
 import type { BoardDocument } from "../../shared/types.js";
 
+const boardPart = z.strictObject({
+  kind: z.enum(["board-node", "board-edge", "board-slide"]),
+  boardId: z.uuid(),
+  id: z.string().min(1).max(200),
+});
 const targetSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("notebook"),
@@ -38,13 +43,7 @@ const targetSchema = z.discriminatedUnion("kind", [
   z
     .object({ kind: z.literal("file"), id: z.string().min(1).max(4096) })
     .strict(),
-  z
-    .object({
-      kind: z.enum(["board-node", "board-edge", "board-slide"]),
-      boardId: z.uuid(),
-      id: z.string().min(1).max(200),
-    })
-    .strict(),
+  boardPart,
 ]);
 export const entityWorkInput = z
   .object({
@@ -57,6 +56,12 @@ export const entityWorkInput = z
       ),
   })
   .strict();
+export const boardWorkInput = entityWorkInput.extend({
+  entities: z.array(z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("board"), id: z.uuid() }),
+    boardPart,
+  ])).min(1).max(100),
+});
 export interface AgentWorkActor {
   turnId: string;
   chatId: string;
@@ -65,7 +70,12 @@ export interface AgentWorkActor {
 }
 export type BoardWorkerScope = Readonly<
   AgentWorkWorker & {
-    boardId: string;
+    boardId?: string;
+    proposalOnly?: boolean;
+    review?: Readonly<
+      | { kind: "result" | "board"; id: string }
+      | { kind: "notebook"; connectionId: string; path: string }
+    >;
     nodeIds: readonly string[];
     edgeIds: readonly string[];
   }
@@ -223,6 +233,7 @@ export class EntityWork {
       worker &&
       targets.some(
         (target) =>
+          !!worker.review ||
           !("boardId" in target) ||
           target.boardId !== worker.boardId ||
           !(

@@ -190,6 +190,8 @@ export interface AgentCellExecutionState {
   mutationId: string;
   cellIndex?: number;
   cellId?: string;
+  completedCodeCells?: number;
+  totalCodeCells?: number;
   status: "queued" | "running";
   phase: "preparing" | "waiting" | "connecting" | "executing" | "saving";
   startedAt: number;

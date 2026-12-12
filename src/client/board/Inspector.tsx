@@ -16,6 +16,7 @@ import {
 import TableSettings, { type TableSettingsTarget } from "./TableSettings";
 import {
   resolveBoardSqlTable,
+  selectedTableLayout,
   visualTableResultColumns,
   visualTableLayout,
   applyVisualTableLayout,
@@ -128,8 +129,10 @@ export default function Inspector({
     : source?.columns;
   const layout = grid
     ? visualTableLayout(grid, table, source?.columns, node.data.visibleColumns)
-    : (table ??
-      (columns && createTableSpec(columns, node.data.visibleColumns)));
+    : tableView && columns
+      ? selectedTableLayout(columns, table, node.data.visibleColumns)
+      : (table ??
+        (columns && createTableSpec(columns, node.data.visibleColumns)));
   const [layoutError, setLayoutError] = useState<{
     id: string;
     message: string;
@@ -138,6 +141,28 @@ export default function Inspector({
     if (!editable || checkingGrid || !layout) return;
     setLayoutError(undefined);
     if (!grid) {
+      // Do not materialize the legacy selection when changing unrelated fields.
+      if (table && layout !== table) {
+        if (next.columns === layout.columns) {
+          next = { ...next, columns: table.columns };
+        } else if (next.columns) {
+          // A per-column change also copies the visibility inferred for other
+          // columns. Persist only explicit choices, including hidden: false.
+          const columns = { ...next.columns };
+          for (const [id, options] of Object.entries(columns)) {
+            if (
+              !options.hidden ||
+              !layout.columns?.[id]?.hidden ||
+              table.columns?.[id]?.hidden !== undefined
+            ) continue;
+            const { hidden, ...rest } = options;
+            if (Object.keys(rest).length) columns[id] = rest;
+            else delete columns[id];
+          }
+          next = { ...next, columns };
+        }
+        if (next.order === layout.order) next = { ...next, order: table.order };
+      }
       change({ ...node, data: { ...node.data, table: next } });
       return;
     }

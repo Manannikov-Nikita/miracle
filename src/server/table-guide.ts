@@ -1,0 +1,151 @@
+import { tableSpecSchema } from "../shared/table-schema.js";
+import {
+  VISUAL_TABLE_LIMITS,
+  visualTableSpecSchema,
+} from "../shared/visual-table.js";
+import {
+  visualTableAggregateFunctions,
+  visualTableScalarFunctions,
+} from "../shared/visual-table-formula.js";
+import { tableSourceSchema } from "../shared/tableModel.js";
+import { toolInputSchema } from "./agents/tool-schema.js";
+
+const columns = [
+  { id: "region", name: "Region", type: "String" },
+  { id: "orders", name: "Orders", type: "Decimal" },
+  { id: "visits", name: "Visits", type: "Decimal" },
+  { id: "rate", name: "Conversion", type: "Decimal" },
+];
+const example = {
+  id: "conversion",
+  type: "artifact",
+  position: { x: 80, y: 120 },
+  width: 640,
+  height: 180,
+  data: {
+    kind: "table",
+    title: "",
+    view: "table",
+    tableFillHeight: true,
+    visualTable: {
+      version: 1,
+      columns: [
+        { id: "region", name: "Region", type: "text" },
+        { id: "orders", name: "Orders", type: "number", summary: "sum" },
+        { id: "visits", name: "Visits", type: "number" },
+        {
+          id: "rate",
+          name: "Conversion",
+          type: "number",
+          formula: '"Orders" / nullif("Visits", 0)',
+        },
+      ],
+      edits: [],
+      rows: [
+        { id: "r1", values: { region: "North", orders: 120, visits: 1000 } },
+        { id: "r2", values: { region: "South", orders: 50, visits: 500 } },
+      ],
+    },
+    table: {
+      version: 1,
+      sourceSchema: tableSourceSchema(columns),
+      columns: { rate: { format: "percent", decimals: 1, display: "bar" } },
+      appearance: { headerAlign: "left", striped: true, verticalLines: false },
+    },
+  },
+};
+
+export const tableGuide = {
+  workflow: [
+    "Locate a card with read_board_scene. Claim exact targets before editing. Prefer board_table_patch for focused table edits. It preserves rows and unrelated settings, validates formulas and requires no full table read. See section edit.",
+    "Use preview_board_table({id,nodeId}) for projected IDs, raw values, total, partial and chart binding warnings. Use format:'display' for formatted table text. For wide layouts concatenate sourceSchema fragments with format:'schema', revision and nextOffset. Use columnOffset separately. Preview rows are NOT the entire dataset. Check truncatedCells and truncatedColumns.",
+    "board_patch update_node.patch.data merges top-level data but REPLACES each supplied nested object. Copy existing table or visualTable first. Use baseRevision and a fresh UUID mutationId. Preserve source, resultSetId and unrelated settings. Read back the saved revision and preview it.",
+  ],
+  edit: {
+    contract:
+      "board_table_patch takes {id,nodeId,baseRevision,mutationId,...changes}. Use the latest board revision and a new UUID. It applies the supplied changes together on one table or chart. Retry an identical operation with its original mutationId. On revision conflict, read again. Use preview_board_table to check values.",
+    changes:
+      "appearance merges by field, null resets it. columns merges options by source id. Use label for renaming. Set formula on a computed column, null to clear. Use newColumns for additional fields, appendRows for manual rows. cells uses original row IDs (result.rowIds from a narrow visual preview), not visible sort order. reset:true removes an override. For plain SQL use resultSetId:zeroBasedSnapshotIndex. Never replace a pinned snapshot to style a card.",
+    layout:
+      "Set filters:[{column,op,value}], sort:{column,direction}, order:[ids], pivot or reshape directly. A supplied list replaces its previous value. Use [] to clear filters, null to clear sort, pivot or reshape. Existing formulas and cell overrides survive appearance edits.",
+    exampleChanges: {
+      newColumns: [
+        {
+          id: "share",
+          name: "Share",
+          type: "number",
+          formula: '"Orders" / nullif(sum("Orders"), 0)',
+        },
+      ],
+      columns: [{ id: "share", format: "percent", decimals: 1 }],
+      appearance: { striped: true, verticalLines: false },
+      sort: { column: "orders", direction: "desc" },
+    },
+  },
+  sources: {
+    sql: "Use type:'artifact', data:{kind:'result',title:'',view:'table',resultSetId,source:{connectionId,sql}}. Use the actual completed result and exact query source. For new calculations on SQL, set visualTableEnabled:true and visualTable:{version:1,sourceResultSetId:resultSetId,sourceSchema,columns,edits:[]}. Copy all source columns with id, sourceColumnId (same ID), unique name and type number, boolean or text. Match native column types. New formula columns have no sourceColumnId. Do not copy SQL rows into visualTable.rows.",
+    manual:
+      "Use kind:'table' and visualTable:{version:1,columns,rows,edits:[]}. Each row has a stable id and values keyed by column ID. Supports text, number, boolean and null. Use exact decimal strings for large numbers. Omit sourceResultSetId and sourceSchema inside a manual visualTable. An editable table pinned from a notebook uses the same fields.",
+    schema:
+      "data.table always needs version:1 and sourceSchema. Copy preview result.sourceSchema, or JSON.stringify the source columns as [[id,name,type],...] in original order before projection. For manual and computed columns the corresponding types are String, Decimal, Bool. SQL columns retain their native types. data.visualTable.sourceSchema covers only the original SQL columns. Do not substitute displayed aliases or pivot labels.",
+    chart:
+      "Both saved SQL and manual sheets support view:'chart'. Use previewed column IDs and chart_guide. Preserve the sheet and layout to keep formulas, filters and reshaping in the chart. Custom charts require kind:'result'.",
+  },
+  example: { type: "add_node", node: example },
+  formulas: {
+    syntax:
+      'Use double quotes for column names, e.g. "Orders" / nullif("Visits", 0). Escape a double quote by doubling it. Single quotes delimit text. No leading equals sign or arbitrary SQL. Avoid cyclic references.',
+    scalar: [...visualTableScalarFunctions],
+    aggregate: [...visualTableAggregateFunctions],
+    order:
+      'Base edits apply before formulas. Formulas use the full unfiltered sheet. Aggregates act as windows, e.g. sum("Orders"). Local overrides apply after each formula. Filters and sorting follow. Use column.summary for the footer.',
+    cells:
+      "Manual rows use row.id and values[columnId]. Each local override is {rowId,columnId,value} in visualTable.edits. For a SQL row, rowId is resultSetId + ':' + its original zero-based snapshot index. Never use a sorted or filtered position. Remove the edit to restore the calculated value.",
+  },
+  appearance: {
+    heading:
+      "Set title:'' by default. Optional data.subtitle, titleFontSize and subtitleFontSize (8–144 px). Set tableFillHeight:true to distribute surplus height across rows.",
+    controls:
+      "Set data.table.appearance. Use header and row prefixes independently for Background/Color (#RRGGBB), FontFamily (sans, serif, mono, humanist, display), FontSize (8–48 px), Align (left, center, right). Explicit column alignment overrides row alignment. To reset omit the field from the copied appearance. Prefer striped:true without a hardcoded alternateBackground for theme-aware banding. Auto ink follows custom fills. verticalLines and horizontalLines are independent. Compare totalColumns to the intended set. For visible tables check inspect_board_view for overflow before claiming visual success.",
+    example: {
+      headerBackground: "#183349",
+      headerColor: "#FFFFFF",
+      headerFontFamily: "humanist",
+      headerFontSize: 16,
+      headerAlign: "left",
+      rowBackground: "#FFFFFF",
+      rowColor: "#182535",
+      rowFontFamily: "sans",
+      rowFontSize: 14,
+      rowAlign: "right",
+      striped: true,
+      alternateBackground: "#F1F6FA",
+      verticalLines: false,
+      horizontalLines: false,
+    },
+  },
+  columns: {
+    layout:
+      "data.table.columns is keyed by stable column ID. Set hidden, label, align, width, summary and formatting. Set density, wrap and frozenColumns on table. On visual sheets set names, widths, summary and order directly on visualTable.columns. Keep formatting on table.columns.",
+    formats:
+      "Use percent for fractions, percent100 for values already in percent. Set currency to RUB, USD or EUR for currency. decimals is 0–12. Mapping values are strings or null. A mapping takes precedence over formatting and thresholds. Threshold values are decimal strings, largest matching lower bound wins.",
+    example: {
+      rate: {
+        format: "percent",
+        decimals: 1,
+        display: "color-background",
+        thresholds: [{ value: "0.1", color: "green" }],
+        mappings: [{ value: null, text: "No visits" }],
+      },
+    },
+  },
+  transforms: {
+    filters:
+      "Combine up to 20 filters with AND. Plain SQL uses table.filters [{column,op,value}] and table.sort {column,direction}. An editable visual sheet uses visualTable.filters and visualTable.sort with columnId instead of column. After pivot or melt, place output sort/order on table. Filter values are raw strings, omitted for isNull/notNull.",
+    pivot:
+      "Use table.pivot:{row,column,value,aggregate} to aggregate repeated keys by sum, avg, min, max or count. Alternatively use table.reshape:{kind:'pivot',rows:[...],column,value} for already unique coordinates or {kind:'melt',columns:[...],keyName,valueName} for long form. Never set both pivot and reshape. Preview again after reshaping to learn generated IDs.",
+  },
+  layoutSchema: toolInputSchema(tableSpecSchema),
+  visualSchema: toolInputSchema(visualTableSpecSchema),
+  limits: VISUAL_TABLE_LIMITS,
+};

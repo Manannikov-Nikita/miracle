@@ -1,4 +1,5 @@
 import type { MarkdownResult } from "../../shared/markdown-result";
+import { parseAgentObjectLink } from "../../shared/agent-object-link";
 import {
   ChangeSet,
   EditorState,
@@ -41,6 +42,7 @@ export type PreviewPart = {
   className?: string;
   text?: string;
   href?: string;
+  objectLink?: string;
   display?: boolean;
   block?: boolean;
 };
@@ -105,6 +107,7 @@ export function planMarkdownPreview(
   active: Set<number>,
   tree: Tree = parseMarkdownPreview(source),
   allowResults = false,
+  allowObjectLinks = false,
 ): PreviewPart[] {
   const doc = Text.of(source.split("\n"));
   const parts: PreviewPart[] = [];
@@ -319,7 +322,9 @@ export function planMarkdownPreview(
           kind: "link",
           from: node.from,
           to: node.to,
-          href: defaultUrlTransform(rawURL) || undefined,
+          ...(allowObjectLinks && parseAgentObjectLink(rawURL)
+            ? { objectLink: rawURL }
+            : { href: defaultUrlTransform(rawURL) || undefined }),
         });
         // Link punctuation and destinations are presentation only. The document stays intact.
         let labelEnd = node.from;
@@ -338,7 +343,10 @@ export function planMarkdownPreview(
           child && child.from < labelEnd;
           child = child.nextSibling
         ) {
-          if (child.name !== "LinkMark") visit(child);
+          // The MCP formatter escapes punctuation in CommonMark labels. Suppress
+          // only the escape marker in the preview, preserving the original source.
+          if (child.name === "Escape") hide(child.from, child.from + 1);
+          else if (child.name !== "LinkMark") visit(child);
         }
         return;
       }

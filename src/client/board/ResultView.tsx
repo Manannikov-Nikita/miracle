@@ -900,14 +900,11 @@ export default function ResultView({
         : storedLayout,
     [storedLayout, visualTable, result, id],
   );
-  const savedGrid = presentationBackground
-    ? visualTableEnabled !== false
-      ? visualTable
-      : undefined
-    : savedBoardSqlTable(
-        { visualTable, visualTableEnabled, table, visibleColumns },
-        result ?? undefined,
-      );
+  const savedGrid = savedBoardSqlTable(
+    { visualTable, visualTableEnabled, table, visibleColumns },
+    result ?? undefined,
+    Boolean(presentationBackground),
+  );
   const canEditGrid = Boolean(onVisualTableChange);
   const gridSpec = useMemo(() => {
     if (view !== "table" || result?.id !== id) return;

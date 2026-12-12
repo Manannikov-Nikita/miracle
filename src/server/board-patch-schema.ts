@@ -52,8 +52,6 @@ const nodeData = artifact.extend({
   customChart: settings.optional(),
   image: settings.optional(),
   shape: settings.optional(),
-  textStyle: settings.optional(),
-  textRuns: z.array(settings).optional(),
   table: settings.optional(),
   visualTable: settings.optional(),
   source: settings.optional(),
@@ -68,9 +66,7 @@ const nodeUpdate = nodePatchSchema.extend({
   height: node.height,
   data: editableData.optional(),
 });
-const edgeInput = z
-  .object(edge)
-  .describe("Use source or sourcePoint, and target or targetPoint.");
+const edgeInput = z.object(edge);
 const operation = <T extends string, S extends z.ZodRawShape>(
   type: T,
   fields: S,
@@ -126,6 +122,7 @@ const fields = z
     description: "See presentation_guide section grid.",
   })
   .add(slide.backgroundGradient, { id: "gradient" })
+  .add(node.position.shape.x, { id: "coord" })
   .add(node.position, { id: "position" })
   .add(editableData, { id: "nodeData" })
   .add(newNodeData, { $ref: "#/$defs/nodeData", required: ["kind", "title"] })
@@ -134,11 +131,7 @@ const fields = z
     if: { maxItems: 1 },
     then: { items: { $ref: "#/$defs/operation" } },
   })
-  .add(nodeInput, {
-    description: "Include position and data.kind/title; see the block guides.",
-  })
   .add(edgeInput, {
-    description: edgeInput.description,
     allOf: ["source", "target"].map((end) => ({
       oneOf: [{ required: [end] }, { required: [end + "Point"] }],
     })),
@@ -159,7 +152,22 @@ export const boardPatchInputSchema = z.toJSONSchema(
     response: z.enum(["compact", "document"]).optional(),
     operations: operationList,
   }),
-  { io: "input", metadata: fields },
+  {
+    io: "input",
+    metadata: fields,
+    override: ({ jsonSchema: schema }) => {
+      // Keep field constraints while omitting redundant JSON Schema keywords.
+      if (
+        schema.type === "string" &&
+        (typeof schema.const === "string" ||
+          (Array.isArray(schema.enum) &&
+            schema.enum.every((value) => typeof value === "string")))
+      )
+        delete schema.type;
+      if (schema.properties && !Object.keys(schema.properties).length)
+        delete schema.properties;
+    },
+  },
 );
 
 export class BoardPatchTargetError extends Error {

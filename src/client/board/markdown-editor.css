@@ -96,6 +96,14 @@
 .board-markdown-editor.is-readonly .md-preview-link {
   cursor: pointer;
 }
+.board-artifact-markdown .board-markdown-editor .md-preview-link[data-miracle-object] {
+  pointer-events: auto;
+  cursor: pointer;
+}
+.md-preview-link[data-miracle-object]:focus-visible {
+  outline: 1px solid currentColor;
+  outline-offset: 3px;
+}
 .board-markdown-editor .md-preview-bullet {
   display: inline-block;
   text-align: center;

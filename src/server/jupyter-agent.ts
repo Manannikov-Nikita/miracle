@@ -109,6 +109,19 @@ export const jupyterActionSchemas = {
     ...notebookCellSelector,
     source: z.string().max(1024 * 1024),
   }),
+  append: z.strictObject({
+    action: z.literal("append"),
+    ...notebook,
+    ...revision,
+    ...mutation,
+    cells: z.array(z.strictObject({ cellType, source: z.string().max(1024 * 1024) })).min(1).max(64),
+  }),
+  export_result: z.strictObject({
+    action: z.literal("export_result"),
+    ...notebook,
+    ...mutation,
+    resultSetId: z.uuid(),
+  }),
   manage: z.strictObject({
     action: z.literal("manage"),
     ...notebook,
@@ -123,6 +136,12 @@ export const jupyterActionSchemas = {
     ...revision,
     ...mutation,
     ...notebookCellSelector,
+  }),
+  run_notebook: z.strictObject({
+    action: z.literal("run_notebook"),
+    ...kernel,
+    ...revision,
+    ...mutation,
   }),
   execution_status: z.strictObject({
     action: z.literal("execution_status"), ...notebook, ...mutation,
@@ -156,8 +175,11 @@ export const jupyterAgentActionSchema = z.discriminatedUnion("action", [
   jupyterActionSchemas.create,
   jupyterActionSchemas.rename,
   jupyterActionSchemas.edit,
+  jupyterActionSchemas.append,
+  jupyterActionSchemas.export_result,
   jupyterActionSchemas.manage,
   jupyterActionSchemas.run,
+  jupyterActionSchemas.run_notebook,
   jupyterActionSchemas.execution_status,
   jupyterActionSchemas.complete,
   jupyterActionSchemas.interrupt,
@@ -166,6 +188,10 @@ export const jupyterAgentActionSchema = z.discriminatedUnion("action", [
   jupyterActionSchemas.output,
 ]);
 export type JupyterAgentAction = z.infer<typeof jupyterAgentActionSchema>;
+// Supplied by Miracle after validating the result ID, never by MCP input.
+export type JupyterSnapshotLoader = (host: string) => Promise<{
+  content: string; rowCount: number; partial: boolean | null;
+}>;
 export interface JupyterAgentService {
   profileScopeForConnection(id: string): string | undefined;
   validateCellTargets(targets: NotebookCellTarget[]): Promise<void>;
@@ -173,6 +199,7 @@ export interface JupyterAgentService {
     chatId: string,
     input: unknown,
     signal?: AbortSignal,
+    loadSnapshot?: JupyterSnapshotLoader,
   ): Promise<unknown>;
   closeChat(chatId: string): Promise<void>;
 }
@@ -217,7 +244,7 @@ const directoryModel = z.object({
 });
 const clipped = (s: string, n: number) =>
   s.length > n ? s.slice(0, n) + "…" : s;
-function outputSummary(output: unknown) {
+function outputSummary(output: unknown, mimeLimit = 12) {
   if (!output || typeof output !== "object") return {};
   const o = output as Record<string, unknown>;
   const data =
@@ -236,8 +263,9 @@ function outputSummary(output: unknown) {
       typeof o.output_type === "string"
         ? clipped(o.output_type, 64)
         : undefined,
+    ...(typeof o.ename === "string" && { errorName: clipped(o.ename, 100) }),
     mimeTypes: Object.keys(data)
-      .slice(0, 12)
+      .slice(0, mimeLimit)
       .map((m) => clipped(m, 128)),
     preview: clipped(preview, 400),
   };
@@ -348,7 +376,11 @@ function cellSummary(
     executionCount: cell.execution_count,
     outputCount: cell.outputs?.length ?? 0,
     ...(detailed
-      ? { outputs: (cell.outputs ?? []).slice(0, 8).map(outputSummary) }
+      ? {
+          outputs: (cell.outputs ?? [])
+            .slice(0, 8)
+            .map((output) => outputSummary(output)),
+        }
       : {}),
   };
 }
@@ -380,14 +412,19 @@ async function readNotebook(runtime: JupyterService, connectionId: string, path:
 }
 
 type AgentCellRun = {
-  state: AgentCellExecutionState; chatId: string; kernelName: string; expectedLastModified: string; cellIndex?: number;
+  state: AgentCellExecutionState;
+  chatId: string;
+  kernelName: string;
+  expectedLastModified: string;
+  cellIndex?: number;
+  batch?: { admitted: AbortSignal; checkInterrupted: () => void };
 };
 
 function executeNotebookCell(
   runtime: JupyterService, connectionId: string, path: string, cellId: string, kernelId: string,
   agent: AgentCellRun | undefined, signal?: AbortSignal, onRunning?: () => void,
 ) {
-  return runtime.duringNotebookExecution(connectionId, path, cellId, kernelId, signal, async (admitted) => {
+  const execute = async (admitted: AbortSignal) => {
     const fileScope = runtime.notebookFileScope(connectionId);
     let doc = await readNotebook(runtime, connectionId, path, admitted);
     if (agent) {
@@ -400,6 +437,7 @@ function executeNotebookCell(
     if (cell.cell_type !== "code") throw problem(400, "Выберите ячейку Python.");
     const source = sourceText(cell.source);
     if (source.length > 1024 * 1024) throw problem(413, "Код ячейки превышает допустимый размер.");
+    agent?.batch?.checkInterrupted();
     onRunning?.();
     const state = agent?.state;
     if (state) {
@@ -426,18 +464,58 @@ function executeNotebookCell(
           doc.content.metadata.kernelspec = { name: spec.name, display_name: spec.displayName, language: "python" };
         }
         try {
-          const saved = await runtime.saveNotebook(connectionId, path, doc.content, previousLastModified, true, admitted);
-          recordNotebookCellsInPlace(runtime, fileScope, path, previousLastModified, saved.lastModified, doc.content.cells.length);
+          const saved = await runtime.saveNotebook(
+            connectionId,
+            path,
+            doc.content,
+            previousLastModified,
+            true,
+            admitted,
+          );
+          recordNotebookCellsInPlace(
+            runtime,
+            fileScope,
+            path,
+            previousLastModified,
+            saved.lastModified,
+            doc.content.cells.length,
+          );
           doc.last_modified = saved.lastModified;
         } catch (error) {
-          if (!(error instanceof Error && "code" in error && error.code === "REVISION_CONFLICT")) throw error;
+          // A whole-notebook run must never incorporate someone else's edits to later code.
+          if (
+            agent?.batch ||
+            !(
+              error instanceof Error &&
+              "code" in error &&
+              error.code === "REVISION_CONFLICT"
+            )
+          )
+            throw error;
           // Merge only the completed cell's output. No retry may re-execute Python.
-          const latest = await readNotebook(runtime, connectionId, path, admitted);
-          if (latest.writable === false || latest.last_modified === previousLastModified) throw error;
-          const resolved = executionCellId(runtime, connectionId, path, previousCellId, latest.last_modified);
-          if (resolved.startsWith("legacy:") && resolved === previousCellId) throw error;
+          const latest = await readNotebook(
+            runtime,
+            connectionId,
+            path,
+            admitted,
+          );
+          if (
+            latest.writable === false ||
+            latest.last_modified === previousLastModified
+          )
+            throw error;
+          const resolved = executionCellId(
+            runtime,
+            connectionId,
+            path,
+            previousCellId,
+            latest.last_modified,
+          );
+          if (resolved.startsWith("legacy:") && resolved === previousCellId)
+            throw error;
           const latestIndex = selectedCellIndex(latest, { cellId: resolved })!;
-          if (!notebookCellsEqual(cell, getCell(latest, latestIndex))) throw error;
+          if (!notebookCellsEqual(cell, getCell(latest, latestIndex)))
+            throw error;
           doc = latest;
           index = latestIndex;
           continue;
@@ -449,6 +527,70 @@ function executeNotebookCell(
       };
       return { execution, doc, index };
     }
+  };
+  // A batch already owns the notebook and kernel. Re-queuing here would deadlock.
+  return agent?.batch ? execute(agent.batch.admitted)
+    : runtime.duringNotebookExecution(connectionId, path, cellId, kernelId, signal, execute);
+}
+
+async function runNotebook(
+  runtime: JupyterService, chatId: string,
+  action: Extract<JupyterAgentAction, { action: "run_notebook" }>,
+  state: AgentCellExecutionState, signal?: AbortSignal,
+) {
+  const { connectionId, path, kernelName } = action;
+  state.phase = "waiting";
+  await runtime.claimNotebook(connectionId, path, undefined, signal);
+  let doc = await readNotebook(runtime, connectionId, path, signal);
+  assertRevision(doc, action.expectedLastModified);
+  if (doc.writable === false) throw problem(403, "Ноутбук открыт только для чтения.");
+  const indices = doc.content.cells.flatMap((cell, index) =>
+    cell.cell_type === "code" && sourceText(cell.source).trim() ? [index] : []);
+  if (!indices.length) throw problem(400, "В ноутбуке нет непустых ячеек Python.");
+  state.totalCodeCells = indices.length;
+  state.completedCodeCells = 0;
+  state.phase = "preparing";
+  const kernel = await runtime.agentKernel(connectionId, chatId, kernelName, path);
+  const checkInterrupted = runtime.watchKernelInterrupt(connectionId, kernel.id, chatId);
+  state.phase = "waiting";
+  return runtime.duringNotebookExecution(connectionId, path, undefined, kernel.id, signal, async (admitted) => {
+    const recent: number[] = [];
+    let failedCellIndex: number | undefined;
+    for (const cellIndex of indices) {
+      ensureActive(admitted);
+      const cellId = notebookCellId(getCell(doc, cellIndex), cellIndex, doc.last_modified);
+      Object.assign(state, { cellIndex, cellId, lastKernelMessage: undefined, lastActivityAt: Date.now() });
+      runtime.notifyAgentExecution(state);
+      const result = await executeNotebookCell(runtime, connectionId, path, cellId, kernel.id, {
+        state, chatId, kernelName, expectedLastModified: doc.last_modified, cellIndex,
+        batch: { admitted, checkInterrupted },
+      });
+      doc = result.doc;
+      state.completedCodeCells = (state.completedCodeCells ?? 0) + 1;
+      recent.push(cellIndex);
+      if (recent.length > 8) recent.shift();
+      if (jupyterExecutionFailed(result.execution)) {
+        failedCellIndex = cellIndex;
+        break;
+      }
+    }
+    // Generate all IDs at the final revision, including positional IDs from nbformat 4.0–4.4.
+    const cells = recent.map((cellIndex) => {
+      const cell = getCell(doc, cellIndex);
+      const outputs = cell.outputs ?? [];
+      const last = outputs.find((output) => output && typeof output === "object" &&
+        "output_type" in output && output.output_type === "error") ?? outputs.at(-1);
+      return {
+        cellIndex, cellId: notebookCellId(cell, cellIndex, doc.last_modified),
+        executionCount: cell.execution_count, outputCount: outputs.length,
+        ...(last && typeof last === "object" ? { output: outputSummary(last, 3) } : {}),
+      };
+    });
+    return {
+      ...receipt(doc), status: failedCellIndex === undefined ? "ok" : "error",
+      totalCodeCells: indices.length, completedCodeCells: state.completedCodeCells,
+      failedCellIndex, cells,
+    };
   });
 }
 
@@ -468,12 +610,28 @@ export function createJupyterAgentService(
     action: JupyterAgentAction,
     signal?: AbortSignal,
     state?: AgentCellExecutionState,
+    loadSnapshot?: JupyterSnapshotLoader,
   ) {
     ensureActive(signal);
     if (action.action === "connections")
       return { connections: runtime.listConnections() };
     const { connectionId, path } = action;
     switch (action.action) {
+      case "run_notebook":
+        return runNotebook(runtime, chat, action, state!, signal);
+      case "export_result": {
+        if (!loadSnapshot) throw problem(403, "Нет доступа к снимку SQL.");
+        const connection = runtime.listConnections().find(({ id }) => id === connectionId);
+        if (!connection) throw problem(404, "Подключитесь к Jupyter заново.");
+        const host = "sshHost" in connection ? connection.sshHost : connection.host;
+        if (!host) throw problem(404, "Подключитесь к Jupyter заново.");
+        const snapshot = await loadSnapshot(host);
+        const saved = await runtime.createSnapshotFile(connectionId, path, snapshot.content, signal);
+        return {
+          ...saved, resultSetId: action.resultSetId, rowCount: snapshot.rowCount, partial: snapshot.partial,
+          loadWith: `import json\nwith open("${saved.name}", encoding="utf-8") as f:\n    snapshot = json.load(f)\n# snapshot["columns"] holds names, snapshot["rows"] holds arrays`,
+        };
+      }
       case "execution_status":
         return runtime.agentExecutionStatus(connectionId, chat, path, action.mutationId, action.waitMs);
       case "list": {
@@ -552,6 +710,48 @@ export function createJupyterAgentService(
     }
     const doc = await readNotebook(runtime, connectionId, path, signal);
     if (action.action !== "read") assertRevision(doc, action.expectedLastModified);
+    if (action.action === "append") {
+      if (doc.writable === false)
+        throw problem(403, "Ноутбук открыт только для чтения.");
+      await runtime.claimNotebook(connectionId, path, undefined, signal);
+      ensureActive(signal);
+      const start = doc.content.cells.length;
+      for (const { cellType, source } of action.cells)
+        doc.content.cells.push({
+          ...asCellType(newCell(doc.content.nbformat_minor), cellType),
+          source,
+        });
+      const scope = runtime.notebookFileScope(connectionId);
+      const saved = await runtime.saveNotebook(
+        connectionId,
+        path,
+        doc.content,
+        doc.last_modified,
+        true,
+        signal,
+      );
+      recordNotebookCellsInPlace(
+        runtime,
+        scope,
+        path,
+        doc.last_modified,
+        saved.lastModified,
+        start,
+      );
+      doc.last_modified = saved.lastModified;
+      return {
+        ...receipt(doc),
+        cells: action.cells.map(({ cellType }, i) => ({
+          cellIndex: start + i,
+          cellType,
+          cellId: notebookCellId(
+            doc.content.cells[start + i],
+            start + i,
+            saved.lastModified,
+          ),
+        })),
+      };
+    }
     const index = selectedCellIndex(doc, action);
     if (action.action === "read") {
       if (
@@ -592,6 +792,7 @@ export function createJupyterAgentService(
         path: doc.path,
         last_modified: doc.last_modified,
         cellIndex: index,
+        cellId: notebookCellId(cell, index, doc.last_modified),
         outputs: cell.outputs,
       };
     }
@@ -651,25 +852,40 @@ export function createJupyterAgentService(
       }
       for (const group of groups.values()) {
         const { connectionId, path } = group[0];
-        const doc = notebookModel.parse(await runtime.getContents(connectionId, path));
-        if (doc.path !== path) throw problem(404, "Ноутбук не найден.", "ENTITY_NOT_FOUND");
+        const doc = notebookModel.parse(
+          await runtime.getContents(connectionId, path),
+        );
+        if (doc.path !== path)
+          throw problem(404, "Ноутбук не найден.", "ENTITY_NOT_FOUND");
         locateCells(doc, new Set(group.map(({ id }) => id)));
       }
     },
-    async agentAction(chatId, input, signal) {
+    async agentAction(chatId, input, signal, loadSnapshot) {
       const action = jupyterAgentActionSchema.parse(input);
-      if (action.action === "execution_status" || !("mutationId" in action)) return perform(chatId, action, signal);
-      const state: AgentCellExecutionState | undefined = action.action === "run" ? {
-        connectionId: action.connectionId, path: action.path, mutationId: action.mutationId,
-        cellIndex: action.cellIndex, cellId: action.cellId, status: "queued", phase: "preparing",
-        startedAt: Date.now(), lastActivityAt: Date.now(),
-      } : undefined;
+      if (action.action === "execution_status" || !("mutationId" in action))
+        return perform(chatId, action, signal);
+      const state: AgentCellExecutionState | undefined =
+        action.action === "run" || action.action === "run_notebook"
+          ? {
+              connectionId: action.connectionId,
+              path: action.path,
+              mutationId: action.mutationId,
+              ...(action.action === "run" && {
+                cellIndex: action.cellIndex,
+                cellId: action.cellId,
+              }),
+              status: "queued",
+              phase: "preparing",
+              startedAt: Date.now(),
+              lastActivityAt: Date.now(),
+            }
+          : undefined;
       return runtime.mutateOnce(
         action.connectionId,
         chatId,
         action.mutationId,
         JSON.stringify(action),
-        () => perform(chatId, action, signal, state),
+        () => perform(chatId, action, signal, state, loadSnapshot),
         state,
       );
     },

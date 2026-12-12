@@ -19,6 +19,9 @@ import { canvasTextEditEvent } from "../src/client/board/canvas-text-edit";
 import { saveAutosaveInterval } from "../src/client/autosave-preferences";
 import BoardWorkspace from "../src/client/board/BoardWorkspace";
 import { findSearchMatch } from "../src/shared/workspace-search";
+import { AgentWindowBridge } from "../src/client/agents/AgentWindowBridge";
+import type { AgentWindow } from "../src/shared/agent-windows";
+import { formatAgentObjectLink } from "../src/shared/agent-object-link";
 
 const flow = vi.hoisted(() => ({
   board: {} as ReactFlowProps,
@@ -49,8 +52,12 @@ vi.mock("@xyflow/react", async (original) => {
   return {
     ...actual,
     ReactFlow: (props: ReactFlowProps) => {
-      if (props.className === "presentation-readonly-flow")
-        return props.children;
+      if (props.className === "presentation-readonly-flow") {
+        // The link test needs the actual artifact, including its inert state.
+        return props.nodes?.some((node) => node.data.kind === "markdown")
+          ? createElement(actual.ReactFlow, props)
+          : props.children;
+      }
       if (props.nodes?.some((node) => node.id === "source")) flow.board = props;
       else flow.deck = props;
       return props.children;
@@ -100,7 +107,7 @@ describe("presentation workspace routing", () => {
     height: 500,
     toJSON() {},
   });
-  async function render(active: "board" | "presentation") {
+  async function render(active: "board" | "presentation", bridge?: ReactNode) {
     const common = {
       workspaceId: "project",
       onNotify: notify,
@@ -118,6 +125,7 @@ describe("presentation workspace routing", () => {
             onNotify: notify,
             children: [
               createElement(CaptureRegistry, { key: "registry" }),
+              bridge,
               createElement(BoardWorkspace, {
                 ...common,
                 key: "board",
@@ -1445,6 +1453,94 @@ describe("presentation workspace routing", () => {
     expect(deck.document.slides![1].grid).toBeUndefined();
     expect(board.document.nodes[0].position).toEqual({ x: 0, y: 0 });
   });
+
+  it.each(["click", "Enter"])(
+    "exits the slideshow before following a Markdown board link with %s",
+    async (gesture) => {
+      const target = {
+        kind: "board",
+        id: "30000000-0000-4000-8000-000000000001",
+      } as const;
+      const windows: AgentWindow[] = [];
+      const open = vi.fn(async () => {
+        windows.push({
+          kind: "board",
+          windowId: "canvas:destination",
+          documentId: target.id,
+          name: "Источник",
+          visible: true,
+          focused: true,
+          pane: "board",
+        });
+      });
+      const reveal = vi.fn(async () => host);
+      await render(
+        "presentation",
+        createElement(AgentWindowBridge, {
+          key: "bridge",
+          list: () => windows,
+          open,
+          reveal,
+        }),
+      );
+      deck = {
+        ...deck,
+        revision: deck.revision + 1,
+        document: {
+          ...deck.document,
+          nodes: [
+            {
+              ...deck.document.nodes[0],
+              data: {
+                kind: "markdown",
+                title: "Источник",
+                text: `[Доска](${formatAgentObjectLink(target)}) [Сайт](https://example.net/)`,
+              },
+            },
+          ],
+        },
+      };
+      await act(async () =>
+        project.emit({ id: 10, type: "board.updated", data: deck }),
+      );
+      await act(async () =>
+        host
+          .querySelector<HTMLButtonElement>('[aria-label="Начать показ"]')!
+          .click(),
+      );
+      const show = document.querySelector<HTMLElement>(".presentation-show")!;
+      const link = show.querySelector<HTMLElement>("[data-miracle-object]")!;
+      expect(link.closest("[inert]")).toBeNull();
+      expect(link.tabIndex).toBe(0);
+      expect(show.querySelector("a[href]")).toBeNull();
+      await act(async () => {
+        if (gesture === "click") link.click();
+        else
+          link.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key: "Enter",
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+      });
+      expect(document.querySelector(".presentation-show")).toBeNull();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(32);
+      });
+      expect(open).toHaveBeenCalledExactlyOnceWith(
+        target,
+        expect.any(AbortSignal),
+      );
+      expect(reveal).toHaveBeenCalledExactlyOnceWith(
+        windows[0],
+        { windowId: "canvas:destination" },
+        expect.any(AbortSignal),
+        true,
+      );
+      expect(writes).toEqual([]);
+    },
+  );
 
   it("keeps show, export and slide controls together above the thumbnails", async () => {
     await render("presentation");

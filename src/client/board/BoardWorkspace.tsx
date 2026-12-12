@@ -1,4 +1,6 @@
 import { colorScheme, useAppearance } from "../appearance";
+import { parseAgentObjectLink } from "../../shared/agent-object-link";
+import { openAgentObjectLink } from "../agents/AgentWindowBridge";
 import { convertLegacyNotebookTable } from "../../shared/notebook-snapshot";
 import {
   NOTEBOOK_OUTPUT_MIME,
@@ -2893,6 +2895,38 @@ function Workspace({
     ],
   );
   const saveState = store.state;
+  const sourceLink = (target: EventTarget | null) =>
+    target instanceof Element &&
+    !target.closest("[data-text-editing=true], [inert]")
+      ? target.closest<HTMLElement>(
+          ".board-artifact-markdown .md-preview-link[data-miracle-object]",
+        )
+      : null;
+  const followSource = (event: React.SyntheticEvent) => {
+    const url = sourceLink(event.target)?.dataset.miracleObject;
+    const target = url && parseAgentObjectLink(url);
+    if (!target) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    const reveal = () => {
+      if (!mounted.current) return;
+      void openAgentObjectLink(target).catch((error) => {
+        if (error instanceof Error && error.name === "AbortError") return;
+        notify(
+          error instanceof Error
+            ? error.message
+            : "Не удалось открыть источник.",
+          "error",
+        );
+      });
+    };
+    if (show) {
+      // The window bridge may only switch documents after the modal closes.
+      closeShow();
+      requestAnimationFrame(reveal);
+    } else reveal();
+    return true;
+  };
   return (
     <section
       ref={workspaceRef}
@@ -2902,6 +2936,13 @@ function Workspace({
         onActivate?.();
       }}
       onMouseDownCapture={(event) => {
+        if (event.button === 0 && sourceLink(event.target)) {
+          // Keep the link visible until click. Focusing CodeMirror would
+          // immediately switch the line to editable Markdown source.
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
         if (
           event.button !== 0 ||
           !canvasFocusTarget(event.target) ||
@@ -2917,11 +2958,20 @@ function Workspace({
         workspaceRef.current?.focus({ preventScroll: true });
       }}
       onClickCapture={(event) => {
+        if (followSource(event)) return;
         if (
           canvasFocusTarget(event.target) &&
           canvasRef.current?.contains(event.target)
         )
           workspaceRef.current?.focus({ preventScroll: true });
+      }}
+      onKeyDownCapture={(event) => {
+        if (
+          event.key === "Enter" &&
+          !event.nativeEvent.isComposing &&
+          !event.repeat
+        )
+          followSource(event);
       }}
       onFocusCapture={(event) => {
         if (!workspaceRef.current?.contains(event.target)) return;
@@ -3328,7 +3378,7 @@ function Workspace({
               !store.conflict &&
               !slideDeletionWork(agentLocks, board.id, slide.id, board.document)
             }
-            work={slideWork(agentLocks, board.id, slide.id)}
+            agentLocks={agentLocks}
             onSelect={selectSlide}
             onAdd={() => createSlide()}
             onDuplicate={createSlide}

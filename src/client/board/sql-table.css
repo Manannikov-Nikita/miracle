@@ -121,6 +121,8 @@
   --table-cell-background: var(--table-row-background, var(--table-surface));
 }
 .board-sql-table[data-table-filled-rows] .ag-row-odd:not(.ag-row-pinned) {
+  --ag-cell-text-color: var(--table-alternate-color, var(--table-row-color, var(--sql-table-text)));
+  color: var(--ag-cell-text-color);
   --table-cell-background: var(--table-alternate-background, var(--table-row-background, var(--table-surface)));
   /* The pinned lanes paint an opaque layer behind their cells. */
   --ag-data-background-color: var(--table-cell-background);
@@ -140,14 +142,14 @@
   border-radius: 0;
 }
 .board-sql-table[data-table-styled-rows] .ag-cell-inline-editing input {
-  color: var(--table-row-color, var(--sql-table-text));
+  color: var(--ag-cell-text-color, var(--sql-table-text));
   background: var(--table-cell-background, var(--sql-table-bg));
 }
 .board-sql-table[data-table-styled-rows] :is(.ag-cell-inline-editing, .ag-popup) {
   --ag-picker-button-background-color: var(--table-cell-background, var(--table-row-background, var(--sql-table-bg)));
   --ag-picker-button-focus-background-color: var(--ag-picker-button-background-color);
   --ag-picker-list-background-color: var(--table-row-background, var(--sql-table-bg));
-  --ag-foreground-color: var(--table-row-color, var(--sql-table-text));
+  --ag-foreground-color: var(--ag-cell-text-color, var(--sql-table-text));
 }
 .board-sql-table[data-table-vertical-lines="false"] .ag-root-wrapper {
   --ag-column-border: none;

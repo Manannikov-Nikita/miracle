@@ -1,0 +1,347 @@
+import { z } from "zod";
+import { problem } from "../project-store.js";
+import { toolAnnotations, toolInputSchema } from "./tool-schema.js";
+import {
+  notebookInstructions,
+  sqlInstructions,
+  markdownInstructions,
+} from "./prompt.js";
+import { boardDiscovery } from "./board-context.js";
+
+type Entry = {
+  name: string;
+  description: string;
+  annotations: ReturnType<typeof toolAnnotations>;
+  inputSchema: {
+    properties?: Record<string, unknown>;
+    required?: readonly string[];
+  };
+};
+
+const searchInput = z.strictObject({
+  query: z.string().trim().min(1).max(240),
+  schema: z.boolean().optional(),
+  offset: z.int().nonnegative().optional(),
+});
+const callInput = z.strictObject({
+  name: z.string().min(1).max(100),
+  arguments: z.record(z.string(), z.unknown()).optional(),
+});
+
+const discovery = {
+  name: "search_tools",
+  description:
+    "Find Miracle actions by topic or keywords (English or Russian). Pass an exact action name for details, schema:true for its JSON schema. For multi-stage analysis search research first. Use the indicated read_tool or call_tool with {name,arguments}.",
+  inputSchema: toolInputSchema(searchInput),
+  annotations: toolAnnotations("read", false),
+};
+const gateways = [
+  discovery,
+  {
+    name: "read_tool",
+    description:
+      "Run a read-only Miracle action by name. Discover names and arguments via search_tools.",
+    inputSchema: toolInputSchema(callInput),
+    annotations: toolAnnotations("read", true),
+  },
+  {
+    name: "call_tool",
+    description:
+      "Run a Miracle action that can change state. Discover names and arguments via search_tools. A mutationId is a fresh UUID per mutation, reused only on identical retries.",
+    inputSchema: toolInputSchema(callInput),
+    annotations: toolAnnotations("destructive", true),
+  },
+];
+
+// Provider clients cache tools/list. Keep it stable and independent of the last search,
+// including when a parent and two workers are making calls concurrently.
+export function exposedTools(available: readonly Entry[], claude: boolean) {
+  const callback =
+    claude && available.find((t) => t.name === "permission_prompt");
+  const actions = available.some(
+    (t) => t.name !== "permission_prompt" && !t.annotations.readOnlyHint,
+  )
+    ? gateways
+    : gateways.filter((t) => t.name !== "call_tool");
+  const external = available.some((t) => t.annotations.openWorldHint);
+  const catalog = external
+    ? actions
+    : actions.map((t) => ({
+        ...t,
+        annotations: { ...t.annotations, openWorldHint: false },
+      }));
+  return callback ? [...catalog, callback] : catalog;
+}
+
+export function resolveMcpCall(
+  available: readonly Entry[],
+  name: string,
+  input: unknown,
+) {
+  // Native names remain valid for in-flight and resumed provider sessions.
+  if (name !== "read_tool" && name !== "call_tool") return { name, input };
+  const request = callInput.parse(input);
+  const entry = available.find(
+    (t) => t.name === request.name && t.name !== "permission_prompt",
+  );
+  if (!entry)
+    throw problem(
+      404,
+      "Unknown or unavailable action. Use search_tools.",
+      "TOOL_NOT_FOUND",
+    );
+  if (
+    name === "call_tool" &&
+    !available.some(
+      (t) => t.name !== "permission_prompt" && !t.annotations.readOnlyHint,
+    )
+  )
+    throw problem(
+      403,
+      "Read-only assignment. Use read_tool.",
+      "AGENT_WORK_SCOPE",
+    );
+  if (name === "read_tool" && !entry.annotations.readOnlyHint)
+    throw problem(
+      400,
+      "This action changes state. Use call_tool.",
+      "TOOL_REQUIRES_WRITE",
+    );
+  return { name: entry.name, input: request.arguments ?? {} };
+}
+
+const research = [
+  "Follow the requested scope. Search each topic only when needed. For an end-to-end study:",
+  "1. sql — inspect schema, grain, coverage, nulls and duplicates. Save reproducible queries. Aggregate at source. Verify denominators and dates before comparisons. Keep query IDs, resultSetIds, SQL and source connection IDs.",
+  "2. jupyter — for joins or deeper analysis, compare like populations and units. Prefer a small aggregate snapshot with consent or a known shared file. Document the question, method, data quality, checks against SQL, findings and limitations in Markdown alongside runnable cells. Run code in order from a clean state (jupyter_restart_kernel first if reusing the chat kernel). Check saved outputs and stop on error.",
+  "3. board — build an audit trail: question → data and method → labelled native chart and table → conclusion with caveats. Use the actual resultSetId and matching source, or jupyter_pin_output. Link saved queries and exact cells with get_object_link in Markdown blocks. Use short human-readable column labels and axis titles in the user language. Hide unused columns. Size rows to fit or use tableFillHeight:true. Check preview_board_table values and geometry. If visible in the requesting browser, use inspect_board_view to check clipping and overflow.",
+  "4. presentation — select only decision-critical findings. One evidence-backed takeaway per slide. Use copy_board_items to transfer verified charts without reconstructing the data. Show units, period, uncertainty and a concrete recommendation. Link the source board from a Markdown block. Add concise speaker notes. Verify every slide, then return clickable links to the artifacts.",
+  "Parallel work: call delegate_review on a saved result or notebook as soon as evidence exists, while you work on the next step. Collect via board_task_status. Split independent chart/table or slide groups with delegate_board_task once their nodes exist. Reconcile results before drawing conclusions. Never parallelize dependent kernel cells or make competing writes.",
+].join("\n");
+
+const groups = {
+  board: [
+    "list_boards",
+    "inspect_board_view",
+    "read_board",
+    "read_board_scene",
+    "read_board_items",
+    "board_spatial",
+    "board_patch",
+    "create_board",
+    "board_table_patch",
+    "copy_board_items",
+    "begin_entity_work",
+    "end_entity_work",
+    "delegate_board_task",
+    "board_task_status",
+    "cancel_board_task",
+    "chart_guide",
+    "table_guide",
+    "preview_board_table",
+    "add_board_image",
+  ],
+  image: [
+    "add_board_image",
+    "read_board_items",
+    "board_patch",
+    "board_spatial",
+  ],
+  chart: [
+    "inspect_board_view",
+    "chart_guide",
+    "custom_chart_guide",
+    "read_custom_chart_status",
+    "preview_board_table",
+    "read_board_items",
+    "board_patch",
+    "board_spatial",
+  ],
+  table: [
+    "inspect_board_view",
+    "table_guide",
+    "board_table_patch",
+    "preview_board_table",
+    "read_board_items",
+    "board_patch",
+    "board_spatial",
+  ],
+  presentation: [
+    "inspect_board_view",
+    "presentation_guide",
+    "copy_board_items",
+    "list_boards",
+    "create_board",
+    "read_board_scene",
+    "read_board_items",
+    "board_patch",
+    "board_spatial",
+    "delegate_board_task",
+    "board_task_status",
+  ],
+  sql: [
+    "list_connections",
+    "read_schema",
+    "run_query",
+    "query_status",
+    "read_result",
+    "save_query",
+    "materialize_result",
+    "export_query_file",
+    "cancel_query",
+    "list_queries",
+    "read_query",
+    "list_editors",
+    "read_editor",
+    "create_editor",
+    "edit_editor",
+  ],
+  editor: [
+    "list_editors",
+    "read_editor",
+    "create_editor",
+    "edit_editor",
+    "list_queries",
+    "read_query",
+    "save_query",
+  ],
+  ui: [
+    "list_open_windows",
+    "focus_window",
+    "open_object",
+    "show_panel",
+    "start_walkthrough",
+    "get_object_link",
+  ],
+  project: [
+    "project_context",
+    "search_project",
+    "get_object_link",
+    "open_object",
+    "begin_entity_work",
+    "end_entity_work",
+    "read_diagnostic",
+  ],
+  parallel: [
+    "delegate_board_task",
+    "delegate_review",
+    "board_task_status",
+    "cancel_board_task",
+  ],
+  markdown: ["get_object_link", "begin_entity_work", "end_entity_work"],
+};
+const aliases: [RegExp, keyof typeof groups | "jupyter" | "research"][] = [
+  [/research|исслед|ресерч|end.to.end|workflow|анализ данных/u, "research"],
+  [/jupyter|notebook|kernel|ноутбук|юпитер|ячейк|ядр/u, "jupyter"],
+  [
+    /\bsql\b|query|queries|schema|запрос|схем|соединен|источник|duckdb|\beda\b/u,
+    "sql",
+  ],
+  [/\bimage|изображ|картин/u, "image"],
+  [/chart|diagram|график|диаграм/u, "chart"],
+  [/table|таблиц|формул/u, "table"],
+  [/present|slide|презент|слайд/u, "presentation"],
+  [/worker|parallel|delegate|agent|параллел|делег|агент/u, "parallel"],
+  [/board|canvas|dashboard|доск|дашборд|холст|блок/u, "board"],
+  [/editor|редактор/u, "editor"],
+  [/markdown|маркдаун/u, "markdown"],
+  [
+    /\bui\b|window|tab\b|focus|panel|walkthrough|интерфейс|вкладк|окн|окно|панел|показ/u,
+    "ui",
+  ],
+  [/project|file|link|search|проект|файл|ссылк|поиск/u, "project"],
+];
+
+export function searchTools(
+  available: readonly Entry[],
+  input: unknown,
+  worker = false,
+) {
+  const { query, schema, offset = 0 } = searchInput.parse(input);
+  const tools = available.filter((t) => t.name !== "permission_prompt");
+  const text = query.toLowerCase().replace(/^(?:select|all):\s*/, "");
+  const exact = tools.find((t) => t.name === text);
+  const describe = (t: Entry) => ({
+    name: t.name,
+    via: t.annotations.readOnlyHint ? "read_tool" : "call_tool",
+    required: t.inputSchema.required ?? [],
+    optional: Object.keys(t.inputSchema.properties ?? {}).filter(
+      (k) => !t.inputSchema.required?.includes(k),
+    ),
+  });
+  if (exact)
+    return {
+      ...describe(exact),
+      description: exact.description,
+      ...(schema && {
+        inputSchema: exact.inputSchema,
+        annotations: exact.annotations,
+      }),
+    };
+  const parts = text.split(/[,\s]+/).filter(Boolean);
+  const named =
+    parts.length > 0 && parts.every((p) => tools.some((t) => t.name === p));
+  const topic = !named
+    ? aliases.find(([pattern]) => pattern.test(text))?.[1]
+    : undefined;
+  if (topic === "research" && !worker) return { workflow: research };
+  const names = named
+    ? parts
+    : topic === "jupyter"
+      ? tools.filter((t) => t.name.startsWith("jupyter_")).map((t) => t.name)
+      : topic && topic !== "research"
+        ? groups[topic]
+        : undefined;
+  const matches = names
+    ? names.flatMap((name) => tools.filter((t) => t.name === name))
+    : tools.filter(
+        (t) =>
+          parts.length > 0 &&
+          parts.every((p) =>
+            (t.name + " " + t.description.toLowerCase()).includes(p),
+          ),
+      );
+  if (
+    schema &&
+    (!matches.length || worker || (parts.length === 1 && text.includes("_")))
+  )
+    throw problem(
+      400,
+      "For schema:true supply one exact action name available in this scope.",
+    );
+  const items = matches.slice(offset, offset + 20).map(describe);
+  const guidance =
+    !worker && !offset && topic
+      ? (
+          {
+            sql: sqlInstructions,
+            editor: sqlInstructions,
+            board: boardDiscovery,
+            presentation: boardDiscovery,
+            jupyter: notebookInstructions,
+            markdown: markdownInstructions,
+            chart:
+              "Read chart_guide for bindings, examples and styles. Check custom render status separately.",
+            table:
+              "Read table_guide for bindings and formatting. Inspect actual values with preview_board_table.",
+            parallel:
+              "Launch up to two independent assignments before waiting. Use exact existing IDs, no overlapping claims. Collect board_task_status with waitMs:10000 until all settle, then verify work even on failure.",
+          } as Partial<Record<string, string>>
+        )[topic]
+      : undefined;
+  return {
+    ...(items.length && guidance ? { guidance } : {}),
+    ...(schema && {
+      hint: "Use schema:true with one exact action name for its schema.",
+    }),
+    items,
+    ...(offset + items.length < matches.length && {
+      nextOffset: offset + items.length,
+    }),
+    ...(!matches.length && {
+      hint: worker
+        ? "Search an assigned action by name."
+        : "Try a topic or an exact action name. Use research for a multi-step study.",
+    }),
+  };
+}

@@ -18,6 +18,8 @@ import {
 import { useCanvasWorkspace, type CanvasTabSaveState } from "../canvas-workspace";
 import type { AgentEntityWork } from "../../shared/agent-work";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
+import { useAgentWorkLocks } from "../agents/useAgentWork";
+import { boardWork } from "../board/agent-work";
 import { IconButton } from "./UI";
 
 export function WorkspaceFileTab({
@@ -84,7 +86,10 @@ export function WorkspaceFileTab({
           ? Notebook
           : terminal ? TerminalWindow : chat ? Robot : FileText;
   return (
-    <div className={`query-tab ${active ? "active" : ""}`} data-notebook-path={notebook ? path : undefined}>
+    <div
+      className={`query-tab${active ? " active" : ""}${work ? " agent-work-active" : ""}`}
+      data-notebook-path={notebook ? path : undefined}
+    >
       <button
         role="tab"
         aria-selected={active}
@@ -93,13 +98,17 @@ export function WorkspaceFileTab({
         onDragStart={onDragStart}
         onClick={onSelect}
       >
-        <Icon size={14} />
+        {canvasKind && work ? (
+          <AgentWorkIndicator work={work} compact />
+        ) : (
+          <Icon size={14} />
+        )}
         <span>{name}</span>
         {chatStatus && (
           <i className={`agent-status-dot ${chatStatus}`} role="status"
             aria-label={chatStatus === "running" ? "Работает" : "Ждёт ответа"} />
         )}
-        {work && <AgentWorkIndicator work={work} compact />}
+        {work && !canvasKind && <AgentWorkIndicator work={work} compact />}
         {dirty && !canvasSaveState && (
           <i
             className="unsaved-dot"
@@ -149,6 +158,7 @@ export function WorkspaceCanvasTab({
   onClose: () => void;
 }) {
   const registry = useCanvasWorkspace();
+  const work = boardWork(useAgentWorkLocks(), boardId, true);
   const state = useSyncExternalStore(
     registry?.subscribe ?? noSubscribe,
     () => registry?.getCanvas(canvasKind, boardId)?.tabSaveState?.() ?? "clean",
@@ -170,13 +180,17 @@ export function WorkspaceCanvasTab({
   return (
     <WorkspaceFileTab
       {...props}
+      work={props.work ?? work}
       canvasKind={canvasKind}
       dirty={state !== "clean"}
       canvasSaveState={state}
       onSaveCanvas={() => {
-        void registry?.getCanvas(canvasKind, boardId)?.save?.().catch(error =>
-          onError(error instanceof Error ? error.message : String(error)),
-        );
+        void registry
+          ?.getCanvas(canvasKind, boardId)
+          ?.save?.()
+          .catch((error) =>
+            onError(error instanceof Error ? error.message : String(error)),
+          );
       }}
       busy={saving}
       onClose={(event) => void close(event.currentTarget)}

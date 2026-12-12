@@ -8,6 +8,8 @@ type Job = {
 };
 const pending = (status: string) =>
   ["queued", "running", "cancelling"].includes(status);
+const notebookRun = (name: string) =>
+  name === "jupyter_run_cell" || name === "jupyter_run_notebook";
 
 // Only a successful start receipt creates ownership. Reading another chat's
 // query status or replaying a consumed mutation cannot schedule a continuation.
@@ -20,11 +22,11 @@ export class BackgroundWork {
 
   begin(name: string) {
     if (
+      !notebookRun(name) &&
       ![
         "run_query",
         "query_status",
         "cancel_query",
-        "jupyter_run_cell",
         "jupyter_execution_status",
       ].includes(name)
     )
@@ -67,9 +69,7 @@ export class BackgroundWork {
         reference: { queryId: id },
         poll: async () => services.status(id, 10000),
       };
-    } else if (
-      ["jupyter_run_cell", "jupyter_execution_status"].includes(name)
-    ) {
+    } else if (notebookRun(name) || name === "jupyter_execution_status") {
       const { connectionId, path, mutationId } = args;
       job = {
         reference: { connectionId, path, mutationId },
@@ -100,14 +100,12 @@ export class BackgroundWork {
     if (!pending(output.status)) {
       if (
         this.waiting &&
-        (this.jobs.has(key) ||
-          name === "run_query" ||
-          name === "jupyter_run_cell")
+        (this.jobs.has(key) || name === "run_query" || notebookRun(name))
       )
         this.lateReceipts.push({ ...job.reference, status: output.status });
       this.jobs.delete(key);
     } else if (
-      (name === "run_query" || name === "jupyter_run_cell") &&
+      (name === "run_query" || notebookRun(name)) &&
       !this.seen.has(key)
     ) {
       this.jobs.set(key, job);

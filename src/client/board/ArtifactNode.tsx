@@ -305,10 +305,7 @@ function ArtifactNode({
       connectionRole = "source";
     }
   }
-  const needsZoom =
-    (selected && editable) ||
-    shapeType === "line" ||
-    (!!work?.worker && (freeform || presentation));
+  const needsZoom = (selected && editable) || shapeType === "line" || !!work;
   const zoom = useStore(needsZoom ? selectZoom : unitZoom);
   const canvasChart = isBoardChartCard(data) && !presentation;
   const cardHeading = !presentation && hasBoardCardHeading(data);
@@ -356,9 +353,10 @@ function ArtifactNode({
         "a[href],button,input,select,textarea,iframe,[tabindex],[contenteditable]",
       )) {
         if (
-          inspectable &&
-          control.closest(".board-chart") &&
-          control.matches('svg[role="img"], .bk-legend button')
+          control.matches(".md-preview-link[data-miracle-object]") ||
+          (inspectable &&
+            control.closest(".board-chart") &&
+            control.matches('svg[role="img"], .bk-legend button'))
         )
           continue;
         control.tabIndex = -1;
@@ -453,7 +451,9 @@ function ArtifactNode({
       data-board-table-card={tableCard || undefined}
       data-captionless-table={captionlessTable || undefined}
       data-chart-overview={cardViewport.overview || undefined}
-      inert={actions.inspectPresentationCharts && !inspectable}
+      // An inert ancestor suppresses both pointer and keyboard activation of
+      // the Markdown source links, even when their CSS restores pointer events.
+      inert={actions.inspectPresentationCharts && !inspectable && data.kind !== "markdown"}
       data-agent-worker={work?.worker?.id}
       style={
         {
@@ -462,7 +462,6 @@ function ArtifactNode({
           ...(frame && {
             backgroundColor: frame.background,
             borderRadius: frame.cornerRadius ?? 0,
-            "--board-artifact-fill": frame.background,
           }),
           ...(data.kind === "shape" && {
             "--board-shape-rotation": `${rotation}deg`,
@@ -601,10 +600,9 @@ function ArtifactNode({
           }
         />
       ))}
-      {((work?.worker && (presentation || freeform)) ||
-        (work && captionlessTable)) && (
+      {work && (presentation || freeform || captionlessTable) && (
         <div className="board-node-agent-indicator">
-          <AgentWorkIndicator work={work} compact={!work?.worker} />
+          <AgentWorkIndicator work={work} compact={!work.worker} />
         </div>
       )}
       {canEditSlideText &&
@@ -868,6 +866,7 @@ function ArtifactNode({
         {data.kind === "markdown" && (
           <MarkdownEditor
             key={`${actions.boardId}:${id}`}
+            allowObjectLinks={actions.inspectPresentationCharts ? "only" : true}
             value={data.text ?? ""}
             deferEditor={!cardViewport.mount}
             readOnly={!(inlineEditable || textEditingActive)}

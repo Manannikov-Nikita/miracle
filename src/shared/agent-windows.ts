@@ -1,5 +1,49 @@
 import { z } from "zod";
 
+export const agentPanelSchema = z.enum([
+  "sources",
+  "queries",
+  "history",
+  "agents",
+  "connections",
+  "settings",
+  "help",
+  "search",
+]);
+export type AgentPanel = z.infer<typeof agentPanelSchema>;
+
+const node = z.string().min(1).max(200);
+export const inspectBoardInput = z.strictObject({
+  id: z.uuid(),
+  nodeIds: z.array(node).min(1).max(4),
+  messageId: z.uuid().optional(),
+});
+const count = z.int().nonnegative();
+export const agentNodeObservation = z.discriminatedUnion("observed", [
+  z.strictObject({ nodeId: node, observed: z.literal(false) }),
+  z.strictObject({
+    nodeId: node,
+    observed: z.literal(true),
+    width: count,
+    height: count,
+    partlyOutside: z.boolean(),
+    textOverflow: z.boolean().optional(),
+    table: z
+      .strictObject({
+        columnCount: count.optional(),
+        renderedHeaders: count,
+        clippedHeaders: count,
+        horizontalOverflow: z.boolean(),
+        lowContrastSamples: count.optional(),
+      })
+      .optional(),
+    chart: z
+      .strictObject({ axisNames: z.array(z.string().max(80)).max(3) })
+      .optional(),
+  }),
+]);
+export type AgentNodeObservation = z.infer<typeof agentNodeObservation>;
+
 export const agentFocusTargetSchema = z.strictObject({
   windowId: z.string().min(1).max(8192),
   nodeId: z.string().min(1).max(200).optional(),
@@ -20,6 +64,7 @@ export const agentWindowSchema = z.object({
     "notebook",
     "remote-file",
     "chat",
+    "terminal",
   ]),
   name: z.string().max(512),
   pane: z.enum(["sql", "secondary", "board", "presentation", "chat", "chat2"]),

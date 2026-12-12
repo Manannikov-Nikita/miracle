@@ -105,7 +105,35 @@ const example: ChartSpec = {
 export const chartGuide = {
   version: 1,
   contract:
-    "Standard chart nodes use type:'artifact', data.kind:'result', data.view:'chart', a completed data.resultSetId and data.source SQL, plus data.chart. The same controls as the properties panel are available through board_patch update_node. Styling and resizing reuse the saved snapshot; do not run SQL or replace resultSetId/source to change presentation. For programmable view:'custom', edit customChart source using custom_chart_guide; data.chart styling does not control custom JavaScript.",
+    "Use type:'artifact', data.view:'chart' and data.chart. For SQL keep data.kind:'result', a completed resultSetId and the exact source. For manual or notebook tables keep data.kind:'table' and visualTable. Use preview_board_table({id,nodeId}) to verify projected column IDs and values after filters, formulas or pivot. Preserve the sheet and data.table. Do not rerun SQL for styling or resizing. For programmable view:'custom', edit customChart source using custom_chart_guide.",
+  research: {
+    selection:
+      "One question per panel. Use a sorted bar for comparisons, line for change, histogram for distributions, scatter for relationships. Compare rates with their denominators. Give periods, units and exclusions in the subtitle or a nearby methodology note. Treat partial snapshots as provisional. Preserve source evidence when reusing the panel.",
+    breakdown:
+      "For grouped composition, supply one row per X and category, set series to the category ID, y to the metric ID array and stacked:true. Prefer a single shared scale when the units match.",
+    composed: {
+      kind: "composed",
+      x: "day",
+      y: ["revenue", "conversion"],
+      legend: true,
+      metricStyles: { revenue: "bar", conversion: "line" },
+      metricAxes: { revenue: "left", conversion: "right" },
+      composedAxes: {
+        left: { visible: true, numberFormat: "compact" },
+        right: { visible: true, numberFormat: "percent" },
+      },
+      showLabels: false,
+      markRules: [
+        {
+          seriesKey: chartSeriesColorKey("conversion", undefined, undefined),
+          when: { field: "position", op: "last" },
+          style: { showLabel: true, color: "#168372" },
+        },
+      ],
+    },
+    check:
+      "Example assumes one row per day and conversion as a fraction. Replace illustrative IDs with the previewed IDs. Check bindingWarnings and verify metric values against the saved rows. A successful patch alone cannot verify a rendered chart.",
+  },
   schema: chartInputSchema,
   cardHeading: {
     fields:
@@ -125,21 +153,23 @@ export const chartGuide = {
     composedAxes:
       "Set left and right independently with {visible, numberFormat}. Each side inherits showYAxis and numberFormat when its overrides are omitted. Only sides with visible metrics are drawn.",
     x: "Category column ID; scatter and histogram require a numeric X column. On horizontal bars this category is placed on physical Y.",
-    y: "Array of numeric metric column IDs, up to20. Use [] for histograms, which compute their own Y counts. Other kinds need at least one metric to render.",
+    y: "Array of numeric metric column IDs, up to 20. Use [] for histograms or countRows:true. Other charts need at least one metric.",
+    countRows:
+      "Set true and y:[] to count rows per X and optional series category, including repeated observations. Not for scatter or histogram.",
     series:
       "Optional breakdown column ID. Omit to remove breakdown; do not send null.",
     stacked:
       "Stack breakdown groups within each metric. Set series to the breakdown column. Stacked bars sum repeated metric values for each category and group, ignoring nulls. Stacked line and area charts require one row per category and group. Stacked histograms add group counts in each bin. Scatter ignores stacking.",
     showXAxis:
-      "Boolean, defaulttrue. Hide/show physical X axis name, ticks and labels independently of grid, including on horizontal bars.",
+      "Boolean, default true. Hide/show physical X axis name, ticks and labels independently of grid, including on horizontal bars.",
     showYAxis:
-      "Boolean, defaulttrue. Hide/show physical Y axis name, ticks and labels independently of grid.",
+      "Boolean, default true. Hide/show physical Y axis name, ticks and labels independently of grid.",
     showGrid:
-      "Boolean, defaulttrue. Controls auxiliary grid lines on numeric axes; false hides them while leaving visible axes intact.",
+      "Boolean, default true. Controls auxiliary grid lines on numeric axes; false hides them while leaving visible axes intact.",
     showLabels:
-      "Boolean, defaultfalse. Values on bars, points or heatmap cells. Sparkline labels its latest value. Uses numberFormat, hides overlaps and omits nulls. Stacked labels show each segment's value, not cumulative totals.",
+      "Boolean, default false. Values on bars, points or heatmap cells. Sparkline labels its latest value. Uses numberFormat, hides overlaps and omits nulls. Stacked labels show each segment's value, not cumulative totals.",
     showTotals:
-      "Boolean, defaulttrue for bar with stacked:true and a series breakdown. Shows stack totals independently of showLabels. Set false to hide; ignored for other chart types and non-stacked charts. The preference is retained when switching chart types.",
+      "Boolean, default true for bar with stacked:true and a series breakdown. Shows stack totals independently of showLabels. Set false to hide; ignored for other chart types and non-stacked charts. The preference is retained when switching chart types.",
     labelPosition:
       "auto (default), outside or inside for bars. Auto places stacked bar values inside and other bars outside. Line/area/scatter labels sit above points. Long labels may truncate in narrow blocks; tooltip retains full value.",
     legend:

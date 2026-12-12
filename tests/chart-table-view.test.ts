@@ -400,6 +400,102 @@ it("edits an original SQL cell from a reshaped table and restores the projection
   );
 });
 
+it.each(["board", "slide", "slideshow"])(
+  "keeps selected SQL columns in order alongside a styled layout on a %s",
+  async (mode) => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    Object.defineProperty(HTMLElement.prototype, "scrollTo", {
+      configurable: true,
+      value: vi.fn(),
+    });
+    onTestFinished(() => {
+      Reflect.deleteProperty(HTMLElement.prototype, "scrollTo");
+    });
+    result.columns = Array.from({ length: 10 }, (_, i) => ({
+      id: String(i),
+      name: "field_" + i,
+      type: i === 0 ? "VARCHAR" : "DOUBLE",
+    }));
+    result.rowCount = 1;
+    const row = ["New", 15, 32, 3, 4, 5, 6.42, 7, 8, 9];
+    vi.mocked(getResultRows).mockResolvedValue({
+      result,
+      rows: [row],
+      offset: 0,
+      total: 1,
+    });
+    vi.mocked(evaluateVisualTable).mockImplementation(async ({ table }) => ({
+      columns: table.columns,
+      rows: [
+        { id: result.id + ":0", values: Object.fromEntries(row.entries()) },
+      ],
+      summaries: {},
+      sql: "SELECT * FROM source",
+      parameters: [],
+      sourceRowCount: 1,
+      totalRowCount: 1,
+      offset: 0,
+      limit: 500,
+      elapsedMs: 1,
+    }));
+    const table: TableSpec = {
+      ...createTableSpec(result.columns),
+      columns: {
+        "0": { label: "Рынок", width: 125 },
+        "1": { label: "Сделок", width: 105 },
+        "2": { label: "Срок", width: 135 },
+        "6": { label: "Скидка", width: 135, format: "number", decimals: 2 },
+      },
+    };
+    const visibleColumns = ["0", "6", "1", "2"];
+    await act(async () => {
+      if (mode !== "slideshow") await import("../src/client/board/SqlTableView");
+      root.render(
+        createElement(ResultView, {
+          id: result.id,
+          view: "table",
+          visibleColumns,
+          table,
+          presentationBackground: mode === "board" ? undefined : "#fff",
+          onVisualTableChange: mode === "slideshow" ? undefined : vi.fn(),
+        }),
+      );
+    });
+    const names = ["Рынок", "Скидка", "Сделок", "Срок"];
+    if (mode === "slideshow") {
+      await vi.waitFor(() =>
+        expect(
+          [...host.querySelectorAll("thead th button span")].map(
+            (e) => e.textContent,
+          ),
+        ).toEqual(names),
+      );
+      return;
+    }
+    await vi.waitFor(() =>
+      expect(host.querySelector(".ag-root-wrapper")).not.toBeNull(),
+    );
+    const grid = getGridApi(
+      host.querySelector<HTMLElement>(".ag-root-wrapper")!,
+    )!;
+    const displayed = grid.getAllDisplayedColumns();
+    expect(displayed.map((c) => c.getColId())).toEqual(visibleColumns);
+    expect(displayed.map((c) => c.getColDef().headerName)).toEqual(names);
+    expect(displayed.map((c) => c.getActualWidth())).toEqual([
+      125, 135, 105, 135,
+    ]);
+    expect(grid.getColumns()).toHaveLength(10);
+    expect(host.querySelector(".sql-table-grid")?.getAttribute("data-visible-column-count")).toBe("4");
+  },
+);
+
 it.each([undefined, "#ffffff"])("opens an unsaved SQL snapshot in the editable grid on background %s", async (presentationBackground) => {
   Object.defineProperty(HTMLElement.prototype, "scrollTo", {
     configurable: true,

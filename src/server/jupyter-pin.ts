@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { StoredNotebookOutput } from "../shared/notebook-output.js";
+import { BOARD_CARD_SUBTITLE_LIMIT } from "../shared/board-card-heading.js";
 import {
   normalizeOutputs,
   notebookImageInput,
@@ -15,6 +16,7 @@ const pin = z.object({
   mutationId: z.uuid(),
   baseRevision: z.int().nonnegative(),
   cellIndex: z.int().nonnegative(),
+  includeSource: z.boolean().optional(),
   x: z.number().finite(),
   y: z.number().finite(),
 });
@@ -69,15 +71,23 @@ export function pinNotebookOutput(
           : item,
       );
       let nodes;
+      const source = `${cell.name} · ячейка ${args.cellIndex + 1}`;
       try {
-        nodes = notebookSnapshotNodes(
-          args.mutationId,
-          `${cell.name} · ячейка ${args.cellIndex + 1}`,
-          outputs,
-          { x: args.x, y: args.y },
-        );
+        nodes = notebookSnapshotNodes(args.mutationId, source, outputs, {
+          x: args.x,
+          y: args.y,
+        });
       } catch (error) {
         throw problem(422, (error as Error).message);
+      }
+      if (args.includeSource) {
+        for (const { data } of nodes) {
+          if (data.kind === "table")
+            data.subtitle = [data.subtitle, source]
+              .filter(Boolean)
+              .join(" · ")
+              .slice(0, BOARD_CARD_SUBTITLE_LIMIT);
+        }
       }
       const updated = ops.patchBoard(board.id, {
         baseRevision: args.baseRevision,

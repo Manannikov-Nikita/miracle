@@ -196,6 +196,34 @@ describe("shape artifact rendering", () => {
     },
   );
 
+  it("marks a shape claimed directly by the main agent, even without a named worker", async () => {
+    await render(
+      { type: "ellipse" },
+      {
+        presentation: true,
+        selected: true,
+        editable: false,
+        work: {
+          target: { kind: "board-node", boardId: "shape-board", id: "shape" },
+          turnId: "turn",
+          chatId: "chat",
+          startedAt: "now",
+        },
+      },
+    );
+    const shape = host.querySelector(
+      ".board-artifact-shape.agent-work-active",
+    )!;
+    expect(shape.classList.contains("board-artifact-selected")).toBe(true);
+    expect(shape.querySelector('[role="status"]')?.textContent).toBe(
+      "Агент работает",
+    );
+    expect(
+      shape.querySelector(".board-shape-outline > ellipse"),
+    ).not.toBeNull();
+    expect(shape.querySelector(".board-node-header")).toBeNull();
+  });
+
   it("shows the worker on the existing diamond silhouette in presentation mode", async () => {
     const work = {
       target: { kind: "board-node", boardId: "shape-board", id: "shape" },

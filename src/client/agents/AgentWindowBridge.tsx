@@ -1,9 +1,14 @@
 import { useLayoutEffect, useRef } from "react";
-import type { AgentFocusTarget, AgentWindow } from "../../shared/agent-windows";
+import type {
+  AgentFocusTarget,
+  AgentPanel,
+  AgentWindow,
+} from "../../shared/agent-windows";
 import { focusTargetError } from "../../shared/agent-windows";
 import type { AgentObjectLink } from "../../shared/agent-object-link";
 import { api } from "../api";
 import { useProjectSync } from "./ProjectSync";
+import { inspectBoardView } from "./inspect-board-view";
 import "./agent-window-focus.css";
 
 // Per page, including duplicated browser tabs. A chat never moves another page's focus.
@@ -12,6 +17,7 @@ export const agentBrowserViewId = crypto.randomUUID();
 export type WindowRevealTarget = AgentFocusTarget & { line?: number };
 type WindowSurface = {
   list(): AgentWindow[];
+  panel?(panel: AgentPanel, signal: AbortSignal): Promise<void>;
   open(target: AgentObjectLink, signal: AbortSignal): Promise<void>;
   jupyterConnection?: { id: string; profileScope?: string } | null;
   reveal(
@@ -29,7 +35,12 @@ function findObjectWindow(windows: AgentWindow[], target: AgentObjectLink) {
     if (item.deleted) return false;
     switch (target.kind) {
       case "file":
-        return (item.kind === "sql" || item.kind === "markdown" || item.kind === "file") && item.path === target.path;
+        return (
+          (item.kind === "sql" ||
+            item.kind === "markdown" ||
+            item.kind === "file") &&
+          item.path === target.path
+        );
       case "query":
         return item.kind === "sql" && item.queryId === target.id;
       case "board":
@@ -37,7 +48,11 @@ function findObjectWindow(windows: AgentWindow[], target: AgentObjectLink) {
         return item.kind === target.kind && item.documentId === target.id;
       case "notebook":
       case "remote-file":
-        return item.kind === target.kind && item.path === target.path && item.connectionId === target.connectionId;
+        return (
+          item.kind === target.kind &&
+          item.path === target.path &&
+          item.connectionId === target.connectionId
+        );
     }
   });
 }
@@ -53,6 +68,14 @@ export function requestAgentFocus(
   return focus(target, whilePending);
 }
 
+function hasBlockingDialog() {
+  return Array.from(
+    document.querySelectorAll(
+      'dialog[open], [role="dialog"]:not([data-state="closed"]), [role="alertdialog"]:not([data-state="closed"])',
+    ),
+  ).some((dialog) => !dialog.closest("[hidden],[inert]"));
+}
+
 async function focus(
   destination: AgentFocusTarget | AgentObjectLink | null,
   whilePending?: AbortSignal,
@@ -61,11 +84,7 @@ async function focus(
   current?.abort();
   current = undefined;
   if (!destination) return;
-  if (
-    Array.from(document.querySelectorAll(
-      'dialog[open], [role="dialog"]:not([data-state="closed"]), [role="alertdialog"]:not([data-state="closed"])',
-    )).some((dialog) => !dialog.closest("[hidden],[inert]"))
-  )
+  if (hasBlockingDialog())
     throw new Error("Закройте диалог в рабочей области и повторите показ.");
   if (!surface) throw new Error("Рабочая область ещё не открыта.");
   const controller = new AbortController();
@@ -88,9 +107,16 @@ async function focus(
       let link = destination;
       if (link.kind === "notebook" || link.kind === "remote-file") {
         const connection = surface.jupyterConnection;
-        if (!connection || (connection.id !== link.connectionId &&
-            !(link.profileScope && connection.profileScope === link.profileScope)))
-          throw new Error("Подключите в Miracle сервер Jupyter, которому принадлежит ссылка.");
+        if (
+          !connection ||
+          (connection.id !== link.connectionId &&
+            !(
+              link.profileScope && connection.profileScope === link.profileScope
+            ))
+        )
+          throw new Error(
+            "Подключите в Miracle сервер Jupyter, которому принадлежит ссылка.",
+          );
         link = { ...link, connectionId: connection.id };
       }
       item = findObjectWindow(surface.list(), link);
@@ -125,11 +151,18 @@ async function focus(
   element.setAttribute("data-agent-highlight", "");
   const dismiss = (event: Event) => {
     // Tab can leave the target without activating or editing it.
-    if (event instanceof KeyboardEvent && ["Tab", "Shift", "Control", "Alt", "Meta"].includes(event.key)) return;
+    if (
+      event instanceof KeyboardEvent &&
+      ["Tab", "Shift", "Control", "Alt", "Meta"].includes(event.key)
+    )
+      return;
     controller.abort();
   };
   for (const type of ["pointerdown", "click", "keydown", "wheel", "input"])
-    element.addEventListener(type, dismiss, { capture: true, signal: controller.signal });
+    element.addEventListener(type, dismiss, {
+      capture: true,
+      signal: controller.signal,
+    });
   // SQL editors reuse the same section when switching between documents.
   const owner = element.closest("[data-agent-window]");
   const observer = new MutationObserver(() => {
@@ -207,7 +240,9 @@ export function AgentWindowBridge(props: WindowSurface) {
     surface = {
       list: () => latest.current.list(),
       open: (...args) => latest.current.open(...args),
-      get jupyterConnection() { return latest.current.jupyterConnection; },
+      get jupyterConnection() {
+        return latest.current.jupyterConnection;
+      },
       reveal: (...args) => latest.current.reveal(...args),
     };
     const unregister = sync?.register("browser-windows", {
@@ -248,6 +283,14 @@ export function AgentWindowBridge(props: WindowSurface) {
         const start = performance.now();
         const action = await api<
           | { kind: "list" }
+          | { kind: "panel"; target: AgentPanel; remainingMs: number }
+          | {
+              kind: "inspect";
+              id: string;
+              nodeIds: string[];
+              remainingMs: number;
+            }
+          | { kind: "open"; target: AgentObjectLink; remainingMs: number }
           | { kind: "focus"; target: AgentFocusTarget; remainingMs: number }
         >(url, { signal: controller.signal });
         controller.signal.throwIfAborted();
@@ -255,14 +298,28 @@ export function AgentWindowBridge(props: WindowSurface) {
         try {
           if (action.kind === "list")
             reply = { windows: latest.current.list() };
+          else if (action.kind === "inspect")
+            reply = {
+              nodes: inspectBoardView(
+                action.id,
+                action.nodeIds,
+                latest.current.list(),
+              ),
+            };
           else {
             const remaining = action.remainingMs - (performance.now() - start);
             if (remaining <= 0) return;
             const deadline = AbortSignal.timeout(Math.ceil(remaining));
-            await requestAgentFocus(
-              action.target,
-              AbortSignal.any([controller.signal, deadline]),
-            );
+            const signal = AbortSignal.any([controller.signal, deadline]);
+            if (action.kind === "panel") {
+              if (!latest.current.panel) throw new Error("Панель недоступна.");
+              if (hasBlockingDialog())
+                throw new Error(
+                  "Закройте текущий диалог перед открытием панели.",
+                );
+              await latest.current.panel(action.target, signal);
+            } else await focus(action.target, signal);
+            signal.throwIfAborted();
             reply = { focused: true };
           }
         } catch (error) {
@@ -271,6 +328,7 @@ export function AgentWindowBridge(props: WindowSurface) {
               error instanceof Error ? error.message : "Объект недоступен.",
           };
         }
+        if (controller.signal.aborted) return;
         await api(url, {
           method: "POST",
           body: JSON.stringify(reply),

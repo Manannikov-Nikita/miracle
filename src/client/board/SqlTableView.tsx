@@ -575,6 +575,11 @@ export default function SqlTableView(props: Props) {
     const api = createGrid<VisualTableRow>(mountedHost, {
       ...boardTableGridOptions,
       columnDefs: definitions(),
+      // ARIA column counts include hidden source fields. Keep the actual
+      // displayed set separate from the virtualized headers in the DOM.
+      onDisplayedColumnsChanged: ({ api }) => {
+        mountedHost.dataset.visibleColumnCount = String(api.getAllDisplayedColumns().length);
+      },
       rowData: [],
       // The grid cannot distinguish an empty result from a pending request.
       suppressOverlays: ["noRows"],
@@ -630,6 +635,7 @@ export default function SqlTableView(props: Props) {
       },
     });
     const unregisterSize = registerBoardTableGrid(mountedHost, api);
+    mountedHost.dataset.visibleColumnCount = String(api.getAllDisplayedColumns().length);
     grid.current = api;
     installedColumns.current = structureKey;
     return () => {

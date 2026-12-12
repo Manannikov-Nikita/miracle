@@ -22,6 +22,7 @@
   --table-cell-background: var(--table-row-background, var(--table-surface, var(--board-bg)));
 }
 .table-view[data-table-filled-rows] .table-view-row[data-alternate] {
+  color: var(--table-alternate-color, var(--table-row-color, inherit));
   --table-cell-background: var(--table-alternate-background);
 }
 .table-view[data-table-filled-rows] .table-view-row > td {

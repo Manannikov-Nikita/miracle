@@ -183,6 +183,7 @@ it("persists references and canonical selected-node titles and sends them to the
   const options = vi.mocked(startAgentTurn).mock.calls[0][0];
   expect(options.cwd).toBe(root);
   expect(options.prompt).toContain('"filePaths":["notes with spaces.md"]');
+  expect(options.prompt).toContain('"windowTools":{"available":false}');
   expect(options.prompt).toContain('"selectedNodes":[{"id":"selected-node"');
   expect(options.prompt).not.toContain("FILE_CONTENT_NOT_IN_PROMPT");
 });

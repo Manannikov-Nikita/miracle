@@ -168,7 +168,8 @@ it("preserves the previous measurement while resuming the same native session", 
   const { options } = await begin(first.id);
   expect(options.resumeSessionId).toBe("existing");
   expect(options.prompt).not.toContain("end_entity_work");
-  expect(options.prompt).toContain("materialize_result");
+  expect(options.prompt).not.toContain("materialize_result");
+  expect(options.prompt).toContain("search_tools");
   expect(
     store.conversation(first.id).messages[0].details?.contextUsage,
   ).toEqual(oldSnapshot);
@@ -297,14 +298,15 @@ it("invalidates saved context before starting a new native session", async () =>
   for (const instruction of [
     "begin_entity_work",
     "end_entity_work",
-    "read_result",
-    "materialize_result({id: resultSetId})",
-    "export_query_file",
-    "query_status with waitMs",
+    "search_tools",
+    "read_tool",
+    "call_tool",
     "private temporary file",
-    "read_board_scene",
   ])
     expect(options.prompt).toContain(instruction);
+  expect(options.prompt).not.toMatch(
+    /jupyter_|materialize_result|read_board_scene/,
+  );
   expect(
     store.conversation(first.id).messages[0].details?.contextUsage,
   ).toBeNull();
@@ -332,7 +334,7 @@ it.each(["AGENT_SESSION_UNAVAILABLE", "AGENT_SESSION_TOO_LARGE"])(
       "Earlier",
       "begin_entity_work",
       "end_entity_work",
-      "materialize_result",
+      "search_tools",
     ])
       expect(fallback.prompt).toContain(instruction);
     expect(

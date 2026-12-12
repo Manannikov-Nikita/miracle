@@ -70,15 +70,20 @@ export function NotebookPane({
     <div className="jupyter-editor-stack">
       {document && active && connection && (
         <section
-          className="jupyter-notebook"
+          className={`jupyter-notebook${workspace.agentWork ? " agent-work-active" : ""}`}
           aria-label={document.path}
           onKeyDownCapture={(event) => {
-            if (event.currentTarget.contains(event.target as Node) && isNotebookSaveShortcut(event.nativeEvent))
+            if (
+              event.currentTarget.contains(event.target as Node) &&
+              isNotebookSaveShortcut(event.nativeEvent)
+            )
               saveNotebookFromKey(event.nativeEvent, workspace.save);
           }}
         >
           <NotebookKernelToolbar
-            key={"kernel:" + connection.id + ":" + (documentKey ?? document.path)}
+            key={
+              "kernel:" + connection.id + ":" + (documentKey ?? document.path)
+            }
             workspace={workspace}
             onHelp={openHelp}
             onRename={onRename}
@@ -233,7 +238,7 @@ const NotebookCellRow = memo(function NotebookCellRow({
   const source = sourceText(cell.source);
   return (
     <article
-      className="jupyter-cell"
+      className={`jupyter-cell${cellWork || agentRun === "running" ? " agent-work-active" : ""}`}
       data-cell-index={index}
       data-cell-id={cellId}
       tabIndex={isSelected ? 0 : -1}

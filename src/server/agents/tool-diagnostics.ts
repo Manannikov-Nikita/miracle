@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { ConnectionDiagnosticError } from "../connectionErrors.js";
+import { textStyleSchema, textStyleRunSchema } from "../../shared/text-style.js";
 import { BoardPatchTargetError } from "../board-patch-schema.js";
 import { problem } from "../project-store.js";
 import type { QueryRun } from "../../shared/types.js";
@@ -194,9 +195,19 @@ function boardIssueDescription(issue: z.core.$ZodIssue) {
           ? "ожидается цвет в формате #RRGGBB"
           : `проверьте формат (${issue.format})`;
       break;
-    case "unrecognized_keys":
-      reason = "удалите поля, которых нет в схеме этой операции";
+    case "unrecognized_keys": {
+      // Only list known schema fields. Unknown keys can contain user data.
+      const fields =
+        issue.path.at(-1) === "textStyle"
+          ? textStyleSchema.shape
+          : issue.path.at(-2) === "textRuns"
+            ? textStyleRunSchema.shape
+            : undefined;
+      reason = fields
+        ? `допустимые поля — ${Object.keys(fields).join(", ")}`
+        : "удалите поля, которых нет в схеме этой операции";
       break;
+    }
     case "custom":
       // Only explicitly public, schema-authored rules may enter durable activity.
       reason =

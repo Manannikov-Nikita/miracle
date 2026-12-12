@@ -15,9 +15,7 @@ export function gridForBoardView(
 ) {
   const data = node.data;
   if (data.kind === "table") return data.visualTable;
-  if (presentation)
-    return data.visualTableEnabled !== false ? data.visualTable : undefined;
-  return savedBoardSqlTable(data, result);
+  return savedBoardSqlTable(data, result, presentation);
 }
 
 export function withBoardResultView(

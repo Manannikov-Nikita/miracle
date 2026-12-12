@@ -24,7 +24,6 @@ import { ErrorBox } from "../components/UI";
 import { cellText, isNumericColumn } from "./model";
 import {
   buildTable,
-  createTableSpec,
   snapshotTableSpec,
   formatTableCell,
   formatTableSummary,
@@ -32,6 +31,7 @@ import {
   tablePalette,
   tableBarPercent,
 } from "./tableModel";
+import { selectedTableLayout } from "./board-sql-table";
 import {
   acquireTableSnapshot,
   acquireVisualTableSnapshot,
@@ -114,9 +114,11 @@ export default function TableView({
 }) {
   const authoredSpec = useMemo(
     () =>
-      savedSpec
-        ? snapshotTableSpec(result.columns, savedSpec)
-        : createTableSpec(result.columns, visibleColumns),
+      selectedTableLayout(
+        result.columns,
+        savedSpec && snapshotTableSpec(result.columns, savedSpec),
+        visibleColumns,
+      ),
     [savedSpec, result.columns, visibleColumns],
   );
   const sourceKey = useMemo(

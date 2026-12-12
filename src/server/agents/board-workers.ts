@@ -19,12 +19,27 @@ const assignment = z
     task: z.string().trim().min(1).max(4000),
     nodeIds: entityIds,
     edgeIds: entityIds,
+    proposalOnly: z.boolean().optional(),
   })
   .strict()
   .refine(
     ({ nodeIds, edgeIds }) => nodeIds.length + edgeIds.length > 0,
     "Укажите область работы",
   );
+export const reviewInput = z.strictObject({
+  mutationId: z.uuid(),
+  name: z.string().trim().min(1).max(80),
+  task: z.string().trim().min(1).max(4000),
+  target: z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("result"), id: z.uuid() }),
+    z.strictObject({ kind: z.literal("board"), id: z.uuid() }),
+    z.strictObject({
+      kind: z.literal("notebook"),
+      connectionId: z.uuid(),
+      path: z.string().min(1).max(4096).endsWith(".ipynb"),
+    }),
+  ]),
+});
 const statusInput = z
   .object({
     taskId: z.uuid().optional(),
@@ -96,6 +111,7 @@ export class BoardWorkers {
       instruction: string,
     ) => AgentProcess,
     private readonly revoke: (active: ActiveAgent) => void,
+    private readonly boardProposalsOnly: boolean,
   ) {
     store.events.on("event", this.onEvent);
   }
@@ -107,8 +123,18 @@ export class BoardWorkers {
   private result(task: Task, summaryLimitForList = summaryLimit) {
     return {
       ...workerIdentity(task.scope),
-      boardId: task.scope.boardId,
+      ...(task.scope.review
+        ? { review: task.scope.review.kind }
+        : { boardId: task.scope.boardId }),
       status: task.status,
+      ...(task.scope.proposalOnly
+        ? {
+            proposalOnly: true,
+            next: "After all proposals finish, review them, claim the requested IDs, read fresh content and save approved changes yourself in one board_patch. Verify the saved items.",
+          }
+        : !task.scope.review && {
+            confirmedEdits: task.active.confirmedEdits ?? 0,
+          }),
       ...(task.summary
         ? {
             summary:
@@ -148,9 +174,26 @@ export class BoardWorkers {
   }
 
   start(input: unknown) {
-    const parsed = assignment.parse(input);
-    const nodeIds = [...new Set(parsed.nodeIds)].sort();
-    const edgeIds = [...new Set(parsed.edgeIds)].sort();
+    const request = assignment.parse(input);
+    return this.enqueue({
+      ...request,
+      proposalOnly: this.boardProposalsOnly || request.proposalOnly === true,
+    });
+  }
+
+  review(input: unknown) {
+    return this.enqueue(reviewInput.parse(input));
+  }
+
+  private enqueue(
+    parsed: z.infer<typeof assignment> | z.infer<typeof reviewInput>,
+  ) {
+    const review = "target" in parsed ? parsed.target : undefined;
+    const boardId = "id" in parsed ? parsed.id : undefined;
+    const nodeIds =
+      "nodeIds" in parsed ? [...new Set(parsed.nodeIds)].sort() : [];
+    const edgeIds =
+      "edgeIds" in parsed ? [...new Set(parsed.edgeIds)].sort() : [];
     if (Buffer.byteLength(JSON.stringify([nodeIds, edgeIds])) > selectionBudget)
       throw problem(
         400,
@@ -174,24 +217,30 @@ export class BoardWorkers {
         "Лимит задач исполнителей на этот ход исчерпан",
         "BOARD_TASK_LIMIT",
       );
-    const targets: AgentWorkTarget[] = [
-      ...nodeIds.map((id) => ({
-        kind: "board-node" as const,
-        id,
-        boardId: parsed.id,
-      })),
-      ...edgeIds.map((id) => ({
-        kind: "board-edge" as const,
-        id,
-        boardId: parsed.id,
-      })),
-    ];
+    const targets: AgentWorkTarget[] =
+      boardId === undefined
+        ? []
+        : [
+            ...nodeIds.map((id) => ({
+              kind: "board-node" as const,
+              id,
+              boardId,
+            })),
+            ...edgeIds.map((id) => ({
+              kind: "board-edge" as const,
+              id,
+              boardId,
+            })),
+          ];
     const expanded = this.store.work.boardReservation(targets);
     const scope: BoardWorkerScope = Object.freeze({
       id: randomUUID(),
       name: parsed.name,
       color: this.tasks.size,
-      boardId: parsed.id,
+      boardId,
+      ...(review && { review: Object.freeze(review) }),
+      ...("proposalOnly" in parsed &&
+        parsed.proposalOnly && { proposalOnly: true }),
       nodeIds: Object.freeze(nodeIds),
       edgeIds: Object.freeze([
         ...new Set([
@@ -341,16 +390,17 @@ export class BoardWorkers {
       }
       const { active, scope } = task;
       try {
-        this.store.work.runAs(
-          {
-            turnId: this.root.turn.id,
-            chatId: this.root.turn.chatId,
-            worker: scope,
-            isActive: () =>
-              !this.closing && !this.root.cancelled && !this.root.ending,
-          },
-          () => this.store.work.begin(task.targets),
-        );
+        if (task.targets.length)
+          this.store.work.runAs(
+            {
+              turnId: this.root.turn.id,
+              chatId: this.root.turn.chatId,
+              worker: scope,
+              isActive: () =>
+                !this.closing && !this.root.cancelled && !this.root.ending,
+            },
+            () => this.store.work.begin(task.targets),
+          );
         this.notify(task, "running");
         active.process = this.launch(active, task.instruction);
       } catch (error) {
@@ -428,6 +478,8 @@ export class BoardWorkers {
     this.notify(task, outcome, summary.slice(0, summaryLimit) || undefined);
     task.active.buffer = "";
     task.resolve();
+    // Read-only tasks release no entity locks, hence there may be no agent.work event.
+    queueMicrotask(() => this.pump());
   }
 
   hasPending() {

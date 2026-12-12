@@ -45,6 +45,7 @@ import {
   type SaveProjectFile,
 } from "../shared/project-files.js";
 import { DEFAULT_EXPORT_FOLDER } from "../shared/query-exports.js";
+import { BOARD_IMAGE_MAX_BYTES } from "../shared/board-images.js";
 import { problem } from "./project-store.js";
 
 type FileContext = Pick<ProjectContext, "projectRoot" | "dataDir">;
@@ -468,7 +469,11 @@ const conflict = () =>
   );
 const binaryControls = /[\u0000-\u0008\u000b\u000e-\u001f\u007f]/;
 
-function readText(context: FileContext, path: string) {
+function readProjectBytes(context: FileContext, path: string, image = false) {
+  const maxBytes = image ? BOARD_IMAGE_MAX_BYTES : MAX_PROJECT_FILE_BYTES;
+  const overLimit = image
+    ? () => problem(413, "Изображение больше 5 МиБ.", "INVALID_BOARD_IMAGE")
+    : tooLarge;
   const absolute = explorerPath(context, path);
   const fd = openSync(
     absolute,
@@ -479,7 +484,13 @@ function readText(context: FileContext, path: string) {
     const current = lstatSync(explorerPath(context, path));
     if (!info.isFile() || info.dev !== current.dev || info.ino !== current.ino)
       throw conflict();
-    if (info.size > MAX_PROJECT_FILE_BYTES) throw tooLarge();
+    if (image && info.nlink !== 1)
+      throw problem(
+        403,
+        "Выберите обычный файл изображения.",
+        "INVALID_FILE_PATH",
+      );
+    if (info.size > maxBytes) throw overLimit();
     // One extra byte detects growth without reserving the file limit for every edit.
     const buffer = Buffer.alloc(info.size + 1);
     let length = 0;
@@ -495,8 +506,7 @@ function readText(context: FileContext, path: string) {
       length += count;
     }
     const after = fstatSync(fd);
-    if (after.size > MAX_PROJECT_FILE_BYTES || length > MAX_PROJECT_FILE_BYTES)
-      throw tooLarge();
+    if (after.size > maxBytes || length > maxBytes) throw overLimit();
     if (
       length !== info.size ||
       info.size !== after.size ||
@@ -504,35 +514,48 @@ function readText(context: FileContext, path: string) {
       info.ctimeMs !== after.ctimeMs
     )
       throw conflict();
-    const bytes = buffer.subarray(0, length);
-    let content: string;
-    try {
-      // Preserve an optional UTF-8 BOM so an unchanged save is byte-for-byte stable.
-      content = new TextDecoder("utf-8", {
-        fatal: true,
-        ignoreBOM: true,
-      }).decode(bytes);
-    } catch {
-      throw notText();
-    }
-    if (binaryControls.test(content)) throw notText();
-    const document: ProjectTextFile = {
-      path,
-      name: basename(path),
-      content,
-      revision: createHash("sha256").update(bytes).digest("hex"),
-      size: length,
-      updatedAt: info.mtime.toISOString(),
-    };
-    return {
-      document,
-      absolute,
-      mode: info.mode,
-      identity: [info.dev, info.ino, info.birthtimeMs].join(":"),
-    };
+    return { absolute, info, bytes: buffer.subarray(0, length) };
   } finally {
     closeSync(fd);
   }
+}
+
+/** Reuse the explorer's path and file identity checks before image validation. */
+export function readProjectImageBytes(context: FileContext, path: string) {
+  try {
+    return readProjectBytes(context, path, true).bytes;
+  } catch (error) {
+    return fileError(error);
+  }
+}
+
+function readText(context: FileContext, path: string) {
+  const { absolute, info, bytes } = readProjectBytes(context, path);
+  let content: string;
+  try {
+    // Preserve an optional UTF-8 BOM so an unchanged save is byte-for-byte stable.
+    content = new TextDecoder("utf-8", {
+      fatal: true,
+      ignoreBOM: true,
+    }).decode(bytes);
+  } catch {
+    throw notText();
+  }
+  if (binaryControls.test(content)) throw notText();
+  const document: ProjectTextFile = {
+    path,
+    name: basename(path),
+    content,
+    revision: createHash("sha256").update(bytes).digest("hex"),
+    size: bytes.length,
+    updatedAt: info.mtime.toISOString(),
+  };
+  return {
+    document,
+    absolute,
+    mode: info.mode,
+    identity: [info.dev, info.ino, info.birthtimeMs].join(":"),
+  };
 }
 
 type BindFileEditor = (

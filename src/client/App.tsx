@@ -53,7 +53,7 @@ import {
 } from "./canvas-tabs";
 import { ProjectSyncProvider, useProjectSync } from "./agents/ProjectSync";
 import { AgentWindowBridge, visibleAgentTarget, type WindowRevealTarget } from "./agents/AgentWindowBridge";
-import type { AgentWindow } from "../shared/agent-windows";
+import type { AgentPanel, AgentWindow } from "../shared/agent-windows";
 import type { AgentObjectLink } from "../shared/agent-object-link";
 import type { EditorLinkNavigation } from "./components/text-editor-reveal";
 import AgentAssistant from "./agents/AgentAssistant";
@@ -892,6 +892,28 @@ export default function App() {
       return { ...current, entries };
     });
   }
+  async function showAgentPanel(panel: AgentPanel, signal: AbortSignal) {
+    signal.throwIfAborted();
+    switch (panel) {
+      case "search":
+        setSearchOpen(true);
+        break;
+      case "connections":
+        setConnectionsOpen(true);
+        break;
+      case "settings":
+        setSettingsOpen(true);
+        break;
+      case "help":
+        setHelpOpen(true);
+        break;
+      default:
+        setExplorer(panel);
+        setExplorerDrawer(narrow);
+    }
+    await afterOpenRender();
+    signal.throwIfAborted();
+  }
   function listAgentWindows(): AgentWindow[] {
     const windows: AgentWindow[] = [];
     const chatting = document.activeElement?.closest(".agent-panel");
@@ -907,6 +929,17 @@ export default function App() {
     for (const tab of editors?.windows() ?? [])
       add({ windowId: "editor:" + tab.id, documentId: tab.id, name: tab.name, kind: tab.kind,
         pane: editorPanes[tab.column], path: tab.path, queryId: tab.queryId, deleted: tab.deleted }, !selectedTerminal[tab.column] && !remoteActive(tab.column) && !notebookActive(tab.column) && active[tab.column] === tab.id);
+    for (const tab of terminals)
+      add(
+        {
+          windowId: "terminal:" + tab.id,
+          documentId: tab.id,
+          name: tab.name,
+          kind: "terminal",
+          pane: editorPanes[tab.column],
+        },
+        selectedTerminal[tab.column] === tab.id,
+      );
     for (const tab of canvases.layout.tabs)
       add({ windowId: "canvas:" + tab.id, documentId: tab.id, name: tab.name, kind: tab.kind,
         pane: tab.slot }, canvases.layout.selected[tab.slot] === tab.id);
@@ -1003,18 +1036,27 @@ export default function App() {
     const showOverlay = !chatPane && overlay && agents.handles.current.get(overlay.key)?.isOpen();
     if (showOverlay) agents.open({ key: overlay.key });
     if (kind === "board" || kind === "presentation") {
-      const tab = canvases.layout.tabs.find((tab) => tab.id === documentId && tab.kind === kind);
+      const tab = canvases.layout.tabs.find(
+        (tab) => tab.id === documentId && tab.kind === kind,
+      );
       if (!tab) throw new Error("Вкладка уже закрыта.");
       canvases.openDocument(tab, kind, tab.slot);
+    } else if (kind === "terminal") {
+      if (!terminals.some((t) => t.id === documentId && t.column === group))
+        throw new Error("Вкладка уже закрыта.");
+      activateTerminal(group, documentId);
     } else if (kind === "notebook") {
       activateNotebook(documentId, group);
     } else if (kind === "remote-file") {
-      const tab = remote.tabs.find((entry) => item.windowId === "remote:" + entry.windowKey);
+      const tab = remote.tabs.find(
+        (entry) => item.windowId === "remote:" + entry.windowKey,
+      );
       if (!tab) throw new Error("Вкладка уже закрыта.");
       showEditor(group, false);
       selectRemote(group, tab.id);
     } else {
-      if (!sqlExplorer.current?.select(documentId, group, !fromLink)) throw new Error("Вкладка уже закрыта.");
+      if (!sqlExplorer.current?.select(documentId, group, !fromLink))
+        throw new Error("Вкладка уже закрыта.");
       showEditor(group, false);
     }
     if (chatPane || showOverlay) {
@@ -1822,13 +1864,23 @@ export default function App() {
       initialEventCursor={initialEventCursor}
       reloadRequired={!!workspaceError}
     >
-      <AgentWindowBridge list={listAgentWindows} reveal={revealAgentWindow} open={openAgentDocument} jupyterConnection={jupyter.connection} />
+      <AgentWindowBridge panel={showAgentPanel} list={listAgentWindows} reveal={revealAgentWindow} open={openAgentDocument} jupyterConnection={jupyter.connection} />
       {notebooks.controllers}
       {terminals.map(({ id, column }) => {
         const active = selectedTerminal[column] === id && visiblePanes.includes(editorPanes[column]);
         return (
-          <WorkspaceDocumentBody key={id} host={documentHosts[column]} active={active}>
-            <ProjectTerminal active={active && (focusedPane ?? visiblePanes[0]) === editorPanes[column]} />
+          <WorkspaceDocumentBody
+            key={id}
+            windowId={"terminal:" + id}
+            host={documentHosts[column]}
+            active={active}
+          >
+            <ProjectTerminal
+              active={
+                active &&
+                (focusedPane ?? visiblePanes[0]) === editorPanes[column]
+              }
+            />
           </WorkspaceDocumentBody>
         );
       })}

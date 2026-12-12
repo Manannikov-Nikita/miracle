@@ -224,11 +224,15 @@ it("discovers authorized notebook actions while keeping SSH setup in the browser
       },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
     });
-    const catalog = (await response.json()).result.tools as {
-      name: string;
-      inputSchema: object;
-      annotations: { readOnlyHint: boolean; destructiveHint: boolean };
-    }[];
+    const exposed = (await response.json()).result.tools;
+    expect(exposed.map((t: any) => t.name)).toEqual([
+      "search_tools",
+      "read_tool",
+      "call_tool",
+      "permission_prompt",
+    ]);
+    const schema = (query: string) =>
+      agent.mcp("search_tools", { query, schema: true });
     for (const [name, readOnly] of [
       ["get_object_link", true],
       ["jupyter_list_connections", true],
@@ -238,6 +242,9 @@ it("discovers authorized notebook actions while keeping SSH setup in the browser
       ["jupyter_rename_notebook", false],
       ["jupyter_edit_cell", false],
       ["jupyter_manage_cell", false],
+      ["jupyter_append_cells", false],
+      ["jupyter_export_result", false],
+      ["jupyter_run_notebook", false],
       ["jupyter_run_cell", false],
       ["jupyter_execution_status", true],
       ["jupyter_complete", false],
@@ -246,7 +253,7 @@ it("discovers authorized notebook actions while keeping SSH setup in the browser
       ["jupyter_restart_kernel", false],
       ["jupyter_pin_output", false],
     ] as const) {
-      const item = catalog.find((tool) => tool.name === name);
+      const item = await schema(name);
       expect(item?.annotations.readOnlyHint, name).toBe(readOnly);
       expect(JSON.stringify(item!.inputSchema)).not.toMatch(
         /sshHost|baseUrl|password|token/i,
@@ -262,9 +269,24 @@ it("discovers authorized notebook actions while keeping SSH setup in the browser
       ["jupyter_create_notebook", false],
       ["jupyter_pin_output", false],
     ] as const) {
-      expect(catalog.find(tool => tool.name === name)?.annotations.destructiveHint, name).toBe(destructive);
+      expect((await schema(name)).annotations.destructiveHint, name).toBe(
+        destructive,
+      );
     }
-    const list = await agent.mcp("jupyter_list_connections");
+    const list = await agent.mcp("read_tool", {
+      name: "jupyter_list_connections",
+    });
+    for (const [name, action] of [
+      ["read_tool", "create_board"],
+      ["call_tool", "permission_prompt"],
+      ["call_tool", "read_tool"],
+    ]) {
+      const res = await agent.mcpResponse(name, {
+        name: action,
+        arguments: {},
+      });
+      expect((await res.json()).result.isError).toBe(true);
+    }
     expect(list.connections).toEqual([]);
     const ref = await agent.mcp("get_object_link", {
       label: "Project data",
@@ -777,7 +799,15 @@ it("discovers compact board tools and aligns painted geometry through actual MCP
     }),
   });
   const catalog = (await response.json()) as any;
-  expect(catalog.result.tools.map((tool: any) => tool.name)).toEqual(
+  expect(catalog.result.tools.map((tool: any) => tool.name)).toEqual([
+    "search_tools",
+    "read_tool",
+    "call_tool",
+    "permission_prompt",
+  ]);
+  const page = await agent.mcp("search_tools", { query: "доска" });
+  expect(JSON.stringify(page)).not.toMatch(/jupyter_|run_query|read_editor/);
+  expect(page.items.map((tool: any) => tool.name)).toEqual(
     expect.arrayContaining([
       "read_board_scene",
       "read_board_items",
@@ -787,8 +817,8 @@ it("discovers compact board tools and aligns painted geometry through actual MCP
       "cancel_board_task",
     ]),
   );
-  const ops = catalog.result.tools.find(
-    (tool: any) => tool.name === "board_patch",
+  const ops = (
+    await agent.mcp("search_tools", { query: "board_patch", schema: true })
   ).inputSchema.$defs.operation.oneOf;
   const patchSchema = ops.find(
     (op: any) => op.properties.type.const === "update_edge",
@@ -830,7 +860,10 @@ it("discovers compact board tools and aligns painted geometry through actual MCP
       edges: [],
     },
   });
-  const scene = await agent.mcp("read_board_scene", { id: board.id });
+  const scene = await agent.mcp("read_tool", {
+    name: "read_board_scene",
+    arguments: { id: board.id },
+  });
   expect(JSON.stringify(scene)).not.toContain("private-board-content");
   expect(Buffer.byteLength(JSON.stringify(scene))).toBeLessThan(48 * 1024);
   expect(
@@ -1003,7 +1036,24 @@ it("isolates two real board workers over HTTP, queues overlapping work and revok
     rpc(cap, "tools/call", { name, arguments: args });
   const catalog = await rpc(firstCap, "tools/list");
   const names = catalog.body.result.tools.map((tool: any) => tool.name);
-  expect(names).toContain("board_spatial");
+  expect(names).toContain("search_tools");
+  const boardTools = await call(firstCap, "search_tools", { query: "board" });
+  expect(
+    JSON.parse(boardTools.body.result.content[0].text).items.map(
+      (t: any) => t.name,
+    ),
+  ).toContain("board_spatial");
+  expect(JSON.stringify(boardTools.body)).not.toMatch(
+    /run_query|delegate_board_task|jupyter_/,
+  );
+  expect(
+    (
+      await call(firstCap, "call_tool", {
+        name: "read_board_items",
+        arguments: { id: board.id, nodeIds: ["b"] },
+      })
+    ).body.result.isError,
+  ).toBe(true);
   expect(names).not.toContain("run_query");
   expect(names).not.toContain("delegate_board_task");
   expect(names).not.toContain("read_board");
@@ -1111,14 +1161,17 @@ it("exposes chart appearance and geometry controls through the actual MCP discov
   expect(result.tools.map((tool: { name: string }) => tool.name)).not.toContain(
     "refresh_node",
   );
-  const guideTool = result.tools.find(
-    (tool: any) => tool.name === "chart_guide",
-  );
+  expect(result.tools.map((t: any) => t.name)).toContain("search_tools");
+  const guideTool = await agent.mcp("search_tools", {
+    query: "chart_guide",
+    schema: true,
+  });
   expect(guideTool).toBeDefined();
   expect(guideTool.annotations.readOnlyHint).toBe(true);
-  const patchTool = result.tools.find(
-    (tool: any) => tool.name === "board_patch",
-  );
+  const patchTool = await agent.mcp("search_tools", {
+    query: "board_patch",
+    schema: true,
+  });
   const patch = patchTool.inputSchema.$defs.operation.oneOf.find(
     (op: any) => op.properties.type.const === "update_node",
   ).properties.patch.properties;
@@ -1127,8 +1180,15 @@ it("exposes chart appearance and geometry controls through the actual MCP discov
   expect(
     patchTool.inputSchema.$defs.nodeData.properties.chart.description,
   ).toContain("chart_guide");
-  const { schema: chart } = await agent.mcp("chart_guide", {
-    section: "schema",
+  const { textStyle, textRuns } = patchTool.inputSchema.$defs.nodeData.properties;
+  expect(textStyle.additionalProperties).toBe(false);
+  expect(textStyle.properties.fontSize.maximum).toBe(144);
+  expect(textRuns.items.additionalProperties).toBe(false);
+  expect(textRuns.items.required).toEqual(["start", "end"]);
+  expect(textRuns.items.properties.bold.type).toBe("boolean");
+  const { schema: chart } = await agent.mcp("read_tool", {
+    name: "chart_guide",
+    arguments: { section: "schema" },
   });
   for (const setting of ["showXAxis", "showYAxis", "showGrid", "showLabels"]) {
     expect(chart.properties[setting].type).toBe("boolean");

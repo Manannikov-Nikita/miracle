@@ -9,6 +9,13 @@ import * as ssh from "../src/server/jupyter-ssh.js";
 import * as protocol from "../src/server/jupyter-kernel.js";
 import { JupyterService } from "../src/server/jupyter-service.js";
 import { createJupyterAgentService } from "../src/server/jupyter-agent.js";
+import { callJupyterTool } from "../src/server/agents/jupyter-tools.js";
+import type {
+  ActiveAgent,
+  AgentManager,
+} from "../src/server/agents/manager.js";
+import { WorkspaceOperations } from "../src/server/workspace-operations.js";
+import { parseAgentObjectLink } from "../src/shared/agent-object-link.js";
 
 async function setup(store?: ProjectStore) {
   const name = "Untitled.ipynb";
@@ -423,6 +430,7 @@ it("preserves the last execution on source edits and offers its saved output for
       name: model.name,
       path: model.path,
       cellIndex: 0,
+      cellId: "a",
       last_modified: "t2",
       outputs: previous.outputs,
     });
@@ -702,4 +710,361 @@ it("reports silent agent execution, hydrates active cells and returns the saved 
     expect(runtime.agentCellExecutions(connectionId, model.path)).toEqual([]);
     expect(python).toHaveBeenCalledTimes(1);
   } finally { finish.resolve(); vi.useRealTimers(); await runtime.close(); }
+});
+
+it("appends research in one write and runs dependent code once, in order, until the first saved error", async () => {
+  const { runtime, agent, model, connectionId, remote } = await setup();
+  const target = { path: model.path, connectionId };
+  const append = {
+    ...target,
+    action: "append",
+    mutationId: "append",
+    expectedLastModified: "t1",
+    cells: [
+      { cellType: "markdown", source: "## Проверка" },
+      { cellType: "code", source: "  \n" },
+      { cellType: "code", source: "x = 0" },
+      { cellType: "code", source: "1 / x" },
+      { cellType: "code", source: "never()" },
+    ],
+  };
+  const python = vi
+    .spyOn(protocol, "executeRemoteCell")
+    .mockResolvedValueOnce({
+      executionCount: 1,
+      outputs: [{ output_type: "stream", text: "4" }],
+    })
+    .mockResolvedValueOnce({ executionCount: 2, outputs: [] })
+    .mockResolvedValueOnce({
+      executionCount: 3,
+      outputs: [
+        {
+          output_type: "error",
+          ename: "ZeroDivisionError",
+          evalue: "division by zero",
+          traceback: ["secret"],
+        },
+        { output_type: "stream", text: "later" },
+      ],
+    });
+  try {
+    const receipt = await agent.agentAction("A", append);
+    expect(await agent.agentAction("A", append)).toEqual(receipt);
+    expect(receipt).toMatchObject({ cellCount: 6, lastModified: "t2" });
+    expect(JSON.stringify(receipt)).not.toContain("never");
+    expect(
+      remote.mock.calls.filter(([, method]) => method === "PUT"),
+    ).toHaveLength(1);
+    expect(model.content.cells[1].cell_type).toBe("markdown");
+    expect(model.content.cells[1]).not.toHaveProperty("outputs");
+    const run = {
+      ...target,
+      action: "run_notebook",
+      kernelName: "ds",
+      mutationId: "run",
+      expectedLastModified: "t2",
+    };
+    const response = await agent.agentAction("A", run);
+    expect(await agent.agentAction("A", run)).toEqual(response);
+    expect(response).toMatchObject({
+      status: "error",
+      completedCodeCells: 3,
+      totalCodeCells: 4,
+      failedCellIndex: 4,
+      lastModified: "t5",
+      cells: [
+        { cellIndex: 0 },
+        { cellIndex: 3 },
+        {
+          cellIndex: 4,
+          output: {
+            errorName: "ZeroDivisionError",
+            preview: "division by zero",
+          },
+        },
+      ],
+    });
+    expect(JSON.stringify(response)).not.toMatch(/secret|never/);
+    expect(python.mock.calls.map(([, id, source]) => [id, source])).toEqual([
+      ["kernel-1", "2+2"],
+      ["kernel-1", "x = 0"],
+      ["kernel-1", "1 / x"],
+    ]);
+    expect(model.content.cells[4]).toMatchObject({
+      execution_count: 3,
+      outputs: [{ output_type: "error" }, { output_type: "stream" }],
+    });
+    expect(model.content.cells[5].execution_count).toBeNull();
+    await expect(
+      agent.agentAction("A", { ...run, mutationId: "stale" }),
+    ).rejects.toMatchObject({ code: "REVISION_CONFLICT" });
+    expect(python).toHaveBeenCalledTimes(3);
+  } finally {
+    await runtime.close();
+  }
+});
+
+it("polls a batch without reissuing code, bounds previews, and emits final-revision legacy IDs", async () => {
+  const { runtime, agent, model, connectionId } = await setup();
+  model.content.nbformat_minor = 4;
+  model.content.cells = Array.from({ length: 10 }, (_, i) => ({
+    ...model.content.cells[0],
+    id: "",
+    source: "print(" + i + ")",
+  }));
+  const started = Promise.withResolvers<void>();
+  const done = Promise.withResolvers<void>();
+  let count = 0;
+  const python = vi
+    .spyOn(protocol, "executeRemoteCell")
+    .mockImplementation(async () => {
+      if (++count === 2) {
+        started.resolve();
+        await done.promise;
+      }
+      return {
+        executionCount: count,
+        outputs: [
+          {
+            output_type: "display_data",
+            data: {
+              "image/png": "opaque".repeat(10000),
+              "text/plain": "a".repeat(10000),
+            },
+          },
+        ],
+      };
+    });
+  const key = { connectionId, path: model.path, mutationId: "batch" };
+  const status = { ...key, action: "execution_status", waitMs: 10000 };
+  vi.useFakeTimers();
+  try {
+    const first = agent.agentAction("A", {
+      ...key,
+      action: "run_notebook",
+      kernelName: "ds",
+      expectedLastModified: "t1",
+    });
+    await started.promise;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await first).toMatchObject({
+      status: "running",
+      cellIndex: 1,
+      totalCodeCells: 10,
+      completedCodeCells: 1,
+    });
+    await expect(agent.agentAction("B", status)).rejects.toMatchObject({
+      statusCode: 404,
+    });
+    const waiting = agent.agentAction("A", status);
+    done.resolve();
+    const reply = (await waiting) as { cells: unknown[] };
+    expect(reply).toMatchObject({
+      status: "ok",
+      lastModified: "t11",
+      completedCodeCells: 10,
+    });
+    expect(reply.cells).toHaveLength(8);
+    expect(reply.cells[0]).toMatchObject({ cellId: "legacy:2:t11" });
+    expect(reply.cells.at(-1)).toMatchObject({ cellId: "legacy:9:t11" });
+    expect(Buffer.byteLength(JSON.stringify(reply))).toBeLessThan(8000);
+    expect(JSON.stringify(reply)).not.toContain("opaque");
+    expect(await agent.agentAction("A", status)).toEqual(reply);
+    expect(python).toHaveBeenCalledTimes(10);
+  } finally {
+    done.resolve();
+    vi.useRealTimers();
+    await runtime.close();
+  }
+});
+
+it("never runs externally changed code after a batch has begun", async () => {
+  const { runtime, agent, model, connectionId } = await setup();
+  model.content.cells.push({ ...model.content.cells[0], id: "b" });
+  const python = vi
+    .spyOn(protocol, "executeRemoteCell")
+    .mockImplementation(async () => {
+      model.content.cells[1].source = "different()";
+      model.last_modified = "external";
+      return { executionCount: 1, outputs: [] };
+    });
+  try {
+    await expect(
+      agent.agentAction("A", {
+        action: "run_notebook",
+        kernelName: "ds",
+        mutationId: "batch",
+        connectionId,
+        path: model.path,
+        expectedLastModified: "t1",
+      }),
+    ).rejects.toMatchObject({ code: "REVISION_CONFLICT" });
+    expect(python).toHaveBeenCalledTimes(1);
+    expect(model.content.cells[1].source).toBe("different()");
+  } finally {
+    await runtime.close();
+  }
+});
+
+it("authorizes a frozen SQL snapshot, writes JSON beside the notebook once, and sends neither rows nor query text to the model", async () => {
+  const { runtime, agent, model, connectionId, remote } = await setup();
+  const resultSetId = crypto.randomUUID();
+  const input = {
+    path: model.path,
+    connectionId,
+    mutationId: "export",
+    resultSetId,
+  };
+  const active = { turn: { chatId: "A" } } as ActiveAgent;
+  const stored = Array.from({ length: 501 }, (_, i) => [
+    i,
+    "秘密",
+    i ? null : ["one", "two"],
+  ]);
+  const rows = vi.fn(async (_id: string, offset: number, limit: number) =>
+    stored.slice(offset, offset + limit),
+  );
+  const result = {
+    id: resultSetId,
+    columns: ["i", "value", "nested"].map((name) => ({ name, type: "any" })),
+    source: { sql: "select secret from private" },
+    rowCount: stored.length,
+    byteCount: 12345,
+    partial: false,
+  };
+  const requestPermission = vi
+    .fn()
+    .mockResolvedValueOnce({ behavior: "deny" })
+    .mockResolvedValue({ behavior: "allow" });
+  const manager = {
+    requestPermission,
+    store: { work: { assertActor: () => {} } },
+    services: { jupyter: agent, result: async () => result, rows },
+  } as unknown as AgentManager;
+  const transfer = (mutationId: string) =>
+    callJupyterTool(manager, active, "jupyter_export_result", {
+      ...input,
+      mutationId,
+    });
+  try {
+    await expect(transfer("deny")).rejects.toMatchObject({ statusCode: 403 });
+    expect(rows).not.toHaveBeenCalled();
+    expect(remote.mock.calls.some(([, method]) => method === "PUT")).toBe(
+      false,
+    );
+    result.partial = true;
+    await expect(transfer("incomplete")).rejects.toMatchObject({
+      statusCode: 409,
+    });
+    result.partial = false;
+    remote
+      .mockImplementationOnce(async () => ({ ...model, writable: true }))
+      .mockImplementationOnce(async () => {
+        throw Object.assign(new Error("not found"), { statusCode: 404 });
+      })
+      .mockImplementationOnce(async (path) => ({
+        type: "file",
+        path: path.slice("api/contents/".length),
+        last_modified: "t2",
+      }));
+    const receipt = await transfer("approved");
+    expect(await transfer("approved")).toEqual(receipt);
+    expect(requestPermission).toHaveBeenCalledTimes(2);
+    expect(receipt).toMatchObject({
+      resultSetId,
+      rowCount: 501,
+      partial: false,
+      name: expect.stringMatching(/^miracle-.*\.json$/),
+    });
+    expect(JSON.stringify(receipt)).not.toMatch(/秘密|select secret/);
+    expect(rows).toHaveBeenCalledTimes(2);
+    const puts = remote.mock.calls.filter(([, method]) => method === "PUT");
+    expect(puts).toHaveLength(1);
+    const sent = Buffer.from(
+      (puts[0][2] as { content: string }).content,
+      "base64",
+    ).toString("utf8");
+    expect(JSON.parse(sent)).toMatchObject({
+      resultSetId,
+      columns: ["i", "value", "nested"],
+      rows: stored,
+    });
+    expect(sent).not.toMatch(/select secret/);
+    remote
+      .mockImplementationOnce(async () => ({ ...model, writable: true }))
+      .mockImplementationOnce(async () => ({ type: "file" }));
+    await expect(transfer("exists")).rejects.toMatchObject({ statusCode: 409 });
+    expect(
+      remote.mock.calls.filter(([, method]) => method === "PUT"),
+    ).toHaveLength(1);
+  } finally {
+    await runtime.close();
+  }
+});
+
+it("pins a native table with an optional citation and returns a link to the exact saved cell", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "miracle-notebook-pin-"));
+  const db = new Database(join(dir, ".miracle"));
+  migrate(db, () => {});
+  const store = new ProjectStore(db, new SecretBox(Buffer.alloc(32)), {
+    projectRoot: dir,
+    dataDir: db.dataDir,
+    workspaceId: crypto.randomUUID(),
+    instanceId: crypto.randomUUID(),
+  });
+  const { runtime, agent, model, connectionId } = await setup(store);
+  const operations = new WorkspaceOperations(store, async () => {});
+  const manager = {
+    store,
+    operations,
+    services: { jupyter: agent },
+  } as unknown as AgentManager;
+  const active = { turn: { chatId: "A" } } as ActiveAgent;
+  const board = operations.createBoard({ name: "Study" });
+  Object.assign(model.content.cells[0], {
+    execution_count: 1,
+    outputs: [
+      {
+        output_type: "display_data",
+        data: {
+          "text/html":
+            "<table><thead><tr><th>Revenue</th></tr></thead><tbody><tr><td>12</td></tr></tbody></table>",
+        },
+      },
+    ],
+  });
+  try {
+    const receipt = (await callJupyterTool(
+      manager,
+      active,
+      "jupyter_pin_output",
+      {
+        connectionId,
+        path: model.path,
+        cellIndex: 0,
+        expectedLastModified: "t1",
+        boardId: board.id,
+        baseRevision: board.revision,
+        mutationId: crypto.randomUUID(),
+        x: 0,
+        y: 0,
+        includeSource: true,
+      },
+    )) as { sourceLink: string };
+    expect(parseAgentObjectLink(receipt.sourceLink)).toEqual({
+      kind: "notebook",
+      connectionId,
+      path: model.path,
+      cellId: "a",
+    });
+    expect(operations.board(board.id).document.nodes[0].data).toMatchObject({
+      kind: "table",
+      subtitle: "Untitled.ipynb · ячейка 1",
+    });
+  } finally {
+    await runtime.close();
+    store.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

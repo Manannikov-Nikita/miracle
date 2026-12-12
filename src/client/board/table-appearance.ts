@@ -6,6 +6,21 @@ import {
 } from "../../shared/tableTypes";
 import { boardTableGridDimensions } from "./table-content-size";
 import { fontFamilies } from "./text-fonts";
+import { presentationColors } from "./presentation-colors";
+
+/** Automatic ink follows each authored fill, even on a board of the opposite theme. */
+export function tableInk(appearance?: TableAppearance) {
+  const automatic = (background?: string) =>
+    background ? presentationColors(background).text : undefined;
+  const row = appearance?.rowColor ?? automatic(appearance?.rowBackground);
+  return {
+    header: appearance?.headerColor ?? automatic(appearance?.headerBackground),
+    row,
+    alternate: appearance?.striped
+      ? appearance.rowColor ?? automatic(appearance.alternateBackground) ?? row
+      : undefined,
+  };
+}
 
 /** Leave room for one line of text and the cell's vertical padding. */
 export function tableTextHeight(
@@ -41,6 +56,7 @@ export function tableAppearanceProps(
   style?: CSSProperties,
 ) {
   if (!appearance) return { style };
+  const ink = tableInk(appearance);
   const stripe = appearance.striped
     ? (appearance.alternateBackground ??
       "color-mix(in srgb, var(--table-row-color, var(--board-text)) 8%, var(--table-row-background, var(--table-surface, var(--board-bg))))")
@@ -49,14 +65,15 @@ export function tableAppearanceProps(
     style: {
       ...style,
       "--table-header-background": appearance.headerBackground,
-      "--table-header-color": appearance.headerColor,
+      "--table-header-color": ink.header,
       "--table-header-font-family":
         appearance.headerFontFamily &&
         fontFamilies[appearance.headerFontFamily],
       "--table-header-font-size":
         appearance.headerFontSize && `${appearance.headerFontSize}px`,
       "--table-row-background": appearance.rowBackground,
-      "--table-row-color": appearance.rowColor,
+      "--table-row-color": ink.row,
+      "--table-alternate-color": ink.alternate,
       "--table-row-font-family":
         appearance.rowFontFamily && fontFamilies[appearance.rowFontFamily],
       "--table-row-font-size":
@@ -64,7 +81,7 @@ export function tableAppearanceProps(
       "--table-row-align": appearance.rowAlign,
       "--table-alternate-background": stripe,
     } as CSSProperties,
-    "data-table-colored-header": Boolean(appearance.headerColor) || undefined,
+    "data-table-colored-header": Boolean(ink.header) || undefined,
     "data-table-row-font-size": appearance.rowFontSize,
     "data-table-filled-rows":
       Boolean(appearance.rowBackground || stripe) || undefined,

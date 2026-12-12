@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { act, createElement, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AgentWindow } from "../src/shared/agent-windows";
@@ -35,8 +35,14 @@ async function mount(
     signal: AbortSignal,
   ) => Promise<Element>,
   windows: AgentWindow[] = [item],
-  open = vi.fn(async () => {}),
-  jupyterConnection = { id: "jupyter", profileScope: "f3b4e89b-1090-42c6-961c-aea559683448" },
+  open: ComponentProps<typeof AgentWindowBridge>["open"] = vi.fn(
+    async () => {},
+  ),
+  jupyterConnection = {
+    id: "jupyter",
+    profileScope: "f3b4e89b-1090-42c6-961c-aea559683448",
+  },
+  panel?: ComponentProps<typeof AgentWindowBridge>["panel"],
 ) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const sync = new ProjectSync();
@@ -48,7 +54,13 @@ async function mount(
       createElement(
         ProjectSyncContext.Provider,
         { value: sync },
-        createElement(AgentWindowBridge, { list: () => windows, reveal, open, jupyterConnection }),
+        createElement(AgentWindowBridge, {
+          list: () => windows,
+          reveal,
+          open,
+          jupyterConnection,
+          panel,
+        }),
       ),
     ),
   );
@@ -62,6 +74,168 @@ afterEach(async () => {
   await cleanup?.();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+});
+
+function request(sync: ProjectSync, view: string = agentBrowserViewId) {
+  sync.emit({
+    id: 1,
+    entityId: view,
+    type: "agent.window.request",
+    data: { requestId: "request", turnId: "owner" },
+  });
+}
+
+function replies() {
+  return vi
+    .mocked(api)
+    .mock.calls.filter(([, options]) => options?.method === "POST")
+    .map(([, options]) => JSON.parse(String(options?.body)));
+}
+
+it("opens a closed slide on its originating page and confirms only the requested block", async () => {
+  const slide: AgentWindow = {
+    ...item,
+    documentId: "deck",
+    kind: "presentation",
+    windowId: "canvas:deck",
+    pane: "presentation",
+  };
+  const windows = [item];
+  const target = {
+    kind: "presentation",
+    id: "deck",
+    slideId: "s1",
+    nodeId: "chart",
+  };
+  const open = vi.fn(async () => {
+    windows.push(slide);
+  });
+  const reveal = vi.fn(async () => document.body);
+  const sync = await mount(reveal, windows, open);
+  vi.mocked(api).mockResolvedValueOnce({
+    kind: "open",
+    target,
+    remainingMs: 10000,
+  });
+  request(sync, "another-page");
+  expect(api).not.toHaveBeenCalled();
+  request(sync);
+  request(sync);
+  await vi.waitFor(() => expect(replies()).toEqual([{ focused: true }]));
+  expect(open).toHaveBeenCalledExactlyOnceWith(target, expect.any(AbortSignal));
+  expect(reveal).toHaveBeenCalledExactlyOnceWith(
+    slide,
+    {
+      windowId: slide.windowId,
+      slideId: target.slideId,
+      nodeId: target.nodeId,
+    },
+    expect.any(AbortSignal),
+    true,
+  );
+});
+
+it("opens a requested panel independently of tab selection and respects a visible dialog", async () => {
+  const panel = vi.fn(async () => {});
+  const reveal = vi.fn(async () => document.body);
+  const open = vi.fn(async () => {});
+  const sync = await mount(reveal, [item], open, undefined, panel);
+  const action = { kind: "panel", target: "settings", remainingMs: 10000 };
+  const dialog = document.createElement("section");
+  dialog.setAttribute("role", "dialog");
+  dialog.hidden = true;
+  document.body.append(dialog);
+  try {
+    vi.mocked(api).mockResolvedValueOnce(action);
+    request(sync);
+    await vi.waitFor(() => expect(replies()).toEqual([{ focused: true }]));
+    expect(panel).toHaveBeenCalledExactlyOnceWith(
+      "settings",
+      expect.any(AbortSignal),
+    );
+    dialog.hidden = false;
+    vi.mocked(api).mockResolvedValueOnce(action);
+    request(sync);
+    await vi.waitFor(() =>
+      expect(replies()[1]).toEqual({
+        error: expect.stringContaining("диалог"),
+      }),
+    );
+    expect(panel).toHaveBeenCalledOnce();
+    expect(reveal).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+  } finally {
+    dialog.remove();
+  }
+});
+
+it.each(["open", "panel"])(
+  "aborts pending %s only when its own turn stops",
+  async (kind) => {
+    const reveal = vi.fn(async () => document.body);
+    let signal: AbortSignal | undefined;
+    let release!: () => void;
+    const wait = async (_target: unknown, pending: AbortSignal) => {
+      signal = pending;
+      // The underlying action may return normally even when a turn was cancelled.
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    };
+    const sync = await mount(reveal, [], wait, undefined, wait);
+    vi.mocked(api).mockResolvedValueOnce({
+      kind,
+      target: kind === "panel" ? "search" : { kind: "query", id: "saved" },
+      remainingMs: 10000,
+    });
+    request(sync);
+    await vi.waitFor(() => expect(signal).toBeDefined());
+    sync.emit({
+      id: 2,
+      type: "turn.updated",
+      data: { id: "other", status: "cancelled" },
+    });
+    expect(signal!.aborted).toBe(false);
+    sync.emit({
+      id: 3,
+      type: "turn.updated",
+      data: { id: "owner", status: "cancelled" },
+    });
+    expect(signal!.aborted).toBe(true);
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(reveal).not.toHaveBeenCalled();
+    expect(replies()).toEqual([]);
+  },
+);
+
+it("reveals an existing terminal without opening a new document", async () => {
+  const terminal: AgentWindow = {
+    ...item,
+    documentId: "t",
+    kind: "terminal",
+    pane: "secondary",
+    column: 2,
+    windowId: "terminal:t",
+  };
+  const reveal = vi.fn(async () => document.body);
+  const open = vi.fn(async () => {});
+  const sync = await mount(reveal, [item, terminal], open);
+  const target = { windowId: terminal.windowId };
+  vi.mocked(api).mockResolvedValueOnce({
+    kind: "focus",
+    target,
+    remainingMs: 10000,
+  });
+  request(sync);
+  await vi.waitFor(() => expect(replies()).toEqual([{ focused: true }]));
+  expect(reveal).toHaveBeenCalledExactlyOnceWith(
+    terminal,
+    target,
+    expect.any(AbortSignal),
+    false,
+  );
+  expect(open).not.toHaveBeenCalled();
 });
 
 it("reuses the saved query editor in its own column and carries the requested line", async () => {
