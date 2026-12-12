@@ -6,9 +6,12 @@ import {
   TextAa,
 } from "@phosphor-icons/react";
 import {
-  formatSqlFormulaColumnReference,
-  type SqlFormulaFunctionSuggestion,
-  type SqlFormulaSuggestion,
+  formatVisualFormulaColumnReference,
+  normalizeVisualFormulaQuotes,
+} from "../../shared/visual-table-formula";
+import type {
+  SqlFormulaFunctionSuggestion,
+  SqlFormulaSuggestion,
 } from "./sql-formula-suggestions";
 import "./sql-table-formula-suggestions.css";
 
@@ -137,13 +140,13 @@ export default function SqlTableFormulaSuggestions({
               <dl>
                 <dt>Ссылка</dt>
                 <dd>
-                  <code>{formatSqlFormulaColumnReference(detail.label)}</code>
+                  <code>{formatVisualFormulaColumnReference(detail.label)}</code>
                 </dd>
                 {detail.formula && (
                   <>
                     <dt>Формула столбца</dt>
                     <dd>
-                      <code>{detail.formula}</code>
+                      <code>{normalizeVisualFormulaQuotes(detail.formula)}</code>
                     </dd>
                   </>
                 )}

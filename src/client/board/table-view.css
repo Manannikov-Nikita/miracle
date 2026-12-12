@@ -3,9 +3,39 @@
   height: var(--table-row-height);
   max-width: none;
   box-sizing: border-box;
+  font-family: var(--table-row-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: var(--table-row-font-size, inherit);
 }
 .table-view .board-table-scroll th {
   overflow: hidden;
+  font-family: var(--table-header-font-family, inherit);
+  font-size: var(--table-header-font-size, inherit);
+}
+.table-view[data-table-colored-header] .board-table-scroll th :is(.table-header-sort, small, svg) {
+  color: var(--table-header-color);
+}
+.table-view .table-view-row,
+.table-view .board-table-scroll tfoot {
+  color: var(--table-row-color, inherit);
+}
+.table-view[data-table-filled-rows] .table-view-row {
+  --table-cell-background: var(--table-row-background, var(--table-surface, var(--board-bg)));
+}
+.table-view[data-table-filled-rows] .table-view-row[data-alternate] {
+  color: var(--table-alternate-color, var(--table-row-color, inherit));
+  --table-cell-background: var(--table-alternate-background);
+}
+.table-view[data-table-filled-rows] .table-view-row > td {
+  background-color: var(--table-cell-background);
+}
+.table-view[data-table-vertical-lines="false"] .board-table-scroll :is(td, th) {
+  border-inline: none;
+}
+.table-view[data-table-vertical-lines="true"] .board-table-scroll th {
+  border-inline-end: 1px solid var(--board-border-subtle);
+}
+.table-view[data-table-horizontal-lines="false"] .board-table-scroll :is(td, th) {
+  border-block: none;
 }
 .table-view .table-header-sort {
   display: flex;
@@ -68,7 +98,7 @@
   z-index: 3;
 }
 .table-view .board-table-scroll tfoot td {
-  background: var(--board-raised);
+  background: var(--table-row-background, var(--board-raised));
   border-top: 1px solid var(--board-border);
   padding-top: 6px;
   padding-bottom: 6px;
@@ -78,7 +108,7 @@
   font:
     9px/1.5 system-ui,
     sans-serif;
-  color: var(--board-muted);
+  color: var(--table-row-color, var(--board-muted));
 }
 .table-view .board-table-scroll .table-view-spacer td {
   height: auto;

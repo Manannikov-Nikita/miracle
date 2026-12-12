@@ -8,7 +8,7 @@ import {
 import { z } from "zod";
 import { tableSpecSchema } from "./table-schema.js";
 import { visualTableSpecSchema } from "./visual-table.js";
-import { dateRangeDates } from "./date-batch.js";
+import { DATE_ALIAS_PATTERN, dateRangeDates } from "./date-batch.js";
 import { customChartSchema } from "./custom-chart-schema.js";
 import {
   boardKind,
@@ -37,6 +37,7 @@ import {
 } from "./chart-appearance.js";
 export const dateRangeSchema = z
   .object({
+    alias: z.string().regex(DATE_ALIAS_PATTERN).optional(),
     startDate: z.string(),
     endDate: z.string(),
     granularity: z.enum(["day", "week", "month"]),
@@ -65,6 +66,17 @@ export const cardHeadingFontSizeSchema = z
   .min(BOARD_CARD_HEADING_SIZES.min)
   .max(BOARD_CARD_HEADING_SIZES.max);
 const finite = z.number().finite().min(-1000000).max(1000000);
+const chartNumberFormat = z.enum([
+  "auto",
+  "integer",
+  "decimal",
+  "percent",
+  "compact",
+]);
+const composedAxis = z.strictObject({
+  visible: z.boolean().optional(),
+  numberFormat: chartNumberFormat.optional(),
+});
 export const chartSpecSchema = z.object({
   kind: z.enum([
     "bar",
@@ -78,6 +90,19 @@ export const chartSpecSchema = z.object({
   ]),
   binCount: z.number().int().min(1).max(HISTOGRAM_BIN_LIMIT).optional(),
   countRows: z.boolean().optional(),
+  metricAxes: z
+    .record(identifier, z.enum(["left", "right"]))
+    .refine(
+      (axes) => Object.keys(axes).length <= CHART_METRIC_LIMIT,
+      "Не более 20 метрик",
+    )
+    .optional(),
+  composedAxes: z
+    .strictObject({
+      left: composedAxis.optional(),
+      right: composedAxis.optional(),
+    })
+    .optional(),
   metricStyles: z
     .record(identifier, z.enum(["bar", "line", "area"]))
     .refine(
@@ -124,9 +149,7 @@ export const chartSpecSchema = z.object({
     .optional(),
   xLabel: z.string().max(200).optional(),
   yLabel: z.string().max(200).optional(),
-  numberFormat: z
-    .enum(["auto", "integer", "decimal", "percent", "compact"])
-    .optional(),
+  numberFormat: chartNumberFormat.optional(),
   sort: z.enum(["none", "asc", "desc"]).optional(),
 });
 export const boardEdgeAppearanceSchema = z
@@ -221,6 +244,7 @@ const artifactDataFields = z
     customChart: customChartSchema.optional(),
     visibleColumns: z.array(z.string().max(200)).max(2000).optional(),
     table: tableSpecSchema.optional(),
+    tableFillHeight: z.boolean().optional(),
     visualTable: visualTableSpecSchema.optional(),
     visualTableEnabled: z.boolean().optional(),
   })

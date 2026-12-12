@@ -1,14 +1,34 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { tableAppearanceProps } from "../src/client/board/table-appearance";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { getGridApi } from "ag-grid-community";
+
 import type { Cell, ResultSet } from "../src/shared/types";
 import type { TableSpec } from "../src/shared/tableTypes";
 import TableView from "../src/client/board/TableView";
 import { BoardTableMenuContext, createTableMenuRegistry } from "../src/client/board/board-table-menu";
 import { createTableSpec } from "../src/client/board/tableModel";
 import { api, getResultRows } from "../src/client/api";
+
+it("selects legible ink for each custom fill and preserves explicit colors", () => {
+  const colors = {
+    headerBackground: "#000000",
+    striped: true,
+    alternateBackground: "#f1f6fa",
+  };
+  const auto = tableAppearanceProps(colors);
+  expect(auto.style).toMatchObject({
+    "--table-header-color": "#eeeff0",
+    "--table-row-color": undefined,
+    "--table-alternate-color": "#20252b",
+  });
+  expect(tableAppearanceProps({ ...colors, rowBackground: "#ffffff" }).style)
+    .toMatchObject({ "--table-row-color": "#20252b" });
+  expect(tableAppearanceProps({ ...colors, rowColor: "#123456", headerColor: "#abcdef" }).style)
+    .toMatchObject({ "--table-row-color": "#123456", "--table-alternate-color": "#123456", "--table-header-color": "#abcdef" });
+});
 
 vi.mock("../src/client/api", () => ({ api: vi.fn(), getResultRows: vi.fn() }));
 // Table behavior is independent of viewport layout; render every row of the
@@ -458,7 +478,7 @@ describe("table snapshot rendering", () => {
         ),
     ).toEqual([
       ["row-205", "Значение", "205"],
-      ["row-205", "Расход", "2050"],
+      ["row-205", "Расход", "2.1k"],
     ]);
     expect(container.textContent).toContain("401–410 из 410");
     expect(api).toHaveBeenCalledExactlyOnceWith(

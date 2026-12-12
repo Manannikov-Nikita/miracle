@@ -40,6 +40,215 @@ describe("SQL files and dialect formatting", () => {
     expect(() => formatSql("SELECT 'unclosed", "trino")).toThrow();
   });
 
+  it("applies case and indentation choices without forcing AS alignment", () => {
+    const sql = "SELECT id AS item, SUM(amount) AS total FROM orders";
+    const result = formatSql(sql, "trino", {
+      indent: 2,
+      keywordCase: "lower",
+      functionCase: "lower",
+      alignAliases: false,
+    });
+    expect(result).toBe(
+      "select\n  id as item,\n  sum(amount) as total\nfrom\n  orders",
+    );
+    expect(formatSql(result, "trino")).toBe(formatSql(sql, "trino"));
+  });
+
+  it("places logical operators at line ends and removes empty lines on request", () => {
+    const sql = "select id from orders where x = 1 and y = 2; select 3";
+    const result = formatSql(sql, "duckdb", {
+      indent: "tab",
+      logicalOperatorNewline: "after",
+      linesBetweenQueries: 0,
+    });
+    expect(result).toContain("\tx = 1 AND\n\ty = 2;\nSELECT\n\t3");
+    expect(formatSql(sql, "duckdb")).toContain(
+      "x = 1\n    AND y = 2;\n\n\nSELECT",
+    );
+  });
+
+  it("protects ClickHouse function case even with uppercase functions enabled", () => {
+    const result = formatSql(
+      "select sum(n), uniqExact(id) from events",
+      "clickhouse",
+      {
+        functionCase: "upper",
+      },
+    );
+    expect(result).toContain("sum(n)");
+    expect(result).toContain("uniqExact(id)");
+    expect(result).toContain("FROM\n    events");
+    const lower = formatSql("SELECT sum(N) FROM Events", "clickhouse", {
+      keywordCase: "lower",
+      functionCase: "lower",
+    });
+    expect(lower).toContain("sum(N)");
+    expect(lower).toContain("from\n    Events");
+  });
+
+  it.each(["clickhouse", "trino", "duckdb"] as const)(
+    "keeps unquoted date templates and quoted text intact in %s",
+    (engine) => {
+      const sql = "select {{date}}, {{отчёт}}, 'SELECT {{date}}; AS'";
+      const result = formatSql(sql, engine, { keywordCase: "lower" });
+      expect(result).toContain("    {{date}},\n    {{отчёт}},");
+      expect(result).toContain("'SELECT {{date}}; AS'");
+    },
+  );
+
+  it("counts indentation when wrapping arithmetic at SQL token boundaries", () => {
+    const sql =
+      "select gross_sales + handling_fees + shipping - campaign_discount as net_sales from sales";
+    const options = { maxLineLength: 40, indent: 8 } as const;
+    const original = formatSql(sql, "trino", { indent: 8 });
+    expect(formatSql(sql, "trino", { ...options, maxLineLength: 0 })).toBe(
+      original,
+    );
+    const result = formatSql(sql, "trino", options);
+    expect(result).not.toBe(original);
+    expect(result.split("\n").every((line) => line.length <= 40)).toBe(true);
+    expect(result.replace(/\s+/g, " ")).toBe(original.replace(/\s+/g, " "));
+    expect(formatSql(result, "trino", options)).toBe(result);
+  });
+
+  it.each(["clickhouse", "trino", "duckdb"] as const)(
+    "fits the first CTE line at the exact margin including indentation in %s",
+    (engine) => {
+      const sql =
+        "with report_rows as (select id from sales) select * from report_rows";
+      const header = "    report_rows AS (SELECT";
+      const exact = { cteBody: "fit", maxLineLength: header.length } as const;
+      const result = formatSql(sql, engine, exact);
+      const base = " ".repeat(header.indexOf("SELECT"));
+      expect(result).toContain(`${header}\n${base}    id\n${base}FROM\n`);
+      expect(formatSql(result, engine, exact)).toBe(result);
+      expect(
+        formatSql(sql, engine, { ...exact, maxLineLength: header.length - 1 }),
+      ).toContain(
+        "    report_rows AS (\n        SELECT\n            id\n        FROM\n",
+      );
+    },
+  );
+
+  it("places the CTE body independently of the opening parenthesis", () => {
+    const sql =
+      "with report_rows as (select id from sales) select * from report_rows";
+    const separate = { cteParentheses: "newLine", maxLineLength: 20 } as const;
+    expect(formatSql(sql, "trino", separate)).toContain(
+      "report_rows AS\n    (SELECT\n         id\n     FROM\n",
+    );
+    expect(
+      formatSql(sql, "trino", { ...separate, cteBody: "newLine" }),
+    ).toContain("report_rows AS\n    (\n        SELECT\n");
+    expect(formatSql(sql, "trino", { cteBody: "newLine" })).toContain(
+      "report_rows AS (\n        SELECT\n",
+    );
+  });
+
+  it.each([2, 4, "tab"] as const)(
+    "aligns CTE clauses under SELECT with indent %s",
+    (indent) => {
+      const sql =
+        "with daily as (select region, price * qty + tax as amount from sales " +
+        "where day = {{date}} and qty > 0) select * from daily";
+      const result = formatSql(sql, "trino", { indent });
+      const lines = result.replace(/\t/g, "    ").split("\n");
+      expect(lines[1]).toMatch(/daily AS \(SELECT$/);
+      const base = " ".repeat(lines[1].indexOf("SELECT"));
+      const unit = " ".repeat(indent === "tab" ? 4 : indent);
+      const field = base + unit;
+      expect(lines.slice(2, 9)).toEqual([
+        field + "region,",
+        field + "price * qty + tax AS amount",
+        base + "FROM",
+        field + "sales",
+        base + "WHERE",
+        field + "day = {{date}}",
+        field + "AND qty > 0",
+      ]);
+      expect(lines[9]).toBe(unit + ")");
+      expect(lines[10]).toBe("SELECT");
+    },
+  );
+
+  it("preserves multiline literals while shifting the surrounding CTE", () => {
+    const literal = "'first\n  ) FROM text\n    last'";
+    const result = formatSql(
+      `with daily as (select ${literal} from sales) select * from daily`,
+      "trino",
+    );
+    const base = " ".repeat("    daily AS (".length);
+    expect(result).toContain(`${literal}\n${base}FROM\n`);
+  });
+
+  it("does not join a comment between the opening parenthesis and SELECT", () => {
+    const sql =
+      "with daily as (\n-- keep this line\nselect id from sales) select * from daily";
+    const result = formatSql(sql, "trino", { cteBody: "fit" });
+    expect(result).toBe(formatSql(sql, "trino", { cteBody: "newLine" }));
+    expect(result).toMatch(/-- keep this line\n +SELECT/);
+  });
+
+  it("scopes the alignment of nested and sibling CTEs to their own bodies", () => {
+    const sql =
+      "with daily as (with raw_sales as (select id from sales) select id from raw_sales), " +
+      "totals as (select id from daily) select id, 'AS (SELECT 1)' from totals window w as (partition by id)";
+    const original = formatSql(sql, "trino");
+    expect(original).toContain("daily AS (WITH\n");
+    expect(original).toContain("raw_sales AS (SELECT\n");
+    expect(original).toContain("totals AS (SELECT\n");
+    expect(formatSql(sql, "trino", { cteParentheses: "sameLine" })).toBe(
+      original,
+    );
+    const options = { cteParentheses: "newLine" } as const;
+    const result = formatSql(sql, "trino", options);
+    expect(result.match(/(?:daily|raw_sales|totals) AS\n +\(/g)).toHaveLength(
+      3,
+    );
+    for (const formatted of [original, result]) {
+      const lines = formatted.split("\n");
+      const nested = lines.find((line) => line.endsWith("(WITH"))!;
+      const withColumn = nested.indexOf("WITH");
+      const selects = lines.filter((line) => line.endsWith("(SELECT"));
+      const from = lines.filter((line) => line.trim() === "FROM");
+      expect(from.map((line) => line.indexOf("FROM"))).toEqual([
+        selects[0].indexOf("SELECT"),
+        withColumn,
+        selects[1].indexOf("SELECT"),
+        0,
+      ]);
+      expect(formatted).toContain(
+        `\n${" ".repeat(withColumn + 4)}raw_sales AS`,
+      );
+      expect(formatted).toContain("\n    totals AS");
+      expect(formatted).toContain("'AS (SELECT 1)'");
+    }
+    expect(result.slice(result.lastIndexOf("\nSELECT"))).toBe(
+      original.slice(original.lastIndexOf("\nSELECT")),
+    );
+    expect(formatSql(result, "trino", options)).toBe(result);
+  });
+
+  it("keeps long literals, quoted names, comments and parameters intact", () => {
+    const literal =
+      "'keep this AS (SELECT value FROM source) as a single string'";
+    const name = '"column with a very long name containing spaces"';
+    const comment = "/* keep this AS (SELECT value FROM source) unchanged */";
+    const result = formatSql(
+      `select ${literal}, ${name}, {{report_day}}, {lookup:Map(String, String)} ${comment}`,
+      "clickhouse",
+      { maxLineLength: 40, cteParentheses: "newLine", alignAliases: false },
+    );
+    for (const token of [
+      literal,
+      name,
+      comment,
+      "{{report_day}}",
+      "{lookup:Map(String, String)}",
+    ])
+      expect(result).toContain(token);
+  });
+
   describe.each(["clickhouse", "trino"] as const)(
     "%s alias alignment",
     (engine) => {
@@ -69,9 +278,12 @@ describe("SQL files and dialect formatting", () => {
           "with sales as (select id as item, sum(amount) as total from orders group by id) select item as identifier, total * 2 as doubled from sales as src",
           engine,
         );
-        expect(result).toContain("    sales AS (");
-        expect(result).toContain("            id          AS item,");
-        expect(result).toContain(`            ${call("sum")}(amount) AS total`);
+        const base = " ".repeat("    sales AS (".length);
+        expect(result).toContain(`\n${base}    id          AS item,`);
+        expect(result).toContain(
+          `\n${base}    ${call("sum")}(amount) AS total`,
+        );
+        expect(result).toContain(`\n${base}GROUP BY\n${base}    id\n`);
         expect(result).toContain("    item      AS identifier,");
         expect(result).toContain("    total * 2 AS doubled");
         expect(result).toContain("    sales AS src");

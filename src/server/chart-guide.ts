@@ -45,6 +45,12 @@ export const chartInputSchema = {
       description:
         "Composed charts only. Map numeric metric column IDs to bar, line or area. Without an override the first metric uses bars and subsequent metrics use lines. Each breakdown of a metric shares its mark.",
     },
+    metricAxes: {
+      ...propertySchema("metricAxes"),
+      maxProperties: CHART_METRIC_LIMIT,
+      description:
+        "Composed charts map metric column IDs to left or right Y. The first metric defaults to left, the others to right. Each side scales its own values.",
+    },
     seriesColors: {
       ...propertySchema("seriesColors"),
       maxProperties: CHART_SERIES_COLOR_LIMIT,
@@ -99,11 +105,39 @@ const example: ChartSpec = {
 export const chartGuide = {
   version: 1,
   contract:
-    "Standard chart nodes use type:'artifact', data.kind:'result', data.view:'chart', a completed data.resultSetId and data.source SQL, plus data.chart. The same controls as the properties panel are available through board_patch update_node. Styling and resizing reuse the saved snapshot; do not run SQL or replace resultSetId/source to change presentation. For programmable view:'custom', edit customChart source using custom_chart_guide; data.chart styling does not control custom JavaScript.",
+    "Use type:'artifact', data.view:'chart' and data.chart. For SQL keep data.kind:'result', a completed resultSetId and the exact source. For manual or notebook tables keep data.kind:'table' and visualTable. Use preview_board_table({id,nodeId}) to verify projected column IDs and values after filters, formulas or pivot. Preserve the sheet and data.table. Do not rerun SQL for styling or resizing. For programmable view:'custom', edit customChart source using custom_chart_guide.",
+  research: {
+    selection:
+      "One question per panel. Use a sorted bar for comparisons, line for change, histogram for distributions, scatter for relationships. Compare rates with their denominators. Give periods, units and exclusions in the subtitle or a nearby methodology note. Treat partial snapshots as provisional. Preserve source evidence when reusing the panel.",
+    breakdown:
+      "For grouped composition, supply one row per X and category, set series to the category ID, y to the metric ID array and stacked:true. Prefer a single shared scale when the units match.",
+    composed: {
+      kind: "composed",
+      x: "day",
+      y: ["revenue", "conversion"],
+      legend: true,
+      metricStyles: { revenue: "bar", conversion: "line" },
+      metricAxes: { revenue: "left", conversion: "right" },
+      composedAxes: {
+        left: { visible: true, numberFormat: "compact" },
+        right: { visible: true, numberFormat: "percent" },
+      },
+      showLabels: false,
+      markRules: [
+        {
+          seriesKey: chartSeriesColorKey("conversion", undefined, undefined),
+          when: { field: "position", op: "last" },
+          style: { showLabel: true, color: "#168372" },
+        },
+      ],
+    },
+    check:
+      "Example assumes one row per day and conversion as a fraction. Replace illustrative IDs with the previewed IDs. Check bindingWarnings and verify metric values against the saved rows. A successful patch alone cannot verify a rendered chart.",
+  },
   schema: chartInputSchema,
   cardHeading: {
     fields:
-      "Board cards for tables, standard charts and custom charts show data.title and an optional data.subtitle. Set data.titleFontSize and data.subtitleFontSize independently in board pixels. Set subtitle to an empty string to remove it. Send heading fields directly in update_node.patch.data.",
+      "Board cards for tables, standard charts and custom charts show data.title and an optional data.subtitle. For new tables use an empty string for data.title unless a title was requested. Set either field to an empty string to clear it. A table with both fields empty starts at its column headings. Set data.titleFontSize and data.subtitleFontSize independently in board pixels. Send heading fields directly in update_node.patch.data.",
     fontSizes: BOARD_CARD_HEADING_SIZES,
   },
   workflow:
@@ -114,28 +148,34 @@ export const chartGuide = {
       "For a histogram, bind x to the numeric observation column and send y: []. Frequencies count non-null observations after table transformations. A series breakdown uses common bin edges for all groups. Groups overlap by default; set stacked:true to accumulate counts. Omit binCount for automatic binning or set an integer from 1 to 100. sort does not affect interval order.",
     metricStyles:
       "For composed charts, use metric column IDs as keys with bar, line or area values. The first metric defaults to bar and others to line.",
+    metricAxes:
+      "Assign each composed metric to left or right Y by column ID. All breakdowns of the metric use that scale.",
+    composedAxes:
+      "Set left and right independently with {visible, numberFormat}. Each side inherits showYAxis and numberFormat when its overrides are omitted. Only sides with visible metrics are drawn.",
     x: "Category column ID; scatter and histogram require a numeric X column. On horizontal bars this category is placed on physical Y.",
-    y: "Array of numeric metric column IDs, up to20. Use [] for histograms, which compute their own Y counts. Other kinds need at least one metric to render.",
+    y: "Array of numeric metric column IDs, up to 20. Use [] for histograms or countRows:true. Other charts need at least one metric.",
+    countRows:
+      "Set true and y:[] to count rows per X and optional series category, including repeated observations. Not for scatter or histogram.",
     series:
       "Optional breakdown column ID. Omit to remove breakdown; do not send null.",
     stacked:
       "Stack breakdown groups within each metric. Set series to the breakdown column. Stacked bars sum repeated metric values for each category and group, ignoring nulls. Stacked line and area charts require one row per category and group. Stacked histograms add group counts in each bin. Scatter ignores stacking.",
     showXAxis:
-      "Boolean, defaulttrue. Hide/show physical X axis name, ticks and labels independently of grid, including on horizontal bars.",
+      "Boolean, default true. Hide/show physical X axis name, ticks and labels independently of grid, including on horizontal bars.",
     showYAxis:
-      "Boolean, defaulttrue. Hide/show physical Y axis name, ticks and labels independently of grid.",
+      "Boolean, default true. Hide/show physical Y axis name, ticks and labels independently of grid.",
     showGrid:
-      "Boolean, defaulttrue. Controls auxiliary grid lines on numeric axes; false hides them while leaving visible axes intact.",
+      "Boolean, default true. Controls auxiliary grid lines on numeric axes; false hides them while leaving visible axes intact.",
     showLabels:
-      "Boolean, defaultfalse. Values on bars, points or heatmap cells. Sparkline labels its latest value. Uses numberFormat, hides overlaps and omits nulls. Stacked labels show each segment's value, not cumulative totals.",
+      "Boolean, default false. Values on bars, points or heatmap cells. Sparkline labels its latest value. Uses numberFormat, hides overlaps and omits nulls. Stacked labels show each segment's value, not cumulative totals.",
     showTotals:
-      "Boolean, defaulttrue for bar with stacked:true and a series breakdown. Shows stack totals independently of showLabels. Set false to hide; ignored for other chart types and non-stacked charts. The preference is retained when switching chart types.",
+      "Boolean, default true for bar with stacked:true and a series breakdown. Shows stack totals independently of showLabels. Set false to hide; ignored for other chart types and non-stacked charts. The preference is retained when switching chart types.",
     labelPosition:
       "auto (default), outside or inside for bars. Auto places stacked bar values inside and other bars outside. Line/area/scatter labels sit above points. Long labels may truncate in narrow blocks; tooltip retains full value.",
     legend:
       "Required boolean. On charts with a legend, legendPosition is top (default), bottom, left or right and legendAlign is start, center (default) or end. For histograms these fields retain preferences for other chart types. Histograms show every distribution and identify its color and count in the bin tooltip.",
     numberFormat:
-      "auto(default), integer, decimal(2 digits), percent(value*100) or compact. Applies to axes, values and tooltips; does not change stored rows.",
+      "compact (default), auto, integer, decimal (2 digits) or percent (value*100). Applies to axes, values and tooltips; does not change stored rows.",
     sort: "none(default: SQL row order), asc or desc by category/X.",
     palette:
       "default, cool, warm or vivid. Palette changes keep explicit seriesColors overrides.",
@@ -159,6 +199,13 @@ export const chartGuide = {
       "field:'value' compares the plotted metric (before stacking) or histogram frequency. For a stacked bar segment with multiple source rows, value compares their sum and a column rule matches only if the contributing rows agree on that column. field:'x' compares raw X or a histogram bin's lower edge. field:'column' requires the columnId of a field in the transformed chart input, for example a status flag from SQL. A histogram bin aggregates observations and therefore supports position, x and value. Unknown columns and non-scalar cells do not match. Compare numeric columns as decimals, dates as dates, text and booleans with their native types. Use eq/ne and null for missing fields in an existing observation.",
     lines:
       "On lines, sparklines and area charts a conditional point style also paints the incoming segment, up to the matching point. A series style covers the entire line. Gaps stay open.",
+    labels:
+      "style.showLabel overrides the series and chart label visibility for matching observations. With showLabels:false, set showLabel:true on first/last positions or selected dates to show only those values.",
+    date: "Use {field:'date', op:'eq', value:'YYYY-MM-DD'} to match a full UTC calendar day on the X axis, including timestamps. On a line the matching point colors its incoming segment.",
+    dateHighlight: {
+      when: { field: "date", op: "eq", value: "2026-03-01" },
+      style: { color: "#de823f", showLabel: true },
+    },
     unfinishedPeriod: unfinishedPeriodRule,
     statusFlag: {
       when: {
@@ -192,7 +239,7 @@ export const chartGuide = {
       binCount: 20,
     },
     formatting:
-      "numberFormat applies to interval boundaries. The vertical axis and value labels show integer counts.",
+      "numberFormat applies to interval boundaries. The vertical axis and value labels show counts. Compact notation abbreviates large counts; other X formats retain whole counts.",
     limits:
       "Reads the full table snapshot, up to 50,000 input rows, 1,000,000 cells and 20 MiB. Up to 5,000 resulting bin/group counts.",
   },

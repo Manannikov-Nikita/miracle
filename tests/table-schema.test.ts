@@ -32,6 +32,28 @@ const valid = {
   wrap: true,
 };
 describe("saved table settings contract", () => {
+  it("round-trips optional header, row and grid styles independently", () => {
+    const appearance = {
+      headerBackground: "#1d3148",
+      headerColor: "#FFFFFF",
+      headerAlign: "center",
+      headerFontFamily: "display",
+      headerFontSize: 48,
+      rowBackground: "#ffffff",
+      rowColor: "#172134",
+      rowAlign: "right",
+      rowFontFamily: "mono",
+      rowFontSize: 8,
+      striped: true,
+      alternateBackground: "#eaf3fa",
+      verticalLines: false,
+      horizontalLines: true,
+    };
+    const styled = { ...valid, appearance };
+    expect(
+      boardDocumentSchema.parse(document(styled)).nodes[0].data.table,
+    ).toEqual(styled);
+  });
   it.each([
     {
       kind: "melt",
@@ -86,6 +108,12 @@ describe("saved table settings contract", () => {
   });
   it.each([
     { ...valid, version: 2 },
+    { ...valid, appearance: { headerColor: "var(--text)" } },
+    { ...valid, appearance: { rowAlign: "justify" } },
+    { ...valid, appearance: { headerFontFamily: "unknown" } },
+    { ...valid, appearance: { rowFontSize: 7 } },
+    { ...valid, appearance: { headerFontSize: 49 } },
+    { ...valid, appearance: { striped: "false" } },
     { ...valid, frozenColumns: 30 },
     { ...valid, columns: { "0": { decimals: -1 } } },
     { ...valid, columns: { "0": { format: "execute" } } },

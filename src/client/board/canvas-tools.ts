@@ -1,6 +1,8 @@
 import type { BoardNode } from "../../shared/types";
 import { SHAPE_OPTIONS, type ShapeKind } from "../../shared/shapes";
 import { createEmptyVisualTable } from "../../shared/visual-table";
+import { BOARD_CARD_HEADING_SIZES } from "../../shared/board-card-heading";
+import { boardTableGridDimensions } from "./table-content-size";
 
 export type CanvasTool =
   | { kind: "shape"; shape: ShapeKind }
@@ -13,6 +15,29 @@ const textBlockSizes = {
   note: { width: 300, height: 300 },
 };
 
+/** Initial grid plus the border and one line per visible board caption. */
+export function defaultTableHeight(
+  data: BoardNode["data"],
+  presentation = false,
+) {
+  const { headerHeight, rowHeight } = boardTableGridDimensions;
+  // AG Grid places its separator below the configured header height.
+  const grid =
+    headerHeight + 1 + rowHeight * (data.visualTable?.rows?.length ?? 0);
+  if (presentation) return grid;
+  const title = data.title.trim()
+    ? (data.titleFontSize ?? BOARD_CARD_HEADING_SIZES.title) * 1.2
+    : 0;
+  const subtitle = data.subtitle?.trim()
+    ? (data.subtitleFontSize ?? BOARD_CARD_HEADING_SIZES.subtitle) * 1.35
+    : 0;
+  // Match .board-card-heading padding, minimum height and caption spacing.
+  const gap = title && subtitle ? 4 : 0;
+  const heading =
+    title || subtitle ? Math.max(28, Math.ceil(16 + title + subtitle + gap)) : 0;
+  return grid + 2 + heading;
+}
+
 /** Shared defaults keep the dragged preview and the inserted block identical. */
 export function createToolNode(
   tool: CanvasTool,
@@ -21,7 +46,6 @@ export function createToolNode(
     id: string;
     slideId?: string;
     textColor?: string;
-    tableTitle?: string;
   },
 ): BoardNode & { width: number; height: number } {
   if (tool.kind === "frame")
@@ -44,22 +68,23 @@ export function createToolNode(
         },
       },
     };
-  if (tool.kind === "table")
+  if (tool.kind === "table") {
+    const data: BoardNode["data"] = {
+      kind: "table",
+      title: "",
+      visualTable: createEmptyVisualTable(),
+    };
+    const height = defaultTableHeight(data, Boolean(options.slideId));
     return {
       id: options.id,
       type: "artifact",
       slideId: options.slideId,
-      position: { x: center.x - 380, y: center.y - 210 },
+      position: { x: center.x - 380, y: center.y - height / 2 },
       width: 760,
-      height: 420,
-      data: {
-        kind: "table",
-        title: options.slideId
-          ? "Таблица"
-          : (options.tableTitle ?? "Таблица 1"),
-        visualTable: createEmptyVisualTable(),
-      },
+      height,
+      data,
     };
+  }
   const shape = tool.kind === "shape" ? tool.shape : undefined;
   const square = shape === "triangle" || shape === "diamond";
   const { width, height } = tool.kind === "shape"

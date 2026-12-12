@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useImperativeHandle, useRef, useState, type Ref } from "react";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useAgentPortalContainer } from "./useAgentPortalContainer";
@@ -202,16 +202,20 @@ function SubagentDetails({
   );
 }
 
-type ActivitySection = "sql" | "agents";
+export type ActivitySection = "sql" | "agents";
 
 export default function AgentChatMenu({
   state,
   onOpenRun,
   onHistory,
+  onNewChat,
+  openSectionRef,
 }: {
   state: AgentChatState;
   onOpenRun?: (id: string) => Promise<void>;
   onHistory: () => void;
+  onNewChat?: () => void;
+  openSectionRef?: Ref<(section: ActivitySection) => void>;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [section, setSection] = useState<ActivitySection | null>(null);
@@ -220,10 +224,11 @@ export default function AgentChatMenu({
   const openingSheet = useRef(false);
   const restoreFocus = useRef(true);
   const show = (next: ActivitySection) => {
-    openingSheet.current = true;
+    openingSheet.current = menuOpen;
     restoreFocus.current = true;
     setSection(next);
   };
+  useImperativeHandle(openSectionRef, () => show);
   const active = state.active?.chatId === state.selected ? state.active : null;
   const conversation =
     state.conversation?.chat.id === state.selected ? state.conversation : null;
@@ -276,8 +281,12 @@ export default function AgentChatMenu({
             }}
           >
             <Menu.Item
-              disabled={state.busy}
-              onSelect={() => state.setSelected("")}
+              disabled={state.busy && !onNewChat}
+              onSelect={() => {
+                if (!onNewChat) return state.setSelected("");
+                openingSheet.current = true;
+                onNewChat();
+              }}
             >
               <ChatCircle size={17} />
               Новый разговор

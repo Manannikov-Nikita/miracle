@@ -33,7 +33,7 @@ describe("native notebook tables", () => {
       position: { x: 10, y: 15 },
       data: {
         kind: "table",
-        title: "Stats",
+        title: "",
         visualTable: { version: 1, edits: [] },
       },
     });
@@ -134,6 +134,7 @@ describe("native notebook tables", () => {
       x: 0,
       y: 0,
     });
+    expect(node.data.title).toBe("");
     expect(node.data.subtitle).toContain("Показан фрагмент");
     expect(node.data.visualTable?.rows).toHaveLength(2);
     expect(node.data.visualTable?.columns.map((c) => c.name)).toEqual([

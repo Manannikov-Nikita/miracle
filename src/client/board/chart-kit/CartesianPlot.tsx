@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { axisNumberFormat, metricAxis } from "../../../shared/chart-appearance";
 import { formatChartNumber } from "../chart-number";
 import ChartTooltip from "./ChartTooltip";
 import CartesianFocus from "./CartesianFocus";
@@ -62,7 +63,8 @@ export default function CartesianPlot(props: ChartPlotProps) {
     () => cartesianGeometry(props, size.width, size.height),
     [props.spec, props.series, props.colors, size],
   );
-  const number = (v: number) => formatChartNumber(v, spec.numberFormat);
+  const number = (v: number) =>
+    formatChartNumber(v, axisNumberFormat(spec, "left"));
   const categoryStride = Math.max(
     1,
     Math.ceil((g.horizontal ? 22 : 66) / g.slot),
@@ -104,21 +106,23 @@ export default function CartesianPlot(props: ChartPlotProps) {
           sample.point.display ??
           (sample.point.value === null
             ? "—"
-            : formatChartNumber(sample.point.value, spec.numberFormat)),
+            : formatChartNumber(sample.point.value, sample.mark.numberFormat)),
         active: sample === selected,
       })),
-    [samples, selected, spec.numberFormat],
+    [samples, selected],
   );
   const { width, height } = size;
   const categoryTitle = columns.find((c) => c.id === spec.x)?.name;
-  const metricTitle = spec.countRows
-    ? "Количество строк"
-    : spec.y
-        .map((id) => columns.find((c) => c.id === id)?.name)
-        .filter(Boolean)
-        .join(", ");
-  const nameX = g.horizontal ? metricTitle : categoryTitle;
-  const nameY = g.horizontal ? categoryTitle : metricTitle;
+  const metricTitle = (side: "left" | "right") =>
+    spec.countRows
+      ? "Количество строк"
+      : spec.y
+          .filter((id) => metricAxis(spec, id) === side)
+          .map((id) => columns.find((c) => c.id === id)?.name)
+          .filter(Boolean)
+          .join(", ");
+  const nameX = g.horizontal ? metricTitle("left") : categoryTitle;
+  const nameY = g.horizontal ? categoryTitle : metricTitle("left");
   return (
     <div
       className="bk-cartesian"
@@ -185,30 +189,70 @@ export default function CartesianPlot(props: ChartPlotProps) {
             </clipPath>
           </defs>
         )}
-        {g.ticks.map((t) => (
-          <g key={t}>
-            {spec.showGrid !== false && (
-              <line
-                className="bk-grid"
-                x1={g.horizontal ? g.scale(t) : g.left}
-                x2={g.horizontal ? g.scale(t) : g.right}
-                y1={g.horizontal ? g.top : g.scale(t)}
-                y2={g.horizontal ? g.bottom : g.scale(t)}
-              />
-            )}
-            {(g.horizontal ? g.showX : g.showY) && (
-              <text
-                x={g.horizontal ? g.scale(t) : g.left - 5}
-                y={
-                  g.horizontal ? g.bottom + g.bottomGutter + 14 : g.scale(t) + 3
-                }
-                textAnchor={g.horizontal ? "middle" : "end"}
-              >
-                {truncateTick(number(t), g.horizontal ? 56 : g.left - 10)}
-              </text>
-            )}
-          </g>
-        ))}
+        {g.primaryAssigned &&
+          g.ticks.map((t) => (
+            <g key={t}>
+              {spec.showGrid !== false && (
+                <line
+                  className="bk-grid"
+                  x1={g.horizontal ? g.scale(t) : g.left}
+                  x2={g.horizontal ? g.scale(t) : g.right}
+                  y1={g.horizontal ? g.top : g.scale(t)}
+                  y2={g.horizontal ? g.bottom : g.scale(t)}
+                />
+              )}
+              {(g.horizontal ? g.showX : g.showY) && (
+                <text
+                  x={g.horizontal ? g.scale(t) : g.left - 5}
+                  y={
+                    g.horizontal
+                      ? g.bottom + g.bottomGutter + 14
+                      : g.scale(t) + 3
+                  }
+                  textAnchor={g.horizontal ? "middle" : "end"}
+                >
+                  {truncateTick(number(t), g.horizontal ? 56 : g.left - 10)}
+                </text>
+              )}
+            </g>
+          ))}
+        {g.secondary.ticks.map((t) =>
+          g.showRightY || (!g.primaryAssigned && spec.showGrid !== false) ? (
+            <g key={t}>
+              {!g.primaryAssigned && spec.showGrid !== false && (
+                <line
+                  className="bk-grid"
+                  x1={g.left}
+                  x2={g.right}
+                  y1={g.secondary.scale(t)}
+                  y2={g.secondary.scale(t)}
+                />
+              )}
+              {g.showRightY && (
+                <text
+                  className="bk-right-tick"
+                  x={g.right + 5}
+                  y={g.secondary.scale(t) + 3}
+                  textAnchor="start"
+                >
+                  {truncateTick(
+                    formatChartNumber(t, axisNumberFormat(spec, "right")),
+                    width - g.right - 10,
+                  )}
+                </text>
+              )}
+            </g>
+          ) : null,
+        )}
+        {g.showRightY && width >= 210 && (
+          <text
+            className="bk-axis-name"
+            transform={`translate(${width - 8} ${(g.top + g.bottom) / 2}) rotate(90)`}
+            textAnchor="middle"
+          >
+            {truncateTick(metricTitle("right"), g.bottom - g.top)}
+          </text>
+        )}
         {(g.horizontal ? g.showY : g.showX) &&
           Array.from(
             { length: Math.ceil(g.categories.length / categoryStride) },

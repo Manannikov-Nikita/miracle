@@ -6,9 +6,16 @@ import {
   type BoardFrame,
 } from "../../shared/board-frames";
 import type { BoardNode } from "../../shared/types";
+import { boardCardLabel, hasBoardCardHeading } from "../../shared/board-card-heading";
 import ColorPicker from "../colors/ColorPicker";
 import { Select } from "../components/Select";
 import { NumberField } from "./ShapeSettings";
+
+function memberLabel(node?: BoardNode) {
+  return node && hasBoardCardHeading(node.data)
+    ? boardCardLabel(node.data)
+    : node?.data.title || "Без названия";
+}
 
 const modes = [
   { value: "free", label: "Свободная" },
@@ -105,7 +112,7 @@ export default function FrameSettings({
       {frame.childIds.length > 0 && (
         <ol className="board-frame-members" aria-label="Блоки во фрейме">
           {frame.childIds.map((id, index) => {
-            const title = byId.get(id)?.data.title || "Без названия";
+            const title = memberLabel(byId.get(id));
             return (
               <li key={id}>
                 <span title={title}>{title}</span>
@@ -153,7 +160,7 @@ export default function FrameSettings({
         disabled={disabled || !candidates.length}
         options={candidates.map((item) => ({
           value: item.id,
-          label: item.data.title || "Без названия",
+          label: memberLabel(item),
         }))}
         onValueChange={(id) =>
           change({ ...frame, childIds: [...frame.childIds, id] })

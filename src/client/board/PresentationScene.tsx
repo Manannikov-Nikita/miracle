@@ -1,3 +1,4 @@
+import { colorScheme, useAppearance } from "../appearance";
 import { frameChildSurfaces } from "../../shared/board-frames";
 import { memo, useId, useMemo } from "react";
 import { ReactFlow, ReactFlowProvider } from "@xyflow/react";
@@ -25,6 +26,7 @@ function PresentationScene({
   scale?: number;
   inspectCharts?: boolean;
 }) {
+  const scheme = colorScheme(useAppearance());
   const flowId = useId();
   const viewport = useMemo(() => ({ x: 0, y: 0, zoom: scale }), [scale]);
   const frameSurfaces = useMemo(
@@ -82,7 +84,7 @@ function PresentationScene({
         <ReactFlow<BoardCanvasNode, BoardFlowEdge>
           id={flowId}
           className="presentation-readonly-flow"
-          colorMode="dark"
+          colorMode={scheme}
           viewport={viewport}
           minZoom={0.005}
           nodes={scene.nodes}

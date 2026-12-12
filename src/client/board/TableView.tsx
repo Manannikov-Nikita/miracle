@@ -2,6 +2,7 @@ import {
   lazy,
   Suspense,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -23,7 +24,6 @@ import { ErrorBox } from "../components/UI";
 import { cellText, isNumericColumn } from "./model";
 import {
   buildTable,
-  createTableSpec,
   snapshotTableSpec,
   formatTableCell,
   formatTableSummary,
@@ -31,6 +31,7 @@ import {
   tablePalette,
   tableBarPercent,
 } from "./tableModel";
+import { selectedTableLayout } from "./board-sql-table";
 import {
   acquireTableSnapshot,
   acquireVisualTableSnapshot,
@@ -38,12 +39,48 @@ import {
 import { tableToMarkdown } from "../../shared/markdown-table";
 import { writeClipboardText } from "../clipboard-text";
 import { useBoardTableMenu } from "./board-table-menu";
+import { measureHtmlTableContent, observeBoardTableHeight } from "./table-content-size";
+import { tableAppearanceProps, tableRowHeight } from "./table-appearance";
 import BoardTableSurface from "./BoardTableSurface";
 import "./table-view.css";
 
 const SnapshotTableGrid = lazy(() => import("./SnapshotTableGrid"));
 
 const pageSize = 200;
+
+function stretchHtmlRows(
+  table: HTMLTableElement,
+  viewport: HTMLElement,
+  fill: boolean,
+) {
+  const body = table.tBodies[0];
+  if (!body) return;
+  if (table.dataset.tableNaturalHeight) {
+    for (const row of body.rows) row.style.removeProperty("height");
+    delete table.dataset.tableNaturalHeight;
+  }
+  // A virtual spacer represents offscreen rows. Stretch only a complete page.
+  if (!fill || !body.rows.length || body.querySelector(".table-view-spacer"))
+    return;
+  const naturalHeight = table.offsetHeight;
+  const space = viewport.clientHeight - naturalHeight;
+  if (!naturalHeight || space <= 0) return;
+
+  // Measure before writing so wrapped rows keep their intrinsic height and
+  // sticky headings and totals never receive any of the extra space.
+  const heights = Array.from(
+    body.rows,
+    (row) => Number.parseFloat(getComputedStyle(row).height) || row.offsetHeight,
+  );
+  table.dataset.tableNaturalHeight = String(naturalHeight);
+  const extra = Math.floor(space / heights.length);
+  const remainder = space % heights.length;
+  heights.forEach((height, index) => {
+    const added = index < remainder ? extra + 1 : extra;
+    body.rows[index].style.height = `${height + added}px`;
+  });
+}
+
 function contentKey(value: unknown) {
   return JSON.stringify(value, (_key, part) =>
     part && typeof part === "object" && !Array.isArray(part)
@@ -77,9 +114,11 @@ export default function TableView({
 }) {
   const authoredSpec = useMemo(
     () =>
-      savedSpec
-        ? snapshotTableSpec(result.columns, savedSpec)
-        : createTableSpec(result.columns, visibleColumns),
+      selectedTableLayout(
+        result.columns,
+        savedSpec && snapshotTableSpec(result.columns, savedSpec),
+        visibleColumns,
+      ),
     [savedSpec, result.columns, visibleColumns],
   );
   const sourceKey = useMemo(
@@ -249,7 +288,7 @@ export default function TableView({
     [data, full, safeOffset],
   );
   const columns = data?.columns ?? [];
-  const rowHeight = spec.density === "comfortable" ? 38 : 28;
+  const rowHeight = tableRowHeight(spec, 28);
   const virtual = useVirtualizer({
     count: boardGrid ? 0 : pageRows.length,
     getScrollElement: () => scroll.current,
@@ -258,7 +297,13 @@ export default function TableView({
   });
   useEffect(() => {
     virtual.measure();
-  }, [spec.wrap, rowHeight, columns.map((c) => c.options.width).join(",")]);
+  }, [
+    spec.wrap,
+    rowHeight,
+    spec.appearance?.rowFontFamily,
+    spec.appearance?.rowFontSize,
+    columns.map((c) => c.options.width).join(","),
+  ]);
   const items = virtual.getVirtualItems();
   const top = items[0]?.start ?? 0;
   const bottom = items.length
@@ -269,10 +314,14 @@ export default function TableView({
   const cellStyle = (
     column: TableViewColumn,
     index: number,
+    section: "header" | "row" = "row",
   ): CSSProperties => ({
     width: width(column),
     textAlign:
-      column.options.align ?? (isNumericColumn(column) ? "right" : "left"),
+      (section === "header"
+        ? spec.appearance?.headerAlign ?? column.options.align
+        : column.options.align ?? spec.appearance?.rowAlign) ??
+      (isNumericColumn(column) ? "right" : "left"),
     ...(index < frozen
       ? {
           position: "sticky",
@@ -298,6 +347,25 @@ export default function TableView({
     });
   };
   const failure = error || prepared?.error;
+  const rowsReady = !pageRows.length || items.length > 0;
+  const pageRendered = items.length === pageRows.length;
+  useLayoutEffect(() => {
+    const viewport = scroll.current;
+    const table = viewport?.querySelector("table");
+    if (boardGrid || busy || failure || !rowsReady || !host || !viewport || !table) return;
+    const empty = viewport.querySelector<HTMLElement>(".board-loading");
+    const elements = [viewport, table, ...(empty ? [empty] : [])];
+    const stop = observeBoardTableHeight(
+      host,
+      elements,
+      (article) => measureHtmlTableContent(article)?.height,
+      (_, fill) => stretchHtmlRows(table, viewport, fill && pageRendered),
+    );
+    return () => {
+      stop();
+      stretchHtmlRows(table, viewport, false);
+    };
+  }, [host, pageRows, boardGrid, busy, failure, rowsReady, pageRendered]);
   async function copyMarkdown() {
     if (copying || !data) return;
     setCopying(true);
@@ -360,7 +428,7 @@ export default function TableView({
           : `board-result table-view${spec.wrap ? " table-view-wrap" : ""}`
       }
       ref={setHost}
-      style={{ "--table-row-height": `${rowHeight}px` } as CSSProperties}
+      {...tableAppearanceProps(spec.appearance, { "--table-row-height": `${rowHeight}px` } as CSSProperties)}
     >
       {failure ? (
         <ErrorBox
@@ -452,7 +520,9 @@ export default function TableView({
                       <th
                         key={column.id}
                         style={{
-                          ...cellStyle(column, index),
+                          ...cellStyle(column, index, "header"),
+                          color: spec.appearance?.headerColor,
+                          backgroundColor: spec.appearance?.headerBackground,
                           zIndex: index < frozen ? 4 : 3,
                         }}
                         aria-sort={
@@ -497,6 +567,7 @@ export default function TableView({
                       data-index={item.index}
                       ref={virtual.measureElement}
                       className="table-view-row"
+                      data-alternate={(spec.appearance?.striped && item.index % 2 === 1) || undefined}
                     >
                       {columns.map((column, index) => {
                         const value = pageRows[item.index][index];
@@ -515,12 +586,13 @@ export default function TableView({
                             key={column.id}
                             style={{
                               ...cellStyle(column, index),
+                              color: spec.appearance?.rowColor,
                               ...(mode === "color-text" && color
                                 ? { color }
                                 : {}),
                               ...(mode === "color-background" && color
                                 ? {
-                                    backgroundColor: `color-mix(in srgb, ${color} 20%, #202329)`,
+                                    backgroundColor: `color-mix(in srgb, ${color} 20%, var(--table-cell-background, #202329))`,
                                   }
                                 : {}),
                             }}

@@ -17,6 +17,7 @@ import { useCanvasWorkspace, type CanvasHandle } from "../src/client/canvas-work
 import { ProjectSync, ProjectSyncContext } from "../src/client/agents/ProjectSync";
 import { recoveryKey } from "../src/client/agents/editor-recovery";
 import { saveCanvasTabs } from "../src/client/canvas-tabs";
+vi.mock("../src/client/terminal/ProjectTerminal", () => ({ default: () => createElement("section", { className: "project-terminal" }, createElement("textarea", { "aria-label": "Ввод в терминал" })) }));
 import { LOCAL_DUCKDB_ID } from "../src/shared/local-duckdb";
 import { emptyPresentationDocument } from "../src/shared/presentation";
 import { editorApi } from "./helpers/editor-api";
@@ -147,6 +148,7 @@ beforeEach(async () => {
     value: () => {},
   });
   localStorage.clear();
+  sessionStorage.clear();
   localStorage.setItem(
     `miracle:view:${workspaceId}`,
     JSON.stringify({
@@ -366,20 +368,19 @@ async function openMenu(column: number, withPointer = false) {
       trigger.click();
     });
   } else {
-    await key(trigger, "Enter");
+    await click(trigger);
   }
-  const menu = document.querySelector<HTMLElement>('[role="menu"]');
+  const menu = document.querySelector<HTMLElement>('[role="dialog"].workspace-launcher');
   expect(menu).not.toBeNull();
-  expect(
-    [...menu!.querySelectorAll('[role="menuitem"]')]
-      .map((item) => item.textContent?.trim())
-      .sort(),
-  ).toEqual(["Доска", "Презентация", "SQL-файл"].sort());
+  expect(menu!.querySelector('input[role="combobox"]')).not.toBeNull();
+  for (const action of ["Создать SQL-запрос", "Создать доску", "Создать презентацию", "Открыть терминал"])
+    named(menu!, "button", action);
   return menu!;
 }
 async function choose(column: number, label: string) {
   const menu = await openMenu(column);
-  await click(named(menu, '[role="menuitem"]', label));
+  const actions: Record<string, string> = { "SQL-файл": "Создать SQL-запрос", "Доска": "Создать доску", "Презентация": "Создать презентацию" };
+  await click(named(menu, "button", actions[label] ?? label));
 }
 function dialog() {
   const element = document.querySelector<HTMLElement>('[role="dialog"]');
@@ -396,7 +397,7 @@ it("keeps search, explorer and workspace controls on the rail after removing the
     expect(labels).not.toContain(removed);
   expect(labels).toEqual(expect.arrayContaining([
     "Вид и раскладка", "Источники данных", "Проводник проекта", "История запросов",
-    "Git проекта", "Подключения", "Настройки", "Сочетания клавиш",
+    "История чатов", "Git проекта", "Подключения", "Настройки", "Сочетания клавиш",
   ]));
   await click(named(rail, "button", "Поиск по проекту (⌘K / Ctrl+K)"));
   expect(dialog().querySelector('input[aria-label="Поиск по проекту"]')).not.toBeNull();
@@ -501,7 +502,8 @@ it.each(emptyActions)(
     }
 
     const empty = host.querySelector<HTMLElement>(".workbench-empty")!;
-    expect(empty.querySelectorAll("button")).toHaveLength(emptyActions.length);
+    expect(empty.querySelectorAll("button")).toHaveLength(emptyActions.length + 1);
+    named(empty, "button", "Открыть терминал");
     for (const action of emptyActions) {
       const button = named(empty, "button", action.label);
       expect(button.textContent?.trim()).toBe(action.label);
@@ -521,13 +523,155 @@ it.each(emptyActions)(
   },
 );
 
+it("closes a chat from its tab and leaves the other documents open", async () => {
+  await choose(1, "Новый чат с агентом");
+  expect(selectedTabName(1)).toBe("Чат с агентом");
+  expect(tabNames(1)).toContain(initialBoard.name);
+  await click(named(columns()[1], "button", "Закрыть вкладку Чат с агентом"));
+  expect(selectedTabName(1)).toBe(initialBoard.name);
+  expect(selectedTabName(0)).toBe("исходный.sql");
+});
+
+it("keeps terminal sessions in the invoking column across document switches", async () => {
+  await choose(1, "Открыть терминал");
+  expect(selectedTabName(1)).toBe("Терминал");
+  expect(tabNames(1)).toContain(initialBoard.name);
+  const input = named(columns()[1], "textarea", "Ввод в терминал");
+  await pressTabShortcut(input, "w", "KeyW", "ctrlKey");
+  await pressTabShortcut(input, "k", "KeyK", "ctrlKey");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(selectedTabName(1)).toBe("Терминал");
+  await choose(1, "Открыть терминал");
+  expect(selectedTabName(1)).toBe("Терминал 2");
+  await click(named(columns()[1], '[role="tab"]', "Терминал"));
+  expect(selectedTabName(1)).toBe("Терминал");
+  await click(named(columns()[1], "button", "Закрыть вкладку Терминал"));
+  expect(selectedTabName(1)).toBe("Терминал 2");
+  expect(tabNames(0)).toEqual(["исходный.sql"]);
+});
+
+it("offers the terminal, agent chat and document actions without empty search results", async () => {
+  const menu = await openMenu(1);
+  const actions = menu.querySelector('[role="group"]')!;
+  expect([...actions.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"))).toEqual([
+    "Открыть терминал", "Новый чат с агентом", "Создать SQL-запрос", "Создать доску", "Создать презентацию",
+  ]);
+  expect(menu.querySelector('[aria-label="Настройки"]')).toBeNull();
+  expect(menu.querySelectorAll('[role="option"]')).toHaveLength(0);
+  expect(menu.textContent).not.toContain("Открытые вкладки");
+});
+
+it("previews only the two latest closed documents and reopens beside the current tab", async () => {
+  const fallback = fetch;
+  vi.stubGlobal("fetch", (url: string, options?: RequestInit) =>
+    url === "/api/project/file?path=notes.md"
+      ? Response.json(localFile("notes.md"))
+      : fallback(url, options),
+  );
+  for (const name of ["older.txt", "notes.md"]) {
+    await act(async () => explorer.onOpenFile!(localFile(name), true));
+    await click(named(columns()[0], "button", "Закрыть вкладку " + name));
+  }
+  await choose(1, "Открыть терминал");
+  await click(named(columns()[1], "button", "Закрыть вкладку Терминал"));
+  await act(async () => named(columns()[1], '[role="tab"]', initialBoard.name).focus());
+  await openBoardFromTree(nextBoard.id, true);
+  await vi.waitFor(() => expect(tabNames(1)).toContain(nextBoard.name));
+  await click(named(columns()[1], "button", "Закрыть вкладку " + nextBoard.name));
+  const names = (menu: HTMLElement) =>
+    [...menu.querySelectorAll('[role="option"] strong')].map((item) => item.textContent);
+  const menu = await openMenu(1);
+  expect(names(menu)).toEqual([nextBoard.name, "notes.md"]);
+  const field = menu.querySelector<HTMLInputElement>("input")!;
+  await key(field, "ArrowDown");
+  await key(field, "Enter");
+  await vi.waitFor(() => expect(selectedTabName(1)).toBe("notes.md"));
+  expect(tabNames(1)).toEqual([initialBoard.name, "notes.md"]);
+  expect(tabNames(0)).toEqual(["исходный.sql"]);
+  const next = await openMenu(0);
+  expect(names(next)).toEqual([nextBoard.name, "older.txt"]);
+  await click(next.querySelector<HTMLElement>('[role="option"]')!);
+  await vi.waitFor(() => expect(selectedTabName(0)).toBe(nextBoard.name));
+  expect(tabNames(0)).toContain("исходный.sql");
+  expect(tabNames(1)).toEqual([initialBoard.name, "notes.md"]);
+});
+
+it("keeps the active pane and selected tabs when the other column's launcher receives pointer and keyboard focus", async () => {
+  await choose(1, "SQL-файл");
+  await act(async () => sqlInputIn(0).focus());
+  function expectOriginalSelection() {
+    expect(JSON.parse(localStorage.getItem(`miracle:view:${workspaceId}`)!).focusedPane).toBe("sql");
+    expect(tabNames(0)).toEqual(["исходный.sql"]);
+    expect(tabNames(1)).toEqual([initialBoard.name, "query_2.sql"]);
+    expect(selectedTabName(0)).toBe("исходный.sql");
+    expect(selectedTabName(1)).toBe("query_2.sql");
+  }
+  expectOriginalSelection();
+  const trigger = named(columns()[1], "button", "Создать документ");
+  await act(async () => trigger.focus());
+  expectOriginalSelection();
+  const menu = await openMenu(1, true);
+  const field = menu.querySelector<HTMLInputElement>('[role="combobox"]')!;
+  expect(document.activeElement).toBe(field);
+  expectOriginalSelection();
+  await click(field);
+  expectOriginalSelection();
+  await key(field, "Escape");
+  expect(document.querySelector(".workspace-launcher")).toBeNull();
+  expectOriginalSelection();
+});
+
+it("opens a saved content match in the invoking column only after selecting the result", async () => {
+  const file = { ...localFile("brief.txt"), content: "План закупок", size: 21 };
+  const fallback = fetch;
+  vi.stubGlobal("fetch", (url: string, options?: RequestInit) => {
+    if (url === "/api/search?q=" + encodeURIComponent("План"))
+      return Response.json({
+        query: "План", incomplete: false,
+        groups: [{ type: "files", total: 1, items: [{
+          key: file.path, group: "files", title: file.name, subtitle: file.path,
+          snippet: { text: file.content, start: 0, end: 4 },
+          target: { kind: "file", path: file.path, revision: file.revision },
+        }] }],
+      });
+    if (url === "/api/project/file?path=brief.txt") return Response.json(file);
+    return fallback(url, options);
+  });
+  await act(async () => sqlInputIn(0).focus());
+  const menu = await openMenu(1, true);
+  const field = menu.querySelector<HTMLInputElement>('[role="combobox"]')!;
+  vi.useFakeTimers();
+  try {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "План");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect(menu.querySelector('[role="option"] mark')?.textContent).toBe("План");
+    const options = [...menu.querySelectorAll<HTMLElement>('[role="option"]')];
+    expect(options.map((option) => option.querySelector("strong")?.textContent)).toEqual([file.name]);
+    expect(JSON.parse(localStorage.getItem(`miracle:view:${workspaceId}`)!).focusedPane).toBe("sql");
+    expect(tabNames(0)).toEqual(["исходный.sql"]);
+    expect(tabNames(1)).toEqual([initialBoard.name]);
+    await click(options[0]);
+    // Radix restores focus on a timer, then the search commits navigation on the next frame.
+    await act(async () => vi.advanceTimersByTimeAsync(32));
+    expect(selectedTabName(1)).toBe(file.name);
+    expect(tabNames(1)).toEqual([initialBoard.name, file.name]);
+    expect(tabNames(0)).toEqual(["исходный.sql"]);
+    expect(selectedTabName(0)).toBe("исходный.sql");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("leaves both columns untouched on opening, dismissing or cancelling document creation", async () => {
   const menu = await openMenu(0, true);
   expect(created).toEqual([]);
   expect(tabNames(0)).toEqual(["исходный.sql"]);
   expect(tabNames(1)).toEqual([initialBoard.name]);
   await key(menu, "Escape");
-  expect(document.querySelector('[role="menu"]')).toBeNull();
+  expect(document.querySelector(".workspace-launcher")).toBeNull();
   expect(created).toEqual([]);
 
   await choose(1, "Презентация");
@@ -656,6 +800,9 @@ it("closes only the current tab in the last active column with Cmd or Ctrl W", a
   const fromEditor = await pressTabShortcut(sqlInputIn(1), "w", "KeyW", "ctrlKey");
   expect(tabNames(1)).toEqual([initialBoard.name]);
   expect(fromEditor.defaultPrevented).toBe(true);
+  const menu = await openMenu(1);
+  expect(menu.querySelector('[role="option"] strong')?.textContent).toBe("query_2.sql");
+  await key(menu.querySelector("input")!, "Escape");
   expect(selectedTabName(0)).toBe("исходный.sql");
   const repeating = await pressTabShortcut(document.body, "w", "KeyW", "ctrlKey", true);
   expect(repeating.defaultPrevented).toBe(true);
@@ -689,6 +836,9 @@ it("prompts before closing a modified Markdown file with Cmd W and keeps its edi
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(editor.state.doc.toString()).toBe(draft);
   expect(selectedTabName(0)).toBe(name);
+  const menu = await openMenu(0);
+  expect(menu.querySelector('[role="option"]')).toBeNull();
+  await key(menu.querySelector("input")!, "Escape");
 
   await pressTabShortcut(editor.contentDOM, "w", "KeyW", "metaKey");
   await click(named(dialog(), "button", "Закрыть без сохранения"));

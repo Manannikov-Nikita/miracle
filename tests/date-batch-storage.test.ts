@@ -121,8 +121,17 @@ function legacySix(path: string) {
   `);
   return db;
 }
-function legacyTen(path: string) {
+function legacyEleven(path: string) {
   const db = fresh(path);
+  db.sqlite.exec(`
+    DROP INDEX agent_one_active_turn;
+    CREATE UNIQUE INDEX agent_one_active_turn ON agent_turns((1)) WHERE status IN ('running','waiting');
+    PRAGMA user_version=11;
+  `);
+  return db;
+}
+function legacyTen(path: string) {
+  const db = legacyEleven(path);
   db.sqlite.exec("DROP TABLE markdown_result_refs; DROP TABLE connection_metadata_pages; PRAGMA user_version=10;");
   return db;
 }
@@ -292,8 +301,34 @@ describe("date batch storage migration", () => {
   });
 });
 
+it("migrates the single active turn index to one per chat without losing history", () => {
+  const db = legacyEleven(makeRoot());
+  db.sqlite.exec(`
+    INSERT INTO agent_profiles VALUES('p','Agent','codex','command','today');
+    INSERT INTO agent_chats(id,title,profile_id,provider,created_at,updated_at)
+      VALUES('a','First','p','codex','today','today'),('b','Second','p','codex','today','today');
+    INSERT INTO agent_turns(id,chat_id,request_id,status,context_json,created_at)
+      VALUES('first','a','first','waiting','{}','today');
+    INSERT INTO agent_messages VALUES('m','a','first','user','Keep this message',NULL,'today');
+  `);
+  const start = (id: string, chat: string) =>
+    db.query(
+      "INSERT INTO agent_turns(id,chat_id,request_id,status,context_json,created_at) VALUES(?1,?2,?1,'running','{}','today')",
+      [id, chat],
+    );
+  expect(() => start("second", "b")).toThrow(/UNIQUE/);
+  migrate(db);
+  start("second", "b");
+  expect(() => start("third", "a")).toThrow(/UNIQUE/);
+  expect(db.query("SELECT content FROM agent_messages").rows).toEqual([
+    { content: "Keep this message" },
+  ]);
+  expect(db.query("SELECT status FROM agent_turns WHERE id='first'").rows[0].status).toBe("waiting");
+  expect(version(db)).toBe(WORKSPACE_SCHEMA_VERSION);
+});
+
 describe("versioned workspace backups", () => {
-  it.each([1, 2, 3, 4, 5, 6, 7, 8, 10, 11])(
+  it.each([1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12])(
     "preserves version %i on backup/restore, then permits upgrading old backups",
     async (schemaVersion) => {
       const root = makeRoot();
@@ -315,7 +350,9 @@ describe("versioned workspace backups", () => {
                       ? legacySeven(path)
                       : schemaVersion === 8
                         ? legacyEight(path)
-                        : schemaVersion === 10 ? legacyTen(path) : fresh(path);
+                        : schemaVersion === 10
+                          ? legacyTen(path)
+                          : schemaVersion === 11 ? legacyEleven(path) : fresh(path);
       if (schemaVersion >= 2)
         db.query(
           "INSERT INTO query_runs(id,status,source,batch) VALUES('batch','interrupted','{}',?1)",

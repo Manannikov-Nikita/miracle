@@ -8,6 +8,7 @@ import {
 const color = z.string().regex(/^#[0-9a-fA-F]{6}$/);
 const seriesKey = z.string().min(1).max(CHART_SERIES_COLOR_KEY_LIMIT);
 const markStyleSchema = z.strictObject({
+  showLabel: z.boolean().optional(),
   color: color.optional(),
   opacity: z.number().min(0).max(1).optional(),
   borderColor: color.optional(),
@@ -29,6 +30,11 @@ const markConditionSchema = z.discriminatedUnion("field", [
   z.strictObject({
     field: z.literal("position"),
     op: z.enum(["first", "last"]),
+  }),
+  z.strictObject({
+    field: z.literal("date"),
+    op: z.literal("eq"),
+    value: z.iso.date(),
   }),
   z.strictObject({ field: z.enum(["x", "value"]), ...comparison }),
   z.strictObject({

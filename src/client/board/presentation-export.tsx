@@ -6,6 +6,7 @@ import {
   presentationBackground,
 } from "../../shared/presentation";
 import type { Board, PresentationSlide } from "../../shared/types";
+import { flushBoardTableRendering } from "./table-content-size";
 import PresentationScene from "./PresentationScene";
 
 export type RenderedPresentationFormat = "html" | "pdf" | "png";
@@ -38,12 +39,14 @@ function escapeHtml(text: string) {
 export function renderedPresentationHtml({
   title,
   theme,
+  appearance = "miracle",
   styles,
   frames,
   initial = 0,
 }: {
   title: string;
   theme: string;
+  appearance?: string;
   styles: string;
   frames: RenderedFrame[];
   initial?: number;
@@ -55,7 +58,7 @@ export function renderedPresentationHtml({
     )
     .join("");
   return `<!doctype html>
-<html lang="ru" data-theme="${escapeHtml(theme)}">
+<html lang="ru" data-theme="${escapeHtml(theme)}" data-appearance="${escapeHtml(appearance)}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -214,10 +217,11 @@ async function waitForScene(scene: HTMLElement, slide: PresentationSlide) {
   await paint();
   // ReactFlow measures nodes before drawing connections and data blocks may
   // have to load a saved result. Capture only after those blocks settle.
+  const failureSelector = '.board-error, .board-image-error, .sql-table-error';
   const loading =
-    '[aria-busy="true"], .board-loading[role="status"], .ag-overlay-loading-center';
+    '[data-board-table-size-pending], [aria-busy="true"], .board-loading[role="status"], .ag-overlay-loading-center';
   const deadline = Date.now() + 15_000;
-  while (scene.querySelector(loading)) {
+  while (scene.querySelector(loading) && !scene.querySelector(failureSelector)) {
     if (Date.now() >= deadline)
       throw new Error(`Слайд «${slide.title}» ещё загружается.`);
     await new Promise((resolve) => window.setTimeout(resolve, 50));
@@ -227,7 +231,8 @@ async function waitForScene(scene: HTMLElement, slide: PresentationSlide) {
     ...Array.from(scene.querySelectorAll("img"), (image) => image.decode()),
   ]);
   await paint();
-  if (scene.querySelector(".board-error, .board-image-error, .sql-table-error"))
+  flushBoardTableRendering(scene);
+  if (scene.querySelector(failureSelector))
     throw new Error(`На слайде «${slide.title}» есть блок с ошибкой загрузки.`);
 }
 
@@ -345,6 +350,7 @@ export async function captureSlide(
     styles,
   } = await captureFrames(board, [slide], asset);
   const wrapper = document.createElement("div");
+  wrapper.dataset.appearance = document.documentElement.dataset.appearance ?? "miracle";
   wrapper.dataset.theme = document.documentElement.dataset.theme ?? "dark";
   wrapper.style.cssText = `width:${width}px;height:${height}px;`;
   const rootStyle = getComputedStyle(document.documentElement);
@@ -401,6 +407,7 @@ export async function exportRenderedPresentation(
   const { frames, styles } = await captureFrames(board, slides, asset);
   const html = renderedPresentationHtml({
     title: board.name,
+    appearance: document.documentElement.dataset.appearance,
     theme: document.documentElement.dataset.theme ?? "dark",
     frames,
     styles,

@@ -156,6 +156,13 @@ async function setup(
   return { app, request, start, wait, calls, kills, source, dataDir, projectRoot };
 }
 
+it("executes a saved custom alias for every date", async () => {
+  const fixture = await setup(async () => ({}));
+  const run = await fixture.start({ sql: "SELECT {{report_day}} AS day", dateRange: { ...dates, alias: "report_day" } });
+  expect((await fixture.wait(run.id)).status).toBe("completed");
+  expect(fixture.calls.map(call => call.date)).toEqual(["2026-01-01", "2026-01-02", "2026-01-03"]);
+});
+
 it("runs dates sequentially, publishes an accumulating result and rejects pinning it while active", async () => {
   const release = deferred();
   const fixture = await setup(async (date) => {

@@ -1,0 +1,67 @@
+.chat-history-panel .explorer-toolbar {
+  padding-bottom: 4px;
+}
+.chat-history-panel .explorer-body {
+  padding-top: 0;
+}
+.chat-history-row {
+  display: flex;
+  align-items: center;
+  padding-right: 7px;
+  min-width: 0;
+  color: var(--muted);
+}
+.chat-history-row:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.chat-history-row:has([aria-current="true"]) {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--text);
+}
+.chat-history-row > button:first-child {
+  min-width: 0;
+  text-align: left;
+  padding: 8px 0 8px 13px;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  gap: 9px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+}
+.chat-history-row > button > svg {
+  flex-shrink: 0;
+}
+.chat-history-row > button > span {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+.chat-history-row :is(strong, small) {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 400;
+}
+.chat-history-row small {
+  color: var(--text-quiet);
+  font-size: 11px;
+}
+.chat-history-row .icon-button {
+  flex-shrink: 0;
+  width: 25px;
+  height: 25px;
+}
+.chat-history-row:not(.chat-history-new, :focus-within, :hover) .icon-button {
+  opacity: 0;
+}
+.chat-history-status,
+.chat-history-new > button:first-child > svg {
+  color: var(--accent);
+}
+.chat-history-new {
+  color: var(--text);
+}

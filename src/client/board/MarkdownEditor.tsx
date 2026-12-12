@@ -4,7 +4,8 @@ import {
 } from "../../shared/markdown-result";
 import { lazy, Suspense, useLayoutEffect, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
+import { parseAgentObjectLink } from "../../shared/agent-object-link";
 import {
   markdownRemarkPlugins,
   markdownRehypePlugins,
@@ -205,6 +206,14 @@ class TableWidget extends WidgetType {
       <ReactMarkdown
         remarkPlugins={markdownRemarkPlugins}
         rehypePlugins={markdownRehypePlugins}
+        urlTransform={(url, key, node) =>
+          node.tagName === "a" &&
+          key === "href" &&
+          view.state.facet(objectLinks) &&
+          parseAgentObjectLink(url)
+            ? url
+            : defaultUrlTransform(url)
+        }
         components={{
           th: ({ node, ...props }) => (
             <th
@@ -218,9 +227,21 @@ class TableWidget extends WidgetType {
               data-md-from={from + (node?.position?.start.offset ?? 0)}
             />
           ),
-          a: ({ node: _node, ...props }) => (
-            <a {...props} target="_blank" rel="noopener noreferrer" />
-          ),
+          a: ({ node: _node, ...props }) =>
+            props.href && parseAgentObjectLink(props.href) ? (
+              <span
+                className="md-preview-link"
+                role="link"
+                tabIndex={0}
+                data-miracle-object={props.href}
+              >
+                {props.children}
+              </span>
+            ) : view.state.facet(objectLinks) === "only" ? (
+              <span className="md-preview-link">{props.children}</span>
+            ) : (
+              <a {...props} target="_blank" rel="noopener noreferrer" />
+            ),
         }}
       >
         {this.source}
@@ -246,6 +267,11 @@ class TableWidget extends WidgetType {
 const MarkdownResultBlock = lazy(() => import("./MarkdownResultBlock"));
 const resultEmbeds = Facet.define<boolean, boolean>({
   combine: (values) => values.includes(true),
+});
+// During a slideshow only validated Miracle destinations are interactive.
+type ObjectLinkMode = boolean | "only";
+const objectLinks = Facet.define<ObjectLinkMode, ObjectLinkMode>({
+  combine: (values) => values[0] ?? false,
 });
 const resultWidgets = new WeakMap<
   HTMLElement,
@@ -332,11 +358,13 @@ function decorationsFor(
   tree: Tree,
 ): DecorationSet {
   const source = state.doc.toString();
+  const links = state.facet(objectLinks);
   const ranges = planMarkdownPreview(
     source,
     activeSourceLines(state, focused),
     tree,
     state.facet(resultEmbeds),
+    Boolean(links),
   ).map((part: PreviewPart) => {
     if (part.kind === "line")
       return Decoration.line({ class: part.className }).range(part.from);
@@ -374,14 +402,22 @@ function decorationsFor(
           part.from,
         ),
       }).range(part.from, part.to);
-    if (part.kind === "link")
+    if (part.kind === "link") {
+      const href = links === "only" ? undefined : part.href;
       return Decoration.mark({
-        tagName: part.href ? "a" : "span",
+        tagName: href ? "a" : "span",
         class: "md-preview-link",
-        attributes: part.href
-          ? { href: part.href, target: "_blank", rel: "noopener noreferrer" }
-          : {},
+        attributes: part.objectLink
+          ? {
+              role: "link",
+              tabindex: "0",
+              "data-miracle-object": part.objectLink,
+            }
+          : href
+            ? { href, target: "_blank", rel: "noopener noreferrer" }
+            : {},
       }).range(part.from, part.to);
+    }
     return Decoration.mark({ class: part.className }).range(part.from, part.to);
   });
   return Decoration.set(ranges, true);
@@ -441,6 +477,7 @@ export type MarkdownEditorProps = {
   onCursorChange?: (position: { lineNumber: number; column: number }) => void;
   maxLength?: number;
   allowResultEmbeds?: boolean;
+  allowObjectLinks?: ObjectLinkMode;
   onInsertionCaret?: (position: number) => void;
   resultReveal?: { position: number };
   onResultRevealed?: () => void;
@@ -461,6 +498,7 @@ export default function MarkdownEditor({
   onCursorChange,
   maxLength = MAX_MARKDOWN_LENGTH,
   allowResultEmbeds = false,
+  allowObjectLinks = false,
   onInsertionCaret,
   resultReveal,
   onResultRevealed,
@@ -527,6 +565,7 @@ export default function MarkdownEditor({
             : transaction,
         ),
         resultEmbeds.of(allowResultEmbeds),
+        objectLinks.of(allowObjectLinks),
         previewField,
         EditorView.lineWrapping,
         labelCompartment.current.of(

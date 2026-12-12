@@ -12,6 +12,9 @@ vi.mock("../src/client/api", () => ({ api: vi.fn() }));
 let root: Root, host: HTMLDivElement;
 const send = vi.fn(async () => {});
 const dismissBoard = vi.fn();
+const newChat = vi.fn();
+const history = vi.fn();
+const settings = vi.fn();
 let editorTabs: OpenEditorTab[] = [];
 const chat = {
   selected: "chat",
@@ -44,21 +47,28 @@ afterEach(async () => {
 function Harness({
   initial = "",
   files = [],
+  state = chat,
+  messageId,
 }: {
   initial?: string;
   files?: string[];
+  state?: AgentChatState;
+  messageId?: string;
 }) {
   const [draft, setDraft] = useState(initial);
   const [selected, setSelected] = useState(files);
   const [editorTarget, setEditorTarget] = useState<OpenEditorTab>();
   return createElement(AgentComposer, {
-    state: chat,
+    state,
+    messageId,
     selectedProfile: "profile",
     onProfileChange: vi.fn(),
     draft,
     onDraftChange: setDraft,
     onSend: send,
-    onSettings: vi.fn(),
+    onSettings: settings,
+    onNewChat: newChat,
+    onOpenHistory: history,
     filePaths: selected,
     onFilesChange: setSelected,
     editorTabs,
@@ -103,6 +113,114 @@ async function key(key: string, extra: KeyboardEventInit = {}) {
 const options = () => [
   ...host.querySelectorAll<HTMLButtonElement>('[role="option"]'),
 ];
+
+it("filters / commands, autocompletes with Tab and routes them locally", async () => {
+  await render();
+  await input("/");
+  expect(options()[0].textContent).toContain("/new");
+  await key("ArrowDown");
+  expect(options()[1].id).toBe(textarea().getAttribute("aria-activedescendant"));
+  await key("Enter");
+  expect(history).toHaveBeenCalledOnce();
+  expect(textarea().value).toBe("");
+  await input("/ne");
+  await key("Tab");
+  expect(textarea().value).toBe("/new");
+  expect(textarea().selectionStart).toBe("/new".length);
+  expect(options()[0].id).toBe(
+    textarea().getAttribute("aria-activedescendant"),
+  );
+  expect(newChat).not.toHaveBeenCalled();
+  await key("Enter");
+  expect(newChat).toHaveBeenCalledWith("profile");
+  expect(chat.setSelected).not.toHaveBeenCalled();
+  await input("/настр");
+  expect(options()).toHaveLength(1);
+  await act(async () => options()[0].click());
+  expect(settings).toHaveBeenCalledOnce();
+  await input("/help");
+  await key("Enter");
+  expect(textarea().value).toBe("/");
+  expect(options().length).toBeGreaterThan(5);
+  await input("/context");
+  await key("Enter", { ctrlKey: true });
+  expect(host.querySelector(".agent-context-panel")).not.toBeNull();
+  expect(api).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("opens the configured profile's model menu through /model without sending a turn", async () => {
+  vi.useRealTimers();
+  host.id = "agent-panel";
+  const state = {
+    ...chat,
+    selected: "",
+    setModelSettings: vi.fn(async () => {}),
+  };
+  vi.mocked(api).mockResolvedValueOnce({ models: [] });
+  await act(async () => root.render(createElement(Harness, { state })));
+  await input("/model");
+  await key("Enter");
+  expect(host.querySelector(".agent-model-menu")).not.toBeNull();
+  expect(api).toHaveBeenCalledWith(
+    "/api/agent-profiles/profile/models",
+    expect.objectContaining({ signal: expect.any(AbortSignal) }),
+  );
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("respects Escape, IME, disabled actions and the ordinary message path", async () => {
+  await render();
+  await input("/new");
+  await key("Enter", { isComposing: true });
+  await key("Enter", { shiftKey: true });
+  expect(newChat).not.toHaveBeenCalled();
+  const parentKey = vi.fn();
+  document.body.addEventListener("keydown", parentKey);
+  await key("Escape");
+  document.body.removeEventListener("keydown", parentKey);
+  expect(parentKey).not.toHaveBeenCalled();
+  expect(options()).toHaveLength(0);
+  await input("/stop");
+  expect(options()[0].getAttribute("aria-disabled")).toBe("true");
+  await key("Enter", { metaKey: true });
+  await input("/model");
+  await key("Enter");
+  await input("/new обязательный аргумент");
+  await key("Enter", { ctrlKey: true });
+  expect(send).not.toHaveBeenCalled();
+  await input("/custom");
+  expect(host.textContent).toContain("как текст");
+  await key("Enter", { ctrlKey: true });
+  await input("/tmp/example.sql");
+  await key("Enter", { ctrlKey: true });
+  await input("Объясни /new");
+  await key("Enter", { ctrlKey: true });
+  expect(send).toHaveBeenCalledTimes(3);
+});
+
+it("routes /stop and context-chip focus only to the owning composer", async () => {
+  const stop = vi.fn(async () => {});
+  const state: AgentChatState = {
+    ...chat,
+    active: { id: "turn", chatId: "chat", status: "running", context: {}, createdAt: "now" },
+    stop,
+  };
+  await act(async () =>
+    root.render([
+      createElement(Harness, { key: "left", messageId: "left", state }),
+      createElement(Harness, { key: "right", messageId: "right", initial: "Черновик" }),
+    ]),
+  );
+  await input("/stop");
+  await act(async () => host.querySelector<HTMLButtonElement>(".agent-send")!.click());
+  expect(stop).toHaveBeenCalledOnce();
+  expect(send).not.toHaveBeenCalled();
+  const right = host.querySelector<HTMLTextAreaElement>("#right")!;
+  expect(right.value).toBe("Черновик");
+  await act(async () => right.form!.querySelector<HTMLButtonElement>(".agent-context-chip button")!.click());
+  expect(document.activeElement).toBe(right);
+});
 
 it("shows open tabs immediately, filters by title and selects an exact SQL target", async () => {
   editorTabs = [

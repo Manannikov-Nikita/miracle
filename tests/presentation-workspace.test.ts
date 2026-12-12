@@ -19,6 +19,9 @@ import { canvasTextEditEvent } from "../src/client/board/canvas-text-edit";
 import { saveAutosaveInterval } from "../src/client/autosave-preferences";
 import BoardWorkspace from "../src/client/board/BoardWorkspace";
 import { findSearchMatch } from "../src/shared/workspace-search";
+import { AgentWindowBridge } from "../src/client/agents/AgentWindowBridge";
+import type { AgentWindow } from "../src/shared/agent-windows";
+import { formatAgentObjectLink } from "../src/shared/agent-object-link";
 
 const flow = vi.hoisted(() => ({
   board: {} as ReactFlowProps,
@@ -49,8 +52,12 @@ vi.mock("@xyflow/react", async (original) => {
   return {
     ...actual,
     ReactFlow: (props: ReactFlowProps) => {
-      if (props.className === "presentation-readonly-flow")
-        return props.children;
+      if (props.className === "presentation-readonly-flow") {
+        // The link test needs the actual artifact, including its inert state.
+        return props.nodes?.some((node) => node.data.kind === "markdown")
+          ? createElement(actual.ReactFlow, props)
+          : props.children;
+      }
       if (props.nodes?.some((node) => node.id === "source")) flow.board = props;
       else flow.deck = props;
       return props.children;
@@ -100,7 +107,7 @@ describe("presentation workspace routing", () => {
     height: 500,
     toJSON() {},
   });
-  async function render(active: "board" | "presentation") {
+  async function render(active: "board" | "presentation", bridge?: ReactNode) {
     const common = {
       workspaceId: "project",
       onNotify: notify,
@@ -118,6 +125,7 @@ describe("presentation workspace routing", () => {
             onNotify: notify,
             children: [
               createElement(CaptureRegistry, { key: "registry" }),
+              bridge,
               createElement(BoardWorkspace, {
                 ...common,
                 key: "board",
@@ -312,10 +320,19 @@ describe("presentation workspace routing", () => {
       label: "Добавить таблицу",
       kind: "table",
       width: 760,
-      height: 420,
+      height: 189,
       x: 350,
       boardKind: "board",
       centerX: -150,
+    },
+    {
+      label: "Добавить таблицу",
+      kind: "table",
+      width: 760,
+      height: 187,
+      x: 750,
+      boardKind: "presentation",
+      centerX: 250,
     },
     {
       label: "Добавить заметку",
@@ -369,10 +386,10 @@ describe("presentation workspace routing", () => {
         expect(
           preview?.querySelector(`.board-artifact-${kind}`),
         ).not.toBeNull();
-        if (kind === "table")
-          expect(
-            preview?.querySelector(".board-card-heading h3")?.textContent,
-          ).toBe("Таблица 1");
+        if (kind === "table") {
+          expect(preview!.querySelector("header")).toBeNull();
+          expect(preview!.querySelector("th")?.textContent).toBe("Столбец 1");
+        }
         expect(writes).toEqual([]);
         await act(async () => {
           pointer(window, "pointerup", x, 220);
@@ -395,7 +412,7 @@ describe("presentation workspace routing", () => {
           position: { x: centerX - width / 2, y: 220 - height / 2 },
           data: { kind },
         });
-        if (kind === "table") expect(added[0].data.title).toBe("Таблица 1");
+        if (kind === "table") expect(added[0].data.title).toBe("");
         expect(added[0].slideId).toBe(
           boardKind === "presentation" ? "first" : undefined,
         );
@@ -1437,6 +1454,94 @@ describe("presentation workspace routing", () => {
     expect(board.document.nodes[0].position).toEqual({ x: 0, y: 0 });
   });
 
+  it.each(["click", "Enter"])(
+    "exits the slideshow before following a Markdown board link with %s",
+    async (gesture) => {
+      const target = {
+        kind: "board",
+        id: "30000000-0000-4000-8000-000000000001",
+      } as const;
+      const windows: AgentWindow[] = [];
+      const open = vi.fn(async () => {
+        windows.push({
+          kind: "board",
+          windowId: "canvas:destination",
+          documentId: target.id,
+          name: "Источник",
+          visible: true,
+          focused: true,
+          pane: "board",
+        });
+      });
+      const reveal = vi.fn(async () => host);
+      await render(
+        "presentation",
+        createElement(AgentWindowBridge, {
+          key: "bridge",
+          list: () => windows,
+          open,
+          reveal,
+        }),
+      );
+      deck = {
+        ...deck,
+        revision: deck.revision + 1,
+        document: {
+          ...deck.document,
+          nodes: [
+            {
+              ...deck.document.nodes[0],
+              data: {
+                kind: "markdown",
+                title: "Источник",
+                text: `[Доска](${formatAgentObjectLink(target)}) [Сайт](https://example.net/)`,
+              },
+            },
+          ],
+        },
+      };
+      await act(async () =>
+        project.emit({ id: 10, type: "board.updated", data: deck }),
+      );
+      await act(async () =>
+        host
+          .querySelector<HTMLButtonElement>('[aria-label="Начать показ"]')!
+          .click(),
+      );
+      const show = document.querySelector<HTMLElement>(".presentation-show")!;
+      const link = show.querySelector<HTMLElement>("[data-miracle-object]")!;
+      expect(link.closest("[inert]")).toBeNull();
+      expect(link.tabIndex).toBe(0);
+      expect(show.querySelector("a[href]")).toBeNull();
+      await act(async () => {
+        if (gesture === "click") link.click();
+        else
+          link.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key: "Enter",
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+      });
+      expect(document.querySelector(".presentation-show")).toBeNull();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(32);
+      });
+      expect(open).toHaveBeenCalledExactlyOnceWith(
+        target,
+        expect.any(AbortSignal),
+      );
+      expect(reveal).toHaveBeenCalledExactlyOnceWith(
+        windows[0],
+        { windowId: "canvas:destination" },
+        expect.any(AbortSignal),
+        true,
+      );
+      expect(writes).toEqual([]);
+    },
+  );
+
   it("keeps show, export and slide controls together above the thumbnails", async () => {
     await render("presentation");
     const slides = host.querySelector<HTMLElement>('nav[aria-label="Слайды презентации"]')!;
@@ -1556,24 +1661,17 @@ describe("presentation workspace routing", () => {
     expect(writes).toEqual(["/api/boards/deck"]);
   });
 
-  it("adds a layout from the slide menu and keeps the plus button for a blank slide", async () => {
+  it("adds and selects a blank slide with the project grid from the plus button", async () => {
     await render("presentation");
-    const menu = await thumbnailContext("Second");
-    await act(async () => slideMenuItem(menu, "Обложка").click());
-    await act(async () => vi.advanceTimersByTimeAsync(1200));
-    const newSlide = deck.document.slides!.at(-1)!;
-    expect(newSlide.title).toBe("Обложка");
-    expect(newSlide.grid).toMatchObject({ columns: 5, marginX: 120 });
-    expect(host.querySelector('button[title="Обложка"]')?.getAttribute("aria-current")).toBe("true");
-    const blocks = deck.document.nodes.filter((node) => node.slideId === newSlide.id);
-    expect(blocks.map((node) => node.data.kind)).toEqual(["frame", "text", "text"]);
-    expect(blocks[0].data.frame?.childIds).toEqual(blocks.slice(1).map((node) => node.id));
-
     const plus = host.querySelector<HTMLButtonElement>('button[aria-label="Добавить слайд"]')!;
     await act(async () => plus.click());
     await act(async () => vi.advanceTimersByTimeAsync(1200));
-    expect(deck.document.slides!.length).toBe(4);
-    expect(deck.document.nodes.some((node) => node.slideId === deck.document.slides!.at(-1)?.id)).toBe(false);
+    expect(deck.document.slides).toHaveLength(3);
+    const newSlide = deck.document.slides!.at(-1)!;
+    expect(newSlide.title).toBe("Слайд 3");
+    expect(newSlide.grid).toMatchObject({ columns: 5, marginX: 120 });
+    expect(host.querySelector('button[title="Слайд 3"]')?.getAttribute("aria-current")).toBe("true");
+    expect(deck.document.nodes.some((node) => node.slideId === newSlide.id)).toBe(false);
   });
 
   it("selects slide blocks without opening properties and keeps a manually opened panel visible", async () => {

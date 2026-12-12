@@ -12,3 +12,17 @@ export function pointAppearance(
     color: style?.color ?? item.displayData?.[index]?.color ?? base,
   };
 }
+
+export function hasChartLabels(
+  series: ChartSeriesItem[],
+  showLabels?: boolean,
+) {
+  return (
+    showLabels ||
+    series.some(
+      (item) =>
+        item.seriesStyle?.showLabel ||
+        item.pointStyles?.some((style) => style?.showLabel),
+    )
+  );
+}

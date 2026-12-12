@@ -94,7 +94,7 @@ function tokenize(sql: string, engine?: Engine) {
     let kind: Token["kind"] = "symbol";
     const delimiter = sql[i];
     const heredoc =
-      engine === "clickhouse" && delimiter === "$"
+      (engine === "clickhouse" || engine === "duckdb") && delimiter === "$"
         ? sql.slice(i).match(/^\$(?:[A-Za-z_][\w]*)?\$/)?.[0]
         : undefined;
     if (heredoc) {
@@ -104,10 +104,12 @@ function tokenize(sql: string, engine?: Engine) {
       i = end < 0 ? sql.length : end + heredoc.length;
     } else if (delimiter === "'" || delimiter === '"' || delimiter === "`") {
       kind = delimiter === "'" ? "string" : "quoted";
+      const backslashEscapes = engine === "clickhouse" ||
+        (engine === "duckdb" && delimiter === "'" && /[Ee]/.test(sql[i - 1] ?? ""));
       i++;
       let closed = false;
       while (i < sql.length) {
-        if (engine === "clickhouse" && sql[i] === "\\")
+        if (backslashEscapes && sql[i] === "\\")
           i += Math.min(2, sql.length - i);
         else if (sql[i] === delimiter) {
           if (sql[i + 1] === delimiter) i += 2;

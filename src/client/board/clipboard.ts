@@ -1,6 +1,5 @@
 import { copyFrameNode, frameSelectionIds } from "../../shared/board-frames";
 import { z } from "zod";
-import { withBoardTableTitles } from "../../shared/board-card-heading";
 import { boardDocumentSchema } from "../../shared/board-schema";
 import {
   PRESENTATION_WIDTH,
@@ -281,14 +280,11 @@ export function pasteBoardFragment(
     source: ids.get(edge.source!)!,
     target: ids.get(edge.target!)!,
   }));
-  const document = withBoardTableTitles(
-    {
-      ...board.document,
-      nodes: [...board.document.nodes, ...nodes],
-      edges: [...board.document.edges, ...edges],
-    },
-    board.document.nodes,
-  );
+  const document = {
+    ...board.document,
+    nodes: [...board.document.nodes, ...nodes],
+    edges: [...board.document.edges, ...edges],
+  };
   validateCanvasInsertion(document);
   return { document, ids: new Set(ids.values()), nextIndex: index + 1 };
 }

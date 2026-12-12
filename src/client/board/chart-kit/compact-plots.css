@@ -132,3 +132,9 @@
     animation: none;
   }
 }
+
+.trend-value {
+  font-size: 11px;
+  fill: var(--bk-text);
+  pointer-events: none;
+}

@@ -9,6 +9,7 @@ import {
 import { assertReadOnly } from "./sql.js";
 import {
   dateRangeDates,
+  datePlaceholder,
   hasDatePlaceholder,
   substituteDate,
   type DateBatchItem,
@@ -27,17 +28,17 @@ export function prepareDateBatch(
   source: QuerySource,
   engine: EngineConnection,
 ): DateBatchProgress | undefined {
-  const placeholder = hasDatePlaceholder(source.sql, engine.engine);
+  const placeholder = hasDatePlaceholder(source.sql, engine.engine, source.dateRange?.alias);
   if (placeholder && !source.dateRange)
     throw new Error("Для {{date}} выберите диапазон дат");
   if (source.dateRange && !placeholder)
-    throw new Error("Для запуска по датам добавьте {{date}} в SQL");
+    throw new Error(`Для запуска по датам добавьте ${datePlaceholder(source.dateRange.alias)} в SQL`);
   if (!source.dateRange) {
     assertReadOnly(source.sql);
     return;
   }
   const dates = dateRangeDates(source.dateRange);
-  assertReadOnly(substituteDate(source.sql, dates[0]!, engine.engine));
+  assertReadOnly(substituteDate(source.sql, dates[0]!, engine.engine, source.dateRange.alias));
   return {
     total: dates.length,
     completed: 0,
@@ -269,7 +270,7 @@ export async function performDateBatch(options: {
           void cancelOnce();
         }, limits.timeoutMs);
         try {
-          const sql = substituteDate(source.sql, item.date, engine.engine);
+          const sql = substituteDate(source.sql, item.date, engine.engine, source.dateRange?.alias);
           assertReadOnly(sql);
           const output = await executeEngine(
             engine,

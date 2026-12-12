@@ -1,3 +1,4 @@
+import { monacoTheme, readAppearance } from "../appearance";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type * as Monaco from "monaco-editor/editor/editor.api.js";
 import { MonacoHost } from "../components/DeferredEditor";
@@ -516,7 +517,7 @@ function JupyterTextEditor(props: {
     const instance = monaco.editor.create(host.current!, {
       model,
       readOnly,
-      theme: "miracle-dark",
+      theme: monacoTheme(readAppearance()),
       ariaLabel: `Редактор файла ${path}`,
       automaticLayout: true,
       fontSize: 13,

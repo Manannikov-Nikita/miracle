@@ -141,6 +141,23 @@ export default function ChartTypePicker({
         });
       return;
     }
+    if (kind === "composed" && !spec.countRows) {
+      const numeric = columns.filter(isNumericColumn);
+      const x =
+        value === "histogram"
+          ? (columns.find((c) => !isNumericColumn(c))?.id ?? spec.x)
+          : spec.x;
+      const y =
+        value === "histogram" && numeric.some((c) => c.id === spec.x)
+          ? [spec.x]
+          : [...spec.y];
+      for (const column of numeric) {
+        if (y.length >= 2) break;
+        if (column.id !== x && !y.includes(column.id)) y.push(column.id);
+      }
+      onChange({ ...spec, kind, x, y });
+      return;
+    }
     if (kind !== "histogram" && value !== "histogram") {
       onChange({ ...spec, kind });
       return;

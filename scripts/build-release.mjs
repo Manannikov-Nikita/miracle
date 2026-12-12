@@ -7,6 +7,7 @@ import {
   mkdtemp,
   chmod,
 } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { resolve, join, basename } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
@@ -106,6 +107,24 @@ try {
     ],
     { cwd: stage, stdio: "inherit" },
   );
+  // npm ci above deliberately skips dependency scripts. Linux builds node-pty
+  // during the verified native checkout install, while macOS ships a prebuild.
+  // Package just that target's native module and runtime JS.
+  const pty = join(root, "node_modules/node-pty");
+  const installedPty = join(stage, "node_modules/node-pty");
+  const built = join(pty, "build/Release");
+  const native = target === `${process.platform}-${process.arch}` && existsSync(join(built, "pty.node"))
+    ? built : join(pty, "prebuilds", target);
+  await rm(installedPty, { force: true, recursive: true });
+  const binaries = join(installedPty, "prebuilds", target);
+  await mkdir(binaries, { recursive: true });
+  for (const file of ["lib", "package.json", "LICENSE"])
+    await cp(join(pty, file), join(installedPty, file), { recursive: true });
+  await cp(join(native, "pty.node"), join(binaries, "pty.node"));
+  if (target.startsWith("darwin-")) {
+    await cp(join(native, "spawn-helper"), join(binaries, "spawn-helper"));
+    await chmod(join(binaries, "spawn-helper"), 0o755);
+  }
   const archive = join(output, `${name}.tar.gz`);
   await rm(archive, { force: true });
   await createTar(

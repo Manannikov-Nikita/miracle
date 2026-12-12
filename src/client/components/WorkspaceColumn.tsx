@@ -1,5 +1,7 @@
 import {
   ArrowsLeftRight,
+  ArrowsOutSimple,
+  Columns,
   DotsSixVertical,
   DotsThree,
   FileText,
@@ -51,6 +53,7 @@ export const paneLabels: Record<Pane, string> = {
   board: "Доска",
   presentation: "Презентация",
   chat: "Чат с агентом",
+  chat2: "Чат с агентом",
 };
 
 export function startColumnDrag(data: DataTransfer, pane: Pane) {
@@ -63,10 +66,12 @@ export default function WorkspaceColumn({
   tabs,
   title,
   onMaximize,
+  onPopOutChat,
+  onNewChatBeside,
   paired,
   onSwap,
   onClose,
-  onCreate,
+  onLauncher,
   visible,
   activeColumn,
   onFocus,
@@ -77,10 +82,12 @@ export default function WorkspaceColumn({
   tabs: ReactNode;
   title?: string;
   onMaximize?: () => void;
+  onPopOutChat?: () => void;
+  onNewChatBeside?: () => void;
   paired: boolean;
   onSwap: () => void;
   onClose: () => void;
-  onCreate: (kind: NewDocumentKind, trigger?: HTMLButtonElement) => void;
+  onLauncher: (trigger: HTMLButtonElement) => void;
   visible: boolean;
   activeColumn: boolean;
   onFocus: () => void;
@@ -90,12 +97,12 @@ export default function WorkspaceColumn({
   const label = title ?? paneLabels[pane];
   const [over, setOver] = useState<"left" | "right" | "center" | null>(null);
   const tabList = useRef<HTMLDivElement>(null);
-  const createTrigger = useRef<HTMLButtonElement>(null);
-  const creatingDocument = useRef(false);
   const hostRef = useRef<HTMLDivElement>(null);
+  const openingChat = useRef(false);
   useLayoutEffect(() => {
     if (!visible || !activeColumn) return;
     function handleTabShortcut(event: KeyboardEvent) {
+      if (event.ctrlKey && event.target instanceof Element && event.target.closest(".project-terminal")) return;
       if (
         event.metaKey === event.ctrlKey || event.shiftKey || event.altKey ||
         event.isComposing || event.defaultPrevented || !event.cancelable
@@ -121,14 +128,12 @@ export default function WorkspaceColumn({
         tabs[Number(digit[1]) - 1]?.click();
         return;
       }
-      const close = pane === "chat"
-        ? hostRef.current?.querySelector<HTMLButtonElement>("[data-close-docked-chat]")
-        : strip?.querySelector<HTMLButtonElement>('.query-tab.active [data-close-tab]');
+      const close = strip?.querySelector<HTMLButtonElement>('.query-tab.active [data-close-tab]');
       close?.click();
     }
     window.addEventListener("keydown", handleTabShortcut, true);
     return () => window.removeEventListener("keydown", handleTabShortcut, true);
-  }, [visible, activeColumn, pane]);
+  }, [visible, activeColumn]);
   useLayoutEffect(() => {
     const strip = tabList.current;
     if (!strip || !visible) return;
@@ -182,7 +187,11 @@ export default function WorkspaceColumn({
     };
   }, [visible]);
 
-  const focusColumn = useEffectEvent(onFocus);
+  const focusColumn = useEffectEvent((event: Event) => {
+    // The launcher selects its destination only when the user chooses an action.
+    if (event.target instanceof Element && event.target.closest(".column-create-document")) return;
+    onFocus();
+  });
   const dropTab = useEffectEvent(onDrop);
   useLayoutEffect(() => {
     const host = hostRef.current;
@@ -266,42 +275,10 @@ export default function WorkspaceColumn({
           {tabs}
         </div>
         {visible && (
-          <Menu.Root
-            onOpenChange={(open) => {
-              if (open) creatingDocument.current = false;
-            }}
-          >
-            <Menu.Trigger ref={createTrigger} asChild>
-              <IconButton label="Создать документ" className="column-create-document">
-                <Plus size={15} aria-hidden="true" />
-              </IconButton>
-            </Menu.Trigger>
-            <Menu.Portal>
-              <Menu.Content
-                className="dropdown-menu"
-                aria-label="Создать документ"
-                align="start"
-                sideOffset={4}
-                collisionPadding={8}
-                onCloseAutoFocus={(event) => {
-                  if (creatingDocument.current) event.preventDefault();
-                }}
-              >
-                {documentChoices.map(({ kind, label, Icon }) => (
-                  <Menu.Item
-                    key={kind}
-                    onSelect={() => {
-                      creatingDocument.current = true;
-                      onCreate(kind, createTrigger.current ?? undefined);
-                    }}
-                  >
-                    <Icon size={16} aria-hidden="true" />
-                    {label}
-                  </Menu.Item>
-                ))}
-              </Menu.Content>
-            </Menu.Portal>
-          </Menu.Root>
+          <IconButton label="Создать документ" className="column-create-document"
+            aria-haspopup="dialog" onClick={(event) => onLauncher(event.currentTarget)}>
+            <Plus size={15} aria-hidden="true" />
+          </IconButton>
         )}
         <Menu.Root>
           <Menu.Trigger asChild>
@@ -314,7 +291,29 @@ export default function WorkspaceColumn({
               className="dropdown-menu column-menu"
               align="end"
               sideOffset={4}
+              onCloseAutoFocus={(event) => {
+                if (openingChat.current) event.preventDefault();
+                openingChat.current = false;
+              }}
             >
+              {onNewChatBeside && (
+                <Menu.Item onSelect={() => {
+                  openingChat.current = true;
+                  onNewChatBeside();
+                }}>
+                  <Columns size={15} />
+                  Новый чат рядом
+                </Menu.Item>
+              )}
+              {onPopOutChat && (
+                <Menu.Item onSelect={() => {
+                  openingChat.current = true;
+                  onPopOutChat();
+                }}>
+                  <ArrowsOutSimple size={15} />
+                  Вернуть в плавающее окно
+                </Menu.Item>
+              )}
               <Menu.Item disabled={!paired} onSelect={onSwap}>
                 <ArrowsLeftRight size={15} />
                 Поменять колонки местами

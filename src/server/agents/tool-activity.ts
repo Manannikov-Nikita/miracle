@@ -101,6 +101,24 @@ export function miracleToolSummary(
         summary: "Содержимое выбранных объектов получено",
         ...resources([value]),
       };
+    case "add_board_image":
+      return { summary: "Изображение добавлено" };
+    case "copy_board_items":
+      return { summary: "Блоки скопированы" };
+    case "board_table_patch":
+      return { summary: "Таблица обновлена" };
+    case "search_tools":
+      return { summary: "Подобраны инструменты" };
+    case "search_project":
+      return { summary: "Поиск по документам завершён" };
+    case "open_object":
+    case "show_panel":
+      return { summary: "Открыто в рабочей области" };
+    case "preview_board_table":
+      return { summary: "Получены данные для отображения" };
+    case "inspect_board_view":
+      return { summary: "Проверена видимая область доски" };
+    case "delegate_review":
     case "delegate_board_task":
       return {
         summary:
@@ -150,6 +168,7 @@ export function miracleToolSummary(
       return { summary: "Работа с объектами завершена" };
     case "project_context":
       return { summary: "Контекст проекта получен" };
+    case "table_guide":
     case "presentation_guide":
     case "chart_guide":
     case "custom_chart_guide":

@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import JSZip from "jszip";
 import { JSDOM } from "jsdom";
 import { SHAPE_OPTIONS } from "../src/shared/shapes";
+import { createTableSpec } from "../src/shared/tableModel";
 import type { Board, BoardNode } from "../src/shared/types";
 import {
   buildPresentationPowerPoint,
@@ -145,6 +146,9 @@ it("writes a portable 16:9 PPTX with native charts, tables, geometry, editable t
   expect(slide).toContain('prst="diamond"');
   expect(slide).toContain('rot="1800000"');
   expect(slide).toContain("<a:tbl>");
+  expect(slide).toContain('<a:srgbClr val="DBEAFE"');
+  // Two data rows plus the header occupy 84px of the 180px card.
+  expect(slide).toContain('<a:ext cx="2743200" cy="640080"/>');
   expect(slide).toContain("Февраль");
   expect(slide).not.toContain("Запасной материал");
   expect(await xml("ppt/notesSlides/notesSlide1.xml")).toContain(
@@ -161,6 +165,208 @@ it("writes a portable 16:9 PPTX with native charts, tables, geometry, editable t
     ),
   ).toBe(true);
 });
+
+const emuPerPixel = 914400 / 120;
+it.each([
+  { count: 2, heights: [28, 76, 76] },
+  { count: 0, heights: [28] },
+  { count: 12, heights: [28, 30.4, 30.4, 30.4, 30.4, 30.4] },
+])(
+  "fills resized native tables with $count data rows below a fixed header",
+  async ({ count, heights }) => {
+    const id = "resized-" + count;
+    const columns = [{ id: "n", name: "Номер", type: "Int32" }];
+    vi.stubGlobal("fetch", async (path: string) =>
+      Response.json(
+        path.endsWith("/table")
+          ? { rows: Array.from({ length: count }, (_, i) => [i]) }
+          : { id, columns },
+      ),
+    );
+    const table = node(id, {
+      kind: "result",
+      title: "Таблица",
+      view: "table",
+      resultSetId: id,
+      tableFillHeight: true,
+    });
+    const deck = await buildPresentationPowerPoint({
+      ...board,
+      document: { ...board.document, nodes: [table] },
+    });
+    const zip = await JSZip.loadAsync(
+      await deck.write({ outputType: "nodebuffer" }),
+    );
+    const xml = await zip.file("ppt/slides/slide1.xml")!.async("string");
+    const actual = [...xml.matchAll(/<a:tr h="(\d+)">/g)].map(([, h]) =>
+      Number(h),
+    );
+    expect(actual).toEqual(
+      heights.map((height) => Math.round(height * emuPerPixel)),
+    );
+    expect(xml).toContain(
+      `<a:ext cx="2743200" cy="${actual.reduce((sum, h) => sum + h, 0)}"/>`,
+    );
+  },
+);
+
+it.each([false, true])(
+  "keeps independent header and row typography and column alignment with tableFillHeight=%s",
+  async (tableFillHeight) => {
+    const id = "typography-" + tableFillHeight;
+    const columns = [
+      { id: "city", name: "Город", type: "String" },
+      { id: "count", name: "Всего", type: "Int32" },
+    ];
+    vi.stubGlobal("fetch", async (path: string) =>
+      Response.json(
+        path.endsWith("/table")
+          ? { rows: [["Тула", 2], ["Омск", 3], ["Казань", 4]] }
+          : { id, columns },
+      ),
+    );
+    const table = node(id, {
+      kind: "result",
+      title: "Города",
+      view: "table",
+      resultSetId: id,
+      tableFillHeight,
+      table: {
+        ...createTableSpec(columns),
+        columns: { count: { align: "right" } },
+        appearance: {
+          headerFontFamily: "serif",
+          headerFontSize: 32,
+          headerAlign: "center",
+          rowFontFamily: "mono",
+          rowFontSize: 24,
+          rowAlign: "left",
+        },
+      },
+    });
+    const deck = await buildPresentationPowerPoint({
+      ...board,
+      document: { ...board.document, nodes: [table] },
+    });
+    const zip = await JSZip.loadAsync(
+      await deck.write({ outputType: "nodebuffer" }),
+    );
+    const xml = await zip.file("ppt/slides/slide1.xml")!.async("string");
+    const dom = new JSDOM(xml, { contentType: "text/xml" });
+    try {
+      const rows = [...dom.window.document.getElementsByTagNameNS("*", "tr")];
+      const height = tableFillHeight ? 62.5 : 44;
+      expect(
+        rows.map((row) => Number(row.getAttribute("h")) / emuPerPixel),
+      ).toEqual([55, height, height]);
+      for (const [index, row] of rows.entries()) {
+        const cells = [...row.getElementsByTagNameNS("*", "tc")];
+        const align = cells.map((cell) =>
+          cell.getElementsByTagNameNS("*", "pPr")[0].getAttribute("algn"),
+        );
+        expect(align).toEqual(index === 0 ? ["ctr", "ctr"] : ["l", "r"]);
+        for (const cell of cells) {
+          const run = cell.getElementsByTagNameNS("*", "rPr")[0];
+          expect(run.getAttribute("sz")).toBe(index === 0 ? "1920" : "1440");
+          const font = run.getElementsByTagNameNS("*", "latin")[0];
+          expect(font.getAttribute("typeface")).toBe(
+            index === 0 ? "Georgia" : "Courier New",
+          );
+        }
+      }
+    } finally {
+      dom.window.close();
+    }
+  },
+);
+
+it.each([
+  { striped: true, alternateBackground: "#efcdab", secondFill: "EFCDAB" },
+  { striped: true, alternateBackground: undefined, secondFill: "EBEBEB" },
+  { striped: false, alternateBackground: "#efcdab", secondFill: "FFFFFF" },
+  { striped: true, secondFill: "222222", themeOnly: true },
+])(
+  "exports editable table colors, alternating rows and directional borders with $secondFill on the second row",
+  async ({ striped, alternateBackground, secondFill, themeOnly }) => {
+    const columns = [{ id: "city", name: "Город", type: "String" }];
+    vi.stubGlobal("fetch", async (path: string) =>
+      Response.json(
+        path.endsWith("/table")
+          ? { rows: [["Тула"], ["Самара"]] }
+          : { id: "styled-result", columns },
+      ),
+    );
+    const table = node("styled", {
+      kind: "result",
+      title: "Города",
+      view: "table",
+      resultSetId: "styled-result",
+      table: {
+        ...createTableSpec(columns),
+        appearance: themeOnly
+          ? { striped }
+          : {
+              headerColor: "#abcdef",
+              headerBackground: "#112244",
+              rowBackground: "#ffffff",
+              rowColor: "#000000",
+              striped,
+              alternateBackground,
+              horizontalLines: true,
+              verticalLines: false,
+            },
+      },
+    });
+    const deck = await buildPresentationPowerPoint({
+      ...board,
+      document: {
+        ...board.document,
+        slides: [{ ...board.document.slides![0], background: "#101010" }],
+        nodes: [table],
+      },
+    });
+    const zip = await JSZip.loadAsync(
+      await deck.write({ outputType: "nodebuffer" }),
+    );
+    const slide = await zip.file("ppt/slides/slide1.xml")!.async("string");
+    const dom = new JSDOM(slide, { contentType: "text/xml" });
+    try {
+      const rows = [...dom.window.document.getElementsByTagNameNS("*", "tr")];
+      expect(rows).toHaveLength(3);
+      for (const [i, row] of rows.entries()) {
+        const cell = row.getElementsByTagNameNS("*", "tcPr")[0];
+        const fill = [...cell.children].find(
+          (item) => item.localName === "solidFill",
+        );
+        expect(fill?.firstElementChild?.getAttribute("val")).toBe(
+          [
+            themeOnly ? "101010" : "112244",
+            themeOnly ? "101010" : "FFFFFF",
+            secondFill,
+          ][i],
+        );
+        const text = row.getElementsByTagNameNS("*", "rPr")[0];
+        expect(
+          text.getElementsByTagNameNS("*", "srgbClr")[0].getAttribute("val"),
+        ).toBe(
+          (themeOnly ? ["A9ADB1", "EEEFF0"] : ["ABCDEF", "000000"])[
+            i === 0 ? 0 : 1
+          ],
+        );
+        for (const edge of ["lnL", "lnR", "lnT", "lnB"]) {
+          const line = cell.getElementsByTagNameNS("*", edge)[0];
+          expect(line.firstElementChild?.localName).toBe(
+            !themeOnly && ["lnL", "lnR"].includes(edge)
+              ? "noFill"
+              : "solidFill",
+          );
+        }
+      }
+    } finally {
+      dom.window.close();
+    }
+  },
+);
 
 it("keeps inline style overrides and empty lines in one editable text box", async () => {
   const browser = new JSDOM();

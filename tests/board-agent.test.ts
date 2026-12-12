@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { pinNotebookOutput } from "../src/server/jupyter-pin";
 import * as boardAgent from "../src/server/board-agent";
+import { chartGuide } from "../src/server/chart-guide";
+import { formatAgentObjectLink } from "../src/shared/agent-object-link";
 import { Database, migrate } from "../src/server/db";
 import { ProjectStore } from "../src/server/project-store";
 import { SecretBox } from "../src/server/secrets";
@@ -12,6 +14,7 @@ import { WorkspaceOperations } from "../src/server/workspace-operations";
 import type { BoardNode } from "../src/shared/types";
 import {
   createEmptyVisualTable,
+  createResultVisualTable,
   visualTableSourceSchema,
 } from "../src/shared/visual-table";
 
@@ -213,6 +216,49 @@ it("reads selected data fields without paging through unrelated content on the s
   ).toEqual({ nodes: [], edges: [edge] });
 });
 
+it("reads exact slide notes without unrelated slide content and denies scoped workers", () => {
+  const slide = {
+    id: "brief",
+    title: "Takeaway",
+    background: "#ffffff",
+    speakerNotes: "Evidence and caveats",
+  };
+  const board = ops.createBoard({
+    name: "Deck",
+    document: {
+      kind: "presentation",
+      schemaVersion: 1,
+      slides: [slide],
+      nodes: [{ ...note("n", 90, 80, "private stack"), slideId: slide.id }],
+      edges: [],
+    },
+  });
+  const input = { id: board.id, slideIds: [slide.id] };
+  const response = boardAgent.readBoardItems(ops, input);
+  expect(JSON.parse(response.jsonChunk)).toMatchObject({
+    nodes: [],
+    edges: [],
+    slides: [slide],
+  });
+  expect(response.jsonChunk).not.toContain("private stack");
+  const actor = {
+    turnId: randomUUID(),
+    chatId: randomUUID(),
+    isActive: () => true,
+    worker: {
+      id: randomUUID(),
+      name: "Check",
+      color: 0,
+      boardId: board.id,
+      nodeIds: ["n"],
+      edgeIds: [],
+    },
+  };
+  expect(() =>
+    store.work.runAs(actor, () => boardAgent.readBoardItems(ops, input)),
+  ).toThrow(expect.objectContaining({ code: "AGENT_WORK_SCOPE" }));
+});
+
 it("pages a large exact selected payload without exceeding the UTF-8 budget or including unselected objects", () => {
   const text = '\\"🐈🧪\n'.repeat(12500);
   const board = ops.createBoard({
@@ -355,6 +401,538 @@ function resultForChartSizing(): BoardNode {
     },
   };
 }
+
+const noSql = {
+  result: async () => {
+    throw Error("Manual sheet requested SQL metadata");
+  },
+  rows: async () => {
+    throw Error("Manual sheet requested SQL rows");
+  },
+};
+
+it("adds only verified project images, rolling storage back if a board edit fails", () => {
+  const { id, revision } = researchBoard();
+  const args = {
+    id,
+    baseRevision: revision,
+    mutationId: randomUUID(),
+    nodeId: "logo",
+    path: "chart.png",
+    x: 0,
+    y: 0,
+    width: 300,
+    height: 180,
+    alt: "Trend by month",
+  };
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6mQAAAAASUVORK5CYII=",
+    "base64",
+  );
+  writeFileSync(join(root, "chart.png"), png);
+  writeFileSync(join(root, ".miracle", "private.png"), png);
+  writeFileSync(join(root, "bad.png"), "<svg/>");
+  writeFileSync(join(root, "wrong.jpg"), png);
+  writeFileSync(join(root, "oversize.png"), Buffer.alloc(5 * 1024 * 1024 + 1));
+  symlinkSync(join(root, "chart.png"), join(root, "link.png"));
+  for (const path of [
+    "../chart.png",
+    ".miracle/private.png",
+    "link.png",
+    "wrong.jpg",
+    "bad.png",
+    "oversize.png",
+  ])
+    expect(() => boardAgent.addBoardImage(ops, { ...args, path })).toThrow();
+  expect(() =>
+    boardAgent.addBoardImage(ops, { ...args, nodeId: "conversion" }),
+  ).toThrow();
+  expect(db.query("SELECT COUNT(*) AS n FROM board_images").rows[0].n).toBe(0);
+  const receipt = boardAgent.addBoardImage(ops, args);
+  expect(receipt).toMatchObject({
+    id,
+    revision: revision + 1,
+    nodeId: "logo",
+    imageId: expect.stringMatching(/^[0-9a-f]{64}$/),
+  });
+  expect(JSON.stringify(receipt)).not.toContain("base64");
+  writeFileSync(join(root, "chart.png"), "replaced");
+  expect(boardAgent.addBoardImage(ops, args)).toEqual(receipt);
+  expect(ops.board(id).document.nodes.at(-1)?.data.image).toMatchObject({
+    id: receipt.imageId,
+    alt: args.alt,
+    fit: "contain",
+    mimeType: "image/png",
+  });
+});
+
+function researchBoard() {
+  return ops.createBoard({
+    name: "Research",
+    document: {
+      schemaVersion: 1,
+      nodes: [boardAgent.tableGuide.example.node],
+      edges: [],
+    },
+  });
+}
+
+it("edits a manual sheet by ID, computes quoted references, formats cells, and keeps pages on the pinned revision", async () => {
+  const { id, revision } = researchBoard();
+  const query = { id, nodeId: "conversion", limit: 1, format: "display" };
+  const first = await boardAgent.previewBoardTable(ops, noSql, query);
+  expect(first).toMatchObject({
+    result: { revision, rowIds: ["r1"] },
+    total: 2,
+    nextOffset: 1,
+    rows: [["North", "120", "1k", "12.0%"]],
+  });
+  const changes = {
+    id,
+    nodeId: query.nodeId,
+    baseRevision: revision,
+    mutationId: randomUUID(),
+    ...boardAgent.tableGuide.edit.exampleChanges,
+    appearance: {
+      headerFontSize: 21,
+      rowAlign: "right",
+      horizontalLines: false,
+    },
+    cells: [{ rowId: "r2", columnId: "orders", value: 300 }],
+  };
+  const receipt = await boardAgent.patchBoardTable(ops, noSql, changes);
+  expect(receipt).toMatchObject({ revision: revision + 1, rowCount: 2 });
+  expect(await boardAgent.patchBoardTable(ops, noSql, changes)).toEqual(
+    receipt,
+  );
+  expect(ops.board(id).document.nodes[0].data).toMatchObject({
+    table: {
+      appearance: {
+        striped: true,
+        verticalLines: false,
+        ...changes.appearance,
+      },
+    },
+    visualTable: { edits: changes.cells },
+  });
+  const current = await boardAgent.previewBoardTable(ops, noSql, query);
+  expect(current).toMatchObject({
+    result: { revision: revision + 1, rowIds: ["r2"] },
+    rows: [["South", "300", "500", "60.0%", "71.4%"]],
+  });
+  await expect(
+    boardAgent.previewBoardTable(ops, noSql, { ...query, offset: 1 }),
+  ).rejects.toMatchObject({ code: "BOARD_REVISION_REQUIRED" });
+  expect(
+    await boardAgent.previewBoardTable(ops, noSql, {
+      ...query,
+      revision,
+      offset: 1,
+    }),
+  ).toMatchObject({
+    rows: [["South", "50", "500", "10.0%"]],
+  });
+  await expect(
+    boardAgent.patchBoardTable(ops, noSql, { ...changes, wrap: true }),
+  ).rejects.toMatchObject({ code: "MUTATION_CONFLICT" });
+  await expect(
+    boardAgent.patchBoardTable(ops, noSql, {
+      ...changes,
+      mutationId: randomUUID(),
+    }),
+  ).rejects.toMatchObject({ code: "REVISION_CONFLICT" });
+});
+
+it("validates a table edit and rechecks ownership before writing", async () => {
+  const initial = researchBoard();
+  const args = {
+    id: initial.id,
+    nodeId: "conversion",
+    baseRevision: initial.revision,
+    mutationId: randomUUID(),
+  };
+  await expect(
+    boardAgent.patchBoardTable(ops, noSql, {
+      ...args,
+      columns: [{ id: "rate", formula: '"rate" + 1' }],
+    }),
+  ).rejects.toThrow();
+  const owner = {
+    turnId: randomUUID(),
+    chatId: randomUUID(),
+    isActive: () => true,
+  };
+  store.work.runAs(owner, () =>
+    store.work.begin([
+      { kind: "board-node", boardId: args.id, id: args.nodeId },
+    ]),
+  );
+  await expect(
+    boardAgent.patchBoardTable(ops, noSql, { ...args, wrap: true }),
+  ).rejects.toMatchObject({ code: "ENTITY_AGENT_LOCKED" });
+  expect(ops.board(args.id)).toEqual(initial);
+});
+
+it("previews transformed SQL evidence, flags stale chart IDs and keeps the original query off the wire", async () => {
+  const node = resultForChartSizing();
+  const source = node.data.source!;
+  const resultSetId = node.data.resultSetId!;
+  const columns = [
+    { id: "day", name: "Day", type: "Date" },
+    { id: "revenue", name: "Revenue", type: "Float64" },
+  ];
+  const rows = [
+    ["2026-03-01", 800],
+    ["2026-03-02", 1300],
+  ];
+  const services = {
+    result: async () => ({
+      id: resultSetId,
+      source,
+      columns,
+      rowCount: 2,
+      byteCount: 90,
+      createdAt: new Date().toISOString(),
+      partial: true,
+    }),
+    rows: async (_id: string, offset: number, count: number) =>
+      rows.slice(offset, offset + count),
+  };
+  db.query(
+    "UPDATE result_sets SET columns=?2,row_count=2,byte_count=90 WHERE id=?1",
+    [resultSetId, columns],
+  );
+  const { id, revision } = ops.createBoard({
+    name: "SQL",
+    document: {
+      schemaVersion: 1,
+      nodes: [
+        {
+          ...node,
+          data: { ...node.data, chart: chartGuide.research.composed },
+        },
+      ],
+      edges: [],
+    },
+  });
+  const input = { id, nodeId: node.id };
+  const before = await boardAgent.previewBoardTable(ops, services, input);
+  expect(before).toMatchObject({
+    result: {
+      partial: true,
+      bindingWarnings: [expect.stringContaining("numeric Y")],
+    },
+  });
+  const receipt = await boardAgent.patchBoardTable(ops, services, {
+    ...input,
+    baseRevision: revision,
+    mutationId: randomUUID(),
+    newColumns: [
+      {
+        id: "conversion",
+        name: "Conversion",
+        type: "number",
+        formula: '"Revenue" / 2000',
+      },
+    ],
+    filters: [{ column: "revenue", op: "gte", value: "1000" }],
+  });
+  const after = await boardAgent.previewBoardTable(ops, services, {
+    ...input,
+    revision: receipt.revision,
+  });
+  expect(after).toMatchObject({
+    total: 1,
+    result: {
+      partial: true,
+      resultSetId,
+      bindingWarnings: [],
+      rowIds: [resultSetId + ":1"],
+    },
+  });
+  if (!("rows" in after)) throw Error("Expected table rows");
+  expect(Number(after.rows[0][2])).toBeCloseTo(0.65);
+  expect(JSON.stringify(after)).not.toContain(source.sql);
+  expect(ops.board(id).document.nodes[0].data).toMatchObject({
+    source,
+    resultSetId,
+    chart: chartGuide.research.composed,
+  });
+});
+
+it("previews only selected SQL columns and respects explicit layout overrides", async () => {
+  const node = resultForChartSizing();
+  const columns = Array.from({ length: 10 }, (_, i) => ({
+    id: String(i),
+    name: "field_" + i,
+    type: "DOUBLE",
+  }));
+  node.data.view = "table";
+  node.data.visibleColumns = ["0", "1", "2", "6"];
+  db.query(
+    "UPDATE result_sets SET columns=?2,row_count=1,byte_count=100 WHERE id=?1",
+    [node.data.resultSetId, columns],
+  );
+  node.data.table = {
+    version: 1,
+    sourceSchema: visualTableSourceSchema(columns),
+    columns: {
+      "0": { label: "Рынок", width: 125 },
+      "1": { hidden: true },
+      "6": { label: "Скидка", format: "number", decimals: 2 },
+      "7": { hidden: false },
+    },
+    order: ["0", "6", "7", "2"],
+  };
+  const { id } = ops.createBoard({
+    name: "Projection",
+    document: { schemaVersion: 1, nodes: [node], edges: [] },
+  });
+  const services = {
+    result: async () => ({
+      id: node.data.resultSetId!,
+      source: node.data.source!,
+      columns,
+      rowCount: 1,
+      byteCount: 100,
+      createdAt: new Date().toISOString(),
+    }),
+    rows: async () => [columns.map((_, i) => i)],
+  };
+  const page = await boardAgent.previewBoardTable(ops, services, {
+    id,
+    nodeId: node.id,
+  });
+  expect(page).toMatchObject({
+    totalColumns: 4,
+    nextColumnOffset: null,
+    result: {
+      columns: [
+        { id: "0" },
+        { id: "6", name: "Скидка" },
+        { id: "7" },
+        { id: "2" },
+      ],
+    },
+    rows: [[0, 6, 7, 2]],
+  });
+});
+
+it("bounds oversized values, pins horizontal pages, and returns exact schema chunks without reading rows", async () => {
+  const node = resultForChartSizing();
+  const resultSetId = node.data.resultSetId!;
+  const columns = Array.from({ length: 18 }, (_, i) => ({
+    id: String(i),
+    name: "📊".repeat(90) + i,
+    type: "String",
+  }));
+  const services = {
+    result: async () => ({
+      id: resultSetId,
+      source: node.data.source!,
+      columns,
+      rowCount: 1,
+      byteCount: 200000,
+      createdAt: new Date().toISOString(),
+    }),
+    rows: async () => [columns.map(() => "📊".repeat(2000))],
+  };
+  const { id, revision } = ops.createBoard({
+    name: "Wide",
+    document: { schemaVersion: 1, nodes: [node], edges: [] },
+  });
+  const input = { id, nodeId: node.id };
+  const page = await boardAgent.previewBoardTable(ops, services, input);
+  if (!("rows" in page)) throw Error("Expected preview");
+  expect(Buffer.byteLength(JSON.stringify(JSON.stringify(page)))).toBeLessThan(
+    8192,
+  );
+  expect(page.nextColumnOffset).toBeGreaterThan(0);
+  expect(page.truncatedCells.length).toBeGreaterThan(0);
+  await expect(
+    boardAgent.previewBoardTable(ops, services, {
+      ...input,
+      columnOffset: page.nextColumnOffset,
+    }),
+  ).rejects.toMatchObject({ code: "BOARD_REVISION_REQUIRED" });
+  let offset = 0,
+    schema = "";
+  for (;;) {
+    const part = await boardAgent.previewBoardTable(
+      ops,
+      { ...services, rows: noSql.rows },
+      { ...input, revision, format: "schema", offset },
+    );
+    if (!("sourceSchema" in part)) throw Error("Expected schema");
+    schema += part.sourceSchema;
+    if (part.nextOffset === null) break;
+    offset = part.nextOffset;
+  }
+  expect(schema).toEqual(visualTableSourceSchema(columns));
+});
+
+it.each(["board", "presentation"] as const)(
+  "copies only visible SQL values from a legacy %s without changing its dormant or active sheet",
+  async (kind) => {
+    const node = resultForChartSizing();
+    const result = {
+      id: node.data.resultSetId!,
+      source: node.data.source!,
+      columns: [{ id: "amount", name: "Amount", type: "Float64" }],
+      rowCount: 1,
+      byteCount: 8,
+      createdAt: new Date().toISOString(),
+    };
+    db.query(
+      "UPDATE result_sets SET columns=?2,row_count=1,byte_count=8 WHERE id=?1",
+      [result.id, result.columns],
+    );
+    const services = {
+      result: async () => result,
+      rows: async () => [[800]],
+    };
+    const sheet = createResultVisualTable(result);
+    sheet.edits.push({
+      rowId: result.id + ":0",
+      columnId: "amount",
+      value: 999,
+    });
+    sheet.columns.push({
+      id: "double",
+      name: "Double",
+      type: "number",
+      formula: '"Amount" * 2',
+    });
+    const origin = ops.createBoard({ name: "Legacy", kind });
+    node.slideId = origin.document.slides?.[0].id;
+    node.data.view = "table";
+    node.data.visualTable = sheet;
+    node.data.visualTableEnabled = false;
+    let source = ops.patchBoard(origin.id, {
+      baseRevision: origin.revision,
+      mutationId: randomUUID(),
+      operations: [{ type: "add_node", node }],
+    });
+    if (kind === "presentation") {
+      await boardAgent.patchBoardTable(ops, services, {
+        id: source.id,
+        nodeId: node.id,
+        baseRevision: source.revision,
+        mutationId: randomUUID(),
+        appearance: { striped: true },
+      });
+      source = ops.board(source.id);
+      expect(
+        source.document.nodes.find((n) => n.id === node.id)?.data,
+      ).toMatchObject({
+        table: { appearance: { striped: true } },
+        visualTableEnabled: false,
+        visualTable: sheet,
+      });
+    }
+    const target = ops.createBoard({
+      name: "Copy",
+      kind: kind === "board" ? "presentation" : "board",
+    });
+    boardAgent.copyBoardItems(ops, {
+      id: target.id,
+      baseRevision: target.revision,
+      mutationId: randomUUID(),
+      slideId: target.document.slides?.[0].id,
+      sourceBoardId: source.id,
+      sourceRevision: source.revision,
+      items: [{ nodeId: node.id, newId: "copy", x: 30, y: 80 }],
+    });
+    const copy = ops
+      .board(target.id)
+      .document.nodes.find((n) => n.id === "copy");
+    expect(copy?.data).toMatchObject({
+      resultSetId: result.id,
+      source: result.source,
+      ...(kind === "board" && { visualTable: sheet, visualTableEnabled: true }),
+    });
+    const preview = await boardAgent.previewBoardTable(ops, services, {
+      id: target.id,
+      nodeId: "copy",
+    });
+    if (!("rows" in preview)) throw Error("Expected table rows");
+    expect(preview.rows[0].map(Number)).toEqual(
+      kind === "board" ? [999, 1998] : [800],
+    );
+    expect(ops.board(source.id)).toEqual(source);
+  },
+);
+
+it("copies evidence into a deck with remapped edges and idempotent, revision-checked writes", () => {
+  const origin = researchBoard();
+  const sql = resultForChartSizing();
+  const markdown = {
+    ...note("method", 40, 50),
+    data: {
+      kind: "markdown",
+      title: "Method",
+      text:
+        "[Source](" +
+        formatAgentObjectLink({ kind: "query", id: randomUUID() }) +
+        ")",
+    },
+  };
+  const source = ops.patchBoard(origin.id, {
+    baseRevision: origin.revision,
+    mutationId: randomUUID(),
+    operations: [
+      { type: "add_node", node: sql },
+      { type: "add_node", node: markdown },
+      { type: "add_edge", edge: { id: "e", source: "method", target: sql.id } },
+    ],
+  });
+  const deck = ops.createBoard({ name: "Decision", kind: "presentation" });
+  const args = {
+    id: deck.id,
+    baseRevision: deck.revision,
+    mutationId: randomUUID(),
+    slideId: deck.document.slides![0].id,
+    sourceBoardId: source.id,
+    sourceRevision: source.revision,
+    items: source.document.nodes.map(({ id }, index) => ({
+      nodeId: id,
+      newId: "copy-" + id,
+      x: index * 540,
+      y: 120,
+    })),
+    edges: [{ edgeId: "e", newId: "copy-e" }],
+  };
+  expect(() =>
+    boardAgent.copyBoardItems(ops, {
+      ...args,
+      sourceRevision: origin.revision,
+    }),
+  ).toThrow(expect.objectContaining({ code: "REVISION_CONFLICT" }));
+  expect(() =>
+    boardAgent.copyBoardItems(ops, { ...args, items: args.items.slice(0, 1) }),
+  ).toThrow(expect.objectContaining({ code: "INCOMPLETE_EDGE" }));
+  expect(ops.board(deck.id)).toEqual(deck);
+  const receipt = boardAgent.copyBoardItems(ops, args);
+  expect(boardAgent.copyBoardItems(ops, args)).toEqual(receipt);
+  expect(JSON.stringify(receipt)).not.toMatch(/Orders|SELECT|miracle:\/\//);
+  const saved = ops.board(deck.id);
+  expect(saved.revision).toBe(deck.revision + 1);
+  for (const [index, original] of source.document.nodes.entries())
+    expect(saved.document.nodes[index]).toMatchObject({
+      id: "copy-" + original.id,
+      slideId: args.slideId,
+      data: original.data,
+    });
+  expect(saved.document.edges).toMatchObject([
+    {
+      id: "copy-e",
+      source: "copy-method",
+      target: "copy-result",
+      slideId: args.slideId,
+    },
+  ]);
+  expect(ops.board(source.id)).toEqual(source);
+});
 
 it("accepts full histogram sources and retains the point limit on unaggregated charts", () => {
   const node = resultForChartSizing();
@@ -578,7 +1156,7 @@ it("pins the whole saved Pandas, Plotly and Matplotlib cell using local assets a
     position: { x: -40, y: 120 },
     data: {
       kind: "table",
-      title: "analytics.ipynb · ячейка 3",
+      title: "",
       visualTable: {
         columns: [
           { name: "Индекс", type: "text" },
@@ -591,6 +1169,7 @@ it("pins the whole saved Pandas, Plotly and Matplotlib cell using local assets a
   expect(plots).toMatchObject({
     data: {
       kind: "notebook-output",
+      title: "analytics.ipynb · ячейка 3",
       outputs: [
         { type: "plotly", figure: { data: [{ type: "bar", y: [3] }] } },
         {

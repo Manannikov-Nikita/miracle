@@ -452,7 +452,7 @@ describe("board navigation is local view state", () => {
     },
   );
 
-  it("limits a table resize to its content through release, save and undo", async () => {
+  it("limits table width and stretches rows through release, save and undo", async () => {
     const original = structuredClone(resizeFixture("table"));
     await open();
     await act(async () =>
@@ -467,29 +467,52 @@ describe("board navigation is local view state", () => {
     expect(flow.props.nodes![0]).toMatchObject({
       position: original.position,
       width: 455,
-      height: 512,
+      height: 650,
+      data: { tableFillHeight: true },
     });
     const raw = { ...resizeStart, width: 600, height: 700 };
     await resizeMove(raw, false, false, { width: 440, height: 497 });
     expect(flow.props.nodes![0]).toMatchObject({
       position: original.position,
       width: 440,
-      height: 497,
+      height: 700,
     });
     await resizeEnd(raw);
     await act(async () => project.prepare());
     expect(boards[0].document.nodes[0]).toMatchObject({
       position: original.position,
       width: 440,
-      height: 497,
+      height: 700,
+      data: { tableFillHeight: true },
     });
     await act(async () => history());
     expect(flow.props.nodes![0]).toMatchObject(original);
+    expect(flow.props.nodes![0].data.tableFillHeight).toBeUndefined();
     await expectNoUndo();
   });
 
-  it("persists fitting a table's height as one undoable change", async () => {
+  it("keeps the saved auto-fit height when only width changes on a short table", async () => {
     const original = structuredClone(resizeFixture("table"));
+    await open();
+    const visible = { ...resizeStart, height: 112 };
+    await act(async () =>
+      flow.actions!.resizeStart("note", { right: true }, visible, {
+        width: 700,
+        height: 112,
+      }),
+    );
+    const raw = { ...visible, width: 450 };
+    await resizeMove(raw, false);
+    await resizeEnd(raw);
+    await act(async () => project.prepare());
+    expect(boards[0].document.nodes[0]).toMatchObject({ ...original, width: 450 });
+    expect(boards[0].document.nodes[0].data.tableFillHeight).toBeUndefined();
+  });
+
+  it("persists fitting a table's height as one undoable change", async () => {
+    const node = resizeFixture("table");
+    node.data.tableFillHeight = true;
+    const original = structuredClone(node);
     await open();
     await act(async () => flow.actions!.fitTableHeight?.("note", 512));
     await act(async () => project.prepare());
@@ -498,6 +521,7 @@ describe("board navigation is local view state", () => {
       width: 400,
       height: 512,
     });
+    expect(boards[0].document.nodes[0].data.tableFillHeight).toBeUndefined();
     await act(async () => history());
     expect(flow.props.nodes![0]).toMatchObject(original);
     await expectNoUndo();

@@ -10,6 +10,7 @@ const manifest = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
 const tools = new Set([
   "@types/jsdom",
   "@types/node",
+  "@types/ws",
   "@types/react",
   "@types/react-dom",
   "@vitejs/plugin-react",

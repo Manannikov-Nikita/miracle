@@ -23,6 +23,7 @@ it("accepts a pointed option without taking focus from the formula", async () =>
               id: "quantity",
               label: "Количество",
               columnType: "number",
+              formula: "[Остаток] / 2",
             },
             {
               kind: "column",
@@ -38,6 +39,11 @@ it("accepts a pointed option without taking focus from the formula", async () =>
       ),
     );
     formula.focus();
+    expect(
+      [...host.querySelectorAll("#suggestions-detail code")].map(
+        (node) => node.textContent,
+      ),
+    ).toEqual(['"Количество"', '"Остаток" / 2']);
     const option = host.querySelector<HTMLElement>("#suggestions-1")!;
     option.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
     const mouseDown = new MouseEvent("mousedown", {

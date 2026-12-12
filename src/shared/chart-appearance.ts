@@ -1,5 +1,6 @@
 import type {
   Cell,
+  ChartAxisSide,
   ChartKind,
   ChartMarkRule,
   ChartMetricStyle,
@@ -37,6 +38,23 @@ export function composedMetricStyle(
   const styles = spec.metricStyles;
   if (styles && Object.hasOwn(styles, metricId)) return styles[metricId];
   return metricId === spec.y[0] ? "bar" : "line";
+}
+
+export function metricAxis(spec: ChartSpec, metricId: string): ChartAxisSide {
+  if (spec.kind !== "composed") return "left";
+  if (spec.metricAxes && Object.hasOwn(spec.metricAxes, metricId))
+    return spec.metricAxes[metricId];
+  return metricId === spec.y[0] || !spec.y.length ? "left" : "right";
+}
+
+export function axisNumberFormat(spec: ChartSpec, side: ChartAxisSide) {
+  return (
+    (spec.kind === "composed"
+      ? spec.composedAxes?.[side]?.numberFormat
+      : undefined) ??
+    spec.numberFormat ??
+    "compact"
+  );
 }
 
 export const CHART_PALETTES: {

@@ -89,3 +89,26 @@ it("reserves room on both ends for signed horizontal value labels even without a
   expect(g.scale(-100)).toBeGreaterThan(28);
   expect(g.scale(100)).toBeLessThan(420 - 21);
 });
+
+it("scales composed metrics independently and uses each bar's own zero baseline", () => {
+  const values = [
+    ["A", -1e12, 0.1],
+    ["B", 2e12, 0.3],
+  ];
+  const saved: ChartSpec = {
+    ...spec,
+    metricStyles: { n: "area", m: "bar" },
+    composedAxes: { right: { numberFormat: "percent", visible: false } },
+  };
+  const g = geometry(values, saved);
+  expect(g.showRightY).toBe(false);
+  const [left, right] = g.marks;
+  expect(right.numberFormat).toBe("percent");
+  expect(left.points[1].endPx).toBe(g.scale(2e12));
+  expect(right.points[1].endPx).toBe(g.secondary.scale(0.3));
+  expect(right.points[1].basePx).toBe(g.bottom);
+  expect(left.points[0].basePx).toBeLessThan(g.bottom);
+  expect(right.points[0].endPx - right.points[1].endPx).toBeGreaterThan(50);
+  const bothLeft = geometry(values, { ...saved, metricAxes: { m: "left" } });
+  expect(bothLeft.marks[1].points[1].endPx).toBe(bothLeft.scale(0.3));
+});

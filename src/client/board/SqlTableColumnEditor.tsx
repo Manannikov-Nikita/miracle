@@ -22,6 +22,8 @@ import {
   type VisualTableSpec,
 } from "../../shared/visual-table";
 import {
+  formatVisualFormulaColumnReference,
+  normalizeVisualFormulaQuotes,
   parseVisualTableFormula,
   visualFormulaColumnReferences,
   visualFormulaDependencies,
@@ -80,10 +82,6 @@ function nextColumnName(spec: VisualTableSpec) {
   while (spec.columns.some((column) => column.name === `Столбец ${index}`))
     index++;
   return `Столбец ${index}`;
-}
-
-function columnReference(name: string) {
-  return `"${name.replaceAll('"', '""')}"`;
 }
 
 function derivedColumnName(spec: VisualTableSpec, sourceName: string) {
@@ -201,8 +199,10 @@ export default function SqlTableColumnEditor({
   const [formula, setFormula] = useState(
     () =>
       draft?.formula ??
-      initial.current?.formula ??
-      (sourceColumn ? columnReference(sourceColumn.name) : ""),
+      normalizeVisualFormulaQuotes(
+        initial.current?.formula ??
+          (sourceColumn ? formatVisualFormulaColumnReference(sourceColumn.name) : ""),
+      ),
   );
   const [type, setType] = useState<VisualTableColumn["type"]>(
     draft?.type ?? initial.current?.type ?? sourceColumn?.type ?? "number",
@@ -597,7 +597,7 @@ export default function SqlTableColumnEditor({
     }
   };
   const insertColumn = (column: VisualTableColumn) => {
-    const text = columnReference(column.name);
+    const text = formatVisualFormulaColumnReference(column.name);
     invalidate();
     const instance = editor.current;
     const model = instance?.getModel();
@@ -910,7 +910,6 @@ export default function SqlTableColumnEditor({
               {anchored && functionMenu}
               <Editor
                 language="sql"
-                theme="miracle-dark"
                 value={formula}
                 onChange={(value, event) => {
                   if (!source) {

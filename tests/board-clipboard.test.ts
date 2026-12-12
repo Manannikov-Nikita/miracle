@@ -302,18 +302,20 @@ describe("board clipboard", () => {
 
     const [original, next] = nodes();
     expect(original.data).toMatchObject({
+      title: "",
       resultSetId: first.id,
       source: first.source,
       visualTable: grid,
     });
     expect(next.id).not.toBe(firstId);
     expect(next.data).toMatchObject({
+      title: "",
       resultSetId: second.id,
       source: second.source,
     });
     expect(next.data.visualTable).toBeUndefined();
     await act(async () => flow.actions!.openSource(firstId));
-    expect(openSql).toHaveBeenCalledWith(first.source, "Таблица 1");
+    expect(openSql).toHaveBeenCalledWith(first.source, "Таблица");
   });
 
   it("pastes an immutable selected snapshot with new identities/internal links, selects it and creates one undo step", async () => {
@@ -405,18 +407,21 @@ describe("board clipboard", () => {
     });
   });
 
-  it("allocates a free default number to each copied table", async () => {
-    boards[0].document.nodes[0].data.title = "Таблица 1";
-    await open();
-    const data = await copied(["a"]);
-    await event("paste", data);
-    await event("paste", data);
-    expect(
-      nodes()
-        .filter((node) => node.data.kind === "result")
-        .map((node) => node.data.title),
-    ).toEqual(["Таблица 1", "Таблица 2", "Таблица 3"]);
-  });
+  it.each(["", "Таблица 1", "Продажи"])(
+    "preserves the original table title %j across repeated pastes",
+    async (title) => {
+      boards[0].document.nodes[0].data.title = title;
+      await open();
+      const data = await copied(["a"]);
+      await event("paste", data);
+      await event("paste", data);
+      expect(
+        nodes()
+          .filter((node) => node.data.kind === "result")
+          .map((node) => node.data.title),
+      ).toEqual([title, title, title]);
+    },
+  );
 
   it("leaves native text editing and selected table text alone", async () => {
     await open();

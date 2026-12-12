@@ -11,7 +11,7 @@ const units = ["", "k", "M", "G", "T", "P", "E", "Z", "Y"];
 
 export function formatChartNumber(
   value: number,
-  format: ChartSpec["numberFormat"] = "auto",
+  format: ChartSpec["numberFormat"] = "compact",
 ) {
   if (format === "compact") {
     if (value === 0) return "0";

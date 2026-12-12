@@ -1,0 +1,34 @@
+import { useId, type ReactNode } from "react";
+import { CaretRight } from "@phosphor-icons/react";
+
+export default function InspectorSection({
+  name,
+  label = name,
+  value,
+  title = value,
+  children,
+}: {
+  name: string;
+  label?: ReactNode;
+  value: string;
+  title?: string;
+  children: ReactNode;
+}) {
+  const valueId = useId();
+  return (
+    <details className="board-inspector-section">
+      <summary aria-label={name} aria-describedby={valueId}>
+        <CaretRight size={12} aria-hidden="true" />
+        <span>{label}</span>
+        <span
+          id={valueId}
+          className="board-inspector-section-value"
+          title={title}
+        >
+          {value}
+        </span>
+      </summary>
+      <div className="board-inspector-section-fields">{children}</div>
+    </details>
+  );
+}

@@ -10,7 +10,11 @@ import {
   VISUAL_TABLE_VALUE_UNSUPPORTED,
 } from "../src/shared/visual-table";
 import type { ResultSet } from "../src/shared/types";
-import { visualFormulaColumnReferences } from "../src/shared/visual-table-formula";
+import {
+  normalizeVisualFormulaQuotes,
+  visualFormulaColumnReferences,
+  visualFormulaLengthLimit,
+} from "../src/shared/visual-table-formula";
 
 const result: ResultSet = {
   id: "28cbf200-a1b9-4ed3-b6ea-d0db36935476",
@@ -28,6 +32,20 @@ const result: ResultSet = {
 };
 
 describe("visual table document", () => {
+  it("normalizes only bracketed references and escapes quotes once", () => {
+    const formula = `=concat('[Цена] ''[USD]''', [Цена "USD"]], нетто], "Текст [1]")`;
+    const normalized = `=concat('[Цена] ''[USD]''', "Цена ""USD""], нетто", "Текст [1]")`;
+    expect(normalizeVisualFormulaQuotes(formula)).toBe(normalized);
+    expect(normalizeVisualFormulaQuotes(normalized)).toBe(normalized);
+    expect(normalizeVisualFormulaQuotes("[Цена] + [Ито")).toBe('"Цена" + [Ито');
+  });
+
+  it("keeps a legacy formula valid if escaping quotes would exceed the limit", () => {
+    const name = '[Цена "USD"]';
+    const formula = "=".padEnd(visualFormulaLengthLimit - name.length) + name;
+    expect(normalizeVisualFormulaQuotes(formula)).toBe(formula);
+  });
+
   it("finds complete column references in an unfinished formula", () => {
     const table = createEmptyVisualTable();
     table.columns = [
@@ -108,13 +126,13 @@ describe("visual table document", () => {
         id: "c",
         name: "Расчёт",
         type: "text",
-        formula: "concat('Цена', [Цена], Цена, ЦенаНовая)",
+        formula: `concat('Цена', [Цена], Цена, "Цена", ЦенаНовая, [ЦенаНовая])`,
       },
     ];
     table.rows = [];
-    const next = renameVisualTableColumn(table, "a", "Цена со скидкой");
+    const next = renameVisualTableColumn(table, "a", 'Цена "нетто"');
     expect(next.columns[2].formula).toBe(
-      "concat('Цена', [Цена со скидкой], [Цена со скидкой], ЦенаНовая)",
+      `concat('Цена', "Цена ""нетто""", "Цена ""нетто""", "Цена ""нетто""", ЦенаНовая, [ЦенаНовая])`,
     );
     expect(table.columns[0].name).toBe("Цена");
   });
@@ -621,7 +639,7 @@ describe("visual table nullable and named expressions", () => {
     table.columns[2].formula = "coalesce([NULL], NULL)";
     expect(
       renameVisualTableColumn(table, "qty", "Количество").columns[2].formula,
-    ).toBe("coalesce([Количество], NULL)");
+    ).toBe('coalesce("Количество", NULL)');
   });
   it("supports boolean source columns, text NULL formulas and fractional computed overrides", async () => {
     const table = manual();

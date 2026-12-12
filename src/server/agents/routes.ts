@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { AgentManager } from "./manager.js";
 import { callMiracleTool } from "./tools.js";
+import { resolveMcpCall } from "./tool-search.js";
 import { toolDiagnostic } from "./tool-diagnostics.js";
 import { readAgentImage } from "./images.js";
 
@@ -118,8 +119,9 @@ export function registerAgentRoutes(
       case "ping":
         return response({});
       case "tools/list":
-        return response({ tools: manager.availableTools(active) });
+        return response({ tools: manager.exposedTools(active) });
       case "tools/call": {
+        let diagnosticName = body.params?.name;
         try {
           const params = z
             .object({
@@ -127,11 +129,17 @@ export function registerAgentRoutes(
               arguments: z.record(z.string(), z.unknown()).optional(),
             })
             .parse(body.params);
+          const action = resolveMcpCall(
+            manager.availableTools(active),
+            params.name,
+            params.arguments,
+          );
+          diagnosticName = action.name;
           const value = await callMiracleTool(
             manager,
             active,
-            params.name,
-            params.arguments,
+            action.name,
+            action.input,
           );
           return response({
             content: [{ type: "text", text: JSON.stringify(value) }],
@@ -143,7 +151,7 @@ export function registerAgentRoutes(
               {
                 type: "text",
                 text: JSON.stringify(
-                  toolDiagnostic(active, error, body.params?.name),
+                  toolDiagnostic(active, error, diagnosticName),
                 ),
               },
             ],

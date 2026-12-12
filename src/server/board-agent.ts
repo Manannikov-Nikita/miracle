@@ -1,4 +1,7 @@
 import { z } from "zod";
+import { basename, extname } from "node:path";
+import { readProjectImageBytes } from "./project-files.js";
+import { storeBoardImage } from "./board-image-routes.js";
 import { toolInputSchema } from "./agents/tool-schema.js";
 import {
   getNodeLineEndpoints,
@@ -21,11 +24,20 @@ import {
   DEFAULT_PRESENTATION_GRID,
   presentationInsertionOffset,
 } from "../shared/presentation.js";
-import { reconcileFrameNodes, getBoardFrame } from "../shared/board-frames.js";
+import {
+  copyFrameNode,
+  reconcileFrameNodes,
+  getBoardFrame,
+} from "../shared/board-frames.js";
 import { resolveShape } from "../shared/shapes.js";
+import { savedBoardSqlTable } from "../shared/board-table-layout.js";
 import type { BoardEdge, BoardNode } from "../shared/types.js";
 import { problem } from "./project-store.js";
 import type { WorkspaceOperations } from "./workspace-operations.js";
+import type { AgentToolServices } from "./agents/manager.js";
+import { previewTableData } from "./board-table-preview.js";
+export { tableGuide } from "./table-guide.js";
+export { tablePatchInputSchema, patchBoardTable } from "./board-table-patch.js";
 
 const id = z.string().min(1).max(200);
 const revision = z.number().int().nonnegative();
@@ -71,6 +83,11 @@ const sceneInput = z
   );
 const itemsInput = z.strictObject({
   ...page,
+  slideIds: ids
+    .optional()
+    .describe(
+      "Exact slide metadata including speakerNotes, without the slide's nodes or edges.",
+    ),
   dataFields: z
     .array(id)
     .min(1)
@@ -93,7 +110,78 @@ const itemsInput = z.strictObject({
     ),
 });
 const coordinate = z.number().min(-1_000_000).max(1_000_000);
+const tablePreviewInput = z.strictObject({
+  id: page.id,
+  revision: page.revision,
+  nodeId: id,
+  format: z
+    .enum(["rows", "display", "schema"])
+    .default("rows")
+    .describe(
+      "Transformed raw rows, formatted table text, or the exact data.table.sourceSchema in fragments.",
+    ),
+  offset: page.offset.describe(
+    "Row offset, or UTF-16 offset in schema mode. Pin revision for continuations.",
+  ),
+  limit: z.number().int().min(1).max(32).default(5).describe("Rows per page."),
+  columnOffset: z.number().int().nonnegative().default(0),
+  columnLimit: z.number().int().min(1).max(32).default(12),
+});
 const dimension = z.number().gt(0).max(10_000);
+const boardImageInput = z.strictObject({
+  id: page.id,
+  baseRevision: revision,
+  mutationId: z.uuid(),
+  nodeId: id,
+  slideId: id.optional(),
+  path: z
+    .string()
+    .min(1)
+    .max(4096)
+    .describe(
+      "Project-relative PNG, JPEG, GIF or WebP. Max 5 MiB. No URLs or symbolic links.",
+    ),
+  x: coordinate,
+  y: coordinate,
+  width: dimension,
+  height: dimension,
+  title: z.string().max(500).optional(),
+  alt: z.string().max(2000).optional(),
+  fit: z.enum(["contain", "cover"]).default("contain"),
+});
+const copyBoardInput = z.strictObject({
+  id: page.id.describe("Destination board or presentation."),
+  baseRevision: revision,
+  mutationId: z.uuid(),
+  sourceBoardId: page.id,
+  sourceRevision: revision,
+  slideId: id
+    .optional()
+    .describe("Destination slide. Required only for a presentation."),
+  items: z
+    .array(
+      z.strictObject({
+        nodeId: id,
+        newId: id,
+        x: coordinate,
+        y: coordinate,
+        width: dimension.optional(),
+        height: dimension.optional(),
+      }),
+    )
+    .min(1)
+    .max(maxSpatialNodes)
+    .describe(
+      "One entry per source card. Include every child of a selected frame. Preserve dimensions by omitting them.",
+    ),
+  edges: z
+    .array(z.strictObject({ edgeId: id, newId: id }))
+    .max(maxSpatialNodes)
+    .optional()
+    .describe(
+      "Optional connectors with both endpoints in items. Free endpoints require board_patch.",
+    ),
+});
 const spatialOperation = z.discriminatedUnion("type", [
   z
     .strictObject({
@@ -179,11 +267,14 @@ const spatialInput = z.strictObject({
 
 export const sceneInputSchema = toolInputSchema(sceneInput);
 export const itemsInputSchema = toolInputSchema(itemsInput);
+export const tablePreviewInputSchema = toolInputSchema(tablePreviewInput);
+export const copyBoardItemsInputSchema = toolInputSchema(copyBoardInput);
+export const boardImageInputSchema = toolInputSchema(boardImageInput);
 export const spatialInputSchema = toolInputSchema(spatialInput);
 
 function pagedBoard(
   ops: WorkspaceOperations,
-  input: z.infer<typeof sceneInput> | z.infer<typeof itemsInput>,
+  input: { id: string; revision?: number; offset: number },
 ) {
   if (input.offset > 0 && input.revision === undefined)
     throw problem(
@@ -194,6 +285,24 @@ function pagedBoard(
   return input.revision === undefined
     ? ops.board(input.id)
     : ops.boardAtRevision(input.id, input.revision);
+}
+
+export async function previewBoardTable(
+  ops: WorkspaceOperations,
+  services: Pick<AgentToolServices, "result" | "rows">,
+  input: unknown,
+) {
+  const args = tablePreviewInput.parse(input);
+  const board = pagedBoard(ops, {
+    ...args,
+    offset: args.offset || args.columnOffset,
+  });
+  const [node] = selectedItems(byId(board.document.nodes), [args.nodeId]);
+  return previewTableData(services, node.data, {
+    ...args,
+    revision: board.revision,
+    slide: node.slideId !== undefined,
+  });
 }
 
 function selectedItems<T extends { id: string }>(
@@ -219,6 +328,200 @@ function byId<T extends { id: string }>(items: readonly T[]) {
   return new Map(items.map((item) => [item.id, item]));
 }
 
+export function addBoardImage(ops: WorkspaceOperations, input: unknown) {
+  const args = boardImageInput.parse(input);
+  const {
+    id,
+    nodeId,
+    baseRevision,
+    mutationId,
+    path,
+    x,
+    y,
+    width,
+    height,
+    slideId,
+  } = args;
+  const mimeType = new Map([
+    [".png", "image/png"],
+    [".jpeg", "image/jpeg"],
+    [".jpg", "image/jpeg"],
+    [".gif", "image/gif"],
+    [".webp", "image/webp"],
+  ]).get(extname(path).toLowerCase());
+  if (!mimeType)
+    throw problem(
+      400,
+      "Выберите PNG, JPEG, GIF или WebP.",
+      "INVALID_BOARD_IMAGE",
+    );
+  return ops.store.once(`board-image:${id}`, mutationId, args, () => {
+    if (ops.board(id).revision !== baseRevision)
+      throw problem(
+        409,
+        "Доска изменилась. Прочитайте её заново.",
+        "REVISION_CONFLICT",
+      );
+    const bytes = readProjectImageBytes(ops.store.context, path);
+    ops.store.work.check([{ kind: "file", id: path }]);
+    const image = storeBoardImage(ops.store, {
+      name: basename(path),
+      mimeType,
+      dataUrl: `data:${mimeType};base64,${bytes.toString("base64")}`,
+    });
+    const node = {
+      id: nodeId,
+      type: "artifact",
+      slideId,
+      position: { x, y },
+      width,
+      height,
+      data: {
+        kind: "image",
+        title: args.title ?? image.name,
+        image: { ...image, fit: args.fit, alt: args.alt },
+      },
+    };
+    const saved = ops.patchBoard(id, {
+      baseRevision,
+      mutationId,
+      operations: [{ type: "add_node", node }],
+    });
+    return { id, revision: saved.revision, nodeId, imageId: image.id };
+  });
+}
+
+/** Snapshot transfer without round-tripping potentially large rows, cell
+ * outputs or custom chart sources through the model. Never edit the origin. */
+export function copyBoardItems(ops: WorkspaceOperations, input: unknown) {
+  const args = copyBoardInput.parse(input);
+  const { id, mutationId, sourceBoardId, slideId, baseRevision } = args;
+  return ops.store.once(`board-copy:${id}`, mutationId, args, () => {
+    const source = ops.board(sourceBoardId);
+    const target = id === sourceBoardId ? source : ops.board(id);
+    if (
+      source.revision !== args.sourceRevision ||
+      target.revision !== baseRevision
+    )
+      throw problem(
+        409,
+        "Документ изменился. Прочитайте обе ревизии заново.",
+        "REVISION_CONFLICT",
+      );
+    if (
+      target.document.slides
+        ? !target.document.slides.some((slide) => slide.id === slideId)
+        : slideId !== undefined
+    )
+      throw problem(
+        400,
+        "Проверьте слайд назначения.",
+        "BOARD_SLIDE_NOT_FOUND",
+      );
+    const newIds = new Map(args.items.map((item) => [item.nodeId, item.newId]));
+    const selected = selectedItems(
+      byId(source.document.nodes),
+      args.items.map((item) => item.nodeId),
+    );
+    const edges = selectedItems(
+      byId(source.document.edges),
+      args.edges?.map((item) => item.edgeId),
+    );
+    ops.store.work.check([
+      ...selected.map((node) => ({
+        kind: "board-node" as const,
+        boardId: sourceBoardId,
+        id: node.id,
+      })),
+      ...edges.map((edge) => ({
+        kind: "board-edge" as const,
+        boardId: sourceBoardId,
+        id: edge.id,
+      })),
+    ]);
+    const nodes = selected.map((node, index) => {
+      if (
+        getBoardFrame(node.data)?.childIds.some((child) => !newIds.has(child))
+      )
+        throw problem(
+          400,
+          "Добавьте все дочерние блоки фрейма.",
+          "INCOMPLETE_FRAME",
+        );
+      const { x, y, width, height } = args.items[index];
+      const copy = copyFrameNode(node, newIds);
+      const { data } = copy;
+      if (
+        (node.slideId !== undefined) !== (slideId !== undefined) &&
+        data.kind === "result" &&
+        data.view !== "custom" &&
+        data.visualTableEnabled === false &&
+        data.visualTable
+      ) {
+        // A legacy disabled sheet can still be active on a board. Resolve it
+        // using the pinned schema, without reading any rows or editing the source.
+        const result = ops.store.db.query(
+          "SELECT id,columns FROM result_sets WHERE id=?1",
+          [data.resultSetId],
+        ).rows[0];
+        const boardGrid = savedBoardSqlTable(data, result);
+        if (boardGrid && slideId !== undefined) {
+          data.visualTable = boardGrid;
+          data.visualTableEnabled = true;
+        } else if (boardGrid) {
+          // Copy only the slide's visible snapshot. The dormant sheet on
+          // the original slide must not silently override values on the board.
+          delete data.visualTable;
+        }
+      }
+      copy.slideId = slideId;
+      copy.position = { x, y };
+      if (width !== undefined) copy.width = width;
+      if (height !== undefined) copy.height = height;
+      return { type: "add_node", node: copy };
+    });
+    const links = edges.map((edge, index) => {
+      const from = edge.source && newIds.get(edge.source);
+      const to = edge.target && newIds.get(edge.target);
+      if (!from || !to)
+        throw problem(
+          400,
+          "Для связи нужны оба скопированных блока.",
+          "INCOMPLETE_EDGE",
+        );
+      return {
+        type: "add_edge",
+        edge: {
+          ...edge,
+          id: args.edges![index].newId,
+          slideId,
+          source: from,
+          target: to,
+        },
+      };
+    });
+    const saved = ops.patchBoard(id, {
+      baseRevision,
+      mutationId,
+      operations: [...nodes, ...links],
+    });
+    const receipt = {
+      id,
+      revision: saved.revision,
+      nodeIds: nodes.map(({ node }) => node.id),
+      edgeIds: links.map(({ edge }) => edge.id),
+    };
+    return wireBytes(receipt) <= 8000
+      ? receipt
+      : {
+          id,
+          revision: saved.revision,
+          nodeCount: nodes.length,
+          edgeCount: links.length,
+        };
+  });
+}
+
 // Tool replies are JSON text within a JSON envelope. Leave room for that
 // envelope, including the JSON-RPC id and content fields.
 function pageBudget(input: unknown) {
@@ -236,15 +539,24 @@ function truncated(text: string, length: number) {
 export function readBoardItems(ops: WorkspaceOperations, input: unknown) {
   const args = itemsInput.parse(input);
   const budget = pageBudget(input);
-  if (!args.nodeIds?.length && !args.edgeIds?.length)
+  if (args.slideIds && ops.store.work.assertActor()?.worker)
+    throw problem(
+      403,
+      "Объект вне назначенной области работы.",
+      "AGENT_WORK_SCOPE",
+    );
+  if (!args.nodeIds?.length && !args.edgeIds?.length && !args.slideIds?.length)
     throw problem(
       400,
-      "Укажите идентификаторы блоков или связей",
+      "Укажите идентификаторы блоков, связей или слайдов",
       "BOARD_ITEMS_REQUIRED",
     );
   const board = pagedBoard(ops, args);
   const nodes = selectedItems(byId(board.document.nodes), args.nodeIds);
   const edges = selectedItems(byId(board.document.edges), args.edgeIds);
+  const slides =
+    args.slideIds &&
+    selectedItems(byId(board.document.slides ?? []), args.slideIds);
   const fields = args.dataFields && new Set(args.dataFields);
   const json = JSON.stringify({
     nodes: fields
@@ -256,6 +568,7 @@ export function readBoardItems(ops: WorkspaceOperations, input: unknown) {
         }))
       : nodes,
     edges,
+    ...(slides && { slides }),
   });
   const offset = args.offset;
   if (
@@ -406,6 +719,13 @@ export function readBoardScene(ops: WorkspaceOperations, input: unknown) {
       id: node.id,
       slideId: node.slideId,
       kind: node.data.kind,
+      ...(node.data.kind === "result" || node.data.kind === "table"
+        ? {
+            view: node.data.view ?? "table",
+            chartKind:
+              node.data.view === "chart" ? node.data.chart?.kind : undefined,
+          }
+        : {}),
       parentId: parents.get(node.id),
       layout: frame?.layout,
       memberCount: frame?.childIds.length,

@@ -124,12 +124,12 @@
 }
 .agent-activity-step[data-state="failed"] .agent-activity-step-icon,
 .agent-activity-step[data-state="failed"] .agent-activity-step-state {
-  color: #f0a49c;
+  color: var(--agent-error, #f0a49c);
 }
 .agent-activity-step[data-state="cancelled"] .agent-activity-step-state,
 .agent-activity-step[data-state="unknown"] .agent-activity-step-state,
 .agent-activity-current[data-state="waiting"] {
-  color: #e3c48b;
+  color: var(--agent-warning, #e3c48b);
 }
 .agent-activity-sources {
   display: flex;

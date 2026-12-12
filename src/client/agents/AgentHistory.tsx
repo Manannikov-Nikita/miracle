@@ -32,7 +32,7 @@ export default function AgentHistory({
           onEscapeKeyDown={(event) => event.stopPropagation()}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            document.getElementById("agent-message")?.focus();
+            (portalContainer?.querySelector("textarea") ?? document.getElementById("agent-message"))?.focus();
           }}
         >
           <div className="agent-dialog-heading">

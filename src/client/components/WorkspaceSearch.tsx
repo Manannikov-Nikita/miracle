@@ -1,8 +1,10 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   ArrowElbowDownLeft,
   Code,
+  TerminalWindow,
+  Robot,
   FileMd,
   FileText,
   Notebook,
@@ -31,7 +33,9 @@ import {
   type NotebookSearchContext,
 } from "../jupyter/notebook-search";
 import { api } from "../api";
+import { closedDocumentPreview, type ClosedDocument } from "../closed-documents";
 import { useCanvasWorkspace } from "../canvas-workspace";
+import { documentChoices, type NewDocumentKind } from "./WorkspaceColumn";
 import { IconButton, Spinner } from "./UI";
 import "./workspace-search.css";
 
@@ -39,6 +43,13 @@ export type SearchNavigation = {
   requestId: string;
   target: Extract<SearchTarget, { kind: "file" | "query" }>;
 };
+type Launcher = {
+  trigger: HTMLButtonElement;
+  recent: ClosedDocument[];
+  reopen: (document: ClosedDocument, signal: AbortSignal) => Promise<boolean>;
+  create: (kind: NewDocumentKind | "terminal" | "chat") => void;
+};
+type LauncherItem = Omit<SearchResult, "target"> & { document: ClosedDocument };
 const labels: Record<SearchGroupKey, string> = {
   boards: "Доски",
   presentations: "Презентации",
@@ -63,6 +74,7 @@ export default function WorkspaceSearch({
   onOpenFile,
   onOpenQuery,
   notebookContext,
+  launcher,
   onOpenNotebook,
   onNavigate,
 }: {
@@ -80,6 +92,7 @@ export default function WorkspaceSearch({
     append?: boolean,
   ) => void;
   notebookContext?: NotebookSearchContext;
+  launcher?: Launcher;
   onOpenNotebook?: (
     navigation: NotebookSearchNavigation,
     append?: boolean,
@@ -88,6 +101,21 @@ export default function WorkspaceSearch({
 }) {
   const canvas = useCanvasWorkspace();
   const id = useId();
+  const anchor = launcher?.trigger;
+  const [position, setPosition] = useState<{ left: number; top: number; maxHeight: number }>();
+  useLayoutEffect(() => {
+    if (!open || !anchor) return;
+    function update() {
+      const rect = anchor!.getBoundingClientRect();
+      const width = Math.min(440, window.innerWidth - 16);
+      const top = Math.max(8, Math.min(rect.bottom + 5, window.innerHeight - 190));
+      setPosition({ left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)), top,
+        maxHeight: window.innerHeight - top - 8 });
+    }
+    update();
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, [open, anchor]);
   const field = useRef<HTMLInputElement>(null);
   const dialog = useRef<HTMLDivElement>(null);
   const results = useRef<HTMLDivElement>(null);
@@ -128,8 +156,11 @@ export default function WorkspaceSearch({
     }
     return saved?.items.length ? [saved] : [];
   });
-  const currentItems =
-    (response?.query === trimmed && !pending) || Boolean(notebookItems.length);
+  const recent = launcher && !trimmed ? launcher.recent : undefined;
+  const showResults = !recent || recent.length > 0;
+  const currentItems = recent
+    ? recent.length > 0
+    : (response?.query === trimmed && !pending) || Boolean(notebookItems.length);
   const tabs = [
     {
       type: "all" as const,
@@ -147,9 +178,11 @@ export default function WorkspaceSearch({
   const visibleGroups = groups.filter(
     (group) => activeType === "all" || group.type === activeType,
   );
-  const items = visibleGroups
-    .flatMap((group) => group.items)
-    .sort((a, b) => (b.relevance ?? 0) - (a.relevance ?? 0));
+  const items: (SearchResult | LauncherItem)[] = recent
+    ? recent.map(closedDocumentPreview)
+    : visibleGroups
+        .flatMap((group) => group.items)
+        .sort((a, b) => (b.relevance ?? 0) - (a.relevance ?? 0));
 
   const active = Math.max(
     0,
@@ -180,6 +213,7 @@ export default function WorkspaceSearch({
 
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
+      if (event.ctrlKey && event.target instanceof Element && event.target.closest(".project-terminal")) return;
       const searchKey = event.code
         ? event.code === "KeyK"
         : event.key.toLowerCase() === "k";
@@ -289,79 +323,27 @@ export default function WorkspaceSearch({
     }
   }, [open]);
 
-  async function select(result: SearchResult, append: boolean) {
+  function runLauncherAction(action: () => void) {
+    successfulClose.current = true;
+    changeOpen(false);
+    action();
+  }
+
+  async function select(result: SearchResult | LauncherItem, altKey: boolean) {
     if (!currentItems || opening) return;
+    // The plus always adds a tab. Regular project search still uses Alt to append.
+    const append = Boolean(launcher) || altKey;
     navigation.current?.abort();
     const controller = new AbortController();
     navigation.current = controller;
     setOpening(result.key);
     setError("");
     try {
-      const target = result.target;
-      const requestId = crypto.randomUUID();
-      if (target.kind === "notebook") {
-        if (
-          !onOpenNotebook ||
-          notebookContext?.connectionId !== target.connectionId
-        )
-          throw new Error("Подключение Jupyter изменилось. Повторите поиск.");
-        pendingOpen.current = () => {
-          if (!controller.signal.aborted)
-            onOpenNotebook({ requestId, target }, append);
-        };
-      } else if (
-        target.kind === "file" &&
-        projectDocumentFileKind(target.path)
-      ) {
-        const { document } = await api<{ document: ProjectDocumentRef | null }>(
-          "/api/project/document/open",
-          {
-            method: "POST",
-            body: JSON.stringify({ path: target.path }),
-            signal: controller.signal,
-          },
-        );
-        if (!canvas || !document || document.kind === "query")
-          throw new Error("Не удалось открыть документ в рабочей области.");
-        await canvas.open(
-          document.kind,
-          document.id,
-          controller.signal,
-          append,
-        );
-      } else if (target.kind === "file") {
-        const file = await api<ProjectTextFile>(
-          `/api/project/file?path=${encodeURIComponent(target.path)}`,
-          { signal: controller.signal },
-        );
-        if (
-          /\.sql$/i.test(file.path) &&
-          file.content.length > MAX_SQL_FILE_CHARACTERS
-        ) {
-          throw new Error(
-            "SQL-файл превышает лимит редактора: 1 000 000 символов.",
-          );
-        }
-        pendingOpen.current = () => {
-          if (!controller.signal.aborted)
-            onOpenFile(file, { requestId, target }, append);
-        };
-      } else if (target.kind === "query") {
-        const document = await api<QueryDocument>(
-          `/api/queries/${encodeURIComponent(target.id)}`,
-          { signal: controller.signal },
-        );
-        pendingOpen.current = () => {
-          if (!controller.signal.aborted)
-            onOpenQuery(document, { requestId, target }, append);
-        };
+      if ("document" in result) {
+        const opened = await launcher?.reopen(result.document, controller.signal);
+        if (!opened) throw new Error("Не удалось открыть документ.");
       } else {
-        if (!canvas)
-          throw new Error("Дождитесь загрузки рабочего пространства");
-        await canvas.openSearchResult(target, {
-          signal: controller.signal,
-          append,
-        });
+        await openMatch(result.target, append, controller);
       }
       if (controller.signal.aborted) return;
       onNavigate?.(append);
@@ -379,17 +361,81 @@ export default function WorkspaceSearch({
     }
   }
 
+  async function openMatch(
+    target: SearchTarget,
+    append: boolean,
+    controller: AbortController,
+  ) {
+    const requestId = crypto.randomUUID();
+    if (target.kind === "notebook") {
+      if (
+        !onOpenNotebook ||
+        notebookContext?.connectionId !== target.connectionId
+      )
+        throw new Error("Подключение Jupyter изменилось. Повторите поиск.");
+      pendingOpen.current = () => {
+        if (!controller.signal.aborted)
+          onOpenNotebook({ requestId, target }, append);
+      };
+    } else if (target.kind === "file" && projectDocumentFileKind(target.path)) {
+      const { document } = await api<{ document: ProjectDocumentRef | null }>(
+        "/api/project/document/open",
+        {
+          method: "POST",
+          body: JSON.stringify({ path: target.path }),
+          signal: controller.signal,
+        },
+      );
+      if (!canvas || !document || document.kind === "query")
+        throw new Error("Не удалось открыть документ в рабочей области.");
+      await canvas.open(document.kind, document.id, controller.signal, append);
+    } else if (target.kind === "file") {
+      const file = await api<ProjectTextFile>(
+        `/api/project/file?path=${encodeURIComponent(target.path)}`,
+        { signal: controller.signal },
+      );
+      if (
+        /\.sql$/i.test(file.path) &&
+        file.content.length > MAX_SQL_FILE_CHARACTERS
+      ) {
+        throw new Error(
+          "SQL-файл превышает лимит редактора: 1 000 000 символов.",
+        );
+      }
+      pendingOpen.current = () => {
+        if (!controller.signal.aborted)
+          onOpenFile(file, { requestId, target }, append);
+      };
+    } else if (target.kind === "query") {
+      const document = await api<QueryDocument>(
+        `/api/queries/${encodeURIComponent(target.id)}`,
+        { signal: controller.signal },
+      );
+      pendingOpen.current = () => {
+        if (!controller.signal.aborted)
+          onOpenQuery(document, { requestId, target }, append);
+      };
+    } else {
+      if (!canvas) throw new Error("Дождитесь загрузки рабочего пространства");
+      await canvas.openSearchResult(target, {
+        signal: controller.signal,
+        append,
+      });
+    }
+  }
+
   return (
     <Dialog.Root open={open} onOpenChange={changeOpen}>
       <Dialog.Portal>
-        <Dialog.Overlay className="modal-backdrop workspace-search-backdrop" />
+        <Dialog.Overlay className={launcher ? "workspace-launcher-backdrop" : "modal-backdrop workspace-search-backdrop"} />
         <Dialog.Content
           ref={dialog}
-          className="workspace-search-dialog"
+          className={launcher ? "workspace-search-dialog workspace-launcher" : "workspace-search-dialog"}
+          style={launcher ? position : undefined}
           aria-describedby={undefined}
           onOpenAutoFocus={(event) => {
             event.preventDefault();
-            previousFocus.current = document.activeElement as HTMLElement;
+            previousFocus.current = anchor ?? document.activeElement as HTMLElement;
             field.current?.focus();
           }}
           onCloseAutoFocus={(event) => {
@@ -413,14 +459,14 @@ export default function WorkspaceSearch({
               role="combobox"
               aria-label="Поиск по проекту"
               aria-autocomplete="list"
-              aria-expanded="true"
-              aria-controls={`${id}-results`}
+              aria-expanded={showResults}
+              aria-controls={showResults ? `${id}-results` : undefined}
               aria-activedescendant={
                 currentItems && items[active]
                   ? `${id}-result-${active}`
                   : undefined
               }
-              placeholder="Поиск по проекту"
+              placeholder={launcher ? "Поиск по документам проекта" : "Поиск по проекту"}
               maxLength={200}
               autoComplete="off"
               spellCheck={false}
@@ -439,7 +485,7 @@ export default function WorkspaceSearch({
                 )
                   return;
                 if (
-                  (event.key === "ArrowLeft" || event.key === "ArrowRight") &&
+                  !launcher && (event.key === "ArrowLeft" || event.key === "ArrowRight") &&
                   !event.metaKey &&
                   !event.ctrlKey &&
                   !event.altKey &&
@@ -472,7 +518,23 @@ export default function WorkspaceSearch({
               </IconButton>
             </Dialog.Close>
           </div>
+          {launcher && (
+            <div className="workspace-launcher-actions" role="group" aria-label="Создать документ или открыть терминал">
+              <IconButton label="Открыть терминал" onClick={() => runLauncherAction(() => launcher.create("terminal"))}>
+                <TerminalWindow size={21} />
+              </IconButton>
+              <IconButton label="Новый чат с агентом" onClick={() => runLauncherAction(() => launcher.create("chat"))}>
+                <Robot size={21} />
+              </IconButton>
+              {documentChoices.map(({ kind, action, Icon }) => (
+                <IconButton key={kind} label={action} onClick={() => runLauncherAction(() => launcher.create(kind))}>
+                  <Icon size={21} />
+                </IconButton>
+              ))}
+            </div>
+          )}
           <div
+            hidden={Boolean(recent)}
             className="workspace-search-tabs"
             role="tablist"
             aria-label="Типы документов"
@@ -531,17 +593,21 @@ export default function WorkspaceSearch({
             ))}
           </div>
           <div
+            hidden={!showResults}
             className="workspace-search-panel"
-            role="tabpanel"
+            role={recent ? undefined : "tabpanel"}
             id={`${id}-panel`}
-            aria-labelledby={`${id}-tab-${activeType}`}
+            aria-labelledby={recent ? undefined : `${id}-tab-${activeType}`}
           >
+            {recent && showResults && (
+              <div className="workspace-launcher-recent">Недавно закрытые</div>
+            )}
             <div
               ref={results}
               className="workspace-search-results"
               id={`${id}-results`}
               role="listbox"
-              aria-label="Результаты поиска"
+              aria-label={recent ? "Недавно закрытые" : "Результаты поиска"}
               aria-busy={pending || Boolean(opening)}
             >
               {error && (
@@ -558,7 +624,7 @@ export default function WorkspaceSearch({
                   </button>
                 </div>
               )}
-              {!trimmed && (
+              {!trimmed && !launcher && (
                 <div className="workspace-search-message">
                   <MagnifyingGlass
                     size={32}
@@ -660,7 +726,7 @@ export default function WorkspaceSearch({
                     </div>
                   );
                 })}
-              {currentItems &&
+              {!recent && currentItems &&
                 visibleGroups
                   .filter((group) => group.total > group.items.length)
                   .map((group) => (
@@ -671,7 +737,7 @@ export default function WorkspaceSearch({
                   ))}
             </div>
           </div>
-          <div className="workspace-search-footer">
+          <div className="workspace-search-footer" hidden={!!launcher}>
             <span>
               {notebookContext
                 ? "Документы проекта и ноутбуки подключённого Jupyter"

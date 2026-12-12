@@ -85,7 +85,7 @@ it("copies every evaluated row in table order and with grid formatting", async (
   const firstPage = { ...response("1234.5"), totalRowCount: 2 };
   evaluate.mockResolvedValueOnce({ ...response("0"), offset: 1 });
   expect(await visualTableMarkdown(table, firstPage)).toBe(
-    "| Сумма |\n| --- |\n| 1\u00a0234,5 |\n| 0 |",
+    "| Сумма |\n| --- |\n| 1.2k |\n| 0 |",
   );
   expect(evaluate).toHaveBeenCalledExactlyOnceWith({
     table,
@@ -240,6 +240,7 @@ it("keeps read-only headers as plain names without editor or sorting controls", 
   const { SqlTableHeader } = await import("../src/client/board/SqlTableHeader");
   const header = new SqlTableHeader();
   header.init({
+    eGridHeader: document.createElement("div"),
     definition: {
       id: "amount",
       name: "Сумма",

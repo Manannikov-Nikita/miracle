@@ -198,6 +198,7 @@ describe("rendered chart appearance", () => {
     const amount = 9_000_000_000_000_000;
     const spec: ChartSpec = {
       ...base,
+      numberFormat: "auto",
       orientation: "horizontal",
       showLabels: true,
       showXAxis: false,
@@ -226,7 +227,7 @@ describe("rendered chart appearance", () => {
         svg.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })),
       );
       expect(textNodes(chart.host, ".chart-tooltip-value")).toEqual([
-        formatChartNumber(value),
+        formatChartNumber(value, spec.numberFormat),
       ]);
     }
   });

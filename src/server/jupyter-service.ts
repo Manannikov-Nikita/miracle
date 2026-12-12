@@ -140,12 +140,19 @@ const kernelUrl = (id: string) => "api/kernels/" + encodeURIComponent(id);
 interface Kernel {
   path: string | null;
   lifetime: AbortController;
-  browser: BrowserExecutions<Awaited<ReturnType<typeof runBrowserNotebookCell>>>;
+  browser: BrowserExecutions<
+    Awaited<ReturnType<typeof runBrowserNotebookCell>>
+  >;
   name: string;
   needsReady: boolean;
   session: string;
+  interruptGeneration?: number;
   chatId?: string;
-  execution?: { controller: AbortController; sent: boolean; browserMutationId?: string };
+  execution?: {
+    controller: AbortController;
+    sent: boolean;
+    browserMutationId?: string;
+  };
   completion?: AbortController;
   inspection?: AbortController;
   control?: Promise<unknown>;
@@ -457,6 +464,35 @@ export class JupyterService {
       if (saved.path !== path)
         throw problem(422, "Jupyter вернул неожиданный путь созданного файла.");
       return { type, path, name: path.split("/").at(-1)! };
+    });
+  }
+  /** The caller cannot choose or reuse a destination filename. The notebook
+   * must exist on this already-open connection and only JSON data is copied. */
+  async createSnapshotFile(connectionId: string, notebook: string, content: string, signal?: AbortSignal) {
+    const item = this.connection(connectionId);
+    const byteCount = Buffer.byteLength(content);
+    if (byteCount > JUPYTER_MAX_BYTES / 2)
+      throw problem(413, "Снимок SQL превышает 8 МиБ. Сначала сократите выборку.");
+    const directory = contentsDirectory(notebook);
+    const name = `miracle-${randomUUID()}.json`;
+    const path = directory ? directory + "/" + name : name;
+    const target = contentsPath(path);
+    return this.updateContents(item, path, async () => {
+      signal?.throwIfAborted();
+      const current = notebookMetadata.safeParse(await item.tunnel.json(contentsPath(notebook) + "?content=0"));
+      if (!current.success || current.data.path !== notebook)
+        throw problem(404, "Выберите существующий ноутбук Jupyter.");
+      await assertContentsAbsent(item.tunnel, target);
+      signal?.throwIfAborted();
+      this.connection(connectionId);
+      this.store?.work.assertActor();
+      const saved = fileMetadata.parse(await item.tunnel.json(target, "PUT", {
+        type: "file", format: "base64", content: Buffer.from(content).toString("base64"),
+      }));
+      if (saved.path !== path) throw problem(422, "Jupyter не подтвердил путь снимка.");
+      for (const id of this.store?.work.notebookConnections(connectionId) ?? [])
+        this.store?.publish("jupyter.changed", id, { path, created: true, lastModified: saved.last_modified });
+      return { name, path, byteCount, lastModified: saved.last_modified };
     });
   }
   async deleteFile(connectionId: string, path: string, expectedLastModified: string) {
@@ -965,9 +1001,19 @@ export class JupyterService {
     await this.interrupt(connectionId, id);
     return { interrupted: true };
   }
+  // An interrupt received between two code cells must also stop the batch.
+  watchKernelInterrupt(connectionId: string, id: string, chatId: string) {
+    const { kernel } = this.kernel(connectionId, id, chatId);
+    const generation = kernel.interruptGeneration;
+    return () => {
+      if (kernel.interruptGeneration !== generation)
+        throw problem(409, "Выполнение ноутбука прервано.", "JUPYTER_BATCH_INTERRUPTED");
+    };
+  }
   async interrupt(connectionId: string, id: string, chatId?: string) {
     const { item, kernel } = this.kernel(connectionId, id, chatId);
     return controlKernel(kernel, () => {
+      kernel.interruptGeneration = (kernel.interruptGeneration ?? 0) + 1;
       cancelEditorRequests(kernel);
       if (kernel.execution && !kernel.execution.sent) {
         kernel.execution.controller.abort();

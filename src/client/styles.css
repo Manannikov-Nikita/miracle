@@ -1,4 +1,5 @@
 @import url("/fonts/fonts.css");
+@import "./agents/agent-work.css";
 :root {
   font-family:
     Inter,
@@ -981,34 +982,9 @@ svg {
   background: transparent;
   border-bottom-color: var(--accent);
 }
-.query-tab.agent-work-active {
-  background-image: linear-gradient(
-    110deg,
-    #8861c64d 0%,
-    #6284d659 35%,
-    #55a9b54d 65%,
-    #9b72cc4d 100%
-  );
-  background-size: 300% 100%;
-  animation: agent-tab-gradient 6s ease-in-out infinite alternate;
-}
 .query-tab.agent-work-active > button[role="tab"],
 .query-tab.agent-work-active .agent-work-indicator {
   color: var(--text);
-}
-@keyframes agent-tab-gradient {
-  from {
-    background-position: 0% 50%;
-  }
-  to {
-    background-position: 100% 50%;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .query-tab.agent-work-active {
-    animation: none;
-    background-position: 50% 50%;
-  }
 }
 .query-tab > button[role="tab"] {
   display: flex;

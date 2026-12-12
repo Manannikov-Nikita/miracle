@@ -1,5 +1,11 @@
 import type { VisualTableColumn } from "./visual-table.js";
 
+export const visualFormulaLengthLimit = 2000;
+
+export function formatVisualFormulaColumnReference(name: string) {
+  return `"${name.replaceAll('"', '""')}"`;
+}
+
 export type VisualFormulaNode =
   | { kind: "column"; id: string }
   | { kind: "number"; value: string }
@@ -146,7 +152,7 @@ export function parseVisualTableFormula(
   formula: string,
   columns: VisualTableColumn[],
 ): VisualFormulaNode {
-  if (formula.length > 2000)
+  if (formula.length > visualFormulaLengthLimit)
     throw new Error("Формула превышает 2 000 символов.");
   const tokens = tokenize(formula.trim().replace(/^=/, ""));
   let position = 0,
@@ -266,22 +272,45 @@ export function visualFormulaDependencies(node: VisualFormulaNode): string[] {
       return [];
   }
 }
+function rewriteReferences(
+  formula: string,
+  replacement: (token: Token, next?: Token) => string | undefined,
+  tolerant = false,
+) {
+  const tokens = tokenize(formula, tolerant);
+  let result = "",
+    offset = 0;
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index];
+    if (token.kind !== "name") continue;
+    const name = replacement(token, tokens[index + 1]);
+    if (name === undefined) continue;
+    result +=
+      formula.slice(offset, token.start) + formatVisualFormulaColumnReference(name);
+    offset = token.end;
+  }
+  return result + formula.slice(offset);
+}
+
+/** Present legacy references in SQL notation without changing quoted text or unfinished input. */
+export function normalizeVisualFormulaQuotes(formula: string): string {
+  if (!formula.includes("[")) return formula;
+  const normalized = rewriteReferences(
+    formula,
+    (token) => (formula[token.start] === "[" ? token.value : undefined),
+    true,
+  );
+  // Escaping embedded quotes must not make a valid legacy formula too long to save.
+  return normalized.length <= visualFormulaLengthLimit ? normalized : formula;
+}
+
 export function renameVisualFormulaReferences(
   formula: string,
   columns: VisualTableColumn[],
   id: string,
   name: string,
 ): string {
-  const tokens = tokenize(formula);
-  let result = "",
-    offset = 0;
-  for (let index = 0; index < tokens.length; index++) {
-    const token = tokens[index];
-    if (resolveColumnToken(token, tokens[index + 1], columns)?.id !== id)
-      continue;
-    result +=
-      formula.slice(offset, token.start) + `[${name.replaceAll("]", "]]")}]`;
-    offset = token.end;
-  }
-  return result + formula.slice(offset);
+  return rewriteReferences(formula, (token, next) =>
+    resolveColumnToken(token, next, columns)?.id === id ? name : undefined,
+  );
 }

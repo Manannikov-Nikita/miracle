@@ -1,0 +1,27 @@
+.project-terminal {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding: 12px 10px 8px 14px;
+  overflow: hidden;
+  background: var(--bg);
+}
+.project-terminal-viewport {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.project-terminal-viewport .xterm {
+  height: 100%;
+}
+.project-terminal-status {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-top: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}

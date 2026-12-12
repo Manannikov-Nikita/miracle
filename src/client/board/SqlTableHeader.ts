@@ -1,4 +1,5 @@
 import type { IHeaderParams } from "ag-grid-community";
+import { bindScaledColumnResize } from "./board-table-grid";
 
 export type SqlTableHeaderOptions = {
   definition: { id: string; name: string };
@@ -25,9 +26,11 @@ export class SqlTableHeader {
   private name!: HTMLButtonElement | HTMLSpanElement;
   private formula?: HTMLButtonElement;
   private sort?: HTMLButtonElement;
+  private unbindResize?: () => void;
 
   init(params: HeaderParams) {
     this.params = params;
+    this.unbindResize = bindScaledColumnResize(params);
     this.element.className = "sql-table-column-header";
     const title = document.createElement("div");
     title.className = "sql-table-column-title";
@@ -54,10 +57,6 @@ export class SqlTableHeader {
       title.append(formula);
     }
     if (params.sortable ?? params.editable) {
-      // AG Grid places its resize target beside the custom header content.
-      params.eGridHeader
-        .querySelector(".ag-header-cell-resize")
-        ?.classList.add("nodrag");
       const sort = (this.sort = document.createElement("button"));
       sort.type = "button";
       sort.className = "sql-table-column-action sql-table-column-sort nodrag";
@@ -80,6 +79,10 @@ export class SqlTableHeader {
     this.element.classList.toggle(
       "is-right-aligned",
       this.params.align === "right",
+    );
+    this.element.classList.toggle(
+      "is-center-aligned",
+      this.params.align === "center",
     );
     this.element.classList.toggle(
       "is-editing",
@@ -152,6 +155,7 @@ export class SqlTableHeader {
     return this.refresh({ ...this.params, ...options });
   }
   destroy() {
+    this.unbindResize?.();
     this.params.unregister?.(this);
   }
   refresh(params: HeaderParams) {

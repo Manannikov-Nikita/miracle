@@ -1,5 +1,6 @@
 import {
   composedMetricStyle,
+  metricAxis,
   supportsChartStacking,
 } from "../../../shared/chart-appearance";
 import type { ChartMarkStyle, ChartMetricStyle } from "../../../shared/types";
@@ -454,22 +455,28 @@ function cartesian({ series, colors, spec }: Input, batch: Batch) {
   const low = new Float64Array(n).fill(Infinity),
     high = new Float64Array(n).fill(-Infinity),
     gaps = new Uint8Array(n);
-  let magnitude = 0;
-  for (const s of series)
+  const bounds = {
+    left: { unit: 0, min: 0, max: 0 },
+    right: { unit: 0, min: 0, max: 0 },
+  };
+  const metricId = (s: ChartSeriesItem) =>
+    s.metricId ?? (spec.y.length === 1 ? spec.y[0] : s.name);
+  for (const s of series) {
+    const bound = bounds[metricAxis(spec, metricId(s))];
     for (const [, v] of s.data)
       if (v !== null && Number.isFinite(v))
-        magnitude = Math.max(magnitude, Math.abs(v));
-  const unit = magnitude || 1;
+        bound.unit = Math.max(bound.unit, Math.abs(v));
+  }
+  for (const bound of Object.values(bounds)) bound.unit ||= 1;
   const byMetric = new Map<string, number[]>();
   series.forEach((s, j) => {
-    const metric = s.metricId ?? (spec.y.length === 1 ? spec.y[0] : s.name);
+    const metric = metricId(s);
     const group = byMetric.get(metric);
     if (group) group.push(j);
     else byMetric.set(metric, [j]);
   });
-  let min = 0,
-    max = 0;
-  for (const members of byMetric.values()) {
+  for (const [metric, members] of byMetric) {
+    const bound = bounds[metricAxis(spec, metric)];
     // Exact extrema are inexpensive to obtain in one linear pass, including a
     // peak formed by many small contributions rather than one large sample.
     const totals = new Map<number, [number, number]>();
@@ -480,7 +487,7 @@ function cartesian({ series, colors, spec }: Input, batch: Batch) {
           gaps[c] = 1;
           continue;
         }
-        let end = v / unit;
+        let end = v / bound.unit;
         if (stacked) {
           const pair = totals.get(c) ?? [0, 0];
           const sign = v < 0 ? 0 : 1;
@@ -489,8 +496,8 @@ function cartesian({ series, colors, spec }: Input, batch: Batch) {
         }
         low[c] = Math.min(low[c], end);
         high[c] = Math.max(high[c], end);
-        min = Math.min(min, end);
-        max = Math.max(max, end);
+        bound.min = Math.min(bound.min, end);
+        bound.max = Math.max(bound.max, end);
       }
   }
   const columns = histogram
@@ -501,9 +508,14 @@ function cartesian({ series, colors, spec }: Input, batch: Batch) {
     while (k + 1 < columns.length && columns[k] < c) k++;
     next[c] = k;
   }
-  const axis = (v: number) => unitPosition(v, min, max === min ? 1 : max);
-  const scale = (v: number) =>
-    horizontal ? left + width * axis(v) : bottom - height * axis(v);
+  function scaleValue(v: number, bound: typeof bounds.left) {
+    const position = unitPosition(
+      v,
+      bound.min,
+      bound.max === bound.min ? 1 : bound.max,
+    );
+    return horizontal ? left + width * position : bottom - height * position;
+  }
   const center = (c: number) =>
     (horizontal ? top : left) + ((horizontal ? height : width) * (c + 0.5)) / n;
   const bins = series[0]?.histogramBins;
@@ -543,6 +555,8 @@ function cartesian({ series, colors, spec }: Input, batch: Batch) {
   }
   const accumulators = new Map<string, [number[], number[]]>();
   for (const { metric, mark, members, lane } of groups) {
+    const bound = bounds[metricAxis(spec, metric)];
+    const scale = (v: number) => scaleValue(v, bound);
     const grouped = members.length > 1;
     // At very high breakdown cardinality sample actual line series. Stacked
     // series and columns instead combine their contributions in each pixel band.
@@ -572,7 +586,7 @@ function cartesian({ series, colors, spec }: Input, batch: Batch) {
         }
         if (columns[k] !== c) return;
         const target = (combine || mark === "bar") && v < 0 ? neg : pos;
-        const normalized = v / unit,
+        const normalized = v / bound.unit,
           existing = target.get(k);
         const style = item.pointStyles?.[i] ?? item.seriesStyle;
         const pointColor =
@@ -701,7 +715,7 @@ function cartesian({ series, colors, spec }: Input, batch: Batch) {
         );
     }
   }
-  return scale(0);
+  return scaleValue(0, bounds.left);
 }
 
 /** Work is linear in the chart model's capped input. SVG work is bounded by

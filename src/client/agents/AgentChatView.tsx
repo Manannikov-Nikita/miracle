@@ -106,7 +106,7 @@ export default function AgentChatView(props: ComposerProps) {
               <p>
                 {state.profiles.length
                   ? "Исследуйте данные и воплощайте идеи вместе с агентом."
-                  : "Подключите локальный Codex или Claude и работайте с проектом в одном чате."}
+                  : "Подключите локальный Codex или Claude, чтобы начать работу с проектом."}
               </p>
               {state.profiles.length ? (
                 <div className="agent-suggestions">
@@ -119,7 +119,7 @@ export default function AgentChatView(props: ComposerProps) {
                       key={suggestion}
                       onClick={() => {
                         onDraftChange(suggestion);
-                        document.getElementById("agent-message")?.focus();
+                        document.getElementById(props.messageId ?? "agent-message")?.focus();
                       }}
                     >
                       {suggestion}

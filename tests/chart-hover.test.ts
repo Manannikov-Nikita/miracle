@@ -109,9 +109,7 @@ describe("board chart inspection", () => {
       ),
     );
     expect(host.querySelector(".bk-category-chip")?.textContent).toBe("4999");
-    expect(host.querySelector(".chart-tooltip-value")?.textContent).toBe(
-      new Intl.NumberFormat("ru-RU").format(4999),
-    );
+    expect(host.querySelector(".chart-tooltip-value")?.textContent).toBe("5k");
   });
   it("skips pointer geometry during a board pan and resumes inspection on hover", async () => {
     await act(() => root.render(createElement(CartesianPlot, props())));

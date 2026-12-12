@@ -125,9 +125,10 @@ export default function MatrixPlot({
               cell.bin.index,
               colors[row],
             );
-            const text = spec.showLabels
-              ? metricText(item, cell.bin.index, spec.numberFormat)
-              : "";
+            const text =
+              value !== undefined && (style?.showLabel ?? spec.showLabels)
+                ? metricText(item, cell.bin.index, spec.numberFormat)
+                : "";
             const showValue =
               text && yStep >= 19 && text.length * 7 < xStep - 4;
             return (

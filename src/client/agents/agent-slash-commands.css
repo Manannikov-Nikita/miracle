@@ -1,0 +1,19 @@
+.agent-command-picker .agent-file-options {
+  overscroll-behavior: contain;
+  max-height: min(356px, 40vh);
+}
+.agent-command-picker [role="option"] > code {
+  flex: 0 0 10ch;
+  font-size: 13px;
+  color: var(--mint);
+}
+.agent-command-picker .agent-file-options [role="option"] > span {
+  white-space: normal;
+  line-height: 1.35;
+}
+.agent-command-picker [role="option"][aria-disabled="true"] {
+  cursor: default;
+}
+.agent-command-picker [role="option"][aria-disabled="true"] > :is(code, span) {
+  color: var(--agent-muted);
+}

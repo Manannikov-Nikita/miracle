@@ -1,0 +1,159 @@
+import { useState } from "react";
+import {
+  ArrowSquareOut,
+  ChatCircle,
+  Columns,
+  MagnifyingGlass,
+  Plus,
+  X,
+} from "@phosphor-icons/react";
+import { IconButton, Spinner } from "../components/UI";
+import type { AgentCatalog } from "./useAgentTabs";
+import "./agent-history-panel.css";
+
+const formatDate = new Intl.DateTimeFormat("ru", {
+  day: "numeric",
+  month: "short",
+});
+
+export default function AgentHistoryPanel({
+  catalog,
+  selected,
+  onOpen,
+  onNew,
+  onNewWindow,
+  onClose,
+  onRetry,
+}: {
+  catalog: AgentCatalog;
+  selected?: string;
+  onOpen: (chatId: string, beside: boolean) => void;
+  onNew: (beside: boolean) => void;
+  onNewWindow: () => void;
+  onClose?: () => void;
+  onRetry: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  const filter = query.trim().toLocaleLowerCase();
+  const matches = catalog.chats.filter((chat) =>
+    (chat.title + " " + chat.provider).toLocaleLowerCase().includes(filter),
+  );
+  const running = new Map(
+    catalog.activeTurns.map((turn) => [turn.chatId, turn.status]),
+  );
+  return (
+    <aside className="explorer chat-history-panel" aria-label="История чатов">
+      <div className="explorer-toolbar">
+        <div className="explorer-search">
+          <MagnifyingGlass size={15} aria-hidden />
+          <input
+            aria-label="Найти чат"
+            placeholder="Найти чат…"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && query) {
+                event.stopPropagation();
+                setQuery("");
+              }
+              if (
+                event.key === "Enter" &&
+                matches.length &&
+                !event.nativeEvent.isComposing
+              )
+                onOpen(matches[0].id, false);
+            }}
+          />
+          {query && (
+            <IconButton label="Очистить поиск" onClick={() => setQuery("")}>
+              <X size={13} />
+            </IconButton>
+          )}
+        </div>
+        {onClose && (
+          <IconButton label="Закрыть историю" onClick={onClose}>
+            <X size={15} />
+          </IconButton>
+        )}
+      </div>
+      <div className="chat-history-row chat-history-new">
+        <button type="button" onClick={() => onNew(false)}>
+          <Plus size={16} />
+          Новый чат
+        </button>
+        <IconButton label="Новый чат рядом" onClick={() => onNew(true)}>
+          <Columns size={16} />
+        </IconButton>
+        <IconButton label="Новый чат в отдельном окне" onClick={onNewWindow}>
+          <ArrowSquareOut size={16} />
+        </IconButton>
+      </div>
+      <div className="explorer-body">
+        <div className="explorer-section-label">
+          История чатов<span>{matches.length}</span>
+        </div>
+        {catalog.loading ? (
+          <div className="explorer-loading">
+            <Spinner />
+          </div>
+        ) : !catalog.chats.length && catalog.error ? (
+          <div className="explorer-error">
+            Не удалось загрузить историю.
+            <button onClick={onRetry}>Повторить</button>
+          </div>
+        ) : !matches.length ? (
+          <p className="explorer-empty-search">
+            {filter
+              ? "Ничего не найдено"
+              : "Здесь появятся чаты после первого сообщения."}
+          </p>
+        ) : (
+          matches.map((chat) => {
+            const status = running.get(chat.id);
+            const date = Date.parse(chat.updatedAt);
+            const detail =
+              status === "running"
+                ? "Работает"
+                : status === "waiting"
+                  ? "Ждёт ответа"
+                  : Number.isFinite(date)
+                    ? formatDate.format(date)
+                    : "";
+            return (
+              <div className="chat-history-row" key={chat.id}>
+                <button
+                  type="button"
+                  title={chat.title}
+                  aria-current={selected === chat.id || undefined}
+                  onClick={() => onOpen(chat.id, false)}
+                >
+                  <ChatCircle size={16} aria-hidden />
+                  <span>
+                    <strong>{chat.title || "Новый чат"}</strong>
+                    <small>
+                      {chat.provider === "codex" ? "Codex" : "Claude"}
+                      {detail && (
+                        <span
+                          className={status ? "chat-history-status" : undefined}
+                        >
+                          {" "}
+                          · {detail}
+                        </span>
+                      )}
+                    </small>
+                  </span>
+                </button>
+                <IconButton
+                  label={`Открыть рядом: ${chat.title}`}
+                  onClick={() => onOpen(chat.id, true)}
+                >
+                  <Columns size={15} />
+                </IconButton>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </aside>
+  );
+}

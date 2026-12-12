@@ -1,7 +1,6 @@
 import {
   useCallback,
   useEffect,
-  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -9,17 +8,22 @@ import {
   type ComponentProps,
   type ReactNode,
 } from "react";
-import { CaretRight, Info } from "@phosphor-icons/react";
+import { Info } from "@phosphor-icons/react";
+import InspectorSection from "./InspectorSection";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import type { VisualTableSpec } from "../../shared/visual-table";
 import type {
   Cell,
   ChartMetricStyle,
+  ChartAxisSide,
+  ChartNumberFormat,
   ChartSpec,
   ResultSet,
   TableSpec,
 } from "../../shared/types";
 import {
+  axisNumberFormat,
+  metricAxis,
   composedMetricStyle,
   supportsChartStacking,
 } from "../../shared/chart-appearance";
@@ -286,33 +290,34 @@ export function ChartSettings(props: ChartSettingsProps) {
 }
 function ChartAxisSection({
   axis,
+  name = `Ось ${axis}`,
   value,
   title = value,
   children,
 }: {
   axis: "X" | "Y";
+  name?: string;
   value: string;
   title?: string;
   children: ReactNode;
 }) {
-  const valueId = useId();
   return (
-    <details className="board-chart-axis">
-      <summary aria-label={`Ось ${axis}`} aria-describedby={valueId}>
-        <CaretRight size={12} aria-hidden="true" />
+    <InspectorSection
+      name={name}
+      value={value}
+      title={title}
+      label={
         <span
           className="board-chart-axis-name"
           data-axis={axis}
           title={axis === "X" ? "Горизонтальная ось" : "Вертикальная ось"}
         >
-          Ось {axis}
+          {name}
         </span>
-        <span id={valueId} className="board-chart-axis-value" title={title}>
-          {value}
-        </span>
-      </summary>
-      <div className="board-chart-axis-fields">{children}</div>
-    </details>
+      }
+    >
+      {children}
+    </InspectorSection>
   );
 }
 
@@ -384,6 +389,30 @@ function ComposedMetricSettings({
           />
         </label>
       )}
+      <label>
+        Ось метрики
+        <Select
+          aria-label={`Ось метрики · ${metric.name}`}
+          disabled={disabled}
+          value={metricAxis(spec, metric.id)}
+          options={[
+            { value: "left", label: "Левая Y" },
+            { value: "right", label: "Правая Y" },
+          ]}
+          onValueChange={(side) =>
+            onChange({
+              metricAxes: Object.fromEntries(
+                spec.y.map((id) => [
+                  id,
+                  id === metric.id
+                    ? (side as ChartAxisSide)
+                    : metricAxis(spec, id),
+                ]),
+              ),
+            })
+          }
+        />
+      </label>
       <label>
         Вид метрики
         <Select
@@ -470,15 +499,31 @@ function ChartSettingsFields({
   const sortLabel = horizontal ? "Порядок Y" : "Порядок X";
   const typeLabel = horizontal ? "Тип данных Y" : "Тип данных X";
 
-  const numberFormat = (
+  const setAxis = (
+    side: ChartAxisSide,
+    patch: { numberFormat?: ChartNumberFormat; visible?: boolean },
+  ) =>
+    set({
+      composedAxes: {
+        ...spec.composedAxes,
+        [side]: { ...spec.composedAxes?.[side], ...patch },
+      },
+    });
+  const numberFormat = (side?: ChartAxisSide) => (
     <label>
       Числа
       <Select
-        aria-label={numberFormatLabel}
+        aria-label={
+          side
+            ? `Числа · ${side === "left" ? "левая" : "правая"} ось Y`
+            : numberFormatLabel
+        }
         disabled={disabled}
-        value={spec.numberFormat ?? "auto"}
+        value={axisNumberFormat(spec, side ?? "left")}
         onValueChange={(value) =>
-          set({ numberFormat: value as ChartSpec["numberFormat"] })
+          side
+            ? setAxis(side, { numberFormat: value as ChartNumberFormat })
+            : set({ numberFormat: value as ChartNumberFormat })
         }
         options={[
           { value: "auto", label: "Авто" },
@@ -517,7 +562,7 @@ function ChartSettingsFields({
             onChange={(binCount) => set({ binCount })}
             disabled={disabled}
           />
-          {numberFormat}
+          {numberFormat()}
         </>
       )}
       {!histogram && !scatter && categoryColumn && table && onTableChange && (
@@ -595,7 +640,7 @@ function ChartSettingsFields({
           onChange={set}
         />
       )}
-      {numberFormat}
+      {spec.kind !== "composed" && numberFormat()}
     </>
   );
   return (
@@ -612,7 +657,7 @@ function ChartSettingsFields({
         disabled={disabled}
         onChange={onChange}
       />
-      <div className="board-chart-axes">
+      <div className="board-inspector-sections">
         <ChartAxisSection
           axis="X"
           value={horizontal ? metricValue : categoryValue}
@@ -639,7 +684,7 @@ function ChartSettingsFields({
           title={(!histogram && !horizontal && metricTitle) || undefined}
         >
           {!histogram && (horizontal ? bindingFields : valueFields)}
-          {!sparkline && (
+          {!sparkline && spec.kind !== "composed" && (
             <label>
               <input
                 type="checkbox"
@@ -651,6 +696,44 @@ function ChartSettingsFields({
             </label>
           )}
         </ChartAxisSection>
+        {spec.kind === "composed" &&
+          (["left", "right"] as const).map((side) => {
+            const names = selectedMetrics
+              .filter((m) => metricAxis(spec, m.id) === side)
+              .map((m) => m.name)
+              .join(", ");
+            const name = side === "left" ? "Левая ось Y" : "Правая ось Y";
+            return (
+              <ChartAxisSection
+                key={side}
+                axis="Y"
+                name={name}
+                value={
+                  names ||
+                  (hasCount && side === "left"
+                    ? "Количество строк"
+                    : "Нет метрик")
+                }
+              >
+                {numberFormat(side)}
+                <label>
+                  <input
+                    type="checkbox"
+                    aria-label={`Показывать · ${name}`}
+                    checked={
+                      spec.composedAxes?.[side]?.visible ??
+                      spec.showYAxis ??
+                      true
+                    }
+                    onChange={(event) =>
+                      setAxis(side, { visible: event.target.checked })
+                    }
+                  />
+                  Показывать ось
+                </label>
+              </ChartAxisSection>
+            );
+          })}
       </div>
       <label className="board-chart-field">
         Разбивка
@@ -817,14 +900,11 @@ export default function ResultView({
         : storedLayout,
     [storedLayout, visualTable, result, id],
   );
-  const savedGrid = presentationBackground
-    ? visualTableEnabled !== false
-      ? visualTable
-      : undefined
-    : savedBoardSqlTable(
-        { visualTable, visualTableEnabled, table, visibleColumns },
-        result ?? undefined,
-      );
+  const savedGrid = savedBoardSqlTable(
+    { visualTable, visualTableEnabled, table, visibleColumns },
+    result ?? undefined,
+    Boolean(presentationBackground),
+  );
   const canEditGrid = Boolean(onVisualTableChange);
   const gridSpec = useMemo(() => {
     if (view !== "table" || result?.id !== id) return;

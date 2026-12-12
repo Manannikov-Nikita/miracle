@@ -178,6 +178,15 @@ describe("SQL date parameter", () => {
       ),
     ).toBe("SELECT $tag$2026-10-01$tag$, '2026-10-01'");
   });
+  it("recognizes a configured alias alongside legacy placeholders using SQL quoting rules", () => {
+    const sql = "SELECT {{run_day}}, DATE '{{date}}', '{{run_day}}' -- {{run_day}}";
+    expect(hasDatePlaceholder("SELECT {{run_day}}", "trino", "run_day")).toBe(true);
+    expect(hasDatePlaceholder('SELECT "{{run_day}}" /* {{run_day}} */', "trino", "run_day")).toBe(false);
+    expect(substituteDate(sql, "2024-02-29", "trino", "run_day")).toBe(
+      "SELECT '2024-02-29', DATE '2024-02-29', '2024-02-29' -- {{run_day}}",
+    );
+  });
+
   it("rejects non-date substitution values", () => {
     expect(() =>
       substituteDate("SELECT {{date}}", "2026-10-01'; DROP TABLE x"),

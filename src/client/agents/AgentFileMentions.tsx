@@ -11,6 +11,7 @@ import { sameAgentNotebook, type AgentNotebookCell, type AgentNotebookReference,
 import { api } from "../api";
 import type { SearchResult } from "../../shared/workspace-search";
 import type { OpenEditorTab } from "./ProjectSync";
+import AgentSlashCommands, { type AgentCommand, type CommandMatch } from "./AgentSlashCommands";
 
 type Mention = { start: number; end: number; query: string };
 function mentionAt(value: string, start: number, end: number): Mention | null {
@@ -25,6 +26,9 @@ function fitDraft(field: HTMLTextAreaElement) {
 }
 
 interface Props {
+  messageId: string;
+  commands?: CommandMatch;
+  onCommand: (command: AgentCommand) => void;
   notebookConnectionId?: string;
   draft: string;
   draftKey: string;
@@ -39,6 +43,9 @@ interface Props {
   onSubmit: () => void;
 }
 export default function AgentFileMentions({
+  messageId,
+  commands,
+  onCommand,
   notebookConnectionId,
   draft,
   draftKey,
@@ -74,6 +81,12 @@ export default function AgentFileMentions({
     ? `${draftKey}:${mention.start}:${mention.end}:${mention.query}`
     : "";
   const open = Boolean(mention && key !== dismissed);
+  const commandKey = commands ? `command:${draftKey}:${draft}` : "";
+  const commandMenu =
+    focused && !mention && caret.start === caret.end &&
+    caret.end === draft.length && dismissed !== commandKey
+      ? commands
+      : undefined;
   const full = filePaths.length >= 20;
   const current = result?.key === key ? result : null;
   const query = mention?.query.trim().toLocaleLowerCase() || "";
@@ -132,7 +145,8 @@ export default function AgentFileMentions({
     ...matchingNotebooks.map((tab) => ({ tab })),
     ...files.map((path) => ({ path })),
   ];
-  const active = Math.min(selected, Math.max(0, options.length - 1));
+  const optionCount = commandMenu?.options.length ?? (open ? options.length : 0);
+  const active = Math.min(selected, Math.max(0, optionCount - 1));
 
   useLayoutEffect(() => {
     const field = textarea.current;
@@ -158,6 +172,11 @@ export default function AgentFileMentions({
       field.focus();
       field.setSelectionRange(position, position);
       setCaret({ start: position, end: position });
+    } else if (draft === "/") {
+      // /help restores the full list without a native input event.
+      setSelected(0);
+      setDismissed("");
+      setCaret({ start: 1, end: 1 });
     }
   }, [draft]);
   useEffect(() => {
@@ -194,11 +213,11 @@ export default function AgentFileMentions({
     };
   }, [key, open, full, retry]);
   useEffect(() => {
-    if (open && options.length)
+    if (optionCount)
       document
         .getElementById(`${listId}-${active}`)
         ?.scrollIntoView?.({ block: "nearest" });
-  }, [open, active, options.length, listId]);
+  }, [active, optionCount, listId]);
 
   const readCaret = (field: HTMLTextAreaElement) =>
     setCaret({ start: field.selectionStart, end: field.selectionEnd });
@@ -217,6 +236,15 @@ export default function AgentFileMentions({
   };
   return (
     <>
+      {commandMenu && (
+        <AgentSlashCommands
+          match={commandMenu}
+          listId={listId}
+          active={active}
+          onHighlight={setSelected}
+          onChoose={onCommand}
+        />
+      )}
       {open && (
         <div className="agent-file-picker">
           <div className="agent-file-picker-heading">
@@ -300,19 +328,19 @@ export default function AgentFileMentions({
           )}
         </div>
       )}
-      <label className="sr-only" htmlFor="agent-message">
+      <label className="sr-only" htmlFor={messageId}>
         Сообщение агенту
       </label>
       <textarea
         ref={textarea}
-        id="agent-message"
+        id={messageId}
         rows={2}
         value={draft}
-        placeholder="Что нужно сделать?"
+        placeholder="Что нужно сделать? Введите / для команд"
         aria-autocomplete="list"
-        aria-controls={open && options.length ? listId : undefined}
+        aria-controls={optionCount ? listId : undefined}
         aria-activedescendant={
-          open && options.length ? `${listId}-${active}` : undefined
+          optionCount ? `${listId}-${active}` : undefined
         }
         onFocus={(e) => {
           setFocused(true);
@@ -322,6 +350,7 @@ export default function AgentFileMentions({
         onSelect={(e) => readCaret(e.currentTarget)}
         onChange={(e) => {
           setDismissed("");
+          setSelected(0);
           readCaret(e.currentTarget);
           onDraftChange(e.target.value);
         }}
@@ -330,41 +359,50 @@ export default function AgentFileMentions({
             if (e.key === "Escape") e.stopPropagation();
             return;
           }
-          if (open && e.key === "Escape") {
+          if ((open || commandMenu) && e.key === "Escape") {
             e.preventDefault();
             e.stopPropagation();
-            setDismissed(key);
+            setDismissed(commandMenu ? commandKey : key);
             return;
           }
-          if (open && !e.metaKey && !e.ctrlKey && !e.altKey) {
-            if (
-              options.length &&
-              (e.key === "ArrowDown" || e.key === "ArrowUp")
-            ) {
+          if (optionCount && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
               e.preventDefault();
               setSelected(
-                (active + (e.key === "ArrowDown" ? 1 : -1) + options.length) %
-                  options.length,
+                (active + (e.key === "ArrowDown" ? 1 : -1) + optionCount) %
+                  optionCount,
               );
               return;
             }
-            if (
-              options.length &&
-              (e.key === "Enter" || (e.key === "Tab" && !e.shiftKey))
-            ) {
+            if (e.key === "Enter" || e.key === "Tab") {
+              if (e.key === "Tab" && commandMenu?.options[active].name === draft)
+                return;
               e.preventDefault();
-              choose(options[active]);
+              if (!commandMenu) choose(options[active]);
+              else if (e.key === "Tab") {
+                const name = commandMenu.options[active].name;
+                setSelected(0);
+                // React can report the old selection during keydown. Restore it
+                // after the controlled textarea has committed the longer value.
+                restoreCaret.current = name.length;
+                onDraftChange(name);
+              } else onCommand(commandMenu.options[active]);
               return;
             }
           }
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();
+            if (commands?.local) e.stopPropagation();
             onSubmit();
           }
         }}
       />
     </>
   );
+}
+
+function focusComposer(button: HTMLButtonElement) {
+  button.form?.querySelector("textarea")?.focus();
 }
 
 export function AgentContextChips({
@@ -420,9 +458,9 @@ export function AgentContextChips({
             <button
               type="button"
               aria-label={"Убрать ноутбук " + notebookPath}
-              onClick={() => {
+              onClick={(event) => {
                 onDismissNotebook();
-                document.getElementById("agent-message")?.focus();
+                focusComposer(event.currentTarget);
               }}
             >
               <X size={12} />
@@ -435,9 +473,9 @@ export function AgentContextChips({
           <Code size={14} />
           <span>Ячейка {notebookCell.index + 1}</span>
           {onDismissCell && (
-            <button type="button" aria-label="Убрать выбранную ячейку" onClick={() => {
+            <button type="button" aria-label="Убрать выбранную ячейку" onClick={(event) => {
               onDismissCell();
-              document.getElementById("agent-message")?.focus();
+              focusComposer(event.currentTarget);
             }}><X size={12} /></button>
           )}
         </span>
@@ -447,9 +485,9 @@ export function AgentContextChips({
           <Notebook size={14} />
           <span>Jupyter · {notebook.path}</span>
           {onNotebooksChange && (
-            <button type="button" aria-label={"Убрать вложенный ноутбук " + notebook.path} onClick={() => {
+            <button type="button" aria-label={"Убрать вложенный ноутбук " + notebook.path} onClick={(event) => {
               onNotebooksChange(notebooks.filter((other) => !sameAgentNotebook(notebook, other)));
-              document.getElementById("agent-message")?.focus();
+              focusComposer(event.currentTarget);
             }}>
               <X size={12} />
             </button>
@@ -467,9 +505,9 @@ export function AgentContextChips({
             <button
               type="button"
               aria-label={`Убрать запрос ${editorTarget.name}`}
-              onClick={() => {
+              onClick={(event) => {
                 onEditorTargetChange(undefined);
-                document.getElementById("agent-message")?.focus();
+                focusComposer(event.currentTarget);
               }}
             >
               <X size={12} />
@@ -489,9 +527,9 @@ export function AgentContextChips({
             <button
               type="button"
               aria-label={`Убрать из контекста ${node.title}`}
-              onClick={() => {
+              onClick={(event) => {
                 onDismissBoardNode(node.id);
-                document.getElementById("agent-message")?.focus();
+                focusComposer(event.currentTarget);
               }}
             >
               <X size={12} />
@@ -511,9 +549,9 @@ export function AgentContextChips({
             <button
               type="button"
               aria-label={`Убрать стрелку ${edge.label} из контекста`}
-              onClick={() => {
+              onClick={(event) => {
                 onDismissBoardEdge(edge.id);
-                document.getElementById("agent-message")?.focus();
+                focusComposer(event.currentTarget);
               }}
             >
               <X size={12} />
@@ -529,9 +567,9 @@ export function AgentContextChips({
             <button
               type="button"
               aria-label={`Убрать файл ${path}`}
-              onClick={() => {
+              onClick={(event) => {
                 onFilesChange(filePaths.filter((value) => value !== path));
-                document.getElementById("agent-message")?.focus();
+                focusComposer(event.currentTarget);
               }}
             >
               <X size={12} />

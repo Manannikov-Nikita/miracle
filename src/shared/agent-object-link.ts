@@ -28,6 +28,18 @@ const canvasObject = {
 const hasOneObject = (value: { nodeId?: string; edgeId?: string }) =>
   !(value.nodeId && value.edgeId);
 const canvasError = "Choose one node or one edge.";
+const canvasLinks = [
+  z
+    .strictObject({ kind: z.literal("board"), ...canvasObject })
+    .refine(hasOneObject, canvasError),
+  z
+    .strictObject({
+      kind: z.literal("presentation"),
+      ...canvasObject,
+      slideId: identifier.optional(),
+    })
+    .refine(hasOneObject, canvasError),
+] as const;
 const localObjects = [
   z.strictObject({
     kind: z.literal("file"),
@@ -41,17 +53,12 @@ const localObjects = [
     line,
   }),
   z.strictObject({ kind: z.literal("query"), id: z.uuid(), line }),
-  z
-    .strictObject({ kind: z.literal("board"), ...canvasObject })
-    .refine(hasOneObject, canvasError),
-  z
-    .strictObject({
-      kind: z.literal("presentation"),
-      ...canvasObject,
-      slideId: identifier.optional(),
-    })
-    .refine(hasOneObject, canvasError),
+  ...canvasLinks,
 ] as const;
+export const agentCanvasLinkInputSchema = z.discriminatedUnion(
+  "kind",
+  canvasLinks,
+);
 const notebook = z.strictObject({
   kind: z.literal("notebook"),
   connectionId: z.uuid(),

@@ -102,7 +102,7 @@ export default function StackedBarMarks({
       : g.slot;
   // At sub-label widths, sample legible figures rather than placing an ellipsis on every bar.
   const labelRoom = g.horizontal ? width * 0.14 : lane >= 18 ? lane - 3 : 48;
-  const outside = spec.showLabels && !inside;
+  const outside = g.hasLabels && !inside;
   for (const total of g.stackTotals) {
     const sign = total.value < 0 ? -1 : 1;
     const x = total.x + (g.horizontal ? sign * 5 : 0);
@@ -149,7 +149,7 @@ export default function StackedBarMarks({
       const tip = p.outer && length > 0 && rect.rx > 0;
       const direction = value < 0 ? -1 : 1;
       let label: ReactNode;
-      if (spec.showLabels) {
+      if (p.style?.showLabel ?? spec.showLabels) {
         const text = p.display ?? formatChartNumber(value, spec.numberFormat);
         const room = inside
           ? (g.horizontal ? length : g.barWidth) - 4
@@ -158,7 +158,7 @@ export default function StackedBarMarks({
           ? length >= (g.horizontal ? 12 : 14) &&
             g.barWidth >= (g.horizontal ? 14 : 12) &&
             room >= 7
-          : g.slot >= (g.horizontal ? 13 : 20);
+          : p.style?.showLabel || g.slot >= (g.horizontal ? 13 : 20);
         if (fits) {
           const caption = truncateTick(text, room);
           const anchor: Anchor =

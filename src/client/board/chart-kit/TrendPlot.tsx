@@ -253,6 +253,31 @@ const TrendRow = memo(function TrendRow({
           clipPath={customized ? `url(#${reveal})` : undefined}
         >
           {marks}
+          {active === null &&
+            points.map((p, index) => {
+              if (
+                index === last ||
+                !Number.isFinite(p.y) ||
+                !(
+                  item.pointStyles?.[index]?.showLabel ??
+                  item.seriesStyle?.showLabel
+                )
+              )
+                return null;
+              return (
+                <text
+                  key={index}
+                  className="trend-value"
+                  x={p.x}
+                  y={Math.max(12, p.y - 5)}
+                  textAnchor={
+                    p.x < 28 ? "start" : p.x > width - 28 ? "end" : "middle"
+                  }
+                >
+                  {valueText(index)}
+                </text>
+              );
+            })}
         </g>
         {point && (
           <g pointerEvents="none">
@@ -306,9 +331,14 @@ const TrendRow = memo(function TrendRow({
           </g>
         )}
       </svg>
-      {active === null && spec.showLabels && last >= 0 && (
-        <span className="trend-latest">{valueText(last)}</span>
-      )}
+      {active === null &&
+        last >= 0 &&
+        item.data[last][1] !== null &&
+        (item.pointStyles?.[last]?.showLabel ??
+          item.seriesStyle?.showLabel ??
+          spec.showLabels) && (
+          <span className="trend-latest">{valueText(last)}</span>
+        )}
       {tooltipVisible &&
         createPortal(
           <ChartTooltip
@@ -360,7 +390,8 @@ export default function TrendPlot({
       className="trend-plot"
       style={
         {
-          "--bk-surface": presentationBackground ?? "#202124",
+          "--bk-surface":
+            presentationBackground ?? "var(--board-surface, #202124)",
         } as React.CSSProperties
       }
     >

@@ -6,7 +6,6 @@ import { join, resolve } from "node:path";
 import { z } from "zod";
 import type { Database } from "./db.js";
 import type { BoardDocument, QuerySource } from "../shared/types.js";
-import { withBoardTableTitles } from "../shared/board-card-heading.js";
 import type { SecretBox } from "./secrets.js";
 import { dateRangeSchema } from "./validation.js";
 import { EntityWork } from "./agents/entity-work.js";
@@ -141,7 +140,7 @@ export class ProjectStore {
       )
         ids.add(id);
     }
-    if (!ids.size) return withBoardTableTitles(document);
+    if (!ids.size) return document;
     const sources = this.resultSources(ids);
     const nodes = document.nodes.map((node) => {
       const data = node.data;
@@ -156,7 +155,7 @@ export class ProjectStore {
         (resultSetId === data.resultSetId ? data.source : undefined);
       return { ...node, data: { ...settings, resultSetId, source } };
     });
-    return withBoardTableTitles({ ...document, nodes });
+    return { ...document, nodes };
   }
   eventCursor(): number {
     return Number(this.db.query("SELECT COALESCE(MAX(id),0) AS id FROM project_events").rows[0].id);
@@ -621,11 +620,21 @@ export class ProjectStore {
       finishedAt: r.finished_at || undefined,
     };
   }
-  activeTurn(): AgentTurn | null {
+  activeTurns(): AgentTurn[] {
+    return this.db
+      .query(
+        "SELECT * FROM agent_turns WHERE status IN ('running','waiting') ORDER BY rowid",
+      )
+      .rows.map((row) => this.turnRow(row));
+  }
+  activeTurn(chatId?: string): AgentTurn | null {
     const row = this.db.query(
-      "SELECT id FROM agent_turns WHERE status IN ('running','waiting')",
+      "SELECT * FROM agent_turns WHERE status IN ('running','waiting')" +
+        (chatId === undefined ? "" : " AND chat_id=?1") +
+        " ORDER BY rowid LIMIT 1",
+      chatId === undefined ? [] : [chatId],
     ).rows[0];
-    return row ? this.turn(row.id) : null;
+    return row ? this.turnRow(row) : null;
   }
   message(
     chatId: string,

@@ -36,16 +36,32 @@ const labels: Record<string, string> = {
   begin_entity_work: "Начало работы с объектами",
   end_entity_work: "Завершение работы с объектами",
   list_connections: "Источники данных",
+  add_board_image: "Добавление изображения",
+  board_table_patch: "Изменение таблицы",
+  copy_board_items: "Копирование блоков",
+  search_tools: "Поиск инструментов",
+  search_project: "Поиск по проекту",
+  open_object: "Показ документа",
+  show_panel: "Открытие панели",
+  delegate_review: "Независимая проверка",
+  table_guide: "Справка по таблицам",
+  preview_board_table: "Проверка данных таблицы",
+  inspect_board_view: "Проверка отображения блоков",
   jupyter_list_connections: "Подключения Jupyter",
   jupyter_list_files: "Каталог Jupyter",
   jupyter_read_notebook: "Чтение ноутбука",
   jupyter_create_notebook: "Создание ноутбука",
   jupyter_rename_notebook: "Переименование ноутбука",
   jupyter_edit_cell: "Редактирование ячейки Python",
+  jupyter_manage_cell: "Изменение структуры ноутбука",
+  jupyter_append_cells: "Добавление ячеек в ноутбук",
+  jupyter_export_result: "Передача снимка SQL в Jupyter",
+  jupyter_run_notebook: "Выполнение ноутбука",
   jupyter_run_cell: "Запуск ячейки Python",
-  jupyter_execution_status: "Проверка выполнения ячейки",
+  jupyter_execution_status: "Проверка выполнения в Jupyter",
   jupyter_complete: "Подсказки ядра Python",
   jupyter_interrupt_kernel: "Прерывание ядра Jupyter",
+  jupyter_restart_kernel: "Перезапуск ядра Jupyter",
   jupyter_close_kernel: "Остановка ядра Jupyter",
   jupyter_pin_output: "Перенос вывода ячейки на доску",
   read_schema: "Схема данных",
@@ -96,10 +112,19 @@ const labels: Record<string, string> = {
 };
 
 function toolName(message: AgentMessage, details: Data) {
-  return text(details.tool || details.name || message.content, 200).replace(
-    /^mcp__miracle__/,
-    "",
-  );
+  const name = text(
+    details.tool || details.name || message.content,
+    200,
+  ).replace(/^mcp__miracle__/, "");
+  if (
+    nativeMiracle(message, details) &&
+    (name === "read_tool" || name === "call_tool")
+  ) {
+    const action = record(details.arguments ?? details.input).name;
+    if (typeof action === "string" && /^[a-z_]{1,100}$/.test(action))
+      return action;
+  }
+  return name;
 }
 function nativeMiracle(message: AgentMessage, details: Data) {
   return (

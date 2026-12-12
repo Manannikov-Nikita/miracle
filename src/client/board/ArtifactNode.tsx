@@ -217,8 +217,8 @@ function ArtifactNode({
     data.kind === "text" ||
     data.kind === "image" ||
     data.kind === "frame";
-  const slideTableActive =
-    presentation && editable && selected && isBoardTableCard(data);
+  const tableNode = isBoardTableCard(data);
+  const slideTableActive = presentation && editable && selected && tableNode;
   const inlineEditable = editable && (!presentation || slideTableActive);
   const canEditText = editable && (
     data.kind === "note" ||
@@ -234,11 +234,10 @@ function ArtifactNode({
   useLayoutEffect(() => {
     if (!canEditText) setEditingText(false);
   }, [canEditText]);
-  const colors = presentation
-    ? presentationColors(
-        actions.frameSurfaces?.get(id) ?? actions.slideBackground ?? "#ffffff",
-      )
+  const slideSurface = presentation
+    ? actions.frameSurfaces?.get(id) ?? actions.slideBackground ?? "#ffffff"
     : undefined;
+  const colors = slideSurface ? presentationColors(slideSurface) : undefined;
   const work = actions.nodeWork?.(id);
   const workColor = work?.worker
     ? agentWorkColor(work.worker.color)
@@ -306,14 +305,11 @@ function ArtifactNode({
       connectionRole = "source";
     }
   }
-  const needsZoom =
-    (selected && editable) ||
-    shapeType === "line" ||
-    (!!work?.worker && (freeform || presentation));
+  const needsZoom = (selected && editable) || shapeType === "line" || !!work;
   const zoom = useStore(needsZoom ? selectZoom : unitZoom);
   const canvasChart = isBoardChartCard(data) && !presentation;
   const cardHeading = !presentation && hasBoardCardHeading(data);
-  const tableCard = !presentation && isBoardTableCard(data);
+  const tableCard = !presentation && tableNode;
   const pendingTableFit = useRef<AbortController | null>(null);
   const tableCorner = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => () => {
@@ -357,9 +353,10 @@ function ArtifactNode({
         "a[href],button,input,select,textarea,iframe,[tabindex],[contenteditable]",
       )) {
         if (
-          inspectable &&
-          control.closest(".board-chart") &&
-          control.matches('svg[role="img"], .bk-legend button')
+          control.matches(".md-preview-link[data-miracle-object]") ||
+          (inspectable &&
+            control.closest(".board-chart") &&
+            control.matches('svg[role="img"], .bk-legend button'))
         )
           continue;
         control.tabIndex = -1;
@@ -382,7 +379,7 @@ function ArtifactNode({
       if (!control) return;
       const article = content.current?.parentElement;
       pendingTableFit.current?.abort();
-      tableCorner.current = tableCard && article && control.classList.contains("handle")
+      tableCorner.current = tableNode && article && control.classList.contains("handle")
         ? article
         : null;
       actions.resizeStart(
@@ -394,10 +391,10 @@ function ArtifactNode({
           bottom: control.classList.contains("bottom"),
         },
         raw,
-        tableCard && article ? measureBoardTableContent(article) : undefined,
+        tableNode && article ? measureBoardTableContent(article) : undefined,
       );
     },
-    [id, tableCard, actions.resizeStart],
+    [id, tableNode, actions.resizeStart],
   );
   const resize = useCallback<OnResize>(
     (_, raw) => {
@@ -446,13 +443,17 @@ function ArtifactNode({
   const article = (
     <article
       className={`board-artifact board-artifact-${data.kind}${presentation ? " presentation-artifact" : ""}${selected ? " board-artifact-selected" : ""}${work ? " agent-work-active" : ""}`}
-      aria-label={cardHeading ? nodeLabel : data.title || undefined}
+      aria-label={hasBoardCardHeading(data) ? nodeLabel : data.title || undefined}
       onDoubleClick={data.kind === "note" ? editTextOnDoubleClick : undefined}
-      onDoubleClickCapture={tableCard && selected && editable ? fitTableOnDoubleClick : undefined}
+      onDoubleClickCapture={tableNode && selected && editable ? fitTableOnDoubleClick : undefined}
+      data-canvas-table={tableNode || undefined}
+      data-table-fill-height={(tableNode && data.tableFillHeight) || undefined}
       data-board-table-card={tableCard || undefined}
       data-captionless-table={captionlessTable || undefined}
       data-chart-overview={cardViewport.overview || undefined}
-      inert={actions.inspectPresentationCharts && !inspectable}
+      // An inert ancestor suppresses both pointer and keyboard activation of
+      // the Markdown source links, even when their CSS restores pointer events.
+      inert={actions.inspectPresentationCharts && !inspectable && data.kind !== "markdown"}
       data-agent-worker={work?.worker?.id}
       style={
         {
@@ -461,7 +462,6 @@ function ArtifactNode({
           ...(frame && {
             backgroundColor: frame.background,
             borderRadius: frame.cornerRadius ?? 0,
-            "--board-artifact-fill": frame.background,
           }),
           ...(data.kind === "shape" && {
             "--board-shape-rotation": `${rotation}deg`,
@@ -476,6 +476,7 @@ function ArtifactNode({
             transformOrigin: "center",
           }),
           ...(colors && {
+            "--table-surface": slideSurface,
             "--board-text": colors.text,
             "--board-muted": colors.muted,
             "--board-border": colors.grid,
@@ -488,7 +489,7 @@ function ArtifactNode({
     >
       <NodeResizer
         minWidth={tableCard ? 1 : freeform ? 40 : data.kind === "markdown" ? 240 : 280}
-        minHeight={tableCard ? 1 : freeform ? 40 : data.kind === "markdown" ? 140 : 180}
+        minHeight={tableNode ? 1 : freeform ? 40 : data.kind === "markdown" ? 140 : 180}
         isVisible={
           selected &&
           editable &&
@@ -599,10 +600,9 @@ function ArtifactNode({
           }
         />
       ))}
-      {((work?.worker && (presentation || freeform)) ||
-        (work && captionlessTable)) && (
+      {work && (presentation || freeform || captionlessTable) && (
         <div className="board-node-agent-indicator">
-          <AgentWorkIndicator work={work} compact={!work?.worker} />
+          <AgentWorkIndicator work={work} compact={!work.worker} />
         </div>
       )}
       {canEditSlideText &&
@@ -866,6 +866,7 @@ function ArtifactNode({
         {data.kind === "markdown" && (
           <MarkdownEditor
             key={`${actions.boardId}:${id}`}
+            allowObjectLinks={actions.inspectPresentationCharts ? "only" : true}
             value={data.text ?? ""}
             deferEditor={!cardViewport.mount}
             readOnly={!(inlineEditable || textEditingActive)}

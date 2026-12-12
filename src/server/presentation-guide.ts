@@ -12,15 +12,63 @@ export const presentationGuide = {
     width: PRESENTATION_WIDTH,
     height: PRESENTATION_HEIGHT,
     grid: DEFAULT_PRESENTATION_GRID,
-    gridSource: "The grid shown here is the factory configuration. The workspace may have a different default. Omit slide.grid when adding a slide to inherit the workspace setting.",
+    gridSource:
+      "The grid shown here is the factory configuration. The workspace may have a different default. Omit slide.grid when adding a slide to inherit the workspace setting.",
   },
   workflow: [
     "Establish who will read the deck and what decision or idea they should take away. For a live talk, make each slide legible in a glance. A reading deck can carry supporting detail beside the evidence.",
     "Outline one conclusion per slide. Choose the composition from its content: a statement for an opening, two aligned groups for a comparison, a large number with a unit and a short explanation for a result. Put the strongest evidence closest to the conclusion.",
     "Work from the supplied data and the requested audience. Ask for a missing figure or mark it as pending. Put supporting narration in slide.speakerNotes, and mark appendix slides skipped:true when they should stay editable but out of the show.",
     "Use the same outer margins, base text sizes and accent color across related slides. Keep a distinct title/body hierarchy. Align the edges of related objects. Leave space between unrelated groups.",
-    "Read the current scene and claim the slide or nodes to change. Batch related changes in one board_patch. Reread the saved revision before further geometry edits.",
+    "Read the current scene and claim the slide or nodes to change. Use read_board_items with slideIds to read exact speakerNotes, grid and background without loading the deck. Batch related changes in one board_patch. Reread the saved revision before further geometry edits.",
   ],
+  research: {
+    evidence:
+      "Keep one claim per slide. Select the most decision-relevant comparisons from the analyst board. Quote the measured value, denominator, time period and a meaningful baseline. Distinguish an association from a causal statement. Put caveats, methods and follow-up checks in speakerNotes.",
+    reuse:
+      "Use copy_board_items to transfer selected cards directly, keeping original resultSetId/source, formulas, filters and chart bindings. Read both scenes first. Provide destination id, baseRevision, fresh UUID mutationId, sourceBoardId, sourceRevision, destination slideId and items. Include all children of a frame. Attached edges are optional. The copy is independent. Check the saved geometry and preview_board_table. Do not reconstruct values from rounded labels.",
+    items: [
+      {
+        nodeId: "revenue-by-region",
+        newId: "regional-evidence",
+        x: 96,
+        y: 220,
+        width: 1056,
+        height: 680,
+      },
+    ],
+    trace:
+      "Use get_object_link with exact saved IDs, then insert the returned markdown verbatim in a kind:'markdown' card's data.text. On a board, link the saved query or executed notebook cell beside the finding. On a slide, link the specific evidence node on the analyst board. Inside Miracle these links open the source. Add human-readable source names and dates for offline exports.",
+    exampleTargets: [
+      { kind: "query", id: "<saved query UUID>" },
+      {
+        kind: "notebook",
+        connectionId: "<connection UUID>",
+        path: "research.ipynb",
+        cellId: "<cell ID>",
+      },
+      { kind: "board", id: "<board UUID>", nodeId: "<evidence node ID>" },
+    ],
+  },
+  cards: {
+    general:
+      "Add nodes as {id,type:'artifact',position:{x,y},width,height,data:{kind,title,...}}. Presentations also require slideId on each node and edge. Omit slideId on ordinary boards. Batch related operations. Preserve a clear reading order and avoid placing unrelated objects over evidence.",
+    text: "For short annotations choose kind:'note', text and optional color. Use kind:'markdown' with text for longer methods, lists and source links. For title hierarchy use kind:'text' and textStyle. A slide title is metadata, add a visible title node.",
+    images:
+      "Use add_board_image with a project-relative PNG, JPEG, GIF or WebP path, new nodeId, position x/y, width/height and optional alt text. Maximum 5 MiB. Choose contain or cover. To reuse an existing image, copy the saved image node with copy_board_items. Never paste base64 into the document.",
+    link: {
+      type: "add_edge",
+      edge: {
+        id: "evidence-link",
+        source: "evidence",
+        target: "finding",
+        sourceHandle: "right",
+        targetHandle: "left",
+        label: "Supports",
+        appearance: { path: "smoothstep", endArrow: true },
+      },
+    },
+  },
   layouts: {
     available: PRESENTATION_LAYOUTS,
     operation: {
@@ -44,7 +92,7 @@ export const presentationGuide = {
   },
   typography: {
     settings:
-      "For editable copy use a text node with data.text and data.textStyle. Use display (Roboto Condensed) for a compact large title, humanist (PT Sans) for longer Cyrillic copy, or sans, serif and mono. Pick one family for running text. Set fontSize in slide pixels. Override textColor, fontSize or bold for selected words with data.textRuns.",
+      "Colors below assume a light slide. For free text on a theme-dependent board, omit textColor on textStyle and all textRuns. For editable copy use a text node with data.text and data.textStyle. Use display (Roboto Condensed) for a compact large title, humanist (PT Sans) for longer Cyrillic copy, or sans, serif and mono. Pick one family for running text. Set fontSize in slide pixels. Override textColor, fontSize or bold for selected words with data.textRuns.",
     example: {
       fontFamily: "display",
       fontSize: 64,
@@ -56,6 +104,8 @@ export const presentationGuide = {
   surfaces: {
     background:
       "Use slide.background for an opaque base color. Set backgroundGradient to {endColor:'#27354a',angle:135} for a two-stop gradient; set it to null to restore a solid fill. Check text contrast at both ends.",
+    tables:
+      "On boards and slides, style a table through data.table.appearance. Read the current table layout before patching it. Set headerFontFamily/rowFontFamily (sans, serif, mono, humanist, display), headerFontSize/rowFontSize (8–48 px) and headerAlign/rowAlign (left, center, right) independently. Explicit column alignment overrides rowAlign. Use headerBackground/headerColor for column headings and rowBackground/rowColor for body cells. Set striped:true to tint alternating rows automatically, or add alternateBackground for a specific stripe color. Colors use #RRGGBB. Set verticalLines and horizontalLines independently. Omit a color to inherit the theme. Set data.tableFillHeight:true to distribute extra node height across data rows, or false to fit short tables to their content.",
     frame:
       "An artifact node with data.kind='frame' and data.frame groups objects on the same slide. Child IDs are ordered and each child has one parent. Use layout:'free' for manually placed objects, 'row' for a horizontal sequence and 'column' for a vertical one. A nested frame can group a second level. Set cornerRadius (0–200 slide pixels) to round a frame. Use an empty frame or a shape as an editable backplate.",
     example: {

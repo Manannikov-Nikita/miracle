@@ -24,13 +24,12 @@ const TABLE_RESIZE_MINIMUM = { width: 280, height: 180 };
 type ResizeRectangle = ResizeSize & { x: number; y: number };
 
 export function tableResizeMaximum(measured?: ResizeSize): ResizeSize {
-  const maximum = (size?: number) =>
-    size !== undefined && Number.isFinite(size) && size > 0
-      ? Math.min(size, TABLE_RESIZE_MAXIMUM)
-      : TABLE_RESIZE_MAXIMUM;
+  const width = measured?.width;
   return {
-    width: maximum(measured?.width),
-    height: maximum(measured?.height),
+    width: width !== undefined && Number.isFinite(width) && width > 0
+      ? Math.min(width, TABLE_RESIZE_MAXIMUM)
+      : TABLE_RESIZE_MAXIMUM,
+    height: TABLE_RESIZE_MAXIMUM,
   };
 }
 
@@ -39,6 +38,7 @@ export function limitTableResize(
   start: ResizeRectangle,
   sides: ResizeSides,
   maximum: ResizeSize,
+  visibleHeight = start.height,
 ): { rectangle: ResizeRectangle; snapSides: ResizeSides } {
   const movesX =
     Boolean(sides.left) !== Boolean(sides.right) && raw.width !== start.width;
@@ -47,11 +47,14 @@ export function limitTableResize(
   const width = movesX
     ? Math.min(maximum.width, Math.max(TABLE_RESIZE_MINIMUM.width, raw.width))
     : start.width;
+  // XYFlow may start from the saved viewport limit, above the visible last row.
+  const requestedHeight = visibleHeight + (raw.height - start.height);
+  const minHeight = Math.min(TABLE_RESIZE_MINIMUM.height, visibleHeight);
   const height = movesY
-    ? Math.min(maximum.height, Math.max(TABLE_RESIZE_MINIMUM.height, raw.height))
-    : start.height;
+    ? Math.min(maximum.height, Math.max(minHeight, requestedHeight))
+    : visibleHeight;
   const snapX = movesX && width === raw.width;
-  const snapY = movesY && height === raw.height;
+  const snapY = movesY && height === requestedHeight;
   return {
     rectangle: {
       x:
@@ -59,8 +62,8 @@ export function limitTableResize(
           ? start.x + start.width - width
           : start.x,
       y:
-        sides.top && height !== start.height
-          ? start.y + start.height - height
+        sides.top && height !== visibleHeight
+          ? start.y + visibleHeight - height
           : start.y,
       width,
       height,
@@ -182,6 +185,7 @@ export function snapResizedNode(
   frame?: SnapFrame,
   grid?: PresentationGrid,
   maximum?: ResizeSize,
+  tableStartHeight = Infinity,
 ): { nodes: BoardNode[]; guides: AlignmentGuide[] } {
   const moving = nodes.find((node) => node.id === nodeId);
   const stationary = nodes.filter((node) => node.id !== nodeId);
@@ -234,6 +238,7 @@ export function snapResizedNode(
           {
             minimum: Math.min(
               freeform ? 40 : markdown ? 140 : TABLE_RESIZE_MINIMUM.height,
+              tableStartHeight,
               maxHeight,
             ),
             maximum: maxHeight,

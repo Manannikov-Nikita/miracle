@@ -88,8 +88,12 @@ const next = () =>
   host.querySelector<HTMLButtonElement>('[aria-label="Следующая строка"]')!;
 const finishDebounce = () => act(async () => vi.advanceTimersByTimeAsync(500));
 
-it("starts on the selected filtered row and reuses the loaded page for both rows", async () => {
-  await render({ initialRow: 1, page: page(["50", "40"]) });
+it("reuses the loaded page for both rows when only the reference quotes changed", async () => {
+  await render({
+    column: { ...cost, formula: '"Количество" * 10' },
+    initialRow: 1,
+    page: page(["50", "40"]),
+  });
   expect(host.textContent).toContain("= 40");
   expect(host.textContent).toContain("2 из 2");
   expect(next().disabled).toBe(true);
@@ -127,7 +131,7 @@ it("evaluates only the settled draft with the existing filters and ignores a lat
     table: {
       filters: spec.filters,
       sort: spec.sort,
-      columns: [quantity, first],
+      columns: [quantity, { ...first, formula: '"Количество" * 11' }],
     },
   });
 

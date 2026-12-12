@@ -318,7 +318,10 @@ describe("table transformation", () => {
 
 describe("table presentation", () => {
   it("preserves exact raw values in auto and text formats", () => {
-    expect(fmt("9007199254740993.100").text).toBe("9007199254740993.100");
+    expect(fmt("34100").text).toBe("34.1k");
+    expect(fmt("9007199254740993.100", { format: "auto" }).text).toBe(
+      "9007199254740993.100",
+    );
     expect(fmt("1.2300", { format: "text" }).text).toBe("1.2300");
   });
   it("formats unsafe numbers and rounds decimals without Number conversion", () =>

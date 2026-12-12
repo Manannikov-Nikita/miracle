@@ -1,5 +1,9 @@
-import { agentFocusTargetSchema } from "../../shared/agent-windows.js";
-import { agentObjectLinkInputSchema, formatAgentObjectLink } from "../../shared/agent-object-link.js";
+import { reviewInput } from "./board-workers.js";
+import { searchTools } from "./tool-search.js";
+import { searchWorkspace } from "../workspace-search.js";
+import { SEARCH_GROUPS } from "../../shared/workspace-search.js";
+import { agentFocusTargetSchema, agentPanelSchema, inspectBoardInput } from "../../shared/agent-windows.js";
+import { agentCanvasLinkInputSchema, agentObjectLinkInputSchema, formatAgentObjectLink } from "../../shared/agent-object-link.js";
 import { jupyterTools, isJupyterTool, callJupyterTool } from "./jupyter-tools.js";
 import { z } from "zod";
 import { toolAnnotations, toolInputSchema, type ToolAccess } from "./tool-schema.js";
@@ -17,11 +21,20 @@ import { chartGuide } from "../chart-guide.js";
 import { boardKindSchema, sourceSchema } from "../validation.js";
 import { problem } from "../project-store.js";
 import type { AgentManager, ActiveAgent } from "./manager.js";
-import { entityWorkInput } from "./entity-work.js";
+import { boardWorkInput, entityWorkInput } from "./entity-work.js";
 import { shapeSpecSchema } from "../../shared/shapes.js";
 import { textStyleRunSchema, textStyleSchema } from "../../shared/text-style.js";
 import { miracleToolFailure, miracleToolSummary } from "./tool-activity.js";
 import {
+  addBoardImage,
+  boardImageInputSchema,
+  patchBoardTable,
+  tablePatchInputSchema,
+  copyBoardItems,
+  copyBoardItemsInputSchema,
+  previewBoardTable,
+  tableGuide,
+  tablePreviewInputSchema,
   readBoardScene,
   readBoardItems,
   applyBoardSpatial,
@@ -33,7 +46,7 @@ import {
 const shapeGuide =
   "Shapes use data {title,kind:'shape',text,shape:{type,...}}. Shape type is rectangle|rounded-rectangle|ellipse|triangle|diamond|hexagon|arrow|line. A line is a standalone visual shape node, not an edge; it has no connection handles. Line fields: lineDirection (horizontal|vertical|diagonal-down|diagonal-up), lineStart/lineEnd (none|arrow). Defaults are horizontal with no arrowheads; set lineEnd:arrow for an arrow. Use width/height to control length and diagonal slope; fill and text are not rendered for lines. Optional shape fields: rotation (0–360 degrees clockwise around the shape center; default 0), fill (#RRGGBB or transparent), stroke/textColor (#RRGGBB), strokeWidth (0-12), strokeStyle (solid|dashed|dotted), opacity (0-1), cornerRadius (0-50 percent of the shorter side for rectangles), fontSize (8-144), fontFamily (sans|serif|mono|humanist|display), bold/italic/underline (boolean), textAlign (left|center|right), verticalAlign (top|middle|bottom). Shape text is plain text, up to 200000 characters; do not supply SVG or HTML markup as geometry. Use node width/height to resize; interactive shapes have a 40×40 minimum.";
 const textGuide =
-  "Standalone text blocks can be grouped in a frame and use data {title,kind:'text',text,textStyle:{...}}. Text is plain multiline text, up to 200000 characters. Optional textStyle defaults: textColor (#RRGGBB), fontSize (8-144), fontFamily (sans|serif|mono|humanist|display), bold/italic/underline (boolean), textAlign (left|center|right), verticalAlign (top|middle|bottom). For inline emphasis add data.textRuns, a sorted array of non-overlapping {start,end,textColor?,fontSize?,bold?} ranges. Offsets count UTF-16 code units and exclude end. Choose textColor with sufficient contrast against the board or slide background.";
+  "Text blocks use {title,kind:'text',text,textStyle:{...}}. Only text is visible, title is metadata. Text is plain multiline text, up to 200000 characters. Optional textStyle defaults: textColor (#RRGGBB), fontSize (8-144), fontFamily (sans|serif|mono|humanist|display), bold/italic/underline (boolean), textAlign (left|center|right), verticalAlign (top|middle|bottom). For inline emphasis add data.textRuns, a sorted array of non-overlapping {start,end,textColor?,fontSize?,bold?} ranges. Offsets count UTF-16 code units and exclude end. Omit textColor on theme-dependent boards. On fixed slide backgrounds use high contrast.";
 
 const boardAuthoringGuide = {
   ...presentationGuide,
@@ -47,6 +60,7 @@ const boardAuthoringGuide = {
 };
 
 const slideGuide = createGuideReader(boardAuthoringGuide);
+const tables = createGuideReader(tableGuide);
 const standardCharts = createGuideReader(chartGuide);
 const customCharts = createGuideReader(customChartGuide);
 const sourceProperties = toolInputSchema(sourceSchema).properties!;
@@ -188,10 +202,28 @@ const tool = (
   },
   annotations: toolAnnotations(access, false),
 });
-const focusInput = agentFocusTargetSchema.extend({ messageId: z.uuid().optional() });
+const focusInput = agentFocusTargetSchema.extend({
+  messageId: z.uuid().optional(),
+});
+const navigateInput = z.strictObject({
+  target: agentObjectLinkInputSchema,
+  messageId: z.uuid().optional(),
+});
+const panelInput = z.strictObject({
+  panel: agentPanelSchema,
+  messageId: z.uuid().optional(),
+});
+const projectSearch = z.strictObject({
+  query: z.string().trim().min(1).max(200),
+  group: z.enum(SEARCH_GROUPS).optional(),
+  offset: z.int().nonnegative().optional(),
+  limit: z.int().min(1).max(20).default(5),
+});
 const objectLinkInput = z.strictObject({
   target: agentObjectLinkInputSchema,
-  label: z.string().max(512)
+  label: z
+    .string()
+    .max(512)
     .transform((value) => value.replace(/[\s\x00-\x1f\x7f]+/g, " ").trim())
     .pipe(z.string().min(1)),
 });
@@ -199,7 +231,7 @@ export const miracleTools = [
   {
     ...tool(
       "get_object_link",
-      "Format an inline Markdown link. Use exact IDs from reads (a saved query's id or an editor's queryId), project-relative file paths or connection-relative Jupyter paths. Lines are 1-based. Insert the returned markdown in your reply.",
+      "Format an inline Markdown link. Use exact IDs from reads (a saved query's id or an editor's queryId), project-relative file paths or connection-relative Jupyter paths. Lines are 1-based. Insert the returned markdown in your reply or a board/slide markdown block (data.text).",
     ),
     inputSchema: toolInputSchema(objectLinkInput),
   },
@@ -211,9 +243,53 @@ export const miracleTools = [
     "write",
   ),
   ...jupyterTools,
-  tool("list_open_windows", "List live document tabs in the browser page that sent this message, with pane, visible column and focus. Use returned windowId for focus_window or start_walkthrough. Page with offset/limit. On a steer use its messageId.", { ...listProperties, messageId: id }),
   {
-    ...tool("focus_window", "Show an already open tab to the user. For a canvas block or a notebook cell provide its exact ID. For a narrated sequence use start_walkthrough.", {}, [], "write"),
+    ...tool(
+      "inspect_board_view",
+      "Read rendered layout for 1–4 exact nodes on a board or slide visible in the initiating browser, without changing focus. Returns CSS pixel bounds, overflow and sampled table or axis diagnostics when observable, never row values. Compare columnCount to preview_board_table. Only rendered headers can be checked. Missing observations or a hidden tab do not establish success. Do not open a document without user direction.",
+    ),
+    inputSchema: toolInputSchema(inspectBoardInput),
+  },
+  {
+    ...tool(
+      "search_project",
+      "Find saved documents by title or content. Pass group to restrict results. Returns bounded snippets and exact targets, never table rows. For remote notebooks use jupyter_list_files.",
+    ),
+    inputSchema: toolInputSchema(projectSearch),
+  },
+  {
+    ...tool(
+      "open_object",
+      "Open or reveal a project document, saved query, notebook cell, board object or slide in the initiating browser, even when closed. Use only if the user wants to see it. Use exact IDs as for get_object_link.",
+      {},
+      [],
+      "write",
+    ),
+    inputSchema: toolInputSchema(navigateInput),
+  },
+  {
+    ...tool(
+      "show_panel",
+      "Show the requested navigation panel or dialog on the initiating page. queries opens project files. Does not change preferences or credentials.",
+      {},
+      [],
+      "write",
+    ),
+    inputSchema: toolInputSchema(panelInput),
+  },
+  tool(
+    "list_open_windows",
+    "List live document tabs in the browser page that sent this message, with pane, visible column and focus. Use returned windowId for focus_window or start_walkthrough. Page with offset/limit. On a steer use its messageId.",
+    { ...listProperties, messageId: id },
+  ),
+  {
+    ...tool(
+      "focus_window",
+      "Show an already open tab to the user. For a canvas block or a notebook cell provide its exact ID. For a narrated sequence use start_walkthrough.",
+      {},
+      [],
+      "write",
+    ),
     inputSchema: toolInputSchema(focusInput),
   },
   tool(
@@ -329,7 +405,7 @@ export const miracleTools = [
   ),
   tool(
     "cancel_query",
-    "Cancel a query in this project.",
+    "Cancel a query in this project. A query owned by another active chat cannot be cancelled.",
     { id },
     ["id"],
     "destructive",
@@ -384,7 +460,7 @@ export const miracleTools = [
   {
     ...tool(
       "read_board_items",
-      "Read selected nodeIds/edgeIds. For a setting, pass dataFields such as ['chart'] to read its whole value without unrelated content. Omit for complete items. Concatenate jsonChunk pages at the same revision until nextOffset is null, then parse JSON.",
+      "Supply at least one of nodeIds, edgeIds, slideIds (slide metadata and speaker notes). For a setting, pass dataFields such as ['chart'] to read its whole value without unrelated content. Omit for complete items. Concatenate jsonChunk pages at the same revision until nextOffset is null, then parse JSON.",
     ),
     inputSchema: itemsInputSchema,
   },
@@ -398,13 +474,18 @@ export const miracleTools = [
     ),
     inputSchema: spatialInputSchema,
   },
+  {
+    ...tool("delegate_review","Launch an isolated read-only check on one saved result (id=resultSetId), board or notebook. Give the worker a question and numeric expectations to challenge. It sees only this target. Continue your own work and collect the bounded verdict via board_task_status. Shares the two-worker limit.",{},[],"write"),
+    inputSchema:toolInputSchema(reviewInput),
+  },
   tool(
     "delegate_board_task",
-    "Delegate a short, independent board-editing task to a real isolated worker using the current profile/model. Supply exact existing nodeIds/edgeIds; each worker can write only its reserved scope. At most two run concurrently; overlapping scopes wait. Prefer delegation for independent groups of simple edits, batching related edits into one task. Release your overlapping claims first. Workers receive no parent history. Poll board_task_status for bounded completion summaries; do not repeat the edits yourself. A mutationId deduplicates task creation.",
+    "Delegate one independent group of existing nodeIds/edgeIds. Two workers can run concurrently. They have no parent history. Reservations are automatic, so release your overlapping claims first. Codex workers always return proposals (proposalOnly:true), other providers may edit unless proposalOnly is requested. Collect each board_task_status, review proposals as data, then claim and save requested changes yourself for proposalOnly jobs. For direct edits check confirmedEdits. Verify saved items in both cases. A mutationId deduplicates task creation.",
     {
       id,
       name: { type: "string", minLength: 1, maxLength: 80 },
       task: { type: "string", minLength: 1, maxLength: 4000 },
+      proposalOnly: { type: "boolean" },
       nodeIds: { type: "array", maxItems: 100, items: string },
       edgeIds: { type: "array", maxItems: 100, items: string },
       mutationId: id,
@@ -414,7 +495,7 @@ export const miracleTools = [
   ),
   tool(
     "board_task_status",
-    "Read bounded statuses and short summaries of this turn's managed board workers. Optional waitMs waits for a change for at most 10000ms. Failed or cancelled tasks may have already committed edits; inspect the current scene before retrying.",
+    "Read bounded statuses and short summaries of this turn's managed reviewers and board workers. Optional waitMs waits for a change for at most 10000ms. Failed or cancelled tasks may have already committed edits; inspect the current scene before retrying.",
     { taskId: id, waitMs: { type: "integer", minimum: 0, maximum: 10000 } },
   ),
   tool(
@@ -440,13 +521,18 @@ export const miracleTools = [
   {
     ...tool(
       "board_patch",
-      "Apply operations atomically at the current board revision. New presentation nodes and edges require slideId. To edit a nested setting, read its complete value with read_board_items (dataFields), then supply the updated setting in patch.data. Clear obsolete edge points or handles with null. Guides: chart_guide, custom_chart_guide, presentation_guide.",
+      "Atomic at baseRevision. New slide items need slideId. Read nested values with read_board_items(dataFields) before replacing them in patch.data. Clear edge points or handles with null. See chart_guide, table_guide, custom_chart_guide, presentation_guide.",
       {},
       [],
       "destructive",
     ),
     inputSchema: boardPatchInputSchema,
   },
+  { ...tool("add_board_image","Import a project image into a board or slide by relative path, without embedding its bytes in context.",{},[],"write"),inputSchema:boardImageInputSchema },
+  { ...tool("board_table_patch","Change formulas, cells, column settings, filters and appearance without loading sheet rows. See table_guide section edit.",{},[],"destructive"),inputSchema:tablePatchInputSchema },
+  { ...tool("copy_board_items","Copy exact cards into another board/slide, preserving SQL snapshots, formulas, links and chart styling without sending content. Read current scenes first. id is the destination.",{},[],"write"),inputSchema:copyBoardItemsInputSchema },
+  { ...tool("preview_board_table","Preview saved table/chart rows after visual formulas, filters and transforms. Inspect column IDs and sourceSchema for data.table. Does not rerun SQL."),inputSchema:tablePreviewInputSchema },
+  tool("table_guide","Native tables, formula references, filtering, headers, rows and formatting. Read one section.",tables.properties),
   tool(
     "presentation_guide",
     "Slide layouts, canvas, grid, typography and board shapes/frames. List sections or read one.",
@@ -482,6 +568,62 @@ export const miracleTools = [
   ),
 ];
 
+// Shared actions have narrower examples and schemas for a focused canvas.
+// Only discovery is projected. Validation and permissions always use real inputs.
+const boardWorkSchema = toolInputSchema(boardWorkInput);
+const canvasSchemas = new Map([
+  [
+    "begin_entity_work",
+    {
+      description:
+        "Claim exact board objects and read fresh content before editing. Release claims with end_entity_work.",
+      inputSchema: boardWorkSchema,
+    },
+  ],
+  [
+    "end_entity_work",
+    {
+      description: "Release finished board objects.",
+      inputSchema: boardWorkSchema,
+    },
+  ],
+  [
+    "get_object_link",
+    {
+      description: "Format a Markdown link using exact IDs.",
+      inputSchema: toolInputSchema(
+        objectLinkInput.extend({ target: agentCanvasLinkInputSchema }),
+      ),
+    },
+  ],
+  [
+    "open_object",
+    {
+      description:
+        "Reveal the requested canvas or object in the initiating browser.",
+      inputSchema: toolInputSchema(
+        navigateInput.extend({ target: agentCanvasLinkInputSchema }),
+      ),
+    },
+  ],
+]);
+export function boardToolDetails(available: typeof miracleTools) {
+  return available.map((t) => {
+    const details = canvasSchemas.get(t.name);
+    return details
+      ? {
+          ...t,
+          ...details,
+          description:
+            details.description +
+            " To see other target types search all:" +
+            t.name +
+            ".",
+        }
+      : t;
+  });
+}
+
 export async function callMiracleTool(
   manager: AgentManager,
   active: ActiveAgent,
@@ -495,9 +637,11 @@ export async function callMiracleTool(
       if (name === "permission_prompt")
         return executeMiracleTool(manager, active, name, input);
       manager.store.work.assertActor();
-      const tool = miracleTools.some((entry) => entry.name === name)
-        ? name
-        : "unknown_tool";
+      const tool =
+        name === "search_tools" ||
+        miracleTools.some((entry) => entry.name === name)
+          ? name
+          : "unknown_tool";
       const details = {
         id: randomUUID(),
         source: "miracle",
@@ -522,8 +666,7 @@ export async function callMiracleTool(
           { ...details, ...extra },
         );
       const stillOwned = () =>
-        (manager.active === active ||
-          (active.worker && manager.active?.turn.id === active.turn.id)) &&
+        manager.owns(active) &&
         !active.ending &&
         ["running", "waiting"].includes(
           manager.store.turn(active.turn.id).status,
@@ -533,6 +676,11 @@ export async function callMiracleTool(
       try {
         const result = await executeMiracleTool(manager, active, name, input);
         if (stillOwned()) {
+          if (
+            active.worker &&
+            ["board_patch", "board_spatial", "board_table_patch"].includes(name)
+          )
+            active.confirmedEdits = (active.confirmedEdits ?? 0) + 1;
           active.background?.observe(name, input, result, active, manager.services);
           write({
             phase: "completed",
@@ -583,6 +731,81 @@ async function executeMiracleTool(
         .parse(args).response
     : undefined;
   switch (name) {
+    case "search_tools": {
+      const available = manager.availableTools(active);
+      const {
+        boardId,
+        editorDocumentId,
+        jupyterNotebook,
+        jupyterNotebooks,
+        filePaths,
+      } = active.turn.context;
+      const boardFocus =
+        !active.worker &&
+        boardId &&
+        !editorDocumentId &&
+        !jupyterNotebook &&
+        !jupyterNotebooks?.length &&
+        !filePaths?.length;
+      const all = typeof args.query === "string" && /^all:/i.test(args.query);
+      result = searchTools(
+        boardFocus && !all ? boardToolDetails(available) : available,
+        args,
+        !!active.worker,
+      );
+      break;
+    }
+    case "inspect_board_view": {
+      const { id, nodeIds, messageId } = inspectBoardInput.parse(args);
+      const board = ops.board(id);
+      const available = new Set(board.document.nodes.map((node) => node.id));
+      if (nodeIds.some((nodeId) => !available.has(nodeId)))
+        throw problem(404, "Блок не найден на доске.", "BOARD_NODE_NOT_FOUND");
+      const viewId = manager.browserViewForMessage(active, messageId);
+      result = await manager.windows.inspect(
+        viewId,
+        id,
+        nodeIds,
+        active.turn.id,
+        () => manager.isActive(active),
+      );
+      break;
+    }
+    case "search_project": {
+      const search = projectSearch.parse(args);
+      const controller = new AbortController();
+      const controllers = (active.toolControllers ??= new Set());
+      controllers.add(controller);
+      try {
+        const { groups, incomplete } = await searchWorkspace(
+          store,
+          search.query,
+          controller.signal,
+        );
+        const selected = groups.filter(
+          (g) => !search.group || g.type === search.group,
+        );
+        const hits = selected
+          .flatMap((g) => g.items)
+          .sort((a, b) => (b.relevance ?? 0) - (a.relevance ?? 0));
+        const items = hits.map(
+          ({ group, title, snippet, target: { match, ...target } }) => ({
+            group,
+            name: title.slice(0, 200),
+            snippet: snippet?.text.slice(0, 300),
+            target,
+          }),
+        );
+        result = {
+          page: listPage(items, search),
+          incomplete:
+            incomplete || selected.some((g) => g.total > g.items.length),
+        };
+      } finally {
+        controllers.delete(controller);
+      }
+      break;
+    }
     case "get_object_link": {
       const { target, label } = objectLinkInput.parse(args);
       const link = "connectionId" in target
@@ -653,6 +876,31 @@ async function executeMiracleTool(
     case "list_open_windows":
       result = listPage(await manager.windows.list(manager.browserViewForMessage(active, args.messageId), () => manager.isActive(active)), args);
       break;
+    case "open_object":
+    case "show_panel": {
+      const parsed =
+        name === "open_object"
+          ? navigateInput.parse(args)
+          : panelInput.parse(args);
+      const viewId = manager.browserViewForMessage(active, parsed.messageId);
+      const allowed = () =>
+        manager.isActive(active) &&
+        !manager.hasActiveWalkthrough(viewId, active.turn.chatId);
+      if (!allowed())
+        throw problem(
+          409,
+          "Сначала завершите текущий показ.",
+          "WALKTHROUGH_ACTIVE",
+        );
+      result = await manager.windows.navigate(
+        viewId,
+        "panel" in parsed
+          ? { kind: "panel", target: parsed.panel, turnId: active.turn.id }
+          : { kind: "open", target: parsed.target, turnId: active.turn.id },
+        allowed,
+      );
+      break;
+    }
     case "focus_window": {
       const { messageId, ...target } = focusInput.parse(args);
       const viewId = manager.browserViewForMessage(active, messageId);
@@ -762,9 +1010,22 @@ async function executeMiracleTool(
       }
       break;
     }
-    case "cancel_query":
-      result = queryReceipt(active, services.cancel(key()));
+    case "cancel_query": {
+      const runId = key();
+      if (
+        store.db.query(
+          "SELECT 1 FROM agent_query_runs a JOIN agent_turns t ON t.id=a.turn_id WHERE a.run_id=?1 AND a.chat_id<>?2 AND t.status IN ('running','waiting')",
+          [runId, active.turn.chatId],
+        ).rowCount
+      )
+        throw problem(
+          409,
+          "Запрос выполняется в другом чате",
+          "AGENT_QUERY_BUSY",
+        );
+      result = queryReceipt(active, services.cancel(runId));
       break;
+    }
     case "read_result":
       result = await readResultPage(services, args);
       break;
@@ -815,6 +1076,9 @@ async function executeMiracleTool(
     case "board_spatial":
       result = applyBoardSpatial(ops, args);
       break;
+    case "delegate_review":
+      result = manager.startReview(active, args);
+      break;
     case "delegate_board_task":
       result = await manager.startBoardTask(active, args);
       break;
@@ -840,6 +1104,21 @@ async function executeMiracleTool(
         : board;
       break;
     }
+    case "table_guide":
+      result = tables.read(args);
+      break;
+    case "add_board_image":
+      result = await addBoardImage(ops, args);
+      break;
+    case "board_table_patch":
+      result = await patchBoardTable(ops, services, args);
+      break;
+    case "copy_board_items":
+      result = await copyBoardItems(ops, args);
+      break;
+    case "preview_board_table":
+      result = await previewBoardTable(ops, services, args);
+      break;
     case "presentation_guide":
       result = slideGuide.read(args);
       break;

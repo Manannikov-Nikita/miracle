@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import { createToolNode } from "../src/client/board/canvas-tools";
 import { nativeBoardClipboardTarget } from "../src/client/board/clipboard";
 import { boardDocumentSchema } from "../src/shared/board-schema";
-import { nextBoardTableTitle } from "../src/shared/board-card-heading";
 import { createEmptyVisualTable } from "../src/shared/visual-table";
 import type { ResultSet } from "../src/shared/types";
 import { buildTable, createTableSpec } from "../src/shared/tableModel";
@@ -112,7 +111,7 @@ describe("editable table board contract", () => {
       name: "Стоимость",
       width: 1200,
     });
-    expect(updated.columns[1].formula).toContain("Стоимость");
+    expect(updated.columns[1].formula).toBe('"Стоимость" * 2');
     expect(updated.sort).toEqual({ columnId: "double", direction: "desc" });
     const stored = storedVisualTableLayout(updated, changed);
     expect(tableSpecSchema.safeParse(stored).success).toBe(true);
@@ -141,18 +140,20 @@ describe("editable table board contract", () => {
     const b = createToolNode(
       { kind: "table" },
       { x: 400, y: 300 },
-      { id: "b", tableTitle: nextBoardTableTitle([a]) },
+      { id: "b" },
     )!;
     expect(a.data.kind).toBe("table");
-    expect(a.data.title).toBe("Таблица 1");
-    expect(b.data.title).toBe("Таблица 2");
-    expect(
-      createToolNode(
-        { kind: "table" },
-        { x: 400, y: 300 },
-        { id: "slide-table", slideId: "slide" },
-      )?.data.title,
-    ).toBe("Таблица");
+    expect(a.data.title).toBe("");
+    expect(a.height).toBe(189);
+    expect(b.data.title).toBe("");
+    const slideTable = createToolNode(
+      { kind: "table" },
+      { x: 400, y: 300 },
+      { id: "slide-table", slideId: "slide" },
+    );
+    expect(slideTable.data.title).toBe("");
+    expect(slideTable.height).toBe(187);
+    expect(slideTable.position.y + slideTable.height / 2).toBe(300);
     expect(a.position.x + a.width! / 2).toBe(400);
     expect(a.position.y + a.height! / 2).toBe(300);
     expect(a.data.visualTable?.rows?.length).toBeGreaterThan(0);

@@ -17,6 +17,10 @@ import {
 
 const run = promisify(execFile);
 const repo = resolve(fileURLToPath(new URL("../", import.meta.url)));
+// Only descendants of this checkout are served. Its ancestors may themselves
+// contain .local/worktrees, and checkout names can contain glob metacharacters.
+const checkoutGlob = repo.replace(/[\\*?{}[\]()!+@]/g, "\\$&");
+const localFiles = checkoutGlob + "/**/.local/**";
 const root = join(repo, ".local", "test-stand");
 const stateFile = join(root, "running.json");
 const { values, positionals } = parseArgs({
@@ -146,19 +150,21 @@ async function start() {
       port: webPort,
       strictPort: true,
       fs: {
+        allow: [repo],
         deny: [
           ".env",
           ".env.*",
           "*.{crt,pem}",
+          "**/.git",
           "**/.git/**",
-          "**/.local/**",
+          localFiles,
           "**/.miracle/**",
           "**/.codegraph/**",
         ],
       },
-      watch: { ignored: ["**/.local/**", "**/.codegraph/**"] },
+      watch: { ignored: [localFiles, "**/.codegraph/**"] },
       proxy: {
-        "/api": { target, changeOrigin: false },
+        "/api": { target, changeOrigin: false, ws: true },
         "/agent": { target, changeOrigin: false },
       },
     },

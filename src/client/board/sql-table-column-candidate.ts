@@ -5,6 +5,7 @@ import {
   type VisualTableSpec,
 } from "../../shared/visual-table";
 import {
+  normalizeVisualFormulaQuotes,
   parseVisualTableFormula,
   renameVisualFormulaReferences,
 } from "../../shared/visual-table-formula";
@@ -17,7 +18,7 @@ export function prepareSqlTableColumnCandidate(
   const { id, name } = draft;
   const existing = spec.columns.find((item) => item.id === id);
   const renamed = existing ? renameVisualTableColumn(spec, id, name) : spec;
-  const draftFormula = draft.formula?.trim() ?? "";
+  const draftFormula = normalizeVisualFormulaQuotes(draft.formula?.trim() ?? "");
   const formula = existing?.sourceColumnId
     ? renamed.columns.find((item) => item.id === id)?.formula
     : existing

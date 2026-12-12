@@ -4,7 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import SettingsDialog from "../src/client/components/SettingsDialog";
+import { initializeAppearance } from "../src/client/appearance";
 import { readAutosaveInterval } from "../src/client/autosave-preferences";
+import {
+  SQL_FORMAT_STORAGE_KEY,
+  sqlFormatStorageKey,
+} from "../src/client/sql-format-preferences";
 import { SAVED_COLORS_STORAGE_KEY } from "../src/client/colors/saved-colors";
 import {
   SQL_RELATION_COLORS_STORAGE_KEY,
@@ -107,6 +112,51 @@ describe("saved color settings", () => {
       }),
     );
   }
+  it("applies the selected appearance to the document and remembers it after reopening settings", async () => {
+    await render();
+    await click("Оформление");
+    const option = (name: string) => document.querySelector<HTMLInputElement>(
+      `[role="tabpanel"]:not([hidden]) input[type="radio"][value="${name}"]`,
+    )!;
+    expect(option("miracle").checked).toBe(true);
+    await act(async () => option("material-light").click());
+    expect(document.documentElement.dataset.appearance).toBe("material-light");
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(localStorage.getItem("miracle.appearance")).toBe("material-light");
+    await click("Закрыть");
+    await click("Открыть настройки");
+    expect(option("material-light").checked).toBe(true);
+    await act(async () => option("material-dark").click());
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(document.documentElement.dataset.appearance).toBe("material-dark");
+  });
+  it("restores the saved theme on startup and follows changes and resets from another tab", async () => {
+    localStorage.setItem("miracle.appearance", "material-light");
+    const cleanup = initializeAppearance();
+    try {
+      expect(document.documentElement.dataset.theme).toBe("light");
+      await render();
+      await click("Оформление");
+      const checked = () => document.querySelector<HTMLInputElement>(
+        '[role="tabpanel"]:not([hidden]) input[type="radio"]:checked',
+      )?.value;
+      expect(checked()).toBe("material-light");
+      await act(async () => {
+        localStorage.setItem("miracle.appearance", "material-dark");
+        window.dispatchEvent(new StorageEvent("storage", { key: "miracle.appearance", storageArea: localStorage }));
+      });
+      expect(checked()).toBe("material-dark");
+      expect(document.documentElement.dataset.theme).toBe("dark");
+      await act(async () => {
+        localStorage.clear();
+        window.dispatchEvent(new StorageEvent("storage", { key: null, storageArea: localStorage }));
+      });
+      expect(checked()).toBe("miracle");
+      expect(document.documentElement.dataset.appearance).toBe("miracle");
+    } finally {
+      cleanup();
+    }
+  });
   it("sets each autosave interval independently and follows changes from another browser tab", async () => {
     await render();
     await click("Автосохранение");
@@ -179,6 +229,110 @@ describe("saved color settings", () => {
     expect(fields[0].disabled).toBe(true);
     await act(async () => saving.resolve(next));
     expect(panel.textContent).toContain("Настройки сетки сохранены");
+  });
+  it("previews saved SQL formatting, follows other windows and resets only formatting", async () => {
+    localStorage.setItem(SQL_FORMAT_STORAGE_KEY, "broken");
+    localStorage.setItem(SQL_RELATION_COLORS_STORAGE_KEY, "false");
+    await render();
+    await click("Форматирование SQL");
+    const preview = () => element("Предпросмотр SQL").querySelector("code")!.textContent;
+    const original = preview();
+    expect(original).toContain("SELECT\n    region      AS area,");
+    expect(original).toContain("{{date}}");
+    const toggle = document.querySelector<HTMLInputElement>(".sql-format-align input")!;
+    await act(async () => toggle.click());
+    expect(preview()).toContain("    region AS area,");
+    expect(JSON.parse(localStorage.getItem(SQL_FORMAT_STORAGE_KEY)!)).toMatchObject({ alignAliases: false });
+    await click("Закрыть");
+    await click("Открыть настройки");
+    expect(preview()).toContain("    region AS area,");
+    await act(async () => {
+      localStorage.setItem(SQL_FORMAT_STORAGE_KEY, JSON.stringify({
+        keywordCase: "lower", indent: 2, linesBetweenQueries: -1,
+      }));
+      window.dispatchEvent(new StorageEvent("storage", { key: SQL_FORMAT_STORAGE_KEY }));
+    });
+    expect(preview()).toContain("select\n  region      as area,");
+    expect(preview()).toContain(";\n\n\nselect");
+    await click("Сбросить");
+    expect(preview()).toBe(original);
+    expect(localStorage.getItem(SQL_FORMAT_STORAGE_KEY)).toBeNull();
+    expect(localStorage.getItem(SQL_RELATION_COLORS_STORAGE_KEY)).toBe("false");
+  });
+  it("inherits shared SQL settings live while keeping edited fields local to one dialect", async () => {
+    localStorage.setItem(SQL_FORMAT_STORAGE_KEY, JSON.stringify({ indent: 2, keywordCase: "lower" }));
+    await render();
+    await click("Форматирование SQL");
+    const preview = () => element("Предпросмотр SQL").querySelector("code")!.textContent;
+    expect(button("Общие").getAttribute("aria-pressed")).toBe("true");
+    for (const dialect of ["ClickHouse", "DuckDB", "Trino"]) {
+      await click(dialect);
+      expect(preview()).toContain("select\n  region      as area,");
+    }
+    const toggle = document.querySelector<HTMLInputElement>(".sql-format-align input")!;
+    await act(async () => toggle.click());
+    expect(preview()).toContain("select\n  region as area,");
+    await click("Общие");
+    expect(preview()).toContain("select\n  region      as area,");
+    await click("Trino");
+    await act(async () => {
+      localStorage.setItem(SQL_FORMAT_STORAGE_KEY, JSON.stringify({ indent: 4, keywordCase: "upper" }));
+      window.dispatchEvent(new StorageEvent("storage", { key: SQL_FORMAT_STORAGE_KEY }));
+    });
+    expect(preview()).toContain("SELECT\n    region AS area,");
+    await click("Закрыть");
+    await click("Открыть настройки");
+    await click("Trino");
+    expect(preview()).toContain("SELECT\n    region AS area,");
+    await click("DuckDB");
+    expect(preview()).toContain("SELECT\n    region      AS area,");
+  });
+  it("resets one SQL override or an entire dialect without changing other dialects", async () => {
+    localStorage.setItem(SQL_FORMAT_STORAGE_KEY, JSON.stringify({ indent: 2 }));
+    localStorage.setItem(sqlFormatStorageKey("clickhouse"), JSON.stringify({ keywordCase: "lower" }));
+    await render();
+    await click("Форматирование SQL");
+    await click("Trino");
+    const preview = () => element("Предпросмотр SQL").querySelector("code")!.textContent;
+    const key = sqlFormatStorageKey("trino");
+    await act(async () => {
+      localStorage.setItem(key, JSON.stringify({ indent: 8, alignAliases: false, linesBetweenQueries: -1 }));
+      window.dispatchEvent(new StorageEvent("storage", { key }));
+    });
+    expect(preview()).toContain("SELECT\n        region AS area,");
+    expect(preview()).toContain(";\n\n\nSELECT");
+    await click("Вернуть общее значение: Отступ");
+    expect(preview()).toContain("SELECT\n  region AS area,");
+    await click("Сбросить");
+    expect(preview()).toContain("SELECT\n  region      AS area,");
+    await click("ClickHouse");
+    expect(preview()).toContain("select\n  region      as area,");
+    await click("Общие");
+    expect(preview()).toContain("SELECT\n  region      AS area,");
+  });
+  it("inherits CTE style and allows automatic wrapping to override a shared margin", async () => {
+    localStorage.setItem(SQL_FORMAT_STORAGE_KEY, JSON.stringify({
+      maxLineLength: 30, cteParentheses: "newLine",
+    }));
+    await render();
+    await click("Форматирование SQL");
+    const preview = () => element("Предпросмотр SQL").querySelector("code")!.textContent;
+    await click("DuckDB");
+    expect(preview()).toContain("sales_data AS\n    (SELECT");
+    expect(preview()).toMatch(/price \* qty \+ tax\n +AS amount/);
+    const width = document.querySelector<HTMLInputElement>(".sql-format-width input")!;
+    expect(width.value).toBe("30");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(width, "");
+      width.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(preview()).toContain("price * qty + tax AS amount");
+    await click("Trino");
+    expect(preview()).toMatch(/price \* qty \+ tax\n +AS amount/);
+    await click("DuckDB");
+    expect(preview()).toContain("price * qty + tax AS amount");
+    await click("Вернуть общее значение: Длина строки");
+    expect(preview()).toMatch(/price \* qty \+ tax\n +AS amount/);
   });
   it("enables SQL relation colors by default and preserves explicit choices", async () => {
     await render();

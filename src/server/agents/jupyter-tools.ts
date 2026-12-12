@@ -1,7 +1,17 @@
 import { z } from "zod";
-import { toolAnnotations, toolInputSchema, type ToolAccess } from "./tool-schema.js";
-import { jupyterActionSchemas, notebookCellSelector } from "../jupyter-agent.js";
+import { formatAgentObjectLink } from "../../shared/agent-object-link.js";
+import {
+  toolAnnotations,
+  toolInputSchema,
+  type ToolAccess,
+} from "./tool-schema.js";
+import {
+  jupyterActionSchemas,
+  notebookCellSelector,
+} from "../jupyter-agent.js";
+import { JUPYTER_MAX_BYTES } from "../jupyter-ssh.js";
 import { pinNotebookOutput } from "../jupyter-pin.js";
+import { problem } from "../project-store.js";
 import type { ActiveAgent, AgentManager } from "./manager.js";
 
 const entries = [
@@ -48,6 +58,24 @@ const entries = [
     "destructive",
   ],
   [
+    "jupyter_append_cells",
+    "append",
+    "Append up to 64 ordered Markdown and Python cells in one save, without executing. Claim the notebook first. Pass the current lastModified as expectedLastModified. Returns cell IDs and indices, not sources.",
+    "write",
+  ],
+  [
+    "jupyter_export_result",
+    "export_result",
+    "With authorization, copy a completed SQL snapshot to a new JSON file beside an existing remote notebook (path). Up to 8 MiB / 100000 rows. Returns Python loader, no rows or SQL text. Use snapshot['columns'] and snapshot['rows']. Never bypass denied transfers.",
+    "write",
+  ],
+  [
+    "jupyter_run_notebook",
+    "run_notebook",
+    "Run all nonempty saved code cells in order on one chat kernel. This reuses state. For a clean run on an existing kernel call jupyter_restart_kernel first. Claim the notebook first. Pass latest lastModified as expectedLastModified. Stops on error and saves each output. Poll queued/running via jupyter_execution_status with the same mutationId and waitMs=10000. Terminal receipt previews last 8 executed cells, inspect others via jupyter_read_notebook. Later outputs after an error are stale.",
+    "destructive",
+  ],
+  [
     "jupyter_run_cell",
     "run",
     "Run one saved Python cell on the chat kernel and save its outputs. If queued or running after five seconds, continue with jupyter_execution_status until the terminal receipt. Same-cell runs queue across users and agents. For a standalone run release your cell edit lock. Pass the lastModified from your latest read or write receipt as expectedLastModified. For research that depends on outputs across steps, claim the whole notebook before starting. On a stale revision read the cell again. Reuse mutationId only for identical retries.",
@@ -90,6 +118,7 @@ const pin = z.strictObject({
   path: z.string().min(1).max(4096),
   expectedLastModified: z.string().min(1).max(128),
   ...notebookCellSelector,
+  includeSource: z.boolean().optional(),
   boardId: z.uuid(),
   baseRevision: z.int().nonnegative(),
   mutationId: z.uuid(),
@@ -128,7 +157,7 @@ export const jupyterTools = [
   ),
   tool(
     "jupyter_pin_output",
-    "Copy one saved notebook cell's outputs to a board at (x,y). Run the cell first if the snapshot must reflect edited code. Pass the current notebook timestamp and board revision. Tables become native editable board tables. Mixed output returns nodeIds in display order; mutationId identifies the first card.",
+    "Pin saved outputs at (x,y) with current notebook lastModified and board revision. Run edited code first. Tables become native board tables, includeSource adds a source subtitle. Returns sourceLink for Markdown and node IDs in display order. mutationId is the first card ID.",
     pin,
     "write",
   ),
@@ -136,6 +165,77 @@ export const jupyterTools = [
 
 export function isJupyterTool(name: string) {
   return jupyterTools.some((entry) => entry.name === name);
+}
+
+async function loadSnapshot(
+  manager: AgentManager,
+  active: ActiveAgent,
+  input: z.infer<typeof jupyterActionSchemas.export_result>,
+  host: string,
+  signal: AbortSignal,
+) {
+  const { connectionId, path, resultSetId } = input;
+  const snapshot = await manager.services.result(resultSetId);
+  signal.throwIfAborted();
+  const { rowCount, byteCount, createdAt, partial } = snapshot;
+  if (partial !== false)
+    throw problem(
+      409,
+      "Полнота снимка не подтверждена. Дождитесь завершения SQL-запроса.",
+    );
+  const limit = JUPYTER_MAX_BYTES / 2;
+  const tooLarge = () =>
+    problem(
+      413,
+      "Снимок SQL превышает 8 МиБ или 100 000 строк. Сначала сократите выборку.",
+    );
+  if (byteCount > limit || rowCount > 100_000) throw tooLarge();
+  const decision = await manager.requestPermission(active, {
+    tool_name: `передачу снимка SQL (${rowCount} строк) на сервер Jupyter ${host}`,
+    input: { resultSetId, connectionId, path, rowCount, byteCount },
+  });
+  if (
+    !decision ||
+    typeof decision !== "object" ||
+    !("behavior" in decision) ||
+    decision.behavior !== "allow"
+  )
+    throw problem(403, "Передача снимка SQL в Jupyter не разрешена.");
+  signal.throwIfAborted();
+  manager.store.work.assertActor();
+  // Only the selected frozen rows and their schema travel to Jupyter. In
+  // particular, QuerySource may contain sensitive SQL literals and stays local.
+  const header = JSON.stringify({
+    resultSetId,
+    createdAt,
+    rowCount,
+    partial,
+    columns: snapshot.columns.map((column) => column.name),
+    types: snapshot.columns.map((column) => column.type),
+  });
+  const parts = [header.slice(0, -1) + ',"rows":['];
+  let bytes = Buffer.byteLength(parts[0]) + 2;
+  if (bytes > limit) throw tooLarge();
+  for (let offset = 0; offset < rowCount;) {
+    signal.throwIfAborted();
+    const count = Math.min(500, rowCount - offset);
+    const rows = await manager.services.rows(resultSetId, offset, count);
+    if (
+      !rows.length ||
+      rows.length > count ||
+      rows.some(
+        (row) => !Array.isArray(row) || row.length !== snapshot.columns.length,
+      )
+    )
+      throw problem(409, "Сохранённые строки снимка недоступны.");
+    const part = (offset ? "," : "") + JSON.stringify(rows).slice(1, -1);
+    bytes += Buffer.byteLength(part);
+    if (bytes > limit) throw tooLarge();
+    parts.push(part);
+    offset += rows.length;
+  }
+  parts.push("]}");
+  return { content: parts.join(""), rowCount, partial };
 }
 
 export async function callJupyterTool(
@@ -154,7 +254,8 @@ export async function callJupyterTool(
       service.agentAction(active.turn.chatId, input, controller.signal);
     if (name === "jupyter_pin_output") {
       const input = pin.parse(args);
-      const { connectionId, path, expectedLastModified, cellId, cellIndex } = input;
+      const { connectionId, path, expectedLastModified, cellId, cellIndex } =
+        input;
       const model = await call({
         action: "output",
         connectionId,
@@ -164,17 +265,60 @@ export async function callJupyterTool(
         cellId,
       });
       manager.store.work.assertActor();
-      const selected = z.object({ cellIndex: z.int().nonnegative() }).parse(model);
-      return pinNotebookOutput(manager.store, manager.operations, model, {
-        ...input, cellIndex: cellIndex ?? selected.cellIndex,
+      const selected = z
+        .object({ cellIndex: z.int().nonnegative(), cellId: z.string() })
+        .parse(model);
+      const sourceLink = formatAgentObjectLink({
+        kind: "notebook",
+        connectionId,
+        path,
+        cellId: selected.cellId,
+        profileScope: service.profileScopeForConnection(connectionId),
       });
+      const pinned = pinNotebookOutput(
+        manager.store,
+        manager.operations,
+        model,
+        {
+          ...input,
+          cellIndex: cellIndex ?? selected.cellIndex,
+        },
+      );
+      return {
+        ...pinned,
+        sourceLink,
+        source: {
+          connectionId,
+          path,
+          ...selected,
+          lastModified: expectedLastModified,
+        },
+      };
     }
     const entry = entries.find(([toolName]) => toolName === name);
     if (!entry) throw new Error("Unknown Jupyter tool");
     const action = entry[1];
+    if (action === "export_result") {
+      const input = jupyterActionSchemas.export_result.parse({
+        ...args,
+        action,
+      });
+      return await service.agentAction(
+        active.turn.chatId,
+        input,
+        controller.signal,
+        (host) => loadSnapshot(manager, active, input, host, controller.signal),
+      );
+    }
     const value = await call({ ...args, action });
-    executionPending = action === "run" && Boolean(value && typeof value === "object" &&
-      "status" in value && (value.status === "running" || value.status === "queued"));
+    executionPending =
+      (action === "run" || action === "run_notebook") &&
+      Boolean(
+        value &&
+        typeof value === "object" &&
+        "status" in value &&
+        (value.status === "running" || value.status === "queued"),
+      );
     return value;
   } finally {
     // A pending cell keeps using the start call's signal after its MCP receipt.

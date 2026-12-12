@@ -1,6 +1,5 @@
 import { useMemo, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
-import { BOARD_CARD_HEADING_SIZES } from "../../shared/board-card-heading";
 import {
   createToolNode,
   type CanvasPoint,
@@ -11,6 +10,7 @@ import TextBlockContent from "./TextBlockContent";
 import StickyNoteEditor from "./StickyNoteEditor";
 import MarkdownEditor from "./MarkdownEditor";
 import { presentationColors } from "./presentation-colors";
+import { boardTableGridDimensions } from "./table-content-size";
 import "./canvas-tool-preview.css";
 
 const ignoreChange = () => {};
@@ -21,14 +21,12 @@ export default function CanvasToolPreview({
   zoom,
   presentation = false,
   background = "#ffffff",
-  tableTitle,
 }: {
   tool: CanvasTool;
   point: CanvasPoint;
   zoom: number;
   presentation?: boolean;
   background?: string;
-  tableTitle?: string;
 }) {
   const colors = presentation ? presentationColors(background) : undefined;
   const node = useMemo(
@@ -40,10 +38,9 @@ export default function CanvasToolPreview({
           id: "canvas-tool-preview",
           slideId: presentation ? "preview" : undefined,
           textColor: colors?.text,
-          tableTitle,
         },
       ),
-    [tool, colors?.text, tableTitle, presentation],
+    [tool, colors?.text, presentation],
   );
   const scale = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
   const style = {
@@ -70,6 +67,8 @@ export default function CanvasToolPreview({
       inert
     >
       <article
+        data-board-table-card={(!presentation && tool.kind === "table") || undefined}
+        data-captionless-table={(!presentation && tool.kind === "table") || undefined}
         style={
           node.data.kind === "frame"
             ? { backgroundColor: node.data.frame?.background }
@@ -77,20 +76,6 @@ export default function CanvasToolPreview({
         }
         className={`board-artifact board-artifact-${node.data.kind}${presentation ? " presentation-artifact" : ""}`}
       >
-        {!presentation && tool.kind === "table" && (
-          <header
-            className="board-node-header board-card-heading"
-            style={
-              {
-                "--card-title-size": `${BOARD_CARD_HEADING_SIZES.title}px`,
-              } as CSSProperties
-            }
-          >
-            <div className="board-card-captions">
-              <h3>{node.data.title}</h3>
-            </div>
-          </header>
-        )}
         {!presentation &&
           (tool.kind === "note" || tool.kind === "markdown") && (
             <header className="board-node-header">
@@ -101,7 +86,7 @@ export default function CanvasToolPreview({
           {node.data.kind === "table" && (
             <table className="board-table-tool-preview">
               <thead>
-                <tr>
+                <tr style={{ height: boardTableGridDimensions.headerHeight + 1 }}>
                   {node.data.visualTable?.columns.map((column) => (
                     <th key={column.id}>{column.name}</th>
                   ))}
@@ -109,7 +94,7 @@ export default function CanvasToolPreview({
               </thead>
               <tbody>
                 {node.data.visualTable?.rows?.map((row) => (
-                  <tr key={row.id}>
+                  <tr key={row.id} style={{ height: boardTableGridDimensions.rowHeight }}>
                     {node.data.visualTable?.columns.map((column) => (
                       <td key={column.id}>—</td>
                     ))}

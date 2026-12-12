@@ -235,3 +235,36 @@ describe("conditional chart marks", () => {
     ).toBe(false);
   });
 });
+
+it("applies calendar-day paint and labels across timestamps, independently of other position rules", () => {
+  const saved = chartSpecSchema.parse({
+    kind: "line",
+    x: "x",
+    y: ["v"],
+    legend: false,
+    showLabels: false,
+    markRules: [
+      { when: { field: "position", op: "last" }, style: { showLabel: true } },
+      {
+        when: { field: "date", op: "eq", value: "2026-03-01" },
+        style: { color: "#123456", showLabel: true },
+      },
+    ],
+  });
+  const [series] = chartSeries(
+    columns,
+    [
+      ["2026-02-28T23:59:59Z", 5],
+      ["2026-03-01T10:00:00Z", 7],
+      ["2026-03-02T00:10:00+02:00", 8],
+      ["2026-03-02", 9],
+    ],
+    saved,
+  );
+  expect(series.pointStyles?.[0]).toBeUndefined();
+  expect(series.pointStyles?.slice(1)).toEqual([
+    { color: "#123456", showLabel: true },
+    { color: "#123456", showLabel: true },
+    { showLabel: true },
+  ]);
+});

@@ -192,7 +192,7 @@ it("tags chat snapshots with the durable cursor while preserving their JSON shap
   expect(state.headers["x-miracle-event-cursor"]).toBe(cursor);
   expect(list.json()).toEqual([chat]);
   expect(history.json()).toEqual({ chat, messages: [], turns: [] });
-  expect(state.json()).toEqual({ activeTurn: null });
+  expect(state.json()).toEqual({ activeTurn: null, activeTurns: [] });
 });
 
 it("encrypts launch commands at rest and keeps chat provider fixed", async () => {
@@ -491,7 +491,7 @@ it.each([false, true])(
     ).toEqual(conversation.messages);
   },
 );
-it("enforces one active turn, supports native approvals and cancels owned work", async () => {
+it("enforces one active turn per chat and cancels only the selected chat", async () => {
   const s = await open();
   const p = (
     await s.request("POST", "/api/agent-profiles", {
@@ -523,16 +523,38 @@ it("enforces one active turn, supports native approvals and cancels owned work",
   expect(
     waiting.messages.find((m: any) => m.role === "approval").details.approvalId,
   ).toBeTruthy();
+  const other = (await s.request("POST", "/api/chats", { profileId: p.id })).json();
+  const second = await s.request("POST", `/api/chats/${other.id}/messages`, {
+    content: "Independent task",
+    clientRequestId: randomUUID(),
+    context: {},
+  });
+  expect(second.statusCode, second.body).toBe(202);
+  expect((await s.request("GET", "/api/agent-state")).json()).toMatchObject({
+    activeTurn: { id: sent.json().id },
+    activeTurns: [
+      { id: sent.json().id, chatId: c.id, status: "waiting" },
+      { id: second.json().id, chatId: other.id },
+    ],
+  });
   expect(
     (await s.request("POST", `/api/agent-turns/${sent.json().id}/cancel`, {}))
       .statusCode,
   ).toBe(200);
   expect(
-    (await s.request("GET", "/api/agent-state")).json().activeTurn,
-  ).toBeNull();
+    (await s.request("GET", "/api/agent-state")).json(),
+  ).toMatchObject({
+    activeTurn: { id: second.json().id },
+    activeTurns: [{ id: second.json().id }],
+  });
   expect(
     (await s.request("GET", `/api/chats/${c.id}`)).json().turns[0].status,
   ).toBe("cancelled");
+  await s.request("POST", `/api/agent-turns/${second.json().id}/cancel`, {});
+  expect((await s.request("GET", "/api/agent-state")).json()).toEqual({
+    activeTurn: null,
+    activeTurns: [],
+  });
 });
 
 it("guards query and board deletion against newer revisions and deduplicates retries", async () => {
@@ -633,7 +655,7 @@ it("publishes approval resolution before a later prompt and persists cancellatio
   ).toBe(true);
 });
 
-it("marks an unfinished persisted turn interrupted on restart without replay", async () => {
+it("marks all running and waiting chats interrupted on restart without replay", async () => {
   const s = await open();
   const profile = (
     await s.request("POST", "/api/agent-profiles", {
@@ -642,30 +664,33 @@ it("marks an unfinished persisted turn interrupted on restart without replay", a
       command: fixtureCommand("claude", "normal"),
     })
   ).json();
-  const chat = (
-    await s.request("POST", "/api/chats", { profileId: profile.id })
-  ).json();
-  const turnId = randomUUID();
-  (s.app as any).miracle.db.query(
-    "INSERT INTO agent_turns(id,chat_id,request_id,status,context_json,created_at) VALUES(?1,?2,?3,'running','{}',?4)",
-    [turnId, chat.id, randomUUID(), new Date().toISOString()],
-  );
+  const turns = [];
+  for (const status of ["running", "waiting"]) {
+    const chat = (
+      await s.request("POST", "/api/chats", { profileId: profile.id })
+    ).json();
+    const turnId = randomUUID();
+    (s.app as any).miracle.db.query(
+      "INSERT INTO agent_turns(id,chat_id,request_id,status,context_json,created_at) VALUES(?1,?2,?3,?4,'{}',?5)",
+      [turnId, chat.id, randomUUID(), status, new Date().toISOString()],
+    );
+    turns.push({ id: turnId, chatId: chat.id });
+  }
   await s.app.close();
   const next = await open(s.root);
-  const conversation = (
-    await next.request("GET", `/api/chats/${chat.id}`)
-  ).json();
-  expect(conversation.turns).toHaveLength(1);
-  expect(conversation.turns[0]).toMatchObject({
-    id: turnId,
-    status: "interrupted",
+  for (const turn of turns) {
+    const conversation = (
+      await next.request("GET", `/api/chats/${turn.chatId}`)
+    ).json();
+    expect(conversation.turns).toMatchObject([{ ...turn, status: "interrupted" }]);
+    expect(
+      conversation.messages.filter((m: any) => m.role === "assistant"),
+    ).toHaveLength(0);
+  }
+  expect((await next.request("GET", "/api/agent-state")).json()).toEqual({
+    activeTurn: null,
+    activeTurns: [],
   });
-  expect(
-    conversation.messages.filter((m: any) => m.role === "assistant"),
-  ).toHaveLength(0);
-  expect(
-    (await next.request("GET", "/api/agent-state")).json().activeTurn,
-  ).toBeNull();
 });
 
 it("requires local profile confirmation after an auto-approved chat project is copied", async () => {

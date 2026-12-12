@@ -8,6 +8,7 @@ import {
   type VisualTableScalar,
   type VisualTableSpec,
 } from "../../shared/visual-table";
+import { normalizeVisualFormulaQuotes } from "../../shared/visual-table-formula";
 import { evaluateVisualTable } from "../api";
 import { prepareSqlTableColumnCandidate } from "./sql-table-column-candidate";
 import { formatSqlTableCell } from "./sql-table-model";
@@ -58,11 +59,13 @@ export default function SqlTableFormulaPreview({
   const formula = column.formula?.trim();
   const active = Boolean(formula && !blocked);
   const existing = spec.columns.find((item) => item.id === column.id);
+  const savedFormula = existing?.formula?.trim();
   const reusablePage =
     active &&
     existing?.name === column.name &&
     existing.type === column.type &&
-    existing.formula?.trim() === formula
+    (savedFormula === formula ||
+      normalizeVisualFormulaQuotes(savedFormula ?? "") === formula)
       ? page
       : undefined;
   const preview = active && last?.draft === draft ? last : undefined;

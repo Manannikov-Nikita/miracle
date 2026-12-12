@@ -33,11 +33,10 @@ export interface CanvasHandle {
   save?(): Promise<void>;
   flush?(): Promise<void>;
   acceptsToolPoint?(point: Point): boolean;
-  toolAppearance?(tool: CanvasTool): {
+  toolAppearance?(): {
     zoom: number;
     presentation: boolean;
     background?: string;
-    tableTitle?: string;
   };
   createTool?(
     tool: CanvasTool,

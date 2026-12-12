@@ -60,6 +60,7 @@ export function tabFields(tab: EditorTab) {
     runId: tab.runId,
     dateRange: tab.dateRange
       ? {
+          alias: tab.dateRange.alias,
           startDate: tab.dateRange.startDate,
           endDate: tab.dateRange.endDate,
           granularity: tab.dateRange.granularity,

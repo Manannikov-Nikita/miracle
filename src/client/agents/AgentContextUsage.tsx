@@ -20,7 +20,7 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  * THE SOFTWARE.
  */
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { CaretUp, Info, X } from "@phosphor-icons/react";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import type { AgentContextSnapshot } from "../../shared/agent-context";
@@ -269,10 +269,12 @@ export default function AgentContextUsage({
   usage,
   chatKey,
   updating = false,
+  openRef,
 }: {
   usage?: AgentContextSnapshot | null;
   chatKey: string;
   updating?: boolean;
+  openRef?: Ref<() => void>;
 }) {
   const [open, setOpen] = useState(false);
   const [bounds, setBounds] = useState<{
@@ -282,6 +284,10 @@ export default function AgentContextUsage({
   }>();
   const container = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  useImperativeHandle(openRef, () => () => {
+    setOpen(true);
+    trigger.current?.focus({ preventScroll: true });
+  }, []);
   const id = useId();
   const data = contextBreakdown(usage);
   const {
@@ -389,6 +395,9 @@ export default function AgentContextUsage({
     // Capture before the parent agent panel's Escape handler, even from its textarea.
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      const owner = container.current?.closest(".agent-panel");
+      if (owner && event.target instanceof Element && event.target.closest(".agent-panel") !== owner)
+        return;
       // The focused or hovered Radix tooltip gets the first Escape.
       if (container.current?.querySelector('[role="tooltip"]')) return;
       event.preventDefault();

@@ -11,10 +11,12 @@ import {
   MagnifyingGlass,
   PlugsConnected,
   Question,
+  Robot,
 } from "@phosphor-icons/react";
 import type { ExplorerKind } from "./Explorer";
 import { Brand, IconButton } from "./UI";
 import { PANES_BY_MODE, type PaneMode } from "../workspace-panes";
+export type RailSection = ExplorerKind | "agents";
 
 export default function WorkspaceRail({
   mode,
@@ -34,11 +36,11 @@ export default function WorkspaceRail({
 }: {
   mode: PaneMode;
   viewMode?: PaneMode | "";
-  explorer: ExplorerKind | null;
+  explorer: RailSection | null;
   connectionCount: number;
   gitControl?: ReactNode;
   onSelectMode: (mode: PaneMode) => void;
-  onToggleExplorer: (kind: ExplorerKind) => void;
+  onToggleExplorer: (kind: RailSection) => void;
   onResetLayout: () => void;
   onSwapColumns?: () => void;
   onOpenChat?: () => void;
@@ -109,7 +111,6 @@ export default function WorkspaceRail({
             )}
             {onOpenChat && (
               <DropdownMenu.Item
-                disabled={PANES_BY_MODE[mode].includes("chat")}
                 onSelect={onOpenChat}
               >
                 <ChatCircle size={16} />
@@ -155,6 +156,11 @@ export default function WorkspaceRail({
               kind: "history",
               icon: <ClockCounterClockwise size={21} />,
               label: "История запросов",
+            },
+            {
+              kind: "agents",
+              icon: <Robot size={21} />,
+              label: "История чатов",
             },
           ] as const
         ).map((item) => (

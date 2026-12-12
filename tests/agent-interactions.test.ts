@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -101,6 +101,179 @@ async function start() {
 }
 const pendingQuestion = () =>
   store.conversation(chatId).messages.find((m) => m.role === "question")!;
+
+function independentProcess() {
+  let finish!: () => void;
+  const process = {
+    completion: new Promise<{ sessionId?: string }>((resolve) => {
+      finish = () => resolve({});
+    }),
+    cancel: vi.fn(async () => finish()),
+    respond: vi.fn(),
+    answerQuestion: vi.fn(),
+    steer: vi.fn(async () => {}),
+  };
+  vi.mocked(startAgentTurn).mockReturnValueOnce(process);
+  return process;
+}
+
+it("isolates simultaneous transcripts, steering, native interactions and cancellation by chat", async () => {
+  const a = independentProcess();
+  const b = independentProcess();
+  manager.updateChat(chatId, { autoApprove: false });
+  const other = store.createChat({ profileId: store.chat(chatId).profileId });
+  const first = manager.start(chatId, input("First task"));
+  const second = manager.start(other.id, input("Second task"));
+  await Promise.resolve();
+  const [[left], [right]] = vi.mocked(startAgentTurn).mock.calls.slice(-2);
+  const auth = (token: string) => manager.authenticate(`Bearer ${token}`);
+  const ownerA = auth(left.mcp.token);
+  const ownerB = auth(right.mcp.token);
+  expect(ownerA.turn.id).toBe(first.id);
+  expect(ownerB.turn.id).toBe(second.id);
+  expect(() => manager.start(chatId, input())).toThrow(
+    expect.objectContaining({ code: "AGENT_BUSY" }),
+  );
+  left.onEvent({ type: "message", text: "First answer" });
+  right.onEvent({ type: "message", text: "Second answer" });
+  for (const options of [left, right])
+    options.onEvent({ type: "approval", id: "native-id", message: "Proceed?" });
+  manager.updateChat(other.id, { autoApprove: true });
+  expect(a.respond).not.toHaveBeenCalled();
+  expect(b.respond).toHaveBeenCalledWith("native-id", "allow");
+  expect(store.turn(first.id).status).toBe("waiting");
+  expect(store.turn(second.id).status).toBe("running");
+  left.onEvent({ type: "question", id: "q", questions: [question] });
+  right.onEvent({ type: "question", id: "q", questions: [question] });
+  manager.answerQuestion(pendingQuestion().details!.question.id, {
+    answers: { q: ["Chart"] },
+  });
+  expect(a.answerQuestion).toHaveBeenCalledWith("q", { q: ["Chart"] });
+  expect(b.answerQuestion).not.toHaveBeenCalled();
+  manager.respond([...ownerA.approvals.keys()][0], "deny");
+  expect(store.turn(first.id).status).toBe("running");
+  expect(store.turn(second.id).status).toBe("waiting");
+  await manager.steer(first.id, input("Only the first task"));
+  expect(a.steer).toHaveBeenCalledTimes(1);
+  expect(b.steer).not.toHaveBeenCalled();
+  const runId = randomUUID();
+  db.query("INSERT INTO query_runs(id,status,source) VALUES(?1,'running','{}')", [
+    runId,
+  ]);
+  db.query("INSERT INTO agent_query_runs VALUES(?1,?2,?3)", [
+    runId,
+    other.id,
+    second.id,
+  ]);
+  await expect(
+    callMiracleTool(manager, ownerA, "cancel_query", { id: runId }),
+  ).rejects.toMatchObject({ code: "AGENT_QUERY_BUSY" });
+  await manager.cancel(first.id);
+  expect(() => auth(left.mcp.token)).toThrow();
+  expect(auth(right.mcp.token)).toBe(ownerB);
+  expect(b.cancel).not.toHaveBeenCalled();
+  expect(store.activeTurns().map((turn) => turn.id)).toEqual([second.id]);
+  left.onEvent({ type: "message", text: "Late" });
+  right.onEvent({ type: "message", text: "Still running" });
+  await manager.close();
+  expect(b.cancel).toHaveBeenCalledTimes(1);
+  expect(store.activeTurns()).toEqual([]);
+  const replies = (id: string) =>
+    store.conversation(id).messages
+      .filter((message) => message.role === "assistant")
+      .map((message) => message.content);
+  expect(replies(chatId)).toEqual(["First answer"]);
+  expect(replies(other.id)).toEqual(["Second answer", "Still running"]);
+});
+
+it("keeps claims and shared profile protection until their owning chats finish", async () => {
+  const profileId = store.chat(chatId).profileId;
+  const other = store.createChat({ profileId });
+  const files = ["a.md", "b.md"].map((id) => {
+    writeFileSync(join(root, id), "Original");
+    return { kind: "file", id };
+  });
+  independentProcess();
+  independentProcess();
+  const first = manager.start(chatId, input());
+  manager.start(other.id, input());
+  await Promise.resolve();
+  const [a, b] = vi.mocked(startAgentTurn).mock.calls
+    .slice(-2)
+    .map(([options]) => manager.authenticate(`Bearer ${options.mcp.token}`));
+  const claim = (owner: typeof a, index: number) =>
+    callMiracleTool(manager, owner, "begin_entity_work", { entities: [files[index]] });
+  await claim(a, 0);
+  await claim(b, 1);
+  await callMiracleTool(manager, b, "end_entity_work", { entities: [files[0]] });
+  await expect(claim(b, 0)).rejects.toMatchObject({ code: "ENTITY_AGENT_LOCKED" });
+  await manager.cancel(first.id);
+  expect(store.work.snapshot().locks).toMatchObject([
+    { chatId: other.id, target: files[1] },
+  ]);
+  await claim(b, 0);
+  const changeProfile = () =>
+    store.saveProfile({ name: "Updated", provider: "codex", command: "codex" }, profileId);
+  expect(changeProfile).toThrow(expect.objectContaining({ statusCode: 409 }));
+  await manager.close();
+  expect(store.work.snapshot().locks).toEqual([]);
+  expect(changeProfile().name).toBe("Updated");
+});
+
+it("schedules overlapping board workers across chat scopes and releases only their own locks", async () => {
+  const other = store.createChat({ profileId: store.chat(chatId).profileId });
+  const board = manager.operations.createBoard({
+    name: "Shared board",
+    document: {
+      schemaVersion: 1,
+      nodes: [
+        {
+          id: "note",
+          type: "artifact",
+          position: { x: 0, y: 0 },
+          data: { kind: "note", title: "Test", text: "Initial" },
+        },
+      ],
+      edges: [],
+    },
+  });
+  independentProcess();
+  independentProcess();
+  const workerA = independentProcess();
+  const workerB = independentProcess();
+  const first = manager.start(chatId, input());
+  manager.start(other.id, input());
+  await Promise.resolve();
+  const [a, b] = vi.mocked(startAgentTurn).mock.calls
+    .slice(-2)
+    .map(([options]) => manager.authenticate(`Bearer ${options.mcp.token}`));
+  const assignment = {
+    id: board.id,
+    nodeIds: ["note"],
+    name: "Worker",
+    task: "Edit the note",
+    mutationId: randomUUID(),
+  };
+  const left = manager.startBoardTask(a, assignment);
+  const right = manager.startBoardTask(b, assignment);
+  expect(left.status).toBe("running");
+  expect(right.status).toBe("queued");
+  await expect(
+    manager.boardTaskStatus(b, { taskId: left.id }),
+  ).rejects.toMatchObject({ code: "BOARD_TASK_NOT_FOUND" });
+  await manager.cancel(first.id);
+  expect(workerA.cancel).toHaveBeenCalledTimes(1);
+  await expect(
+    manager.boardTaskStatus(b, { taskId: right.id }),
+  ).resolves.toMatchObject({ status: "running" });
+  expect(store.work.snapshot().locks.map((lock) => lock.chatId)).toEqual([
+    other.id,
+  ]);
+  expect(workerB.cancel).not.toHaveBeenCalled();
+  await manager.close();
+  expect(workerB.cancel).toHaveBeenCalledTimes(1);
+  expect(store.work.snapshot().locks).toEqual([]);
+});
 
 const viewId = randomUUID();
 const boardWindow: AgentWindow = {

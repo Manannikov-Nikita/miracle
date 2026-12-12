@@ -24,6 +24,29 @@ const turn = (status: AgentTurn["status"]): AgentTurn => ({
 });
 
 describe("activity timeline model", () => {
+  it("shows a routed MCP action once while retaining transport failures", () => {
+    const native = {
+      type: "mcpToolCall",
+      server: "miracle",
+      tool: "read_tool",
+      arguments: { name: "read_board_items" },
+      phase: "completed",
+    };
+    const items = activityItems([
+      event("1", "read_tool", { ...native, id: "n1", status: "completed" }),
+      event("2", "read_board_items", {
+        id: "s",
+        tool: "read_board_items",
+        source: "miracle",
+        phase: "completed",
+        status: "completed",
+      }),
+      event("3", "read_tool", { ...native, id: "n2", status: "failed" }),
+    ]);
+    expect(items.map((i) => i.state)).toEqual(["completed", "failed"]);
+    expect(items[0].events.map((m) => m.id)).toEqual(["2"]);
+  });
+
   it("groups native lifecycle by launch and call, classifies structured reads and preserves filenames", () => {
     const details = {
       id: "call",

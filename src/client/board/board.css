@@ -291,7 +291,6 @@
   background: var(--accent-hover, var(--board-accent));
 }
 .board-artifact {
-  --board-artifact-fill: var(--board-surface);
   width: 100%;
   height: 100%;
   border: 1px solid var(--board-border);
@@ -301,6 +300,9 @@
   flex-direction: column;
   overflow: visible;
   box-shadow: 0 3px 12px #0002;
+}
+.react-flow__node:has(> [data-canvas-table]) {
+  max-height: var(--board-table-content-height, none);
 }
 .board-artifact[data-board-table-card] {
   --board-artifact-fill: var(--board-bg);
@@ -317,41 +319,11 @@
   border-color: var(--board-accent);
 }
 .board-artifact.agent-work-active {
+  --board-work-accent: var(--agent-work-color, var(--agent-glow));
+}
+.presentation-artifact.agent-work-active {
+  /* The slide can be light even in a dark workspace, or vice versa. */
   --board-work-accent: var(--agent-work-color, var(--board-accent));
-}
-@property --agent-border-angle {
-  syntax: "<angle>";
-  inherits: false;
-  initial-value: 0deg;
-}
-/* Paint the gradient inside the existing border, including its rounded corners. */
-.board-artifact.agent-work-active:not(.board-artifact-shape):not(
-    .board-artifact-text
-  ):not(.presentation-artifact):not(.board-artifact-image[data-agent-worker]) {
-  border-color: transparent;
-  background:
-    linear-gradient(var(--board-artifact-fill), var(--board-artifact-fill))
-      padding-box,
-    conic-gradient(
-        from var(--agent-border-angle),
-        color-mix(in srgb, var(--board-work-accent) 25%, var(--board-border)) 0%
-          35%,
-        var(--board-work-accent) 70%,
-        color-mix(in srgb, var(--board-work-accent) 65%, white) 85%,
-        color-mix(in srgb, var(--board-work-accent) 25%, var(--board-border))
-          100%
-      )
-      border-box;
-  animation: agent-board-border 3.6s linear infinite;
-}
-.board-artifact[data-agent-worker]:is(
-    .board-artifact-text,
-    .board-artifact-image,
-    .presentation-artifact
-  ):not(.board-artifact-shape) {
-  position: relative;
-  outline: max(1px, var(--board-resize-unit)) solid var(--board-work-accent);
-  outline-offset: -1px;
 }
 .board-node-agent-indicator {
   position: absolute;
@@ -361,6 +333,9 @@
   pointer-events: none;
   transform: rotate(calc(-1 * var(--board-shape-rotation, 0deg)));
   transform-origin: left bottom;
+}
+.board-node-agent-indicator:has(~ .board-frame-caption) {
+  bottom: calc(100% + 24px);
 }
 .board-node-agent-indicator .agent-work-indicator,
 .board-edge-agent-indicator .agent-worker {
@@ -403,20 +378,12 @@
 .board-shape-work-gradient stop:last-child {
   stop-color: color-mix(in srgb, var(--board-work-accent) 65%, white);
 }
-@keyframes agent-board-border {
-  to {
-    --agent-border-angle: 360deg;
-  }
-}
 @keyframes agent-shape-gradient {
   to {
     transform: rotate(360deg);
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .board-artifact.agent-work-active:not(.board-artifact-shape):not(
-      .board-artifact-text
-    ):not(.presentation-artifact):not(.board-artifact-image[data-agent-worker]),
   .board-artifact-shape.agent-work-active .board-shape-work-gradient {
     animation: none;
   }
@@ -531,12 +498,11 @@
 }
 .board-table-tool-preview th,
 .board-table-tool-preview td {
-  padding: 14px;
+  padding: 0 8px;
   border: 1px solid var(--board-border);
   text-align: left;
 }
 .board-artifact-note {
-  --board-artifact-fill: #f4df88;
   background: #f4df88;
   border-color: #d4b951;
   border-radius: 3px;
@@ -606,7 +572,6 @@
   outline: none;
 }
 .board-artifact-markdown {
-  --board-artifact-fill: var(--board-bg);
   background: var(--board-bg);
   border-color: transparent;
   border-radius: 4px;
@@ -800,11 +765,33 @@
 }
 .board-card-heading-fields {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 74px;
-  gap: 10px 8px;
+  grid-template-columns: minmax(0, 1fr) 66px;
+  gap: 8px;
+}
+.board-card-heading-fields > input::placeholder {
+  color: var(--text-quiet, var(--board-muted));
+  opacity: 1;
 }
 .board-card-heading-fields label {
+  position: relative;
   min-width: 0;
+}
+.board-card-heading-fields label > span {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 12px;
+  color: var(--text-quiet, var(--board-muted));
+  pointer-events: none;
+}
+.board-workspace .board-card-heading-fields input[type="number"] {
+  padding-right: 25px;
+  font-variant-numeric: tabular-nums;
+  appearance: textfield;
+}
+.board-card-heading-fields input::-webkit-inner-spin-button {
+  appearance: none;
 }
 :is(.board-inspector, .md-result-settings) label,
 .board-dialog label,
@@ -962,14 +949,14 @@
   opacity: 0.4;
   cursor: default;
 }
-.board-chart-axes {
+.board-inspector-sections {
   min-width: 0;
   border-block: 1px solid var(--board-border-subtle);
 }
-.board-chart-axis + .board-chart-axis {
+.board-inspector-section + .board-inspector-section {
   border-top: 1px solid var(--board-border-subtle);
 }
-.board-chart-axis > summary {
+.board-inspector-section > summary {
   display: grid;
   grid-template-columns: auto auto minmax(0, 1fr);
   align-items: center;
@@ -981,20 +968,20 @@
   color: var(--board-text);
   cursor: pointer;
 }
-.board-chart-axis > summary::-webkit-details-marker {
+.board-inspector-section > summary::-webkit-details-marker {
   display: none;
 }
-.board-chart-axis > summary:hover {
+.board-inspector-section > summary:hover {
   background: var(--board-hover);
 }
-.board-chart-axis > summary:focus-visible {
+.board-inspector-section > summary:focus-visible {
   outline: 2px solid var(--board-accent);
   outline-offset: -1px;
 }
-.board-chart-axis > summary svg {
+.board-inspector-section > summary svg {
   color: var(--board-muted);
 }
-.board-chart-axis[open] > summary svg {
+.board-inspector-section[open] > summary svg {
   transform: rotate(90deg);
 }
 .board-chart-axis-name {
@@ -1011,7 +998,7 @@
 .board-chart-axis-name[data-axis="Y"]::after {
   transform: rotate(90deg);
 }
-.board-chart-axis-value {
+.board-inspector-section-value {
   min-width: 0;
   padding-left: 6px;
   overflow: hidden;
@@ -1021,14 +1008,14 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.board-chart-axis-fields {
+.board-inspector-section-fields {
   display: grid;
   gap: 6px;
   min-width: 0;
   padding: 3px 5px 9px;
 }
 .board-chart-settings label.board-chart-field,
-.board-chart-axis-fields > label:not(:has(input[type="checkbox"])) {
+.board-chart-settings .board-inspector-section-fields > label:not(:has(input[type="checkbox"])) {
   display: grid;
   grid-template-columns: minmax(0, 4fr) minmax(0, 6fr);
   align-items: center;

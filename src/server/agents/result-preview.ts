@@ -121,8 +121,6 @@ export async function readResultPage(services: Reader, input: unknown) {
 
   const { offset, columnOffset } = args;
   const detail = args.mode === "detail";
-  const budget = detail ? 64 * 1024 : 8 * 1024;
-  const cellLimit = detail ? 2048 : 256;
   if (columnOffset > 0 && columnOffset >= meta.columns.length)
     throw problem(400, "Column outside this result", "INVALID_RESULT_COLUMN");
   // Fixed vertical stride leaves room for at least one column even if every value needs an exact-cell pointer.
@@ -140,11 +138,9 @@ export async function readResultPage(services: Reader, input: unknown) {
       "Stored rows are no longer available",
       "RESULT_ROWS_UNAVAILABLE",
     );
-  const end = offset + rawRows.length;
-  const page = {
-    result: {
+  return boundedRowPreview(
+    {
       id: meta.id,
-      columns: [] as ResultSet["columns"],
       rowCount: meta.rowCount,
       byteCount: meta.byteCount,
       createdAt: meta.createdAt,
@@ -154,12 +150,43 @@ export async function readResultPage(services: Reader, input: unknown) {
         sqlLength: meta.source.sql.length,
       },
     },
+    meta.columns,
+    rawRows,
+    total,
+    args,
+  );
+}
+
+/** Project an immutable row slice into a bounded MCP response. Board previews
+ * use the same truncation, stable vertical strides and byte budget as SQL. */
+export function boundedRowPreview<T extends object>(
+  metadata: T,
+  columns: ResultSet["columns"],
+  rawRows: unknown[],
+  total: number,
+  {
+    offset,
+    columnOffset,
+    columnLimit,
+    mode,
+  }: Pick<
+    z.infer<typeof resultReadInput>,
+    "offset" | "columnOffset" | "columnLimit" | "mode"
+  >,
+) {
+  if (columnOffset > 0 && columnOffset >= columns.length)
+    throw problem(400, "Column outside this result", "INVALID_RESULT_COLUMN");
+  const budget = mode === "detail" ? 64 * 1024 : 8 * 1024;
+  const cellLimit = mode === "detail" ? 2048 : 256;
+  const end = offset + rawRows.length;
+  const page = {
+    result: { ...metadata, columns: [] as ResultSet["columns"] },
     rows: rawRows.map((): unknown[] => []),
     offset,
     total,
     nextOffset: end < total ? end : null,
     columnOffset,
-    totalColumns: meta.columns.length,
+    totalColumns: columns.length,
     nextColumnOffset: null as number | null,
     truncatedCells: [] as number[][],
     truncatedColumns: [] as number[],
@@ -173,12 +200,9 @@ export async function readResultPage(services: Reader, input: unknown) {
       "RESULT_PREVIEW_TOO_LARGE",
     );
   if (used > budget) throw tooLarge();
-  const maxColumn = Math.min(
-    meta.columns.length,
-    columnOffset + args.columnLimit,
-  );
+  const maxColumn = Math.min(columns.length, columnOffset + columnLimit);
   for (let c = columnOffset; c < maxColumn; c++) {
-    const original = meta.columns[c];
+    const original = columns[c];
     const column = {
       id: prefix(original.id, 128),
       name: prefix(original.name, 128),
@@ -214,7 +238,7 @@ export async function readResultPage(services: Reader, input: unknown) {
         if (shortColumn) page.truncatedColumns.push(c);
         page.truncatedCells.push(...truncated);
         values.forEach((value, row) => page.rows[row].push(value));
-        page.nextColumnOffset = c + 1 < meta.columns.length ? c + 1 : null;
+        page.nextColumnOffset = c + 1 < columns.length ? c + 1 : null;
         break;
       }
       if (c > columnOffset) return page;

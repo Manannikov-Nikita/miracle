@@ -7,6 +7,7 @@ import MarkdownEditor, {
   type MarkdownEditorProps,
 } from "../src/client/board/MarkdownEditor";
 import { MAX_MARKDOWN_LENGTH } from "../src/client/board/markdown-live-preview";
+import { formatAgentObjectLink } from "../src/shared/agent-object-link";
 
 describe("shared Markdown editor", () => {
   let container: HTMLDivElement;
@@ -66,6 +67,43 @@ describe("shared Markdown editor", () => {
     expect(view().state.doc.toString()).toBe(props.value);
     expect(view().contentDOM.getAttribute("aria-label")).toBe("Текст Markdown");
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("only exposes validated board evidence links as local keyboard targets, never as external URLs", async () => {
+    const url = formatAgentObjectLink({
+      kind: "notebook",
+      connectionId: "30000000-0000-4000-8000-000000000001",
+      path: "analysis/Март.ipynb",
+      cellId: "regional-sales",
+    });
+    const value = `[Jupyter\\: Method](${url}) [Bad](${url}&path=other.ipynb) [Web](https://example.net/) ![Image](${url})`;
+    await render({ value, allowObjectLinks: true, readOnly: true });
+    const links = container.querySelectorAll<HTMLElement>(
+      "[data-miracle-object]",
+    );
+    expect(links).toHaveLength(1);
+    expect(links[0].dataset.miracleObject).toBe(url);
+    expect(container.textContent).toContain("Jupyter: Method");
+    expect(links[0].getAttribute("role")).toBe("link");
+    expect(links[0].tabIndex).toBe(0);
+    expect(
+      container.querySelector('[href^="miracle:"], [src^="miracle:"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('a[href="https://example.net/"]'),
+    ).toBeTruthy();
+    expect(view().state.doc.toString()).toBe(value);
+  });
+
+  it("does not grant ambient navigation from project or remote Markdown by default", async () => {
+    const href = formatAgentObjectLink({
+      kind: "query",
+      id: "30000000-0000-4000-8000-000000000001",
+    });
+    await render({ value: `[Source](${href})`, readOnly: true });
+    expect(
+      container.querySelector('[data-miracle-object], [href^="miracle:"]'),
+    ).toBeNull();
   });
 
   it("keeps an unvisited card searchable and hands keyboard focus to the current editor", async () => {

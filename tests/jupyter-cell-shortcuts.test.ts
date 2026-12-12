@@ -42,10 +42,13 @@ let executionGate: Promise<void> | undefined;
 let outputOverride: unknown[] | undefined;
 function Pane({
   onOpenNotebook,
-}: Pick<ComponentProps<typeof NotebookPane>, "onOpenNotebook">) {
+  agentRuns,
+}: Pick<ComponentProps<typeof NotebookPane>, "onOpenNotebook"> & {
+  agentRuns?: NotebookWorkspace["agentRuns"];
+}) {
   workspace = useJupyterNotebook("shortcuts");
   return createElement(NotebookPane, {
-    workspace,
+    workspace: agentRuns ? { ...workspace, agentRuns } : workspace,
     active: true,
     onSelect: () => {},
     onOpenNotebook,
@@ -148,6 +151,28 @@ afterEach(async () => {
 function cells() {
   return [...host.querySelectorAll<HTMLElement>("article.jupyter-cell")];
 }
+
+it("illuminates only the executing agent cell and keeps the selected cell", async () => {
+  const selected = host.querySelector('.jupyter-cell[data-selected="true"]');
+  await act(async () =>
+    root.render(
+      createElement(Pane, {
+        agentRuns: [
+          { cellId: "alpha", status: "queued" },
+          { cellId: "beta", status: "running" },
+        ],
+      }),
+    ),
+  );
+  expect(cells()[0].matches(".agent-work-active")).toBe(false);
+  expect(cells()[1].matches(".agent-work-active")).toBe(true);
+  expect(host.querySelector('.jupyter-cell[data-selected="true"]')).toBe(
+    selected,
+  );
+  await act(async () => root.render(createElement(Pane)));
+  expect(host.querySelector(".jupyter-cell.agent-work-active")).toBeNull();
+});
+
 function toolbarButton(label: string) {
   const found = host.querySelector<HTMLButtonElement>(
     `.jupyter-kernel-bar [aria-label="${label}"]`,

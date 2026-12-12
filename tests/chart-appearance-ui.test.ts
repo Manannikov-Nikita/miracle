@@ -298,6 +298,14 @@ describe("chart appearance controls", () => {
     expect(
       host.querySelectorAll('select[aria-label^="Вид метрики ·"]'),
     ).toHaveLength(1);
+    await change("Ось метрики · Метрика 30", "left");
+    await change("Числа · правая ось Y", "percent");
+    await click("Показывать · Левая ось Y");
+    expect(current.metricAxes).toEqual({ value: "left", metric_30: "left" });
+    expect(current.composedAxes).toEqual({
+      left: { visible: false },
+      right: { numberFormat: "percent" },
+    });
     await change("Вид метрики · Метрика 30", "area");
     expect(current.metricStyles).toEqual({ value: "line", metric_30: "area" });
     await change("Метрика для оформления", "value");
@@ -361,6 +369,29 @@ describe("chart appearance controls", () => {
     await click("Сбросить стиль · Выручка");
     expect(current.seriesStyles).toBeUndefined();
     expect(api).not.toHaveBeenCalled();
+  });
+  it("shows only requested labels with a position or date rule", async () => {
+    await render({ ...initial, showLabels: true });
+    await openRules();
+    await change("Подписи без правила", "false");
+    const add = [...host.querySelectorAll("button")].find(
+      (el) => el.textContent === "Добавить подпись",
+    )!;
+    await act(async () => add.click());
+    expect(current.markRules?.[0]).toEqual({
+      when: { field: "position", op: "last" },
+      style: { showLabel: true },
+    });
+    await change("Поле условия", "date");
+    await change("Дата на оси X", "2026-03-01");
+    await change("Подпись значения · Правило 1", "false");
+    expect(current.showLabels).toBe(false);
+    expect(chartSpecSchema.parse(current).markRules).toEqual([
+      {
+        when: { field: "date", op: "eq", value: "2026-03-01" },
+        style: { showLabel: false },
+      },
+    ]);
   });
   it("saves ordered rules for a real breakdown, edits typed source values and restores them after reopening", async () => {
     const source = {

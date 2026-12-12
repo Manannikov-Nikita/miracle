@@ -230,7 +230,6 @@ function richOutputNode(
 
 function tableNode(
   id: string,
-  title: string,
   output: TableOutput,
   position: BoardNode["position"],
 ): BoardNode {
@@ -256,7 +255,7 @@ function tableNode(
     height: 420,
     data: {
       kind: "table",
-      title: title.slice(0, 500),
+      title: "",
       ...(subtitle && {
         subtitle: subtitle.slice(0, BOARD_CARD_SUBTITLE_LIMIT),
       }),
@@ -288,7 +287,7 @@ export function notebookSnapshotNodes(
   for (const item of outputs) {
     if (item.type === "table") {
       flush();
-      append(tableNode(nextId(), title, item, { x: position.x, y }));
+      append(tableNode(nextId(), item, { x: position.x, y }));
     } else pending.push(item);
   }
   flush();
@@ -303,12 +302,7 @@ export function convertLegacyNotebookTable(node: BoardNode): BoardNode {
   )
     throw new Error("Выберите вывод с одной таблицей.");
   const { outputs, ...heading } = node.data;
-  const native = tableNode(
-    node.id,
-    node.data.title,
-    outputs[0] as TableOutput,
-    node.position,
-  );
+  const native = tableNode(node.id, outputs[0] as TableOutput, node.position);
   return {
     ...node,
     data: {

@@ -11,6 +11,7 @@ import { resolveShape, type ShapeSpec } from "../../shared/shapes";
 import { Select } from "../components/Select";
 import type { TextStyleSpec } from "../../shared/text-style";
 import ColorPicker from "../colors/ColorPicker";
+import { textFontOptions } from "./text-fonts";
 import "./shape-settings.css";
 
 const validColor = (value: string) => /^#[0-9a-f]{6}$/i.test(value);
@@ -76,6 +77,7 @@ function ColorField({
 export function NumberField({
   label,
   ariaLabel = label,
+  inlineUnit,
   value,
   min,
   max,
@@ -85,6 +87,7 @@ export function NumberField({
 }: {
   label: string;
   ariaLabel?: string;
+  inlineUnit?: string;
   value: number;
   min: number;
   max: number;
@@ -101,8 +104,8 @@ export function NumberField({
     number >= min &&
     number <= max;
   return (
-    <label>
-      {label}
+    <label title={inlineUnit ? label : undefined}>
+      {!inlineUnit && label}
       <input
         type="number"
         aria-label={ariaLabel}
@@ -133,6 +136,7 @@ export function NumberField({
           }
         }}
       />
+      {inlineUnit && <span aria-hidden="true">{inlineUnit}</span>}
     </label>
   );
 }
@@ -163,14 +167,6 @@ function Toggle({
     </button>
   );
 }
-
-const textFontOptions = [
-  { value: "sans", label: "Без засечек" },
-  { value: "serif", label: "С засечками" },
-  { value: "mono", label: "Моноширинный" },
-  { value: "humanist", label: "PT Sans" },
-  { value: "display", label: "Roboto Condensed" },
-] as const;
 
 export function TextSettings({
   value,

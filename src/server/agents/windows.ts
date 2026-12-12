@@ -1,7 +1,11 @@
+import type { AgentObjectLink } from "../../shared/agent-object-link.js";
+import type { AgentPanel } from "../../shared/agent-windows.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
   agentWindowSchema,
+  agentNodeObservation,
+  type AgentNodeObservation,
   focusTargetError,
   type AgentFocusTarget,
   type AgentWindow,
@@ -18,9 +22,16 @@ export function requireAgentWindowTarget(
 
 type Action =
   | { kind: "list" }
+  | { kind: "inspect"; id: string; nodeIds: string[]; turnId: string }
+  | { kind: "open"; target: AgentObjectLink; turnId: string }
+  | { kind: "panel"; target: AgentPanel; turnId: string }
   | { kind: "focus"; target: AgentFocusTarget; turnId: string };
-type Result = { windows: AgentWindow[] } | { focused: true };
+type Result =
+  | { windows: AgentWindow[] }
+  | { focused: true }
+  | { nodes: AgentNodeObservation[] };
 const replySchema = z.union([
+  z.strictObject({ nodes: z.array(agentNodeObservation).min(1).max(4) }),
   z.object({ windows: z.array(agentWindowSchema).max(10000) }),
   z.object({ focused: z.literal(true) }),
   z.object({ error: z.string().min(1).max(1000) }),
@@ -52,6 +63,21 @@ export class AgentWindows {
     if ("windows" in result) return result.windows;
     throw new Error("Не получен список вкладок.");
   }
+  async inspect(
+    viewId: string | undefined,
+    id: string,
+    nodeIds: string[],
+    turnId: string,
+    active: () => boolean,
+  ) {
+    const result = await this.request(
+      viewId,
+      { kind: "inspect", id, nodeIds, turnId },
+      active,
+    );
+    if ("nodes" in result) return result;
+    throw new Error("Не получены размеры блоков.");
+  }
   focus(
     viewId: string | undefined,
     target: AgentFocusTarget,
@@ -59,6 +85,13 @@ export class AgentWindows {
     active: () => boolean,
   ) {
     return this.request(viewId, { kind: "focus", target, turnId }, active);
+  }
+  navigate(
+    viewId: string | undefined,
+    action: Extract<Action, { kind: "open" | "panel" }>,
+    active: () => boolean,
+  ) {
+    return this.request(viewId, action, active);
   }
   private request(
     viewId: string | undefined,
@@ -102,7 +135,7 @@ export class AgentWindows {
         this.publish(
           viewId,
           id,
-          action.kind === "focus" ? action.turnId : undefined,
+          action.kind !== "list" ? action.turnId : undefined,
         );
       } catch (error) {
         finish(undefined, error as Error);
@@ -131,8 +164,19 @@ export class AgentWindows {
         undefined,
         problem(409, result.error, "WINDOW_TARGET_UNAVAILABLE"),
       );
-    else if ((entry.action.kind === "list") === "windows" in result)
+    else {
+      const { action } = entry;
+      const matches =
+        action.kind === "list"
+          ? "windows" in result
+          : action.kind === "inspect"
+            ? "nodes" in result &&
+              result.nodes.length === action.nodeIds.length &&
+              result.nodes.every((node, i) => node.nodeId === action.nodeIds[i])
+            : "focused" in result;
+      if (!matches)
+        throw problem(400, "Ответ не соответствует запросу к окну.");
       entry.finish(result);
-    else throw problem(400, "Ответ не соответствует запросу к окну.");
+    }
   }
 }

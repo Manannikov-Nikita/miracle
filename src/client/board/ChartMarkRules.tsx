@@ -22,7 +22,7 @@ import { Select } from "../components/Select";
 import ChartMarkStyleFields from "./ChartMarkStyleFields";
 
 type SeriesOption = { name: string; colorKey: string; color: string };
-type Compared = Exclude<ChartMarkCondition, { field: "position" }>;
+type Compared = Exclude<ChartMarkCondition, { field: "position" | "date" }>;
 const operators = [
   { value: "eq", label: "Равно", sign: "=" },
   { value: "ne", label: "Не равно", sign: "≠" },
@@ -63,6 +63,7 @@ function ruleTitle(
 ) {
   if (when.field === "position")
     return positions.find((p) => p.value === when.op)!.label;
+  if (when.field === "date") return `Дата · ${when.value}`;
   const field =
     when.field === "column"
       ? (columns.find((c) => c.id === when.columnId)?.name ?? "Столбец")
@@ -107,7 +108,9 @@ function ConditionEditor({
     });
   };
   const inputType =
-    when.field === "position" ? undefined : conditionType(when, spec, columns);
+    when.field === "position" || when.field === "date"
+      ? undefined
+      : conditionType(when, spec, columns);
   const nullOp = when.field !== "position" && when.value === null;
   return (
     <>
@@ -124,6 +127,9 @@ function ConditionEditor({
               label: histogram ? "Начало интервала" : "Категория X",
             },
             { value: "position", label: positionLabel },
+            ...((!histogram && spec.kind !== "scatter") || when.field === "date"
+              ? [{ value: "date", label: "Дата на оси X" }]
+              : []),
             ...(!histogram && columns.length
               ? [{ value: "column", label: "Столбец таблицы" }]
               : when.field === "column"
@@ -139,7 +145,13 @@ function ConditionEditor({
           onValueChange={(field) =>
             field === "position"
               ? onChange({ field, op: "last" })
-              : setCompared(field as Compared["field"], columns[0]?.id)
+              : field === "date"
+                ? onChange({
+                    field,
+                    op: "eq",
+                    value: new Date().toISOString().slice(0, 10),
+                  })
+                : setCompared(field as Compared["field"], columns[0]?.id)
           }
         />
       </label>
@@ -156,7 +168,21 @@ function ConditionEditor({
           />
         </label>
       )}
-      {when.field === "position" ? (
+      {when.field === "date" ? (
+        <label>
+          Дата на оси X (UTC)
+          <input
+            type="date"
+            aria-label="Дата на оси X"
+            value={when.value}
+            disabled={disabled}
+            onChange={(event) => {
+              if (/^\d{4}-\d{2}-\d{2}$/.test(event.target.value))
+                onChange({ ...when, value: event.target.value });
+            }}
+          />
+        </label>
+      ) : when.field === "position" ? (
         <label>
           {spec.kind === "scatter"
             ? "Положение по координате X"
@@ -300,12 +326,14 @@ export default function ChartMarkRules({
   series,
   disabled,
   onChange,
+  onDefaultLabelsChange,
 }: {
   spec: ChartSpec;
   columns: Column[];
   series: SeriesOption[];
   disabled: boolean;
   onChange: (next: ChartMarkRule[] | undefined) => void;
+  onDefaultLabelsChange: (visible: boolean) => void;
 }) {
   const rules = spec.markRules ?? [];
   const [editing, setEditing] = useState<number | null>(null);
@@ -335,6 +363,21 @@ export default function ChartMarkRules({
   };
   return (
     <div className="chart-mark-rules">
+      <label>
+        {spec.kind === "sparkline"
+          ? "Последняя подпись без правила"
+          : "Подписи без правила"}
+        <Select
+          aria-label="Подписи без правила"
+          value={String(!!spec.showLabels)}
+          disabled={disabled}
+          options={[
+            { value: "false", label: "Скрывать" },
+            { value: "true", label: "Показывать" },
+          ]}
+          onValueChange={(value) => onDefaultLabelsChange(value === "true")}
+        />
+      </label>
       {rules.length > 1 && (
         <p>Если совпало несколько правил, последнее задаёт общие свойства.</p>
       )}
@@ -470,6 +513,18 @@ export default function ChartMarkRules({
           }
         >
           Добавить правило
+        </button>
+        <button
+          type="button"
+          disabled={disabled || rules.length >= CHART_MARK_RULE_LIMIT}
+          onClick={() =>
+            add({
+              when: { field: "position", op: "last" },
+              style: { showLabel: true },
+            })
+          }
+        >
+          Добавить подпись
         </button>
         <button
           type="button"

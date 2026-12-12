@@ -502,6 +502,7 @@ export default function ChartColors({
                 (s) => s.colorKey.length <= CHART_SERIES_COLOR_KEY_LIMIT,
               )}
               disabled={disabled}
+              onDefaultLabelsChange={(showLabels) => onChange({ showLabels })}
               onChange={(markRules) => onChange({ markRules })}
             />
           </div>

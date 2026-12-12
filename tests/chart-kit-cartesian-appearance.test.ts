@@ -44,6 +44,42 @@ function press(key: string) {
 }
 
 describe("cartesian conditional mark appearance", () => {
+  it("draws date-selected bars, incoming line segments and labels on independently formatted axes", async () => {
+    const saved: ChartSpec = {
+      ...base,
+      kind: "composed",
+      y: ["n", "q"],
+      showLabels: false,
+      composedAxes: { right: { numberFormat: "percent" } },
+      markRules: [
+        {
+          when: { field: "date", op: "eq", value: "2026-03-02" },
+          style: { color: "#dd854a", showLabel: true },
+        },
+        { when: { field: "position", op: "last" }, style: { showLabel: true } },
+      ],
+    };
+    await render(saved, [
+      ["2026-03-01", 34000, 0.12],
+      ["2026-03-02", 89000, 0.32],
+      ["2026-03-03", 51000, 0.21],
+      ["2026-03-04", 71000, 0.43],
+    ]);
+    const values = [...chart.host.querySelectorAll(".bk-value")].map(
+      (el) => el.textContent,
+    );
+    expect(values).toEqual(["89k", "71k", "32%", "43%"]);
+    const bars = [...chart.host.querySelectorAll(".bk-bar")];
+    expect(bars.filter((el) => pathPaint(el) === "#dd854a")).toEqual([bars[1]]);
+    expect(chart.host.querySelector('.bk-line[stroke="#dd854a"]')).toBeTruthy();
+    expect(chart.host.querySelector(".bk-right-tick")?.textContent).toContain(
+      "%",
+    );
+    await press("End");
+    expect(chart.host.querySelector("[role=tooltip]")?.textContent).toContain(
+      "43%",
+    );
+  });
   it.each([
     { orientation: "horizontal", stacked: false },
     { orientation: "vertical", stacked: false },
@@ -228,6 +264,17 @@ describe("cartesian conditional mark appearance", () => {
         ],
       });
       expect(strokes()).toEqual(["#446699", "#cc4422", "#446699"]);
+      await draw({
+        ...saved,
+        markRules: [
+          {
+            when: { field: "position", op: "last" },
+            style: { showLabel: true },
+          },
+        ],
+      });
+      expect(strokes()).toEqual(["#446699"]);
+      expect(chart.host.querySelector(".bk-value")?.textContent).toBe("8");
     },
   );
 

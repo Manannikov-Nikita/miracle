@@ -2,7 +2,6 @@ import { reconcileFrameNodes } from "../../shared/board-frames";
 import { isDateColumn, isNumericColumn } from "../../shared/column-types";
 import { compareDateValues } from "../../shared/date-values";
 import { applyChartMarkRules, type ChartSourceRows } from "./chart-mark-rules";
-import { nextBoardTableTitle } from "../../shared/board-card-heading";
 import { DEFAULT_RESULT_SIZE } from "../../shared/chart-size";
 import { decimal } from "../../shared/tableModel";
 import {
@@ -38,24 +37,14 @@ export const emptyDocument = (): BoardDocument => ({
 export function createResultNode(
   result: ResultSet,
   position = { x: 80, y: 80 },
-  document?: BoardDocument,
 ): BoardNode {
-  let title: string;
-  if (document?.kind === "presentation") {
-    const titles = new Set(document.nodes.map((node) => node.data.title));
-    let number = 1;
-    while (titles.has(`Результат запроса (${number})`)) number += 1;
-    title = `Результат запроса (${number})`;
-  } else {
-    title = nextBoardTableTitle(document?.nodes);
-  }
   return {
     id: crypto.randomUUID(),
     type: "artifact",
     position,
     ...DEFAULT_RESULT_SIZE,
     data: {
-      title,
+      title: "",
       kind: "result",
       resultSetId: result.id,
       source: { ...result.source },
@@ -122,7 +111,7 @@ export function defaultChart(columns: Column[]): ChartSpec {
     y: numeric.slice(0, 1).map((c) => c.id),
     ...(!numeric.length && columns.length > 0 && { countRows: true }),
     legend: true,
-    numberFormat: "auto",
+    numberFormat: "compact",
     sort: "none",
   };
 }
@@ -309,7 +298,8 @@ export function chartSeries(
     );
   const groups = new Map<string, ChartSeriesItem>();
   const source: ChartSourceRows | undefined = spec.markRules?.some(
-    ({ when }) => when.field === "x" || when.field === "column",
+    ({ when }) =>
+      when.field === "x" || when.field === "date" || when.field === "column",
   )
     ? new WeakMap()
     : undefined;

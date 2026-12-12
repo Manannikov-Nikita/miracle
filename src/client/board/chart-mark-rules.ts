@@ -14,7 +14,7 @@ type Datum = ChartSeriesItem["data"][number];
 export type ChartSourceRows = WeakMap<Datum, Cell[]>;
 
 function compareCondition(
-  when: Exclude<ChartMarkCondition, { field: "position" }>,
+  when: Exclude<ChartMarkCondition, { field: "position" | "date" }>,
   column?: Column,
 ) {
   const { value: expected, op } = when;
@@ -84,13 +84,23 @@ export function applyChartMarkRules(
         (c) => c.id === (when.field === "column" ? when.columnId : spec.x),
       );
       const compare =
-        when.field !== "position"
+        when.field !== "position" && when.field !== "date"
           ? compareCondition(when, columns[index])
           : undefined;
+      const day = when.field === "date" ? dateValue(when.value) : undefined;
       function matches(datum: Datum, first: boolean, last: boolean) {
         switch (when.field) {
           case "position":
             return when.op === "first" ? first : last;
+          case "date": {
+            const instant = dateValue(source?.get(datum)?.[index]);
+            return (
+              day !== undefined &&
+              instant !== undefined &&
+              instant >= day &&
+              instant < day + 86_400_000_000_000n
+            );
+          }
           case "value":
             return compare!(datum[1]);
           case "x":

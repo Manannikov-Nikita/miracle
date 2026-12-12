@@ -139,6 +139,7 @@ export const ScatterCloud = memo(function ScatterCloud({
   // remains keyboard accessible, including those with suppressed text.
   const occupied = new Set<string>();
   const label = (p: ScatterDatum) => {
+    if (!(p.style?.showLabel ?? spec.showLabels)) return null;
     const raw =
       series[p.series].displayData?.[p.index]?.value ??
       formatChartNumber(p.y, spec.numberFormat);
@@ -200,7 +201,7 @@ export const ScatterCloud = memo(function ScatterCloud({
               {...paint.fill(p.style, p.color)}
             />
           ))}
-          {spec.showLabels && band.map(label)}
+          {band.map(label)}
         </g>
       ),
   );

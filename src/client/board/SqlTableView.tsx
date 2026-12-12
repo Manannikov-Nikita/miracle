@@ -61,6 +61,11 @@ import { useVisualTableEvaluation } from "./useVisualTableEvaluation";
 import { writeClipboardText } from "../clipboard-text";
 import { visualTableMarkdown } from "./visual-table-markdown";
 import { registerBoardTableGrid } from "./table-content-size";
+import {
+  tableAppearanceProps,
+  tableHeaderHeight,
+  tableRowHeight,
+} from "./table-appearance";
 import "./sql-table.css";
 
 type Props = {
@@ -439,7 +444,7 @@ export default function SqlTableView(props: Props) {
           definition: column,
           editable: latest.current.editable,
           sortable: latest.current.editable || latest.current.allowReaderSort,
-          align: options.align ?? (column.type === "number" ? "right" : "left"),
+          align: layout?.appearance?.headerAlign ?? options.align,
           referenced:
             !active && latest.current.referencedColumns?.has(column.id),
           direction:
@@ -473,8 +478,8 @@ export default function SqlTableView(props: Props) {
           },
         },
         width: column.width ?? (column.formula ? 210 : 160),
-        flex: column.width ? undefined : 1,
-        minWidth: column.width ? tableColumnWidths.visual.min : 130,
+        flex: column.width === undefined ? 1 : 0,
+        minWidth: tableColumnWidths.visual.min,
         maxWidth: tableColumnWidths.visual.max,
         hide: options.hidden ?? false,
         pinned: pinned ? "left" : null,
@@ -548,6 +553,7 @@ export default function SqlTableView(props: Props) {
   const columnKey = JSON.stringify([
     spec.columns,
     spec.sort,
+    layout?.appearance?.headerAlign,
     editable,
     editingColumn,
     Boolean(columnEditor?.anchor),
@@ -569,6 +575,11 @@ export default function SqlTableView(props: Props) {
     const api = createGrid<VisualTableRow>(mountedHost, {
       ...boardTableGridOptions,
       columnDefs: definitions(),
+      // ARIA column counts include hidden source fields. Keep the actual
+      // displayed set separate from the virtualized headers in the DOM.
+      onDisplayedColumnsChanged: ({ api }) => {
+        mountedHost.dataset.visibleColumnCount = String(api.getAllDisplayedColumns().length);
+      },
       rowData: [],
       // The grid cannot distinguish an empty result from a pending request.
       suppressOverlays: ["noRows"],
@@ -624,6 +635,7 @@ export default function SqlTableView(props: Props) {
       },
     });
     const unregisterSize = registerBoardTableGrid(mountedHost, api);
+    mountedHost.dataset.visibleColumnCount = String(api.getAllDisplayedColumns().length);
     grid.current = api;
     installedColumns.current = structureKey;
     return () => {
@@ -656,9 +668,9 @@ export default function SqlTableView(props: Props) {
         const width = latest.current.spec.columns.find(
           (item) => item.id === id,
         )?.width;
-        if (width !== undefined && width !== column.getActualWidth())
-          api.setColumnWidths([{ key: id, newWidth: width }]);
-        else if (editable && width === undefined && !column.getFlex())
+        if (width !== undefined && (column.getFlex() || width !== column.getActualWidth()))
+          api.applyColumnState({ state: [{ colId: id, width, flex: null }] });
+        else if (width === undefined && !column.getFlex())
           api.applyColumnState({ state: [{ colId: id, flex: 1 }] });
       }
     }
@@ -687,13 +699,12 @@ export default function SqlTableView(props: Props) {
     if (columns.length)
       grid.current?.refreshCells({ columns, suppressFlash: true });
   }, [editingColumn, editable, mountedHost, referencedColumns]);
+  const rowHeight = tableRowHeight(layout);
+  const headerHeight = tableHeaderHeight(layout);
   useLayoutEffect(() => {
-    grid.current?.setGridOption(
-      "rowHeight",
-      layout?.density === "comfortable" ? 38 : boardTableGridOptions.rowHeight,
-    );
-  }, [mountedHost, layout?.density]);
-  useEffect(() => {
+    grid.current?.updateGridOptions({ headerHeight, rowHeight });
+  }, [mountedHost, presentationBackground, headerHeight, rowHeight]);
+  useLayoutEffect(() => {
     const data = evaluation.data;
     grid.current?.updateGridOptions({
       rowData: data?.rows ?? [],
@@ -986,6 +997,8 @@ export default function SqlTableView(props: Props) {
   const presentationStyle = presentationBackground
     ? ({
         "--sql-table-bg": presentationBackground,
+        "--table-surface": presentationBackground,
+        "--board-control": "var(--sql-table-bg)",
         "--sql-table-text": "var(--board-text)",
         "--sql-table-raised": "var(--board-raised)",
         "--sql-table-border": "var(--board-border)",
@@ -1101,7 +1114,7 @@ export default function SqlTableView(props: Props) {
   const body = (
     <div
       className={`board-sql-table ${draggableHeader ? "board-table-draggable-grid" : "nodrag"} nopan nowheel nokey${expanded ? " sql-table-expanded" : ""}`}
-      style={presentationStyle}
+      {...tableAppearanceProps(layout?.appearance, presentationStyle)}
       onKeyDown={keydown}
       onCopy={(event) => clipboard(event)}
       onPaste={(event) => clipboard(event, true)}
@@ -1314,7 +1327,7 @@ export default function SqlTableView(props: Props) {
         className="sql-table-grid-area"
         style={
           {
-            "--sql-table-header-height": `${boardTableGridOptions.headerHeight}px`,
+            "--sql-table-header-height": `${headerHeight}px`,
           } as CSSProperties
         }
       >

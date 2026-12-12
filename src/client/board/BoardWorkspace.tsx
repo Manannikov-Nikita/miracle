@@ -1,3 +1,6 @@
+import { colorScheme, useAppearance } from "../appearance";
+import { parseAgentObjectLink } from "../../shared/agent-object-link";
+import { openAgentObjectLink } from "../agents/AgentWindowBridge";
 import { convertLegacyNotebookTable } from "../../shared/notebook-snapshot";
 import {
   NOTEBOOK_OUTPUT_MIME,
@@ -81,8 +84,6 @@ import {
   isBoardChartCard,
   isBoardTableCard,
   hasBoardCardHeading,
-  nextBoardTableTitle,
-  withBoardTableTitles,
 } from "../../shared/board-card-heading";
 import {
   copyFrameNode,
@@ -124,7 +125,6 @@ import ArtifactNode, {
 } from "./ArtifactNode";
 import Inspector from "./Inspector";
 import ShapePicker from "./ShapePicker";
-import type { PresentationLayout } from "../../shared/presentation-layouts";
 import { presentationColors } from "./presentation-colors";
 import { type ShapeKind } from "../../shared/shapes";
 import BoardFlow from "./BoardFlow";
@@ -253,6 +253,7 @@ function Workspace({
   onActivate,
   onDiscussSelection,
 }: BoardWorkspaceProps) {
+  const scheme = colorScheme(useAppearance());
   const notifyRef = useRef(onNotify);
   notifyRef.current = onNotify;
   const notify = useCallback(
@@ -600,7 +601,12 @@ function Workspace({
     moved: boolean;
     canPreserveAspect: boolean;
     minimum?: { width: number; height: number };
-    tableMaximum?: ResizeSize;
+    table?: {
+      originalHeight?: number;
+      originalFill?: boolean;
+      visibleHeight: number;
+      maximum: ResizeSize;
+    };
     proportional: boolean;
   } | null>(null);
   const editableRef = useRef(editable);
@@ -635,9 +641,17 @@ function Workspace({
           node?.data.kind === "shape" || node?.data.kind === "image"
             ? { width: 40, height: 40 }
             : undefined,
-        tableMaximum:
-          !presentation && node && isBoardTableCard(node.data)
-            ? tableResizeMaximum(tableSize)
+        table:
+          node && isBoardTableCard(node.data)
+            ? {
+                originalHeight: node.height,
+                originalFill: node.data.tableFillHeight,
+                visibleHeight: Math.min(
+                  raw.height,
+                  tableSize?.height ?? Infinity,
+                ),
+                maximum: tableResizeMaximum(tableSize),
+              }
             : undefined,
         proportional: false,
       };
@@ -648,7 +662,7 @@ function Workspace({
       snapCancelled.current = false;
       setGuides([]);
     },
-    [store.current, store.canEditNode, presentation],
+    [store.current, store.canEditNode],
   );
   const resize = useCallback(
     (id: string, raw: ResizeParams, moved: boolean, tableSize?: ResizeSize) => {
@@ -663,8 +677,8 @@ function Workspace({
         return;
       active.raw = raw;
       active.moved ||= moved;
-      if (active.tableMaximum && tableSize)
-        active.tableMaximum = tableResizeMaximum(tableSize);
+      if (active.table && tableSize)
+        active.table.maximum = tableResizeMaximum(tableSize);
       // Latch the modifier for each actual movement, not mouseup: releasing
       // Shift just before the pointer must not undo the displayed proportion.
       if (moved)
@@ -678,7 +692,6 @@ function Workspace({
     (id: string, measuredHeight: number) => {
       const current = store.current.current;
       if (
-        presentation ||
         !editableRef.current ||
         conflictRef.current ||
         !current ||
@@ -695,16 +708,18 @@ function Workspace({
       )
         return;
       const height = Math.min(measuredHeight, TABLE_RESIZE_MAXIMUM);
-      if (height === node.height) return;
+      if (height === node.height && !node.data.tableFillHeight) return;
+      const data = { ...node.data };
+      delete data.tableFillHeight;
       change({
         ...current.document,
         nodes: current.document.nodes.map((item) =>
-          item === node ? { ...item, height } : item,
+          item === node ? { ...item, height, data } : item,
         ),
       });
       workspaceRef.current?.focus({ preventScroll: true });
     },
-    [change, presentation, store.canEditNode, store.current],
+    [change, store.canEditNode, store.current],
   );
   const shapeGesture = useRef<{
     boardId: string;
@@ -1396,7 +1411,7 @@ function Workspace({
       return { document: { ...document, slides } };
     });
   const pendingGrid = useRef<ReturnType<typeof loadDefaultPresentationGrid> | null>(null);
-  const createSlide = async (layout?: PresentationLayout, sourceId?: string) => {
+  const createSlide = async (sourceId?: string) => {
     if (sourceId) {
       slideMutation(document => {
         const result = duplicatePresentationSlide(document, sourceId);
@@ -1414,7 +1429,7 @@ function Workspace({
       if (!mounted.current || store.current.current?.id !== target ||
           store.selectionSequence() !== sequence || conflictRef.current) return;
       slideMutation(document => {
-        const result = addPresentationSlide(document, layout, grid);
+        const result = addPresentationSlide(document, grid);
         return { document: result.document, selection: result.slide.id };
       });
     } catch (error) {
@@ -1541,11 +1556,7 @@ function Workspace({
           : destination
             ? center
             : { x: 80, y: 80 };
-        const node = createResultNode(
-          result,
-          position ?? centerPoint,
-          target.document,
-        );
+        const node = createResultNode(result, position ?? centerPoint);
         node.slideId = id;
         const grid = target.document.slides?.find(
           (slide) => slide.id === id,
@@ -1781,14 +1792,10 @@ function Workspace({
           ))
       );
     },
-    toolAppearance: (tool) => ({
+    toolAppearance: () => ({
       zoom: flow.getZoom(),
       presentation,
       background: slide?.background,
-      tableTitle:
-        tool.kind === "table" && !presentation
-          ? nextBoardTableTitle(store.current.current?.document.nodes ?? [])
-          : undefined,
     }),
     createTool: (tool, destination, point) =>
       insertTool(tool, destination, point),
@@ -1830,8 +1837,7 @@ function Workspace({
             registryHandle.current!.openSearchResult!(...args),
           acceptsToolPoint: (point) =>
             registryHandle.current!.acceptsToolPoint!(point),
-          toolAppearance: (tool) =>
-            registryHandle.current!.toolAppearance!(tool),
+          toolAppearance: () => registryHandle.current!.toolAppearance!(),
           createTool: (...args) => registryHandle.current!.createTool!(...args),
           destination: () => registryHandle.current!.destination(),
           ready: () => registryHandle.current!.ready!(),
@@ -1878,7 +1884,7 @@ function Workspace({
           x: window.innerWidth * 0.68,
           y: window.innerHeight * 0.35,
         });
-      const node = createResultNode(result, point, existing.document);
+      const node = createResultNode(result, point);
       change({
         ...existing.document,
         nodes: [...existing.document.nodes, node],
@@ -2146,10 +2152,6 @@ function Workspace({
       id: crypto.randomUUID(),
       slideId,
       textColor: toolTextColor(),
-      tableTitle:
-        kind === "table" && !slideId
-          ? nextBoardTableTitle(current.document.nodes)
-          : undefined,
     });
     if (placeFromCorner) node.position = anchor;
     const nodes =
@@ -2222,8 +2224,8 @@ function Workspace({
   const toolPreviewAppearance = toolDrag.preview
     ? (registry
         ?.toolTarget(toolDrag.preview.point)
-        ?.toolAppearance?.(toolDrag.preview.tool) ??
-      registryHandle.current.toolAppearance!(toolDrag.preview.tool))
+        ?.toolAppearance?.() ??
+      registryHandle.current.toolAppearance!())
     : null;
   const onNodesChange = (incoming: NodeChange<BoardCanvasNode>[]) => {
     const current = store.current.current;
@@ -2402,14 +2404,11 @@ function Workspace({
         edgeIds: new Set(edges.map((edge) => edge.id)),
         cancelled: false,
       };
-      workingDocument = withBoardTableTitles(
-        {
-          ...current.document,
-          nodes: [...current.document.nodes, ...copies],
-          edges: [...current.document.edges, ...edges],
-        },
-        current.document.nodes,
-      );
+      workingDocument = {
+        ...current.document,
+        nodes: [...current.document.nodes, ...copies],
+        edges: [...current.document.edges, ...edges],
+      };
       try {
         if (
           presentation ||
@@ -2460,12 +2459,18 @@ function Workspace({
         (c) => c.type === "dimensions" && c.id === activeResize.id,
       );
     if (activeResize && resizeChanges && activeResize.moved) {
-      const tableResize = activeResize.tableMaximum
+      // Slide tables can span the whole slide even when their columns would fit in less space.
+      const table = activeResize.table;
+      const maximum = presentation && table
+        ? { ...table.maximum, width: Infinity }
+        : table?.maximum;
+      const tableResize = maximum
         ? limitTableResize(
             activeResize.raw,
             activeResize.start,
             activeResize.sides,
-            activeResize.tableMaximum,
+            maximum,
+            table?.visibleHeight,
           )
         : undefined;
       const rectangle = activeResize.proportional
@@ -2500,12 +2505,30 @@ function Workspace({
           flow.getZoom(),
           presentation ? slideSnapFrame : undefined,
           current.document.slides?.find((slide) => slide.id === slideId)?.grid,
-          activeResize.tableMaximum,
+          maximum,
+          table?.visibleHeight,
         );
         const visible = new Map(snapped.nodes.map((node) => [node.id, node]));
         next = next.map((node) => visible.get(node.id) ?? node);
         setGuides(completed ? [] : snapped.guides);
       } else setGuides([]);
+      if (table) {
+        // A width-only gesture (or snapping back to the starting edge) must
+        // preserve the saved height limit of an automatically fitted table.
+        next = next.map((node) => {
+          if (node.id !== activeResize.id) return node;
+          const resized = node.height !== table.visibleHeight;
+          const height = resized ? node.height : table.originalHeight;
+          const fill = resized ? true : table.originalFill;
+          if (node.data.tableFillHeight === fill)
+            return height === node.height ? node : { ...node, height };
+          return {
+            ...node,
+            height,
+            data: { ...node.data, tableFillHeight: fill },
+          };
+        });
+      }
     }
     const dragPositions = meaningful.some(
       (c) => c.type === "position" && c.dragging !== undefined,
@@ -2872,6 +2895,38 @@ function Workspace({
     ],
   );
   const saveState = store.state;
+  const sourceLink = (target: EventTarget | null) =>
+    target instanceof Element &&
+    !target.closest("[data-text-editing=true], [inert]")
+      ? target.closest<HTMLElement>(
+          ".board-artifact-markdown .md-preview-link[data-miracle-object]",
+        )
+      : null;
+  const followSource = (event: React.SyntheticEvent) => {
+    const url = sourceLink(event.target)?.dataset.miracleObject;
+    const target = url && parseAgentObjectLink(url);
+    if (!target) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    const reveal = () => {
+      if (!mounted.current) return;
+      void openAgentObjectLink(target).catch((error) => {
+        if (error instanceof Error && error.name === "AbortError") return;
+        notify(
+          error instanceof Error
+            ? error.message
+            : "Не удалось открыть источник.",
+          "error",
+        );
+      });
+    };
+    if (show) {
+      // The window bridge may only switch documents after the modal closes.
+      closeShow();
+      requestAnimationFrame(reveal);
+    } else reveal();
+    return true;
+  };
   return (
     <section
       ref={workspaceRef}
@@ -2881,6 +2936,13 @@ function Workspace({
         onActivate?.();
       }}
       onMouseDownCapture={(event) => {
+        if (event.button === 0 && sourceLink(event.target)) {
+          // Keep the link visible until click. Focusing CodeMirror would
+          // immediately switch the line to editable Markdown source.
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
         if (
           event.button !== 0 ||
           !canvasFocusTarget(event.target) ||
@@ -2896,11 +2958,20 @@ function Workspace({
         workspaceRef.current?.focus({ preventScroll: true });
       }}
       onClickCapture={(event) => {
+        if (followSource(event)) return;
         if (
           canvasFocusTarget(event.target) &&
           canvasRef.current?.contains(event.target)
         )
           workspaceRef.current?.focus({ preventScroll: true });
+      }}
+      onKeyDownCapture={(event) => {
+        if (
+          event.key === "Enter" &&
+          !event.nativeEvent.isComposing &&
+          !event.repeat
+        )
+          followSource(event);
       }}
       onFocusCapture={(event) => {
         if (!workspaceRef.current?.contains(event.target)) return;
@@ -3307,10 +3378,10 @@ function Workspace({
               !store.conflict &&
               !slideDeletionWork(agentLocks, board.id, slide.id, board.document)
             }
-            work={slideWork(agentLocks, board.id, slide.id)}
+            agentLocks={agentLocks}
             onSelect={selectSlide}
-            onAdd={(layout) => createSlide(layout)}
-            onDuplicate={(id) => createSlide(undefined, id)}
+            onAdd={() => createSlide()}
+            onDuplicate={createSlide}
             onUpdate={updateSlide}
             onRemove={deleteSlide}
             onReorder={reorderSlide}
@@ -3390,7 +3461,7 @@ function Workspace({
                 largeChartBoard={largeChartBoard}
                 gestureScope={`${workspaceId}:${cameraId}`}
                 presentation={presentation}
-                colorMode="dark"
+                colorMode={scheme}
                 nodes={renderedBoard.nodes}
                 edges={renderedBoard.edges.map(
                   ({ edge: e, source, target }): BoardFlowEdge => ({

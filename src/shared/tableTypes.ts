@@ -1,4 +1,7 @@
 import type { Cell, Column } from "./types.js";
+import type { TextStyleSpec } from "./text-style.js";
+
+export const tableFontSize = { min: 8, max: 48, default: 12 } as const;
 
 export const tableColumnWidths = {
   snapshot: { min: 80, max: 800 },
@@ -60,9 +63,26 @@ export interface TableFilter {
 export type TableReshape =
   | { kind: "melt"; columns: string[]; keyName?: string; valueName?: string }
   | { kind: "pivot"; rows: string[]; column: string; value: string };
+export interface TableAppearance {
+  headerBackground?: string;
+  headerColor?: string;
+  headerFontFamily?: TextStyleSpec["fontFamily"];
+  headerFontSize?: number;
+  headerAlign?: TextStyleSpec["textAlign"];
+  rowBackground?: string;
+  rowColor?: string;
+  rowFontFamily?: TextStyleSpec["fontFamily"];
+  rowFontSize?: number;
+  rowAlign?: TextStyleSpec["textAlign"];
+  striped?: boolean;
+  alternateBackground?: string;
+  verticalLines?: boolean;
+  horizontalLines?: boolean;
+}
 export interface TableSpec {
   version: 1;
   sourceSchema: string;
+  appearance?: TableAppearance;
   columns?: Record<string, TableColumnOptions>;
   order?: string[];
   filters?: TableFilter[];

@@ -1,5 +1,13 @@
 import type { TextStyleSpec } from "../../shared/text-style";
 
+export const textFontOptions = [
+  { value: "sans", label: "Без засечек" },
+  { value: "serif", label: "С засечками" },
+  { value: "mono", label: "Моноширинный" },
+  { value: "humanist", label: "PT Sans" },
+  { value: "display", label: "Roboto Condensed" },
+] as const;
+
 export const fontFamilies: Record<
   NonNullable<TextStyleSpec["fontFamily"]>,
   string

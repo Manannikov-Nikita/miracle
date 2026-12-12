@@ -1,0 +1,82 @@
+:root {
+  --agent-glow: #65e9c2;
+}
+:root[data-appearance="material-dark"] {
+  --agent-glow: #c8a4ff;
+}
+:root[data-appearance="material-light"] {
+  --agent-glow: #7750dd;
+}
+
+.agent-work-indicator > svg {
+  filter: drop-shadow(0 0 3px color-mix(in srgb, currentColor 70%, transparent));
+}
+.agent-work-indicator:not(.agent-worker) > svg {
+  color: var(--agent-glow);
+}
+.board-artifact-note .board-node-header .agent-work-indicator:not(.agent-worker) > svg {
+  color: #17684d;
+}
+.query-tab > button[role="tab"] > .agent-work-indicator:first-child {
+  width: 14px;
+}
+
+/* Keep the node and thumbnail's existing positioning context. Changing it
+   also moves React Flow handles and the slide preview by the border width. */
+.agent-work-active:not(.board-artifact, .presentation-slide-thumbnail) {
+  position: relative;
+}
+.agent-work-active:not(.board-artifact-shape)::after {
+  --light: var(--board-work-accent, var(--agent-glow));
+  --unit: clamp(0.5px, var(--board-resize-unit, 1px), 4px);
+  content: "";
+  position: absolute;
+  inset: calc(-1 * var(--unit));
+  z-index: 1;
+  pointer-events: none;
+  border-radius: inherit;
+  box-shadow:
+    0 0 0 calc(1.5 * var(--unit)) var(--light),
+    0 0 calc(7 * var(--unit)) color-mix(in srgb, var(--light) 75%, transparent),
+    0 0 calc(19 * var(--unit)) color-mix(in srgb, var(--light) 42%, transparent);
+}
+
+/* The editor and navigation surfaces are flush with an overflow boundary. */
+:is(.editor-area, .jupyter-notebook, .query-tab, .project-file-row).agent-work-active::after {
+  inset: 0;
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--light) 85%, transparent),
+    inset 0 0 12px color-mix(in srgb, var(--light) 32%, transparent);
+}
+.board-tools:has(> .agent-work-indicator) {
+  border-color: var(--agent-glow);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--agent-glow) 52%, transparent);
+}
+.board-artifact-shape.agent-work-active .board-shape-outline {
+  filter: drop-shadow(0 0 5px var(--board-work-accent));
+}
+.board-edge-agent-glow {
+  opacity: 0.8;
+  filter: blur(3px);
+}
+
+/* Start bright on acquisition, then breathe without fading the content.
+   The large surfaces only animate the opacity of a separate paint layer. */
+@media (prefers-reduced-motion: no-preference) {
+  .agent-work-active:not(.board-artifact-shape)::after,
+  .board-edge-agent-glow,
+  .agent-work-indicator > svg {
+    animation: agent-work-pulse 2.4s ease-in-out infinite;
+  }
+  .board-artifact-shape.agent-work-active .board-shape-outline {
+    animation: agent-shape-glow 2.4s ease-in-out infinite;
+  }
+}
+@keyframes agent-work-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.52; }
+}
+@keyframes agent-shape-glow {
+  0%, 100% { filter: drop-shadow(0 0 6px var(--board-work-accent)); }
+  50% { filter: drop-shadow(0 0 2px var(--board-work-accent)); }
+}

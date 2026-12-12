@@ -7,6 +7,7 @@ import {
   defaultChart,
   isNumericColumn,
 } from "./model";
+import { axisNumberFormat, metricAxis } from "../../shared/chart-appearance";
 import { formatChartNumber } from "./chart-number";
 
 export const chartTableData = prepareTableData;
@@ -69,7 +70,11 @@ export function tableChartSeries(table: TableViewData, spec: ChartSpec) {
   );
   return chartSeries(table.columns, table.rows, spec, (value, column, role) => {
     const settings = options.get(column.id) ?? {};
-    const display = formatTableCell(value, column, settings);
+    const format = axisNumberFormat(spec, metricAxis(spec, column.id));
+    const display = formatTableCell(value, column, {
+      ...settings,
+      format: settings.format ?? "auto",
+    });
     const explicitText =
       (settings.format && settings.format !== "auto") ||
       settings.prefix ||
@@ -78,14 +83,10 @@ export function tableChartSeries(table: TableViewData, spec: ChartSpec) {
         (mapping) => mapping.value === (value === null ? null : String(value)),
       );
     const chartFormat =
-      role === "metric" &&
-      value !== null &&
-      !explicitText &&
-      spec.numberFormat &&
-      spec.numberFormat !== "auto";
+      role === "metric" && value !== null && !explicitText && format !== "auto";
     return {
       text: chartFormat
-        ? formatChartNumber(chartNumber(value, column)!, spec.numberFormat)
+        ? formatChartNumber(chartNumber(value, column)!, format)
         : display.text,
       color:
         display.color && settings.display && settings.display !== "auto"

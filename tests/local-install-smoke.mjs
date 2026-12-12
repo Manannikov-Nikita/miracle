@@ -1,5 +1,7 @@
 // Runs the native release using only its bundled runtime, from unrelated Unicode paths.
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { WebSocket } from "ws";
 import { spawn, execFileSync } from "node:child_process";
 import {
   mkdtemp,
@@ -26,6 +28,7 @@ const install = join(root, "installed code"),
   secondProject = join(root, "second project");
 const env = {
   ...process.env,
+  SHELL: "/bin/sh",
   MIRACLE_INSTALL_ROOT: install,
   MIRACLE_BIN_DIR: bin,
   MIRACLE_ARCHIVE: archive,
@@ -111,6 +114,30 @@ try {
   }
   let browser = await session();
   const workspaceId = browser.body.workspaceId;
+  // Check the installed native PTY (including the macOS helper's executable bit)
+  // from the same project with a single-use browser ticket.
+  const origin = `http://127.0.0.1:${port}`;
+  const ticket = await fetch(`${origin}/api/terminal/tickets`, {
+    method: "POST",
+    headers: { origin, cookie: browser.cookie, "x-csrf-token": browser.body.csrfToken, "content-type": "application/json" },
+    body: JSON.stringify({ cols: 86, rows: 27 }),
+  });
+  assert.equal(ticket.status, 201);
+  const terminal = new WebSocket(`ws://127.0.0.1:${port}/api/terminal/socket`, ["miracle-terminal-v1", (await ticket.json()).token], {
+    origin, headers: { cookie: browser.cookie },
+  });
+  try {
+    let output = "";
+    terminal.on("message", (data) => { output += data.toString(); });
+    await once(terminal, "open", { signal: AbortSignal.timeout(6000) });
+    const closed = once(terminal, "close", { signal: AbortSignal.timeout(6000) });
+    terminal.send(Buffer.from("test -t 0 && pwd && stty size; exit 0\r"));
+    const [code, reason] = await closed;
+    assert.deepEqual([code, reason.toString()], [1000, "exit:0"]);
+    assert(output.includes(root) && output.includes("27 86"));
+  } finally {
+    terminal.terminate();
+  }
   // Exercise the installed runtime against a synthetic private CA, never a real source.
   const certificateFile = join(root, "fixture-ca.pem");
   const keyFile = join(root, "fixture-key.pem");

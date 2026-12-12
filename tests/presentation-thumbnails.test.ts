@@ -3,7 +3,6 @@ import { act, createElement, useState, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import PresentationSlides from "../src/client/board/PresentationSlides";
-import { PRESENTATION_LAYOUT_LABELS } from "../src/shared/presentation-layouts";
 import { PRESENTATION_MAX_SLIDES } from "../src/shared/presentation";
 import PresentationScene from "../src/client/board/PresentationScene";
 import type { BoardDocument, PresentationSlide } from "../src/shared/types";
@@ -164,6 +163,28 @@ it("keeps slide contents readable without card controls or keyboard tab stops", 
   expect(article.style.getPropertyValue("--board-text")).toBe("#eeeff0");
 });
 
+it("marks a claimed slide without moving selection or painting the slide contents", async () => {
+  const claim = (boardId: string, id: string) => ({
+    target: { kind: "board-slide" as const, boardId, id },
+    chatId: "chat",
+    turnId: "turn",
+    startedAt: "now",
+  });
+  await render(initialDocument, vi.fn(), {
+    agentLocks: [claim("other", "first"), claim("deck", "second")],
+  });
+  await setVisible("План", true);
+  expect(thumbnail("Итоги").getAttribute("aria-current")).toBe("true");
+  expect(thumbnail("Итоги").matches(".agent-work-active")).toBe(false);
+  expect(thumbnail("План").matches(".agent-work-active")).toBe(true);
+  expect(
+    host.querySelector(".presentation-thumbnail-frame .agent-work-active"),
+  ).toBeNull();
+  expect(onSelect).not.toHaveBeenCalled();
+  await render();
+  expect(host.querySelector(".agent-work-active")).toBeNull();
+});
+
 it("renders slide content only while its thumbnail is visible, including live edits", async () => {
   await render();
   expect(previewTexts()).toEqual([]);
@@ -254,13 +275,13 @@ it("offers the slide actions on each thumbnail and returns keyboard focus on Esc
     host.querySelector('button[aria-label="Действия со слайдом"]'),
   ).toBeNull();
   const menu = await openSlideMenu("План", "Shift+F10");
+  expect(menu.textContent).not.toContain("Добавить по макету");
   expect(
     [...menu.querySelectorAll('[role="menuitem"]')]
       .map((item) => item.textContent?.trim())
       .sort(),
   ).toEqual(
     [
-      ...Object.values(PRESENTATION_LAYOUT_LABELS),
       "Название и фон",
       "Заметки докладчика",
       "Пропустить при показе",
@@ -348,11 +369,7 @@ it("enforces the one-slide and slide-count limits and keeps protected slides' no
   };
   await render(full);
   await openSlideMenu("2");
-  for (const command of [
-    ...Object.values(PRESENTATION_LAYOUT_LABELS),
-    "Дублировать слайд",
-  ])
-    expect(slideCommand(command).getAttribute("aria-disabled")).toBe("true");
+  expect(slideCommand("Дублировать слайд").getAttribute("aria-disabled")).toBe("true");
   await render(initialDocument, vi.fn(), {
     structureEditable: false,
     metadataEditable: false,
@@ -365,7 +382,6 @@ it("enforces the one-slide and slide-count limits and keeps protected slides' no
     "Удалить слайд",
     "Переместить раньше",
     "Дублировать слайд",
-    ...Object.values(PRESENTATION_LAYOUT_LABELS),
   ])
     expect(slideCommand(command).getAttribute("aria-disabled")).toBe("true");
   await clickSlideCommand("Заметки докладчика");
