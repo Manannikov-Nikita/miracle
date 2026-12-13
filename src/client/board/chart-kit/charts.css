@@ -66,7 +66,9 @@
 .bk-legend[data-align="end"] {
   justify-content: safe end;
 }
-.bk-chart .bk-legend button {
+/* The chart surface can differ from the slide or workspace. Keep legend
+   buttons above the workspace's button:not(.select-trigger) rules. */
+.board-chart.bk-chart .bk-legend > button {
   display: inline-flex;
   align-items: center;
   flex: 0 0 auto;
@@ -75,7 +77,7 @@
   min-height: 22px;
   padding: 2px 5px;
   background: transparent;
-  color: var(--bk-muted);
+  color: var(--bk-text);
   border: 0;
   border-radius: 4px;
   font: inherit;
@@ -86,14 +88,18 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.bk-legend button:hover,
-.bk-legend button:focus-visible {
-  color: var(--bk-text);
-  background: color-mix(in srgb, var(--bk-muted) 12%, transparent);
+.board-chart.bk-chart .bk-legend > button:hover {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--bk-muted);
 }
-.bk-legend button[aria-pressed="false"] {
-  opacity: 0.55;
+.board-chart.bk-chart .bk-legend > button:focus-visible {
+  box-shadow: inset 0 0 0 2px currentColor;
+}
+.bk-legend button[aria-pressed="false"] > span:last-child {
   text-decoration: line-through;
+}
+.bk-legend button[aria-pressed="false"] > :is(.bk-key, svg) {
+  opacity: 0.55;
 }
 .bk-key {
   display: inline-block;

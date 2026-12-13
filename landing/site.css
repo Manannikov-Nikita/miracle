@@ -428,15 +428,18 @@ a {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 20px;
+  margin-bottom: 28px;
+}
+.features-heading h2 {
+  margin: 0;
 }
 .features-heading .control {
   border: 1px solid #ffffff26;
 }
 .features-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 18px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(14px, 1.25vw, 18px);
 }
 .feature {
   position: relative;
@@ -446,7 +449,7 @@ a {
   background: #111214;
   transition: box-shadow 0.2s;
 }
-.feature:hover {
+.feature:is(:hover, :focus-within) {
   box-shadow: inset 0 0 0 1px #ffffff45;
 }
 .feature-film {
@@ -466,21 +469,22 @@ a {
   font-weight: 525;
   font-size: 20px;
   letter-spacing: -0.04em;
-  margin: 19px 22px 8px;
+  margin: 16px 18px 7px;
+  line-height: 1.25;
 }
 .feature h3 svg {
   color: #797b80;
   font-size: 18px;
 }
-.feature:hover h3 svg {
+.feature:is(:hover, :focus-within) h3 svg {
   color: white;
 }
 .feature p {
   font-size: 15px;
   line-height: 1.46;
   letter-spacing: -0.02em;
-  color: #a4a6ad;
-  margin: 0 22px 24px;
+  color: #afb1b9;
+  margin: 0 18px 21px;
   text-wrap: pretty;
 }
 .viewer:has(.feature-film) {
@@ -556,10 +560,14 @@ a {
   }
 }
 @media (max-width: 1000px) {
+  .features-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .topline nav {
     gap: 15px;
   }
-  .topline nav a:nth-child(3) {
+  .topline nav a[href="#features"],
+  .topline nav a[href="#changelog"] {
     display: none;
   }
 }

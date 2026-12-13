@@ -46,11 +46,10 @@ def grid(headings, rows):
 
 def chart(key, bounds, title, headings, rows, kind="bar", horizontal=False):
     metrics = [f"c{i}" for i in range(1, len(headings))]
-    colors = {json.dumps([metric, None, None], separators=(",", ":")): color
-              for metric, color in zip(metrics, [GREEN, COPPER])}
     spec = dict(kind=kind, x="c0", y=metrics, legend=len(metrics) > 1,
                 legendPosition="bottom", legendAlign="center", numberFormat="integer",
-                showGrid=True, showLabels=len(metrics) == 1, seriesColors=colors,
+                showGrid=True, showLabels=len(metrics) == 1,
+                customPalette=dict(id="workshop", name="Мастерская", colors=[GREEN, COPPER]),
                 orientation="horizontal" if horizontal else "vertical")
     return block(key, bounds, dict(kind="table", view="chart", title=title,
                  titleFontSize=26, visualTable=grid(headings, rows), chart=spec))

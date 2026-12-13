@@ -3,6 +3,7 @@ import type {
   ChartAxisSide,
   ChartKind,
   ChartMarkRule,
+  ChartMarkStyle,
   ChartMetricStyle,
   ChartSpec,
 } from "./types.js";
@@ -126,17 +127,51 @@ export function chartPalette(spec: PaletteSpec) {
   return spec.stacked ? histogramStackedPalette : histogramOverlayPalette;
 }
 
-export function chartSeriesColor(
-  spec: PaletteSpec & Pick<ChartSpec, "seriesColors" | "seriesStyles">,
+type SeriesColorSpec = PaletteSpec &
+  Pick<ChartSpec, "seriesColors" | "seriesStyles">;
+
+/** A saved assignment only applies while its swatch belongs to this palette. */
+export function chartSeriesColorOverride(
+  spec: SeriesColorSpec,
   series: { colorKey?: string },
-  index: number,
-) {
+): string | undefined {
   const custom = series.colorKey
     ? (spec.seriesStyles?.[series.colorKey]?.color ??
       spec.seriesColors?.[series.colorKey])
     : undefined;
-  if (typeof custom === "string" && /^#[0-9a-f]{6}$/i.test(custom))
-    return custom;
+  if (typeof custom !== "string" || !/^#[0-9a-f]{6}$/i.test(custom))
+    return undefined;
+  const hex = custom.toLowerCase();
+  return chartPalette(spec).colors.find((color) => color.toLowerCase() === hex);
+}
+
+/** Filter the base paint before merging any per-point rules. Keep saved
+ * assignments intact so they can be used again with the matching palette. */
+export function chartSeriesStyle(
+  spec: SeriesColorSpec,
+  series: { colorKey?: string },
+): ChartMarkStyle | undefined {
+  let style = series.colorKey
+    ? spec.seriesStyles?.[series.colorKey]
+    : undefined;
+  if (style?.color !== undefined) {
+    const override = chartSeriesColorOverride(spec, series);
+    if (override !== style.color) {
+      style = { ...style };
+      if (override) style.color = override;
+      else delete style.color;
+    }
+  }
+  return style && Object.keys(style).length ? style : undefined;
+}
+
+export function chartSeriesColor(
+  spec: SeriesColorSpec,
+  series: { colorKey?: string },
+  index: number,
+) {
+  const override = chartSeriesColorOverride(spec, series);
+  if (override) return override;
   const colors = chartPalette(spec).colors;
   return colors[index % colors.length];
 }

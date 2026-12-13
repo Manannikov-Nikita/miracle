@@ -94,7 +94,7 @@ export function TableMappingSource({
   };
   return (
     <div className="table-mapping-source">
-      <label htmlFor={id}>Исходное значение</label>
+      <label htmlFor={id}>Значение</label>
       <div className="table-mapping-source-control">
         <input
           id={id}

@@ -40,6 +40,55 @@ it("reconstructs the full guide from bounded, parseable JSON text pages", () => 
   expect(JSON.parse(json)).toEqual(chartGuide);
 });
 
+it("caps 12000-character requests and reconstructs every custom chart guide section", () => {
+  const custom = createGuideReader(customChartGuide);
+  const index = custom.read({});
+  expect(index).toMatchObject({
+    usage: expect.stringMatching(/1024.*nextOffset/),
+  });
+  for (const [section, value] of Object.entries({
+    ...customChartGuide,
+    all: customChartGuide,
+  })) {
+    const expected = section === "all" ? value : { [section]: value };
+    if (section !== "all") expect(custom.read({ section })).toEqual(expected);
+    let json = "";
+    let offset: number | undefined;
+    for (;;) {
+      const page = custom.read({ section, limit: 12_000, offset });
+      if (!("json" in page)) throw Error("missing text page");
+      expect(page).toMatchObject({
+        section,
+        offset: json.length,
+        totalLength: JSON.stringify(expected).length,
+      });
+      expect(page.json.length).toBeLessThanOrEqual(1024);
+      expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(8192);
+      json += page.json;
+      if (page.nextOffset === null) break;
+      expect(page.nextOffset).toBe(json.length);
+      expect(page.json.length).toBe(1024);
+      offset = page.nextOffset;
+    }
+    expect(JSON.parse(json)).toEqual(expected);
+  }
+});
+
+it("accepts oversized positive guide page requests in both the schema and reader", () => {
+  const tool = miracleTools.find((t) => t.name === "custom_chart_guide")!;
+  const validate = new Ajv2020({ strict: false }).compile(tool.inputSchema);
+  const custom = createGuideReader(customChartGuide);
+  expect(validate({ section: "example", limit: 12_000 })).toBe(true);
+  expect(custom.read({ section: "example", limit: 5 })).toMatchObject({
+    nextOffset: 5,
+  });
+  for (const limit of [0, -1, 1.5, "12000", null, true]) {
+    const args = { section: "example", limit };
+    expect(validate(args)).toBe(false);
+    expect(() => custom.read(args)).toThrow();
+  }
+});
+
 it("publishes the live guide topics so callers can skip the index request", () => {
   for (const [name, guide] of [["chart_guide", chartGuide], ["custom_chart_guide", customChartGuide]] as const) {
     const tool = miracleTools.find(tool => tool.name === name)!;

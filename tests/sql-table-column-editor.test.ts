@@ -627,6 +627,50 @@ it("keeps a referenced column and lists the dependent formulas instead of deleti
   expect(document.querySelector('[role="alert"]')).toBeNull();
 });
 
+it("previews the inspector draft by row and applies the chosen type only on save", async () => {
+  const spec = table();
+  spec.columns.push({ id: "total", name: "Итог", type: "text" });
+  const save = vi.fn();
+  evaluate.mockResolvedValue({
+    totalRowCount: 2,
+    offset: 0,
+    rows: [{ values: { total: 6 } }, { values: { total: 10 } }],
+  });
+  vi.useFakeTimers();
+  try {
+    await act(async () =>
+      root.render(
+        createElement(SqlTableColumnEditor, {
+          spec,
+          columnId: "total",
+          expressionOnly: true,
+          onSave: save,
+          onClose: vi.fn(),
+        }),
+      ),
+    );
+    expect(button("Текст").getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector("output")).toBeNull();
+    await act(async () => button("Число").click());
+    await act(async () => button("Количество").click());
+    expect(field("SQL-выражение столбца").value).toBe('"Количество"');
+    await fill("SQL-выражение столбца", '"Количество" * 2');
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    expect(host.querySelector("output")?.textContent).toBe("= 6");
+    await act(async () => field("Следующая строка").click());
+    expect(host.querySelector("output")?.textContent).toBe("= 10");
+    expect(evaluate).toHaveBeenCalledOnce();
+    expect(save).not.toHaveBeenCalled();
+    expect(spec.columns[1].type).toBe("text");
+    await act(async () => button("Сохранить").click());
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "number", formula: '"Количество" * 2' }),
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("keeps the numeric column used by a pivot editable inside its expression editor", async () => {
   const spec = table();
   spec.columns.push(
@@ -656,7 +700,9 @@ it("keeps the numeric column used by a pivot editable inside its expression edit
       }),
     ),
   );
-  expect(selectTrigger("Тип столбца").disabled).toBe(true);
+  expect(button("Число").getAttribute("aria-pressed")).toBe("true");
+  for (const type of ["Число", "Текст", "Да / нет"])
+    expect(button(type).disabled).toBe(true);
   expect(field("SQL-выражение столбца").readOnly).toBe(false);
   expect(button("Удалить столбец").disabled).toBe(true);
   await act(async () => button("Удалить столбец").click());

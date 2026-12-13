@@ -1,15 +1,15 @@
 import { useId, type CSSProperties } from "react";
 import {
-  ArrowsOut,
   DownloadSimple,
-  Play,
+  PresentationChart,
+  ProjectorScreen,
   Plus,
   GridFour,
-  NotePencil,
-  DotsThree,
   Cursor,
   X,
 } from "@phosphor-icons/react";
+import { AgentWorkIndicator } from "../src/client/agents/AgentWorkIndicator";
+import type { AgentEntityWork } from "../src/shared/agent-work";
 import TextBlockContent from "../src/client/board/TextBlockContent";
 import "../src/client/board/presentation-slides.css";
 import { Trends, Rank, Tools } from "./Market";
@@ -117,7 +117,15 @@ function RoomsSlide({ time }: { time: number }) {
   );
 }
 
-export function Deck({ time, pipeline }: { time: number; pipeline: boolean }) {
+export function Deck({
+  time,
+  pipeline,
+  work,
+}: {
+  time: number;
+  pipeline: boolean;
+  work?: AgentEntityWork;
+}) {
   const Report = pipeline ? RoomsSlide : Slide;
   const notes = pipeline
     ? "На Севере продали 358 двушек из 792 квартир. Доля двухкомнатных квартир выше средней по городу на 2,4 п. п."
@@ -130,10 +138,27 @@ export function Deck({ time, pipeline }: { time: number; pipeline: boolean }) {
     >
       <div className="presentation-slides">
         <div className="presentation-slide-tools">
-          <Plus />
-          <GridFour />
-          <NotePencil />
-          <DotsThree />
+          <button
+            className="board-header-icon presentation-show-button"
+            style={{
+              background: move === 1 ? "var(--board-hover)" : undefined,
+            }}
+          >
+            <ProjectorScreen size={18} />
+          </button>
+          <button className="board-header-icon">
+            <PresentationChart size={18} />
+          </button>
+          <button className="board-header-icon">
+            <DownloadSimple size={18} />
+          </button>
+          <AgentWorkIndicator work={work} compact />
+          <button className="board-header-icon">
+            <GridFour size={17} />
+          </button>
+          <button className="board-header-icon">
+            <Plus size={16} />
+          </button>
         </div>
         <div className="presentation-slide-list">
           {[
@@ -143,7 +168,10 @@ export function Deck({ time, pipeline }: { time: number; pipeline: boolean }) {
           ].map((title, i) => (
             <button
               key={title}
-              className="presentation-slide-thumbnail"
+              className={
+                "presentation-slide-thumbnail" +
+                (i === 1 && work ? " agent-work-active" : "")
+              }
               aria-current={i === 1}
             >
               <div className="slide-miniature">
@@ -168,18 +196,6 @@ export function Deck({ time, pipeline }: { time: number; pipeline: boolean }) {
         </div>
       </div>
       <div className="demo-deck market">
-        <div className="deck-tools">
-          <span
-            className="deck-play"
-            style={{
-              background: move === 1 ? "var(--board-hover)" : undefined,
-            }}
-          >
-            <Play size={14} weight="fill" />
-            Показ
-          </span>
-          <DownloadSimple /> Экспорт <ArrowsOut />
-        </div>
         <Tools />
         <div
           className="slide-frame"
@@ -187,17 +203,17 @@ export function Deck({ time, pipeline }: { time: number; pipeline: boolean }) {
         >
           <Report time={time} />
         </div>
-        <div
-          className="agent-hand"
-          style={{
-            left: 438 - 402 * move,
-            top: 333 - 312 * move,
-            opacity: ease(time, 0.12, 0.2) - ease(time, 0.62, 0.66),
-          }}
-        >
-          <Cursor size={23} weight="fill" />
-          <b>Codex</b>
-        </div>
+      </div>
+      <div
+        className="agent-hand"
+        style={{
+          left: 594 - 580 * move,
+          top: 311 - 297 * move,
+          opacity: ease(time, 0.12, 0.2) - ease(time, 0.62, 0.66),
+        }}
+      >
+        <Cursor size={23} weight="fill" />
+        <b>Codex</b>
       </div>
       <section className="presentation-notes-dock">
         <label>

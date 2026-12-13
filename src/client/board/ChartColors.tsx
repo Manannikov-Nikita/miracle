@@ -18,18 +18,34 @@ import {
   chartPalette,
   chartSeriesColor,
   chartSeriesColorKey,
+  chartSeriesColorOverride,
+  chartSeriesStyle,
 } from "../../shared/chart-appearance";
 import { acquireTableSnapshot } from "./tableSnapshot";
 import { Select } from "../components/Select";
 import { chartSeries } from "./model";
-import ColorPicker from "../colors/ColorPicker";
+import ChartPaletteColorPicker from "./ChartPaletteColorPicker";
 import { ColorPaletteContext } from "../colors/ColorSwatches";
 import { useSavedPalettes } from "../colors/saved-palettes";
 
+import { ChartSurfaceFields } from "./ChartInspectorFields";
 import ChartMarkRules from "./ChartMarkRules";
 import ChartMarkStyleFields, { setMarkProperty } from "./ChartMarkStyleFields";
 
 const customPaletteValue = (id: string) => `custom:${id}`;
+
+function PalettePreview({ palette }: { palette: CustomChartPalette }) {
+  return (
+    <span className="board-chart-palette-option" title={palette.name}>
+      <span className="board-chart-palette-preview" aria-hidden="true">
+        {palette.colors.map((color, index) => (
+          <span key={index} style={{ backgroundColor: color }} />
+        ))}
+      </span>
+      <span className="board-chart-palette-name">{palette.name}</span>
+    </span>
+  );
+}
 
 function withoutKey<T>(values: Record<string, T>, key: string) {
   const next = { ...values };
@@ -38,6 +54,7 @@ function withoutKey<T>(values: Record<string, T>, key: string) {
 }
 
 function SeriesColor({
+  spec,
   name,
   color,
   custom,
@@ -49,6 +66,7 @@ function SeriesColor({
   changeStyle,
   clearStyle,
 }: {
+  spec: ChartSpec;
   name: string;
   color: string;
   custom: boolean;
@@ -60,10 +78,7 @@ function SeriesColor({
   changeStyle: (next: ChartMarkStyle) => void;
   clearStyle: () => void;
 }) {
-  const [draft, setDraft] = useState(color);
   const [expanded, setExpanded] = useState(false);
-  useEffect(() => setDraft(color), [color]);
-  const valid = /^#[0-9a-f]{6}$/i.test(draft);
   return (
     <div className="chart-mark-series">
       <div className="board-chart-color-row">
@@ -82,41 +97,18 @@ function SeriesColor({
           )}
           <span>{name}</span>
         </button>
-        <ColorPicker
+        <ChartPaletteColorPicker
+          spec={spec}
           label={`Цвет · ${name}`}
           value={color}
           disabled={disabled}
-          compact
           onChange={onChange}
-        />
-        <input
-          className="board-chart-color-hex"
-          aria-label={`HEX · ${name}`}
-          aria-invalid={!valid || undefined}
-          value={draft}
-          maxLength={7}
-          spellCheck={false}
-          disabled={disabled}
-          onChange={(event) => {
-            const next = event.target.value;
-            setDraft(next);
-            if (/^#[0-9a-f]{6}$/i.test(next)) onChange(next.toLowerCase());
-          }}
-          onBlur={() => setDraft(color)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" || event.key === "Escape") {
-              event.preventDefault();
-              event.stopPropagation();
-              setDraft(color);
-              event.currentTarget.blur();
-            }
-          }}
         />
         <button
           type="button"
           className="board-chart-color-reset"
           aria-label={`Сбросить цвет · ${name}`}
-          title="Вернуть цвет палитры"
+          title="Вернуть цвет по порядку палитры"
           disabled={disabled || !custom}
           onClick={onReset}
         >
@@ -155,8 +147,10 @@ export default function ChartColors({
   onChange,
   preparedSeries,
   preparing = false,
+  surface,
 }: {
   preparing?: boolean;
+  surface?: { background?: string; gradientEnd?: string; active: boolean };
   result: { id?: string; columns: ResultSet["columns"] };
   spec: ChartSpec;
   disabled: boolean;
@@ -172,7 +166,9 @@ export default function ChartColors({
   const [filter, setFilter] = useState("");
   const [limit, setLimit] = useState(30);
   const needsRows =
-    preparedSeries === undefined && (open || rulesOpen) && Boolean(spec.series);
+    preparedSeries === undefined &&
+    (open || rulesOpen || surface?.active) &&
+    Boolean(spec.series);
   useEffect(() => {
     if (!needsRows || !result.id || snapshot?.id === result.id) return;
     const resultId = result.id;
@@ -235,14 +231,16 @@ export default function ChartColors({
   const colors = spec.seriesColors ?? {};
   const styles = spec.seriesStyles ?? {};
   const atStyleLimit = Object.keys(styles).length >= CHART_SERIES_COLOR_LIMIT;
-  const hasCustomColors =
-    Object.keys(colors).length > 0 ||
-    Object.values(styles).some((style) => style.color);
+  const hasAssignments = series.some((item) =>
+    chartSeriesColorOverride(spec, item),
+  );
   const stylePatch = (key: string, next: ChartMarkStyle) =>
     Object.keys(next).length
       ? { ...styles, [key]: next }
       : withoutKey(styles, key);
-  const resetColors = () => {
+  // A palette selection starts a new color order. Preserve patterns, borders,
+  // opacity, labels and conditional rules, even for currently hidden groups.
+  const resetColors = (patch: Partial<ChartSpec> = {}) => {
     const next = Object.fromEntries(
       Object.entries(styles).flatMap(([key, style]) => {
         const remaining = setMarkProperty(style, "color", undefined);
@@ -250,6 +248,7 @@ export default function ChartColors({
       }),
     );
     onChange({
+      ...patch,
       seriesColors: undefined,
       seriesStyles: Object.keys(next).length ? next : undefined,
     });
@@ -298,24 +297,43 @@ export default function ChartColors({
       libraryVersion.colors.some(
         (color, i) => color !== savedPalette.colors[i].toLowerCase(),
       ));
-  const paletteOptions = new Map<string, string>(
-    CHART_PALETTES.map((item) => [item.id, item.name]),
+  const paletteOptions = new Map<string, CustomChartPalette>(
+    CHART_PALETTES.map(({ id }) => [
+      id,
+      chartPalette({ ...spec, palette: id, customPalette: undefined }),
+    ]),
   );
   for (const item of availablePalettes)
-    paletteOptions.set(customPaletteValue(item.id), item.name);
+    paletteOptions.set(customPaletteValue(item.id), item);
   if (savedPalette)
-    paletteOptions.set(customPaletteValue(savedPalette.id), savedPalette.name);
+    paletteOptions.set(customPaletteValue(savedPalette.id), savedPalette);
   const applyPalette = (item: CustomChartPalette) =>
-    onChange({
+    resetColors({
       palette: undefined,
       customPalette: { ...item, colors: [...item.colors] },
     });
   const controls = (
     <div className="board-chart-colors">
-      <label>
+      {surface && (
+        <ChartSurfaceFields
+          spec={spec}
+          disabled={disabled}
+          onChange={onChange}
+          background={surface.background}
+          gradientEnd={surface.gradientEnd}
+          colors={series.map((s) => ({
+            name: s.name,
+            color: s.color,
+            opacity: styles[s.colorKey]?.opacity,
+          }))}
+        />
+      )}
+      <label className="board-chart-field" title={palette.name}>
         Палитра
         <Select
           aria-label="Палитра"
+          className="board-chart-palette-select"
+          align="end"
           disabled={disabled}
           value={
             savedPalette
@@ -325,7 +343,7 @@ export default function ChartColors({
           onValueChange={(value) => {
             const builtIn = CHART_PALETTES.find((item) => item.id === value);
             if (builtIn) {
-              onChange({ palette: builtIn.id, customPalette: undefined });
+              resetColors({ palette: builtIn.id, customPalette: undefined });
               return;
             }
             const item = availablePalettes.find(
@@ -333,17 +351,13 @@ export default function ChartColors({
             );
             if (item) applyPalette(item);
           }}
-          options={Array.from(paletteOptions, ([value, label]) => ({
+          options={Array.from(paletteOptions, ([value, item]) => ({
             value,
-            label,
+            label: item.name,
+            content: <PalettePreview palette={item} />,
           }))}
         />
       </label>
-      <div className="board-chart-palette-preview" aria-hidden="true">
-        {palette.colors.map((color, index) => (
-          <span key={index} style={{ background: color }} />
-        ))}
-      </div>
       {paletteChanged && (
         <button
           type="button"
@@ -354,10 +368,13 @@ export default function ChartColors({
         </button>
       )}
       <details
-        className="board-chart-series-colors"
+        className="board-inspector-section board-chart-series-colors"
         onToggle={(event) => setOpen(event.currentTarget.open)}
       >
-        <summary>Стили серий</summary>
+        <summary>
+          <CaretRight size={12} aria-hidden="true" />
+          <span>Стили серий</span>
+        </summary>
         {open && (
           <div className="board-chart-series-fields">
             {seriesStatus ?? (
@@ -377,7 +394,7 @@ export default function ChartColors({
                 <div className="board-chart-series-list">
                   {filtered.slice(0, limit).map((item) => {
                     const key = item.colorKey;
-                    const style = styles[key] ?? {};
+                    const style = chartSeriesStyle(spec, item) ?? {};
                     const invalidKey =
                       key.length > CHART_SERIES_COLOR_KEY_LIMIT;
                     const disabledStyle =
@@ -387,17 +404,16 @@ export default function ChartColors({
                     // Old boards can store a color in seriesColors. The single color control
                     // edits the effective property, and resetting it clears either representation.
                     const useStyleColor =
-                      style.color !== undefined || !Object.hasOwn(colors, key);
+                      styles[key]?.color !== undefined ||
+                      !Object.hasOwn(colors, key);
                     return (
                       <SeriesColor
                         key={key}
+                        spec={spec}
                         name={item.name}
                         color={item.color}
                         style={style}
-                        custom={
-                          style.color !== undefined ||
-                          Object.hasOwn(colors, key)
-                        }
+                        custom={!!chartSeriesColorOverride(spec, item)}
                         disabled={
                           disabled ||
                           invalidKey ||
@@ -468,24 +484,27 @@ export default function ChartColors({
               </>
             )}
             {atStyleLimit && <p>Достигнут предел в 5 000 стилей серий.</p>}
-            {hasCustomColors && (
+            {hasAssignments && (
               <button
                 type="button"
                 className="board-chart-colors-clear"
                 disabled={disabled}
-                onClick={resetColors}
+                onClick={() => resetColors()}
               >
-                Вернуть цвета палитры
+                Вернуть порядок цветов палитры
               </button>
             )}
           </div>
         )}
       </details>
       <details
-        className="board-chart-series-colors"
+        className="board-inspector-section board-chart-series-colors"
         onToggle={(event) => setRulesOpen(event.currentTarget.open)}
       >
-        <summary>Условное оформление</summary>
+        <summary>
+          <CaretRight size={12} aria-hidden="true" />
+          <span>Условное оформление</span>
+        </summary>
         {rulesOpen && (
           <div className="board-chart-series-fields">
             {seriesStatus}

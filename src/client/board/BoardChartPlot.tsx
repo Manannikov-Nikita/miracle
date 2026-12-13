@@ -3,6 +3,7 @@ import {
   memo,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -15,10 +16,19 @@ import {
 } from "../../shared/chart-appearance";
 import { ErrorBox } from "../components/UI";
 import ChartSkeleton from "./ChartSkeleton";
-import { BoardChartOverviewContext } from "./board-chart-overview";
+import {
+  BoardChartFillContext,
+  BoardChartOverviewContext,
+} from "./board-chart-overview";
 import ChartThumbnail from "./chart-kit/ChartThumbnail";
+import { visibleStackData } from "./chart-kit/cartesian-stacks";
 import ScatterPlot from "./chart-kit/ScatterPlot";
-import { presentationColors } from "./presentation-colors";
+import { useAppearance } from "../appearance";
+import {
+  boardSurface,
+  chartSurfaceColors,
+  resolveChartSurface,
+} from "./chart-surface";
 import CartesianPlot from "./chart-kit/CartesianPlot";
 import MatrixPlot from "./chart-kit/MatrixPlot";
 import HistogramPlot from "./chart-kit/HistogramPlot";
@@ -128,16 +138,25 @@ class PlotBoundary extends Component<PlotBoundaryProps, { error?: Error }> {
 function ChartKitPlot({ overview, ...props }: Props & { overview: boolean }) {
   const { series, spec, presentationBackground } = props;
   const [hidden, setHidden] = useState<Set<string>>(() => new Set());
-  const showLegend = spec.kind !== "histogram" && spec.legend;
   const entries = useMemo(
     () =>
       series.map((item, index) => ({
         item,
-        key: item.colorKey ?? String(index),
+        caption: item.caption ?? item.name,
+        // A histogram counts occurrences. It must not inherit hidden metrics
+        // from the original chart even when both share the same color key.
+        key:
+          spec.kind === "histogram"
+            ? `histogram:${item.colorKey ?? index}`
+            : (item.colorKey ?? String(index)),
         color: chartSeriesColor(spec, item, index),
       })),
     [series, spec],
   );
+  const showLegend =
+    spec.legend &&
+    (spec.kind !== "histogram" || Boolean(spec.series)) &&
+    entries.some(({ caption }) => caption);
   useEffect(() => {
     if (props.loading) return;
     setHidden((previous) => {
@@ -155,19 +174,45 @@ function ChartKitPlot({ overview, ...props }: Props & { overview: boolean }) {
       ? entries.filter((entry) => !hidden.has(entry.key))
       : entries;
     return {
-      series: visible.map((entry) => entry.item),
+      ...visibleStackData(
+        visible.map((entry) => entry.item),
+        spec,
+      ),
       colors: visible.map((entry) => entry.color),
     };
-  }, [entries, hidden, showLegend]);
+  }, [entries, hidden, showLegend, spec]);
   const previewedSeries = useRef<typeof data.series | null>(null);
   useEffect(() => {
     if (overview) previewedSeries.current = data.series;
     else if (previewedSeries.current !== data.series)
       previewedSeries.current = null;
   }, [overview, data.series]);
-  const ink = presentationBackground
-    ? presentationColors(presentationBackground)
-    : undefined;
+  const theme = useAppearance();
+  const fill = useMemo(
+    () =>
+      spec.surface
+        ? resolveChartSurface(
+            spec,
+            entries.map(({ color, item }) => ({
+              color,
+              opacity: item.seriesStyle?.opacity,
+            })),
+            presentationBackground,
+            props.gradientEnd,
+            theme,
+          ).fill
+        : undefined,
+    [entries, spec, presentationBackground, props.gradientEnd, theme],
+  );
+  const surface = fill ?? presentationBackground;
+  const setCardFill = useContext(BoardChartFillContext);
+  const autoFill = spec.surface?.mode === "auto" ? fill : undefined;
+  useLayoutEffect(() => {
+    if (!setCardFill || !autoFill) return;
+    setCardFill(autoFill);
+    return () => setCardFill(undefined);
+  }, [setCardFill, autoFill]);
+  const ink = surface ? chartSurfaceColors(surface) : undefined;
   const position = spec.legendPosition ?? "top";
   const Plot = overview ? ChartThumbnail : plots[spec.kind];
   return (
@@ -187,8 +232,11 @@ function ChartKitPlot({ overview, ...props }: Props & { overview: boolean }) {
           "--bk-text": ink?.text ?? "var(--board-text, #eeeff0)",
           "--bk-muted": ink?.muted ?? "var(--board-muted, #a9adb1)",
           "--bk-grid": ink?.grid ?? "var(--board-border, #3b3e43)",
-          "--bk-surface":
-            presentationBackground ?? "var(--board-surface, #27292d)",
+          "--bk-surface": surface ?? "var(--board-surface, #27292d)",
+          backgroundColor: setCardFill ? undefined : fill,
+          padding: fill ? (spec.surface?.padding ?? 8) : undefined,
+          borderRadius:
+            fill && !setCardFill ? (spec.surface?.radius ?? 8) : undefined,
         } as CSSProperties
       }
     >
@@ -199,11 +247,11 @@ function ChartKitPlot({ overview, ...props }: Props & { overview: boolean }) {
           aria-label="Легенда"
           data-align={spec.legendAlign ?? "center"}
         >
-          {entries.map(({ item, key, color }) => (
+          {entries.map(({ item, key, color, caption }) => (
             <button
               type="button"
               key={key}
-              title={item.name}
+              title={caption}
               aria-pressed={!hidden.has(key)}
               onClick={() =>
                 setHidden((prev) => {
@@ -229,7 +277,7 @@ function ChartKitPlot({ overview, ...props }: Props & { overview: boolean }) {
               ) : (
                 <span className="bk-key" style={{ background: color }} />
               )}
-              <span>{item.name}</span>
+              <span>{caption}</span>
             </button>
           ))}
         </div>
@@ -247,6 +295,8 @@ function ChartKitPlot({ overview, ...props }: Props & { overview: boolean }) {
           <Plot
             key={spec.kind}
             {...props}
+            presentationBackground={surface ?? boardSurface(theme)}
+            spec={data.spec}
             series={data.series}
             colors={data.colors}
           />

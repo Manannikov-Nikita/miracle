@@ -1,43 +1,25 @@
-import { scaleLinear } from "d3-scale";
+import { axisMagnitude, numericAxis } from "./numeric-axis";
 import type { ChartPlotProps } from "./plot-types";
-import { formatChartNumber } from "../chart-number";
+import { formatAxisNumber, resolvedChartFormat } from "../chart-number";
 import { pointAppearance, hasChartLabels } from "./point-appearance";
 import type { ChartMarkStyle, ChartSpec } from "../../../shared/types";
 
-function numericAxis(
-  min: number,
-  max: number,
-  pixels: [number, number],
-  count: number,
+export function scatterTick(
+  value: number,
+  spec: ChartSpec,
+  axis: "x" | "left",
+  columns: ChartPlotProps["columns"],
 ) {
-  const magnitude = Math.max(Math.abs(min), Math.abs(max));
-  // Normalize only extremes to avoid overflow in D3's ticks and subtraction.
-  const unit =
-    magnitude > 1e290 || (magnitude > 0 && magnitude < 1e-290) ? magnitude : 1;
-  const axis = scaleLinear()
-    .domain(magnitude ? [min / unit, max / unit] : [-1, 1])
-    .nice(count)
-    .range(pixels);
-  const ticks = [
-    ...new Set(
-      axis
-        .ticks(count)
-        .map((t) => t * unit)
-        .filter(Number.isFinite),
-    ),
-  ];
-  return { at: (value: number) => axis(value / unit), ticks };
-}
-
-export function scatterTick(value: number, format: ChartSpec["numberFormat"]) {
+  const format = resolvedChartFormat(spec, axis, columns);
   if (
+    !spec.axisSettings?.[axis] &&
     format === "auto" &&
     value !== 0 &&
     (Math.abs(value) < 1e-6 || Math.abs(value) >= 1e12)
   ) {
     return value.toExponential(1).replace(".0e", "e").replace("e+", "e");
   }
-  return formatChartNumber(value, format);
+  return formatAxisNumber(value, spec, axis, columns);
 }
 
 export type ScatterDatum = {
@@ -65,13 +47,20 @@ export function scatterGeometry(
     showY = spec.showYAxis !== false;
   const left = showY ? Math.min(70, width * 0.25) : 8;
   const right = Math.max(left + 1, width - (showX ? 19 : 8));
-  const top = hasChartLabels(series, spec.showLabels) ? 21 : 10;
+  const manual = [spec.axisSettings?.left, spec.axisSettings?.x].some(
+    (cfg) =>
+      cfg?.min !== undefined ||
+      cfg?.max !== undefined ||
+      cfg?.step !== undefined,
+  );
+  const top =
+    (manual ? 14 : 0) + (hasChartLabels(series, spec.showLabels) ? 21 : 10);
   const bottom = Math.max(top + 1, height - (showX ? 32 : 10));
   let xmin = 0,
     xmax = 0,
     ymin = 0,
     ymax = 0;
-  const points: ScatterDatum[] = [];
+  const allPoints: ScatterDatum[] = [];
   for (const [s, item] of series.entries()) {
     for (const [i, [x, y]] of item.data.entries()) {
       if (
@@ -85,7 +74,7 @@ export function scatterGeometry(
       xmax = Math.max(xmax, x);
       ymin = Math.min(ymin, y);
       ymax = Math.max(ymax, y);
-      points.push({
+      allPoints.push({
         key: `${item.colorKey ?? s}:${i}`,
         x,
         y,
@@ -97,17 +86,51 @@ export function scatterGeometry(
       });
     }
   }
-  const xAxis = numericAxis(
+  function project(
+    min: number,
+    max: number,
+    pixels: [number, number],
+    count: number,
+    key: "x" | "left",
+  ) {
+    const settings = spec.axisSettings?.[key];
+    const unit = axisMagnitude(min, max, settings);
+    const empty =
+      min === 0 &&
+      max === 0 &&
+      settings?.min === undefined &&
+      settings?.max === undefined;
+    const scale = numericAxis(
+      empty ? -1 : min / unit,
+      empty ? 1 : max / unit,
+      pixels,
+      count,
+      settings,
+      unit,
+    );
+    return {
+      at: scale.scale,
+      ticks: scale.ticks,
+      outside: (value: number) => scale.outside(value / unit),
+      automaticStep: scale.automaticStep,
+    };
+  }
+  const xAxis = project(
     xmin,
     xmax,
     [left, right],
     Math.max(2, Math.min(8, Math.floor((right - left) / 75))),
+    "x",
   );
-  const yAxis = numericAxis(
+  const yAxis = project(
     ymin,
     ymax,
     [bottom, top],
     Math.max(2, Math.min(7, Math.floor((bottom - top) / 36))),
+    "left",
+  );
+  const points = allPoints.filter(
+    (p) => !xAxis.outside(p.x) && !yAxis.outside(p.y),
   );
   const index = new Map<string, ScatterDatum>();
   const tiles = new Map<string, ScatterDatum[]>();
@@ -162,6 +185,8 @@ export function scatterGeometry(
   }
   return {
     points,
+    clipped: points.length !== allPoints.length,
+    automaticStep: xAxis.automaticStep || yAxis.automaticStep,
     bands,
     index,
     order,

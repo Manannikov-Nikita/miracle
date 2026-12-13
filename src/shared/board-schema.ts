@@ -71,13 +71,45 @@ const chartNumberFormat = z.enum([
   "integer",
   "decimal",
   "percent",
+  "percent100",
   "compact",
 ]);
+const chartAxisSettings = z.strictObject({
+  min: z.number().finite().optional(),
+  max: z.number().finite().optional(),
+  step: z.number().finite().positive().optional(),
+  numberFormat: chartNumberFormat.optional(),
+  scale: z.enum(["none", "thousand", "million", "billion"]).optional(),
+  decimals: z.number().int().min(0).max(8).optional(),
+  unit: z.string().max(20).optional(),
+}).refine(
+  ({ min, max }) => min === undefined || max === undefined || min < max,
+  "Минимум должен быть меньше максимума",
+);
 const composedAxis = z.strictObject({
   visible: z.boolean().optional(),
   numberFormat: chartNumberFormat.optional(),
 });
 export const chartSpecSchema = z.object({
+  surface: z.strictObject({
+    mode: z.enum(["transparent", "auto", "solid"]),
+    color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+    padding: z.number().int().min(0).max(64).optional(),
+    radius: z.number().int().min(0).max(64).optional(),
+  }).optional(),
+  kpi: z.strictObject({
+    enabled: z.boolean(),
+    comparison: z.enum(["previous", "first", "none"]).optional(),
+    delta: z.enum(["relative", "absolute", "both"]).optional(),
+    direction: z.enum(["up", "down", "neutral"]).optional(),
+  }).optional(),
+  // Keep the shared axis schema compact in the agent's JSON guide.
+  axisSettings: z
+    .partialRecord(
+      z.enum(["left", "right", "x", "frequency"]),
+      chartAxisSettings.optional(),
+    )
+    .optional(),
   kind: z.enum([
     "bar",
     "line",
@@ -115,6 +147,7 @@ export const chartSpecSchema = z.object({
   y: z.array(z.string().max(200)).max(CHART_METRIC_LIMIT),
   series: z.string().max(200).optional(),
   stacked: z.boolean().optional(),
+  stackMode: z.enum(["absolute", "percent"]).optional(),
   legend: z.boolean(),
   legendPosition: z.enum(["top", "bottom", "left", "right"]).optional(),
   legendAlign: z.enum(["start", "center", "end"]).optional(),
@@ -220,6 +253,14 @@ export const presentationSlideSchema = z
     skipped: z.boolean().optional(),
   })
   .strict();
+export const slideTableSchema = z.strictObject({
+  surface: chartSpecSchema.shape.surface.unwrap().pick({
+    mode: true,
+    color: true,
+  }).optional(),
+  offset: z.number().int().min(0).max(1_000_000).optional(),
+  limit: z.number().int().min(1).max(1_000_000).optional(),
+});
 const artifactDataFields = z
   .object({
     title: z.string().max(500),
@@ -246,6 +287,7 @@ const artifactDataFields = z
     visibleColumns: z.array(z.string().max(200)).max(2000).optional(),
     table: tableSpecSchema.optional(),
     tableFillHeight: z.boolean().optional(),
+    slideTable: slideTableSchema.optional(),
     visualTable: visualTableSpecSchema.optional(),
     visualTableEnabled: z.boolean().optional(),
   })
@@ -338,6 +380,12 @@ export const boardDocumentSchema = z
                 ...publicBoardRule,
                 path: ["visualTable"],
                 message: "Вычисления доступны только таблицам",
+              });
+            if (data.slideTable && !["table", "result"].includes(data.kind))
+              context.addIssue({
+                ...publicBoardRule,
+                path: ["slideTable"],
+                message: "Настройки показа строк доступны только таблицам",
               });
             if (
               data.kind === "result" &&

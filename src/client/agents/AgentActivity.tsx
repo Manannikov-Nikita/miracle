@@ -164,20 +164,22 @@ export default function AgentActivity({
   const key = turn
     ? turn.chatId + ":" + turn.id
     : messages[0]?.turnId || "history";
-  const [disclosure, setDisclosure] = useState({ key, active, open: false });
-  const open =
-    disclosure.key === key && disclosure.active === active
-      ? disclosure.open
-      : false;
+  const [disclosure, setDisclosure] = useState({
+    key,
+    open: false,
+    failuresOnly: false,
+  });
+  const open = disclosure.key === key && disclosure.open;
   const id = useId();
   useEffect(() => {
     setDisclosure((current) =>
-      current.key === key && current.active === active
-        ? current
-        : { key, active, open: false },
+      current.key === key ? current : { key, open: false, failuresOnly: false },
     );
-  }, [key, active]);
-  const hasFailedAction = items.some((item) => item.state === "failed");
+  }, [key]);
+  const failures = items.filter((item) => item.state === "failed");
+  const hasFailedAction = failures.length > 0;
+  const canFilter = hasFailedAction && failures.length < items.length;
+  const failuresOnly = canFilter && disclosure.failuresOnly;
   const failed = turn?.status === "failed" || (!turn && hasFailedAction);
   const cancelled =
     turn?.status === "cancelled" || turn?.status === "interrupted";
@@ -228,7 +230,7 @@ export default function AgentActivity({
             ? "Действия агента: " + activityCount(items.length)
             : label
         }
-        onClick={() => setDisclosure({ key, active, open: !open })}
+        onClick={() => setDisclosure({ key, open: !open, failuresOnly: false })}
       >
         <Icon
           className="agent-activity-icon"
@@ -250,16 +252,28 @@ export default function AgentActivity({
           </>
         )}
       </button>
+      {expanded && canFilter && (
+        <button
+          type="button"
+          className="agent-activity-filter"
+          aria-pressed={failuresOnly}
+          onClick={() =>
+            setDisclosure({ key, open, failuresOnly: !failuresOnly })
+          }
+        >
+          Только ошибки · {failures.length}
+        </button>
+      )}
       {expanded && (
         <ol
           className="agent-activity-timeline"
           id={id}
           aria-label="Действия агента"
         >
-          {items.map((item) => (
+          {(failuresOnly ? failures : items).map((item) => (
             <ActivityStep key={item.id} item={item} />
           ))}
-          {currentStatus && (
+          {currentStatus && !failuresOnly && (
             <li className="agent-activity-current" data-state={status}>
               <Icon
                 className="agent-activity-current-icon"

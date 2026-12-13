@@ -394,7 +394,7 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
       method === "item/agentMessage/delta" &&
       typeof params.delta === "string"
     ) {
-      const messageStart = options.boardOnly && !streamed.has(params.itemId);
+      const messageStart = !streamed.has(params.itemId);
       streamed.add(params.itemId);
       emit({
         type: "message",
@@ -467,7 +467,7 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
         emit({
           type: "message",
           text: item.text,
-          ...(options.boardOnly ? { messageStart: true } : {}),
+          messageStart: true,
         });
       else if (
         !["agentMessage", "userMessage", "reasoning"].includes(item.type)

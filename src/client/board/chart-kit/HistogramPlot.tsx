@@ -8,10 +8,11 @@ import {
   useState,
   type CSSProperties,
 } from "react";
-import { presentationColors } from "../presentation-colors";
 import { SkeletonMarks } from "../ChartSkeleton";
 import { usePlotViewport } from "./compact-plot";
-import { formatChartNumber } from "../chart-number";
+import { formatAxisNumber, resolvedChartFormat } from "../chart-number";
+import AxisNotice from "./AxisNotice";
+import { labelStride } from "./numeric-axis";
 import { truncateTick } from "./cartesian-geometry";
 
 import {
@@ -29,17 +30,13 @@ import "./histogram.css";
  * histogram-overlay and histogram-stacked. Values are already binned by Miracle. */
 export default function HistogramPlot(props: ChartPlotProps) {
   const { spec, series, colors, columns, loading, label } = props;
-  const countFormat =
-    !spec.numberFormat || spec.numberFormat === "compact"
-      ? "compact"
-      : "integer";
   const viewport = usePlotViewport();
-  const paint = useChartPaint(series, colors);
+  const paint = useChartPaint(series, colors, props.presentationBackground);
   const width = viewport.width || 460,
     height = viewport.height || 240;
   const g = useMemo(
-    () => histogramGeometry({ spec, series }, width, height),
-    [series, spec, width, height],
+    () => histogramGeometry({ spec, series, columns }, width, height),
+    [series, spec, columns, width, height],
   );
   const tipId = useId();
   const pointerDown = useRef(false);
@@ -89,13 +86,20 @@ export default function HistogramPlot(props: ChartPlotProps) {
             {col.counts.map((count, j) => {
               if (count <= 0) return null;
               const from = g.stacked ? stack : 0;
-              if (g.stacked) stack += count;
-              const y = g.y(from + count),
+              const end = g.stacked ? Math.min(col.total, from + count) : count;
+              if (g.stacked) stack = end;
+              const y = g.y(end),
                 h = g.y(from) - y;
-              const { style, color } = pointAppearance(series[j], i, colors[j]);
-              const text = formatChartNumber(count, countFormat);
+              const { style, color } = pointAppearance(
+                series[j],
+                col.index,
+                colors[j],
+              );
+              const text = formatAxisNumber(count, spec, "frequency");
               const labelY = g.stacked ? (g.y(from) + y) / 2 : y - 4;
               const fits =
+                end <= g.y.domain()[1] &&
+                h > 0 &&
                 (style?.showLabel ?? spec.showLabels) &&
                 text.length * 6 + 3 < w &&
                 (!g.stacked || h >= 15) &&
@@ -126,12 +130,7 @@ export default function HistogramPlot(props: ChartPlotProps) {
                           : "bk-value bk-histogram-label"
                       }
                       style={
-                        g.stacked
-                          ? {
-                              fill: presentationColors(color).text,
-                              stroke: "none",
-                            }
-                          : undefined
+                        g.stacked ? paint.insideLabel(style, color) : undefined
                       }
                       x={col.center}
                       y={labelY}
@@ -147,9 +146,11 @@ export default function HistogramPlot(props: ChartPlotProps) {
           </g>
         );
       }),
-    [g, series, colors, paint, spec.showLabels, spec.series, countFormat],
+    [g, series, colors, paint, spec],
   );
   const axisName = columns.find((c) => c.id === spec.x)?.name ?? spec.x;
+  const xStride = labelStride(g.xTicks, g.right - g.left, 66);
+  const yStride = labelStride(g.yTicks, g.bottom - g.top, 16);
   const empty = !g.columns.length && !loading;
   const select = (i: number, keyboard: boolean) =>
     setFocus((prev) =>
@@ -169,7 +170,11 @@ export default function HistogramPlot(props: ChartPlotProps) {
         aria-roledescription="гистограмма"
         aria-describedby={active ? tipId : undefined}
         aria-description={
-          empty ? "Нет числовых значений для гистограммы" : undefined
+          empty
+            ? g.clipped
+              ? "Нет интервалов в выбранном диапазоне"
+              : "Нет числовых значений для гистограммы"
+            : undefined
         }
         tabIndex={loading ? -1 : 0}
         width="100%"
@@ -245,8 +250,15 @@ export default function HistogramPlot(props: ChartPlotProps) {
         }}
       >
         {paint.defs}
+        {!loading && (
+          <AxisNotice
+            clipped={g.clipped}
+            automaticStep={g.automaticStep}
+            width={width}
+          />
+        )}
         {!empty &&
-          g.yTicks.map((t) => (
+          g.yTicks.map((t, i) => (
             <g key={t}>
               {spec.showGrid !== false && (
                 <line
@@ -257,26 +269,28 @@ export default function HistogramPlot(props: ChartPlotProps) {
                   y2={g.y(t)}
                 />
               )}
-              {g.showY && (
+              {g.showY && i % yStride === 0 && (
                 <text
                   className="bk-histogram-tick-y"
                   x={g.left - 6}
                   y={g.y(t) + 3}
                   textAnchor="end"
                 >
-                  {formatChartNumber(t, countFormat)}
+                  {formatAxisNumber(t, spec, "frequency")}
                 </text>
               )}
             </g>
           ))}
         {g.showX &&
           !empty &&
-          g.xTicks.map(({ x, label: t, value }) => {
+          g.xTicks.map(({ x, label: t, value }, i) => {
+            if (i % xStride !== 0) return null;
             const abbreviated = truncateTick(
               t,
               Math.min(
                 90,
-                (g.right - g.left) / Math.max(1, g.xTicks.length - 1),
+                (xStride * (g.right - g.left)) /
+                  Math.max(1, g.xTicks.length - 1),
               ),
             );
             const room = abbreviated.length * 3.5 + 1;
@@ -339,7 +353,9 @@ export default function HistogramPlot(props: ChartPlotProps) {
             y={height / 2}
             textAnchor="middle"
           >
-            Нет числовых значений для гистограммы
+            {g.clipped
+              ? "Нет интервалов в выбранном диапазоне"
+              : "Нет числовых значений для гистограммы"}
           </text>
         )}
         {active && (
@@ -368,14 +384,18 @@ export default function HistogramPlot(props: ChartPlotProps) {
           y={g.y(active.peak)}
           title={histogramRange(
             active.bin,
-            focus.index === g.columns.length - 1,
-            spec.numberFormat,
+            active.last,
+            resolvedChartFormat(spec, "x", columns),
+            spec,
+            columns,
           )}
           rows={series.map((s, j) => ({
             key: s.colorKey ?? String(j),
-            name: s.name,
-            color: pointAppearance(s, focus.index, colors[j]).color,
-            value: formatChartNumber(active.counts[j], countFormat),
+            name: s.caption ?? s.name,
+            color: pointAppearance(s, active.index, colors[j]).color,
+            value:
+              s.displayData?.[active.index]?.tooltip ??
+              formatAxisNumber(active.counts[j], spec, "frequency"),
           }))}
         />
       )}

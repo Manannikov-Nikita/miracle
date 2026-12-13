@@ -55,7 +55,11 @@ const valid: ChartSpec = {
 };
 const scatter: ChartSpec = { ...valid, kind: "scatter", x: "revenue" };
 const invalidSettings: [string, ChartSpec, RegExp][] = [
-  ["the final Y field is unchecked", { ...valid, y: [] }, /столбцы X и Y/],
+  [
+    "the metric is a date",
+    { ...valid, y: ["month"] },
+    /Для метрики нужен числовой столбец/,
+  ],
   [
     "scatter uses a date X field",
     { ...valid, kind: "scatter" },
@@ -127,6 +131,19 @@ describe("chart settings validation lifecycle", () => {
       );
     });
   }
+
+  it("prompts for a metric after the last removal and redraws when one is added", async () => {
+    await render(valid);
+    await render({ ...valid, y: [] });
+    expect(container.textContent).toContain(
+      "Добавьте метрику в разделе «Данные».",
+    );
+    expect(container.querySelector('[role="img"]')).toBeNull();
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    await render(valid);
+    expect(container.querySelector('[role="img"]')).not.toBeNull();
+    expect(uncaught).toEqual([]);
+  });
 
   it.each(invalidSettings)(
     "keeps the validation message visible when %s",

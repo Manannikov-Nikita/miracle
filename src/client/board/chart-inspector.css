@@ -1,0 +1,195 @@
+.board-inspector .chart-expand {
+  margin-left: auto;
+}
+.chart-workbench .md-result-toolbar strong {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
+.chart-sections {
+  grid-template-columns: 1fr 0.75fr 1.4fr;
+}
+.chart-section:not([hidden]),
+.chart-metric-list,
+.chart-surface-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.chart-section[hidden] {
+  display: none;
+}
+.chart-section .board-chart-colors {
+  padding-top: 0;
+  border-top: 0;
+}
+.board-inspector-section[open]:has(.board-y-fields)
+  > summary
+  .board-inspector-section-value {
+  display: none;
+}
+.chart-metric-row {
+  padding: 6px;
+  color: var(--board-text);
+  background: var(--board-bg);
+  border-radius: 7px;
+  min-width: 0;
+}
+.chart-metric-name,
+.chart-surface-color {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+}
+.chart-surface-color {
+  justify-content: space-between;
+  color: var(--board-muted);
+}
+.chart-metric-name > span {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chart-metric-name {
+  gap: 4px;
+}
+:is(.board-workspace, .md-result-settings)
+  .chart-metric-name
+  > button:not(.miracle-color-trigger) {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0;
+  color: var(--board-muted);
+}
+:is(.board-workspace, .md-result-settings)
+  .chart-metric-name
+  > .chart-metric-remove:enabled:hover {
+  color: var(--board-danger);
+}
+.chart-field-pair {
+  display: grid;
+  gap: 6px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.chart-metric-name + .chart-field-pair {
+  margin-top: 5px;
+}
+.chart-field-pair > * {
+  min-width: 0;
+}
+.chart-contrast {
+  display: grid;
+  justify-items: start;
+  gap: 5px;
+}
+:is(.board-workspace, .md-result-settings)
+  .chart-contrast
+  button:not(.select-trigger) {
+  border-color: var(--board-border);
+  color: var(--board-accent);
+  white-space: normal;
+}
+.chart-surface-settings {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--board-border);
+}
+.chart-surface-dimensions {
+  align-self: flex-end;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  width: min(100%, 186px);
+}
+.chart-surface-dimensions .board-number-with-unit {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+.chart-surface-dimensions svg {
+  flex: none;
+}
+.chart-surface-dimensions input {
+  flex: 1;
+  text-align: right;
+}
+.chart-contrast,
+.chart-binding-error,
+.chart-data-warning {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--board-text);
+  background: var(--board-raised);
+  padding: 7px 10px;
+  border-inline-start: 3px solid var(--board-warning);
+  overflow-wrap: anywhere;
+}
+.chart-binding-error {
+  display: grid;
+  gap: 5px;
+}
+.chart-binding-error button {
+  color: var(--board-accent);
+}
+.chart-load-content:has(> .chart-data-warning) {
+  display: flex;
+  flex-direction: column;
+}
+.chart-data-warning {
+  max-height: 40%;
+  overflow: auto;
+}
+.chart-load-content > .chart-data-warning + .board-chart {
+  flex: 1;
+  min-height: 0;
+}
+@container chart-content (height < 110px) {
+  .chart-data-warning {
+    font-size: 10px;
+    padding-block: 2px;
+  }
+}
+.menu-surface.chart-palette-menu {
+  min-width: 130px;
+  max-width: 240px;
+  padding: 10px;
+}
+.chart-palette-menu > :first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+.chart-palette-menu [role="group"] {
+  display: grid;
+  gap: 5px;
+  max-height: min(
+    230px,
+    calc(var(--radix-dropdown-menu-content-available-height) - 48px)
+  );
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 3px;
+  margin: -3px;
+}
+.chart-palette-menu [role="menuitemradio"] {
+  display: grid;
+  place-items: center;
+  height: 28px;
+  border: 1px solid #80808055;
+  border-radius: 5px;
+  cursor: pointer;
+  line-height: 0;
+  outline: none;
+}
+.chart-palette-menu [role="menuitemradio"][data-highlighted] {
+  outline: 2px solid var(--menu-text);
+  outline-offset: 1px;
+}

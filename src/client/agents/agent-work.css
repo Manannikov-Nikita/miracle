@@ -48,10 +48,6 @@
     inset 0 0 0 1px color-mix(in srgb, var(--light) 85%, transparent),
     inset 0 0 12px color-mix(in srgb, var(--light) 32%, transparent);
 }
-.board-tools:has(> .agent-work-indicator) {
-  border-color: var(--agent-glow);
-  box-shadow: 0 0 14px color-mix(in srgb, var(--agent-glow) 52%, transparent);
-}
 .board-artifact-shape.agent-work-active .board-shape-outline {
   filter: drop-shadow(0 0 5px var(--board-work-accent));
 }

@@ -104,8 +104,8 @@ it("writes a portable 16:9 PPTX with native charts, tables, geometry, editable t
       path.endsWith("/table")
         ? {
             rows: [
-              ["Январь", 20],
-              ["Февраль", 35],
+              ["Январь", 20, true, null],
+              ["Февраль", 35, false, null],
             ],
           }
         : {
@@ -113,6 +113,8 @@ it("writes a portable 16:9 PPTX with native charts, tables, geometry, editable t
             columns: [
               { id: "month", name: "Месяц", type: "String" },
               { id: "sales", name: "Продажи", type: "Int32" },
+              { id: "paid", name: "Оплачено", type: "Bool" },
+              { id: "note", name: "Примечание", type: "String" },
             ],
           },
     ),
@@ -146,6 +148,9 @@ it("writes a portable 16:9 PPTX with native charts, tables, geometry, editable t
   expect(slide).toContain('prst="diamond"');
   expect(slide).toContain('rot="1800000"');
   expect(slide).toContain("<a:tbl>");
+  expect(slide).toContain("☑");
+  expect(slide).toContain("☐");
+  expect(slide).not.toContain("—");
   expect(slide).toContain('<a:srgbClr val="DBEAFE"');
   // Two data rows plus the header occupy 84px of the 180px card.
   expect(slide).toContain('<a:ext cx="2743200" cy="640080"/>');
@@ -568,8 +573,8 @@ it("keeps sparse stacked bar segments aligned by date in the editable chart", as
       }),
     );
     expect(byStatus).toEqual({
-      "Продажи · paid": { dates, values: ["5", "", "8"] },
-      "Продажи · pending": { dates, values: ["", "13", ""] },
+      paid: { dates, values: ["5", "", "8"] },
+      pending: { dates, values: ["", "13", ""] },
     });
   } finally {
     dom.window.close();

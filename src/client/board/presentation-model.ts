@@ -38,15 +38,19 @@ export function validateCanvasInsertion(document: BoardDocument) {
     );
 }
 
+export function checkSlideCapacity(document: BoardDocument, additional = 1) {
+  if ((document.slides?.length ?? 0) + additional > PRESENTATION_MAX_SLIDES)
+    throw new Error(
+      `В презентации может быть не больше ${PRESENTATION_MAX_SLIDES} слайдов.`,
+    );
+}
+
 export function addPresentationSlide(
   document: BoardDocument,
   grid = DEFAULT_PRESENTATION_GRID,
 ) {
+  checkSlideCapacity(document);
   const slides = document.slides ?? [];
-  if (slides.length >= PRESENTATION_MAX_SLIDES)
-    throw new Error(
-      `В презентации может быть не больше ${PRESENTATION_MAX_SLIDES} слайдов.`,
-    );
   const titles = new Set(slides.map((slide) => slide.title));
   let number = slides.length + 1;
   while (titles.has(`Слайд ${number}`)) number++;
@@ -60,6 +64,42 @@ export function addPresentationSlide(
   return { slide, document: next };
 }
 
+/** Clone just the slide and its contents. Callers validate the assembled deck
+ * once all pages and any page-specific changes have been applied. */
+export function copyPresentationSlide(
+  document: BoardDocument,
+  source: PresentationSlide,
+  suffix: string,
+) {
+  const title = source.title
+    .slice(0, 200 - suffix.length)
+    .replace(/[\uD800-\uDBFF]$/, "");
+  const slide: PresentationSlide = {
+    ...structuredClone(source),
+    id: crypto.randomUUID(),
+    title: title + suffix,
+  };
+  const content = presentationSlideContent(document, source.id);
+  const ids = new Map(
+    content.nodes.map((node) => [node.id, crypto.randomUUID()]),
+  );
+  return {
+    slide,
+    ids,
+    nodes: content.nodes.map((node) => ({
+      ...copyFrameNode(node, ids),
+      slideId: slide.id,
+    })),
+    edges: content.edges.map((edge) => ({
+      ...structuredClone(edge),
+      id: crypto.randomUUID(),
+      slideId: slide.id,
+      source: edge.source ? ids.get(edge.source) : undefined,
+      target: edge.target ? ids.get(edge.target) : undefined,
+    })),
+  };
+}
+
 export function duplicatePresentationSlide(
   document: BoardDocument,
   slideId: string,
@@ -67,38 +107,17 @@ export function duplicatePresentationSlide(
   const slides = document.slides ?? [];
   const index = slides.findIndex((slide) => slide.id === slideId);
   if (index < 0) throw new Error("Слайд удалён.");
-  const { slide: added } = addPresentationSlide(document);
-  const source = slides[index];
-  const suffix = " — копия";
-  const slide: PresentationSlide = {
-    ...structuredClone(source),
-    id: added.id,
-    title: source.title.slice(0, 200 - suffix.length) + suffix,
-  };
-  const content = presentationSlideContent(document, slideId);
-  const ids = new Map(
-    content.nodes.map((node) => [node.id, crypto.randomUUID()]),
+  checkSlideCapacity(document);
+  const { slide, nodes, edges } = copyPresentationSlide(
+    document,
+    slides[index],
+    " — копия",
   );
   const duplicate: BoardDocument = {
     ...document,
     slides: [...slides.slice(0, index + 1), slide, ...slides.slice(index + 1)],
-    nodes: [
-      ...document.nodes,
-      ...content.nodes.map((node) => ({
-        ...copyFrameNode(node, ids),
-        slideId: slide.id,
-      })),
-    ],
-    edges: [
-      ...document.edges,
-      ...content.edges.map((edge) => ({
-        ...structuredClone(edge),
-        id: crypto.randomUUID(),
-        slideId: slide.id,
-        source: edge.source ? ids.get(edge.source) : undefined,
-        target: edge.target ? ids.get(edge.target) : undefined,
-      })),
-    ],
+    nodes: [...document.nodes, ...nodes],
+    edges: [...document.edges, ...edges],
   };
   validateCanvasInsertion(duplicate);
   return { slide, document: duplicate };

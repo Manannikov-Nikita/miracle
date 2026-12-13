@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import type { Board, ChartSpec } from "../src/shared/types";
+import { chartSeries } from "../src/client/board/model";
 import PresentationShow, {
   exitPresentationFullscreen,
   openPresentationPresenter,
@@ -14,7 +15,23 @@ const spec: ChartSpec = {
   legend: true,
   x: "month",
   y: ["amount"],
+  series: "channel",
 };
+const columns = [
+  { id: "month", name: "Месяц", type: "String" },
+  { id: "amount", name: "Сумма", type: "UInt64" },
+  { id: "channel", name: "Канал", type: "String" },
+];
+const series = chartSeries(
+  columns,
+  [
+    ["Январь", 10, "Онлайн"],
+    ["Январь", 12, "Магазин"],
+    ["Февраль", 20, "Онлайн"],
+    ["Февраль", 15, "Магазин"],
+  ],
+  spec,
+);
 vi.mock("../src/client/board/ResultView", async () => {
   const { default: BoardChartPlot } =
     await import("../src/client/board/BoardChartPlot");
@@ -24,16 +41,8 @@ vi.mock("../src/client/board/ResultView", async () => {
         ? createElement(BoardChartPlot, {
             spec,
             label: "Продажи",
-            columns: [],
-            series: [
-              {
-                name: "Сумма",
-                data: [
-                  ["Январь", 10],
-                  ["Февраль", 20],
-                ],
-              },
-            ],
+            columns,
+            series,
           })
         : createElement(view === "custom" ? "iframe" : "button"),
   };
@@ -140,8 +149,14 @@ it("renders gradients in presentation show mode", () => {
 
 it("keeps charts keyboard-inspectable, while static table and custom content stay inert", async () => {
   const plot = chart();
-  const legend =
-    dialog().querySelector<HTMLButtonElement>(".bk-legend button")!;
+  const buttons = [
+    ...dialog().querySelectorAll<HTMLButtonElement>(".bk-legend button"),
+  ];
+  expect(buttons.map((button) => button.textContent)).toEqual([
+    "Онлайн",
+    "Магазин",
+  ]);
+  const legend = buttons[0];
   expect(plot.closest("[inert]")).toBeNull();
   expect(plot.tabIndex).toBe(0);
   expect(legend.tabIndex).toBe(0);
@@ -159,14 +174,16 @@ it("keeps charts keyboard-inspectable, while static table and custom content sta
     legend.click();
   });
   expect(legend.getAttribute("aria-pressed")).toBe("false");
+  expect(buttons[1].getAttribute("aria-pressed")).toBe("true");
   await act(async () => {
     legend.click();
   });
   await key(chart(), "Home");
   await key(chart(), "ArrowRight");
-  expect(dialog().querySelector('[role="tooltip"]')?.textContent).toContain(
-    "Февраль",
-  );
+  const tooltip = dialog().querySelector('[role="tooltip"]')?.textContent;
+  expect(tooltip).toContain("Февраль");
+  expect(tooltip).toContain("Онлайн");
+  expect(tooltip).not.toContain("Сумма · Онлайн");
   await key(chart(), "Escape");
   expect(dialog().querySelector('[role="tooltip"]')).toBeNull();
   expect(onClose).not.toHaveBeenCalled();

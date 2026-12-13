@@ -1,20 +1,30 @@
-import type { CSSProperties } from "react";
+import type { CSSProperties, ReactNode } from "react";
 
-import { Check, PencilSimple, Plus, Trash, X } from "@phosphor-icons/react";
+import {
+  CaretDown,
+  CaretLeft,
+  CaretRight,
+  ChatCircleText,
+  Check,
+  Function as FunctionIcon,
+  PencilSimple,
+  Plus,
+  Trash,
+  X,
+} from "@phosphor-icons/react";
 import { AgentWorkIndicator } from "../src/client/agents/AgentWorkIndicator";
-import { Select } from "../src/client/components/Select";
 import { ColorFields, ColorSurface } from "../src/client/colors/ColorControls";
 import { hexToRgb, rgbToHsv } from "../src/client/colors/color-values";
 import "../src/client/colors/color-picker.css";
 import CartesianPlot from "../src/client/board/chart-kit/CartesianPlot";
-import { trendLine } from "../src/client/board/chart-kit/bklit/trend-line";
-import TableView from "../src/client/board/TableView";
+import { columnTypes } from "../src/client/board/sql-column-types";
 import { chartSeries } from "../src/client/board/model";
 import { CHART_PALETTES } from "../src/shared/chart-appearance";
-import { createTableSpec } from "../src/shared/tableModel";
+import { formatVisualFormulaColumnReference } from "../src/shared/visual-table-formula";
+import { formatSqlTableCell } from "../src/shared/visual-table-cells";
 import type { ChartSpec } from "../src/shared/types";
 import { SqlCode } from "./SqlCode";
-import { districts, format, series } from "./data";
+import { format } from "./data";
 import "../src/client/board/board.css";
 import "../src/client/board/chart-kit/charts.css";
 import "../src/client/board/sql-table-column-editor.css";
@@ -39,7 +49,16 @@ const brand = {
   colors: ["#FFB540", "#A87BFA"],
 };
 const palettes = [...CHART_PALETTES, brand];
-const options = palettes.map(({ id, name }) => ({ value: id, label: name }));
+
+function Swatches({ colors }: { colors: string[] }) {
+  return (
+    <span className="board-chart-palette-preview">
+      {colors.map((color) => (
+        <span key={color} style={{ background: color }} />
+      ))}
+    </span>
+  );
+}
 
 function Palette({ palette }: { palette: (typeof palettes)[number] }) {
   const spec: ChartSpec = {
@@ -75,19 +94,18 @@ function Palette({ palette }: { palette: (typeof palettes)[number] }) {
         </div>
       </div>
       <div className="board-chart-colors">
-        <label>
+        <div className="bc-palette-field">
           Палитра
-          <Select aria-label="Палитра" value={id} options={options} />
-        </label>
-        <div className="board-chart-palette-preview">
-          {colors.map((color) => (
-            <span key={color} style={{ background: color }} />
-          ))}
+          <div className="bc-palette-trigger">
+            <Swatches colors={colors} />
+            <CaretDown />
+          </div>
         </div>
         {["Стили серий", "Условное оформление"].map((title) => (
-          <details className="board-chart-series-colors" key={title}>
-            <summary>{title}</summary>
-          </details>
+          <div className="bc-palette-section" key={title}>
+            <CaretRight />
+            {title}
+          </div>
         ))}
       </div>
     </div>
@@ -131,11 +149,12 @@ function PaletteClip() {
       <Palette palette={brand} />
       <BrandEditor />
       <div className="bc-menu">
-        {palettes.map(({ id, name }) => (
-          <span key={id}>
+        {palettes.map(({ id, name, colors }) => (
+          <div key={id}>
             {id === "cool" && <Check weight="bold" />}
-            {name}
-          </span>
+            <Swatches colors={colors} />
+            <span className="board-chart-palette-name">{name}</span>
+          </div>
         ))}
       </div>
     </>
@@ -143,11 +162,11 @@ function PaletteClip() {
 }
 
 const columns = [
-  { id: "district", name: "Район", type: "VARCHAR" },
-  { id: "sale", name: "Цена", type: "BIGINT" },
-  { id: "area", name: "Площадь", type: "DOUBLE" },
-  { id: "rate", name: "₽/м²", type: "BIGINT" },
-];
+  { name: "Район", type: "text" },
+  { name: "Цена", type: "number" },
+  { name: "Площадь", type: "number" },
+  { name: "₽/м²", type: "number" },
+] as const;
 const deals = [
   ["Центр", 10944000, 32.7],
   ["Запад", 10525000, 42.4],
@@ -160,83 +179,150 @@ const rows = deals.map(([district, price, area]) => [
   area,
   Math.round(price / area),
 ]);
-const formula = "ROUND([Цена] / [Площадь])";
-const table = createTableSpec(columns);
-table.columns = {
-  sale: { format: "number", decimals: 0 },
-  rate: {
-    format: "number",
-    decimals: 0,
-    display: "color-background",
-    thresholds: [
-      { value: "0", color: "green" },
-      { value: "210000", color: "blue" },
-      { value: "300000", color: "yellow" },
-    ],
-  },
-};
+const price = formatVisualFormulaColumnReference(columns[1].name);
+const area = formatVisualFormulaColumnReference(columns[2].name);
+const formula = `ROUND(${price} / ${area})`;
+
+function ColumnType({ type }: { type: keyof typeof columnTypes }) {
+  const { icon: Icon, label } = columnTypes[type];
+  return (
+    <span>
+      <Icon />
+      {label}
+    </span>
+  );
+}
 
 function TableClip() {
   return (
     <>
-      <div className="bc-table board-artifact" data-board-table-card="">
-        <TableView
-          result={{ id: "deals", columns, rowCount: rows.length }}
-          initialRows={rows}
-          spec={table}
-        />
+      <div className="bc-table board-artifact">
+        <table>
+          <thead>
+            <tr>
+              {columns.map(({ name }) => (
+                <th key={name}>{name}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr key={row[0]}>
+                {columns.map(({ name, type }, index) => (
+                  <td key={name}>{formatSqlTableCell(row[index], type)}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </div>
-      {/* A close crop of the expression and actions in SqlTableColumnEditor.
-          Keep the editor text local so this clip does not load Monaco. */}
+      <div className="bc-add-column">
+        <Plus />
+      </div>
+      <div className="bc-type-menu">
+        <ColumnType type="text" />
+        <ColumnType type="number" />
+        <ColumnType type="boolean" />
+        <span>
+          <FunctionIcon />
+          Формула
+        </span>
+      </div>
+      {/* Match the anchored formula editor without loading Monaco or executing SQL. */}
       <aside className="sql-column-editor">
         <div className="sql-column-heading">
-          <div>
-            <span>Столбец</span>
-            <h2>Новый столбец</h2>
-          </div>
+          <h2>Новый столбец с формулой</h2>
           <X />
         </div>
-        <div className="sql-column-expression-label">
-          <span>SQL-выражение</span>
-          <span>Для всех строк</span>
+        <div className="bc-form-row">
+          Название
+          <span className="bc-column-name">{columns[3].name}</span>
         </div>
-        <div className="sql-column-expression">
-          <span>1</span>
-          <code>
-            <SqlCode code={formula} />
-          </code>
+        <div className="bc-form-row">
+          Тип результата
+          <div className="bc-result-type">
+            <ColumnType type="number" />
+            <ColumnType type="text" />
+            <ColumnType type="boolean" />
+          </div>
         </div>
-        <div className="sql-column-actions">
-          <button type="button">Отмена</button>
-          <button type="button" className="primary">
-            Добавить столбец
-          </button>
+        <div className="bc-form-row">
+          <div className="sql-column-expression">
+            <FunctionIcon />
+            <code style={{ "--chars": formula.length } as CSSProperties}>
+              <SqlCode code={formula} />
+            </code>
+          </div>
+          <span className="bc-insert">
+            Столбцы <CaretDown />
+          </span>
+        </div>
+        <div className="bc-form-footer">
+          <div className="bc-preview">
+            = {formatSqlTableCell(rows[0][3], "number")}
+            <span>1 из {rows.length}</span>
+            <CaretLeft />
+            <CaretRight />
+          </div>
+          <div className="sql-column-actions">
+            <button type="button">Отмена</button>
+            <button type="button" className="primary">
+              Добавить столбец
+            </button>
+          </div>
         </div>
       </aside>
     </>
   );
 }
 
-const rooms = [1448, 2053, 1075, 224];
-const roomColors = [1, 0, 2, 4].map((index) => districts[index][3]);
-const total = rooms.reduce((sum, n) => sum + n, 0);
-const percent = (ratio: number) =>
-  (ratio * 100).toFixed(1).replace(".", ",") + "%";
+// Keep the request visible alongside the agent's result, even on a still frame.
+function AgentExample({
+  kind,
+  request,
+  children,
+}: {
+  kind: "chart" | "widget";
+  request: string;
+  children: ReactNode;
+}) {
+  return (
+    <>
+      <div className="bc-request">
+        <ChatCircleText /> {request}
+      </div>
+      <div className={`board-artifact bc-agent-result bc-${kind}`}>
+        <AgentWorkIndicator
+          compact
+          work={{
+            target: { kind: "board-node", boardId: "orders", id: kind },
+            turnId: "create-" + kind,
+            chatId: "analysis",
+            startedAt: "",
+          }}
+        />
+        {children}
+      </div>
+    </>
+  );
+}
 
-// Custom chart bodies in Miracle are authored by the agent. Both examples
-// use the same local-only SVG/HTML interactions as a custom board result.
+const channels = [
+  { name: "Поиск", orders: 620, color: "#68aeff" },
+  { name: "Реклама", orders: 840, color: "#44debe" },
+  { name: "Соцсети", orders: 320, color: "#a08bff" },
+  { name: "Рассылки", orders: 220, color: "#f4b868" },
+];
+const totalOrders = channels.reduce((sum, item) => sum + item.orders, 0);
+const share = (orders: number) => (100 * orders) / totalOrders;
+
 function ChartClip() {
   return (
-    <div className="board-artifact bc-chart">
-      <strong>Сделки по числу комнат</strong>
-      <AgentWorkIndicator
-        work={{
-          target: { kind: "board-node", boardId: "market", id: "rooms" },
-          turnId: "show-share",
-          chatId: "analysis",
-          startedAt: "",
-        }}
-      />
+    <AgentExample
+      kind="chart"
+      request="Покажи доли каналов на кольцевой диаграмме"
+    >
+      <strong>Заказы по каналам</strong>
       <div className="bc-chart-body">
         <div className="bc-donut">
           <svg viewBox="0 0 100 100" fill="none" strokeWidth="13">
@@ -250,88 +336,71 @@ function ChartClip() {
               strokeDasharray=".38 .62"
               strokeWidth="2"
             />
-            {rooms.map((amount, index) => {
-              const start = rooms
+            {channels.map(({ name, orders, color }, index) => {
+              const start = channels
                 .slice(0, index)
-                .reduce((sum, n) => sum + n, 0);
+                .reduce((sum, item) => sum + item.orders, 0);
               return (
                 <circle
-                  key={index}
+                  key={name}
                   className={index === 1 ? "bc-accent-arc" : "bc-arc"}
                   cx="50"
                   cy="50"
                   r="39"
                   pathLength="100"
-                  stroke={roomColors[index]}
-                  strokeDasharray={`${(100 * amount) / total - 0.9} 100`}
-                  strokeDashoffset={(-100 * start) / total}
+                  stroke={color}
+                  strokeDasharray={`${share(orders) - 0.9} 100`}
+                  strokeDashoffset={-share(start)}
                 />
               );
             })}
           </svg>
           <span>
-            {format(total)}
-            <small>сделок</small>
+            {format(totalOrders)}
+            <small>заказов</small>
           </span>
           <span>
-            {percent(rooms[1] / total)}
-            <small>2 комнаты</small>
+            {share(channels[1].orders)}%<small>{channels[1].name}</small>
           </span>
         </div>
-        <div className="bc-room-list">
-          {rooms.map((amount, i) => (
-            <div key={i}>
-              <i style={{ background: roomColors[i] }} />
-              {i + 1} {i ? "комнаты" : "комната"}
-              <b>{format(amount)}</b>
-              <span>{percent(amount / total)}</span>
+        <div className="bc-channels">
+          {channels.map(({ name, orders, color }) => (
+            <div key={name}>
+              <i style={{ background: color }} />
+              {name}
+              <b>{format(orders)}</b>
+              <span>{share(orders)}%</span>
             </div>
           ))}
         </div>
       </div>
-    </div>
+    </AgentExample>
   );
 }
 
+const orderValue = 2500;
+const discounts = Array.from({ length: 26 }, (_, index) => 10 + index);
+
 function WidgetClip() {
-  const [district, , rate, color] = districts[0];
-  const monthlyPrices = series[0];
-  const { path, points } = trendLine(monthlyPrices, 132, 49);
-  const last = points.at(-1)!;
-  const growth = monthlyPrices.at(-1)! / monthlyPrices[0] - 1;
-  const areas = Array.from({ length: 26 }, (_, index) => 40 + index);
   return (
-    <div className="board-artifact bc-widget">
-      <strong>Стоимость квартиры · {district}</strong>
-      <div className="bc-trend">
-        <span>
-          <b>+{percent(growth)}</b> за год
-        </span>
-        <svg viewBox="0 0 132 49">
-          <defs>
-            <linearGradient id="bc-trend-fill" x1="0" x2="0" y1="0" y2="1">
-              <stop stopColor={color} stopOpacity=".32" />
-              <stop offset="1" stopColor={color} stopOpacity="0" />
-            </linearGradient>
-          </defs>
-          <path d="M5 24H127" stroke="#ffffff30" strokeDasharray="3 3" />
-          <path d={path + "L127 49H5Z"} fill="url(#bc-trend-fill)" />
-          <path d={path} fill="none" stroke={color} strokeWidth="2" />
-          <circle cx={last.x} cy={last.y} r="3.5" fill={color} />
-        </svg>
-      </div>
-      <div className="bc-budget">
+    <AgentExample kind="widget" request="Добавь калькулятор выручки со скидкой">
+      <strong>Выручка со скидкой</strong>
+      <div className="bc-revenue">
         <div>
-          {areas.map((area) => (
-            <span key={area}>{format(rate * area)} ₽</span>
+          {discounts.map((discount) => (
+            <span key={discount}>
+              {format((totalOrders * orderValue * (100 - discount)) / 100)} ₽
+            </span>
           ))}
         </div>
       </div>
-      <div className="bc-area">
-        <span>Медиана {format(rate)} ₽/м²</span>
+      <div className="bc-discount">
+        <span>
+          {format(totalOrders)} заказов по {format(orderValue)} ₽
+        </span>
         <div>
-          {areas.map((area) => (
-            <span key={area}>{area} м²</span>
+          {discounts.map((discount) => (
+            <span key={discount}>Скидка {discount}%</span>
           ))}
         </div>
       </div>
@@ -339,18 +408,18 @@ function WidgetClip() {
         <i />
       </div>
       <div className="bc-range">
-        <span>30 м²</span>
-        <span>80 м²</span>
+        <span>0%</span>
+        <span>50%</span>
       </div>
-    </div>
+    </AgentExample>
   );
 }
 
 const clips = {
   palette: { Scene: PaletteClip, duration: 6500 },
-  table: { Scene: TableClip, duration: 5600 },
-  chart: { Scene: ChartClip, duration: 5600 },
-  widget: { Scene: WidgetClip, duration: 5200 },
+  table: { Scene: TableClip, duration: 8200 },
+  chart: { Scene: ChartClip, duration: 7400 },
+  widget: { Scene: WidgetClip, duration: 8000 },
 };
 
 export function BoardClip({ name }: { name: keyof typeof clips }) {

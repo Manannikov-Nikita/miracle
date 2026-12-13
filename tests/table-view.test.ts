@@ -8,6 +8,7 @@ import { getGridApi } from "ag-grid-community";
 import type { Cell, ResultSet } from "../src/shared/types";
 import type { TableSpec } from "../src/shared/tableTypes";
 import TableView from "../src/client/board/TableView";
+import * as columnWidths from "../src/client/board/table-column-widths";
 import { BoardTableMenuContext, createTableMenuRegistry } from "../src/client/board/board-table-menu";
 import { createTableSpec } from "../src/client/board/tableModel";
 import { api, getResultRows } from "../src/client/api";
@@ -129,6 +130,86 @@ describe("table snapshot rendering", () => {
     return bodyRows().map((row) => row.querySelector("td")?.textContent);
   }
 
+  it("fits only automatic HTML card columns and reuses page measurements when resized", async () => {
+    let available = 390;
+    let resize!: () => void;
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(
+      function (this: Element) {
+        return this.classList.contains("board-table-scroll") ? available : 0;
+      },
+    );
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        callback: () => void;
+        constructor(callback: () => void) {
+          this.callback = callback;
+        }
+        observe(element: Element) {
+          if (element.classList.contains("board-table-scroll"))
+            resize = this.callback;
+        }
+        disconnect() {}
+      },
+    );
+    const measure = vi
+      .spyOn(columnWidths, "measureTableColumns")
+      .mockReturnValue({ preferred: [400, 80], wrapped: undefined });
+    const result = resultSet();
+    result.columns.push({ id: "comment", name: "Заметка", type: "String" });
+    const rows: Cell[][] = [
+      ["abc", 1, "A"],
+      ["def", 2, "B"],
+    ];
+    const label =
+      "very_long_sql_column_name_without_spaces_for_the_first_column";
+    const spec: TableSpec = {
+      ...createTableSpec(result.columns),
+      wrap: true,
+      frozenColumns: 2,
+      columns: {
+        name: { label, prefix: "≈" },
+        value: { summary: "sum" },
+        comment: { width: 110 },
+      },
+    };
+    vi.mocked(api).mockResolvedValue({ result, rows });
+    const widths = () =>
+      [...container.querySelectorAll("col")].map((col) => col.style.width);
+    await render(result, rows, spec);
+    expect(measure).not.toHaveBeenCalled();
+    expect(widths()).toEqual(["160px", "160px", "110px"]);
+    await act(async () => {
+      root.render(
+        createElement(
+          "article",
+          { "data-canvas-table": true },
+          createElement(TableView, { result, initialRows: rows, spec }),
+        ),
+      );
+    });
+    const measured = measure.mock.lastCall![1];
+    expect(measured).toHaveLength(2);
+    expect(measured[0].name).toBe(label);
+    expect([...measured[0].values()]).toEqual(["≈abc", "≈def"]);
+    expect(measured[1].summary).toBe("3");
+    expect(
+      container.querySelector(".table-header-sort span")?.getAttribute("title"),
+    ).toBe(label);
+    expect(container.querySelector("table")?.dataset.tablePreferredWidth).toBe(
+      "590",
+    );
+    expect(widths()).toEqual(["200px", "80px", "110px"]);
+    expect(container.querySelectorAll("th")[1].style.left).toBe("200px");
+
+    const calls = measure.mock.calls.length;
+    available = 470;
+    await act(async () => resize());
+    expect(widths()).toEqual(["280px", "80px", "110px"]);
+    expect(container.querySelectorAll("td")[1].style.left).toBe("280px");
+    expect(measure).toHaveBeenCalledTimes(calls);
+  });
+
   it("keeps a full snapshot mounted in an already visited board card", async () => {
     const observe = vi.fn();
     vi.stubGlobal("IntersectionObserver", class { observe = observe; disconnect() {} });
@@ -212,6 +293,14 @@ describe("table snapshot rendering", () => {
         useFormatter: true,
       }),
     ).toBe("₽1,250.50");
+    const q2 = grid.getColumns()!.find((col) => col.getColDef().headerName === "Q2")!;
+    expect(
+      grid.getCellValue({
+        rowNode: grid.getDisplayedRowAtIndex(0)!,
+        colKey: q2,
+        useFormatter: true,
+      }),
+    ).toBe("");
     expect(container.querySelector("thead")).toBeNull();
     expect(container.textContent).toContain("Строк: 2");
     await act(async () =>
@@ -514,7 +603,7 @@ describe("table snapshot rendering", () => {
       [...bodyRows().at(-1)!.querySelectorAll("td")].map(
         (cell) => cell.textContent,
       ),
-    ).toEqual(["group-103", "205", "—"]);
+    ).toEqual(["group-103", "205", ""]);
     expect(container.textContent).toContain("1–103 из 103");
     expect(api).toHaveBeenCalledExactlyOnceWith(
       `/api/result-sets/${result.id}/table`,
@@ -574,6 +663,40 @@ describe("table snapshot rendering", () => {
       pending.resolve({ result: next, rows: [["NEW-LOADED", "2"]] }),
     );
     expect(container.textContent).toContain("NEW-LOADED");
+  });
+
+  it("shows static checkboxes and blank cells while respecting explicit labels", async () => {
+    const result = resultSet(3);
+    result.columns.push({ id: "paid", name: "Оплачено", type: "Bool" });
+    const rows: Cell[][] = [
+      ["true", null, true],
+      ["—", null, false],
+      ["Да", null, null],
+    ];
+    const spec = createTableSpec(result.columns);
+    const texts = () => bodyRows().map((row) =>
+      [...row.querySelectorAll("td")].map((cell) => cell.textContent),
+    );
+    await render(result, rows, spec);
+    expect(texts()).toEqual([
+      ["true", "", "☑"],
+      ["—", "", "☐"],
+      ["Да", "", ""],
+    ]);
+    vi.mocked(api).mockResolvedValue({ result, rows });
+    await render(result, rows, {
+      ...spec,
+      columns: {
+        value: { summary: "sum" },
+        paid: {
+          mappings: [{ value: "true", text: "Готово" }, { value: null, text: "Не задано" }],
+          nullText: "нет",
+          suffix: "!",
+        },
+      },
+    });
+    expect(texts().map((row) => row[2])).toEqual(["Готово", "☐!", "Не задано"]);
+    expect(container.querySelector('tfoot span[title="NULL"]')?.textContent).toBe("");
   });
 
   it("formats locally and preserves raw titles without executing SQL", async () => {

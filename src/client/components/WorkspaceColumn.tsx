@@ -2,7 +2,6 @@ import {
   ArrowsLeftRight,
   ArrowsOutSimple,
   Columns,
-  DotsSixVertical,
   DotsThree,
   FileText,
   Minus,
@@ -31,7 +30,6 @@ export const documentChoices = [
   { kind: "presentation", label: "Презентация", action: "Создать презентацию", Icon: Presentation },
 ] as const;
 
-export const columnDragType = "application/x-miracle-workspace-column";
 export const paneTabDragType = "application/x-miracle-pane-tab";
 export function startPaneTabDrag(data: DataTransfer, pane: Pane) {
   data.setData(paneTabDragType, pane);
@@ -55,11 +53,6 @@ export const paneLabels: Record<Pane, string> = {
   chat: "Чат с агентом",
   chat2: "Чат с агентом",
 };
-
-export function startColumnDrag(data: DataTransfer, pane: Pane) {
-  data.setData(columnDragType, pane);
-  data.effectAllowed = "move";
-}
 
 export default function WorkspaceColumn({
   pane,
@@ -199,12 +192,9 @@ export default function WorkspaceColumn({
     function accepts(data: DataTransfer | null): data is DataTransfer {
       return (
         !!data &&
-        [
-          columnDragType,
-          paneTabDragType,
-          SQL_TAB_DRAG_TYPE,
-          catalogDragType,
-        ].some((type) => data.types.includes(type))
+        [paneTabDragType, SQL_TAB_DRAG_TYPE, catalogDragType].some((type) =>
+          data.types.includes(type),
+        )
       );
     }
     function dragOver(event: DragEvent) {
@@ -258,14 +248,6 @@ export default function WorkspaceColumn({
       data-drop-target={over || undefined}
     >
       <div className="column-heading">
-        <div
-          className="column-grip"
-          draggable={paired}
-          title={paired ? "Перетащите заголовок в соседнюю колонку" : label}
-          onDragStart={(event) => startColumnDrag(event.dataTransfer, pane)}
-        >
-          <DotsSixVertical size={14} aria-hidden="true" />
-        </div>
         <div
           ref={tabList}
           className="workspace-tabs"

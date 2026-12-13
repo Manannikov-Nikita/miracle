@@ -1,4 +1,11 @@
-import { useCallback, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { ArrowsOut } from "@phosphor-icons/react";
 import { Viewer } from "./Showcase";
@@ -12,6 +19,39 @@ const notes =
   document.querySelector<HTMLTemplateElement>("#changelog-notes")!.content;
 export const currentRelease =
   notes.querySelector(".changelog-version")!.textContent;
+export const releaseTopic =
+  notes.querySelector(".changelog-topic")!.textContent;
+
+const ReleaseCharts = lazy(() => import("./ReleaseCharts"));
+
+// Load the chart renderer as the release approaches the viewport. Keep it
+// mounted afterwards so scrolling away doesn't reset the legend or comparison.
+function ChartDemo() {
+  const host = useRef<HTMLDivElement>(null);
+  const [ready, setReady] = useState(
+    typeof IntersectionObserver === "undefined",
+  );
+  useEffect(() => {
+    if (ready) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) setReady(true);
+      },
+      { rootMargin: "480px 0px" },
+    );
+    observer.observe(host.current!);
+    return () => observer.disconnect();
+  }, [ready]);
+  return (
+    <div className="release-chart-demo" ref={host}>
+      {ready && (
+        <Suspense fallback={null}>
+          <ReleaseCharts />
+        </Suspense>
+      )}
+    </div>
+  );
+}
 
 const screenshots = [
   {
@@ -73,19 +113,22 @@ function Screenshots() {
 
 export function Changelog() {
   const [gallery, setGallery] = useState<HTMLDivElement>();
+  const [charts, setCharts] = useState<HTMLDivElement>();
   const mountNotes = useCallback((host: HTMLDivElement | null) => {
     if (!host) return;
     const entries = notes.cloneNode(true) as DocumentFragment;
-    // Keep these images with the changes they illustrate as newer versions
-    // are added. Opening a preview must not reset the native details elements.
-    const body = entries
-      .getElementById("changelog-0.23.0")
-      ?.querySelector(".changelog-body");
-    if (body) {
+    // Keep each demo with its release without resetting open details on interaction.
+    function demoSlot(version: string) {
+      const body = entries
+        .getElementById("changelog-" + version)
+        ?.querySelector(".changelog-body");
+      if (!body) return;
       const slot = document.createElement("div");
       body.prepend(slot);
-      setGallery(slot);
+      return slot;
     }
+    setCharts(demoSlot("0.24.0"));
+    setGallery(demoSlot("0.23.0"));
     host.replaceChildren(entries);
   }, []);
   return (
@@ -96,6 +139,7 @@ export function Changelog() {
     >
       <h2 id="changelog-title">Что нового</h2>
       <div className="changelog-list" ref={mountNotes} />
+      {charts && createPortal(<ChartDemo />, charts)}
       {gallery && createPortal(<Screenshots />, gallery)}
     </section>
   );

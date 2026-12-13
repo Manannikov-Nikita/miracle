@@ -543,6 +543,99 @@ it("edits a manual sheet by ID, computes quoted references, formats cells, and k
   ).rejects.toMatchObject({ code: "REVISION_CONFLICT" });
 });
 
+it("adds empty and boolean columns, edits their types and restores automatic formatting", async () => {
+  const { id, revision } = researchBoard();
+  const target = { id, nodeId: "conversion" };
+  const added = await boardAgent.patchBoardTable(ops, noSql, {
+    ...target,
+    baseRevision: revision,
+    mutationId: randomUUID(),
+    newColumns: [
+      { id: "score", name: "Score", type: "number" },
+      { id: "approved", name: "Approved", type: "boolean" },
+    ],
+    columns: [
+      { id: "score", summary: "avg" },
+      { id: "rate", decimals: 0, width: 180, align: "center" },
+    ],
+    cells: [
+      { rowId: "r1", columnId: "approved", value: true },
+      { rowId: "r2", columnId: "approved", value: false },
+    ],
+  });
+  const preview = (revision: number, columnOffset: number, format = "rows") =>
+    boardAgent.previewBoardTable(ops, noSql, {
+      ...target,
+      revision,
+      columnOffset,
+      format,
+    });
+  expect(await preview(added.revision, 0, "display")).toMatchObject({
+    rows: [
+      ["North", "120", "1k", "12%", "", "Да"],
+      ["South", "50", "500", "10%", "", "Нет"],
+    ],
+  });
+  expect(await preview(added.revision, 4)).toMatchObject({
+    rows: [
+      [null, true],
+      [null, false],
+    ],
+  });
+
+  const computed = { id: "score", type: "boolean", formula: '"Orders" > 100' };
+  const changed = await boardAgent.patchBoardTable(ops, noSql, {
+    ...target,
+    baseRevision: added.revision,
+    mutationId: randomUUID(),
+    columns: [
+      computed,
+      { id: "rate", decimals: null, width: null, align: null },
+    ],
+  });
+  const saved = boardAgent.readBoardItems(ops, {
+    id,
+    nodeIds: [target.nodeId],
+    revision: changed.revision,
+    dataFields: ["table", "visualTable"],
+  });
+  const { table, visualTable } = JSON.parse(saved.jsonChunk).nodes[0].data;
+  expect(visualTable.columns[4]).toMatchObject(computed);
+  expect(visualTable.columns[4]).not.toHaveProperty("summary");
+  expect(visualTable.columns[3]).not.toHaveProperty("width");
+  expect(table.columns.rate).toEqual({ format: "percent", display: "bar" });
+  expect(await preview(changed.revision, 4)).toMatchObject({
+    rows: [
+      [true, true],
+      [false, false],
+    ],
+  });
+
+  const cleared = await boardAgent.patchBoardTable(ops, noSql, {
+    ...target,
+    baseRevision: changed.revision,
+    mutationId: randomUUID(),
+    columns: [
+      { id: "score", type: "text", formula: null, nullText: "—" },
+      {
+        id: "approved",
+        type: "text",
+        mappings: [{ value: null, text: "Later" }],
+      },
+    ],
+    cells: [
+      { rowId: "r1", columnId: "approved", value: "Yes" },
+      { rowId: "r2", columnId: "approved", reset: true },
+    ],
+  });
+  expect(await preview(cleared.revision, 4, "display")).toMatchObject({
+    rows: [
+      ["—", "Yes"],
+      ["—", "Later"],
+    ],
+  });
+});
+
 it("validates a table edit and rechecks ownership before writing", async () => {
   const initial = researchBoard();
   const args = {
@@ -557,6 +650,12 @@ it("validates a table edit and rechecks ownership before writing", async () => {
       columns: [{ id: "rate", formula: '"rate" + 1' }],
     }),
   ).rejects.toThrow();
+  await expect(
+    boardAgent.patchBoardTable(ops, noSql, {
+      ...args,
+      columns: [{ id: "region", type: "boolean" }],
+    }),
+  ).rejects.toThrow(/тип значения/);
   const owner = {
     turnId: randomUUID(),
     chatId: randomUUID(),
@@ -623,6 +722,14 @@ it("previews transformed SQL evidence, flags stale chart IDs and keeps the origi
       bindingWarnings: [expect.stringContaining("numeric Y")],
     },
   });
+  await expect(
+    boardAgent.patchBoardTable(ops, services, {
+      ...input,
+      baseRevision: revision,
+      mutationId: randomUUID(),
+      columns: [{ id: "revenue", type: "text" }],
+    }),
+  ).rejects.toMatchObject({ code: "BOARD_TABLE_INVALID" });
   const receipt = await boardAgent.patchBoardTable(ops, services, {
     ...input,
     baseRevision: revision,

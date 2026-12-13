@@ -1,7 +1,8 @@
 import FrameSettings from "./FrameSettings";
 import { Fragment, useLayoutEffect, useRef, useState } from "react";
-import type { BoardNode, ResultSet } from "../../shared/types";
-import { Code, X } from "@phosphor-icons/react";
+import type { BoardNode, ChartSpec, ResultSet } from "../../shared/types";
+import { ArrowsOut, Code, X } from "@phosphor-icons/react";
+import ExpandedChartEditor from "./ExpandedChartEditor";
 import { ChartSettings } from "./ResultView";
 import { defaultChart } from "./model";
 import { defaultTableHeight } from "./canvas-tools";
@@ -23,7 +24,7 @@ import {
   storedVisualTableLayout,
 } from "./board-sql-table";
 import { visualTableErrorMessage } from "../../shared/visual-table";
-import type { TableSpec } from "../../shared/tableTypes";
+import type { SlideTableSpec, TableSpec } from "../../shared/tableTypes";
 import { createTableSpec, snapshotTableSpec } from "./tableModel";
 import CustomChartDetails from "./CustomChartDetails";
 import ShapeSettings, { NumberField } from "./ShapeSettings";
@@ -57,6 +58,9 @@ export default function Inspector({
   tableTarget,
   editExpression,
   presentation = false,
+  presentationBackground,
+  gradientEnd,
+  gradientAngle,
   autoFocus = true,
   frameNodes = [],
   canEditFrameMember = () => true,
@@ -72,6 +76,9 @@ export default function Inspector({
   tableTarget?: TableSettingsTarget;
   editExpression?: (id: string) => void;
   presentation?: boolean;
+  presentationBackground?: string;
+  gradientEnd?: string;
+  gradientAngle?: number;
   autoFocus?: boolean;
   frameNodes?: BoardNode[];
   canEditFrameMember?: (id: string) => boolean;
@@ -80,7 +87,9 @@ export default function Inspector({
   const panel = useRef<HTMLElement>(null);
   const showCardHeadings = !presentation && hasBoardCardHeading(node.data);
   const showNameField =
-    !showCardHeadings && node.data.kind !== "shape" && node.data.kind !== "text";
+    !showCardHeadings &&
+    node.data.kind !== "shape" &&
+    node.data.kind !== "text";
   const tableView = isBoardTableCard(node.data);
   const changeHeading = (data: BoardNode["data"]) => {
     if (!editable) return;
@@ -137,7 +146,19 @@ export default function Inspector({
     id: string;
     message: string;
   }>();
-  const changeLayout = (next: TableSpec) => {
+  const [expanded, setExpanded] = useState<string>();
+  const isChart = node.data.view === "chart" && !!columns;
+  const changeTableSurface = (surface?: SlideTableSpec["surface"]) => {
+    if (!editable || checkingGrid || !presentation) return;
+    const data = {
+      ...node.data,
+      slideTable: { ...node.data.slideTable, surface },
+    };
+    if (!surface && data.table)
+      data.table = { ...data.table, appearance: undefined };
+    change({ ...node, data });
+  };
+  const changeLayout = (next: TableSpec, chart?: ChartSpec) => {
     if (!editable || checkingGrid || !layout) return;
     setLayoutError(undefined);
     if (!grid) {
@@ -154,7 +175,8 @@ export default function Inspector({
               !options.hidden ||
               !layout.columns?.[id]?.hidden ||
               table.columns?.[id]?.hidden !== undefined
-            ) continue;
+            )
+              continue;
             const { hidden, ...rest } = options;
             if (Object.keys(rest).length) columns[id] = rest;
             else delete columns[id];
@@ -163,7 +185,10 @@ export default function Inspector({
         }
         if (next.order === layout.order) next = { ...next, order: table.order };
       }
-      change({ ...node, data: { ...node.data, table: next } });
+      change({
+        ...node,
+        data: { ...node.data, ...(chart && { chart }), table: next },
+      });
       return;
     }
     let updated;
@@ -177,12 +202,16 @@ export default function Inspector({
       ...node,
       data: {
         ...node.data,
+        ...(chart && { chart }),
         visualTable: updated,
         ...(source && { visualTableEnabled: true }),
         table: storedVisualTableLayout(updated, next),
       },
     });
   };
+  useLayoutEffect(() => {
+    setExpanded(undefined);
+  }, [node.id, isChart]);
   useLayoutEffect(() => {
     const trigger = document.activeElement as HTMLElement | null;
     const element = panel.current;
@@ -198,10 +227,22 @@ export default function Inspector({
       ref={panel}
       className="board-inspector nodrag nopan nowheel"
       aria-label="Свойства блока"
+      data-chart={isChart || undefined}
       tabIndex={-1}
     >
       <header>
         <strong>Свойства блока</strong>
+        {isChart && editable && (
+          <button
+            type="button"
+            className="chart-expand"
+            title="Развернуть настройку графика"
+            aria-label="Развернуть настройку графика"
+            onClick={() => setExpanded(node.id)}
+          >
+            <ArrowsOut size={17} aria-hidden="true" />
+          </button>
+        )}
         <button
           aria-label="Закрыть свойства"
           title="Закрыть свойства"
@@ -281,8 +322,7 @@ export default function Inspector({
             shape={node.data.shape ?? { type: "rectangle" }}
             disabled={!editable}
             onChange={(shape) => {
-              if (editable)
-                change({ ...node, data: { ...node.data, shape } });
+              if (editable) change({ ...node, data: { ...node.data, shape } });
             }}
           />
         )}
@@ -388,6 +428,10 @@ export default function Inspector({
             )}
             {node.data.view === "chart" && columns && (
               <ChartSettings
+                inferBindings={!node.data.chart}
+                key={node.id}
+                presentationBackground={presentationBackground}
+                gradientEnd={gradientEnd}
                 result={source}
                 visualTable={grid}
                 table={table}
@@ -401,12 +445,43 @@ export default function Inspector({
                 }}
               />
             )}
+            {isChart && editable && columns && expanded === node.id && (
+              <ExpandedChartEditor
+                gradientAngle={gradientAngle}
+                title={node.data.title}
+                inferBindings={!node.data.chart}
+                presentationBackground={presentationBackground}
+                gradientEnd={gradientEnd}
+                result={source}
+                visualTable={grid}
+                table={table}
+                visibleColumns={node.data.visibleColumns}
+                spec={node.data.chart ?? defaultChart(columns)}
+                close={() => setExpanded(undefined)}
+                apply={(chart, next) => {
+                  if (next) changeLayout(next, chart);
+                  else change({ ...node, data: { ...node.data, chart } });
+                  setExpanded(undefined);
+                }}
+              />
+            )}
             {tableView && columns && layout && (
               <TableSettings
                 key={node.id}
                 result={{ columns }}
                 spec={layout}
                 target={tableTarget}
+                slide={
+                  presentation
+                    ? {
+                        surface: node.data.slideTable?.surface,
+                        background: presentationBackground ?? "#ffffff",
+                        gradientEnd,
+                        change: changeTableSurface,
+                        reset: () => changeTableSurface(),
+                      }
+                    : undefined
+                }
                 editExpression={presentation ? undefined : editExpression}
                 grid={grid}
                 disabled={!editable || checkingGrid}

@@ -62,9 +62,14 @@ export function withBoardResultView(
     data: {
       ...node.data,
       view,
-      chart: useHistogram
-        ? { ...chart, kind: "histogram", x: observation, y: [] }
-        : chart,
+      // Pivoted column IDs are known only after evaluating the rows. Leave
+      // the initial recommendation to the renderer until the first edit.
+      chart:
+        !node.data.chart && (table?.pivot || table?.reshape)
+          ? undefined
+          : useHistogram
+            ? { ...chart, kind: "histogram", x: observation, y: [] }
+            : chart,
     },
   };
 }

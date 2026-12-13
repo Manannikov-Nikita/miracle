@@ -169,6 +169,7 @@ const groups = {
   presentation: [
     "inspect_board_view",
     "presentation_guide",
+    "chart_guide",
     "copy_board_items",
     "list_boards",
     "create_board",
@@ -232,6 +233,7 @@ const groups = {
 };
 const aliases: [RegExp, keyof typeof groups | "jupyter" | "research"][] = [
   [/research|исслед|ресерч|end.to.end|workflow|анализ данных/u, "research"],
+  [/тип и sql[- ]выражен|ячейк[а-я]* таблиц|табличн[а-я]* ячейк/u, "table"],
   [/jupyter|notebook|kernel|ноутбук|юпитер|ячейк|ядр/u, "jupyter"],
   [
     /\bsql\b|query|queries|schema|запрос|схем|соединен|источник|duckdb|\beda\b/u,
@@ -241,6 +243,15 @@ const aliases: [RegExp, keyof typeof groups | "jupyter" | "research"][] = [
   [/chart|diagram|график|диаграм/u, "chart"],
   [/table|таблиц|формул/u, "table"],
   [/present|slide|презент|слайд/u, "presentation"],
+  [
+    /sparkline|histogram|heatmap|stacked|stackmode|percent100|axissettings|seriesstyles|seriescolors|markrules|\b(?:kpi|axis|axes|legend|surface)\b/u,
+    "chart",
+  ],
+  [
+    /спарклайн|гистограмм|легенд|накоплени|подложк|(?:^|\s)ос(?:ь|и|ей|ям|ях|ями)(?=\s|$)/u,
+    "chart",
+  ],
+  [/formula|checkbox|boolean|column|чекбокс|столб(?:ец|ц)|колонк/u, "table"],
   [/worker|parallel|delegate|agent|параллел|делег|агент/u, "parallel"],
   [/board|canvas|dashboard|доск|дашборд|холст|блок/u, "board"],
   [/editor|редактор/u, "editor"],
@@ -321,9 +332,9 @@ export function searchTools(
             jupyter: notebookInstructions,
             markdown: markdownInstructions,
             chart:
-              "Read chart_guide for bindings, examples and styles. Check custom render status separately.",
+              "Read chart_guide controls for axes, formatting and series. See research for composed, percent stack and sparkline KPI examples. Check custom render status separately.",
             table:
-              "Read table_guide for bindings and formatting. Inspect actual values with preview_board_table.",
+              "Use table_guide section edit for column types, formulas and cells. Inspect values with preview_board_table and change settings with board_table_patch.",
             parallel:
               "Launch up to two independent assignments before waiting. Use exact existing IDs, no overlapping claims. Collect board_task_status with waitMs:10000 until all settle, then verify work even on failure.",
           } as Partial<Record<string, string>>

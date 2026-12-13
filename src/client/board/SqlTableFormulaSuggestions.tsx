@@ -1,10 +1,6 @@
 import { useLayoutEffect, useRef } from "react";
-import {
-  CheckSquare,
-  Function as FunctionIcon,
-  Hash,
-  TextAa,
-} from "@phosphor-icons/react";
+import { Function as FunctionIcon } from "@phosphor-icons/react";
+import { columnTypes } from "./sql-column-types";
 import {
   formatVisualFormulaColumnReference,
   normalizeVisualFormulaQuotes,
@@ -22,12 +18,6 @@ type Props = {
   call?: SqlFormulaFunctionSuggestion;
   onActivate: (index: number) => void;
   onAccept: (index: number) => void;
-};
-
-const columnTypes = {
-  number: { icon: Hash, label: "Число" },
-  text: { icon: TextAa, label: "Текст" },
-  boolean: { icon: CheckSquare, label: "Да / нет" },
 };
 
 export default function SqlTableFormulaSuggestions({

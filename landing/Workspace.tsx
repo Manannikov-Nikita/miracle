@@ -1,7 +1,6 @@
 import { lazy, memo, Suspense, type ReactNode } from "react";
 import {
   ArrowUp,
-  ArrowsOut,
   ArrowsOutSimple,
   ArrowSquareOut,
   CaretDown,
@@ -19,6 +18,8 @@ import {
   ShieldCheck,
   Sparkle,
   SpinnerGap,
+  Square,
+  Stop,
   Table,
   X,
 } from "@phosphor-icons/react";
@@ -29,6 +30,7 @@ import { ConnectionIcon } from "../src/client/components/ConnectionIcon";
 import { IconButton } from "../src/client/components/UI";
 import AgentContextUsage from "../src/client/agents/AgentContextUsage";
 import { AgentWorkIndicator } from "../src/client/agents/AgentWorkIndicator";
+import "../src/client/agents/agent-interactions.css";
 import { Market } from "./Market";
 import { Deck } from "./Deck";
 import { SqlCode } from "./SqlCode";
@@ -88,33 +90,31 @@ function Column({
         "Двушки.ipynb",
         "Структура продаж",
         "Рынок квартир",
-        "Чат с агентом",
+        "Доля двушек",
       ]
     : [
         "02-districts.sql",
         "Цены.ipynb",
         "Цены и география",
         "Рынок квартир",
-        "Чат с агентом",
+        "Анализ цен",
       ];
   const file = files[kind];
   const canvasKind =
     kind === 2 ? "board" : kind === 3 ? "presentation" : undefined;
   const tabs =
-    kind === 0 || kind === 4 ? (
+    kind === 0 ? (
       <div
         className={"query-tab active" + (working ? " agent-work-active" : "")}
       >
         <button role="tab" aria-selected="true">
-          {kind === 0 && <Code size={16} />}
-          {file}
+          <Code size={13} />
+          <span>{file}</span>
           {working && <AgentWorkIndicator work={work} compact />}
         </button>
-        {kind === 0 && (
-          <IconButton label="Закрыть">
-            <X size={12} />
-          </IconButton>
-        )}
+        <IconButton label="Закрыть">
+          <X size={12} />
+        </IconButton>
       </div>
     ) : (
       <WorkspaceFileTab
@@ -124,10 +124,12 @@ function Column({
         dirty={false}
         canvasKind={canvasKind}
         notebook={kind === 1}
+        chat={kind === 4}
+        chatStatus={kind === 4 && working ? "running" : undefined}
         onSelect={noop}
         onClose={noop}
         onDragStart={noop}
-        work={working ? work : undefined}
+        work={working && kind !== 4 ? work : undefined}
       />
     );
   return (
@@ -148,7 +150,15 @@ function Column({
   );
 }
 
-function Sql({ time, pipeline }: { time: number; pipeline: boolean }) {
+function Sql({
+  time,
+  pipeline,
+  working,
+}: {
+  time: number;
+  pipeline: boolean;
+  working: boolean;
+}) {
   const example = pipeline ? roomQuery : query;
   const text = example.slice(
     0,
@@ -172,6 +182,7 @@ function Sql({ time, pipeline }: { time: number; pipeline: boolean }) {
           </div>
         </div>
         <div className="sql-toolbar-actions">
+          {working && <AgentWorkIndicator work={work} />}
           <IconButton label="Сохранить">
             <FloppyDisk size={17} />
           </IconButton>
@@ -184,9 +195,18 @@ function Sql({ time, pipeline }: { time: number; pipeline: boolean }) {
           <button
             className={"button run-button" + (running ? " stopping" : "")}
           >
-            <Play size={13} weight="fill" />
-            {running ? "Остановить" : "Выполнить"}
-            <span className="shortcut">⌘ ↵</span>
+            {running ? (
+              <>
+                <Square size={11} weight="fill" />
+                Остановить
+              </>
+            ) : (
+              <>
+                <Play size={12} weight="fill" />
+                Выполнить
+                <span className="shortcut">⌘ ↵</span>
+              </>
+            )}
           </button>
         </div>
       </div>
@@ -320,6 +340,8 @@ const steps = [
   ["Строю график на доске", "На доске все шесть районов"],
   ["Оформляю вывод на слайде", "Презентация готова"],
 ];
+const replyStart = 0.62;
+const replyEnd = 0.86;
 const meta = {
   provider: "codex" as const,
   usedTokens: 28310,
@@ -336,18 +358,22 @@ function Agent({
   step,
   time,
   pipeline,
+  running,
 }: {
   step: number;
   time: number;
   pipeline: boolean;
+  running: boolean;
 }) {
-  const done = time > 0.62;
+  const done = time >= replyStart;
   const reply = pipeline
     ? "На Севере доля двушек на 2,4 п. п. выше, чем по городу."
     : tasks[step][3];
   const answer = reply.slice(
     0,
-    Math.floor(unit((time - 0.62) / 0.24) * reply.length),
+    Math.floor(
+      unit((time - replyStart) / (replyEnd - replyStart)) * reply.length,
+    ),
   );
   const prompt = pipeline
     ? "Где самая высокая доля двушек? Сравни районы на доске и подготовь слайд для встречи."
@@ -358,11 +384,6 @@ function Agent({
   return (
     <div className="agent-panel-mount">
       <aside className="agent-panel agent-panel-docked">
-        <div className="agent-placement-bar">
-          <span>{pipeline ? "Доля двушек" : "Анализ цен"}</span>
-          <ArrowsOut size={14} />
-          <X size={14} />
-        </div>
         <div className="agent-main-pane">
           <div className="agent-log">
             <div className="agent-message user">
@@ -391,16 +412,54 @@ function Agent({
             )}
           </div>
           <div className="agent-composer-zone">
-            <AgentContextUsage chatKey="prices" usage={meta} />
+            <AgentContextUsage
+              chatKey="prices"
+              usage={meta}
+              updating={running}
+            />
             <div className="agent-composer">
-              <textarea readOnly placeholder="Что нужно сделать?" />
+              <textarea
+                readOnly
+                placeholder="Что нужно сделать? Введите / для команд"
+              />
               <div className="agent-composer-toolbar">
-                <Plus size={17} />
-                <DotsThree size={17} />
-                <ShieldCheck size={17} />
-                <span>Codex CLI</span>
-                <CaretDown />
-                <ArrowUp size={18} />
+                <div className="agent-composer-tools">
+                  <button className="agent-composer-control">
+                    <Plus size={18} />
+                  </button>
+                  <button className="agent-composer-control">
+                    <DotsThree size={18} />
+                  </button>
+                  <button className="agent-composer-control">
+                    <ShieldCheck size={18} />
+                  </button>
+                </div>
+                <div className="agent-composer-model">
+                  <button
+                    className="agent-profile-button agent-composer-control agent-model-button"
+                    disabled={running}
+                  >
+                    <span>Модель</span>
+                    <CaretDown size={12} />
+                  </button>
+                  <button className="agent-profile-button agent-composer-control">
+                    <span>Codex</span>
+                    <CaretDown size={12} />
+                  </button>
+                  <div className="agent-composer-submit">
+                    {running && (
+                      <button className="agent-stop agent-composer-control">
+                        <Stop size={16} weight="fill" />
+                      </button>
+                    )}
+                    <button
+                      className="agent-send agent-composer-control"
+                      disabled
+                    >
+                      <ArrowUp size={18} />
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -420,6 +479,8 @@ export function Workspace({
   pipeline?: boolean;
 }) {
   const split = step === 0 && !pipeline;
+  const working = time < replyStart;
+  const chatRunning = (pipeline && step < 3) || time < replyEnd;
   return (
     <div
       className={"demo-app" + (split ? " demo-split" : "")}
@@ -427,9 +488,9 @@ export function Workspace({
       aria-hidden="true"
     >
       <Toolbar />
-      <Column kind={step} pipeline={pipeline} working={time < 0.65}>
+      <Column kind={step} pipeline={pipeline} working={working}>
         {step === 0 ? (
-          <Sql time={time} pipeline={pipeline} />
+          <Sql time={time} pipeline={pipeline} working={working} />
         ) : step === 1 ? (
           <Suspense
             fallback={
@@ -452,7 +513,11 @@ export function Workspace({
             <Market time={time} />
           )
         ) : (
-          <Deck time={time} pipeline={pipeline} />
+          <Deck
+            time={time}
+            pipeline={pipeline}
+            work={working ? work : undefined}
+          />
         )}
       </Column>
       <div className="demo-divider" />
@@ -461,8 +526,13 @@ export function Workspace({
           <Market time={time} compact />
         </Column>
       ) : (
-        <Column kind={4}>
-          <Agent step={step} time={time} pipeline={pipeline} />
+        <Column kind={4} pipeline={pipeline} working={chatRunning}>
+          <Agent
+            step={step}
+            time={time}
+            pipeline={pipeline}
+            running={chatRunning}
+          />
         </Column>
       )}
     </div>

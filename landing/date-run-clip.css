@@ -1,0 +1,279 @@
+.wc-dates {
+  font-variant-numeric: tabular-nums;
+}
+.wc-dates .wc-code {
+  padding-top: 1.65cqw;
+  line-height: 1.37;
+}
+.wc-dates mark {
+  border-radius: 0.6cqw;
+  color: #b6e4cc;
+  background: #355446;
+}
+.wc-dates .wc-toolbar .wc-run svg {
+  font-size: 1em;
+}
+.dr-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: #06070a99;
+  animation-name: dr-overlay;
+}
+.dr-form {
+  width: 82cqw;
+  padding: 3.2cqw;
+  display: grid;
+  gap: 2.8cqw;
+  background: var(--surface);
+  border: 0.24cqw solid var(--menu-border);
+  border-radius: 2.6cqw;
+  box-shadow: 0 2cqw 6cqw #0005;
+}
+.dr-form strong,
+.dr-step,
+.dr-preview {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.dr-form strong {
+  font-weight: 570;
+  font-size: 3.7cqw;
+}
+.dr-step,
+.dr-fields {
+  gap: 1.4cqw;
+  color: var(--muted);
+}
+.dr-step span,
+.dr-fields span {
+  flex: 1;
+  padding: 1.1cqw 2cqw;
+  border: 0.22cqw solid var(--menu-border);
+  border-radius: 1.25cqw;
+  text-align: center;
+  color: var(--text);
+  background: #202225;
+}
+.dr-step span:last-child {
+  color: var(--accent);
+  border-color: currentColor;
+  background: #323c3a;
+}
+.dr-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+.dr-fields span {
+  display: block;
+  margin-top: 0.9cqw;
+  font-family: "JetBrains Mono", monospace;
+  text-align: left;
+}
+.dr-preview {
+  color: var(--muted);
+}
+.dr-preview .wc-run {
+  padding-inline: 3.2cqw;
+}
+.dr-results {
+  position: absolute;
+  top: 26.4cqw;
+  inset-inline: 0;
+  background: var(--surface);
+  animation-name: dr-results;
+}
+.dr-status {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  padding: 0.85cqw 3cqw;
+}
+.dr-status > span {
+  grid-area: 1 / 1;
+  animation-name: dr-finish;
+  animation-timing-function: step-end;
+}
+.dr-status > span:first-child {
+  animation-name: dr-running;
+}
+.dr-count {
+  display: flex;
+  gap: 0.45em;
+  overflow: hidden;
+  height: 1.35em;
+}
+.dr-count div {
+  height: max-content;
+  animation-name: dr-count;
+}
+.dr-track {
+  margin-inline: 3cqw;
+  background: var(--menu-border);
+  border-radius: 1cqw;
+  overflow: hidden;
+}
+.dr-track div {
+  height: 0.85cqw;
+  background: var(--accent);
+  transform-origin: left;
+  animation-name: dr-progress;
+}
+.dr-results table {
+  width: 100%;
+  margin-top: 0.8cqw;
+  border-collapse: collapse;
+  animation-name: dr-rows;
+}
+.dr-results :is(th, td) {
+  padding: 0 3cqw;
+  height: 5.5cqw;
+  text-align: left;
+  border-bottom: 0.2cqw solid var(--border);
+}
+.dr-results th {
+  color: var(--muted);
+  font-weight: 500;
+}
+.dr-results :is(th, td):last-child {
+  text-align: right;
+}
+.wc-dates .wc-cursor {
+  animation-name: dr-click;
+}
+.wc-dates :is(.wc-toolbar, .wc-code) {
+  animation-name: dr-pan;
+}
+/* Features controls playback and the still frame on this shared timeline. */
+.wc-dates
+  :is(
+    .wc-cursor,
+    .wc-toolbar,
+    .wc-code,
+    .dr-overlay,
+    .dr-results,
+    .dr-status > span,
+    .dr-count div,
+    .dr-track div,
+    table
+  ) {
+  animation-duration: 8s;
+  animation-fill-mode: both;
+  animation-play-state: paused;
+}
+.wc-dates :is(.dr-count div, .dr-track div, table) {
+  animation-timing-function: steps(3, end);
+}
+@keyframes dr-click {
+  0%,
+  5% {
+    left: 58%;
+    top: 72%;
+    opacity: 0;
+  }
+  8% {
+    opacity: 1;
+  }
+  19%,
+  22% {
+    left: 87%;
+    top: 9%;
+  }
+  43%,
+  49% {
+    left: 77%;
+    top: 80%;
+    opacity: 1;
+  }
+  53%,
+  100% {
+    left: 79%;
+    top: 83%;
+    opacity: 0;
+  }
+}
+@keyframes dr-overlay {
+  0%,
+  22%,
+  52%,
+  100% {
+    opacity: 0;
+  }
+  25%,
+  49% {
+    opacity: 1;
+  }
+}
+@keyframes dr-pan {
+  0%,
+  49%,
+  100% {
+    transform: none;
+  }
+  56%,
+  96% {
+    transform: translateY(-9.2cqw);
+  }
+}
+@keyframes dr-results {
+  0%,
+  51%,
+  100% {
+    opacity: 0;
+    transform: translateY(9.2cqw);
+  }
+  56%,
+  96% {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes dr-progress {
+  0%,
+  56% {
+    transform: scaleX(0);
+  }
+  80%,
+  100% {
+    transform: scaleX(1);
+  }
+}
+@keyframes dr-count {
+  0%,
+  56% {
+    transform: none;
+  }
+  80%,
+  100% {
+    transform: translateY(-75%);
+  }
+}
+@keyframes dr-rows {
+  0%,
+  56% {
+    clip-path: inset(0 0 75%);
+  }
+  80%,
+  100% {
+    clip-path: inset(0);
+  }
+}
+@keyframes dr-running {
+  0% {
+    opacity: 1;
+  }
+  80%,
+  100% {
+    opacity: 0;
+  }
+}
+@keyframes dr-finish {
+  0% {
+    opacity: 0;
+  }
+  80%,
+  100% {
+    opacity: 1;
+  }
+}

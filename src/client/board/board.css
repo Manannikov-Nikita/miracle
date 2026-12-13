@@ -414,6 +414,14 @@
   border: 0;
   overflow: hidden;
 }
+.board-artifact[data-chart-fill] > .board-card-heading {
+  padding-inline: max(16px, var(--chart-inset));
+  padding-top: max(12px, var(--chart-inset));
+}
+.board-artifact[data-chart-fill] > .board-node-body {
+  border-bottom-left-radius: inherit;
+  border-bottom-right-radius: inherit;
+}
 .board-card-captions {
   flex: 1;
   min-width: 0;
@@ -729,6 +737,10 @@
     0 8px 24px #0003,
     0 2px 6px #0002;
 }
+.board-inspector[data-chart],
+.board-inspector:has(.table-settings) {
+  width: min(342px, calc(100% - 32px));
+}
 .board-inspector > header {
   flex-shrink: 0;
   padding: 8px 10px;
@@ -763,11 +775,11 @@
   color: var(--text-quiet, var(--board-muted));
   opacity: 1;
 }
-.board-card-heading-fields label {
+.board-number-with-unit {
   position: relative;
   min-width: 0;
 }
-.board-card-heading-fields label > span {
+.board-number-with-unit > span {
   position: absolute;
   right: 8px;
   top: 50%;
@@ -776,12 +788,12 @@
   color: var(--text-quiet, var(--board-muted));
   pointer-events: none;
 }
-.board-workspace .board-card-heading-fields input[type="number"] {
+:is(.board-workspace, .md-result-settings) .board-number-with-unit input[type="number"] {
   padding-right: 25px;
   font-variant-numeric: tabular-nums;
   appearance: textfield;
 }
-.board-card-heading-fields input::-webkit-inner-spin-button {
+.board-number-with-unit input::-webkit-inner-spin-button {
   appearance: none;
 }
 :is(.board-inspector, .md-result-settings) label,
@@ -810,10 +822,9 @@
   flex-direction: column;
   gap: 10px;
 }
-.board-chart-settings-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
+.board-chart-settings > legend {
+  width: 100%;
+  padding: 0;
 }
 :is(.board-workspace, .md-result-settings) button.board-chart-data-info {
   width: 23px;
@@ -834,6 +845,10 @@
   color: var(--board-muted);
 }
 .board-chart-types > span {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 3px;
   margin-right: auto;
 }
 :is(.board-workspace, .md-result-settings) .board-chart-type-trigger {
@@ -842,8 +857,15 @@
   color: var(--board-accent);
 }
 .board-chart-type-trigger .board-chart-type-preview {
-  width: 33px;
-  height: 25px;
+  flex: none;
+  width: 25px;
+  height: 22px;
+}
+.board-chart-type-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .board-chart-types > label.board-chart-orientation {
   position: relative;
@@ -934,8 +956,42 @@
   display: flex;
 }
 .board-chart-type-option[data-disabled] {
-  opacity: 0.4;
+  opacity: 1;
+  color: var(--muted);
+  height: auto;
+  min-height: 36px;
+  padding-block: 4px;
   cursor: default;
+}
+.board-chart-type-option[data-disabled] .board-chart-type-preview {
+  opacity: 0.5;
+}
+.board-chart-type-option small {
+  display: block;
+  margin-top: 2px;
+  line-height: 1.3;
+  font-size: 11px;
+}
+:is(.chart-sections, .table-settings-tabs, .table-segments) {
+  display: grid;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--board-bg);
+  gap: 2px;
+}
+:is(.board-workspace, .md-result-settings)
+  :is(.chart-sections, .table-settings-tabs, .table-segments)
+  button[aria-pressed] {
+  font-size: 12px;
+  color: var(--board-muted);
+  padding: 3px;
+}
+:is(.board-workspace, .md-result-settings)
+  :is(.chart-sections, .table-settings-tabs, .table-segments)
+  button[aria-pressed="true"] {
+  background: var(--board-raised);
+  color: var(--board-text);
+  box-shadow: 0 1px 3px #0002;
 }
 .board-inspector-sections {
   min-width: 0;
@@ -1127,22 +1183,63 @@
   padding-top: 12px;
   border-top: 1px solid var(--board-border-subtle);
 }
+.select-content:has(.board-chart-palette-option) {
+  width: 308px;
+}
+.board-chart-palette-select > span:first-child,
+.select-item > span:has(> .board-chart-palette-option) {
+  flex: 1;
+  min-width: 0;
+}
+.board-chart-palette-option {
+  display: flex;
+  align-items: center;
+}
 .board-chart-palette-preview {
   display: flex;
-  height: 6px;
+  flex: 1;
+  gap: 3px;
+  height: 16px;
   border-radius: 3px;
   overflow: hidden;
 }
 .board-chart-palette-preview span {
   flex: 1;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px #80808040;
+}
+.board-chart-palette-preview:has(> :nth-child(13)) {
+  gap: 0;
+}
+.board-chart-palette-preview:has(> :nth-child(13)) span {
+  border-radius: 0;
+  box-shadow: none;
+}
+.board-chart-palette-name {
+  width: 96px;
+  margin-left: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+}
+.select-item:not([data-highlighted]) .board-chart-palette-name {
+  color: var(--muted);
+}
+.board-chart-palette-select .board-chart-palette-name {
+  width: 0;
+  margin: 0;
+}
+.board-chart-series-colors {
+  border-top: 1px solid var(--board-border-subtle);
 }
 .board-chart-series-colors > summary {
-  font-size: 12px;
-  color: var(--board-muted);
-  cursor: pointer;
+  grid-template-columns: 12px minmax(0, 1fr);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.4;
 }
 .board-chart-series-fields {
-  padding-top: 10px;
+  padding: 3px 5px 9px;
 }
 .board-chart-series-list {
   display: flex;
@@ -1154,25 +1251,10 @@
 }
 .board-chart-color-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 26px 74px 26px;
+  grid-template-columns: minmax(0, 1fr) 26px 26px;
   align-items: center;
   gap: 5px;
   min-height: 28px;
-}
-.board-chart-color-name {
-  color: var(--board-muted);
-  font-size: 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-:is(.board-workspace, .md-result-settings) .board-chart-color-row .board-chart-color-hex {
-  min-width: 0;
-  width: 100%;
-  height: 26px;
-  padding: 3px 4px;
-  font-family: var(--font-mono, monospace);
-  font-size: 11px;
 }
 :is(.board-workspace, .md-result-settings) .board-chart-color-row .board-chart-color-reset {
   width: 26px;
@@ -1373,6 +1455,9 @@
   border: var(--board-resize-unit) solid var(--board-accent);
   border-radius: max(var(--block-radius), calc(5 * var(--board-resize-unit)));
   z-index: 4;
+}
+.board-artifact[data-chart-fill]:has(> .board-resize-line)::before {
+  border-radius: inherit;
 }
 .board-resize-handle::before {
   content: "";

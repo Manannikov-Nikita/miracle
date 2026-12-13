@@ -1,0 +1,70 @@
+.trend-kpi {
+  display: grid;
+  grid-template-areas:
+    "metric metric"
+    "value change"
+    "period period";
+  grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+  grid-template-rows: 17px 33px 17px;
+  column-gap: 10px;
+  align-items: center;
+  box-sizing: border-box;
+  padding: 1px 5px;
+  color: var(--bk-muted);
+  font-variant-numeric: tabular-nums;
+}
+.trend-kpi[data-narrow] {
+  grid-template-areas: "metric" "value" "change" "period";
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 17px 29px 23px 17px;
+}
+.trend-kpi :is(strong, span, .trend-kpi-period) {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.trend-kpi-name,
+.trend-kpi-detail {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.trend-kpi-name {
+  grid-area: metric;
+  font-weight: 550;
+}
+.trend-kpi-name i {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 2px;
+}
+.trend-kpi-value {
+  grid-area: value;
+  color: var(--bk-text);
+  font-size: 23px;
+  font-weight: 650;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+}
+.trend-kpi-period {
+  grid-area: period;
+}
+.trend-kpi-detail {
+  grid-area: change;
+}
+.trend-kpi-change {
+  padding: 2px 6px;
+  color: var(--bk-text);
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  border-radius: 5px;
+  font-weight: 600;
+}
+.trend-kpi-change[data-tone="positive"] {
+  background: #d7f6e5;
+  color: #075638;
+}
+.trend-kpi-change[data-tone="negative"] {
+  background: #ffe5e1;
+  color: #8d2923;
+}

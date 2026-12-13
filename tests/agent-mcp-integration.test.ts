@@ -1141,6 +1141,54 @@ it("isolates two real board workers over HTTP, queues overlapping work and revok
   expect((await rpc(overlapCap, "tools/list")).status).toBe(401);
 });
 
+it("pages parallel custom chart guide requests and correlates real failures with the journal", async () => {
+  const s = await open();
+  const agent = await s.start();
+  const name = "custom_chart_guide";
+  const sections = [
+    "contract",
+    "limits",
+    "environment",
+    "lifecycle",
+    "workflow",
+    "diagnostics",
+    "example",
+  ];
+  await Promise.all(
+    sections.map(async (section) => {
+      const page = await agent.mcp("read_tool", {
+        name,
+        arguments: { section, limit: 12_000 },
+      });
+      expect(page.section).toBe(section);
+      expect(page.json.length).toBeLessThanOrEqual(1024);
+      expect(page.nextOffset).toBe(page.totalLength > 1024 ? 1024 : null);
+    }),
+  );
+  const response = await agent.mcpResponse("read_tool", {
+    name,
+    arguments: { section: "contract", limit: -1 },
+  });
+  const { result } = (await response.json()) as any;
+  expect(result.isError).toBe(true);
+  const { messages } = await s.request("GET", `/api/chats/${agent.chat.id}`);
+  const receipts = messages.filter(
+    ({ details }: any) =>
+      details?.tool === name && details.phase === "completed",
+  );
+  expect(receipts).toHaveLength(sections.length + 1);
+  expect(
+    receipts.filter(({ details }: any) => details.status === "failed"),
+  ).toEqual([
+    expect.objectContaining({
+      details: expect.objectContaining({
+        id: result._meta["miracle/activityId"],
+      }),
+    }),
+  ]);
+  s.release();
+});
+
 it("exposes chart appearance and geometry controls through the actual MCP discovery and guide", async () => {
   const s = await open();
   const agent = await s.start();
@@ -1219,6 +1267,11 @@ it("exposes chart appearance and geometry controls through the actual MCP discov
   expect(chart.properties.orientation.enum).toEqual(["vertical", "horizontal"]);
   expect(chart.properties.legend.type).toBe("boolean");
   expect(chart.properties.numberFormat.enum).toContain("compact");
+  expect(chart.properties.numberFormat.enum).toContain("percent100");
+  expect(chart.properties.axisSettings.propertyNames.enum).toEqual(["left", "right", "x", "frequency"]);
+  expect(chart.properties.stackMode.enum).toContain("percent");
+  expect(chart.properties.surface.properties.mode.enum).toContain("auto");
+  expect(chart.properties.kpi.required).toEqual(["enabled"]);
   const index = await agent.mcp("chart_guide");
   expect(index.sections).toContain("controls");
   const parts = await Promise.all(
@@ -1236,6 +1289,11 @@ it("exposes chart appearance and geometry controls through the actual MCP discov
     "palette",
     "seriesColors",
     "seriesStyles",
+    "axisSettings",
+    "stackMode",
+    "percent100",
+    "kpi",
+    "surface",
     "markRules",
     "unfinishedPeriod",
     "width",
@@ -1303,13 +1361,16 @@ it("round-trips chart controls, resets and proportional sizes through MCP withou
   });
   const originalNode = original.document.nodes[0];
   const colors = {
-    [JSON.stringify([chart.y[0], chart.series, "North"])]: "#aabbcc",
-    [JSON.stringify([chart.y[0], chart.series, "South"])]: "#123456",
+    [JSON.stringify([chart.y[0], chart.series, "North"])]: "#234bcd",
+    [JSON.stringify([chart.y[0], chart.series, "South"])]: "#fab123",
   };
   const styled = {
     ...chart,
     orientation: "horizontal",
     stacked: true,
+    stackMode: "percent",
+    axisSettings: { left: { decimals: 1 } },
+    surface: { mode: "auto", padding: 8, radius: 8 },
     showXAxis: false,
     showYAxis: false,
     showGrid: false,
@@ -1441,6 +1502,123 @@ it("round-trips chart controls, resets and proportional sizes through MCP withou
   expect(
     executedSql.filter((sql) => sql.includes("chart-controls")),
   ).toHaveLength(1);
+  s.release();
+});
+
+it("discovers and edits a typed sheet through the MCP gateways using the published example", async () => {
+  const s = await open();
+  const agent = await s.start();
+  const read = (name: string, args: object) =>
+    agent.mcp("read_tool", { name, arguments: args });
+  const write = (name: string, args: object) =>
+    agent.mcp("call_tool", { name, arguments: { ...args, mutationId: randomUUID() } });
+  const patch = await agent.mcp("search_tools", { query: "board_table_patch", schema: true });
+  expect(patch.via).toBe("call_tool");
+  expect(patch.inputSchema.properties.columns.items.properties.type.enum).toContain("boolean");
+  const { example } = await read("table_guide", { section: "example" });
+  const board = await write("create_board", {
+    name: "Sheet",
+    document: { schemaVersion: 1, nodes: [example.node], edges: [] },
+  });
+  const target = { id: board.id, nodeId: example.node.id };
+  const first = await write("board_table_patch", {
+    ...target, baseRevision: board.revision,
+    newColumns: [{ id: "check", name: "Check", type: "boolean" }],
+    columns: [{ id: "check", width: 120 }],
+    cells: [{ rowId: "r1", columnId: "check", value: false }],
+  });
+  const preview = (revision: number, format: string) =>
+    read("preview_board_table", { ...target, revision, columnOffset: 4, format });
+  expect((await preview(first.revision, "display")).rows).toEqual([["Нет"], [""]]);
+  expect((await preview(first.revision, "rows")).rows).toEqual([[false], [null]]);
+  const second = await write("board_table_patch", {
+    ...target, baseRevision: first.revision,
+    columns: [{ id: "check", type: "number", formula: '"Orders" * 2', width: null, decimals: null }],
+    cells: [{ rowId: "r1", columnId: "check", reset: true }],
+  });
+  expect((await preview(second.revision, "display")).rows).toEqual([["240"], ["100"]]);
+  s.release();
+});
+
+it("creates and revises native charts on a gradient slide using the MCP guide examples", async () => {
+  const s = await open();
+  const agent = await s.start();
+  const read = (name: string, args: object) =>
+    agent.mcp("read_tool", { name, arguments: args });
+  const { research } = await read("chart_guide", { section: "research" });
+  const { surfaces } = await read("presentation_guide", { section: "surfaces" });
+  expect(surfaces.chartSurface.mode).toBe("solid");
+  const slide = {
+    id: "page", title: "Sales", background: "#ffffff",
+    backgroundGradient: { endColor: "#172033", angle: 90 },
+  };
+  const visualTable = {
+    version: 1,
+    columns: [
+      { id: "day", name: "Day", type: "text" },
+      { id: "revenue", name: "Revenue", type: "number" },
+      { id: "conversion", name: "Conversion", type: "number" },
+      { id: "rate", name: "Rate (%)", type: "number" },
+    ],
+    rows: [
+      { id: "mon", values: { day: "Mon", revenue: 1000, conversion: 0.1, rate: 10 } },
+      { id: "tue", values: { day: "Tue", revenue: 2500, conversion: 0.12, rate: 12 } },
+    ],
+    edits: [],
+  };
+  const created = await agent.mcp("call_tool", {
+    name: "create_board",
+    arguments: {
+      name: "Chart on a slide", kind: "presentation", mutationId: randomUUID(),
+      document: {
+        kind: "presentation", schemaVersion: 1, slides: [slide], edges: [],
+        nodes: [{
+          id: "plot", type: "artifact", slideId: slide.id, position: { x: 80, y: 80 },
+          data: { kind: "table", title: "Sales", view: "chart", visualTable, chart: research.composed },
+        }],
+      },
+    },
+  });
+  const id = created.id;
+  const getChart = async (revision: number) => {
+    const page = await read("read_board_items", {
+      id, revision, nodeIds: ["plot"], dataFields: ["chart"], slideIds: [slide.id],
+    });
+    expect(page.nextOffset).toBeNull();
+    const items = JSON.parse(page.jsonChunk);
+    expect(items.slides).toMatchObject([slide]);
+    return items.nodes[0].data.chart;
+  };
+  expect(await getChart(created.revision)).toEqual(research.composed);
+  const chart = {
+    ...research.sparkline,
+    y: ["rate"],
+    axisSettings: {
+      left: { ...research.sparkline.axisSettings.left, numberFormat: "percent100" },
+    },
+    surface: surfaces.chartSurface,
+  };
+  const patch = (baseRevision: number, chart: object) => ({
+    name: "board_patch",
+    arguments: {
+      id, baseRevision, mutationId: randomUUID(),
+      operations: [{ type: "update_node", id: "plot", patch: { data: { chart } } }],
+    },
+  });
+  const saved = await agent.mcp("call_tool", patch(created.revision, chart));
+  expect(await getChart(saved.revision)).toEqual(chart);
+  const invalid = await agent.mcpResponse("call_tool", patch(saved.revision, {
+    ...research.composed, axisSettings: { right: { min: 2, max: 1 } },
+  }));
+  const { result } = (await invalid.json()) as any;
+  expect(result.isError).toBe(true);
+  expect(JSON.parse(result.content[0].text)).toMatchObject({
+    code: "VALIDATION_ERROR",
+    error: expect.stringContaining("operations[0].patch.data.chart.axisSettings.right"),
+  });
+  const current = await read("read_board", { id, format: "document" });
+  expect(current.revision).toBe(saved.revision);
+  expect(current.document.nodes[0].data).toMatchObject({ chart, visualTable });
   s.release();
 });
 

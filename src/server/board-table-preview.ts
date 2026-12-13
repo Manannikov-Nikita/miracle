@@ -245,7 +245,9 @@ export async function previewTableData(
               ? formatVisualTableCell(
                   cell as VisualTableScalar,
                   visual,
-                  column.options,
+                  cell === null
+                    ? { nullText: "", ...column.options }
+                    : column.options,
                 )
               : formatTableCell(cell, column, column.options).text;
           }),

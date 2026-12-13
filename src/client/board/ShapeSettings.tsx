@@ -79,6 +79,7 @@ export function NumberField({
   label,
   ariaLabel = label,
   inlineUnit,
+  icon,
   value,
   min,
   max,
@@ -89,6 +90,7 @@ export function NumberField({
   label: string;
   ariaLabel?: string;
   inlineUnit?: string;
+  icon?: ReactNode;
   value: number;
   min: number;
   max: number;
@@ -105,7 +107,11 @@ export function NumberField({
     number >= min &&
     number <= max;
   return (
-    <label title={inlineUnit ? label : undefined}>
+    <label
+      className={inlineUnit ? "board-number-with-unit" : undefined}
+      title={inlineUnit ? label : undefined}
+    >
+      {icon}
       {!inlineUnit && label}
       <input
         type="number"

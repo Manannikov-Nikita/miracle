@@ -9,6 +9,7 @@ import {
   CHART_MARK_RULE_LIMIT,
   CHART_SERIES_COLOR_KEY_LIMIT,
   CHART_SERIES_COLOR_LIMIT,
+  chartPalette,
   chartSeriesColorKey,
   unfinishedPeriodRule,
 } from "../shared/chart-appearance.js";
@@ -26,47 +27,53 @@ const propertySchema = (key: string) => {
 export const chartInputSchema = {
   ...generatedChartSchema,
   description:
-    "Complete standard chart settings. This replaces data.chart, so read_board_items first and merge intended changes into the existing chart object. Column bindings use result column IDs, not names. Read chart_guide for defaults, stable color keys and resizing.",
+    "Replaces data.chart. Merge changes into the complete chart from read_board_items. Bind column IDs. See chart_guide controls for defaults.",
   properties: {
     ...generatedChartSchema.properties,
+    axisSettings: {
+      ...propertySchema("axisSettings"),
+      description: "Use source units, min < max. See chart_guide controls and research.",
+    },
+    surface: {
+      ...propertySchema("surface"),
+      description: "Inherits the canvas unless set. Use auto for contrast-aware fill.",
+    },
     binCount: {
       ...propertySchema("binCount"),
-      description:
-        "Histogram only. Set an integer from 1 to 100 to choose the number of equal-width intervals. Omit for automatic binning.",
+      description: "Equal-width histogram intervals. Omit for auto.",
     },
     showTotals: {
       ...propertySchema("showTotals"),
-      description:
-        "Stack totals, independent of segment labels. Defaults to true for bar charts with stacked:true and a series breakdown. Set false to hide; ignored for other chart types and non-stacked charts.",
+      description: "Totals for absolute stacked bars. Default true.",
     },
     metricStyles: {
       ...propertySchema("metricStyles"),
       maxProperties: CHART_METRIC_LIMIT,
       description:
-        "Composed charts only. Map numeric metric column IDs to bar, line or area. Without an override the first metric uses bars and subsequent metrics use lines. Each breakdown of a metric shares its mark.",
+        "Composed marks by metric ID. Defaults to bars for the first metric and lines for others.",
     },
     metricAxes: {
       ...propertySchema("metricAxes"),
       maxProperties: CHART_METRIC_LIMIT,
       description:
-        "Composed charts map metric column IDs to left or right Y. The first metric defaults to left, the others to right. Each side scales its own values.",
+        "Composed axes by metric ID. Defaults to left for the first metric and right for others.",
     },
     seriesColors: {
       ...propertySchema("seriesColors"),
       maxProperties: CHART_SERIES_COLOR_LIMIT,
       description:
-        "HEX colors keyed by JSON.stringify([metricColumnId, breakdownColumnId ?? null, rawGroupValue ?? null]); without breakdown use [metricColumnId,null,null]. Histograms use the observation column ID (x) as the metric ID. Preserve raw group types. Empty object resets all overrides.",
+        "Active palette HEX by JSON.stringify([metricColumnId, breakdownColumnId ?? null, rawGroupValue ?? null]). Preserve raw types. See chart_guide seriesColors for histograms and countRows.",
     },
     seriesStyles: {
       ...propertySchema("seriesStyles"),
       maxProperties: CHART_SERIES_COLOR_LIMIT,
       description:
-        "Per-series paint, keyed with the seriesColors key formula. All paint fields are optional. Styles apply to a whole line or breakdown, including marks without a matching rule.",
+        "Keyed like seriesColors. color takes priority and must match the palette. Unmatched colors use palette order. Borders accept any HEX.",
     },
     markRules: {
       ...propertySchema("markRules"),
       description:
-        "Ordered per-mark rules for all eight native chart types. Optionally restrict a rule to a seriesKey. Later matching rules override only the style fields they set. See chart_guide.markAppearance for positions and source column examples.",
+        "Ordered per-mark rules, optionally scoped by seriesKey. See chart_guide markAppearance for precedence and examples.",
     },
     xLabel: {
       ...propertySchema("xLabel"),
@@ -97,8 +104,8 @@ const example: ChartSpec = {
   palette: "warm",
   numberFormat: "compact",
   seriesColors: {
-    [chartSeriesColorKey("revenue-id", "channel-id", "Online")]: "#82aaff",
-    [chartSeriesColorKey("revenue-id", "channel-id", "Stores")]: "#8ec9b0",
+    [chartSeriesColorKey("revenue-id", "channel-id", "Online")]: "#e5c76b",
+    [chartSeriesColorKey("revenue-id", "channel-id", "Stores")]: "#b9c87f",
   },
 };
 
@@ -118,10 +125,11 @@ export const chartGuide = {
       legend: true,
       metricStyles: { revenue: "bar", conversion: "line" },
       metricAxes: { revenue: "left", conversion: "right" },
-      composedAxes: {
-        left: { visible: true, numberFormat: "compact" },
-        right: { visible: true, numberFormat: "percent" },
+      axisSettings: {
+        left: { min: 0, scale: "thousand", unit: "₽", decimals: 1 },
+        right: { min: 0, max: 1, step: 0.2, numberFormat: "percent" },
       },
+      surface: { mode: "auto", padding: 8, radius: 8 },
       showLabels: false,
       markRules: [
         {
@@ -131,8 +139,28 @@ export const chartGuide = {
         },
       ],
     },
+    shares: {
+      kind: "bar",
+      x: "day",
+      y: ["revenue"],
+      series: "channel",
+      stacked: true,
+      stackMode: "percent",
+      axisSettings: { left: { decimals: 1 } },
+      legend: true,
+      showLabels: true,
+    },
+    sparkline: {
+      kind: "sparkline",
+      x: "day",
+      y: ["conversion"],
+      sort: "asc",
+      legend: false,
+      kpi: { enabled: true, comparison: "previous", delta: "both", direction: "up" },
+      axisSettings: { left: { numberFormat: "percent", decimals: 1 } },
+    },
     check:
-      "Example assumes one row per day and conversion as a fraction. Replace illustrative IDs with the previewed IDs. Check bindingWarnings and verify metric values against the saved rows. A successful patch alone cannot verify a rendered chart.",
+      "Composed and sparkline examples assume one row per day and conversion as a fraction. For 12 meaning 12% use percent100 and bounds in 0–100 units. Shares use one row per day and channel. Replace illustrative IDs and units, check bindingWarnings and verify metric values against the saved rows. A successful patch alone cannot verify a rendered chart.",
   },
   schema: chartInputSchema,
   cardHeading: {
@@ -151,15 +179,19 @@ export const chartGuide = {
     metricAxes:
       "Assign each composed metric to left or right Y by column ID. All breakdowns of the metric use that scale.",
     composedAxes:
-      "Set left and right independently with {visible, numberFormat}. Each side inherits showYAxis and numberFormat when its overrides are omitted. Only sides with visible metrics are drawn.",
+      "Use left/right.visible to override showYAxis per side. The older left/right.numberFormat is a fallback. Only sides with visible metrics are drawn.",
     x: "Category column ID; scatter and histogram require a numeric X column. On horizontal bars this category is placed on physical Y.",
     y: "Array of numeric metric column IDs, up to 20. Use [] for histograms or countRows:true. Other charts need at least one metric.",
+    bindings:
+      "Use distinct numeric fields for X and Y in a scatter plot. Preserve saved bindings when a column disappears. Restore the field or confirm a replacement before changing the metric.",
     countRows:
       "Set true and y:[] to count rows per X and optional series category, including repeated observations. Not for scatter or histogram.",
     series:
       "Optional breakdown column ID. Omit to remove breakdown; do not send null.",
     stacked:
-      "Stack breakdown groups within each metric. Set series to the breakdown column. Stacked bars sum repeated metric values for each category and group, ignoring nulls. Stacked line and area charts require one row per category and group. Stacked histograms add group counts in each bin. Scatter ignores stacking.",
+      "Stack breakdown groups within each metric. Set series to the breakdown column. Stacked bars sum repeated values per category and group, ignoring nulls. Stacked lines and areas require one row per category and group. Stacked histograms add group counts per bin. Unstacked categorical charts keep repeated observations, which can overlap.",
+    stackMode:
+      "With stacked:true and series, use absolute (default) or percent for bar, line, area and histogram. Percent computes shares per metric and category or bin across visible groups. Positive and negative values have separate totals. An all-zero stack has no defined share. Only decimals applies to the share axis. Tooltips include source values. Rules compare values before normalization.",
     showXAxis:
       "Boolean, default true. Hide/show physical X axis name, ticks and labels independently of grid, including on horizontal bars.",
     showYAxis:
@@ -169,22 +201,27 @@ export const chartGuide = {
     showLabels:
       "Boolean, default false. Values on bars, points or heatmap cells. Sparkline labels its latest value. Uses numberFormat, hides overlaps and omits nulls. Stacked labels show each segment's value, not cumulative totals.",
     showTotals:
-      "Boolean, default true for bar with stacked:true and a series breakdown. Shows stack totals independently of showLabels. Set false to hide; ignored for other chart types and non-stacked charts. The preference is retained when switching chart types.",
+      "Boolean, default true for absolute stacked bars with a series breakdown. Controls totals independently of showLabels. Other views, including percent stacks, retain this preference without drawing totals.",
     labelPosition:
       "auto (default), outside or inside for bars. Auto places stacked bar values inside and other bars outside. Line/area/scatter labels sit above points. Long labels may truncate in narrow blocks; tooltip retains full value.",
     legend:
-      "Required boolean. On charts with a legend, legendPosition is top (default), bottom, left or right and legendAlign is start, center (default) or end. For histograms these fields retain preferences for other chart types. Histograms show every distribution and identify its color and count in the bin tooltip.",
+      "Required boolean. legendPosition is top (default), bottom, left or right and legendAlign is start, center (default) or end. One metric without a breakdown has no legend. With a breakdown, captions show the group, adding metric names for multiple metrics on the same axis. One metric on each side uses left/right qualifiers. Hiding a series recomputes percent shares and preserves captions.",
     numberFormat:
-      "compact (default), auto, integer, decimal (2 digits) or percent (value*100). Applies to axes, values and tooltips; does not change stored rows.",
+      "compact (default), auto, integer, decimal (up to 2 decimals), percent (0.12 → 12%) or percent100 (12 → 12%). Formatting preserves stored values. Use axisSettings[side].numberFormat to override inherited table formatting explicitly. A shared axis cannot reconcile fractions and percentage points. Normalize the source or use separate composed axes.",
+    axisSettings:
+      "Use left for metrics even on horizontal bars, right for a second composed scale, x for scatter coordinates or histogram observations and frequency for histogram counts. Set numberFormat, decimals (0–8), unit (suffix) and scale (none, thousand, million, billion). Percent formats ignore scale. For numeric axes min, max and positive step use source units. Set min below max. Bounds clip the view. A step producing over 100 intervals falls back to automatic. Use nonnegative integer frequency bounds, a positive maximum and integer steps. Sparkline and heatmap use left formatting only. See research for examples.",
+    surface:
+      "Omission or mode:'transparent' inherits the background. Send {mode:'auto',padding:8,radius:8} to match the editor's new-chart defaults. Auto can apply a light or dark fill on gradients or low contrast without changing series colors. Use mode:'solid' with color:'#RRGGBB' for a fixed fill. padding and radius are 0–64 pixels. Check contrast after conditional styling.",
+    kpi: "For sparkline set enabled:true to show the latest value and optional change. comparison is previous (default), first or none. delta is relative (default), absolute or both. Absolute changes of percentages use percentage points. direction is up (default), down or neutral for favorable movement. Supply one value per category and group. Missing or duplicate observations cannot be used for comparison. A zero baseline has no relative change.",
     sort: "none(default: SQL row order), asc or desc by category/X.",
     palette:
-      "default, cool, warm or vivid. Palette changes keep explicit seriesColors overrides.",
+      "Built-ins are default, cool, warm and vivid. Base series colors come only from the active palette and repeat in order. When switching palettes, clear seriesColors and remove only color from each seriesStyles entry. Keep other styles, markRules and surface.",
     customPalette:
-      "A saved palette snapshot with id, name and ordered HEX colors. Its colors take precedence over the built-in palette and repeat for additional series. Omit customPalette when selecting a built-in palette.",
+      "For user colors, explicitly select a custom palette by saving its id, name and ordered HEX colors in customPalette. This snapshot replaces the built-in colors. Omit customPalette to select a built-in palette.",
     seriesColors:
-      "Optional HEX map with stable series identities described below. To reset one color, remove that key from a copied map; send {} to reset all. Never use display names, row indexes or null as colors.",
+      "Optional map from stable series keys to active palette colors. Remove a key to reset its assignment or send {} to clear the map. Preserve existing assignments on unrelated edits.",
     seriesStyles:
-      "Optional map from the same stable series keys to partial mark styles. Remove individual properties to inherit them, or remove a key to reset the series.",
+      "Optional partial styles keyed like seriesColors. The color field takes priority over seriesColors. A color outside the active palette falls back to palette order. Border colors, point rules and backgrounds can use any #RRGGBB.",
     markRules:
       "Ordered array of conditional mark styles. Each rule targets all series or one seriesKey. Reorder for priority; omit or send [] to clear all.",
   },
@@ -192,7 +229,7 @@ export const chartGuide = {
     style:
       "color and borderColor use #RRGGBB. opacity is 0..1 (0 is transparent); borderWidth is 0..8 plot pixels; borderStyle is solid, dashed or dotted. pattern is none, diagonal, crosshatch or dots. A zero-width border removes the outline. Line color and outline are independent. Heatmap fill opacity scales its value-based intensity; missing cells retain their empty appearance.",
     precedence:
-      "Paint starts with the palette or seriesColors and any table cell color. seriesStyles and then matching markRules override individual properties. The last matching explicit value for a property wins. Hide/show of a series keeps its identity.",
+      "Paint starts with the active palette or an in-palette seriesColors assignment and any table cell color. Apply seriesStyles (color must match the palette), then matching markRules (any #RRGGBB). The last matching explicit value for a property wins. Hide/show of a series keeps its identity.",
     position:
       "first/last on categorical charts selects the first/last displayed X category across breakdowns after sorting. Sparkline uses the first/last slot of each row; scatter selects all points tied at its series' minimum/maximum numeric X. Histogram uses the first/last bin. Missing marks are never created. Rules are reevaluated on refresh.",
     conditions:
@@ -228,6 +265,15 @@ export const chartGuide = {
     maxRules: CHART_MARK_RULE_LIMIT,
   },
   histogram: {
+    defaultColors: {
+      single: chartPalette({ kind: "histogram" }).colors,
+      overlay: chartPalette({ kind: "histogram", series: "channel" }).colors,
+      stacked: chartPalette({
+        kind: "histogram",
+        series: "channel",
+        stacked: true,
+      }).colors,
+    },
     automaticBins:
       "Automatic binning uses Sturges' rule as a target and rounds the interval step to readable decimal boundaries. Set binCount to choose the number explicitly.",
     example: {
@@ -237,9 +283,13 @@ export const chartGuide = {
       series: "channel",
       legend: false,
       binCount: 20,
+      axisSettings: {
+        x: { unit: "ms", step: 100 },
+        frequency: { min: 0, step: 10, numberFormat: "integer" },
+      },
     },
     formatting:
-      "numberFormat applies to interval boundaries. The vertical axis and value labels show counts. Compact notation abbreviates large counts; other X formats retain whole counts.",
+      "numberFormat applies to interval boundaries. axisSettings.x bounds clip intervals without changing counts. step controls ticks, binCount controls binning. The vertical axis and labels show counts by default. With stacked:true, series and stackMode:'percent', they show group shares within each interval.",
     limits:
       "Reads the full table snapshot, up to 50,000 input rows, 1,000,000 cells and 20 MiB. Up to 5,000 resulting bin/group counts.",
   },
@@ -248,12 +298,14 @@ export const chartGuide = {
     keyFormula:
       "JSON.stringify([metricColumnId, breakdownColumnId ?? null, rawGroupValue ?? null])",
     withoutBreakdown: "JSON.stringify([metricColumnId, null, null])",
+    metric:
+      "Use x as metricColumnId for histograms. With countRows:true use 'chart:count', appending ':' until the ID is distinct from all projected columns.",
     rawValues:
       "Use exact saved cell types from read_result: 1, '1', false, '' and null are distinct groups. Missing group is normalized to null. Keys survive row sorting and display-name changes; different metric/breakdown IDs are different series.",
     maxEntries: CHART_SERIES_COLOR_LIMIT,
     maxKeyLength: CHART_SERIES_COLOR_KEY_LIMIT,
     colorFormat:
-      "#RRGGBB, case-insensitive; no alpha, named colors or short HEX.",
+      "Use #RRGGBB from the active palette, matched case-insensitively. For default histograms use histogram.defaultColors. Resolve seriesStyles[key].color first, otherwise seriesColors[key]. A missing or unmatched color uses palette order.",
   },
   resize: {
     defaultNewChartSize: DEFAULT_CHART_SIZE,

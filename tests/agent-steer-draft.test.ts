@@ -144,3 +144,30 @@ it("can remove an image and stop while its steer is pending without losing a new
   );
   expect(host.querySelector("form img")).toBeNull();
 });
+
+it("offers an explicit new send after the turn ends instead of retrying the stale steer", async () => {
+  const original = vi.mocked(api).getMockImplementation()!;
+  const start = vi.fn();
+  vi.mocked(api).mockImplementation((path, options) => {
+    if (path === "/api/chats/chat/messages") {
+      start(JSON.parse(String(options?.body)));
+      return Promise.resolve({ ...turn, id: "another" }) as never;
+    }
+    return original(path, options);
+  });
+  await type("Добавь апрель");
+  await send();
+  await act(async () => reject(Object.assign(new Error("Завершено"), { code: "AGENT_TURN_ENDED", status: 409 })));
+  expect(start).not.toHaveBeenCalled();
+  expect(host.querySelector("textarea")?.value).toBe("Добавь апрель");
+  expect(host.textContent).toContain("начать новую задачу");
+  expect(host.textContent).not.toContain("Повторить подключение");
+  await act(async () =>
+    host.querySelector<HTMLButtonElement>('[aria-label="Отправить сообщение"]')!.click(),
+  );
+  expect(sent).toHaveLength(1);
+  expect(start).toHaveBeenCalledOnce();
+  expect(start.mock.calls[0][0].content).toBe("Добавь апрель");
+  expect(start.mock.calls[0][0].clientRequestId).not.toBe((sent[0] as { clientRequestId: string }).clientRequestId);
+  expect(host.querySelector("textarea")?.value).toBe("");
+});

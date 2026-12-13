@@ -4,6 +4,11 @@ import { act } from "react";
 import { formatChartNumber } from "../src/client/board/chart-number";
 import type { Cell, ChartSpec } from "../src/shared/types";
 import { boardDocumentSchema } from "../src/shared/board-schema";
+import {
+  CHART_PALETTES,
+  chartSeriesColor,
+  chartSeriesColorOverride,
+} from "../src/shared/chart-appearance";
 import { chartSeries } from "../src/client/board/model";
 import { mountBoardChart, textNodes } from "./helpers/chart-render";
 
@@ -43,6 +48,25 @@ const documentWith = (chart: unknown) => ({
 });
 
 describe("chart appearance persistence", () => {
+  it("uses only assignments in the active palette and keeps the style priority", () => {
+    const item = { colorKey: "sales" };
+    const saved = {
+      ...base,
+      seriesColors: { sales: "#DFB986" },
+      seriesStyles: { sales: { color: "#321CaB" } },
+    };
+    expect(chartSeriesColorOverride(saved, item)).toBeUndefined();
+    expect(chartSeriesColor(saved, item, 0)).toBe("#82aaff");
+    const custom = { ...saved, customPalette };
+    expect(chartSeriesColorOverride(custom, item)).toBe("#321cab");
+    expect(chartSeriesColor(custom, item, 0)).toBe("#321cab");
+    const legacy = { ...saved, seriesStyles: undefined };
+    expect(chartSeriesColorOverride(legacy, item)).toBe("#dfb986");
+    expect(chartSeriesColor({ ...legacy, customPalette }, item, 2)).toBe(
+      "#123abc",
+    );
+  });
+
   it("stores independent heading sizes and rejects malformed card captions", () => {
     const document = documentWith(base);
     const data = document.nodes[0].data;
@@ -295,7 +319,9 @@ describe("rendered chart appearance", () => {
         expect([...marks].map((mark) => mark.getAttribute("fill"))).toEqual(
           colors,
         );
-        expect(chart.host.querySelector(".bk-legend")).toBeNull();
+        expect(
+          textNodes(chart.host, ".bk-legend button > span:last-child"),
+        ).toEqual(grouped ? series.map((item) => item.name) : []);
         const svg = chart.host.querySelector('svg[role="img"]')!;
         await act(async () =>
           svg.dispatchEvent(
@@ -313,7 +339,7 @@ describe("rendered chart appearance", () => {
     },
   );
 
-  it("preserves explicit histogram group colors when switching palettes and stacking", async () => {
+  it("checks histogram group colors against the current palette and stacking", async () => {
     const key = JSON.stringify(["value", "group", "two"]);
     const spec: ChartSpec = {
       kind: "histogram",
@@ -322,7 +348,7 @@ describe("rendered chart appearance", () => {
       legend: true,
       series: "group",
       palette: "warm",
-      seriesColors: { [key]: "#705bdb" },
+      seriesColors: { [key]: "#B9C87F" },
       binCount: 1,
     };
     const series = chartSeries(columns, rows, spec);
@@ -332,16 +358,23 @@ describe("rendered chart appearance", () => {
       );
     for (const stacked of [false, true]) {
       await chart.render({ columns, spec: { ...spec, stacked }, series });
-      expect(fills()).toEqual(["#f0ad72", "#705bdb"]);
+      expect(fills()).toEqual(["#f0ad72", "#b9c87f"]);
     }
     await chart.render({
       columns,
       spec: { ...spec, palette: "default" },
       series,
     });
-    expect(fills()).toEqual(["#155dfc", "#705bdb"]);
+    expect(fills()).toEqual(["#155dfc", "#8ec5ff"]);
+    await render({
+      ...spec,
+      palette: "default",
+      stacked: true,
+      seriesColors: { [key]: "#193CB8" },
+    });
+    expect(fills()).toEqual(["#2b7fff", "#193cb8"]);
   });
-  it("cycles saved palette colors on a histogram and preserves explicit group colors", async () => {
+  it("cycles a custom histogram palette and filters group styles in both legend and bars", async () => {
     const spec: ChartSpec = {
       kind: "histogram",
       x: "value",
@@ -349,7 +382,10 @@ describe("rendered chart appearance", () => {
       legend: true,
       series: "group",
       customPalette,
-      seriesStyles: { '["value","group","two"]': { color: "#705bdb" } },
+      seriesStyles: {
+        '["value","group","two"]': { color: "#705bdb" },
+        '["value","group","three"]': { color: "#321CAB" },
+      },
       binCount: 1,
     };
     const fourGroups: Cell[][] = [
@@ -363,7 +399,13 @@ describe("rendered chart appearance", () => {
       [...chart.host.querySelectorAll(".bk-histogram-bar")].map((el) =>
         el.getAttribute("fill"),
       ),
-    ).toEqual(["#123abc", "#705bdb", "#123abc", "#321cab"]);
+    ).toEqual(["#123abc", "#321cab", "#321cab", "#321cab"]);
+    const buttons = chart.host.querySelectorAll(".bk-legend button");
+    expect(buttons[1].querySelector(".bk-key")).not.toBeNull();
+    expect(buttons[2].querySelector("rect")?.getAttribute("fill")).toBe(
+      "#321cab",
+    );
+    expect(chart.host.innerHTML).not.toContain("#705bdb");
   });
   it("keeps explicit colors attached to stable typed metric/breakdown identities after reordering", async () => {
     const configured = {
@@ -371,7 +413,10 @@ describe("rendered chart appearance", () => {
       kind: "line" as const,
       y: ["value", "other"],
       series: "group",
-      palette: "warm" as const,
+      customPalette: {
+        ...customPalette,
+        colors: [...CHART_PALETTES[0].colors, "#123abc", "#123456"],
+      },
     };
     const source: Cell[][] = [
       ["A", 1, 2, 1],

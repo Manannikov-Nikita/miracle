@@ -52,7 +52,8 @@ import BoardCardMenu from "./BoardCardMenu";
 import { preserveTableTextMenu } from "./board-table-menu";
 import { measureBoardTableContent, measureBoardTableFit } from "./table-content-size";
 import ResultView, { BoardVisualTable, Chart } from "./ResultView";
-import { BoardChartOverviewContext } from "./board-chart-overview";
+import { BoardChartFillContext, BoardChartOverviewContext } from "./board-chart-overview";
+import { chartSurfaceColors } from "./chart-surface";
 import { useCanvasCardViewport } from "./useCanvasCardViewport";
 import { agentWorkColor, type AgentEntityWork } from "../../shared/agent-work";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
@@ -64,6 +65,8 @@ import { boardHandleOptions } from "./connection-sides";
 import { BoardEndpointDrag } from "./BoardEndpointDrag";
 import type { ResizeSides, ResizeSize } from "./resize-snapping";
 import { presentationColors } from "./presentation-colors";
+import SlideTableFrame from "./SlideTableFrame";
+import type { SlideTablePage } from "./slide-table-layout";
 import ShapeTransformControls, {
   type ShapeTransformPatch,
 } from "./ShapeTransformControls";
@@ -89,6 +92,7 @@ export const BoardActions = createContext<{
   presentation?: boolean;
   inspectPresentationCharts?: boolean;
   slideBackground?: string;
+  slideGradientEnd?: string;
   frameSurfaces?: ReadonlyMap<string, string>;
   reportChartStatus?: boolean;
   canEditNode?: (id: string) => boolean;
@@ -119,6 +123,7 @@ export const BoardActions = createContext<{
   ) => void;
   resize: (id: string, raw: ResizeParams, moved: boolean, tableSize?: ResizeSize) => void;
   fitTableHeight?: (id: string, height: number) => void;
+  splitTable?: (id: string, pages: SlideTablePage[]) => void;
   shapeTransformStart?: (id: string) => boolean;
   shapeTransform?: (id: string, patch: ShapeTransformPatch) => void;
   shapeTransformEnd?: (id: string, cancelled: boolean) => void;
@@ -177,6 +182,7 @@ const ArtifactResult = memo(function ArtifactResult({
       onMetadata={actions.metadata}
       onSourceCapability={actions.sourceCapability}
       reportChartStatus={actions.reportChartStatus}
+      gradientEnd={actions.frameSurfaces?.has(id) ? undefined : actions.slideGradientEnd}
       presentationBackground={
         presentation
           ? (actions.frameSurfaces?.get(id) ??
@@ -305,9 +311,15 @@ function ArtifactNode({
       connectionRole = "source";
     }
   }
-  const needsZoom = (selected && editable) || shapeType === "line" || !!work;
+  const needsZoom = (editable && (selected || (presentation && tableNode))) || shapeType === "line" || !!work;
   const zoom = useStore(needsZoom ? selectZoom : unitZoom);
   const canvasChart = isBoardChartCard(data) && !presentation;
+  const [autoFill, setAutoFill] = useState<string>();
+  const chartSurface = canvasChart ? data.chart?.surface : undefined;
+  const chartFill = chartSurface?.mode === "solid"
+    ? chartSurface.color ?? "#ffffff"
+    : chartSurface?.mode === "auto" ? autoFill : undefined;
+  const chartInk = chartFill && chartSurfaceColors(chartFill);
   const cardHeading = !presentation && hasBoardCardHeading(data);
   const tableCard = !presentation && tableNode;
   const pendingTableFit = useRef<AbortController | null>(null);
@@ -451,6 +463,7 @@ function ArtifactNode({
       data-board-table-card={tableCard || undefined}
       data-captionless-table={captionlessTable || undefined}
       data-chart-overview={cardViewport.overview || undefined}
+      data-chart-fill={chartFill}
       // An inert ancestor suppresses both pointer and keyboard activation of
       // the Markdown source links, even when their CSS restores pointer events.
       inert={actions.inspectPresentationCharts && !inspectable && data.kind !== "markdown"}
@@ -459,6 +472,14 @@ function ArtifactNode({
         {
           "--board-resize-unit": `${1 / zoom}px`,
           "--agent-work-color": workColor,
+          ...(chartInk && {
+            backgroundColor: chartFill,
+            borderRadius: chartSurface?.radius ?? 8,
+            "--board-text": chartInk.text,
+            "--board-muted": chartInk.muted,
+            "--board-raised": chartInk.raised,
+            "--chart-inset": `${chartSurface?.padding ?? 8}px`,
+          }),
           ...(frame && {
             backgroundColor: frame.background,
             borderRadius: frame.cornerRadius ?? 0,
@@ -742,6 +763,7 @@ function ArtifactNode({
                 table={data.table}
                 visibleColumns={data.visibleColumns}
                 spec={data.chart}
+                gradientEnd={actions.frameSurfaces?.has(id) ? undefined : actions.slideGradientEnd}
                 presentationBackground={
                   presentation
                     ? (actions.frameSurfaces?.get(id) ??
@@ -876,28 +898,49 @@ function ArtifactNode({
       </div>
     </article>
   );
-  return cardHeading || (presentation ? actions.editable : !!frame) ? (
-    <BoardCardMenu
-      id={id}
-      data={data}
-      actions={actions}
-      slideText={canEditSlideText}
-    >
-      {article}
-    </BoardCardMenu>
+  const card = cardHeading || (presentation ? actions.editable : !!frame) ? (
+    <BoardChartFillContext.Provider value={canvasChart ? setAutoFill : null}>
+      <BoardCardMenu
+        id={id}
+        data={data}
+        actions={actions}
+        slideText={canEditSlideText}
+      >
+        {article}
+      </BoardCardMenu>
+    </BoardChartFillContext.Provider>
   ) : (
     article
   );
+  if (!presentation || !tableNode) return card;
+  return (
+    <SlideTableFrame
+      data={data}
+      zoom={zoom}
+      height={rectangle.height}
+      top={rectangle.y}
+      background={slideSurface!}
+      gradientEnd={actions.frameSurfaces?.has(id) ? undefined : actions.slideGradientEnd}
+      selected={!!selected && editable}
+      editor={editable}
+      playback={!!actions.inspectPresentationCharts}
+      update={(patch) => actions.update(id, patch)}
+      fit={(size) => actions.fitTableHeight?.(id, size)}
+      split={actions.splitTable && ((pages) => actions.splitTable?.(id, pages))}
+    >
+      {card}
+    </SlideTableFrame>
+  );
 }
 
-// Only shape controls consume geometry; other cards keep their cheap memo path.
+// Shape controls and slide table pagination consume geometry.
 export default memo(
   ArtifactNode,
   (previous, next) =>
     previous.id === next.id &&
     previous.data === next.data &&
     previous.selected === next.selected &&
-    (next.data.kind !== "shape" ||
+    ((next.data.kind !== "shape" && !isBoardTableCard(next.data)) ||
       (previous.width === next.width &&
         previous.height === next.height &&
         previous.positionAbsoluteX === next.positionAbsoluteX &&

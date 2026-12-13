@@ -74,7 +74,7 @@ export function formatVisualTableCell(
     column.type === "number" &&
     !options?.format &&
     value !== null &&
-    Math.abs(Number(value)) >= 1000
+    (options?.decimals !== undefined || Math.abs(Number(value)) >= 1000)
   )
     return formatTableCell(value, column, { ...options, format: "compact" })
       .text;

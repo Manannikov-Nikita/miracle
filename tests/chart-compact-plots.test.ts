@@ -138,6 +138,31 @@ it("centres flat curves, breaks the path at nulls and supports signed Float64 ex
   expect(path.match(/M/g)).toHaveLength(2);
 });
 
+it("gives each KPI its own persistent header above the interactive sparkline", async () => {
+  await act(async () =>
+    root.render(
+      createElement(TrendPlot, {
+        ...props,
+        spec: {
+          ...props.spec,
+          kind: "sparkline",
+          showLabels: true,
+          kpi: { enabled: true },
+        },
+      }),
+    ),
+  );
+  const headers = host.querySelectorAll(".trend-kpi");
+  expect(headers).toHaveLength(2);
+  expect(headers[0].textContent).toContain("Север");
+  expect(headers[0].textContent).toContain("II → III");
+  expect(headers[1].textContent).toContain("Юг");
+  expect(host.querySelector(".trend-latest")).toBeNull();
+  await key("End");
+  expect(tooltipText()).toBe("IIIСеверпусто");
+  expect(host.querySelectorAll(".trend-kpi")).toHaveLength(2);
+});
+
 it("keeps a densely populated row visible at subpixel column widths", async () => {
   const data: [string, number][] = Array.from({ length: 600 }, (_, i) => [
     String(i),

@@ -96,7 +96,7 @@
   margin: 0;
   font-variant-numeric: tabular-nums;
 }
-.md-result-preview [role="group"] {
+.md-result-preview .md-result-toolbar > [role="group"] {
   display: flex;
   padding: 3px;
   gap: 2px;
@@ -113,7 +113,7 @@
   color: var(--muted);
   border-radius: 5px;
 }
-.md-result-preview button[aria-pressed="true"] {
+.md-result-preview .md-result-toolbar button[aria-pressed="true"] {
   color: var(--text);
   background: var(--hover);
 }

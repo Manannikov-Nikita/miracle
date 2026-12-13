@@ -1,6 +1,7 @@
 import { memo, type CSSProperties } from "react";
 import type { ChartPlotProps } from "./plot-types";
-import { formatChartNumber } from "../chart-number";
+import { formatAxisNumber } from "../chart-number";
+import { labelStride } from "./numeric-axis";
 import { truncateTick } from "./cartesian-geometry";
 import {
   scatterRadius,
@@ -16,6 +17,7 @@ type Geometry = ReturnType<typeof scatterGeometry>;
 export const ScatterAxes = memo(function ScatterAxes({
   g,
   spec,
+  columns,
   xName,
   yName,
   width,
@@ -23,23 +25,26 @@ export const ScatterAxes = memo(function ScatterAxes({
 }: {
   g: Geometry;
   spec: ChartPlotProps["spec"];
+  columns: ChartPlotProps["columns"];
   xName: string;
   yName: string;
   width: number;
   height: number;
 }) {
-  const kind = spec.numberFormat;
+  const xStride = labelStride(g.xAxis.ticks, g.right - g.left, 66);
+  const yStride = labelStride(g.yAxis.ticks, g.bottom - g.top, 16);
   return (
     <>
       {" "}
-      {g.xAxis.ticks.map((t) => {
+      {g.xAxis.ticks.map((t, i) => {
         const x = g.xAxis.at(t);
-        const full = scatterTick(t, kind);
+        const full = scatterTick(t, spec, "x", columns);
         const text = truncateTick(
           full,
           Math.min(
             82,
-            (g.right - g.left) / Math.max(1, g.xAxis.ticks.length - 1),
+            (xStride * (g.right - g.left)) /
+              Math.max(1, g.xAxis.ticks.length - 1),
           ),
         );
         return (
@@ -53,7 +58,7 @@ export const ScatterAxes = memo(function ScatterAxes({
                 y2={g.bottom}
               />
             )}
-            {g.showX && (
+            {g.showX && i % xStride === 0 && (
               <text
                 className="bk-scatter-tick-x"
                 x={Math.max(
@@ -70,9 +75,9 @@ export const ScatterAxes = memo(function ScatterAxes({
           </g>
         );
       })}
-      {g.yAxis.ticks.map((t) => {
+      {g.yAxis.ticks.map((t, i) => {
         const y = g.yAxis.at(t);
-        const full = scatterTick(t, kind);
+        const full = scatterTick(t, spec, "left", columns);
         const text = truncateTick(full, g.left - 18);
         return (
           <g key={t}>
@@ -85,7 +90,7 @@ export const ScatterAxes = memo(function ScatterAxes({
                 y2={y}
               />
             )}
-            {g.showY && (
+            {g.showY && i % yStride === 0 && (
               <text
                 className="bk-scatter-tick-y"
                 x={g.left - 6}
@@ -142,7 +147,7 @@ export const ScatterCloud = memo(function ScatterCloud({
     if (!(p.style?.showLabel ?? spec.showLabels)) return null;
     const raw =
       series[p.series].displayData?.[p.index]?.value ??
-      formatChartNumber(p.y, spec.numberFormat);
+      formatAxisNumber(p.y, spec);
     const text = truncateTick(raw, Math.min(120, (g.right - g.left) / 2));
     const half = text.length * 3.6 + 2;
     const x = Math.max(half, Math.min(width - half, p.cx)),

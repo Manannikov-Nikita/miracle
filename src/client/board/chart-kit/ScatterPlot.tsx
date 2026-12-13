@@ -1,7 +1,8 @@
 import { isPanningPointer, svgLocalPoint } from "./svg-point";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { SkeletonMarks } from "../ChartSkeleton";
-import { formatChartNumber } from "../chart-number";
+import { formatAxisNumber } from "../chart-number";
+import AxisNotice from "./AxisNotice";
 import ChartTooltip from "./ChartTooltip";
 import { useChartPaint } from "./mark-paint";
 import { usePlotViewport } from "./compact-plot";
@@ -32,7 +33,6 @@ export default function ScatterPlot(props: ChartPlotProps) {
     if (loading) setFocus(null);
   }, [loading]);
   const active = !loading && focus ? g.index.get(focus.key) : undefined;
-  const kind = spec.numberFormat;
   const xName = columns.find((c) => c.id === spec.x)?.name ?? "X";
   const yName = spec.y
     .map((id) => columns.find((c) => c.id === id)?.name)
@@ -52,7 +52,11 @@ export default function ScatterPlot(props: ChartPlotProps) {
         role="img"
         aria-label={label}
         aria-description={
-          !loading && !g.points.length ? "Нет числовых пар X и Y" : undefined
+          !loading && !g.points.length
+            ? g.clipped
+              ? "Нет точек в выбранном диапазоне"
+              : "Нет числовых пар X и Y"
+            : undefined
         }
         aria-roledescription="точечный график"
         aria-describedby={active ? tipId : undefined}
@@ -135,7 +139,15 @@ export default function ScatterPlot(props: ChartPlotProps) {
         }}
       >
         {paint.defs}
+        {!loading && (
+          <AxisNotice
+            clipped={g.clipped}
+            automaticStep={g.automaticStep}
+            width={width}
+          />
+        )}
         <ScatterAxes
+          columns={columns}
           g={g}
           width={width}
           height={height}
@@ -174,7 +186,9 @@ export default function ScatterPlot(props: ChartPlotProps) {
             y={(g.top + g.bottom) / 2}
             textAnchor="middle"
           >
-            Нет числовых пар X и Y
+            {g.clipped
+              ? "Нет точек в выбранном диапазоне"
+              : "Нет числовых пар X и Y"}
           </text>
         )}
         {active && (
@@ -205,13 +219,15 @@ export default function ScatterPlot(props: ChartPlotProps) {
           height={height}
           x={active.cx}
           y={active.cy}
-          title={`${xName}: ${display?.x ?? formatChartNumber(active.x, kind)}`}
+          title={`${xName}: ${display?.x ?? formatAxisNumber(active.x, spec, "x", columns)}`}
           rows={[
             {
               key: active.key,
-              name: activeSeries.name,
+              name: activeSeries.caption ?? activeSeries.name,
               color: active.color,
-              value: display?.value ?? formatChartNumber(active.y, kind),
+              value:
+                display?.value ??
+                formatAxisNumber(active.y, spec, "left", columns),
               active: true,
             },
           ]}

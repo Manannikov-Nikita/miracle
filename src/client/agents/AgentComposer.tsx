@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import {
   ArrowUp,
+  CircleNotch,
   Stop,
   CaretDown,
   Gear,
@@ -67,7 +68,7 @@ export interface ComposerProps {
 export default function AgentComposer({
   notebookConnectionId,
   state,
-  selectedProfile,
+  selectedProfile: profileId,
   onOpenRun,
   onProfileChange,
   draft,
@@ -106,15 +107,9 @@ export default function AgentComposer({
   const form = useRef<HTMLFormElement>(null);
   const [dragging, setDragging] = useState(false);
   const imageInput = useRef<HTMLInputElement>(null);
-  const profileId =
-    (state.conversation?.chat.id === state.selected
-      ? state.conversation.chat.profileId
-      : state.chats?.find((chat) => chat.id === state.selected)?.profileId) ||
-    selectedProfile;
   const profile = state.profiles.find((p) => p.id === profileId);
-  const steering = Boolean(
-    state.active && state.active.chatId === state.selected,
-  );
+  const { active } = state;
+  const steering = Boolean(active && active.chatId === state.selected);
   const messages =
     state.conversation?.chat.id === state.selected
       ? state.conversation.messages
@@ -127,7 +122,19 @@ export default function AgentComposer({
     state.setModelProfile?.(profileId);
   }, [profileId, state.setModelProfile]);
   const hasContent = Boolean(draft.trim() || images.length);
-  const stopping = steering && !hasContent;
+  const [stoppingChat, setStoppingChat] = useState<string>();
+  const stopping = !!stoppingChat && stoppingChat === state.selected;
+  const stop = () => {
+    if (!steering || stopping || state.interactionBusy) return;
+    setStoppingChat(state.selected);
+    // The chat reports any cancellation error. Keep the draft available.
+    void state
+      .stop()
+      .catch(() => {})
+      .finally(() =>
+        setStoppingChat((id) => (id === state.selected ? undefined : id)),
+      );
+  };
   const modelDisabled =
     state.busy ||
     steering ||
@@ -162,8 +169,12 @@ export default function AgentComposer({
     {
       name: "/stop",
       label: "Остановить задачу",
-      run: () => void state.stop().catch(() => {}),
-      unavailable: !steering ? "Нет активной задачи" : state.interactionBusy ? "Дождитесь ответа" : undefined,
+      run: stop,
+      unavailable: !steering
+        ? "Нет активной задачи"
+        : stopping || state.interactionBusy
+          ? "Дождитесь ответа"
+          : undefined,
     },
     {
       name: "/help",
@@ -180,9 +191,10 @@ export default function AgentComposer({
     command.run();
   };
   const canSend =
+    !stopping &&
     !state.busy &&
     !state.modelSettingsBusy &&
-    (!state.active || steering) &&
+    (!active || steering) &&
     !imagesLoading &&
     hasContent &&
     Boolean(profile?.trusted);
@@ -247,29 +259,25 @@ export default function AgentComposer({
           submit();
         }}
       >
-        {state.active && (
+        {active && (!steering || active.status === "waiting") && (
           <div className="agent-composer-status" role="status">
-            <span className={`agent-status-dot ${state.active.status}`} />
-            {state.active.chatId !== state.selected
-              ? "Задача выполняется в другом чате"
-              : state.active.status === "waiting"
-                ? waitingForAnswer(
-                    state.conversation?.messages || [],
-                    state.active,
-                  )
-                  ? "Нужен ваш ответ"
-                  : "Нужно ваше разрешение"
-                : "Агент работает"}
-            {state.active.chatId !== state.selected && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (onOpenHistory) onOpenHistory(state.active!.chatId);
-                  else state.setSelected(state.active!.chatId);
-                }}
-              >
-                Открыть
-              </button>
+            <span className={`agent-status-dot ${active.status}`} />
+            {!steering ? (
+              <>
+                Задача выполняется в другом чате
+                <button
+                  type="button"
+                  onClick={() =>
+                    (onOpenHistory ?? state.setSelected)(active.chatId)
+                  }
+                >
+                  Открыть
+                </button>
+              </>
+            ) : waitingForAnswer(state.conversation?.messages || [], active) ? (
+              "Нужен ваш ответ"
+            ) : (
+              "Нужно ваше разрешение"
             )}
           </div>
         )}
@@ -391,7 +399,7 @@ export default function AgentComposer({
             <button
               type="button"
               role="switch"
-              aria-label="Автоапрув"
+              aria-label="Автоматически разрешать действия"
               aria-checked={Boolean(state.autoApprove)}
               className="agent-composer-control agent-auto-approve"
               disabled={
@@ -402,7 +410,9 @@ export default function AgentComposer({
                   state.conversation?.chat.id !== state.selected,
                 )
               }
-              title={`Автоапрув: ${state.autoApprove ? "включён" : "выключен"}. Автоматически разрешать действия в этом чате, включая ожидающие`}
+              title={state.autoApprove
+                ? "Действия в этом чате разрешаются автоматически. Нажмите, чтобы снова запрашивать разрешение."
+                : "Включить автоматическое разрешение действий в этом чате, включая уже ожидающие"}
               onClick={() =>
                 void state.setAutoApprove(!state.autoApprove).catch(() => {})
               }
@@ -492,44 +502,55 @@ export default function AgentComposer({
                 </Menu.Content>
               </Menu.Portal>
             </Menu.Root>
-            <button
-              type={stopping ? "button" : "submit"}
-              className={`agent-send agent-composer-control${stopping ? " agent-stop" : ""}`}
-              aria-label={
-                commands?.local
-                  ? "Выполнить команду"
-                  : stopping
-                    ? "Остановить"
+            <div className="agent-composer-submit">
+              {(steering || stopping) && (
+                <button
+                  type="button"
+                  className="agent-stop agent-composer-control"
+                  aria-label={stopping ? "Останавливаем задачу" : "Остановить"}
+                  aria-busy={stopping || undefined}
+                  title={
+                    stopping ? "Останавливаем задачу…" : "Остановить задачу"
+                  }
+                  disabled={stopping || state.interactionBusy}
+                  onClick={stop}
+                >
+                  {stopping ? (
+                    <CircleNotch className="spin" size={16} />
+                  ) : (
+                    <Stop size={16} weight="fill" />
+                  )}
+                </button>
+              )}
+              <button
+                type="submit"
+                className="agent-send agent-composer-control"
+                aria-label={
+                  commands?.local
+                    ? "Выполнить команду"
                     : steering
                       ? "Направить агента"
                       : "Отправить сообщение"
-              }
-              title={
-                commands?.local
-                  ? commands.exact?.unavailable ?? "Выполнить команду"
-                  : stopping
-                    ? "Остановить задачу"
+                }
+                title={
+                  commands?.local
+                    ? (commands.exact?.unavailable ?? "Выполнить команду")
                     : steering
                       ? "Уточнить задачу без остановки · ⌘ / Ctrl + Enter"
                       : "Отправить · ⌘ / Ctrl + Enter"
-              }
-              disabled={stopping ? state.interactionBusy : !canSubmit}
-              onClick={
-                stopping ? () => void state.stop().catch(() => {}) : undefined
-              }
-            >
-              {stopping ? (
-                <Stop size={16} weight="fill" />
-              ) : (
+                }
+                disabled={!canSubmit}
+              >
                 <ArrowUp size={18} />
-              )}
-            </button>
+              </button>
+            </div>
           </div>
         </div>
       </form>
-      {profile && !profile.trusted && (
+      {profile && !profile.trusted && Boolean(messages?.length) && (
         <p className="agent-composer-caption">
-          Настройте команду агента перед запуском
+          Проверьте команду запуска в{" "}
+          <button type="button" className="text-button" onClick={onSettings}>настройках агента</button>
         </p>
       )}
       <AgentHistory

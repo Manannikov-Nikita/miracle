@@ -9,12 +9,12 @@ import {
   type Ref,
 } from "react";
 import { createPortal } from "react-dom";
-import { ArrowsOutSimple, ChatCircle, Columns, X } from "@phosphor-icons/react";
+import { ArrowsOutSimple, ChatCircle, ClockCounterClockwise, Columns, NotePencil, X } from "@phosphor-icons/react";
 import * as Dialog from "@radix-ui/react-dialog";
 import AgentChatView from "./AgentChatView";
 import { ErrorBox, Spinner } from "../components/UI";
 import AgentProfiles from "./AgentProfiles";
-import { useAgentChat } from "./useAgentChat";
+import { turnEnded, useAgentChat } from "./useAgentChat";
 import { sameAgentNotebook, type AgentNotebookReference } from "../../shared/agents";
 import {
   useProjectSync,
@@ -23,7 +23,7 @@ import {
   type OpenEditorTab,
 } from "./ProjectSync";
 import { useAgentImageDrafts } from "./useAgentImageDrafts";
-import { AgentPanelId, useAgentPortalContainer } from "./useAgentPortalContainer";
+import { AgentPanelId } from "./useAgentPortalContainer";
 import type { AgentCatalog, AgentHandle, AgentTab } from "./useAgentTabs";
 import "./agents.css";
 import "./agent-images.css";
@@ -64,7 +64,6 @@ export default function AgentAssistant({
   const state = useAgentChat(tab?.chatId);
   const panelId = tab ? "agent-panel-" + tab.key : "agent-panel";
   const messageId = tab ? "agent-message-" + tab.key : "agent-message";
-  const portalContainer = useAgentPortalContainer(state.open, panelId);
   useLayoutEffect(() => {
     if (tab && !state.loading) onIdentify?.(tab.key, state.selected);
   }, [tab?.key, state.loading, state.selected, onIdentify]);
@@ -73,9 +72,9 @@ export default function AgentAssistant({
       chats: state.chats,
       activeTurns: state.activeTurns,
       loading: state.loading,
-      error: state.error,
+      error: state.connectionError,
     });
-  }, [onCatalog, state.chats, state.activeTurns, state.loading, state.error]);
+  }, [onCatalog, state.chats, state.activeTurns, state.loading, state.connectionError]);
   const overlayHost = useRef<HTMLDivElement>(null);
   const [panelMount] = useState(() => {
     const element = document.createElement("div");
@@ -120,11 +119,19 @@ export default function AgentAssistant({
   const draftKey = state.selected || "new",
     draft = drafts[draftKey] || "";
   const imageDraft = useAgentImageDrafts(draftKey, state.setError);
-  const selectedProfile = state.profiles.some(
+  const draftProfile = state.profiles.some(
     (profile) => profile.id === profileId,
   )
     ? profileId
     : state.profiles[0]?.id || "";
+  const selectedProfile = !state.selected
+    ? draftProfile
+    : state.conversation?.chat.id === state.selected
+      ? state.conversation.chat.profileId
+      : state.chats.find((chat) => chat.id === state.selected)?.profileId ?? "";
+  const chatTitle = state.conversation?.chat.title ||
+    state.chats.find(chat => chat.id === state.selected)?.title ||
+    (state.selected ? "Чат с агентом" : "Новый чат");
   const selectionKey = (context: typeof targetContext, key = draftKey) =>
     JSON.stringify([
       key,
@@ -217,10 +224,11 @@ export default function AgentAssistant({
     wasOpen.current = state.open;
   }, [state.open, state.loading, messageId, inactive]);
   useImperativeHandle(composerRef, () => ({
-    hasDraft: () => Boolean(draft || files[draftKey]?.length || imageDraft.images.length ||
+    collapse: state.close,
+    hasDraft: () => Boolean(draft || files[draftKey]?.length || imageDraft.images.length || imageDraft.loading ||
       notebooks[draftKey]?.length || editorTargets[draftKey] || state.busy || settingsBusy),
     isOpen: () => state.open,
-    refresh: () => void state.refresh().catch(e => state.setError(e.message)),
+    refresh: () => void state.reconnect(),
     open(resetSelection = false) {
       if (resetSelection) setDismissed({ key: "", ids: [] });
       pendingFocus.current = !state.open || state.loading || inactive;
@@ -342,7 +350,12 @@ export default function AgentAssistant({
       imageDraft.clear([draftKey, ...(createdId ? [createdId] : [])], images);
       if (createdId) requestIds.current.delete(createdId);
       requestIds.current.delete(draftKey);
-    } catch {}
+    } catch (error) {
+      if (turnEnded(error)) {
+        requestIds.current.delete(draftKey);
+        state.setError("Задача уже завершена. Уточнение осталось в поле ввода. Отправьте его ещё раз, чтобы начать новую задачу.");
+      }
+    }
   };
   return (
     <AgentPanelId.Provider value={panelId}>
@@ -360,7 +373,7 @@ export default function AgentAssistant({
           aria-controls={panelId}
           onClick={state.toggle}
           disabled={settingsBusy}
-          title={state.open ? "Закрыть чат" : status}
+          title={state.open ? "Закрыть чат" : status === "Агент" ? chatTitle : status + " · " + chatTitle}
         >
           {state.open ? (
             <X size={23} />
@@ -402,7 +415,30 @@ export default function AgentAssistant({
             <div className="agent-main-pane">
               {onDockChange && (!docked || !tab) && (
                 <header className="agent-placement-bar">
-                  <span>{state.conversation?.chat.title || "Новый чат"}</span>
+                  <span title={chatTitle}>{chatTitle}</span>
+                  {onOpenHistory && (
+                    <button
+                      type="button"
+                      className="agent-icon-button"
+                      aria-label="История чатов"
+                      title="История чатов"
+                      onClick={() => onOpenHistory()}
+                    >
+                      <ClockCounterClockwise size={16} />
+                    </button>
+                  )}
+                  {onNewChat && (
+                    <button
+                      type="button"
+                      className="agent-icon-button"
+                      aria-label="Новый чат во вкладке"
+                      title="Новый чат во вкладке"
+                      disabled={state.loading}
+                      onClick={() => onNewChat(selectedProfile)}
+                    >
+                      <NotePencil size={16} />
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="agent-icon-button"
@@ -430,24 +466,22 @@ export default function AgentAssistant({
               {state.error && (
                 <div className="agent-error">
                   <ErrorBox>{state.error}</ErrorBox>
-                  <button
-                    className="text-button"
-                    onClick={() =>
-                      void state
-                        .refresh()
-                        .then(() => state.setError(""))
-                        .catch((e) => state.setError(e.message))
-                    }
-                  >
-                    Повторить подключение
-                  </button>
+                  {state.connectionError ? (
+                    <button className="text-button" onClick={() => void state.reconnect()}>
+                      Повторить подключение
+                    </button>
+                  ) : (
+                    <button className="text-button" onClick={() => state.setError("")}>
+                      Скрыть сообщение
+                    </button>
+                  )}
                 </div>
               )}
               {state.loading ? (
                 <div className="agent-empty" role="status">
                   <Spinner /> Загружаем разговоры…
                 </div>
-              ) : (
+              ) : state.connectionError && !state.profiles.length ? null : (
                 <AgentChatView
                   messageId={messageId}
                   onNewChat={onNewChat}
@@ -498,48 +532,30 @@ export default function AgentAssistant({
                 if (!settingsBusy) setSettings(open);
               }}
             >
-              <Dialog.Portal container={portalContainer}>
-                <Dialog.Overlay className="agent-dialog-overlay" />
-                <Dialog.Content
-                  className="agent-dialog agent-settings-dialog"
-                  aria-describedby={undefined}
-                  onEscapeKeyDown={(event) => {
-                    event.stopPropagation();
-                    if (settingsBusy) event.preventDefault();
-                  }}
-                  onPointerDownOutside={(event) => {
-                    if (settingsBusy) event.preventDefault();
-                  }}
-                  onCloseAutoFocus={(event) => {
-                    event.preventDefault();
-                    document.getElementById(messageId)?.focus();
-                  }}
-                >
-                  <div className="agent-dialog-heading">
-                    <Dialog.Title>Настройки агента</Dialog.Title>
-                    <Dialog.Close
-                      className="agent-icon-button"
-                      aria-label="Закрыть настройки"
-                      disabled={settingsBusy}
-                    >
-                      <X size={18} />
-                    </Dialog.Close>
-                  </div>
-                  <div className="agent-settings">
-                    <p className="agent-settings-intro">
-                      Ваш CLI, ваша учётная запись.
-                    </p>
-                    <AgentProfiles
-                      profiles={state.profiles}
-                      initialProfileId={
-                        state.conversation?.chat.profileId || selectedProfile
-                      }
-                      onChanged={state.refreshProfiles}
-                      onBusyChange={setSettingsBusy}
-                    />
-                  </div>
-                </Dialog.Content>
-              </Dialog.Portal>
+              <Dialog.Overlay className="agent-dialog-overlay" />
+              <Dialog.Content
+                className="agent-dialog agent-settings-dialog"
+                aria-describedby={undefined}
+                onEscapeKeyDown={(event) => {
+                  event.stopPropagation();
+                  if (settingsBusy) event.preventDefault();
+                }}
+                onPointerDownOutside={(event) => {
+                  if (settingsBusy) event.preventDefault();
+                }}
+                onCloseAutoFocus={(event) => {
+                  event.preventDefault();
+                  document.getElementById(messageId)?.focus();
+                }}
+              >
+                <AgentProfiles
+                  profiles={state.profiles}
+                  currentProfileId={selectedProfile}
+                  hasChat={Boolean(state.selected)}
+                  onChanged={state.refreshProfiles}
+                  onBusyChange={setSettingsBusy}
+                />
+              </Dialog.Content>
             </Dialog.Root>
           </aside>,
           panelMount,

@@ -54,6 +54,75 @@ it("keeps the bootstrap independent of the catalog, with bounded topical reads",
   expect(exposedTools(miracleTools, false)).toEqual(exposed);
 });
 
+it("finds native chart controls by feature and from the presentation topic", () => {
+  const native = expect.objectContaining({ name: "chart_guide", via: "read_tool" });
+  for (const query of [
+    "оси", "легенда", "подложка", "спарклайн", "гистограмма", "накопление",
+    "sparkline KPI", "axisSettings", "percent100", "stackMode", "legend", "seriesColors",
+  ]) {
+    expect(search(query), query).toMatchObject({
+      items: expect.arrayContaining([native]),
+    });
+  }
+  expect(search("подложка слайда")).toMatchObject({
+    items: expect.arrayContaining([native, expect.objectContaining({ name: "presentation_guide" })]),
+  });
+  expect(searchTools([], { query: "KPI" }, true)).toMatchObject({ items: [] });
+});
+
+it("discovers table column edits by control name and exposes the typed patch schema", () => {
+  for (const query of [
+    "Тип и SQL-выражение",
+    "формат столбца",
+    "ячейки таблицы",
+    "checkbox",
+    "formula",
+  ]) {
+    const found = search(query);
+    if (!("items" in found)) throw Error(query);
+    expect(
+      found.items.map(({ name }) => name),
+      query,
+    ).toEqual(
+      expect.arrayContaining([
+        "table_guide",
+        "board_table_patch",
+        "preview_board_table",
+      ]),
+    );
+  }
+  const tool = miracleTools.find((tool) => tool.name === "board_table_patch")!;
+  const validate = new Ajv2020({
+    strict: false,
+    validateFormats: false,
+  }).compile(tool.inputSchema);
+  const request = {
+    id: "00000000-0000-4000-8000-000000000001",
+    nodeId: "sheet",
+    baseRevision: 1,
+    mutationId: "00000000-0000-4000-8000-000000000002",
+    newColumns: [{ id: "ok", name: "Approved", type: "boolean" }],
+    cells: [{ rowId: "r1", columnId: "ok", value: false }],
+  };
+  const accepts = (fields: object) =>
+    validate({ ...request, columns: [{ id: "sales", ...fields }] });
+  expect(accepts({ type: "number", formula: '"Count" * 2', decimals: 0 })).toBe(
+    true,
+  );
+  expect(
+    accepts({
+      formula: null,
+      decimals: null,
+      width: null,
+      align: null,
+      nullText: null,
+    }),
+  ).toBe(true);
+  expect(accepts({ decimals: 13 })).toBe(false);
+  expect(accepts({ type: "date" })).toBe(false);
+  expect(accepts({ dataType: "date" })).toBe(true);
+});
+
 it("projects shared action schemas for a board without changing cross-document tools", () => {
   const board = boardToolDetails(miracleTools);
   for (const query of [

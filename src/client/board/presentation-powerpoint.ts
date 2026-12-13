@@ -22,10 +22,12 @@ import type {
   Board,
   BoardNode,
   BoardEdge,
+  ChartSpec,
   PresentationSlide,
   ResultSet,
 } from "../../shared/types";
-import { formatTableCell } from "../../shared/tableModel";
+import type { TableViewColumn } from "../../shared/tableTypes";
+import { tableCellDisplay } from "./table-cell-display";
 import { api } from "../api";
 import { readFonts } from "../font-preferences";
 import { hexToRgb, rgbToHex } from "../colors/color-values";
@@ -36,10 +38,19 @@ import {
   visualTableResultColumns,
 } from "./board-sql-table";
 import {
+  chartBindingError,
   chartTableData,
   normalizeChartSpec,
   tableChartSeries,
 } from "./chartTableModel";
+import { isPercentStack } from "./chart-kit/cartesian-stacks";
+import { histogramRange } from "./chart-kit/histogram-display";
+import {
+  hasAxisFormat,
+  inheritedAxisStyle,
+  resolvedChartFormat,
+} from "./chart-number";
+import { chartSurfaceColors, resolveChartSurface } from "./chart-surface";
 import { edgeAppearance, edgeGeometry } from "./edge-appearance";
 import { documentEdgeGeometry } from "./edge-geometry";
 import { presentationColors } from "./presentation-colors";
@@ -121,9 +132,10 @@ function powerPointTextRuns(
           color: hex(segment.textColor ?? style.textColor),
           bold: segment.bold ?? style.bold,
           italic: segment.italic ?? style.italic,
-          underline: (segment.underline ?? style.underline)
-            ? { style: "sng" }
-            : undefined,
+          underline:
+            (segment.underline ?? style.underline)
+              ? { style: "sng" }
+              : undefined,
           strike: segment.strikethrough,
           breakLine,
         },
@@ -285,8 +297,31 @@ async function addRenderedNode(
     w = node.width ?? 480,
     h = node.height ?? 300;
   const context = layerCanvas(Math.ceil(w), Math.ceil(h));
+  // Keep the frame chain in slide coordinates. Removing the parent changes
+  // both the rendered background and the ink selected by PresentationScene.
+  const nodes = [node];
+  const parents = new Map<string, BoardNode>();
+  for (const candidate of board.document.nodes) {
+    if (candidate.data.kind === "frame" && candidate.slideId === source.id)
+      for (const id of candidate.data.frame.childIds)
+        parents.set(id, candidate);
+  }
+  let child = node;
+  while (parents.has(child.id)) {
+    const parent = parents.get(child.id)!;
+    if (parent.data.kind !== "frame") break;
+    nodes.unshift({
+      ...parent,
+      data: {
+        ...parent.data,
+        frame: { ...parent.data.frame, childIds: [child.id] },
+      },
+    });
+    parents.delete(child.id);
+    child = parent;
+  }
   const canvas = await captureSlide(
-    { ...board, document: { ...board.document, nodes: [node], edges: [] } },
+    { ...board, document: { ...board.document, nodes, edges: [] } },
     source,
   );
   context.drawImage(canvas, -node.position.x, -node.position.y);
@@ -296,6 +331,82 @@ async function addRenderedNode(
     altText: node.data.title,
   });
 }
+
+// Keep the values in their source units in both the workbook and cache.
+// Excel multiplies by 100 only for an unquoted percent sign.
+function chartFormatCode(spec: ChartSpec, columns: TableViewColumn[]) {
+  const axis = spec.kind === "histogram" ? "frequency" : "left";
+  const settings = spec.axisSettings?.[axis];
+  const inherited = inheritedAxisStyle(spec, axis, columns)?.options;
+  // Office applies a single data label format to all series on this axis.
+  // Preserve custom text and heterogeneous formats in a rendered snapshot.
+  if (axis === "left" && !spec.countRows) {
+    for (const { id, options } of columns) {
+      if (!spec.y.includes(id)) continue;
+      if (options.mappings?.length) return;
+      if (hasAxisFormat(spec, axis)) continue;
+      if (options.format === "duration") return;
+      const styled =
+        (options.format && options.format !== "auto") ||
+        options.prefix ||
+        options.suffix;
+      if (styled && !inherited) return;
+    }
+  }
+  const format = resolvedChartFormat(spec, axis, columns);
+  const percent = format === "percent" || format === "percent100";
+  const scale = percent ? "none" : (settings?.scale ?? "none");
+  const [commas, label] = {
+    none: ["", ""],
+    thousand: [",", "тыс."],
+    million: [",,", "млн"],
+    billion: [",,,", "млрд"],
+  }[scale];
+  const currency =
+    inherited?.format === "currency"
+      ? { RUB: "₽", USD: "$", EUR: "€" }[inherited.currency ?? "RUB"]
+      : "";
+  const decimals =
+    settings?.decimals ?? inherited?.decimals ?? (currency ? 2 : undefined);
+  const literal = (text: string) =>
+    text ? '"' + text.replaceAll('"', '"\\""') + '"' : "";
+  const prefix = literal((inherited?.prefix ?? "") + currency);
+  const unit = [label, settings?.unit?.trim()].filter(Boolean).join(" ");
+  const suffix = literal(
+    (format === "percent100" ? "%" : "") +
+      (unit ? " " + unit : "") +
+      (inherited?.suffix ?? ""),
+  );
+  if (
+    !percent &&
+    (format === "auto" || format === "compact") &&
+    decimals === undefined &&
+    !commas
+  )
+    return prefix + "General" + suffix;
+  const precision =
+    decimals !== undefined
+      ? "0".repeat(decimals)
+      : format === "integer"
+        ? ""
+        : format === "decimal" || percent
+          ? "##"
+          : "######";
+  return (
+    prefix +
+    (percent ? "0" : "#,##0") +
+    (precision ? "." + precision : "") +
+    commas +
+    (format === "percent" ? "%" : "") +
+    suffix
+  );
+}
+
+type ChartGrouping = "standard" | "stacked" | "clustered";
+
+// PptxGenJS 4 serializes worksheet numbers with `value || ""`, discarding
+// numeric zero. A literal "0" still becomes <v>0</v> in a numeric cell.
+const workbookValue = (value: number | null) => (value === 0 ? "0" : value);
 
 function defaultStripeBackground(background: string, foreground: string) {
   const base = hexToRgb(background)!;
@@ -313,11 +424,13 @@ async function addDataset(
   board: Board,
   source: PresentationSlide,
   node: BoardNode,
-  surface: string,
+  frameSurface: string | undefined,
   tableFont: keyof typeof officeFonts,
+  groupings: ChartGrouping[],
 ) {
   const { data } = node,
     bounds = box(node);
+  const surface = frameSurface ?? source.background;
   const result = data.resultSetId
     ? await api<ResultSet>(
         "/api/result-sets/" + encodeURIComponent(data.resultSetId),
@@ -345,40 +458,97 @@ async function addDataset(
     data.visibleColumns,
   );
   if (data.view === "chart") {
-    const spec = normalizeChartSpec(table.columns, data.chart);
+    const problem = chartBindingError(table.columns, data.chart);
+    if (problem) throw new Error(problem);
+    const spec = data.chart ?? normalizeChartSpec(table.columns);
+    const format = chartFormatCode(spec, table.columns);
+    const stacked = Boolean(
+      spec.stacked && spec.series && spec.kind !== "sparkline",
+    );
+    const xAxis = spec.axisSettings?.x;
     if (
       !["bar", "line", "area", "histogram", "sparkline"].includes(spec.kind) ||
-      spec.markRules?.length ||
-      Object.keys(spec.seriesStyles ?? {}).length
+      !format ||
+      format.length > 255 ||
+      /[\x00-\x1f]/.test(format) ||
+      (spec.kind === "sparkline" && spec.kpi?.enabled) ||
+      // Office renders the bins as categories, without a numeric X range.
+      (spec.kind === "histogram" &&
+        (xAxis?.min !== undefined ||
+          xAxis?.max !== undefined ||
+          xAxis?.step !== undefined)) ||
+      isPercentStack(spec) ||
+      // Office stacks every series together, Miracle groups by metric too.
+      (stacked && spec.y.length > 1) ||
+      spec.markRules?.length
     )
       return addRenderedNode(slide, board, source, node);
     const series = tableChartSeries(table, spec);
     if (!series.length) throw new Error("Нет рядов для графика.");
-    const categories =
-      spec.kind === "bar" && spec.stacked && spec.series
-        ? series[0].xCategories
-        : undefined;
-    // Native charts use one workbook cell for every series and category pair.
+    // Office supports plain series colors. More detailed paint needs the
+    // rendered chart, but inactive saved colors do not affect the export.
+    if (
+      series.some(({ seriesStyle }) =>
+        Object.keys(seriesStyle ?? {}).some((key) => key !== "color"),
+      )
+    )
+      return addRenderedNode(slide, board, source, node);
+    // PptxGenJS takes the spreadsheet's row labels from series zero but writes
+    // each chart cache independently. Align every series before either is made.
+    const categories = series[0].xCategories;
     if (categories && categories.length * series.length > CHART_POINT_LIMIT)
       return addRenderedNode(slide, board, source, node);
     const labels = categories?.map((x) => series[0].categoryLabels?.[x] ?? x);
-    const chart = series.map((item) => {
+    const intervals = series[0].histogramBins?.map((bin, i, bins) =>
+      histogramRange(
+        bin,
+        i === bins.length - 1,
+        resolvedChartFormat(spec, "x", table.columns),
+        spec,
+        table.columns,
+      ),
+    );
+    if (
+      categories &&
+      series.some(
+        (item) =>
+          new Set(item.data.map(([x]) => String(x))).size !== item.data.length,
+      )
+    )
+      return addRenderedNode(slide, board, source, node);
+    // Office links the legend caption to a header in the embedded XLSX table.
+    // Headers must stay nonempty and unique, including the category Column1.
+    const captions = series.map((item) => item.caption ?? item.name);
+    const headers = new Map([["column1", 1]]);
+    const chart = series.map((item, index) => {
+      const base =
+        captions[index].trim() || item.name.trim() || `Ряд ${index + 1}`;
+      const key = base.toLowerCase();
+      let suffix = headers.get(key) ?? 1;
+      let name = base;
+      while (headers.has(name.toLowerCase())) name = `${base} (${++suffix})`;
+      headers.set(key, suffix);
+      headers.set(name.toLowerCase(), 1);
       if (categories && labels) {
         const byCategory = new Map(
           item.data.map(([x, value]) => [String(x), value]),
         );
         return {
-          name: item.name,
+          name,
           labels,
-          values: categories.map((x) => byCategory.get(x) ?? null),
+          values: categories.map((x) =>
+            workbookValue(byCategory.get(x) ?? null),
+          ),
         };
       }
       return {
-        name: item.name,
-        labels: item.data.map(
-          ([x], i) => item.displayData?.[i]?.x ?? String(x ?? ""),
-        ),
-        values: item.data.map(([, value]) => value),
+        name,
+        labels:
+          intervals ??
+          item.data.map(
+            ([x], i) => item.displayData?.[i]?.x ?? String(x ?? ""),
+          ),
+        values: item.data.map(([, value]) => workbookValue(value)),
       };
     });
     const kind =
@@ -387,10 +557,71 @@ async function addDataset(
         : ["line", "sparkline"].includes(spec.kind)
           ? deck.ChartType.line
           : deck.ChartType.bar;
-    const colors = presentationColors(surface);
+    const palette = series.map((item, i) => chartSeriesColor(spec, item, i));
+    const { fill, visible } = resolveChartSurface(
+      spec,
+      palette,
+      surface,
+      frameSurface ? undefined : source.backgroundGradient?.endColor,
+    );
+    const colors = chartSurfaceColors(visible);
+    const histogram = spec.kind === "histogram";
+    const axis = spec.axisSettings?.[histogram ? "frequency" : "left"];
+    const xLabel = histogram
+      ? table.columns.find((c) => c.id === spec.x)?.name
+      : spec.xLabel;
+    // With no metric prefix in the legend, keep the measure on its axis.
+    const singleMetric = spec.countRows
+      ? "Количество строк"
+      : spec.y.length === 1 && spec.kind !== "sparkline"
+        ? table.columns.find((c) => c.id === spec.y[0])?.name
+        : undefined;
+    const yLabel = histogram ? "Частота" : (spec.yLabel ?? singleMetric);
+    const grouping = stacked
+      ? "stacked"
+      : kind === deck.ChartType.bar
+        ? "clustered"
+        : "standard";
+    groupings.push(grouping);
+    const padding = Math.max(
+      0,
+      Math.min(
+        (fill ? (spec.surface?.padding ?? 8) : 0) / units,
+        (Math.min(bounds.w, bounds.h) - 1 / units) / 2,
+      ),
+    );
+    const radius = (fill ? (spec.surface?.radius ?? 8) : 0) / units;
+    if (fill) {
+      slide.addShape(radius ? deck.ShapeType.roundRect : deck.ShapeType.rect, {
+        ...bounds,
+        objectName: "Фон графика",
+        rectRadius: radius,
+        fill: { color: hex(fill) },
+        line: { transparency: 100 },
+      });
+    }
     slide.addChart(kind, chart, {
       ...bounds,
-      showLegend: spec.legend,
+      x: bounds.x + padding,
+      y: bounds.y + padding,
+      w: bounds.w - 2 * padding,
+      h: bounds.h - 2 * padding,
+      displayBlanksAs: "gap",
+      valAxisMinVal: axis?.min,
+      valAxisMaxVal: axis?.max,
+      valAxisMajorUnit: axis?.step,
+      valAxisLabelFormatCode: format,
+      dataLabelFormatCode: format,
+      // PptxGenJS escapes format attributes but inserts the cache as raw XML.
+      valLabelFormatCode: format
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;"),
+      dataLabelPosition:
+        spec.kind === "bar" && spec.labelPosition === "inside"
+          ? "ctr"
+          : undefined,
+      showLegend: spec.legend && captions.some((caption) => caption.trim()),
       showTitle: false,
       catAxisLabelColor: hex(colors.muted),
       valAxisLabelColor: hex(colors.muted),
@@ -407,8 +638,12 @@ async function addDataset(
         color: hex(colors.grid),
         size: 0.5,
       },
-      catAxisTitle: spec.xLabel,
-      valAxisTitle: spec.yLabel,
+      catAxisTitle: xLabel,
+      valAxisTitle: yLabel,
+      showCatAxisTitle: Boolean(xLabel) && spec.showXAxis !== false,
+      showValAxisTitle: Boolean(yLabel) && spec.showYAxis !== false,
+      catAxisTitleColor: hex(colors.text),
+      valAxisTitleColor: hex(colors.text),
       legendPos: spec.legendPosition
         ? ({ top: "t", bottom: "b", left: "l", right: "r" } as const)[
             spec.legendPosition
@@ -417,10 +652,8 @@ async function addDataset(
 
       showValue: spec.showLabels,
       barDir: spec.orientation === "horizontal" ? "bar" : "col",
-      barGrouping: spec.stacked ? "stacked" : "clustered",
-      chartColors: series.map((item, i) =>
-        hex(chartSeriesColor(spec, item, i)),
-      ),
+      barGrouping: grouping,
+      chartColors: palette.map(hex),
       catAxisHidden: spec.showXAxis === false,
       valAxisHidden: spec.showYAxis === false,
     });
@@ -438,7 +671,10 @@ async function addDataset(
     appearance?.headerFontFamily ?? tableFont,
     appearance?.headerFontSize,
   );
-  const rowFont = officeFont(appearance?.rowFontFamily ?? tableFont, appearance?.rowFontSize);
+  const rowFont = officeFont(
+    appearance?.rowFontFamily ?? tableFont,
+    appearance?.rowFontSize,
+  );
   const header: pptxgen.TableRow = table.columns.map((col) => ({
     text: col.name,
     options: {
@@ -464,8 +700,7 @@ async function addDataset(
   const rows = table.rows.slice(0, rowCount).map((row, index) => {
     const fill = index % 2 === 1 && stripe ? stripe : rowBackground;
     return row.map((cell, i) => ({
-      text: formatTableCell(cell, table.columns[i], table.columns[i].options)
-        .text,
+      text: tableCellDisplay(cell, table.columns[i]).text,
       options: {
         ...rowFont,
         ...(index % 2 === 1 && ink.alternate && { color: hex(ink.alternate) }),
@@ -510,6 +745,7 @@ async function buildPowerPointDeck(board: Board) {
   const slides = board.document.slides?.filter((s) => !s.skipped) ?? [];
   if (!slides.length) throw new Error("Нет слайдов для экспорта.");
   const richSlides = new Set<number>();
+  const groupings: ChartGrouping[] = [];
   for (const [slideIndex, source] of slides.entries()) {
     const slide = deck.addSlide();
     const nodes = board.document.nodes.filter((n) => n.slideId === source.id);
@@ -533,7 +769,16 @@ async function buildPowerPointDeck(board: Board) {
         else if (data.view === "custom")
           await addRenderedNode(slide, board, source, node);
         else if (data.kind === "table" || data.kind === "result")
-          await addDataset(deck, slide, board, source, node, surface, fonts.table);
+          await addDataset(
+            deck,
+            slide,
+            board,
+            source,
+            node,
+            surfaces.get(node.id),
+            fonts.table,
+            groupings,
+          );
         else if (data.kind === "frame")
           slide.addShape(
             data.frame.cornerRadius
@@ -616,7 +861,9 @@ async function buildPowerPointDeck(board: Board) {
           const style = resolveTextStyle({
             textColor: presentationColors(surface).text,
             ...data.textStyle,
-            fontFamily: data.textStyle?.fontFamily ?? (data.kind === "text" ? fonts.text : undefined),
+            fontFamily:
+              data.textStyle?.fontFamily ??
+              (data.kind === "text" ? fonts.text : undefined),
           });
           const text = data.text ?? "";
           const formatted =
@@ -647,35 +894,65 @@ async function buildPowerPointDeck(board: Board) {
       }
     }
   }
-  return { deck, richSlides };
+  return { deck, richSlides, groupings };
 }
 
 export async function buildPresentationPowerPoint(board: Board) {
-  return (await buildPowerPointDeck(board)).deck;
+  const { deck, richSlides, groupings } = await buildPowerPointDeck(board);
+  return {
+    async write({
+      outputType = "blob",
+      compression = false,
+    }: {
+      outputType?: pptxgen.JSZIP_OUTPUT_TYPE;
+      compression?: boolean;
+    } = {}) {
+      if (!richSlides.size && groupings.every((group) => group === "clustered"))
+        return deck.write({ outputType, compression });
+      const bytes = (await deck.write({
+        outputType: "uint8array",
+      })) as Uint8Array;
+      const zip = await JSZip.loadAsync(bytes);
+      for (const number of richSlides) {
+        const path = `ppt/slides/slide${number}.xml`;
+        const xml = await zip.file(path)!.async("string");
+        zip.file(path, fixTextRunParagraphs(xml));
+      }
+      // PptxGenJS 4 assigns increasing chart IDs across decks. It omits
+      // grouping on line charts even when 'stacked' was explicitly set.
+      const charts = zip
+        .file(/^ppt\/charts\/chart\d+\.xml$/)
+        .sort((a, b) => a.name.localeCompare(b.name, "en", { numeric: true }));
+      if (charts.length !== groupings.length)
+        throw new Error("Не удалось сопоставить диаграммы PowerPoint.");
+      for (const [index, file] of charts.entries()) {
+        if (groupings[index] === "clustered") continue;
+        const xml = await file.async("string");
+        const fixed = xml.replace(
+          /(<c:(?:line|area)Chart>)(?:\s*<c:grouping\b[^>]*\/>)?/,
+          `$1<c:grouping val="${groupings[index]}"/>`,
+        );
+        if (fixed !== xml) zip.file(file.name, fixed);
+      }
+      return zip.generateAsync({
+        type: outputType,
+        compression: compression ? "DEFLATE" : "STORE",
+        mimeType:
+          "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      });
+    },
+  };
 }
 
 export async function exportPresentationPowerPoint(board: Board) {
-  const { deck, richSlides } = await buildPowerPointDeck(board);
+  const deck = await buildPresentationPowerPoint(board);
   const fileName =
-    (board.name.replace(/[\\/:*?"<>|]/g, "_").trim() || "Презентация") + ".pptx";
-  if (!richSlides.size) {
-    await deck.writeFile({ fileName, compression: true });
-    return;
-  }
-  const bytes = (await deck.write({ outputType: "uint8array" })) as Uint8Array;
-  const zip = await JSZip.loadAsync(bytes);
-  await Promise.all(
-    Array.from(richSlides, async (number) => {
-      const path = `ppt/slides/slide${number}.xml`;
-      const xml = await zip.file(path)!.async("string");
-      zip.file(path, fixTextRunParagraphs(xml));
-    }),
-  );
-  const blob = await zip.generateAsync({
-    type: "blob",
-    compression: "DEFLATE",
-    mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-  });
+    (board.name.replace(/[\\/:*?"<>|]/g, "_").trim() || "Презентация") +
+    ".pptx";
+  const blob = (await deck.write({
+    outputType: "blob",
+    compression: true,
+  })) as Blob;
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;

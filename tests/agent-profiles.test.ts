@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import * as Dialog from "@radix-ui/react-dialog";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -39,29 +40,58 @@ afterEach(async () => {
   host.remove();
   vi.unstubAllGlobals();
 });
-async function render(initialProfileId = "claude", values = profiles) {
+async function render(
+  currentProfileId = "claude",
+  values = profiles,
+  hasChat = true,
+) {
   const onChanged = vi.fn(async () => {});
+  const onBusyChange = vi.fn();
   await act(async () =>
     root.render(
-      createElement(AgentProfiles, {
-        profiles: values,
-        initialProfileId,
-        onChanged,
-      }),
+      createElement(
+        Dialog.Root,
+        { open: true },
+        createElement(AgentProfiles, {
+          profiles: values,
+          currentProfileId,
+          hasChat,
+          onChanged,
+          onBusyChange,
+        }),
+      ),
     ),
   );
-  return onChanged;
+  return { onChanged, onBusyChange };
 }
 function button(name: string) {
   return [...host.querySelectorAll<HTMLButtonElement>("button")].find(
     (item) =>
-      item.getAttribute("aria-label") === name || item.textContent === name,
+      item.getAttribute("aria-label") === name ||
+      item.textContent?.trim() === name,
   )!;
 }
-function select() {
-  return host.querySelector<HTMLSelectElement>('select[aria-label="Профиль"]')!;
+const click = (name: string) => act(async () => button(name).click());
+const edit = (name: string) => click(`Изменить профиль · ${name}`);
+const current = () => host.querySelector('li[aria-current="true"]');
+const nameInput = () => host.querySelector("input")!;
+const commandInput = () => host.querySelector("textarea")!;
+async function fill(
+  field: HTMLInputElement | HTMLTextAreaElement,
+  value: string,
+) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      Object.getPrototypeOf(field),
+      "value",
+    )!.set!.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
 }
-const ready = () => host.textContent?.includes("профиль готов к работе");
+const ready = () =>
+  [...host.querySelectorAll('[role="status"]')].some((status) =>
+    status.textContent?.includes("Команда проверена"),
+  );
 const validation = {
   version: "v1",
   commandPreview: "codex app-server",
@@ -70,6 +100,8 @@ const validation = {
 
 it("does not report a trusted profile ready before validating its current command", async () => {
   await render("codex");
+  expect(ready()).toBe(false);
+  await edit("Local Codex");
   expect(ready()).toBe(false);
   expect(api).not.toHaveBeenCalled();
 });
@@ -86,12 +118,13 @@ it("reports readiness only after validation succeeds and withdraws it while rech
       : (Promise.resolve(profiles[0]) as never),
   );
   await render("codex");
-  await act(async () => button("Сохранить и проверить").click());
+  await edit("Local Codex");
+  await click("Сохранить и проверить");
   expect(ready()).toBe(false);
   await act(async () => resolveValidation(validation));
   expect(ready()).toBe(true);
 
-  await act(async () => button("Сохранить и проверить").click());
+  await click("Сохранить и проверить");
   expect(ready()).toBe(false);
   await act(async () => rejectValidation(new Error("Invalid configuration")));
   expect(host.textContent).toContain("Invalid configuration");
@@ -100,8 +133,8 @@ it("reports readiness only after validation succeeds and withdraws it while rech
     host.querySelector('[aria-label="Фактическая команда запуска"]'),
   ).toBeNull();
   // Other dialog actions clear the error; they must not restore stale readiness.
-  await act(async () => button("Удалить профиль").click());
-  await act(async () => button("Отмена").click());
+  await click("Удалить профиль");
+  await click("Отмена");
   expect(ready()).toBe(false);
 });
 
@@ -113,121 +146,210 @@ it("invalidates a successful validation when the command changes", async () => {
       ) as never,
   );
   await render("codex");
-  await act(async () => button("Сохранить и проверить").click());
+  await edit("Local Codex");
+  await click("Сохранить и проверить");
   expect(ready()).toBe(true);
-  const textarea = host.querySelector<HTMLTextAreaElement>("textarea")!;
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(
-      HTMLTextAreaElement.prototype,
-      "value",
-    )!.set!.call(textarea, "codex --model different");
-    textarea.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+  await fill(commandInput(), "codex --model different");
   expect(ready()).toBe(false);
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(
-      HTMLTextAreaElement.prototype,
-      "value",
-    )!.set!.call(textarea, "codex");
-    textarea.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+  await fill(commandInput(), "codex");
   expect(ready()).toBe(false);
 });
 
-it("retains successful validation through the existing trust workflow", async () => {
+it("trusts an unchanged untrusted profile before validating it without a PATCH", async () => {
   const untrusted = profiles.map((profile) => ({ ...profile, trusted: false }));
-  vi.mocked(api).mockImplementation(
-    (path) =>
-      Promise.resolve(
-        path.endsWith("/validate") ? validation : untrusted[0],
-      ) as never,
-  );
-  await render("codex", untrusted);
-  await act(async () => button("Сохранить и проверить").click());
+  vi.mocked(api)
+    .mockResolvedValueOnce(profiles[0])
+    .mockResolvedValueOnce(validation);
+  const { onChanged } = await render("codex", untrusted);
+  await edit("Local Codex");
   expect(ready()).toBe(false);
-  expect(button("Доверять этой команде").disabled).toBe(false);
-  await act(async () => button("Доверять этой команде").click());
-  expect(api).toHaveBeenCalledWith("/api/agent-profiles/codex/trust", {
-    method: "POST",
-  });
+  await click("Доверять и проверить");
+  expect(vi.mocked(api).mock.calls).toEqual([
+    ["/api/agent-profiles/codex/trust", { method: "POST" }],
+    ["/api/agent-profiles/codex/validate", { method: "POST" }],
+  ]);
+  expect(onChanged).toHaveBeenCalledOnce();
   await render("codex");
   expect(ready()).toBe(true);
 });
 
-it("opens the selected profile, and falls back to an available profile when it is missing", async () => {
+it("marks only the chat or draft profile in the list and never substitutes another for a missing id", async () => {
   await render();
-  expect(select().value).toBe("claude");
-  expect(host.querySelector<HTMLInputElement>("input")!.value).toBe(
-    "Analysis Claude",
-  );
-  expect(host.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe(
-    "claude --model sonnet",
-  );
-  await act(async () => root.unmount());
-  root = createRoot(host);
+  expect(host.querySelector("input, textarea, select")).toBeNull();
+  expect(host.querySelectorAll('li[aria-current="true"]')).toHaveLength(1);
+  expect(current()?.textContent).toContain("Analysis Claude");
+  expect(current()?.textContent).toContain("В этом чате");
+  await render("codex", profiles, false);
+  expect(current()?.textContent).toContain("Local Codex");
+  expect(current()?.textContent).toContain("Для нового чата");
   await render("deleted");
-  expect(select().value).toBe("codex");
-});
-
-it("starts a distinct new profile without overwriting the existing selection", async () => {
-  await render();
-  await act(async () => button("Новый профиль агента").click());
-  expect(select().value).toBe("");
-  expect(host.querySelector<HTMLInputElement>("input")!.value).toBe("");
-  expect(host.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe(
-    "codex",
-  );
+  expect(current()).toBeNull();
+  expect(button("Изменить профиль · Local Codex")).toBeTruthy();
+  expect(button("Изменить профиль · Analysis Claude")).toBeTruthy();
   expect(api).not.toHaveBeenCalled();
 });
 
+it("edits a different profile without implicitly switching the active chat", async () => {
+  const { onChanged } = await render();
+  await edit("Local Codex");
+  expect(host.textContent).toContain("Изменить «Local Codex»");
+  expect(host.textContent).toContain("Analysis Claude");
+  expect(nameInput().value).toBe("Local Codex");
+  await fill(nameInput(), "Unsaved");
+  await click("К списку профилей");
+  expect(document.activeElement).toBe(button("Изменить профиль · Local Codex"));
+  expect(current()?.textContent).toContain("Analysis Claude");
+  await edit("Analysis Claude");
+  expect(nameInput().value).toBe("Analysis Claude");
+  expect(commandInput().value).toBe("claude --model sonnet");
+  expect(onChanged).not.toHaveBeenCalled();
+  expect(api).not.toHaveBeenCalled();
+});
+
+it("starts directly in the new profile form only for an empty list", async () => {
+  await render("", [], false);
+  expect(host.textContent).toContain("Новый профиль");
+  expect(nameInput().value).toBe("");
+  expect(commandInput().value).toBe("codex");
+  expect(button("К списку профилей")).toBeUndefined();
+  expect(button("Создать и проверить").matches(":disabled")).toBe(true);
+});
+
+it("retries a failed first validation on the saved id instead of creating a duplicate", async () => {
+  await render("", [], false);
+  await fill(nameInput(), "Local Codex");
+  vi.mocked(api)
+    .mockResolvedValueOnce(profiles[0])
+    .mockRejectedValueOnce(new Error("CLI not found"))
+    .mockResolvedValueOnce(profiles[0])
+    .mockResolvedValueOnce(validation);
+  await click("Создать и проверить");
+  expect(host.textContent).toContain("Профиль сохранён");
+  expect(host.textContent).toContain("CLI not found");
+  expect(ready()).toBe(false);
+  await click("Сохранить и проверить");
+  expect(
+    vi.mocked(api).mock.calls.map(([path, opts]) => [opts?.method, path]),
+  ).toEqual([
+    ["POST", "/api/agent-profiles"],
+    ["POST", "/api/agent-profiles/codex/validate"],
+    ["PATCH", "/api/agent-profiles/codex"],
+    ["POST", "/api/agent-profiles/codex/validate"],
+  ]);
+  expect(ready()).toBe(true);
+});
+
+it("creates and validates a separate profile without overwriting or selecting it for the current chat", async () => {
+  const { onChanged } = await render();
+  await click("Новый профиль");
+  expect(nameInput().value).toBe("");
+  expect(commandInput().value).toBe("codex");
+  expect(button("Codex CLI").getAttribute("aria-pressed")).toBe("true");
+  expect(button("Claude CLI").getAttribute("aria-pressed")).toBe("false");
+  await click("Claude CLI");
+  expect(button("Claude CLI").getAttribute("aria-pressed")).toBe("true");
+  expect(commandInput().value).toBe("claude");
+  const fields = {
+    name: "Research",
+    provider: "claude",
+    command: "claude --model opus",
+  } as const;
+  await fill(nameInput(), fields.name);
+  await fill(commandInput(), fields.command);
+  await click("Codex CLI");
+  expect(commandInput().value).toBe("codex");
+  await click("Claude CLI");
+  expect(commandInput().value).toBe(fields.command);
+  expect(api).not.toHaveBeenCalled();
+  const created = { ...profiles[1], ...fields, id: "research" };
+  vi.mocked(api).mockResolvedValueOnce(created).mockResolvedValueOnce({
+    version: "v1",
+    commandPreview: fields.command,
+    executable: "claude",
+  });
+  await click("Создать и проверить");
+  expect(vi.mocked(api).mock.calls).toEqual([
+    ["/api/agent-profiles", { method: "POST", body: JSON.stringify(fields) }],
+    ["/api/agent-profiles/research/validate", { method: "POST" }],
+  ]);
+  expect(onChanged).toHaveBeenCalledOnce();
+  await render("claude", [...profiles, created]);
+  expect(ready()).toBe(true);
+  await click("К списку профилей");
+  expect(current()?.textContent).toContain("Analysis Claude");
+  expect(button("Изменить профиль · Research")).toBeTruthy();
+});
+
 it("requires deletion confirmation and restores the trigger after cancelling", async () => {
-  const changed = await render();
+  const { onChanged } = await render("codex");
+  await edit("Analysis Claude");
   const trigger = button("Удалить профиль");
   await act(async () => trigger.click());
   expect(host.querySelector('[role="dialog"]')?.textContent).toContain(
     "Analysis Claude",
   );
   expect(api).not.toHaveBeenCalled();
-  await act(async () => button("Отмена").click());
+  await click("Отмена");
   await act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
   expect(document.activeElement).toBe(trigger);
   expect(api).not.toHaveBeenCalled();
   vi.mocked(api).mockResolvedValue({} as never);
   await act(async () => trigger.click());
-  await act(async () => button("Удалить").click());
+  await click("Удалить");
   expect(api).toHaveBeenCalledWith("/api/agent-profiles/claude", {
     method: "DELETE",
   });
-  expect(changed).toHaveBeenCalledOnce();
-  expect(select().value).toBe("codex");
+  expect(onChanged).toHaveBeenCalledOnce();
+  expect(host.querySelector("input, textarea")).toBeNull();
+  expect(button("Изменить профиль · Local Codex")).toBeTruthy();
+  expect(current()?.textContent).toContain("Local Codex");
 });
 
-it("locks profile switching and editing until save and validation finish", async () => {
-  let finish!: (value: unknown) => void;
-  vi.mocked(api).mockImplementation((path) =>
-    path.endsWith("/validate")
-      ? (Promise.resolve({
-          version: "v1",
-          commandPreview: "claude",
-          executable: "claude",
-        }) as never)
-      : (new Promise((resolve) => {
-          finish = resolve;
-        }) as never),
+it("locks profile navigation and editing through both PATCH and validation", async () => {
+  let finishSave!: (value: unknown) => void;
+  let finishCheck!: (value: unknown) => void;
+  vi.mocked(api).mockImplementation(
+    (path) =>
+      new Promise((resolve) => {
+        if (path.endsWith("/validate")) finishCheck = resolve;
+        else finishSave = resolve;
+      }) as never,
   );
-  await render();
-  await act(async () => button("Сохранить и проверить").click());
-  for (const field of host.querySelectorAll("input, select, textarea"))
-    expect(field.matches(":disabled")).toBe(true);
-  expect(button("Новый профиль агента").matches(":disabled")).toBe(true);
-  await act(async () => {
-    select().value = "codex";
-    select().dispatchEvent(new Event("change", { bubbles: true }));
+  const { onChanged, onBusyChange } = await render();
+  await edit("Local Codex");
+  await fill(nameInput(), "Renamed");
+  await click("Сохранить и проверить");
+  expect(api).toHaveBeenCalledOnce();
+  expect(api).toHaveBeenCalledWith("/api/agent-profiles/codex", {
+    method: "PATCH",
+    body: JSON.stringify({
+      name: "Renamed",
+      provider: "codex",
+      command: "codex",
+    }),
   });
-  expect(host.querySelector<HTMLInputElement>("input")!.value).toBe(
-    "Analysis Claude",
-  );
-  await act(async () => finish(profiles[1]));
-  expect(host.querySelector("input")!.matches(":disabled")).toBe(false);
-  expect(select().value).toBe("claude");
+  const expectLocked = () => {
+    expect(onBusyChange).toHaveBeenLastCalledWith(true);
+    for (const field of [
+      nameInput(),
+      commandInput(),
+      button("К списку профилей"),
+      button("Удалить профиль"),
+    ])
+      expect(field.matches(":disabled")).toBe(true);
+  };
+  expectLocked();
+  await click("К списку профилей");
+  expect(nameInput().value).toBe("Renamed");
+  await act(async () => finishSave({ ...profiles[0], name: "Renamed" }));
+  expect(onChanged).toHaveBeenCalledOnce();
+  expect(api).toHaveBeenLastCalledWith("/api/agent-profiles/codex/validate", {
+    method: "POST",
+  });
+  expectLocked();
+  await act(async () => finishCheck(validation));
+  expect(onBusyChange).toHaveBeenLastCalledWith(false);
+  expect(nameInput().matches(":disabled")).toBe(false);
+  await click("К списку профилей");
+  expect(current()?.textContent).toContain("Analysis Claude");
 });

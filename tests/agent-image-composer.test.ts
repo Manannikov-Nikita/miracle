@@ -206,7 +206,7 @@ it("does not accept attachments during a new-chat send", async () => {
 it("creates chats with the chosen approval policy and can disable it for the existing chat", async () => {
   const toggle = () =>
     host.querySelector<HTMLButtonElement>(
-      '[role="switch"][aria-label="Автоапрув"]',
+      '[role="switch"][aria-label="Автоматически разрешать действия"]',
     )!;
   expect(toggle()).not.toBeNull();
   expect(toggle().getAttribute("aria-checked")).toBe("false");

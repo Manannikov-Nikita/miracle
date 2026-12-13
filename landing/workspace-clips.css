@@ -63,7 +63,7 @@
   flex-direction: column;
   overflow: hidden;
 }
-.wc-ui :is(.column-heading, .column-grip, .query-tab, .workspace-tabs) {
+.wc-ui :is(.column-heading, .query-tab, .workspace-tabs) {
   display: flex;
   align-items: center;
   flex: none;
@@ -74,11 +74,7 @@
   color: var(--muted);
   background: var(--surface);
   border-bottom: 0.2cqw solid #ffffff0d;
-  padding-right: 1cqw;
-}
-.wc-ui .column-grip {
-  justify-content: center;
-  width: 4.7cqw;
+  padding-inline: 1cqw;
 }
 .wc-ui .column-heading > .icon-button {
   width: 5.8cqw;
@@ -273,7 +269,7 @@
 .wc-ghost {
   position: absolute;
   top: 0;
-  left: 32.7%;
+  left: 29%;
   height: 8cqw;
   background: var(--surface);
   border-radius: 1cqw;
@@ -329,7 +325,7 @@
 }
 .wc-menu {
   position: absolute;
-  left: 31%;
+  left: 27%;
   top: 16%;
   width: 49cqw;
   padding: 1.2cqw;
@@ -390,7 +386,7 @@
 .wc-composer {
   inset: auto 5cqw 4cqw;
   padding: 2.5cqw 3.2cqw;
-  border: 0.4cqw solid var(--accent);
+  background: #37393c;
   border-radius: 4cqw;
 }
 .wc-picker {
@@ -444,13 +440,24 @@
   align-items: center;
   color: #bcc0c7;
 }
-.wc-controls > span {
+.wc-selector {
+  display: flex;
+  align-items: center;
+  gap: 1cqw;
+  font-size: 2.85cqw;
+}
+.wc-selector svg:not(.bk-chart-thumbnail) {
+  width: 1em;
+  height: 1em;
+}
+.wc-send {
   display: grid;
   width: 6.7cqw;
   height: 6.7cqw;
   place-items: center;
-  border-radius: 50%;
-  background: #3c3e44;
+  border-radius: 1.65cqw;
+  background: #ffffff10;
+  color: var(--text);
 }
 .wc-sent {
   position: absolute;

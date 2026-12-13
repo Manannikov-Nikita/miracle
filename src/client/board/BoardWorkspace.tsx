@@ -110,7 +110,6 @@ import {
 } from "../../shared/presentation";
 import { useProjectSync } from "../agents/ProjectSync";
 import { useAgentWorkLocks } from "../agents/useAgentWork";
-import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
 import {
   boardWork,
   nodeWork,
@@ -126,6 +125,8 @@ import ArtifactNode, {
 import Inspector from "./Inspector";
 import ShapePicker from "./ShapePicker";
 import { presentationColors } from "./presentation-colors";
+import { splitSlideTable } from "./split-slide-table";
+import type { SlideTablePage } from "./slide-table-layout";
 import { type ShapeKind } from "../../shared/shapes";
 import BoardFlow from "./BoardFlow";
 import BoardEdgeView, {
@@ -709,7 +710,8 @@ function Workspace({
         !isBoardTableCard(node.data)
       )
         return;
-      const height = Math.min(measuredHeight, TABLE_RESIZE_MAXIMUM);
+      const height = Math.min(measuredHeight, TABLE_RESIZE_MAXIMUM,
+        node.slideId ? Math.max(1, PRESENTATION_HEIGHT - node.position.y) : Infinity);
       if (height === node.height && !node.data.tableFillHeight) return;
       const data = { ...node.data };
       delete data.tableFillHeight;
@@ -1326,7 +1328,7 @@ function Workspace({
       setStartingShow(false);
     }
   };
-  const exportDeck = async (format: "pptx" | "html" | "pdf" | "png") => {
+  const exportDeck = async (format: "html" | "pdf" | "png") => {
     const current = store.current.current;
     const id = slideRef.current;
     if (!current || !id || exporting) return;
@@ -1340,20 +1342,20 @@ function Workspace({
     }
     setExporting(true);
     try {
-      if (format === "pptx") {
-        const { exportPresentationPowerPoint } =
-          await import("./presentation-powerpoint");
-        await exportPresentationPowerPoint(current);
-      } else {
-        const { exportRenderedPresentation } =
-          await import("./presentation-export");
-        await exportRenderedPresentation(
-          current,
-          id,
-          format,
-          printWindow ?? undefined,
-        );
-      }
+      // PPTX is paused. Restore "pptx" in the format union and export menu together.
+      // if (format === "pptx") {
+      //   const { exportPresentationPowerPoint } = await import("./presentation-powerpoint");
+      //   await exportPresentationPowerPoint(current);
+      //   return;
+      // }
+      const { exportRenderedPresentation } =
+        await import("./presentation-export");
+      await exportRenderedPresentation(
+        current,
+        id,
+        format,
+        printWindow ?? undefined,
+      );
     } catch (error) {
       printWindow?.close();
       notify((error as Error).message, "error");
@@ -2826,6 +2828,17 @@ function Workspace({
       ),
     [],
   );
+  const splitTable = useCallback((id: string, pages: SlideTablePage[]) => {
+    const current = store.current.current;
+    if (!current || !editableRef.current || conflictRef.current ||
+        !store.canEditNode(id) || boardWork(agentLocks, current.id)) return;
+    if (!current.document.nodes.some(node => node.id === id && node.slideId === slideRef.current)) return;
+    try {
+      change(splitSlideTable(current.document, id, pages));
+    } catch (error) {
+      notify((error as Error).message, "error");
+    }
+  }, [store.current, store.canEditNode, agentLocks, change, notify]);
   const frameSurfaces = useMemo(
     () =>
       presentation
@@ -2839,6 +2852,7 @@ function Workspace({
       editable,
       presentation,
       slideBackground: slide?.background,
+      slideGradientEnd: slide?.backgroundGradient?.endColor,
       frameSurfaces,
       canEditNode: store.canEditNode,
       canRemoveNode: store.canRemoveNode,
@@ -2846,6 +2860,7 @@ function Workspace({
       resizeStart,
       resize,
       fitTableHeight,
+      splitTable,
       shapeTransformStart,
       shapeTransform,
       shapeTransformEnd,
@@ -2878,10 +2893,12 @@ function Workspace({
       editable,
       presentation,
       slide?.background,
+      slide?.backgroundGradient?.endColor,
       frameSurfaces,
       resizeStart,
       resize,
       fitTableHeight,
+      splitTable,
       shapeTransformStart,
       shapeTransform,
       shapeTransformEnd,
@@ -3350,7 +3367,7 @@ function Workspace({
                     <DropdownMenu.Content className="dropdown-menu" align="start" sideOffset={4}>
                       {(
                         [
-                          ["pptx", "PowerPoint (.pptx)"],
+                          // ["pptx", "PowerPoint (.pptx)"],
                           ["pdf", "Печать / PDF"],
                           ["html", "Автономная презентация (.html)"],
                           ["png", "Текущий слайд (.png)"],
@@ -3862,7 +3879,6 @@ function Workspace({
                   })
                 }
               >
-                <AgentWorkIndicator work={boardWork(agentLocks, board.id)} compact />
                 <button
                   disabled={!editable}
                   title={
@@ -3980,6 +3996,15 @@ function Workspace({
           {selectedNode && canInspectSelected && inspecting && board && (
             <Inspector
               boardId={board.id}
+              presentationBackground={
+                frameSurfaces?.get(selectedNode.id) ?? slide?.background
+              }
+              gradientEnd={
+                frameSurfaces?.has(selectedNode.id)
+                  ? undefined
+                  : slide?.backgroundGradient?.endColor
+              }
+              gradientAngle={slide?.backgroundGradient?.angle}
               node={selectedNode}
               frameNodes={visibleContent?.nodes}
               canEditFrameMember={store.canEditNode}

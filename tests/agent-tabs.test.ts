@@ -98,6 +98,89 @@ it("opens a new tab beside the focused conversation and leaves the other tab ava
   expect(agents.tabs).toHaveLength(2);
 });
 
+it("collapses the last chat to its original launcher and restores the same conversation after reload", async () => {
+  await restore(sql, { tabs: [{ ...left, slot: null }] });
+  const collapse = vi.fn(),
+    open = vi.fn();
+  agents.handles.current.set(left.key, {
+    hasDraft: () => true,
+    isOpen: () => true,
+    collapse,
+    open,
+    refresh: vi.fn(),
+  });
+  await act(async () => agents.open({ key: left.key }));
+  expect(agents.current).toMatchObject(left);
+  await act(async () => agents.remove(agents.current));
+  expect(collapse).toHaveBeenCalledOnce();
+  expect(agents.launcher).toMatchObject({ ...left, slot: null });
+  expect(agents.layout.recentlyClosed).toEqual(["sales"]);
+  const saved = JSON.parse(JSON.stringify(agents.layout));
+  expect(readAgentTabs(saved, sql).tabs).toMatchObject([
+    { ...left, slot: null },
+  ]);
+  await act(async () => agents.open({ chatId: "sales" }));
+  expect(agents.tabs).toHaveLength(1);
+  expect(agents.layout.recentlyClosed).toEqual([]);
+  await act(async () => agents.remove(agents.current, true));
+  expect(collapse).toHaveBeenCalledOnce();
+  expect(open).toHaveBeenCalledTimes(3);
+  expect(agents.layout.recentlyClosed).toEqual([]);
+});
+
+it("restores one launcher and at most five distinct recently closed chats", () => {
+  const restored = readAgentTabs(
+    {
+      tabs: [
+        { ...left, slot: null },
+        { ...right, slot: null },
+      ],
+      recentlyClosed: [
+        "sales",
+        "sales",
+        null,
+        "../bad",
+        "one",
+        "two",
+        "three",
+        "four",
+        "five",
+      ],
+    },
+    sql,
+  );
+  expect(restored.tabs).toMatchObject([{ ...left, slot: null }]);
+  expect(restored.recentlyClosed).toEqual([
+    "sales",
+    "one",
+    "two",
+    "three",
+    "four",
+  ]);
+});
+
+it("keeps the other tab selected and protects a draft when closing would discard it", async () => {
+  await restore(pair, { tabs: [left, right] });
+  const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+  vi.stubGlobal("confirm", confirm);
+  agents.handles.current.set(right.key, {
+    hasDraft: () => true,
+    isOpen: () => true,
+    collapse: vi.fn(),
+    open: vi.fn(),
+    refresh: vi.fn(),
+  });
+  await act(async () => agents.remove(agents.current));
+  expect(agents.tabs).toHaveLength(2);
+  expect(agents.layout.recentlyClosed).toEqual([]);
+  await act(async () => agents.remove(agents.current));
+  expect(agents.current).toMatchObject(left);
+  expect(agents.layout.recentlyClosed).toEqual(["traffic"]);
+  await act(async () => agents.remove(agents.current));
+  expect(agents.layout.recentlyClosed).toEqual(["sales", "traffic"]);
+  expect(confirm).toHaveBeenCalledTimes(2);
+});
+
 it("uses the focused column for a new conversation and keeps draft labels stable across a split", async () => {
   await restore(pair, { tabs: [left, right] });
   await act(async () => agents.open());
@@ -124,6 +207,7 @@ it("preserves a floating draft when another conversation opens from history", as
   agents.handles.current.set(floating.key, {
     hasDraft: () => true,
     isOpen: () => false,
+    collapse: vi.fn(),
     open: focus,
     refresh: vi.fn(),
   });
@@ -170,6 +254,7 @@ it("filters history by provider and title and opens the requested chat beside th
           error: "",
         },
         selected: "sales",
+        recentlyClosed: ["missing", "traffic"],
         onOpen,
         onNew: vi.fn(),
         onNewWindow: vi.fn(),
@@ -180,6 +265,12 @@ it("filters history by provider and title and opens the requested chat beside th
   expect(host.querySelector('[aria-current="true"]')?.textContent).toContain(
     "Работает",
   );
+  expect(host.querySelector(".explorer-section-label")?.textContent).toContain(
+    "Недавно закрытые",
+  );
+  expect(
+    [...host.querySelectorAll("strong")].map((e) => e.textContent),
+  ).toEqual(["Трафик", "Продажи"]);
   const input = host.querySelector("input")!;
   const filter = (value: string) =>
     act(async () => {
@@ -190,6 +281,7 @@ it("filters history by provider and title and opens the requested chat beside th
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
   await filter("CLAUDE");
+  expect(host.textContent).not.toContain("Недавно закрытые");
   expect(host.textContent).not.toContain("Продажи");
   expect(host.textContent).toContain("Ждёт ответа");
   await act(async () =>

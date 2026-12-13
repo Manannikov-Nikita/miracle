@@ -139,6 +139,68 @@ function menuItem(label: string) {
     document.querySelectorAll<HTMLElement>('[role^="menuitem"]'),
   ).find((item) => item.textContent === label);
 }
+function columnTypeMenu() {
+  return vi.waitFor(() => {
+    const menu = host.querySelector<HTMLElement>(
+      '[role="menu"][aria-label^="Тип столбца "]',
+    );
+    expect(menu).not.toBeNull();
+    return menu!;
+  });
+}
+function enterFormula(input: HTMLTextAreaElement, value: string) {
+  Object.getOwnPropertyDescriptor(
+    HTMLTextAreaElement.prototype,
+    "value",
+  )!.set!.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+async function openNewColumnMenu(
+  trigger: HTMLElement = button("Добавить столбец"),
+) {
+  const before = current;
+  await act(async () => trigger.click());
+  const menu = host.querySelector<HTMLElement>(
+    '[role="menu"][aria-label="Тип нового столбца"]',
+  );
+  expect(menu).not.toBeNull();
+  expect(host.querySelector('[role="dialog"], .sql-column-editor')).toBeNull();
+  expect(current).toEqual(before);
+  return menu!;
+}
+const manualTypes = {
+  Текст: "text",
+  Число: "number",
+  "Да / нет": "boolean",
+} as const;
+async function addEmptyColumn(
+  label: keyof typeof manualTypes,
+  trigger?: HTMLElement,
+) {
+  const before = current;
+  const menu = await openNewColumnMenu(trigger);
+  await act(async () => menuItem(label)!.click());
+  expect(menu.isConnected).toBe(false);
+  const added = current.columns.at(-1)!;
+  expect(current.columns.slice(0, -1)).toEqual(before.columns);
+  expect(added).toMatchObject({
+    id: expect.any(String),
+    name: `Столбец ${before.columns.length + 1}`,
+    type: manualTypes[label],
+  });
+  expect(added.formula).toBeUndefined();
+  expect(added.sourceColumnId).toBeUndefined();
+  expect(current.rows).toEqual(before.rows);
+  expect(current.edits).toEqual(before.edits);
+  return added;
+}
+async function cancelFormula(editor: Element) {
+  const cancel = [...editor.querySelectorAll("button")].find(
+    (item) => item.textContent === "Отмена",
+  )!;
+  await act(async () => cancel.click());
+  expect(editor.isConnected).toBe(false);
+}
 
 it("puts compact table commands in the card menu and restores the card after expanding", async () => {
   await act(async () => root.render(createElement(Harness, { card: true })));
@@ -219,7 +281,9 @@ it("keeps a calculated total in a compact manual table without a row-count bar",
   await act(async () =>
     root.render(createElement(Harness, { card: true, initialSpec })),
   );
-  const grid = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
+  const grid = getGridApi(
+    host.querySelector<HTMLElement>(".ag-root-wrapper")!,
+  )!;
   expect(grid.getPinnedBottomRow(0)?.data?.values[column.id]).toBe("12");
   expect(host.querySelector(".sql-table-footer")).toBeNull();
 });
@@ -306,18 +370,268 @@ it("keeps add controls outside the grid on a compact editable card", async () =>
   const rows = current.rows!.length;
   await act(async () => addRow.click());
   expect(current.rows).toHaveLength(rows + 1);
-  await act(async () => addColumn.click());
+  const before = current;
+  const menu = await openNewColumnMenu(addColumn);
+  const types = menu.querySelectorAll<HTMLElement>('[role^="menuitem"]');
+  expect(Array.from(types, (item) => item.textContent)).toEqual([
+    "Текст",
+    "Число",
+    "Да / нет",
+    "Формула",
+  ]);
+  const text = types[0];
+  expect(document.activeElement).toBe(text);
+  await act(async () => {
+    text.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  expect(menu.isConnected).toBe(false);
+  expect(current).toEqual(before);
+  const reopened = await openNewColumnMenu(addColumn);
+  await act(async () => {
+    host
+      .querySelector(".board-workspace")!
+      .dispatchEvent(
+        new MouseEvent("pointerdown", { bubbles: true, composed: true }),
+      );
+  });
+  expect(reopened.isConnected).toBe(false);
+  expect(current).toEqual(before);
+  const added = await addEmptyColumn("Текст", addColumn);
+  const reopen = button("Тип столбца Столбец 4");
+  expect(reopen.closest('[role="columnheader"]')?.getAttribute("col-id")).toBe(
+    added.id,
+  );
+  await act(async () => reopen.click());
+  await columnTypeMenu();
+  expect(menuItem("Текст")!.getAttribute("role")).toBe("menuitemradio");
+  expect(menuItem("Текст")!.getAttribute("aria-checked")).toBe("true");
+  await act(async () => menuItem("Число")!.click());
+  expect(current.columns[3]).toEqual({ ...added, type: "number" });
+  expect(host.querySelector('[role="menu"]')).toBeNull();
+});
+
+it("leaves empty text and number cells blank and respects a configured placeholder", async () => {
+  const initialSpec = createEmptyVisualTable();
+  const [text, number, custom] = initialSpec.columns;
+  initialSpec.rows![0].values[text.id] = null;
+  const layout = { columns: { [custom.id]: { nullText: "Нет данных" } } };
+  await act(async () =>
+    root.render(createElement(Harness, { initialSpec, layout })),
+  );
+  const api = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
+  const first = (id: string) =>
+    api.getCellValue({
+      rowNode: api.getDisplayedRowAtIndex(0)!,
+      colKey: id,
+      useFormatter: true,
+    });
+  expect(first(text.id)).toBe("");
+  expect(first(number.id)).toBe("");
+  expect(first(custom.id)).toBe("Нет данных");
+  expect(first((await addEmptyColumn("Число")).id)).toBe("");
+});
+
+it("toggles an empty checkbox with one click and can undo the edit separately", async () => {
+  await act(async () => root.render(createElement(Harness)));
+  const { id } = await addEmptyColumn("Да / нет");
+  const checkbox = host.querySelector<HTMLInputElement>(
+    `.ag-row[row-index="0"] .ag-cell[col-id="${id}"] input[type="checkbox"]`,
+  )!;
+  expect(checkbox.disabled).toBe(false);
+  expect(checkbox.checked).toBe(false);
+  expect(current.edits).toHaveLength(0);
+  const cell = checkbox.closest(".ag-cell");
+  await act(async () => {
+    checkbox.focus();
+    checkbox.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(document.activeElement).toBe(cell);
+  expect(current.edits).toEqual([
+    { rowId: current.rows![0].id, columnId: id, value: true },
+  ]);
+  expect(host.querySelector(".sql-table-overridden")).toBeNull();
+  await act(async () => button("Отменить изменение таблицы").click());
+  expect(current.columns.at(-1)?.id).toBe(id);
+  expect(current.edits).toHaveLength(0);
+});
+
+it.each([true, false])(
+  "shows boolean values as checkboxes (editable: %s)",
+  async (editable) => {
+    const initialSpec = createEmptyVisualTable();
+    const column = initialSpec.columns[0];
+    column.type = "boolean";
+    initialSpec.rows![0].values[column.id] = true;
+    initialSpec.rows![1].values[column.id] = false;
+    initialSpec.rows![2].values[column.id] = null;
+    await act(async () =>
+      root.render(createElement(Harness, { initialSpec, editable })),
+    );
+    const boxes = host.querySelectorAll<HTMLInputElement>(
+      `.ag-cell[col-id="${column.id}"] input[type="checkbox"]`,
+    );
+    expect(boxes[0].checked).toBe(true);
+    expect(boxes[1].checked).toBe(false);
+    expect(boxes[2].checked).toBe(false);
+    expect(boxes[0].disabled).toBe(!editable);
+    await act(async () => {
+      boxes[0].click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(current.edits).toEqual(
+      editable
+        ? [{ rowId: current.rows![0].id, columnId: column.id, value: false }]
+        : [],
+    );
+  },
+);
+
+it("undoes and redoes adding a typed column in one step in the expanded table", async () => {
+  await act(async () => root.render(createElement(Harness)));
+  await act(async () => button("Развернуть таблицу").click());
+  const original = current;
+  await addEmptyColumn("Да / нет");
+  const typed = current;
+  const undo = button("Отменить изменение таблицы");
+  expect(undo.disabled).toBe(false);
+  await act(async () => undo.click());
+  expect(current).toEqual(original);
+  expect(undo.disabled).toBe(true);
+  await act(async () => button("Повторить изменение таблицы").click());
+  expect(current).toEqual(typed);
+});
+it("keeps a manually entered value when an incompatible type is selected", async () => {
+  await act(async () => root.render(createElement(Harness)));
+  const added = await addEmptyColumn("Текст");
+  const api = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
+  await act(async () => api.setFocusedCell(0, added.id));
+  const paste = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, "clipboardData", {
+    value: { getData: () => "Комментарий" },
+  });
+  await act(async () =>
+    host.querySelector(".board-sql-table")!.dispatchEvent(paste),
+  );
+  expect(current.edits).toEqual([
+    { rowId: current.rows![0].id, columnId: added.id, value: "Комментарий" },
+  ]);
+  const filled = current;
+  await act(async () => button("Тип столбца Столбец 4").click());
+  await act(async () => menuItem("Число")!.click());
+  expect(current).toEqual(filled);
+  expect(host.querySelector(".sql-table-row-notice")?.textContent).toContain(
+    "Проверьте значения в ячейках",
+  );
+});
+it("creates a distinct column name even if the default differs only in case", async () => {
+  const initialSpec = createEmptyVisualTable();
+  initialSpec.columns[0].name = "СТОЛБЕЦ 4";
+  await act(async () => root.render(createElement(Harness, { initialSpec })));
+  await openNewColumnMenu();
+  await act(async () => menuItem("Число")!.click());
+  expect(current.columns.at(-1)?.name).toBe("Столбец 5");
+  await act(async () => button("Тип столбца Столбец 5").click());
+  expect((await columnTypeMenu()).getAttribute("aria-label")).toBe(
+    "Тип столбца Столбец 5",
+  );
+});
+it("discards a new formula without creating a column or an undo entry", async () => {
+  await act(async () => root.render(createElement(Harness)));
+  const before = current;
+  await openNewColumnMenu();
+  await act(async () => menuItem("Формула")!.click());
   const editor = host.querySelector(
     '[role="dialog"][aria-label="Редактор столбца"]',
   )!;
-  expect(editor).not.toBeNull();
+  expect(
+    editor.querySelector<HTMLInputElement>('[aria-label="Название столбца"]')
+      ?.value,
+  ).toBe("Столбец 4");
   const expression = editor.querySelector<HTMLTextAreaElement>(
     '[aria-label="SQL-выражение столбца"]',
   )!;
-  expect(expression).not.toBeNull();
-  expect(expression.value).toBe("");
-  expect(expression.form?.querySelector("input")?.value).toBe("Столбец 4");
+  await act(async () => enterFormula(expression, "1 + 1"));
+  expect(current).toEqual(before);
+  await cancelFormula(editor);
+  expect(current).toEqual(before);
+  expect(button("Отменить изменение таблицы").disabled).toBe(true);
 });
+it("keeps the expression when a manual column takes a pending formula's name", async () => {
+  await act(async () => root.render(createElement(Harness)));
+  const openFormula = async () => {
+    await openNewColumnMenu();
+    await act(async () => menuItem("Формула")!.click());
+    return host.querySelector<HTMLTextAreaElement>(
+      '[aria-label="SQL-выражение столбца"]',
+    )!;
+  };
+  const expression = await openFormula();
+  await act(async () => enterFormula(expression, "1 + 1"));
+  await act(async () => {
+    host
+      .querySelector(".board-workspace")!
+      .dispatchEvent(
+        new MouseEvent("pointerdown", { bubbles: true, composed: true }),
+      );
+  });
+  await addEmptyColumn("Текст");
+  expect((await openFormula()).value).toBe("1 + 1");
+  expect(
+    host.querySelector<HTMLInputElement>('[aria-label="Название столбца"]')
+      ?.value,
+  ).toBe("Столбец 5");
+});
+it.each(["new", "existing"])(
+  "commits a formula only on save and undoes it in one step (%s column)",
+  async (mode) => {
+    await act(async () => root.render(createElement(Harness)));
+    if (mode === "existing") {
+      await addEmptyColumn("Число");
+      await act(async () => button("Тип столбца Столбец 4").click());
+      await columnTypeMenu();
+    } else await openNewColumnMenu();
+    const before = current;
+    await act(async () => menuItem("Формула")!.click());
+    const picker = host.querySelector('[aria-label="Тип результата"]')!;
+    expect(picker.querySelector('[aria-pressed="true"]')?.textContent).toBe(
+      "Число",
+    );
+    const submit = host.querySelector<HTMLButtonElement>(
+      '.sql-column-editor [type="submit"]',
+    )!;
+    expect(submit.disabled).toBe(true);
+    const expression = host.querySelector<HTMLTextAreaElement>(
+      '[aria-label="SQL-выражение столбца"]',
+    )!;
+    expect(
+      picker.compareDocumentPosition(expression) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    const formula = '"Столбец 2" + "Столбец 3"';
+    await act(async () => enterFormula(expression, formula));
+    expect(current).toEqual(before);
+    await act(async () => submit.click());
+    expect(current.columns).toHaveLength(4);
+    expect(current.columns.at(-1)).toMatchObject({
+      id: before.columns[3]?.id ?? expect.any(String),
+      name: "Столбец 4",
+      type: "number",
+      formula,
+    });
+    expect(button("Формула столбца Столбец 4")).toBeDefined();
+    await act(async () => button("Отменить изменение таблицы").click());
+    expect(current).toEqual(before);
+    if (mode === "existing")
+      expect(button("Тип столбца Столбец 4")).toBeDefined();
+  },
+);
 it("saves fractional user resizes as whole pixels in one undo step", async () => {
   await act(async () => root.render(createElement(Harness, { card: true })));
   const api = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
@@ -365,55 +679,76 @@ it.each([
   { shiftKey: false, finish: "pointerup", adjacentWidth: 220 },
   { shiftKey: true, finish: "pointerup", adjacentWidth: 180 },
   { shiftKey: true, finish: "pointercancel", adjacentWidth: 180 },
-] as const)("drags a column boundary at 50% canvas zoom (Shift: $shiftKey, $finish)", async ({
-  shiftKey, finish, adjacentWidth,
-}) => {
-  const initialSpec = createEmptyVisualTable();
-  initialSpec.columns[1].width = 220;
-  await act(async () => root.render(createElement(Harness, { card: true, initialSpec })));
-  const api = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
-  const [first, second] = initialSpec.columns.map(({ id }) => api.getColumn(id)!);
-  const header = host.querySelector<HTMLElement>(`.ag-header-cell[col-id="${first.getColId()}"]`)!;
-  const grip = header.querySelector<HTMLElement>(".ag-header-cell-resize")!;
-  const startWidth = first.getActualWidth();
-  // jsdom has no layout. Supply the header's screen bounds at the canvas zoom.
-  vi.spyOn(header, "getBoundingClientRect").mockImplementation(() =>
-    new DOMRect(0, 0, first.getActualWidth() / 2, 18),
-  );
-  const pointer = (type: string, clientX: number) =>
-    new PointerEvent(type, {
-      bubbles: true,
-      cancelable: true,
-      pointerId: 7,
-      pointerType: "mouse",
-      isPrimary: true,
-      button: 0,
-      buttons: type === "pointerdown" || type === "pointermove" ? 1 : 0,
-      clientX,
-      shiftKey,
+] as const)(
+  "drags a column boundary at 50% canvas zoom (Shift: $shiftKey, $finish)",
+  async ({ shiftKey, finish, adjacentWidth }) => {
+    const initialSpec = createEmptyVisualTable();
+    initialSpec.columns[1].width = 220;
+    await act(async () =>
+      root.render(createElement(Harness, { card: true, initialSpec })),
+    );
+    const api = getGridApi(
+      host.querySelector<HTMLElement>(".ag-root-wrapper")!,
+    )!;
+    const [first, second] = initialSpec.columns.map(({ id }) =>
+      api.getColumn(id)!,
+    );
+    const header = host.querySelector<HTMLElement>(
+      `.ag-header-cell[col-id="${first.getColId()}"]`,
+    )!;
+    const grip = header.querySelector<HTMLElement>(".ag-header-cell-resize")!;
+    const startWidth = first.getActualWidth();
+    // jsdom has no layout. Supply the header's screen bounds at the canvas zoom.
+    vi.spyOn(header, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(0, 0, first.getActualWidth() / 2, 18),
+    );
+    const pointer = (type: string, clientX: number) =>
+      new PointerEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        pointerId: 7,
+        pointerType: "mouse",
+        isPrimary: true,
+        button: 0,
+        buttons: type === "pointerdown" || type === "pointermove" ? 1 : 0,
+        clientX,
+        shiftKey,
+      });
+    await act(async () => {
+      grip.dispatchEvent(pointer("pointerdown", 100));
+      document.dispatchEvent(pointer("pointermove", 120));
+      // Let AG Grid deliver the intermediate columnResized event to the component.
+      await new Promise((resolve) => setTimeout(resolve, 0));
     });
-  await act(async () => {
-    grip.dispatchEvent(pointer("pointerdown", 100));
-    document.dispatchEvent(pointer("pointermove", 120));
-    // Let AG Grid deliver the intermediate columnResized event to the component.
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
-  expect(first.getActualWidth()).toBe(startWidth + 40);
-  expect(second.getActualWidth()).toBe(adjacentWidth);
-  expect(current.columns.map((column) => column.width)).toEqual([undefined, 220, undefined]);
+    expect(first.getActualWidth()).toBe(startWidth + 40);
+    expect(second.getActualWidth()).toBe(adjacentWidth);
+    expect(current.columns.map((column) => column.width)).toEqual([
+      undefined,
+      220,
+      undefined,
+    ]);
 
-  await act(async () => {
-    document.dispatchEvent(pointer(finish, 120));
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
-  if (finish === "pointerup") {
-    expect(current.columns.map((column) => column.width)).toEqual([startWidth + 40, adjacentWidth, undefined]);
-  } else {
-    expect(current.columns.map((column) => column.width)).toEqual([undefined, 220, undefined]);
-    expect(first.getFlex()).toBe(1);
-    expect(second.getActualWidth()).toBe(220);
-  }
-});
+    await act(async () => {
+      document.dispatchEvent(pointer(finish, 120));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    if (finish === "pointerup") {
+      expect(current.columns.map((column) => column.width)).toEqual([
+        startWidth + 40,
+        adjacentWidth,
+        undefined,
+      ]);
+    } else {
+      expect(current.columns.map((column) => column.width)).toEqual([
+        undefined,
+        220,
+        undefined,
+      ]);
+      expect(first.getFlex()).toBe(1);
+      expect(second.getActualWidth()).toBe(220);
+    }
+  },
+);
 
 it.each([false, true])(
   "keeps the read-only table free of mutating controls (card: %s)",
@@ -576,15 +911,16 @@ it("keeps one column editor per board and preserves drafts when switching tables
       .value,
   ).toBe("Черновик первой таблицы");
   await act(async () =>
-    grids[1].querySelector<HTMLButtonElement>(".sql-table-add-column")!.click(),
+    grids[1]
+      .querySelector<HTMLButtonElement>('[aria-label="Тип столбца Столбец 1"]')!
+      .click(),
   );
-  const editors = host.querySelectorAll('[aria-label="Редактор столбца"]');
+  await columnTypeMenu();
+  await act(async () => menuItem("Формула")!.click());
+  const editors = host.querySelectorAll(".sql-column-editor");
   expect(editors).toHaveLength(1);
-  expect(editors[0].getAttribute("role")).toBe("dialog");
-  expect(
-    editors[0].querySelector<HTMLInputElement>('[aria-label="Название столбца"]')!
-      .value,
-  ).toBe("Столбец 4");
+  expect(editors[0].getAttribute("aria-label")).toBe("Редактор формулы");
+  expect(editors[0].querySelector("h2")?.textContent).toBe("Столбец 1");
   await act(async () => openFirst(0));
   expect(host.querySelector('[role="dialog"]')).toBeNull();
   await act(async () =>
@@ -646,6 +982,41 @@ const sqlSpec = (): VisualTableSpec => ({
   rows: [{ id: "manual", values: { price: "30" } }],
   edits: [],
 });
+it("adds a manual column from the SQL card menu and keeps it when formula editing is cancelled", async () => {
+  const initialSpec = sqlSpec();
+  await act(async () =>
+    root.render(createElement(Harness, { card: true, initialSpec })),
+  );
+  await openCardMenu();
+  const added = await addEmptyColumn("Число", menuItem("Добавить столбец")!);
+  expect(current.sourceResultSetId).toBe(initialSpec.sourceResultSetId);
+  await act(async () => button("Тип столбца Столбец 3").click());
+  const menu = await columnTypeMenu();
+  const formula = menuItem("Формула")!;
+  expect(formula.getAttribute("role")).toBe("menuitem");
+  await act(async () => formula.click());
+  expect(menu.isConnected).toBe(false);
+  const editor = host.querySelector(
+    '[role="dialog"][aria-label="Редактор формулы"]',
+  )!;
+  expect(editor.querySelector("h2")?.textContent).toBe(added.name);
+  expect(
+    host.querySelector(
+      `[col-id="${added.id}"] .sql-table-column-header.is-editing`,
+    ),
+  ).not.toBeNull();
+  const expression = editor.querySelector<HTMLTextAreaElement>(
+    '[aria-label="SQL-выражение столбца"]',
+  )!;
+  expect(expression.value).toBe("");
+  await act(async () => enterFormula(expression, "Цена * 3"));
+  await cancelFormula(editor);
+  expect(document.activeElement).toBe(button("Тип столбца Столбец 3"));
+  expect(current.columns).toEqual([...initialSpec.columns, added]);
+  await openCardMenu();
+  await act(async () => menuItem("Отменить изменение таблицы")!.click());
+  expect(current).toEqual(initialSpec);
+});
 it("opens the formula preview at the last focused row of the evaluated grid", async () => {
   const table: VisualTableSpec = {
     version: 1,
@@ -674,13 +1045,17 @@ it("opens the formula preview at the last focused row of the evaluated grid", as
     sql: "",
     elapsedMs: 1,
   } satisfies VisualTableResult);
-  await act(async () => root.render(createElement(Harness, { initialSpec: table })));
+  await act(async () =>
+    root.render(createElement(Harness, { initialSpec: table })),
+  );
   const api = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
   await act(async () => api.setFocusedCell(1, "price"));
   await act(async () => button("Формула столбца Итог").click());
   const preview = host.querySelector('[aria-label="Результат формулы"]');
   expect(preview?.textContent).toBe("= 40");
-  expect(host.querySelector(".sql-formula-preview-position")?.textContent).toBe("2 из 2");
+  expect(host.querySelector(".sql-formula-preview-position")?.textContent).toBe(
+    "2 из 2",
+  );
 });
 it("keeps the active formula column highlighted until its editor closes", async () => {
   await act(async () =>
@@ -712,7 +1087,9 @@ it("keeps the active formula column highlighted until its editor closes", async 
   await act(async () => api.setColumnsVisible(["price"], true));
   expect(referencedCells()).toEqual(["price", "price"]);
   expect(
-    host.querySelector('[col-id="price"] .sql-table-column-header.is-referenced'),
+    host.querySelector(
+      '[col-id="price"] .sql-table-column-header.is-referenced',
+    ),
   ).not.toBeNull();
   const source = button("Формула столбца Цена");
   await act(async () => source.click());
@@ -774,11 +1151,7 @@ it.each([false, true])(
     )!;
     expect(expression.value).toBe("Цена * 2");
     expect(expression.readOnly).toBe(false);
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!
-        .set!.call(expression, "Цена * 3");
-      expression.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await act(async () => enterFormula(expression, "Цена * 3"));
     const functions = popover.querySelector<HTMLButtonElement>(
       'button[aria-label="Выбрать функцию"]',
     )!;
@@ -845,7 +1218,7 @@ it("starts a new formula from the SQL source column without changing that column
     formula: '"Цена ""нетто"""',
   });
 });
-it.each(["Формула столбца Итог", "Добавить столбец"])(
+it.each(["Формула столбца Итог", "Формула столбца Цена"])(
   "toggles the popover and keeps its draft after an outside click (%s)",
   async (label) => {
     await act(async () =>
@@ -873,9 +1246,7 @@ it.each(["Формула столбца Итог", "Добавить столб�
     expect(input).toBeDefined();
     await act(async () => {
       pointerDown(input);
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!
-        .set!.call(input, "Цена * 4");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
+      enterFormula(input, "Цена * 4");
     });
     expect(expression()?.value).toBe("Цена * 4");
     await press();
@@ -1009,14 +1380,16 @@ it("edits and pastes into snapshot and manual cells through reversible local ove
   await act(async () => api.startEditingCell({ rowIndex: 0, colKey: "price" }));
   expect(api.getEditingCells()).toHaveLength(1);
   await act(async () => api.stopEditing(true));
-  const source = host.querySelector('.ag-row[row-index="0"] [col-id="price"]')!;
-  expect(source.classList.contains("sql-table-source-cell")).toBe(true);
+  const source = () =>
+    host.querySelector('.ag-row[row-index="0"] [col-id="price"]')!;
+  expect(source().classList.contains("sql-table-source-cell")).toBe(true);
+  expect(source().classList.contains("sql-table-overridden")).toBe(false);
   await act(async () => api.setFocusedCell(0, "price"));
   const paste = new Event("paste", { bubbles: true, cancelable: true });
   Object.defineProperty(paste, "clipboardData", {
     value: { getData: () => "999" },
   });
-  await act(async () => source.dispatchEvent(paste));
+  await act(async () => source().dispatchEvent(paste));
   expect(current.edits).toEqual([
     {
       rowId: `${sqlSpec().sourceResultSetId}:0`,
@@ -1024,8 +1397,10 @@ it("edits and pastes into snapshot and manual cells through reversible local ove
       value: "999",
     },
   ]);
+  expect(source().classList.contains("sql-table-overridden")).toBe(true);
   await act(async () => button("Отменить изменение таблицы").click());
   expect(current.edits).toHaveLength(0);
+  expect(source().classList.contains("sql-table-overridden")).toBe(false);
   await act(async () => api.startEditingCell({ rowIndex: 1, colKey: "price" }));
   expect(api.getEditingCells()).toHaveLength(1);
   await act(async () => api.stopEditing(true));
@@ -1100,21 +1475,24 @@ it("keeps layout settings and in-place editing on the same grid across cell and 
 it("updates heading and row typography independently without replacing the grid or column alignment", async () => {
   const render = (appearance?: TableSpec["appearance"]) =>
     act(async () =>
-      root.render(createElement(Harness, {
-        initialSpec: sqlSpec(),
-        layout: {
-          version: 1,
-          sourceSchema: "test",
-          columns: { price: { align: "right" } },
-          appearance,
-        },
-      })),
+      root.render(
+        createElement(Harness, {
+          initialSpec: sqlSpec(),
+          layout: {
+            version: 1,
+            sourceSchema: "test",
+            columns: { price: { align: "right" } },
+            appearance,
+          },
+        }),
+      ),
     );
   await render();
   const table = host.querySelector<HTMLElement>(".board-sql-table")!;
   const wrapper = table.querySelector<HTMLElement>(".ag-root-wrapper")!;
   const api = getGridApi(wrapper)!;
-  const header = () => table.querySelector<HTMLElement>('[data-column-name="price"]')!;
+  const header = () =>
+    table.querySelector<HTMLElement>('[data-column-name="price"]')!;
   expect(header().style.textAlign).toBe("right");
   await render({
     headerAlign: "center",
@@ -1126,12 +1504,18 @@ it("updates heading and row typography independently without replacing the grid 
   });
   expect(table.querySelector(".ag-root-wrapper")).toBe(wrapper);
   expect(header().style.textAlign).toBe("center");
-  expect(table.style.getPropertyValue("--table-header-font-family")).toContain("Georgia");
-  expect(table.style.getPropertyValue("--table-row-font-family")).toContain("JetBrains Mono");
+  expect(table.style.getPropertyValue("--table-header-font-family")).toContain(
+    "Georgia",
+  );
+  expect(table.style.getPropertyValue("--table-row-font-family")).toContain(
+    "JetBrains Mono",
+  );
   expect(api.getGridOption("headerHeight")).toBe(52);
   expect(api.getGridOption("rowHeight")).toBe(38);
   expect(table.style.getPropertyValue("--table-row-align")).toBe("left");
-  const cell = table.querySelector<HTMLElement>('.ag-row[row-index="0"] [col-id="price"]')!;
+  const cell = table.querySelector<HTMLElement>(
+    '.ag-row[row-index="0"] [col-id="price"]',
+  )!;
   expect(cell.style.textAlign).toBe("right");
   await render();
   expect(header().style.textAlign).toBe("right");

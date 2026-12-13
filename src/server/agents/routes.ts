@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { AgentManager } from "./manager.js";
@@ -122,6 +123,7 @@ export function registerAgentRoutes(
         return response({ tools: manager.exposedTools(active) });
       case "tools/call": {
         let diagnosticName = body.params?.name;
+        const activityId = randomUUID();
         try {
           const params = z
             .object({
@@ -140,6 +142,7 @@ export function registerAgentRoutes(
             active,
             action.name,
             action.input,
+            activityId,
           );
           return response({
             content: [{ type: "text", text: JSON.stringify(value) }],
@@ -156,6 +159,7 @@ export function registerAgentRoutes(
               },
             ],
             isError: true,
+            _meta: { "miracle/activityId": activityId },
           });
         }
       }

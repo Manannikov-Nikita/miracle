@@ -3,13 +3,14 @@ import {
   memo,
   useCallback,
   useLayoutEffect,
+  useId,
   useMemo,
   useRef,
   type CSSProperties,
 } from "react";
 import type { ChartSpec } from "../../../shared/types";
 import type { cartesianGeometry } from "./cartesian-geometry";
-import { formatChartNumber } from "../chart-number";
+import { formatAxisNumber } from "../chart-number";
 import { barRect, type Sample } from "./cartesian-focus";
 import "./hover-bar.css";
 import StackedBarMarks from "./StackedBarMarks";
@@ -32,6 +33,7 @@ export default memo(function CartesianMarks({
 }) {
   // Index the real rectangles once. Pointer inspection touches only bars that
   // enter or leave focus, retaining their position, animation and point colors.
+  const pathClip = useId();
   const bars = useRef(new WeakMap<Sample["point"], SVGGraphicsElement>());
   const register = useCallback(
     (point: Sample["point"], node: SVGGraphicsElement | null) => {
@@ -76,7 +78,12 @@ export default memo(function CartesianMarks({
           paint={paint}
         />
       );
-    return g.marks.map((m) => {
+    const crop = g.cropPaths ? `url(#${pathClip})` : undefined;
+    const separateLines =
+      spec.kind === "composed" &&
+      spec.surface?.mode === "auto" &&
+      g.marks.some((mark) => mark.style === "bar");
+    const marks = g.marks.map((m) => {
       const inside = spec.labelPosition === "inside" && m.style === "bar";
       const labelRoom = g.slot >= (g.horizontal ? 13 : 20);
       return (
@@ -99,13 +106,24 @@ export default memo(function CartesianMarks({
             ]
           ).map((part, index) => {
             if (!part.stroke && !part.fill) return null;
-            const outline = paint.outline(part.style, part.color);
+            // The same palette can be legible on a slide but hard to distinguish
+            // where the line crosses a column. Preserve authored outlines.
+            const outline =
+              paint.outline(part.style, part.color) ??
+              (separateLines &&
+              m.style === "line" &&
+              part.style?.borderWidth === undefined &&
+              !part.style?.borderStyle &&
+              part.style?.opacity === undefined
+                ? { stroke: "var(--bk-surface)", strokeWidth: 5 }
+                : undefined);
             return (
               <Fragment key={index}>
                 {part.fill && (
                   <path
                     d={part.fill}
                     className="bk-area-fill"
+                    clipPath={crop}
                     fillOpacity={g.stacked ? 0.38 : 0.18}
                     {...paint.fill(part.style, part.color)}
                     stroke="none"
@@ -114,6 +132,7 @@ export default memo(function CartesianMarks({
                 {part.stroke && outline && (
                   <LinePath
                     className="bk-line-outline"
+                    clipPath={crop}
                     d={part.stroke}
                     fill="none"
                     strokeLinejoin="round"
@@ -123,6 +142,7 @@ export default memo(function CartesianMarks({
                 {part.stroke && (
                   <LinePath
                     className="bk-line"
+                    clipPath={crop}
                     d={part.stroke}
                     fill="none"
                     strokeLinejoin="round"
@@ -133,8 +153,10 @@ export default memo(function CartesianMarks({
             );
           })}
           {m.points.map((p, i) => {
-            if (p.value === null) return null;
+            if (p.value === null || (p.clipped && m.style !== "bar"))
+              return null;
             const hasLabels =
+              !p.clipped &&
               (p.style?.showLabel ?? spec.showLabels) &&
               (labelRoom || p.style?.showLabel === true);
             const zero = p.basePx;
@@ -151,7 +173,7 @@ export default memo(function CartesianMarks({
             const length = Math.abs(v - zero);
             const color = p.color ?? m.color;
             const text = hasLabels
-              ? (p.display ?? formatChartNumber(p.value, m.numberFormat))
+              ? (p.display ?? formatAxisNumber(p.value, spec, m.side))
               : "";
             const drawLabel =
               hasLabels &&
@@ -201,6 +223,9 @@ export default memo(function CartesianMarks({
                 {drawLabel && (
                   <text
                     className={inside ? "bk-inside" : "bk-value"}
+                    style={
+                      inside ? paint.insideLabel(p.style, color) : undefined
+                    }
                     x={labelX}
                     y={labelY}
                     textAnchor={
@@ -227,5 +252,21 @@ export default memo(function CartesianMarks({
         </g>
       );
     });
-  }, [g, spec, width, register, paint]);
+    if (!crop) return marks;
+    return (
+      <>
+        <defs>
+          <clipPath id={pathClip}>
+            <rect
+              x={g.left}
+              y={g.top}
+              width={g.right - g.left}
+              height={g.bottom - g.top}
+            />
+          </clipPath>
+        </defs>
+        {marks}
+      </>
+    );
+  }, [g, spec, width, register, paint, pathClip]);
 });

@@ -1,6 +1,7 @@
 import { useId, useMemo } from "react";
 import type { ChartMarkStyle } from "../../../shared/types";
 import type { ChartSeriesItem } from "../model";
+import { barLabelInk } from "../chart-surface";
 import { presentationColors } from "../presentation-colors";
 
 type Pattern = Exclude<ChartMarkStyle["pattern"], "none" | undefined>;
@@ -17,6 +18,7 @@ function dash(style: Style) {
 export function useChartPaint(
   series: readonly ChartSeriesItem[],
   colors: readonly string[],
+  background?: string,
 ) {
   const prefix = useId();
   return useMemo(() => {
@@ -124,6 +126,12 @@ export function useChartPaint(
         strokeDasharray: dash(style),
       };
     }
-    return { defs, fill, line, outline };
-  }, [series, colors, prefix]);
+    function insideLabel(style: Style, color: string) {
+      return {
+        fill: barLabelInk(color, style?.opacity, background),
+        stroke: "none",
+      };
+    }
+    return { defs, fill, line, outline, insideLabel };
+  }, [series, colors, prefix, background]);
 }

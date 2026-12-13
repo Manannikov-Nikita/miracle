@@ -310,7 +310,7 @@ describe("board inspector settings integration", () => {
   async function click(element: HTMLElement) {
     await act(async () => element.click());
   }
-  function axis(name: "Ось X" | "Ось Y") {
+  function axis(name: "Ось X" | "Ось Y" | "Шкала X" | "Шкала Y") {
     const summary = container.querySelector<HTMLElement>(
       `summary[aria-label="${name}"]`,
     );
@@ -415,6 +415,81 @@ describe("board inspector settings integration", () => {
     });
   }
   const currentColumn = () => current.data.table!.columns!.month;
+  function tableAction(label: string) {
+    return container.querySelector<HTMLButtonElement>(
+      `button[aria-label="${label}"]`,
+    )!;
+  }
+  it("edits precision and toggles visibility only for the selected table column", async () => {
+    const node = withColumnOptions({ label: "Период", format: "date" });
+    delete node.data.visibleColumns;
+    await render(node);
+    await choose("Столбец", "Выручка");
+    const summary = container.querySelector<HTMLElement>(
+      'summary[aria-label="Формат значения"]',
+    )!;
+    const section = summary.closest("details")!;
+    expect(section.open).toBe(false);
+    await click(summary);
+    expect(section.open).toBe(true);
+    const precision = input("Знаков после запятой", section);
+    const revenue = () => current.data.table!.columns!.revenue;
+    await edit(precision, "0");
+    expect(revenue().decimals).toBe(0);
+    expect(summary.textContent).toContain("₽34,123");
+    await edit(precision, "13");
+    expect(revenue().decimals).toBe(0);
+    await edit(precision, "");
+    expect(revenue().decimals).toBeUndefined();
+    expect(precision.value).toBe("");
+    expect(precision.placeholder).toBe("Авто");
+    expect(summary.textContent).toContain("₽34,123.45");
+    await click(button("Вид"));
+    await click(button("Столбцы"));
+    expect(select("Столбец").textContent).toBe("Выручка");
+
+    await click(tableAction("Скрыть столбец"));
+    expect(revenue().hidden).toBe(true);
+    await click(tableAction("Показать столбец"));
+    expect(revenue().hidden).toBeFalsy();
+    expect(revenue()).toMatchObject({ format: "currency", currency: "RUB" });
+    expect(currentColumn()).toEqual({ label: "Период", format: "date" });
+    expect(uncaught).toEqual([]);
+  });
+  it("keeps the active column through reordering and edits its alignment independently", async () => {
+    const node = fixture("table");
+    delete node.data.visibleColumns;
+    await render(node);
+    await click(tableAction("Переместить столбец вправо"));
+    expect(current.data.table?.order).toEqual(["revenue", "month"]);
+    expect(select("Столбец").textContent).toBe("Месяц");
+    expect(tableAction("Переместить столбец вправо").disabled).toBe(true);
+    await click(tableAction("По центру"));
+    expect(currentColumn().align).toBe("center");
+    await edit(input("Ширина · px"), "180");
+    expect(currentColumn().width).toBe(180);
+    await click(button("Сбросить настройки столбца"));
+    expect(currentColumn()).toBeUndefined();
+    expect(current.data.table!.columns!.revenue).toEqual(table.columns!.revenue);
+    expect(current.data.table?.order).toEqual(["revenue", "month"]);
+  });
+  it("keeps sorting and filters while pinning columns", async () => {
+    await render(fixture("table"));
+    await click(button("Данные"));
+    await click(tableAction("По возрастанию"));
+    await click(tableAction("Добавить фильтр"));
+    await choose("Условие фильтра 1", "Не NULL");
+    expect(
+      container.querySelector('[aria-label="Значение фильтра 1"]'),
+    ).toBeNull();
+    await click(button("Вид"));
+    await click(button("1"));
+    expect(current.data.table).toMatchObject({
+      sort: { column: "revenue", direction: "asc" },
+      filters: [{ column: "month", op: "notNull" }],
+      frozenColumns: 1,
+    });
+  });
   it("edits header and row typography independently while retaining table settings", async () => {
     const node = withColumnOptions({ align: "right" });
     const appearance = { headerBackground: "#112233", striped: true, verticalLines: false };
@@ -625,36 +700,72 @@ describe("board inspector settings integration", () => {
     },
   );
 
-  it("groups source, axes and chart appearance behind disclosures without changing data", async () => {
+  it("switches data, axes and appearance without changing data or losing open sections", async () => {
     const node = fixture();
     node.data.source = result.source;
     await render(node);
     const source = container.querySelector<HTMLDetailsElement>(
       ".board-source-details",
     );
-    const appearance = container.querySelector<HTMLDetailsElement>(
-      ".board-chart-appearance",
-    );
+    const appearance = container
+      .querySelector<HTMLElement>(".board-chart-appearance")
+      ?.closest<HTMLElement>(".chart-section");
     expect(source).not.toBeNull();
     expect(source?.open).toBe(false);
     expect(appearance).not.toBeNull();
-    expect(appearance?.open).toBe(false);
+    expect(appearance?.hidden).toBe(true);
     expect(source?.querySelector("button")?.textContent?.trim()).toBe(
       "Открыть SQL",
     );
     expect(axis("Ось X").open).toBe(false);
     expect(axis("Ось Y").open).toBe(false);
-    expect(axis("Ось Y").querySelector('[aria-label="Числа"]')).not.toBeNull();
+    expect(axis("Ось Y").querySelector('[aria-label="Числа"]')).toBeNull();
     await openAxis("Ось X");
     expect(axis("Ось X").open).toBe(true);
     expect(axis("Ось Y").open).toBe(false);
     await openAxis("Ось Y");
     expect(axis("Ось Y").open).toBe(true);
     await click(source!.querySelector("summary")!);
-    await click(appearance!.querySelector("summary")!);
+    await click(button("Оси"));
+    expect(
+      axis("Шкала Y").querySelector('[aria-label="Числа"]'),
+    ).not.toBeNull();
+    expect(
+      axis("Шкала Y").closest(".chart-section")?.hasAttribute("hidden"),
+    ).toBe(false);
+    await click(button("Оформление"));
     expect(source?.open).toBe(true);
-    expect(appearance?.open).toBe(true);
+    expect(appearance?.hidden).toBe(false);
+    await click(button("Данные"));
+    expect(axis("Ось X").open).toBe(true);
+    expect(axis("Ось Y").open).toBe(true);
     expect(changes).toEqual([]);
+  });
+
+  it("previews a KPI draft without changing the saved chart until Apply", async () => {
+    const node = fixture();
+    node.data.chart = { ...node.data.chart!, kind: "sparkline" };
+    await render(node);
+    const expand = container.querySelector<HTMLButtonElement>(".chart-expand")!;
+    const dialogButton = (text: string) =>
+      [
+        ...document.querySelectorAll<HTMLButtonElement>(
+          '[role="dialog"] button',
+        ),
+      ].find((el) => el.textContent === text)!;
+    for (const action of ["Отмена", "Применить"]) {
+      await click(expand);
+      const label = [
+        ...document.querySelectorAll('[role="dialog"] label'),
+      ].find((el) => el.textContent === "Карточка KPI")!;
+      await click(label.querySelector("input")!);
+      expect(changes).toHaveLength(0);
+      await click(dialogButton(action));
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+    }
+    expect(changes).toHaveLength(1);
+    expect(current.data.chart?.kpi).toEqual({ enabled: true });
+    expect(uncaught).toEqual([]);
   });
 
   it("focuses its first field and returns focus to the opening control on close", async () => {
@@ -800,27 +911,35 @@ describe("board inspector settings integration", () => {
       "Выручка",
     );
     await openAxis("Ось Y");
-    const picker = axis("Ось Y").querySelector<HTMLButtonElement>(
-      'button[aria-label="Столбцы Y"]',
-    )!;
-    const metric = () =>
-      [
-        ...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]'),
-      ].find((option) => option.textContent?.trim() === "Выручка")!;
-    await press(picker, "ArrowDown");
-    await press(metric(), "Enter");
+    const metricButton = (label: string) =>
+      axis("Ось Y").querySelector<HTMLButtonElement>(
+        `button[aria-label="${label}"]`,
+      );
+    expect(metricButton("Добавить метрику")).toBeNull();
+    await click(metricButton("Удалить метрику · Выручка")!);
     expect(current.data.chart).toEqual({
       ...node.data.chart,
       x: "revenue",
       y: [],
     });
     expect(current.data.table).toBe(table);
-    await press(metric(), "Enter");
-    await press(metric(), "Escape");
+    expect(metricButton("Удалить метрику · Выручка")).toBeNull();
+    await click(metricButton("Добавить метрику")!);
+    await press(metricButton("Добавить · Выручка")!, "Escape");
+    expect(metricButton("Добавить · Выручка")).toBeNull();
+    expect(current.data.chart?.y).toEqual([]);
+    await click(metricButton("Добавить метрику")!);
+    await click(metricButton("Добавить · Выручка")!);
+    expect(metricButton("Добавить метрику")).toBeNull();
+    expect(metricButton("Добавить · Выручка")).toBeNull();
+    expect(metricButton("Удалить метрику · Выручка")).not.toBeNull();
+    await choose("Разбивка", "Месяц");
+    await click(button("Оформление"));
     await click(checkbox("Легенда"));
     expect(current.data.chart).toEqual({
       ...node.data.chart,
       x: "revenue",
+      series: "month",
       legend: false,
     });
     expect(current.data.table).toBe(table);
@@ -1279,10 +1398,12 @@ describe("board inspector settings integration", () => {
     const node = fixture();
     node.data.chart = {
       ...node.data.chart!,
+      series: "month",
       legendPosition: "right",
       legendAlign: "end",
     };
     await render(node);
+    await click(button("Оформление"));
     expect(checkbox("Легенда").checked).toBe(true);
     expect(legendPosition("Снизу справа")?.checked).toBe(true);
     expect(changes).toEqual([]);
@@ -1292,6 +1413,7 @@ describe("board inspector settings integration", () => {
     expect(current.data.chart).toEqual({ ...node.data.chart, legend: false });
     await click(button("Таблица"));
     await click(button("График"));
+    await click(button("Оформление"));
     expect(legendPlacement()).toBeNull();
     await click(checkbox("Легенда"));
     expect(checkbox("Легенда").checked).toBe(true);
@@ -1371,6 +1493,9 @@ describe("board inspector settings integration", () => {
         legendAlign: "end",
       });
       await chooseChartType("Линии");
+      expect(container.querySelector(".board-chart-legend")).toBeNull();
+      await choose("Разбивка", "Месяц");
+      await click(button("Оформление"));
       expect(checkbox("Легенда").checked).toBe(legend);
       if (!legend) await click(checkbox("Легенда"));
       expect(legendPosition("Снизу справа")?.checked).toBe(true);
@@ -1397,9 +1522,12 @@ describe("board inspector settings integration", () => {
     expect(select("Числовой столбец").textContent).toContain("Выручка");
     expect(container.querySelector('[aria-label="Порядок X"]')).toBeNull();
     expect(container.querySelector('[aria-label="Тип данных X"]')).toBeNull();
-    expect(axis("Ось Y").textContent).toContain("Частота");
+    expect(axis("Шкала Y").textContent).toContain("Частота");
     expect(
-      axis("Ось Y").querySelector('button[aria-label="Столбцы Y"]'),
+      container.querySelector('button[aria-label="Добавить метрику"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('button[aria-label^="Удалить метрику · "]'),
     ).toBeNull();
     const bins = container.querySelector<HTMLInputElement>(
       '.board-chart-settings input[type="number"]',
@@ -1442,7 +1570,7 @@ describe("board inspector settings integration", () => {
     expect(uncaught).toEqual([]);
   });
 
-  it("recovers usable numeric axes when leaving a saved histogram for scatter", async () => {
+  it("preserves a saved histogram when scatter lacks a second numeric field", async () => {
     const node = fixture();
     node.data.table = undefined;
     node.data.visibleColumns = undefined;
@@ -1455,10 +1583,40 @@ describe("board inspector settings integration", () => {
     };
     await render(node);
     await chooseChartType("Точки");
+    const option = document.querySelector<HTMLElement>(
+      '[role="menuitemradio"][aria-label="Точки"]',
+    )!;
+    expect(option.getAttribute("aria-disabled")).toBe("true");
+    expect(option.textContent).toContain("Нужны два числовых поля");
+    expect(current.data.chart).toEqual(node.data.chart);
+    expect(uncaught).toEqual([]);
+  });
+
+  it("recovers distinct numeric axes when leaving a saved histogram for scatter", async () => {
+    const node = fixture();
+    node.data.table = undefined;
+    node.data.visibleColumns = undefined;
+    node.data.chart = {
+      kind: "histogram",
+      x: "revenue",
+      y: [],
+      binCount: 100,
+      legend: true,
+    };
+    await render(node, {
+      result: {
+        ...result,
+        columns: [
+          ...result.columns,
+          { id: "orders", name: "Заказы", type: "Int64" },
+        ],
+      },
+    });
+    await chooseChartType("Точки");
     expect(current.data.chart).toEqual({
       kind: "scatter",
       x: "revenue",
-      y: ["revenue"],
+      y: ["orders"],
       binCount: 100,
       legend: true,
     });
@@ -1580,7 +1738,9 @@ describe("board inspector settings integration", () => {
   it.each(["chart", "table"] as const)(
     "prevents a viewer changing the stored %s settings",
     async (view) => {
-      await render(fixture(view), { editable: false });
+      const node = fixture(view);
+      if (view === "chart") node.data.chart!.series = "month";
+      await render(node, { editable: false });
       expect(button("График").disabled).toBe(true);
       expect(button("Таблица").disabled).toBe(true);
       expect(

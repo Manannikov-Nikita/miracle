@@ -102,6 +102,11 @@ it("downloads accessible offline table cells only after the lazy table and its d
           data: {
             kind: "table",
             title: "Ремонты",
+            slideTable: {
+              offset: 3,
+              limit: 1,
+              surface: { mode: "solid", color: "#172033" },
+            },
             visualTable: { version: 1, columns, rows: [], edits: [] },
           },
         },
@@ -111,11 +116,14 @@ it("downloads accessible offline table cells only after the lazy table and its d
   const response = () =>
     Response.json({
       columns,
-      rows: [{ id: "r", values: { name: "Осциллограф" } }],
+      rows: [
+        { id: "r", values: { name: "Осциллограф" } },
+        { id: "next", values: { name: "Мультиметр" } },
+      ],
       summaries: {},
-      totalRowCount: 1,
-      sourceRowCount: 1,
-      offset: 0,
+      totalRowCount: 5,
+      sourceRowCount: 5,
+      offset: 3,
       limit: 500,
       sql: "",
       parameters: [],
@@ -162,6 +170,14 @@ it("downloads accessible offline table cells only after the lazy table and its d
       (item) => item.textContent === "Осциллограф",
     );
     expect(cell).toBeDefined();
+    expect(offline.body.textContent).not.toContain("Мультиметр");
+    const table = cell!.closest<HTMLElement>(".board-sql-table")!;
+    expect(table.style.getPropertyValue("--table-surface")).toBe("#172033");
+    expect(table.style.getPropertyValue("--table-row-font-size")).toBe("20px");
+    expect(table.style.getPropertyValue("--table-header-font-size")).toBe(
+      "22px",
+    );
+    expect(offline.querySelector(".slide-table-trigger")).toBeNull();
     expect(cell!.closest('[inert],[hidden],[aria-hidden="true"]')).toBeNull();
     expect(
       offline.querySelector('main [role="columnheader"]')?.textContent,

@@ -472,22 +472,6 @@ svg {
   color: var(--muted);
   border-bottom: 1px solid var(--border-subtle);
 }
-.column-grip {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  user-select: none;
-}
-.column-grip span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.column-grip[draggable="true"] { cursor: grab; }
-.column-grip[draggable="true"]:active { cursor: grabbing; }
 .column-heading .icon-button { width: 23px; height: 21px; }
 .column-body { flex: 1; min-height: 0; min-width: 0; position: relative; }
 .secondary-sql-host, .docked-chat-host { height: 100%; min-width: 0; }
@@ -1010,7 +994,7 @@ svg {
 .query-tab.active > button[role="tab"] {
   color: var(--text);
 }
-.query-tab > button[role="tab"] > span {
+.query-tab > button[role="tab"] > span:not(.agent-work-indicator) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2520,7 +2504,6 @@ kbd {
 .workspace-tabs .query-tab { height: calc(100% - 6px); }
 .workspace-tabs .sql-tab-host { display: contents; }
 .column-heading { height: 36px; }
-.column-grip { flex: none; }
 .column-create-document { flex: none; margin-inline-end: auto; }
 .workspace-tabs > .pane-tab { flex-shrink: 0; }
 .workspace-tabs .pane-tab > button[role="tab"] { padding-inline: 8px; }

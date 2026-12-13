@@ -1,6 +1,5 @@
-import { useId } from "react";
-import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import { CaretDown, Check } from "@phosphor-icons/react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
+import { Minus, Plus } from "@phosphor-icons/react";
 import { CHART_METRIC_LIMIT } from "../../shared/chart-appearance";
 import "./chart-y-column-picker.css";
 
@@ -8,89 +7,148 @@ type Props = {
   columns: readonly { id: string; name: string }[];
   value: readonly string[];
   onChange: (value: string[]) => void;
-  label?: string;
   disabled?: boolean;
 };
+
+// Keep keyboard focus in the axis when an add or remove button disappears.
+export function focusMetricAxis(button: HTMLButtonElement | null) {
+  button
+    ?.closest("details")
+    ?.querySelector("summary")
+    ?.focus({ preventScroll: true });
+}
 
 export function ChartYColumnPicker({
   columns,
   value,
   onChange,
-  label = "Столбцы Y",
   disabled = false,
 }: Props) {
-  const descriptionId = useId();
-  const namesById = new Map(columns.map(({ id, name }) => [id, name]));
-  const selectedIds = new Set(value);
-  const selectedNames = value.map((id) => namesById.get(id) ?? id);
-  const summary =
-    selectedNames[0] ??
-    (columns.length ? "Выбрать столбцы" : "Нет числовых столбцов");
-  const description = selectedNames.length ? selectedNames.join(", ") : summary;
+  const panelId = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const options = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const selected = new Set(value);
+  const available = columns.filter(({ id }) => !selected.has(id));
+  const canAdd = available.length > 0 && value.length < CHART_METRIC_LIMIT;
+  const searchable = columns.length > 6;
+  const term = searchable ? query.trim().toLocaleLowerCase() : "";
+  const visible = term
+    ? available.filter(({ name }) => name.toLocaleLowerCase().includes(term))
+    : available;
 
+  function close() {
+    setOpen(false);
+    setQuery("");
+  }
+  useLayoutEffect(() => {
+    if (!open) return;
+    if (!canAdd || disabled) {
+      close();
+      return;
+    }
+    (search.current ?? options.current?.querySelector("button"))?.focus();
+  }, [open, value.length, canAdd, disabled]);
+
+  function add(id: string) {
+    if (disabled || !canAdd || selected.has(id)) return;
+    setQuery("");
+    if (available.length === 1 || value.length + 1 === CHART_METRIC_LIMIT) {
+      focusMetricAxis(trigger.current);
+      close();
+    }
+    onChange([...value, id]);
+  }
+
+  if (!columns.length) return <span>Нет числовых столбцов</span>;
+  if (!canAdd) return null;
+  const Icon = open ? Minus : Plus;
   return (
-    <DropdownMenu.Root modal={false}>
-      <DropdownMenu.Trigger
-        className="select-trigger board-y-column-trigger nodrag nopan"
-        aria-label={label}
-        aria-describedby={descriptionId}
-        title={description}
-        data-placeholder={!selectedNames.length || undefined}
-        disabled={disabled || !columns.length}
+    <div
+      className="chart-metric-picker"
+      data-escape-scope={open || undefined}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) close();
+      }}
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing) return;
+        const target = event.target as HTMLElement;
+        if (open && event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          close();
+          trigger.current?.focus();
+        } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!open) setOpen(true);
+          else if (event.key === "ArrowDown") {
+            if (target === trigger.current && search.current)
+              search.current.focus();
+            else if (target === trigger.current || target === search.current)
+              options.current?.querySelector("button")?.focus();
+            else (target.nextElementSibling as HTMLElement | null)?.focus();
+          } else if (target === search.current) trigger.current?.focus();
+          else if (target !== trigger.current) {
+            (
+              (target.previousElementSibling as HTMLElement | null) ??
+              search.current ??
+              trigger.current
+            )?.focus();
+          }
+        }
+      }}
+    >
+      <button
+        type="button"
+        ref={trigger}
+        className="chart-metric-add"
+        aria-label="Добавить метрику"
+        aria-expanded={open}
+        aria-controls={open ? panelId : undefined}
+        disabled={disabled}
+        onClick={() => (open ? close() : setOpen(true))}
       >
-        <span className="board-y-column-summary">{summary}</span>
-        {selectedNames.length > 1 && (
-          <span className="board-y-column-count" aria-hidden="true">
-            +{selectedNames.length - 1}
-          </span>
-        )}
-        <CaretDown className="select-chevron" size={13} aria-hidden="true" />
-      </DropdownMenu.Trigger>
-      <span id={descriptionId} hidden>
-        {description}
-      </span>
-      <DropdownMenu.Portal>
-        <DropdownMenu.Content
-          className="menu-surface board-y-column-menu nodrag nopan nowheel nokey"
-          align="start"
-          sideOffset={6}
-          collisionPadding={8}
-          hideWhenDetached
-          onKeyDown={(event) => event.stopPropagation()}
-          onKeyUp={(event) => event.stopPropagation()}
-        >
-          {columns.map(({ id, name }) => {
-            const checked = selectedIds.has(id);
-            return (
-              <DropdownMenu.CheckboxItem
+        <Icon size={15} aria-hidden="true" />
+        Добавить метрику
+      </button>
+      {open && (
+        <div className="chart-metric-choices" id={panelId}>
+          {searchable && (
+            <input
+              ref={search}
+              type="search"
+              aria-label="Найти метрику"
+              placeholder="Найти метрику…"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  if (visible.length) add(visible[0].id);
+                }
+              }}
+            />
+          )}
+          <div className="chart-metric-options" ref={options}>
+            {visible.map(({ id, name }) => (
+              <button
+                type="button"
                 key={id}
-                className="menu-item board-y-column-option"
-                checked={checked}
-                disabled={
-                  disabled || (!checked && value.length >= CHART_METRIC_LIMIT)
-                }
-                textValue={name}
                 title={name}
-                onSelect={(event) => event.preventDefault()}
-                onCheckedChange={(nextChecked) =>
-                  onChange(
-                    nextChecked
-                      ? [...value, id]
-                      : value.filter((key) => key !== id),
-                  )
-                }
+                aria-label={`Добавить · ${name}`}
+                onClick={() => add(id)}
               >
-                <span className="board-y-column-check" aria-hidden="true">
-                  <DropdownMenu.ItemIndicator asChild>
-                    <Check size={11} weight="bold" />
-                  </DropdownMenu.ItemIndicator>
-                </span>
-                <span className="board-y-column-summary">{name}</span>
-              </DropdownMenu.CheckboxItem>
-            );
-          })}
-        </DropdownMenu.Content>
-      </DropdownMenu.Portal>
-    </DropdownMenu.Root>
+                <span>{name}</span>
+                <Plus size={14} aria-hidden="true" />
+              </button>
+            ))}
+            {!visible.length && <p role="status">Метрики не найдены</p>}
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

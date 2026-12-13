@@ -2,6 +2,8 @@
 import { createGrid, type GridOptions } from "ag-grid-community";
 import { afterEach, expect, it, vi } from "vitest";
 import { boardTableGridOptions } from "../src/client/board/board-table-grid";
+import { observeTableColumnWidths } from "../src/client/board/board-table-column-sizing";
+import { SqlTableHeader } from "../src/client/board/SqlTableHeader";
 import {
   measureBoardTableContent,
   measureBoardTableFit,
@@ -138,6 +140,62 @@ it("uses the preferred widths of flexible columns and skips hidden columns", () 
   expect(measureBoardTableContent(article)?.width).toBe(372);
   api.setColumnWidths([{ key: "a", newWidth: 280 }], true, "uiColumnResized");
   expect(measureBoardTableContent(article)?.width).toBe(492);
+});
+
+it("uses the whole formatted page for automatic widths and the card resize limit", async () => {
+  vi.stubGlobal("CanvasRenderingContext2D", class {});
+  dispose.push(() => vi.unstubAllGlobals());
+  const measureText = vi.fn((text: string) => ({ width: text.length * 10 }));
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+    measureText,
+  } as unknown as CanvasRenderingContext2D);
+  const { article, grid, api } = renderGrid({
+    defaultColDef: { minWidth: 60, maxWidth: 800, width: 160, flex: 1 },
+    columnDefs: [
+      {
+        field: "a",
+        headerName: "Код",
+        headerComponent: SqlTableHeader,
+        headerComponentParams: {
+          definition: { id: "a", name: "Код" },
+          editable: false,
+        },
+      },
+      {
+        field: "b",
+        headerName: "Цена",
+        valueFormatter: ({ value }) => value + " руб.",
+      },
+      { colId: "fixed", width: 100, flex: 0 },
+      { colId: "hidden", headerName: "Д".repeat(90), hide: true },
+    ],
+    rowData: Array.from({ length: 70 }, (_, i) => ({
+      a: "1",
+      b: i === 69 ? "2".repeat(30) : "3",
+    })),
+  });
+  expect(api.getRenderedNodes().length).toBeLessThan(70);
+  const viewport = vi
+    .spyOn(api, "getHorizontalPixelRange")
+    .mockReturnValue({ left: 0, right: 360 });
+  dispose.unshift(observeTableColumnWidths(grid, api));
+  const flex = () =>
+    api.getDisplayedCenterColumns().map((column) => column.getFlex() || 0);
+  await vi.waitFor(() => expect(flex()).toEqual([60, 200, 0]));
+  // 60 for the short code + 370 for the formatted value + fixed width + chrome.
+  expect(measureBoardTableContent(article)?.width).toBe(532);
+  measureText.mockClear();
+  viewport.mockReturnValue({ left: 0, right: 460 });
+  api.dispatchEvent({
+    type: "columnResized",
+    source: "flex",
+    finished: true,
+    column: null,
+    columns: [],
+  });
+  await vi.waitFor(() => expect(flex()).toEqual([60, 300, 0]));
+  expect(measureText).not.toHaveBeenCalled();
+  expect(api.getColumn("fixed")?.getActualWidth()).toBe(100);
 });
 
 it("provides an empty-state row for a loaded table and skips pending data", () => {

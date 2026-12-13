@@ -1,0 +1,127 @@
+.board-workspace .slide-table-trigger:not(.select-trigger) {
+  position: absolute;
+  z-index: 8;
+  bottom: calc(100% + 8px);
+  right: 0;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  box-shadow: 0 2px 6px #0002;
+  font: 500 12px/1.35 var(--font-sans);
+  pointer-events: auto;
+  transform-origin: bottom right;
+}
+.board-workspace .slide-table-trigger[data-below] {
+  bottom: auto;
+  top: calc(100% + 8px);
+  transform-origin: top right;
+}
+.board-workspace .slide-table-trigger[data-warning] {
+  color: var(--warning, #efc079);
+}
+.board-workspace .slide-table-trigger:not(.select-trigger):hover:enabled {
+  background: var(--surface-raised);
+}
+.slide-table-menu {
+  width: 292px;
+  max-height: var(--radix-dropdown-menu-content-available-height);
+  overflow: auto;
+}
+.slide-table-menu p {
+  margin: 0 10px 6px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+.slide-table-menu form,
+.slide-table-menu form label {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.slide-table-menu form {
+  padding: 4px 8px;
+  justify-content: space-between;
+}
+.slide-table-menu input,
+.slide-table-menu button {
+  background: var(--control-bg);
+  color: inherit;
+  font: inherit;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 5px 7px;
+}
+.slide-table-menu form input {
+  width: 54px;
+}
+.slide-table-menu button:enabled {
+  cursor: pointer;
+  color: var(--accent);
+}
+.slide-table-menu button:disabled {
+  opacity: 0.5;
+}
+.slide-table-page {
+  position: absolute;
+  inset-inline: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  font: 500 16px/1.2 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+}
+.board-workspace .slide-table-page button:not(.select-trigger) {
+  color: inherit;
+  pointer-events: auto;
+  min-width: 38px;
+}
+.board-workspace .presentation-artifact .board-sql-table .sql-table-column-name,
+.presentation-artifact .board-sql-table .sql-table-column-name,
+.presentation-artifact .board-sql-table .sql-table-column-header::before,
+.presentation-artifact .table-view .table-header-sort {
+  font-weight: 600;
+}
+.presentation-artifact .table-view .table-cell-text > svg {
+  vertical-align: middle;
+}
+.presentation-artifact .table-view tfoot small {
+  font: 500 0.8em/1.3 var(--font-table, var(--font-sans));
+}
+.presentation-artifact
+  .board-sql-table[data-table-filled-rows]
+  .ag-row-odd:not(.ag-row-pinned) {
+  --ag-cell-text-color: var(--slide-alt-color);
+  --slide-check: var(--slide-alt-check);
+}
+.presentation-artifact
+  .table-view[data-table-filled-rows]
+  .table-view-row[data-alternate] {
+  color: var(--slide-alt-color);
+}
+.presentation-artifact:not(.board-artifact-selected)
+  :is(.ag-grid-viewport, .board-table-scroll) {
+  scrollbar-width: none;
+}
+.presentation-artifact .board-sql-table .ag-checkbox-cell {
+  --ag-checkbox-size: clamp(14px, var(--table-row-font-size), 32px);
+  --ag-checkbox-checked-background-color: var(--ag-cell-text-color);
+  --ag-checkbox-checked-border-color: var(--ag-cell-text-color);
+  --ag-checkbox-checked-shape-color: var(--slide-check);
+  --ag-checkbox-unchecked-background-color: transparent;
+  --ag-checkbox-unchecked-border-color: currentColor;
+  --ag-disabled-opacity: 1;
+}
+.presentation-artifact
+  .board-sql-table
+  .ag-checkbox-cell
+  .ag-checkbox-input-wrapper {
+  opacity: 1;
+}
+.presentation-artifact .table-view .table-cell-frozen {
+  background-color: var(--table-cell-background, var(--table-surface));
+}

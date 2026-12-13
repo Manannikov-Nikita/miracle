@@ -44,6 +44,10 @@ const readDirectory = sharedRead(() => Promise.all([
 const covered = (event: number | undefined, snapshot: number | undefined) =>
   event !== undefined && snapshot !== undefined && event <= snapshot;
 
+export function turnEnded(error: unknown) {
+  return error instanceof Error && "code" in error && error.code === "AGENT_TURN_ENDED";
+}
+
 function latestMessage(current: AgentMessage, incoming: AgentMessage) {
   const before = current.details?.walkthrough?.revision;
   const after = incoming.details?.walkthrough?.revision;
@@ -108,6 +112,7 @@ export function useAgentChat(initialChatId?: string) {
     [activeTurns, setActiveTurns] = useState<AgentTurn[]>([]);
   const active = activeTurns.find(turn => turn.chatId === selected) ?? null;
   const [error, setError] = useState(""),
+    [connectionError, setConnectionError] = useState(""),
     [loading, setLoading] = useState(true),
     [busy, setBusy] = useState(false);
   const [unread, setUnread] = useState(false),
@@ -356,11 +361,25 @@ export function useAgentChat(initialChatId?: string) {
       if (transcriptRead.current === read) transcriptRead.current = null;
     }
   }, [receiveChat]);
+  // Refreshing just the directory won't retry a failed transcript read when
+  // the selection is unchanged. Newly listed chats load via the effect below.
+  const reconnect = useCallback(async () => {
+    const id = selectedRef.current;
+    const listed = chatsRef.current.some(chat => chat.id === id);
+    setConnectionError("");
+    try {
+      await refresh();
+      if (listed && chatsRef.current.some(chat => chat.id === id))
+        await loadConversation(id);
+    } catch (e) {
+      setConnectionError((e as Error).message);
+    }
+  }, [refresh, loadConversation]);
   useEffect(() => {
     mounted.current = true;
     startupRead.current = refresh();
     void startupRead.current
-      .catch((e) => setError(e.message))
+      .catch((e) => setConnectionError(e.message))
       .finally(() => setLoading(false));
     return () => {
       mounted.current = false;
@@ -370,18 +389,16 @@ export function useAgentChat(initialChatId?: string) {
   useEffect(() => {
     setConversation(null);
     if (!selected || selectedInHistory)
-      void loadConversation(selected).catch((e) => setError(e.message));
+      void loadConversation(selected).catch((e) => setConnectionError(e.message));
   }, [selected, selectedInHistory, loadConversation]);
   useEffect(() => {
     if (!project) return;
-    const reconnect = project.onReconnect(firstConnection => {
+    const unsubscribeReconnect = project.onReconnect(firstConnection => {
       if (firstConnection && startupRead.current) {
-        void startupRead.current.catch(() => { if (mounted.current) return refresh(); }).catch(e => setError(e.message));
+        void startupRead.current.catch(() => { if (mounted.current) return reconnect(); });
         return;
       }
-      void refresh()
-        .then(() => loadConversation(selectedRef.current))
-        .catch((e) => setError(e.message));
+      void reconnect();
     });
     const unsubscribe = project.subscribe((event) => {
       if (event.type === "agent.context.updated") {
@@ -439,16 +456,16 @@ export function useAgentChat(initialChatId?: string) {
       if (event.type === "chat.updated") {
         const chat = event.data as AgentChat;
         if (chat?.id && chat.profileId) receiveChat(chat, event.id);
-        else void refresh().catch(e => setError(e.message));
+        else void refresh().catch(e => setConnectionError(e.message));
       }
       if (event.type === "profiles.changed")
-        void refreshProfiles().catch(e => setError(e.message));
+        void refreshProfiles().catch(e => setConnectionError(e.message));
     });
     return () => {
-      reconnect();
+      unsubscribeReconnect();
       unsubscribe();
     };
-  }, [project, refresh, loadConversation, receiveChat, receiveMessage, refreshProfiles]);
+  }, [project, refresh, reconnect, receiveChat, receiveMessage, refreshProfiles]);
   const action = async (fn: () => Promise<void>, interaction = false) => {
     const setPending = interaction ? setInteractionBusy : setBusy;
     setPending(true);
@@ -569,7 +586,16 @@ export function useAgentChat(initialChatId?: string) {
           method: "POST",
           body: json({ content, context, clientRequestId, images }),
         },
-      );
+      ).catch((error) => {
+        // Only a definitive rejection frees the next explicit send to start a
+        // new turn. A lost response must retry the exact original request.
+        if (turnId && turnEnded(error)) {
+          sendRequests.current.delete(clientRequestId);
+          terminalTurns.current.add(turnId);
+          setActiveTurns(current => current.filter(item => item.id !== turnId));
+        }
+        throw error;
+      });
       if (
         ["running", "waiting"].includes(turn.status) &&
         !terminalTurns.current.has(turn.id)
@@ -580,7 +606,7 @@ export function useAgentChat(initialChatId?: string) {
           : [...current, turn]);
       }
       sendRequests.current.delete(clientRequestId);
-      await loadConversation(chatId).catch((e) => setError(e.message));
+      await loadConversation(chatId).catch((e) => setConnectionError(e.message));
     });
   return {
     profiles,
@@ -629,7 +655,9 @@ export function useAgentChat(initialChatId?: string) {
     conversation: conversation?.chat.id === selected ? conversation : null,
     active,
     activeTurns,
-    error,
+    error: connectionError || error,
+    connectionError,
+    reconnect,
     setError,
     loading,
     busy,

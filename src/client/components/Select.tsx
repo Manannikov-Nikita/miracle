@@ -5,6 +5,7 @@ import { CaretDown, CaretUp, Check } from "@phosphor-icons/react";
 interface SelectOption {
   value: string;
   label: string;
+  content?: ReactNode;
   icon?: ReactNode;
   fontFamily?: string;
   disabled?: boolean;
@@ -23,6 +24,7 @@ interface SelectProps {
   "aria-label"?: string;
   className?: string;
   side?: SelectPrimitive.SelectContentProps["side"];
+  align?: SelectPrimitive.SelectContentProps["align"];
 }
 
 export function Select({
@@ -38,6 +40,7 @@ export function Select({
   "aria-label": ariaLabel,
   className = "",
   side = "bottom",
+  align,
 }: SelectProps) {
   const [localValue, setLocalValue] = useState(
     defaultValue ?? options.find((option) => !option.disabled)?.value ?? "",
@@ -79,6 +82,7 @@ export function Select({
             className="select-content menu-surface nodrag nopan nowheel nokey"
             position="popper"
             side={side}
+            align={align}
             sideOffset={6}
             collisionPadding={8}
             onKeyDown={(event) => event.stopPropagation()}
@@ -102,7 +106,7 @@ export function Select({
                   </SelectPrimitive.ItemIndicator>
                   {option.icon}
                   <SelectPrimitive.ItemText>
-                    {option.label}
+                    {option.content ?? option.label}
                   </SelectPrimitive.ItemText>
                 </SelectPrimitive.Item>
               ))}

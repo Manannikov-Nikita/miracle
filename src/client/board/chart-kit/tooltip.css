@@ -85,6 +85,11 @@
   font-weight: 600;
   text-align: right;
 }
+.chart-tooltip-swatch + .chart-tooltip-value {
+  flex-shrink: 1;
+  max-width: none;
+  margin-inline-start: 0;
+}
 
 .chart-tooltip[data-compact] {
   display: flex;

@@ -20,7 +20,9 @@ import { SkeletonMarks } from "../ChartSkeleton";
 import { pointAppearance } from "./point-appearance";
 import { useChartPaint } from "./mark-paint";
 import { styledPathRuns } from "./styled-path";
+import { trendKpi } from "./trend-kpi";
 import "./compact-plots.css";
+import "./trend-kpi.css";
 
 interface Selection {
   key: string;
@@ -31,6 +33,8 @@ interface Selection {
 const TrendRow = memo(function TrendRow({
   item,
   spec,
+  columns,
+  headerHeight,
   color,
   label,
   width,
@@ -45,6 +49,8 @@ const TrendRow = memo(function TrendRow({
 }: {
   item: ChartSeriesItem;
   spec: ChartPlotProps["spec"];
+  columns: ChartPlotProps["columns"];
+  headerHeight: number;
   color: string;
   label: string;
   width: number;
@@ -64,6 +70,10 @@ const TrendRow = memo(function TrendRow({
   const rowColors = useMemo(() => [color], [color]);
   const paint = useChartPaint(rowItems, rowColors);
   const tooltipId = useId();
+  const kpi = useMemo(
+    () => (spec.kpi?.enabled ? trendKpi(item, spec, columns) : undefined),
+    [item, spec, columns],
+  );
   const pointerInspection = useRef(false);
   const last = item.data.length - 1;
   const active =
@@ -83,8 +93,7 @@ const TrendRow = memo(function TrendRow({
     active ?? -1,
     color,
   );
-  const valueText = (index: number) =>
-    metricText(item, index, spec.numberFormat);
+  const valueText = (index: number) => metricText(item, index, spec);
   const choose = (index: number) => {
     const pointer = pointerInspection.current;
     setSelection((prev) =>
@@ -168,13 +177,38 @@ const TrendRow = memo(function TrendRow({
   return (
     <div
       className="trend-row"
-      style={{ height }}
+      style={{ height: height + headerHeight }}
       data-active={active !== null || undefined}
       data-pointer={pointerMotion || undefined}
     >
+      {kpi && (
+        <div
+          className="trend-kpi"
+          data-narrow={width < 380 || undefined}
+          style={{ height: headerHeight }}
+          title={[item.name, kpi.period, kpi.value, kpi.change, kpi.note]
+            .filter(Boolean)
+            .join(" · ")}
+        >
+          <div className="trend-kpi-name">
+            <i aria-hidden="true" style={{ backgroundColor: color }} />
+            <span>{item.name}</span>
+          </div>
+          <strong className="trend-kpi-value">{kpi.value}</strong>
+          <div className="trend-kpi-detail">
+            {kpi.change && (
+              <span className="trend-kpi-change" data-tone={kpi.tone}>
+                {kpi.change}
+              </span>
+            )}
+            {kpi.note && <span>{kpi.note}</span>}
+          </div>
+          <div className="trend-kpi-period">{kpi.period}</div>
+        </div>
+      )}
       <svg
         width="100%"
-        height="100%"
+        height={height}
         viewBox={`0 0 ${width} ${height}`}
         role="img"
         tabIndex={0}
@@ -256,7 +290,7 @@ const TrendRow = memo(function TrendRow({
           {active === null &&
             points.map((p, index) => {
               if (
-                index === last ||
+                (!kpi && index === last) ||
                 !Number.isFinite(p.y) ||
                 !(
                   item.pointStyles?.[index]?.showLabel ??
@@ -331,7 +365,8 @@ const TrendRow = memo(function TrendRow({
           </g>
         )}
       </svg>
-      {active === null &&
+      {!kpi &&
+        active === null &&
         last >= 0 &&
         item.data[last][1] !== null &&
         (item.pointStyles?.[last]?.showLabel ??
@@ -352,7 +387,7 @@ const TrendRow = memo(function TrendRow({
             rows={[
               {
                 key: rowKey,
-                name: item.name,
+                name: item.caption ?? item.name,
                 value: valueText(active),
                 color: ink,
                 active: true,
@@ -368,6 +403,7 @@ const TrendRow = memo(function TrendRow({
 export default function TrendPlot({
   spec,
   series,
+  columns,
   colors,
   label,
   presentationBackground,
@@ -380,8 +416,9 @@ export default function TrendPlot({
   useEffect(() => {
     if (loading) setSelection(null);
   }, [loading]);
+  const headerHeight = spec.kpi?.enabled ? (width < 380 ? 92 : 72) : 0;
   const rowHeight = Math.max(
-    30,
+    headerHeight + 30,
     Math.floor(height / Math.max(1, series.length)) - 4,
   );
   return (
@@ -437,16 +474,18 @@ export default function TrendPlot({
                 rowKey={key}
                 item={item}
                 spec={spec}
+                columns={columns}
+                headerHeight={headerHeight}
                 color={colors[index]}
                 label={label}
                 width={width}
-                height={rowHeight}
+                height={rowHeight - headerHeight}
                 activeIndex={selected ? selection.index : null}
                 pointerMotion={selected && selection.pointer}
                 setSelection={setSelection}
                 tooltipHost={overlay.current}
                 viewportHeight={height}
-                offset={selected ? offset : 0}
+                offset={selected ? offset + headerHeight : 0}
               />
             );
           })}

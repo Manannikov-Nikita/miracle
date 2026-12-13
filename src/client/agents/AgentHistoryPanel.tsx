@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import {
   ArrowSquareOut,
   ChatCircle,
+  ClockCounterClockwise,
   Columns,
   MagnifyingGlass,
   Plus,
@@ -18,6 +19,7 @@ const formatDate = new Intl.DateTimeFormat("ru", {
 
 export default function AgentHistoryPanel({
   catalog,
+  recentlyClosed = [],
   selected,
   onOpen,
   onNew,
@@ -26,6 +28,7 @@ export default function AgentHistoryPanel({
   onRetry,
 }: {
   catalog: AgentCatalog;
+  recentlyClosed?: string[];
   selected?: string;
   onOpen: (chatId: string, beside: boolean) => void;
   onNew: (beside: boolean) => void;
@@ -35,9 +38,18 @@ export default function AgentHistoryPanel({
 }) {
   const [query, setQuery] = useState("");
   const filter = query.trim().toLocaleLowerCase();
-  const matches = catalog.chats.filter((chat) =>
-    (chat.title + " " + chat.provider).toLocaleLowerCase().includes(filter),
+  const recent = filter
+    ? []
+    : recentlyClosed.flatMap((id) => {
+        const chat = catalog.chats.find((item) => item.id === id);
+        return chat ? [chat] : [];
+      });
+  const history = catalog.chats.filter(
+    (chat) =>
+      !recent.includes(chat) &&
+      (chat.title + " " + chat.provider).toLocaleLowerCase().includes(filter),
   );
+  const matches = [...recent, ...history];
   const running = new Map(
     catalog.activeTurns.map((turn) => [turn.chatId, turn.status]),
   );
@@ -89,9 +101,6 @@ export default function AgentHistoryPanel({
         </IconButton>
       </div>
       <div className="explorer-body">
-        <div className="explorer-section-label">
-          История чатов<span>{matches.length}</span>
-        </div>
         {catalog.loading ? (
           <div className="explorer-loading">
             <Spinner />
@@ -108,7 +117,9 @@ export default function AgentHistoryPanel({
               : "Здесь появятся чаты после первого сообщения."}
           </p>
         ) : (
-          matches.map((chat) => {
+          matches.map((chat, index) => {
+            const closed = index < recent.length;
+            const Icon = closed ? ClockCounterClockwise : ChatCircle;
             const status = running.get(chat.id);
             const date = Date.parse(chat.updatedAt);
             const detail =
@@ -120,36 +131,50 @@ export default function AgentHistoryPanel({
                     ? formatDate.format(date)
                     : "";
             return (
-              <div className="chat-history-row" key={chat.id}>
-                <button
-                  type="button"
-                  title={chat.title}
-                  aria-current={selected === chat.id || undefined}
-                  onClick={() => onOpen(chat.id, false)}
-                >
-                  <ChatCircle size={16} aria-hidden />
-                  <span>
-                    <strong>{chat.title || "Новый чат"}</strong>
-                    <small>
-                      {chat.provider === "codex" ? "Codex" : "Claude"}
-                      {detail && (
-                        <span
-                          className={status ? "chat-history-status" : undefined}
-                        >
-                          {" "}
-                          · {detail}
-                        </span>
-                      )}
-                    </small>
-                  </span>
-                </button>
-                <IconButton
-                  label={`Открыть рядом: ${chat.title}`}
-                  onClick={() => onOpen(chat.id, true)}
-                >
-                  <Columns size={15} />
-                </IconButton>
-              </div>
+              <Fragment key={chat.id}>
+                {(index === 0 || index === recent.length) && (
+                  <div className="explorer-section-label">
+                    {closed
+                      ? "Недавно закрытые"
+                      : filter
+                        ? "Результаты поиска"
+                        : "История чатов"}
+                    <span>{closed ? recent.length : history.length}</span>
+                  </div>
+                )}
+                <div className="chat-history-row">
+                  <button
+                    type="button"
+                    title={chat.title}
+                    aria-current={selected === chat.id || undefined}
+                    onClick={() => onOpen(chat.id, false)}
+                  >
+                    <Icon size={16} aria-hidden />
+                    <span>
+                      <strong>{chat.title || "Новый чат"}</strong>
+                      <small>
+                        {chat.provider === "codex" ? "Codex" : "Claude"}
+                        {detail && (
+                          <span
+                            className={
+                              status ? "chat-history-status" : undefined
+                            }
+                          >
+                            {" "}
+                            · {detail}
+                          </span>
+                        )}
+                      </small>
+                    </span>
+                  </button>
+                  <IconButton
+                    label={`Открыть рядом: ${chat.title}`}
+                    onClick={() => onOpen(chat.id, true)}
+                  >
+                    <Columns size={15} />
+                  </IconButton>
+                </div>
+              </Fragment>
             );
           })
         )}

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { createGrid, type ColDef, type GridApi } from "ag-grid-community";
 import type {
   TableSpec,
@@ -13,14 +13,11 @@ import {
 } from "./board-table-grid";
 import { SqlTableHeader, type SqlTableHeaderOptions } from "./SqlTableHeader";
 import { registerBoardTableGrid } from "./table-content-size";
+import { observeTableColumnWidths } from "./board-table-column-sizing";
 import { tableHeaderHeight, tableRowHeight } from "./table-appearance";
 import { cellText, isNumericColumn } from "./model";
-import {
-  formatTableCell,
-  formatTableSummary,
-  summaryNames,
-  tableGridCellStyle,
-} from "./tableModel";
+import { tableCellDisplay, tableSummaryDisplay } from "./table-cell-display";
+import { summaryNames, tableGridCellStyle } from "./tableModel";
 import "./sql-table.css";
 
 /** Render prepared snapshot rows, including pivots and values outside DuckDB's range. */
@@ -63,6 +60,7 @@ export default function SnapshotTableGrid({
           width: options.width ?? 160,
           minWidth: tableColumnWidths.snapshot.min,
           maxWidth: tableColumnWidths.snapshot.max,
+          autoHeaderHeight: true,
           flex: options.width === undefined ? 1 : 0,
           pinned: index < (spec.frozenColumns ?? 0) ? "left" : null,
           wrapText: spec.wrap,
@@ -70,9 +68,9 @@ export default function SnapshotTableGrid({
           valueGetter: (p) => p.data?.[index] ?? null,
           valueFormatter: ({ value, node }) => {
             if (!node?.rowPinned)
-              return formatTableCell(value, column, options).text;
+              return tableCellDisplay(value, column).text;
             if (!Object.hasOwn(data.summaries, column.id)) return "";
-            return `${summaryNames[options.summary ?? "none"]} ${formatTableSummary(value, column)}`.trim();
+            return `${summaryNames[options.summary ?? "none"]} ${tableSummaryDisplay(value, column)}`.trim();
           },
           cellStyle: ({ value, node }) =>
             tableGridCellStyle(
@@ -128,6 +126,10 @@ export default function SnapshotTableGrid({
         : [],
     });
   }, [columns, rows, data.summaries, headerHeight, rowHeight]);
+  useEffect(() => {
+    if (host.current && grid.current)
+      return observeTableColumnWidths(host.current, grid.current);
+  }, [columns, rows, data.summaries, spec.appearance]);
   return (
     <div
       className="sql-table-grid"

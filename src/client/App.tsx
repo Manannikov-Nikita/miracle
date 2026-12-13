@@ -67,7 +67,6 @@ import { useJupyterFileTabs } from "./jupyter/JupyterFileTabs";
 import type { JupyterFileTarget, JupyterNotebookRename } from "../shared/jupyter";
 import WorkspaceRail, { type RailSection } from "./components/WorkspaceRail";
 import WorkspaceColumn, {
-  columnDragType,
   documentChoices,
   paneTabDragType,
   type NewDocumentKind,
@@ -1574,12 +1573,6 @@ export default function App() {
       if (file) void dropCatalogFile(file, { pane, edge });
       return;
     }
-    if (data.types.includes(columnDragType)) {
-      const source = data.getData(columnDragType);
-      if (source !== pane && visiblePanes.some((item) => item === source))
-        swapColumns();
-      return;
-    }
     if (data.types.includes(paneTabDragType)) {
       const source = PANE_ORDER.find(
         (item) => item === data.getData(paneTabDragType),
@@ -2035,6 +2028,7 @@ export default function App() {
               {explorer === "agents" ? (
                 <AgentHistoryPanel
                   catalog={agents.catalog}
+                  recentlyClosed={agents.layout.recentlyClosed}
                   onNewWindow={newChatWindow}
                   selected={agents.current?.chatId}
                   onNew={beside => {
