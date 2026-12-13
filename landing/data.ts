@@ -22,6 +22,8 @@ export const months = [
   "Ноя",
   "Дек",
 ];
+// Monthly counts in the standard stand, January–June 2025, rooms = 2.
+export const twoRoomSales = [113, 114, 99, 114, 125, 119] as const;
 export const series = [
   [
     268, 274, 282, 296, 285, 302, 308, 296, 304, 327, 320, 333, 345, 336, 342,

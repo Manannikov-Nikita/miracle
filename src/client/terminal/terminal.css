@@ -17,6 +17,10 @@
 .project-terminal-viewport .xterm {
   height: 100%;
 }
+/* xterm fits whole rows, leaving part of the viewport exposed below them. */
+.project-terminal-viewport .xterm .xterm-viewport {
+  background-color: var(--bg);
+}
 .project-terminal-status {
   display: flex;
   align-items: center;

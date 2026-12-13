@@ -41,7 +41,9 @@ const state = () =>
 async function render(
   value: AgentChatState,
   onSend = vi.fn(async () => {}),
-  options: Partial<Pick<ComposerProps, "draft" | "images">> = {},
+  options: Partial<
+    Pick<ComposerProps, "draft" | "images" | "onDraftChange">
+  > = {},
 ) {
   await act(async () =>
     root.render(
@@ -59,7 +61,27 @@ async function render(
   );
   return onSend;
 }
-it("uses the send arrow for steering text and switches to stop after the draft is cleared", async () => {
+it("appends a suggestion to the draft without submitting it", async () => {
+  const onDraftChange = vi.fn();
+  const send = await render(state(), undefined, {
+    draft: "Проверь отчёт",
+    onDraftChange,
+  });
+  const suggestion = host.querySelector<HTMLButtonElement>(".agent-suggestions button")!;
+  await act(async () => suggestion.click());
+  expect(onDraftChange).toHaveBeenCalledWith("Проверь отчёт\n" + suggestion.textContent);
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("offers profile setup before suggesting tasks for an untrusted profile", async () => {
+  const value = state();
+  value.profiles[0] = { ...value.profiles[0], trusted: false };
+  await render(value);
+  expect(host.querySelector(".agent-suggestions")).toBeNull();
+  expect(host.querySelector(".agent-setup-button")?.textContent).toContain("Открыть настройки");
+});
+
+it("keeps stop separate from the send arrow while typing and clearing a steer", async () => {
   const value = state();
   value.active = {
     id: "turn",
@@ -69,6 +91,7 @@ it("uses the send arrow for steering text and switches to stop after the draft i
     createdAt: "now",
   };
   const send = await render(value);
+  expect(host.querySelector(".agent-composer-status")).toBeNull();
   await act(async () =>
     host.querySelector("textarea")!.dispatchEvent(
       new KeyboardEvent("keydown", {
@@ -83,21 +106,73 @@ it("uses the send arrow for steering text and switches to stop after the draft i
   expect(
     host.querySelector('button[aria-label="Направить агента"]'),
   ).not.toBeNull();
-  expect(host.querySelector('button[aria-label="Остановить"]')).toBeNull();
-  expect(host.querySelectorAll(".agent-send")).toHaveLength(1);
-  expect(host.querySelector(".agent-send")?.textContent).not.toContain("Steer");
-  await render(value, send, { draft: "" });
   const stop = host.querySelector<HTMLButtonElement>(
     'form button[aria-label="Остановить"]',
-  );
-  expect(stop).not.toBeNull();
-  expect(
-    host.querySelector('button[aria-label="Направить агента"]'),
-  ).toBeNull();
-  expect(host.querySelectorAll(".agent-send")).toHaveLength(1);
-  await act(async () => stop!.click());
+  )!;
+  const arrow = host.querySelector<HTMLButtonElement>(".agent-send")!;
+  expect(stop.type).toBe("button");
+  expect(arrow.type).toBe("submit");
+  await render(value, send, { draft: "" });
+  expect(host.querySelector(".agent-composer-status")).toBeNull();
+  expect(host.querySelector(".agent-send")).toBe(arrow);
+  expect(arrow.disabled).toBe(true);
+  await act(async () => stop.click());
   expect(value.stop).toHaveBeenCalledOnce();
 });
+
+it.each(["success", "failure"])(
+  "keeps the draft and blocks repeated stops and sends until cancellation settles (%s)",
+  async (outcome) => {
+    const pending = Promise.withResolvers<void>();
+    const value = state();
+    value.active = {
+      id: "turn",
+      chatId: "chat",
+      status: "running",
+      context: {},
+      createdAt: "now",
+    };
+    value.stop = vi.fn(() => pending.promise);
+    const onDraftChange = vi.fn();
+    const send = await render(value, undefined, { onDraftChange });
+    const stop = host.querySelector<HTMLButtonElement>(".agent-stop")!;
+    const arrow = host.querySelector<HTMLButtonElement>(".agent-send")!;
+    const enter = (metaKey: boolean) =>
+      act(async () => {
+        host.querySelector("textarea")!.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Enter",
+            ctrlKey: !metaKey,
+            metaKey,
+            bubbles: true,
+          }),
+        );
+      });
+    await act(async () => stop.click());
+    expect(stop.getAttribute("aria-busy")).toBe("true");
+    expect(stop.disabled).toBe(true);
+    expect(arrow.disabled).toBe(true);
+    await act(async () => stop.click());
+    await enter(false);
+    await enter(true);
+    expect(value.stop).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
+    expect(onDraftChange).not.toHaveBeenCalled();
+    if (outcome === "success") {
+      await render({ ...value, active: null }, send, { onDraftChange });
+      expect(arrow.disabled).toBe(true);
+      await act(async () => pending.resolve());
+      expect(host.querySelector(".agent-stop")).toBeNull();
+    } else {
+      await act(async () => pending.reject(new Error("Не удалось остановить")));
+      expect(stop.disabled).toBe(false);
+    }
+    expect(arrow.disabled).toBe(false);
+    expect(onDraftChange).not.toHaveBeenCalled();
+    await enter(true);
+    expect(send).toHaveBeenCalledOnce();
+  },
+);
 it("does not scroll the transcript when only tool events arrive", async () => {
   const value = state();
   await render(value);
@@ -246,7 +321,12 @@ it("cannot steer a turn belonging to another chat", async () => {
       .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
   );
   expect(send).not.toHaveBeenCalled();
-  expect(host.textContent).toContain("Задача выполняется в другом чате");
+  const status = host.querySelector(".agent-composer-status")!;
+  expect(status.textContent).toContain("Задача выполняется в другом чате");
+  const open = status.querySelector("button")!;
+  expect(open.textContent).toBe("Открыть");
+  await act(async () => open.click());
+  expect(value.setSelected).toHaveBeenCalledWith("other");
   expect(host.querySelector('button[aria-label="Остановить"]')).toBeNull();
   expect(
     host.querySelector('button[aria-label="Направить агента"]'),
@@ -264,16 +344,19 @@ it("keeps stopping available while a steer is awaiting delivery", async () => {
     createdAt: "now",
   };
   value.busy = true;
-  await render(
-    value,
-    vi.fn(async () => {}),
-    { draft: "" },
+  const send = await render(value);
+  expect(host.querySelector(".agent-composer-status")?.textContent).toContain(
+    "Нужно ваше разрешение",
   );
   const stop = host.querySelector<HTMLButtonElement>(
     'button[aria-label="Остановить"]',
   )!;
   expect(stop.disabled).toBe(false);
+  expect(host.querySelector<HTMLButtonElement>(".agent-send")!.disabled).toBe(
+    true,
+  );
   await act(async () => stop.click());
+  expect(send).not.toHaveBeenCalled();
   expect(value.stop).toHaveBeenCalledOnce();
 });
 
@@ -349,7 +432,10 @@ it("keeps images-only steering on the send arrow", async () => {
     '[aria-label="Направить агента"]',
   )!;
   expect(button.disabled).toBe(false);
-  expect(host.querySelector('[aria-label="Остановить"]')).toBeNull();
+  expect(
+    host.querySelector<HTMLButtonElement>('[aria-label="Остановить"]')!
+      .disabled,
+  ).toBe(false);
   await act(async () => button.click());
   expect(send).toHaveBeenCalledOnce();
   expect(value.stop).not.toHaveBeenCalled();

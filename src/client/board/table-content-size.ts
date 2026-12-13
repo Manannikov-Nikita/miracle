@@ -1,4 +1,5 @@
 import type { GridApi, IRowNode } from "ag-grid-community";
+import { preferredColumnWidth } from "./board-table-column-sizing";
 
 export const boardTableGridDimensions = { headerHeight: 36, rowHeight: 30 } as const;
 
@@ -196,7 +197,8 @@ export function measureHtmlTableContent(article: HTMLElement, natural = false): 
   }
   return {
     height: Math.ceil(height),
-    width: table.offsetWidth + article.offsetWidth - viewport.clientWidth,
+    width: (Number(table.dataset.tablePreferredWidth) || table.offsetWidth) +
+      article.offsetWidth - viewport.clientWidth,
   };
 }
 
@@ -216,11 +218,13 @@ export function measureBoardTableContent(
   if (!columns.length) return;
   let minimumWidth = 0;
   let preferredWidth = 0;
+  let defaultWidth = 0;
   for (const column of columns) {
     const actualWidth = column.getActualWidth();
     if (column.getFlex() && !column.isPinned()) {
       const minimum = column.getMinWidth();
-      const preferred = column.getColDef().width ?? minimum;
+      const preferred = preferredColumnWidth(column);
+      defaultWidth += column.getColDef().width ?? minimum;
       minimumWidth += minimum;
       preferredWidth += Math.min(
         column.getMaxWidth(),
@@ -229,6 +233,7 @@ export function measureBoardTableContent(
     } else {
       minimumWidth += actualWidth;
       preferredWidth += actualWidth;
+      defaultWidth += actualWidth;
     }
   }
 
@@ -277,7 +282,8 @@ export function measureBoardTableContent(
   if (horizontalOverflow) height += scrollbar;
   return {
     width: Math.ceil(
-      preferredWidth + chromeWidth + (height > targetHeight ? scrollbar : 0),
+      Math.max(defaultWidth, preferredWidth) + chromeWidth +
+        (height > targetHeight ? scrollbar : 0),
     ),
     height: Math.ceil(height),
   };
@@ -346,4 +352,20 @@ export function measureBoardTableFit(
       });
     });
   });
+}
+
+/** Geometry in unscaled slide pixels. Use the actual, possibly multi-line
+ * heading and pinned totals. Wrapped AG rows can be taller than the theme. */
+export function slideGridMetrics(host: HTMLElement, rowHeight: number, wrap: boolean) {
+  const api = grids.get(host);
+  if (!api || api.isDestroyed()) return;
+  const header = gridPartHeight(host, ".ag-header", api.getSizesForCurrentTheme().headerHeight + 1);
+  const summary = gridPartHeight(host, ".ag-grid-pinned-bottom-rows",
+    api.getPinnedBottomRowCount() * rowHeight);
+  const widths = api.getAllDisplayedColumns().reduce((sum, col) => sum + col.getActualWidth(), 0);
+  const heights = wrap ? Array.from({ length: api.getDisplayedRowCount() }, (_, i) => {
+    const row = api.getDisplayedRowAtIndex(i);
+    return row ? naturalRowHeight(row, rowHeight) : rowHeight;
+  }) : undefined;
+  return { header, summary, heights, row: rowHeight, tooWide: widths > host.clientWidth + 1 };
 }

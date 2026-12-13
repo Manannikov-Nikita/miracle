@@ -51,6 +51,7 @@ const nodeData = artifact.extend({
   image: settings.optional(),
   shape: settings.optional(),
   table: settings.optional(),
+  slideTable: settings.optional(),
   visualTable: settings.optional(),
   source: settings.optional(),
   resultSetId: uuid.optional(),

@@ -1,3 +1,4 @@
+import { chartSeriesStyle } from "../../shared/chart-appearance";
 import { isDateColumn, isNumericColumn } from "../../shared/column-types";
 import { dateValue } from "../../shared/date-values";
 import { decimal } from "../../shared/tableModel";
@@ -112,8 +113,8 @@ export function applyChartMarkRules(
       return { seriesKey, style, matches };
     });
   for (const item of series) {
-    const base = item.colorKey ? spec.seriesStyles?.[item.colorKey] : undefined;
-    if (base && Object.keys(base).length) item.seriesStyle = base;
+    const base = chartSeriesStyle(spec, item);
+    if (base) item.seriesStyle = base;
     const selected = rules?.filter(
       (rule) => !rule.seriesKey || rule.seriesKey === item.colorKey,
     );

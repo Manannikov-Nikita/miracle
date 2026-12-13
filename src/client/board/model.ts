@@ -26,6 +26,7 @@ import {
   chartSeriesColorKey,
   HISTOGRAM_BIN_LIMIT,
   CHART_POINT_LIMIT,
+  metricAxis,
   supportsChartStacking,
 } from "../../shared/chart-appearance";
 
@@ -97,30 +98,41 @@ export function chartNumber(value: Cell, column: Column): number | null {
 }
 export function defaultChart(columns: Column[]): ChartSpec {
   const numeric = columns.filter(isNumericColumn);
+  const identifier = (column: Column) => /(?:^|_)id$/i.test(column.name);
   const category =
-    !numeric.length &&
-    columns.find(
-      (column) =>
-        /^(?:(?:Nullable|LowCardinality)\(\s*)*(?:String|FixedString|Enum\d*|VARCHAR|CHAR|TEXT)\b/i.test(
-          column.type,
-        ) && !/(?:^|_)id$/i.test(column.name),
-    );
+    (numeric.length
+      ? columns.find((c) => !isNumericColumn(c) && !identifier(c))
+      : columns.find(
+          (column) =>
+            /^(?:(?:Nullable|LowCardinality)\(\s*)*(?:String|FixedString|Enum\d*|VARCHAR|CHAR|TEXT)\b/i.test(
+              column.type,
+            ) && !identifier(column),
+        )) ??
+    columns.find((c) => !isNumericColumn(c)) ??
+    columns.find(identifier) ??
+    columns[0];
+  const metrics = numeric.filter((c) => c.id !== category?.id);
+  const metric = metrics.find((c) => !identifier(c)) ?? metrics[0];
   return {
-    kind: "bar",
-    x: (category || columns[0])?.id ?? "",
-    y: numeric.slice(0, 1).map((c) => c.id),
+    kind: numeric.length && !metric ? "histogram" : "bar",
+    x: category?.id ?? "",
+    y: metric ? [metric.id] : [],
     ...(!numeric.length && columns.length > 0 && { countRows: true }),
     legend: true,
     numberFormat: "compact",
     sort: "none",
+    surface: { mode: "auto", padding: 8, radius: 8 },
   };
 }
 export interface ChartPointDisplay {
   x: string;
   value: string;
+  /** Optional inspection text when the plotted value is a share. */
+  tooltip?: string;
   color?: string;
 }
 export interface ChartSeriesItem {
+  summedDuplicates?: boolean;
   seriesStyle?: ChartMarkStyle;
   /** Only matching marks have an entry, with series defaults already merged. */
   pointStyles?: (ChartMarkStyle | undefined)[];
@@ -130,6 +142,8 @@ export interface ChartSeriesItem {
   /** Shared interval edges for all frequency series; data[i] is [lower, count]. */
   histogramBins?: HistogramBin[];
   name: string;
+  /** Short legend and tooltip text. An empty string leaves only the value. */
+  caption?: string;
   data: [string | number | null, number | null][];
   displayData?: ChartPointDisplay[];
   categoryLabels?: Record<string, string>;
@@ -137,13 +151,49 @@ export interface ChartSeriesItem {
 export type ChartCellFormatter = (
   value: Cell,
   column: Column,
-  role: "category" | "metric" | "series",
+  role: "category" | "metric" | "series" | "scatterX",
 ) => { text: string; color?: string };
 
 interface StackedBarPoint {
   index: number;
   // Undefined denotes a single source row; a repeated group can still be all NULL.
   sum?: ReturnType<typeof decimal>;
+}
+
+/** Repeated observations remain individually inspectable except in summed bars. */
+export function chartDuplicateWarning(
+  series: ChartSeriesItem[],
+  spec: ChartSpec,
+): string | undefined {
+  if (spec.kind === "bar" && spec.stacked && spec.series) {
+    if (series.some((item) => item.summedDuplicates))
+      return spec.stackMode === "percent"
+        ? "Строки одной категории и группы суммируются перед расчётом долей."
+        : "В одной категории и группе есть несколько строк. В сегменте показана их сумма.";
+    return;
+  }
+  if (
+    spec.kind !== "bar" &&
+    spec.kind !== "line" &&
+    spec.kind !== "area" &&
+    spec.kind !== "composed"
+  )
+    return;
+  for (const item of series) {
+    const seen = new Set<string>();
+    for (const [category] of item.data) {
+      const key = String(category);
+      if (seen.has(key)) {
+        const name = item.categoryLabels?.[key] ?? key;
+        const label = name.length > 40 ? name.slice(0, 39) + "…" : name;
+        const action = spec.series
+          ? "Измените разбивку или сгруппируйте строки в SQL."
+          : "Добавьте разбивку или сгруппируйте строки в SQL.";
+        return `В категории «${label}» несколько значений одной серии. Они могут перекрываться. ${action}`;
+      }
+      seen.add(key);
+    }
+  }
 }
 
 function hasCategoryKeyCollisions(rows: Cell[][], index: number) {
@@ -236,11 +286,34 @@ function histogramSeries(
       metricId: spec.x,
       colorKey: chartSeriesColorKey(spec.x, spec.series, group),
       name,
+      caption: spec.series ? name || "Без значения" : "",
       histogramBins: bins,
       data,
     });
   }
   return result;
+}
+
+// Count configured metrics once, before splitting rows into groups or hiding
+// series in the legend. Keep the full name for the inspector and axis labels.
+function seriesNames(spec: ChartSpec) {
+  const counts = { left: 0, right: 0 };
+  for (const id of new Set(spec.y)) counts[metricAxis(spec, id)]++;
+  return (metric: Column, group: string) => {
+    const side = metricAxis(spec, metric.id);
+    const name = group ? `${metric.name} · ${group}` : metric.name;
+    if (counts[side] > 1) return { name };
+    if (!spec.series) {
+      const axis = side === "left" ? "Левая ось" : "Правая ось";
+      return { name, caption: counts.left && counts.right ? axis : "" };
+    }
+    const label = group.trim() ? group : "Без значения";
+    if (counts.left === 1 && counts.right === 1) {
+      const suffix = side === "left" ? "слева" : "справа";
+      return { name, caption: `${label} · ${suffix}` };
+    }
+    return { name, caption: label };
+  };
 }
 
 export function chartSeries(
@@ -348,6 +421,7 @@ export function chartSeries(
   const seenCategories = new Map<string, Set<string | number | null>>();
   const xCategories = new Set<string>();
   const metricIndexes = stackedBar ? [...new Set(ys)] : ys;
+  const names = seriesNames(spec);
   for (const row of rows) {
     const rawX = row[xi];
     if (rawX !== null && !["string", "number", "boolean"].includes(typeof rawX))
@@ -363,7 +437,7 @@ export function chartSeries(
     const displayX = formatCell?.(
       rawX,
       columns[xi],
-      spec.kind === "scatter" ? "metric" : "category",
+      spec.kind === "scatter" ? "scatterX" : "category",
     ).text;
     if (categoryLabels) categoryLabels[String(x)] = displayX ?? rawLabel;
     if (needsSharedCategories) xCategories.add(String(x));
@@ -400,7 +474,7 @@ export function chartSeries(
         series = {
           metricId: columns[yi].id,
           colorKey: chartSeriesColorKey(columns[yi].id, spec.series, rawGroup),
-          name: `${columns[yi].name}${group ? ` · ${group}` : ""}`,
+          ...names(columns[yi], group),
           data: [],
           ...(categoryLabels ? { categoryLabels } : {}),
           ...(formatCell ? { displayData: [] } : {}),
@@ -412,6 +486,7 @@ export function chartSeries(
       const previous = points?.get(x);
       const value = chartNumber(row[yi], columns[yi]);
       if (previous) {
+        series.summedDuplicates = true;
         const point = series.data[previous.index];
         if (source && sourceColumns.length > 1) {
           let common = source.get(point)!;

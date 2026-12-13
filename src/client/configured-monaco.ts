@@ -4,6 +4,7 @@ import { clickhouseSqlConfiguration, clickhouseSqlLanguage, clickhouseSqlLanguag
 import { colorScheme, monacoTheme, readAppearance, subscribeAppearance } from "./appearance";
 import { completionColorRoles, completionColors } from "./editor-completion-theme";
 import { readCodeFont, subscribeFonts } from "./font-preferences";
+import { conf as sqlConfiguration, language as sqlLanguage } from "monaco-editor/languages/definitions/sql/sql.js";
 import "monaco-editor/languages/definitions/sql/register.js";
 import "monaco-editor/editor/contrib/suggest/browser/suggestController.js";
 import "monaco-editor/editor/contrib/snippet/browser/snippetController2.js";
@@ -15,6 +16,14 @@ import EditorWorker from "monaco-editor/editor/editor.worker.js?worker";
   getWorker: () => new EditorWorker(),
 };
 loader.config({ monaco });
+// Use Miracle's string and operator colors for formulas. Monaco's built-in
+// .sql rules hard-code red strings and magenta functions on both backgrounds.
+monaco.languages.register({ id: "miracle-formula" });
+monaco.languages.setMonarchTokensProvider("miracle-formula", {
+  ...sqlLanguage,
+  tokenPostfix: ".formula",
+});
+monaco.languages.setLanguageConfiguration("miracle-formula", sqlConfiguration);
 monaco.languages.register({
   id: clickhouseSqlLanguageId,
   aliases: ["ClickHouse SQL"],
@@ -39,6 +48,7 @@ monaco.editor.defineTheme("miracle-dark", {
   inherit: true,
   rules: [
     { token: "keyword", foreground: "B9CBC1" },
+    { token: "predefined.formula", foreground: "A7C9F0" },
     { token: "string", foreground: "D1C49A" },
     { token: "number", foreground: "DDBB9D" },
     { token: "comment", foreground: "92969D", fontStyle: "italic" },
@@ -74,6 +84,7 @@ function applyEditorAppearance() {
       inherit: true,
       rules: [
         { token: "keyword", foreground: syntax("--syntax-keyword") },
+        { token: "predefined.formula", foreground: syntax("--syntax-type") },
         { token: "string", foreground: syntax("--syntax-string") },
         { token: "number", foreground: syntax("--syntax-number") },
         { token: "comment", foreground: syntax("--syntax-comment"), fontStyle: "italic" },

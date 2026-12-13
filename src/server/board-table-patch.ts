@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { slideTableSchema } from "../shared/board-schema.js";
 import {
   applyVisualTableLayout,
   resolveBoardSqlTable,
@@ -14,7 +15,11 @@ import {
   type TableColumnOptions,
   type TableSpec,
 } from "../shared/tableTypes.js";
-import type { BoardNodeData, ResultSet } from "../shared/types.js";
+import type {
+  BoardArtifactEdit,
+  BoardNodeData,
+  ResultSet,
+} from "../shared/types.js";
 import {
   canEditVisualTableCell,
   visualTableSpecSchema,
@@ -35,15 +40,21 @@ const scalar = z.union([
   z.null(),
 ]);
 const formula = z.string().max(limits.formulaLength);
+const columnType = z.enum(["number", "text", "boolean"]);
 const width = z
   .number()
   .int()
   .min(tableColumnWidths.visual.min)
   .max(tableColumnWidths.visual.max);
 const layout = tableSpecSchema.shape;
-const columnEdit = layout.columns.unwrap().valueType.strict().extend({
+const options = layout.columns.unwrap().valueType;
+const columnEdit = options.strict().extend({
   id: key,
-  width: width.optional(),
+  width: width.nullish(),
+  align: options.shape.align.nullable(),
+  decimals: options.shape.decimals.nullable(),
+  nullText: options.shape.nullText.nullable(),
+  type: columnType.optional(),
   formula: formula.nullish(),
 });
 const tablePatch = z.strictObject({
@@ -57,6 +68,11 @@ const tablePatch = z.strictObject({
       "Merge provided appearance fields. null resets all table appearance.",
     ),
   tableFillHeight: z.boolean().optional(),
+  slideTable: slideTableSchema
+    .nullish()
+    .describe(
+      "Replace slide-only surface and row range after sorting. null resets both.",
+    ),
   density: layout.density,
   wrap: layout.wrap,
   frozenColumns: layout.frozenColumns,
@@ -71,21 +87,22 @@ const tablePatch = z.strictObject({
     .max(limits.columns)
     .optional()
     .describe(
-      "Merge by existing source column id. Set formula:null to clear a formula.",
+      "Merge by column id. Only manual or computed columns accept type and formula. Use null to clear formula, width, align, decimals or nullText.",
     ),
   newColumns: z
     .array(
       z.strictObject({
         id: key,
         name: key,
-        type: z.enum(["number", "text", "boolean"]),
+        type: columnType,
         formula: formula.optional(),
         width: width.optional(),
       }),
     )
     .min(1)
     .max(limits.columns)
-    .optional(),
+    .optional()
+    .describe("Add empty columns or supply a formula returning their type."),
   appendRows: z
     .array(z.strictObject({ id: key, values: z.record(key, scalar) }))
     .min(1)
@@ -111,24 +128,38 @@ export const tablePatchInputSchema = toolInputSchema(tablePatch);
 const invalid = (message: string) =>
   problem(422, message, "BOARD_TABLE_INVALID");
 function updateGrid(grid: VisualTableSpec, args: Patch) {
-  const columns = [...grid.columns, ...(args.newColumns ?? [])];
-  const formulas = new Map(
-    args.columns
-      ?.filter((c) => c.formula !== undefined)
-      .map((c) => [c.id, c.formula]),
-  );
-  let next = visualTableSpecSchema.parse({
+  const updates = new Map<string, z.infer<typeof columnEdit>>();
+  for (const edit of args.columns ?? [])
+    updates.set(edit.id, { ...updates.get(edit.id), ...edit });
+  const columns: VisualTableSpec["columns"] = [
+    ...grid.columns,
+    ...(args.newColumns ?? []),
+  ];
+  const next: VisualTableSpec = {
     ...grid,
     columns: columns.map((column) => {
-      if (!formulas.has(column.id)) return column;
-      if ("sourceColumnId" in column && column.sourceColumnId)
-        throw invalid("Для формулы добавьте отдельный столбец.");
-      return { ...column, formula: formulas.get(column.id) ?? undefined };
+      const { type, formula } = updates.get(column.id) ?? {};
+      if (type === undefined && formula === undefined) return column;
+      if (column.sourceColumnId)
+        throw invalid(
+          "Для другого типа или формулы добавьте отдельный столбец.",
+        );
+      const updated = { ...column };
+      if (type !== undefined) {
+        updated.type = type;
+        if (
+          type !== "number" &&
+          (column.summary === "sum" || column.summary === "avg")
+        )
+          delete updated.summary;
+      }
+      if (formula !== undefined) updated.formula = formula ?? undefined;
+      return updated;
     }),
     ...(args.appendRows && {
       rows: [...(grid.rows ?? []), ...args.appendRows],
     }),
-  });
+  };
   if (args.cells) {
     const cellKey = (cell: { rowId: string; columnId: string }) =>
       JSON.stringify([cell.rowId, cell.columnId]);
@@ -139,9 +170,10 @@ function updateGrid(grid: VisualTableSpec, args: Patch) {
       if ("reset" in cell) edits.delete(cellKey(cell));
       else edits.set(cellKey(cell), cell);
     }
-    next = visualTableSpecSchema.parse({ ...next, edits: [...edits.values()] });
+    next.edits = [...edits.values()];
   }
-  return next;
+  // A type change can replace or reset incompatible overrides in the same patch.
+  return visualTableSpecSchema.parse(next);
 }
 
 function tableChanges(
@@ -158,7 +190,7 @@ function tableChanges(
     args.cells ||
     args.appendRows ||
     args.newColumns ||
-    args.columns?.some((c) => c.formula !== undefined),
+    args.columns?.some((c) => c.formula !== undefined || c.type !== undefined),
   );
   if (editRows && !grid) {
     if (data.view === "custom")
@@ -215,10 +247,19 @@ function tableChanges(
       Object.create(null),
       before.columns,
     );
-    for (const { id, formula: _formula, ...patch } of args.columns) {
+    for (const {
+      id,
+      formula: _formula,
+      type: _type,
+      ...patch
+    } of args.columns) {
       if (!source.some((c) => c.id === id))
         throw invalid("Укажите ID исходного столбца.");
-      columns[id] = { ...columns[id], ...patch };
+      columns[id] = Object.fromEntries(
+        Object.entries({ ...columns[id], ...patch }).filter(
+          ([, value]) => value !== null,
+        ),
+      );
     }
     after.columns = columns;
   }
@@ -260,30 +301,40 @@ export async function patchBoardTable(
   if (!node) throw problem(404, "Блок не найден.", "BOARD_ITEM_NOT_FOUND");
   if (node.data.kind !== "table" && node.data.kind !== "result")
     throw invalid("Выберите блок с таблицей или графиком.");
-  ops.store.work.check([{ kind: "board-node", boardId: id, id: nodeId }]);
-  const result =
-    node.data.kind === "result" && node.data.resultSetId
-      ? await services.result(node.data.resultSetId)
-      : undefined;
   const slide = node.slideId !== undefined;
-  const patch = tableChanges(node.data, result, args, slide);
-  // Check formulas and transformation conflicts before committing. Do not
-  // hold an SQLite write transaction across DuckDB or a result read.
-  const preview = await previewTableData(
-    services,
-    { ...node.data, ...patch },
-    {
-      id,
-      nodeId,
-      revision: baseRevision,
-      slide,
-      format: "rows",
-      offset: 0,
-      limit: 1,
-      columnOffset: 0,
-      columnLimit: 1,
-    },
-  );
+  if (!slide && args.slideTable !== undefined)
+    throw invalid("Подложка и диапазон строк доступны только в презентации.");
+  ops.store.work.check([{ kind: "board-node", boardId: id, id: nodeId }]);
+  const patch: BoardArtifactEdit = {};
+  if (args.slideTable !== undefined)
+    patch.slideTable = args.slideTable ?? undefined;
+  let rowCount: number | undefined;
+  // A slide-only edit leaves the sheet and its saved snapshot untouched.
+  if (Object.keys(changes).some((key) => key !== "slideTable")) {
+    const result =
+      node.data.kind === "result" && node.data.resultSetId
+        ? await services.result(node.data.resultSetId)
+        : undefined;
+    Object.assign(patch, tableChanges(node.data, result, args, slide));
+    // Check formulas and transformation conflicts before committing. Do not
+    // hold an SQLite write transaction across DuckDB or a result read.
+    const preview = await previewTableData(
+      services,
+      { ...node.data, ...patch },
+      {
+        id,
+        nodeId,
+        revision: baseRevision,
+        slide,
+        format: "rows",
+        offset: 0,
+        limit: 1,
+        columnOffset: 0,
+        columnLimit: 1,
+      },
+    );
+    if ("total" in preview) rowCount = preview.total;
+  }
   return ops.store.once(scope, mutationId, args, () => {
     if (ops.board(id).revision !== baseRevision) conflict();
     const saved = ops.patchBoard(id, {
@@ -295,7 +346,7 @@ export async function patchBoardTable(
       id,
       nodeId,
       revision: saved.revision,
-      rowCount: "total" in preview ? preview.total : undefined,
+      rowCount,
     };
   });
 }

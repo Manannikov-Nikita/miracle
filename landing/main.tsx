@@ -15,7 +15,7 @@ import "../src/client/styles.css";
 import "../src/client/agents/agents.css";
 import { Brand } from "../src/client/components/UI";
 import { Showcase } from "./Showcase";
-import { Changelog, currentRelease } from "./changelog";
+import { Changelog, currentRelease, releaseTopic } from "./changelog";
 import "./site.css";
 
 const Features = lazy(() => import("./Features"));
@@ -107,6 +107,7 @@ function Site() {
             <a href="#tour">Инструменты</a>
             <a href="#agents">Агенты</a>
             <a href="#features">Возможности</a>
+            <a href="#changelog">Что нового</a>
             <a href={docs + "usage.md"}>
               Документация <ArrowUpRight />
             </a>
@@ -121,7 +122,8 @@ function Site() {
       <main id="top">
         <header className="intro wrap">
           <a className="release" href="#changelog">
-            <span>{currentRelease}</span>Что нового в Miracle <ArrowRight />
+            <span>{currentRelease}</span>
+            {releaseTopic} <ArrowRight />
           </a>
           <h1>Аналитика с ИИ-агентами</h1>
           <p>
@@ -169,4 +171,6 @@ function Site() {
   );
 }
 
-createRoot(document.getElementById("landing")!).render(<Site />);
+const root = createRoot(document.getElementById("landing")!);
+root.render(<Site />);
+import.meta.hot?.dispose(() => root.unmount());

@@ -6,6 +6,12 @@ import type { BoardNode } from "../../shared/types";
 // always render the full chart.
 export const BoardChartOverviewContext = createContext(false);
 
+// Only the plot has the resolved series colors needed to choose an automatic
+// fill. On the board its parent paints that fill behind the captions as well.
+export const BoardChartFillContext = createContext<
+  ((fill: string | undefined) => void) | null
+>(null);
+
 export function isLargeChartBoard(nodes: readonly BoardNode[]) {
   let charts = 0;
   for (const { data } of nodes) {

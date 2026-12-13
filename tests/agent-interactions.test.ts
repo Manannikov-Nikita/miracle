@@ -562,6 +562,20 @@ it("routes Claude AskUserQuestion through a question callback rather than automa
     updatedInput: { ...original, answers: { "Which output?": "Table, Chart" } },
   });
 });
+it("joins streaming chunks but separates progress messages from the final reply", async () => {
+  await start();
+  emit({ type: "message", text: "Провер", messageStart: true });
+  emit({ type: "message", text: "яю." });
+  emit({ type: "message", text: "Сверяю.", messageStart: true });
+  emit({ type: "action", text: "read_board" });
+  emit({ type: "message", text: "Гото", messageStart: true });
+  emit({ type: "message", text: "во." });
+  const done = manager.active!.completion;
+  finish();
+  await done;
+  expect(store.conversation(chatId).messages.filter(m => m.role === "assistant")
+    .map(m => m.content)).toEqual(["Проверяю.", "Сверяю.", "Готово."]);
+});
 it("steers the existing process once and persists input in transcript order", async () => {
   const turn = await start();
   emit({ type: "message", text: "Before" });

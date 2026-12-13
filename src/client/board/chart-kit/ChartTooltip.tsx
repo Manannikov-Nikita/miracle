@@ -249,7 +249,7 @@ export default function ChartTooltip({
               aria-hidden="true"
               style={{ backgroundColor: row.color }}
             />
-            <span className="chart-tooltip-name">{row.name}</span>
+            {row.name && <span className="chart-tooltip-name">{row.name}</span>}
             <span className="chart-tooltip-value">{row.value}</span>
           </div>
         ))}

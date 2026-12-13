@@ -152,7 +152,7 @@ describe("editable table board contract", () => {
       { id: "slide-table", slideId: "slide" },
     );
     expect(slideTable.data.title).toBe("");
-    expect(slideTable.height).toBe(187);
+    expect(slideTable.height).toBe(232);
     expect(slideTable.position.y + slideTable.height / 2).toBe(300);
     expect(a.position.x + a.width! / 2).toBe(400);
     expect(a.position.y + a.height! / 2).toBe(300);

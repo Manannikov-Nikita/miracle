@@ -1127,6 +1127,11 @@ export class AgentManager {
       if (event.prompt)
         active.contextAccounting?.addPrompt({ instructions: event.prompt, project: "", conversation: "" });
     } else if (event.type === "message") {
+      // Separate native replies even when both arrive within one flush interval.
+      if (event.messageStart) {
+        this.flush(active);
+        active.assistant = undefined;
+      }
       active.contextDelivered = true;
       active.contextAccounting?.addMessage(event.text);
       active.buffer += event.text;

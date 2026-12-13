@@ -108,7 +108,7 @@ it("Claude delivers no-stop input after a queued root result and excludes child 
     message: { content: "Use a table" },
   });
   expect(f.events.filter((event) => event.type === "message")).toEqual([
-    { type: "message", text: "Steer received" },
+    { type: "message", text: "Steer received", messageStart: true },
   ]);
 });
 it.each(["codex", "claude"] as const)(
@@ -123,7 +123,7 @@ it.each(["codex", "claude"] as const)(
       ],
     );
     expect(f.events.filter((event) => event.type === "message")).toEqual([
-      { type: "message", text: "Parent complete" },
+      { type: "message", text: "Parent complete", messageStart: true },
     ]);
   },
 );
@@ -194,6 +194,6 @@ it("normalizes Codex subAgentActivity lifecycle by kind rather than item phase",
   ).toBe(true);
   expect(children[0].subagent.name).toContain("child");
   expect(f.events.filter((event) => event.type === "message")).toEqual([
-    { type: "message", text: "Parent complete" },
+    { type: "message", text: "Parent complete", messageStart: true },
   ]);
 });

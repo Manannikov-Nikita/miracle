@@ -104,6 +104,11 @@ export const presentationGuide = {
   surfaces: {
     background:
       "Use slide.background for an opaque base color. Set backgroundGradient to {endColor:'#27354a',angle:135} for a two-stop gradient; set it to null to restore a solid fill. Check text contrast at both ends.",
+    charts:
+      "Use data.chart.surface on native charts. Omitting it or choosing mode:'transparent' inherits the frame or slide. Use mode:'auto' for a contrast-aware light or dark fill, or mode:'solid' with a #RRGGBB color for a fixed background. Verify labels and individual marks, especially on gradients. Read the current chart with read_board_items and merge the surface into the complete chart before update_node. See chart_guide controls for units, numeric axes and KPI, and research for complete chart examples.",
+    chartSurface: { mode: "solid", color: "#172033", padding: 16, radius: 12 },
+    slideTable:
+      "For slide tables, surface mode defaults to auto. Use board_table_patch with slideTable:{surface:{mode:'solid',color:'#172033'},offset:0,limit:6} or mode:'transparent'. This replaces the entire slideTable object. A range selects displayed rows after filtering and sorting. Use consecutive ranges on additional slides for long tables. Default header and row sizes are 22 and 20 px. See table_guide section edit.",
     tables:
       "On boards and slides, style a table through data.table.appearance. Read the current table layout before patching it. Set headerFontFamily/rowFontFamily (sans, serif, mono, humanist, display), headerFontSize/rowFontSize (8–48 px) and headerAlign/rowAlign (left, center, right) independently. Explicit column alignment overrides rowAlign. Use headerBackground/headerColor for column headings and rowBackground/rowColor for body cells. Set striped:true to tint alternating rows automatically, or add alternateBackground for a specific stripe color. Colors use #RRGGBB. Set verticalLines and horizontalLines independently. Omit a color to inherit the theme. Set data.tableFillHeight:true to distribute extra node height across data rows, or false to fit short tables to their content.",
     frame:

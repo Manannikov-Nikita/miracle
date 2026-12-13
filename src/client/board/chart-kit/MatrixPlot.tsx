@@ -9,7 +9,7 @@ import {
   useState,
   type KeyboardEvent,
 } from "react";
-import { formatChartNumber } from "../chart-number";
+import { formatAxisNumber } from "../chart-number";
 import { plotLoadingSeries, type ChartPlotProps } from "./plot-types";
 import { SkeletonMarks } from "../ChartSkeleton";
 import { metricText, usePlotViewport } from "./compact-plot";
@@ -26,6 +26,7 @@ function shorten(value: string, pixels: number) {
 }
 
 export default function MatrixPlot({
+  columns,
   spec,
   series,
   colors,
@@ -127,7 +128,7 @@ export default function MatrixPlot({
             );
             const text =
               value !== undefined && (style?.showLabel ?? spec.showLabels)
-                ? metricText(item, cell.bin.index, spec.numberFormat)
+                ? metricText(item, cell.bin.index, spec)
                 : "";
             const showValue =
               text && yStep >= 19 && text.length * 7 < xStep - 4;
@@ -179,7 +180,7 @@ export default function MatrixPlot({
       min,
       series,
       spec.showLabels,
-      spec.numberFormat,
+      spec,
       xStep,
       yStep,
       presentationBackground,
@@ -418,14 +419,14 @@ export default function MatrixPlot({
       )}
       {hasScale && (
         <div className="matrix-scale" aria-label="Шкала интенсивности">
-          <span>{formatChartNumber(min!, spec.numberFormat)}</span>
+          <span>{formatAxisNumber(min!, spec, "left", columns)}</span>
           {min !== max && (
             <>
               <i
                 aria-hidden="true"
                 style={{ color: colors.length === 1 ? colors[0] : undefined }}
               />
-              <span>{formatChartNumber(max!, spec.numberFormat)}</span>
+              <span>{formatAxisNumber(max!, spec, "left", columns)}</span>
             </>
           )}
         </div>
@@ -447,8 +448,8 @@ export default function MatrixPlot({
           rows={[
             {
               key: item.colorKey ?? String(active.row),
-              name: item.name,
-              value: metricText(item, active.bin.index, spec.numberFormat),
+              name: item.caption ?? item.name,
+              value: metricText(item, active.bin.index, spec),
               color:
                 active.count === undefined
                   ? (item.seriesStyle?.color ?? colors[active.row])

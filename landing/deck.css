@@ -1,9 +1,9 @@
 .board-workspace.deck {
   --sidebar: 156px;
-  --header: 44px;
   --notes: 116px;
   --dock: 80px;
   --slide-bg: linear-gradient(112deg, #eef2fc 45%, #daeedf);
+  position: relative;
   display: grid;
   grid-template-columns: var(--sidebar) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) var(--notes);
@@ -11,10 +11,8 @@
 .board-workspace.room-deck {
   --slide-bg: linear-gradient(112deg, #121c31, #16213a);
 }
-.deck .presentation-slide-tools {
-  justify-content: space-around;
-  height: var(--header);
-  font-size: 16px;
+.deck .presentation-slide-thumbnail {
+  position: relative;
 }
 .deck .presentation-slide-list {
   gap: 10px;
@@ -31,7 +29,9 @@
   padding: 7px 10px;
   resize: none;
   color: var(--board-text);
-  font: 14px/1.45 "Inter Variable", sans-serif;
+  font:
+    14px/1.45 "Inter Variable",
+    sans-serif;
   height: 66px;
   max-height: none;
 }
@@ -39,34 +39,10 @@
   position: relative;
   display: grid;
   place-items: center;
-  padding: var(--header) 0 var(--dock);
+  padding-bottom: var(--dock);
 }
-.demo-deck .agent-hand {
+.deck > .agent-hand {
   z-index: 9;
-}
-.deck-tools {
-  position: absolute;
-  inset: 0 0 auto;
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  padding: 0 14px;
-  height: var(--header);
-  background: var(--board-bg);
-  border-bottom: 1px solid var(--border-subtle);
-  font-size: 13px;
-}
-.deck-play {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  margin-right: auto;
-  padding: 6px 9px;
-  border-radius: 6px;
-  color: var(--board-accent);
-}
-.deck-tools > svg:last-child {
-  margin-left: 10px;
 }
 .slide-miniature {
   width: 130px;
@@ -110,10 +86,9 @@
   position: relative;
   z-index: 8;
   /* Move from the editor's canvas center to the center of the whole pane. */
-  transform:
-    translate(
+  transform: translate(
       calc(var(--show) * var(--sidebar) / -2),
-      calc(var(--show) * (var(--notes) + var(--dock) - var(--header)) / 2)
+      calc(var(--show) * (var(--notes) + var(--dock)) / 2)
     )
     scale(calc(1 + var(--show) * (840 / 650 - 1)));
 }

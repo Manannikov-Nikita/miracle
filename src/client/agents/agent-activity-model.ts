@@ -193,12 +193,12 @@ function safeUrl(value: unknown): string | undefined {
 
 function resources(details: Data): ActivityResource[] {
   const found = new Map<string, ActivityResource>();
-  const add = (value: unknown, href?: unknown) => {
+  const add = (value: unknown, href?: unknown, resourceId?: unknown) => {
     const label = text(value, 160);
     if (!label || found.size >= 8) return;
     const url = href === undefined ? undefined : safeUrl(href);
     if (href !== undefined && !url) return;
-    const id = url || label;
+    const id = url || text(resourceId, 128) || label;
     found.set(id, { id, label, ...(url ? { href: url } : {}) });
   };
   const addUrl = (value: unknown) => {
@@ -207,7 +207,7 @@ function resources(details: Data): ActivityResource[] {
   };
   for (const value of list(details.resources)) {
     const item = record(value);
-    add(item.label, item.href);
+    add(item.label, item.href, item.id);
   }
   const input = record(details.input || details.arguments);
   for (const value of [input.file_path, input.path, details.path]) add(value);
@@ -218,7 +218,14 @@ function resources(details: Data): ActivityResource[] {
   // Only structured source URLs are promoted to links, never arbitrary output text.
   for (const value of [...list(details.sources), ...list(details.results)])
     addUrl(record(value).url);
-  return [...found.values()];
+  const entries = [...found.values()];
+  for (const resource of entries) {
+    if (resource.href) continue;
+    const group = entries.filter(other => !other.href && other.label === resource.label);
+    if (group.length > 1)
+      group.forEach((item, index) => { item.label += " (" + (index + 1) + ")"; });
+  }
+  return entries;
 }
 
 function describe(message: AgentMessage, details: Data, kind: ActivityKind) {
@@ -313,15 +320,85 @@ function stateOf(details: Data): AgentActivityItem["state"] {
   return "running";
 }
 
+interface ActivityGroup {
+  item: AgentActivityItem;
+  details: Data;
+  message: AgentMessage;
+  first: number;
+  last: number;
+}
+
+// Claude returns text only. Older Codex sessions also lack MCP response metadata.
+function hasMiracleDiagnostic(result: unknown) {
+  const body =
+    typeof result === "string"
+      ? result
+      : record(list(record(result).content)[0]).text;
+  if (typeof body !== "string" || body.length > 4096) return false;
+  try {
+    return typeof record(JSON.parse(body)).error === "string";
+  } catch {
+    return false;
+  }
+}
+
+function duplicateFailures(groups: ActivityGroup[]) {
+  const echoes = new Set<string>();
+  const failed = groups.filter(
+    (g) => g.item.state === "failed" && !g.details.worker,
+  );
+  const failures = new Map(
+    failed
+      .filter((g) => g.details.source === "miracle")
+      .map((g) => [g.item.id, g]),
+  );
+  if (!failures.size) return echoes;
+  const sameAction = (a: ActivityGroup, b: ActivityGroup) =>
+    a.message.turnId === b.message.turnId &&
+    toolName(a.message, a.details) === toolName(b.message, b.details);
+  const unlinked: ActivityGroup[] = [];
+  for (const group of failed) {
+    if (!nativeMiracle(group.message, group.details) || group.details.error)
+      continue;
+    const result = group.details.result;
+    const id = record(record(result)._meta)["miracle/activityId"];
+    if (typeof id !== "string") {
+      if (hasMiracleDiagnostic(result)) unlinked.push(group);
+      continue;
+    }
+    const failure = failures.get(`miracle:${id}`);
+    if (failure && sameAction(group, failure)) {
+      // Keep the CLI diagnostic accessible in the details of the linked action.
+      failure.item.events.push(...group.item.events);
+      echoes.add(group.item.id);
+      failures.delete(failure.item.id);
+    }
+  }
+  // Pair one enclosed server failure per legacy CLI call in completion order.
+  // Never merge raw arguments by timing alone.
+  for (const group of unlinked.sort((a, b) => a.last - b.last)) {
+    if (!failures.size) break;
+    for (const failure of failures.values()) {
+      if (
+        group.first < failure.first &&
+        failure.last < group.last &&
+        sameAction(group, failure)
+      ) {
+        echoes.add(group.item.id);
+        failures.delete(failure.item.id);
+        break;
+      }
+    }
+  }
+  return echoes;
+}
+
 export function activityItems(
   messages: AgentMessage[],
   turn?: AgentTurn,
 ): AgentActivityItem[] {
-  const groups = new Map<
-    string,
-    { item: AgentActivityItem; details: Data; message: AgentMessage }
-  >();
-  for (const message of messages) {
+  const groups = new Map<string, ActivityGroup>();
+  for (const [index, message] of messages.entries()) {
     if (message.role !== "action") continue;
     const details = message.details || {};
     const nativeId =
@@ -351,6 +428,8 @@ export function activityItems(
         },
         details: {},
         message,
+        first: index,
+        last: index,
       };
       groups.set(id, group);
     }
@@ -367,6 +446,7 @@ export function activityItems(
         : {}),
     };
     group.message = message;
+    group.last = index;
     group.item.events.push(message);
     group.item.kind = classify(message, group.details);
     Object.assign(
@@ -382,15 +462,16 @@ export function activityItems(
     )
       group.item.durationMs = group.details.durationMs;
   }
+  const actions = [...groups.values()];
   const authoritative = new Set(
-    [...groups.values()]
+    actions
       .filter((g) => g.details.source === "miracle")
       .map((g) => toolName(g.message, g.details)),
   );
-  return [...groups.values()]
+  const echoes = duplicateFailures(actions);
+  return actions
     .filter((group) => {
-      // Successful native MCP items describe transport of the same server-owned
-      // operation. Failed transport is retained: it may never reach the server.
+      if (echoes.has(group.item.id)) return false;
       return !(
         nativeMiracle(group.message, group.details) &&
         group.item.state === "completed" &&

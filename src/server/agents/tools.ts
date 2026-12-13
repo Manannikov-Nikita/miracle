@@ -529,23 +529,23 @@ export const miracleTools = [
     inputSchema: boardPatchInputSchema,
   },
   { ...tool("add_board_image","Import a project image into a board or slide by relative path, without embedding its bytes in context.",{},[],"write"),inputSchema:boardImageInputSchema },
-  { ...tool("board_table_patch","Change formulas, cells, column settings, filters and appearance without loading sheet rows. See table_guide section edit.",{},[],"destructive"),inputSchema:tablePatchInputSchema },
+  { ...tool("board_table_patch","Add empty or computed columns. Change types, formulas, cells, formatting, filters and appearance by ID. See table_guide section edit.",{},[],"destructive"),inputSchema:tablePatchInputSchema },
   { ...tool("copy_board_items","Copy exact cards into another board/slide, preserving SQL snapshots, formulas, links and chart styling without sending content. Read current scenes first. id is the destination.",{},[],"write"),inputSchema:copyBoardItemsInputSchema },
   { ...tool("preview_board_table","Preview saved table/chart rows after visual formulas, filters and transforms. Inspect column IDs and sourceSchema for data.table. Does not rerun SQL."),inputSchema:tablePreviewInputSchema },
   tool("table_guide","Native tables, formula references, filtering, headers, rows and formatting. Read one section.",tables.properties),
   tool(
     "presentation_guide",
-    "Slide layouts, canvas, grid, typography and board shapes/frames. List sections or read one.",
+    "Slide layouts, canvas, grid, typography and board shapes/frames. Read surfaces for backgrounds and chart contrast.",
     slideGuide.properties,
   ),
   tool(
     "chart_guide",
-    "Standard charts: binding, appearance, exact chart schema, examples and resizing. List sections or read one.",
+    "Native charts. Read controls for axes, units, 100% stacks, legends, series colors and backgrounds. See research for sparkline KPI and composed examples, schema for exact fields.",
     standardCharts.properties,
   ),
   tool(
     "custom_chart_guide",
-    "Custom chart contract, runtime, examples and diagnostics. List sections or read one.",
+    `Custom charts. Omit section for the index. Read one of ${Object.keys(customChartGuide).join(", ")} without limit. Use section 'all' for paged JSON.`,
     customCharts.properties,
   ),
   tool(
@@ -629,6 +629,7 @@ export async function callMiracleTool(
   active: ActiveAgent,
   name: string,
   input: unknown,
+  activityId = randomUUID(),
 ) {
   return manager.withToolCall(active, () =>
     manager.store.work.runAs(manager.workActor(active), async () => {
@@ -643,7 +644,7 @@ export async function callMiracleTool(
           ? name
           : "unknown_tool";
       const details = {
-        id: randomUUID(),
+        id: activityId,
         source: "miracle",
         tool,
         ...(active.worker

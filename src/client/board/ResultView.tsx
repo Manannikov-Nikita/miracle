@@ -14,23 +14,23 @@ import * as Tooltip from "@radix-ui/react-tooltip";
 import type { VisualTableSpec } from "../../shared/visual-table";
 import type {
   Cell,
-  ChartMetricStyle,
   ChartAxisSide,
-  ChartNumberFormat,
   ChartSpec,
   ResultSet,
   TableSpec,
 } from "../../shared/types";
 import {
-  axisNumberFormat,
   metricAxis,
-  composedMetricStyle,
   supportsChartStacking,
 } from "../../shared/chart-appearance";
 import { getResultRows } from "../api";
 import { Select } from "../components/Select";
 import { ErrorBox } from "../components/UI";
-import { isNumericColumn } from "./model";
+import { chartDuplicateWarning, isNumericColumn } from "./model";
+import { chartPercentWarning } from "./chart-number";
+import ChartAxisControls from "./ChartAxisControls";
+import { KpiFields, MetricRows } from "./ChartInspectorFields";
+import "./chart-inspector.css";
 import BoardChartPlot from "./BoardChartPlot";
 import ChartLoadFrame from "./ChartLoadFrame";
 import TableView from "./TableView";
@@ -40,18 +40,33 @@ import {
   visualTableLayout,
   visualTableResultColumns,
 } from "./board-sql-table";
-import ChartTypePicker from "./ChartTypePicker";
+import ChartTypePicker, { chartTypeName } from "./ChartTypePicker";
 import { ChartYColumnPicker } from "./ChartYColumnPicker";
 import HistogramBinCount from "./HistogramBinCount";
 import type { CustomChartSpec } from "../../shared/custom-charts";
 import CustomChart from "./CustomChart";
 import ChartColors from "./ChartColors";
 import LegendPositionPicker from "./LegendPositionPicker";
-import { normalizeChartSpec, tableChartSeries } from "./chartTableModel";
+import {
+  chartBindingError,
+  missingChartFields,
+  normalizeChartSpec,
+  tableChartSeries,
+} from "./chartTableModel";
 import { useChartTableData } from "./useChartTableData";
 import { createTableSpec, snapshotTableSpec } from "./tableModel";
 import BoardVisualTable from "./BoardVisualTable";
 export { BoardVisualTable };
+
+const plural = new Intl.PluralRules("ru-RU");
+function rowCount(count: number) {
+  const form = plural.select(count);
+  return (
+    count.toLocaleString("ru-RU") +
+    " " +
+    (form === "one" ? "строка" : form === "few" ? "строки" : "строк")
+  );
+}
 
 export function Chart({
   result,
@@ -59,6 +74,7 @@ export function Chart({
   table,
   visibleColumns,
   presentationBackground,
+  gradientEnd,
   waitingForMetadata,
   visualTable,
 }: {
@@ -67,6 +83,7 @@ export function Chart({
   table?: TableSpec;
   visibleColumns?: string[];
   presentationBackground?: string;
+  gradientEnd?: string;
   waitingForMetadata: boolean;
   visualTable?: VisualTableSpec;
 }) {
@@ -85,27 +102,66 @@ export function Chart({
     if (waitingForMetadata || !data?.rows.length || !data.columns.length)
       return null;
     try {
-      const spec = normalizeChartSpec(data.columns, savedSpec);
+      const binding = chartBindingError(
+        data.columns,
+        savedSpec,
+        visualTable?.columns ?? result?.columns,
+      );
+      if (binding) return { error: binding, binding };
+      const spec = savedSpec ?? normalizeChartSpec(data.columns);
+      if (!spec.countRows && spec.kind !== "histogram" && !spec.y.length)
+        return { emptyMetrics: true };
+      const series = tableChartSeries(data, spec);
+      const columnName = (id: string) =>
+        data.columns.find((c) => c.id === id)?.name ?? id;
+      const metrics = spec.countRows
+        ? "Количество строк"
+        : spec.y.map(columnName).join(", ");
+      const warning =
+        [
+          chartPercentWarning(spec, data.columns),
+          chartDuplicateWarning(series, spec),
+        ]
+          .filter(Boolean)
+          .join(" ") || undefined;
       return {
         plot: {
           spec,
           columns: data.columns,
-          series: tableChartSeries(data, spec),
+          series,
+          warning,
           presentationBackground,
-          label: `График: ${spec.kind}${spec.kind === "bar" && spec.orientation === "horizontal" ? ", горизонтальный" : ""}, ${data.rows.length} строк таблицы`,
+          gradientEnd,
+          label: [
+            chartTypeName(spec),
+            columnName(spec.x),
+            metrics,
+            spec.series && "разбивка по полю " + columnName(spec.series),
+            rowCount(data.rows.length),
+          ]
+            .filter(Boolean)
+            .join(" · "),
         },
       };
     } catch (cause) {
       return { error: cause instanceof Error ? cause.message : String(cause) };
     }
-  }, [data, savedSpec, presentationBackground, waitingForMetadata]);
+  }, [
+    data,
+    savedSpec,
+    result?.columns,
+    visualTable?.columns,
+    presentationBackground,
+    gradientEnd,
+    waitingForMetadata,
+  ]);
 
   const waitingForRows = waitingForMetadata || !data;
   const failure =
     !waitingForMetadata && (error || preparationError || prepared?.error);
   const lastPlot = useRef<
     | {
-        plot: ComponentProps<typeof BoardChartPlot>;
+        plot: ComponentProps<typeof BoardChartPlot> & { warning?: string };
         savedSpec?: ChartSpec;
       }
     | undefined
@@ -131,7 +187,8 @@ export function Chart({
         hint={
           error
             ? "Повторите загрузку сохранённого снимка."
-            : (preparationError ??
+            : (prepared?.binding ??
+              preparationError ??
               "Проверьте выбранные столбцы и тип графика в свойствах блока.")
         }
         actions={
@@ -175,23 +232,35 @@ export function Chart({
       }
     >
       {plot ? (
-        <BoardChartPlot {...plot} loading={waitingForRows} />
+        <>
+          {plot.warning && (
+            <div className="chart-data-warning" role="status">
+              {plot.warning}
+            </div>
+          )}
+          <BoardChartPlot {...plot} loading={waitingForRows} />
+        </>
       ) : !waitingForRows ? (
         <div className="board-loading">
           {!data?.columns.length
             ? "Для графика нужен хотя бы один видимый столбец."
-            : table?.filters?.length || visualTable?.filters?.length
-              ? "Нет строк, подходящих под фильтры."
-              : "В результате нет строк."}
+            : prepared?.emptyMetrics
+              ? "Добавьте метрику в разделе «Данные»."
+              : table?.filters?.length || visualTable?.filters?.length
+                ? "Нет строк, подходящих под фильтры."
+                : "В результате нет строк."}
         </div>
       ) : null}
     </ChartLoadFrame>
   );
 }
 type ChartSettingsProps = {
+  presentationBackground?: string;
+  gradientEnd?: string;
   result?: ResultSet;
   visualTable?: VisualTableSpec;
   spec: ChartSpec;
+  inferBindings?: boolean;
   table?: TableSpec;
   visibleColumns?: string[];
   onChange: (value: ChartSpec) => void;
@@ -221,10 +290,16 @@ export function ChartSettings(props: ChartSettingsProps) {
         : (props.result?.columns ?? []),
     [props.visualTable, props.result?.columns],
   );
+  const available = data?.columns ?? sourceColumns;
   const spec = useMemo(
-    () => normalizeChartSpec(data?.columns ?? sourceColumns, props.spec),
-    [data?.columns, sourceColumns, props.spec],
+    () =>
+      props.inferBindings && data
+        ? normalizeChartSpec(data.columns)
+        : props.spec,
+    [data, props.inferBindings, props.spec],
   );
+  const bindingError = chartBindingError(available, spec, sourceColumns);
+  const missing = missingChartFields(available, spec);
   const series = useMemo(() => {
     if (!data) return spec.kind === "histogram" ? [] : undefined;
     if (!transformed && spec.kind !== "histogram" && !spec.countRows)
@@ -264,28 +339,80 @@ export function ChartSettings(props: ChartSettingsProps) {
   // immutable full snapshot is still being read for grouped colors.
   if (!data && (transformed || spec.kind !== "histogram"))
     return <p role="status">Загрузка столбцов таблицы…</p>;
+  const layout = props.visualTable
+    ? visualTableLayout(
+        props.visualTable,
+        props.table,
+        props.result?.columns,
+        props.visibleColumns,
+      )
+    : (props.table ?? createTableSpec(sourceColumns, props.visibleColumns));
+  const canRestore =
+    props.onTableChange &&
+    missing.length > 0 &&
+    missing.every((id) => layout.columns?.[id]?.hidden);
+  const suggestion = bindingError
+    ? normalizeChartSpec(available, spec)
+    : undefined;
+  if (suggestion && JSON.stringify(suggestion.y) !== JSON.stringify(spec.y)) {
+    // Replacing a hidden metric must not turn a count into money or a percent.
+    delete suggestion.composedAxes;
+    delete suggestion.axisSettings;
+    delete suggestion.numberFormat;
+  }
+  const describe = (id: string) =>
+    available.find((c) => c.id === id)?.name ?? id;
   return (
-    <ChartSettingsFields
-      {...props}
-      result={{
-        id: props.result?.id,
-        columns: data?.columns ?? sourceColumns,
-      }}
-      spec={spec}
-      preparingSeries={!data}
-      preparedSeries={series}
-      table={
-        props.visualTable
-          ? visualTableLayout(
-              props.visualTable,
-              props.table,
-              props.result?.columns,
-              props.visibleColumns,
-            )
-          : (props.table ??
-            createTableSpec(sourceColumns, props.visibleColumns))
-      }
-    />
+    <>
+      {bindingError && (
+        <div role="alert" className="chart-binding-error">
+          {bindingError}
+          {canRestore && (
+            <button
+              type="button"
+              disabled={props.disabled}
+              onClick={() => {
+                const columns = { ...layout.columns };
+                for (const id of missing)
+                  columns[id] = { ...columns[id], hidden: false };
+                props.onTableChange?.({ ...layout, columns });
+              }}
+            >
+              Вернуть в таблицу
+            </button>
+          )}
+          {suggestion &&
+            (suggestion.countRows ||
+              suggestion.kind === "histogram" ||
+              suggestion.y.length > 0) &&
+            !chartBindingError(available, suggestion) && (
+              <button
+                type="button"
+                disabled={props.disabled}
+                onClick={() => props.onChange(suggestion)}
+              >
+                Выбрать {describe(suggestion.x)}
+                {suggestion.kind !== "histogram" && " → "}
+                {suggestion.countRows
+                  ? "Количество строк"
+                  : suggestion.y.map(describe).join(", ")}
+                {spec.series && !suggestion.series ? " · без разбивки" : ""}
+              </button>
+            )}
+        </div>
+      )}
+      <ChartSettingsFields
+        {...props}
+        result={{
+          id: props.result?.id,
+          columns: data?.columns ?? sourceColumns,
+        }}
+        spec={spec}
+        preparingSeries={!data}
+        preparedSeries={series}
+        table={layout}
+      />
+    </>
   );
 }
 function ChartAxisSection({
@@ -356,92 +483,9 @@ function ChartDataHint({ histogram }: { histogram: boolean }) {
   );
 }
 
-function ComposedMetricSettings({
-  selectedMetrics,
-  spec,
-  disabled,
-  onChange,
-}: {
-  selectedMetrics: ResultSet["columns"];
-  spec: ChartSpec;
-  disabled: boolean;
-  onChange: (patch: Partial<ChartSpec>) => void;
-}) {
-  const [activeMetric, setActiveMetric] = useState<string>();
-  const metric =
-    selectedMetrics.find((column) => column.id === activeMetric) ??
-    selectedMetrics[0];
-  if (!metric) return null;
-  return (
-    <>
-      {selectedMetrics.length > 1 && (
-        <label>
-          Метрика
-          <Select
-            aria-label="Метрика для оформления"
-            disabled={disabled}
-            value={metric.id}
-            onValueChange={setActiveMetric}
-            options={selectedMetrics.map((column) => ({
-              value: column.id,
-              label: column.name,
-            }))}
-          />
-        </label>
-      )}
-      <label>
-        Ось метрики
-        <Select
-          aria-label={`Ось метрики · ${metric.name}`}
-          disabled={disabled}
-          value={metricAxis(spec, metric.id)}
-          options={[
-            { value: "left", label: "Левая Y" },
-            { value: "right", label: "Правая Y" },
-          ]}
-          onValueChange={(side) =>
-            onChange({
-              metricAxes: Object.fromEntries(
-                spec.y.map((id) => [
-                  id,
-                  id === metric.id
-                    ? (side as ChartAxisSide)
-                    : metricAxis(spec, id),
-                ]),
-              ),
-            })
-          }
-        />
-      </label>
-      <label>
-        Вид метрики
-        <Select
-          aria-label={`Вид метрики · ${metric.name}`}
-          value={composedMetricStyle(spec, metric.id)}
-          disabled={disabled}
-          options={[
-            { value: "bar", label: "Столбцы" },
-            { value: "line", label: "Линия" },
-            { value: "area", label: "Область" },
-          ]}
-          onValueChange={(value) => {
-            const selectedStyles = Object.entries(
-              spec.metricStyles ?? {},
-            ).filter(([id]) => spec.y.includes(id));
-            onChange({
-              metricStyles: {
-                ...Object.fromEntries(selectedStyles),
-                [metric.id]: value as ChartMetricStyle,
-              },
-            });
-          }}
-        />
-      </label>
-    </>
-  );
-}
-
 function ChartSettingsFields({
+  presentationBackground,
+  gradientEnd,
   result,
   spec,
   onChange,
@@ -455,12 +499,15 @@ function ChartSettingsFields({
   preparingSeries: boolean;
   preparedSeries?: ReturnType<typeof tableChartSeries>;
 }) {
+  const [section, setSection] = useState("Данные");
   const set = (patch: Partial<ChartSpec>) => onChange({ ...spec, ...patch });
   const horizontal = spec.kind === "bar" && spec.orientation === "horizontal";
   const sparkline = spec.kind === "sparkline";
   const heatmap = spec.kind === "heatmap";
   const histogram = spec.kind === "histogram";
   const scatter = spec.kind === "scatter";
+  const hasSeriesLegend =
+    Boolean(spec.series) || (!histogram && spec.y.length > 1);
   const categoryAxis = histogram
     ? "Числовой столбец"
     : sparkline
@@ -476,13 +523,14 @@ function ChartSettingsFields({
     result.columns.map((column) => [column.id, column]),
   );
   const categoryColumn = columnsById.get(spec.x);
-  const bindingColumns = histogram
-    ? result.columns.filter(isNumericColumn)
-    : result.columns;
-  const metricColumns = result.columns.filter(
-    (column) => isNumericColumn(column) || spec.y.includes(column.id),
+  const bindingColumns =
+    histogram || scatter
+      ? result.columns.filter(isNumericColumn)
+      : result.columns;
+  const metricColumns = result.columns.filter(isNumericColumn);
+  const selectedMetrics = spec.y.flatMap(
+    (id) => metricColumns.find((c) => c.id === id) ?? [],
   );
-  const selectedMetrics = spec.y.flatMap((id) => columnsById.get(id) ?? []);
   const hasCount = spec.countRows && !scatter;
   const categoryValue =
     categoryColumn?.name ??
@@ -495,46 +543,41 @@ function ChartSettingsFields({
       ? `${selectedMetrics.length} столб${selectedMetrics.length < 5 ? "ца" : "цов"}`
       : (selectedMetrics[0]?.name ?? "Не выбрано");
   const metricTitle = selectedMetrics.map((column) => column.name).join(", ");
-  const numberFormatLabel = histogram ? "Числа на оси X" : "Числа";
   const sortLabel = horizontal ? "Порядок Y" : "Порядок X";
   const typeLabel = horizontal ? "Тип данных Y" : "Тип данных X";
 
-  const setAxis = (
-    side: ChartAxisSide,
-    patch: { numberFormat?: ChartNumberFormat; visible?: boolean },
-  ) =>
+  const setAxis = (side: ChartAxisSide, patch: { visible: boolean }) =>
     set({
       composedAxes: {
         ...spec.composedAxes,
         [side]: { ...spec.composedAxes?.[side], ...patch },
       },
     });
-  const numberFormat = (side?: ChartAxisSide) => (
-    <label>
-      Числа
-      <Select
-        aria-label={
-          side
-            ? `Числа · ${side === "left" ? "левая" : "правая"} ось Y`
-            : numberFormatLabel
-        }
-        disabled={disabled}
-        value={axisNumberFormat(spec, side ?? "left")}
-        onValueChange={(value) =>
-          side
-            ? setAxis(side, { numberFormat: value as ChartNumberFormat })
-            : set({ numberFormat: value as ChartNumberFormat })
-        }
-        options={[
-          { value: "auto", label: "Авто" },
-          { value: "compact", label: "Компактно · 34.1k" },
-          { value: "integer", label: "Целые" },
-          { value: "decimal", label: "2 знака" },
-          { value: "percent", label: "Проценты" },
-        ]}
-      />
-    </label>
+  const scale = (axis: ChartAxisSide | "x" | "frequency") => (
+    <ChartAxisControls
+      spec={spec}
+      axis={axis}
+      columns={result.columns}
+      disabled={disabled}
+      onChange={set}
+    />
   );
+  const visibility = (axis: "X" | "Y") => {
+    const field = axis === "X" ? "showXAxis" : "showYAxis";
+    return (
+      <>
+        <label>
+          <input
+            type="checkbox"
+            aria-label={"Показывать ось " + axis}
+            checked={spec[field] ?? true}
+            onChange={(e) => set({ [field]: e.target.checked })}
+          />
+          Показывать ось {axis}
+        </label>
+      </>
+    );
+  };
   const bindingFields = (
     <>
       <label>
@@ -562,7 +605,6 @@ function ChartSettingsFields({
             onChange={(binCount) => set({ binCount })}
             disabled={disabled}
           />
-          {numberFormat()}
         </>
       )}
       {!histogram && !scatter && categoryColumn && table && onTableChange && (
@@ -610,235 +652,310 @@ function ChartSettingsFields({
     </>
   );
   const valueFields = (
-    <>
-      <div className="board-y-fields">
-        {hasCount && <span>Количество строк</span>}
-        {(!hasCount || metricColumns.length > 0) && (
-          <ChartYColumnPicker
-            label={
-              heatmap || sparkline
-                ? "Столбцы метрик"
-                : horizontal
-                  ? "Столбцы X"
-                  : "Столбцы Y"
-            }
-            columns={metricColumns}
-            value={spec.y}
-            disabled={disabled}
-            onChange={(y) =>
-              set({ ...(spec.countRows && { countRows: undefined }), y })
-            }
-          />
-        )}
-      </div>
-      {spec.kind === "composed" && (
-        <ComposedMetricSettings
-          key={result.id}
+    <div className="board-y-fields">
+      {hasCount && <span>Количество строк</span>}
+      {selectedMetrics.length > 0 && (
+        <MetricRows
           spec={spec}
-          selectedMetrics={selectedMetrics}
-          disabled={disabled}
+          metrics={selectedMetrics}
           onChange={set}
+          disabled={disabled}
         />
       )}
-      {spec.kind !== "composed" && numberFormat()}
-    </>
+      {(!hasCount || metricColumns.length > 0) && (
+        <ChartYColumnPicker
+          columns={metricColumns}
+          value={selectedMetrics.map((metric) => metric.id)}
+          disabled={disabled}
+          onChange={(y) =>
+            set({
+              ...(spec.countRows && { countRows: undefined }),
+              ...(spec.y.length &&
+                !selectedMetrics.length && {
+                  numberFormat: undefined,
+                  axisSettings: undefined,
+                  composedAxes: undefined,
+                }),
+              y,
+            })
+          }
+        />
+      )}
+    </div>
   );
   return (
-    <fieldset className="board-chart-settings" disabled={disabled}>
+    <fieldset
+      className="board-chart-settings"
+      aria-label="Настройки графика"
+      disabled={disabled}
+    >
+      {/* Keep the data hint focusable even in a read-only fieldset. */}
       <legend>
-        <span className="board-chart-settings-title">
-          Настройки графика
-          <ChartDataHint histogram={histogram} />
-        </span>
-      </legend>
-      <ChartTypePicker
-        spec={spec}
-        columns={result.columns}
-        disabled={disabled}
-        onChange={onChange}
-      />
-      <div className="board-inspector-sections">
-        <ChartAxisSection
-          axis="X"
-          value={horizontal ? metricValue : categoryValue}
-          title={(horizontal && metricTitle) || undefined}
-        >
-          {horizontal ? valueFields : bindingFields}
-          {!sparkline && (
-            <label>
-              <input
-                type="checkbox"
-                aria-label="Показывать ось X"
-                checked={spec.showXAxis ?? true}
-                onChange={(event) => set({ showXAxis: event.target.checked })}
-              />
-              Показывать ось
-            </label>
-          )}
-        </ChartAxisSection>
-        <ChartAxisSection
-          axis="Y"
-          value={
-            histogram ? "Частота" : horizontal ? categoryValue : metricValue
-          }
-          title={(!histogram && !horizontal && metricTitle) || undefined}
-        >
-          {!histogram && (horizontal ? bindingFields : valueFields)}
-          {!sparkline && spec.kind !== "composed" && (
-            <label>
-              <input
-                type="checkbox"
-                aria-label="Показывать ось Y"
-                checked={spec.showYAxis ?? true}
-                onChange={(event) => set({ showYAxis: event.target.checked })}
-              />
-              Показывать ось
-            </label>
-          )}
-        </ChartAxisSection>
-        {spec.kind === "composed" &&
-          (["left", "right"] as const).map((side) => {
-            const names = selectedMetrics
-              .filter((m) => metricAxis(spec, m.id) === side)
-              .map((m) => m.name)
-              .join(", ");
-            const name = side === "left" ? "Левая ось Y" : "Правая ось Y";
-            return (
-              <ChartAxisSection
-                key={side}
-                axis="Y"
-                name={name}
-                value={
-                  names ||
-                  (hasCount && side === "left"
-                    ? "Количество строк"
-                    : "Нет метрик")
-                }
-              >
-                {numberFormat(side)}
-                <label>
-                  <input
-                    type="checkbox"
-                    aria-label={`Показывать · ${name}`}
-                    checked={
-                      spec.composedAxes?.[side]?.visible ??
-                      spec.showYAxis ??
-                      true
-                    }
-                    onChange={(event) =>
-                      setAxis(side, { visible: event.target.checked })
-                    }
-                  />
-                  Показывать ось
-                </label>
-              </ChartAxisSection>
-            );
-          })}
-      </div>
-      <label className="board-chart-field">
-        Разбивка
-        <Select
-          aria-label="Разбивка"
+        <ChartTypePicker
+          spec={spec}
+          columns={result.columns}
+          hint={<ChartDataHint histogram={histogram} />}
           disabled={disabled}
-          value={spec.series ?? ""}
-          onValueChange={(value) => set({ series: value || undefined })}
-          options={[{ value: "", label: "Нет" }, ...columnOptions]}
+          onChange={onChange}
         />
-      </label>
-      {(histogram || supportsChartStacking(spec.kind)) && spec.series && (
-        <label>
-          <input
-            type="checkbox"
-            checked={spec.stacked ?? false}
-            onChange={(e) => set({ stacked: e.target.checked })}
+      </legend>
+      <div
+        className="chart-sections"
+        role="group"
+        aria-label="Раздел настроек графика"
+      >
+        {["Данные", "Оси", "Оформление"].map((item) => (
+          <button
+            type="button"
+            aria-label={item}
+            key={item}
+            aria-pressed={section === item}
+            onClick={() => setSection(item)}
+          >
+            {item}
+          </button>
+        ))}
+      </div>
+      <div className="chart-section" hidden={section !== "Данные"}>
+        <div className="board-inspector-sections">
+          <ChartAxisSection
+            axis="X"
+            value={horizontal ? metricValue : categoryValue}
+            title={(horizontal && metricTitle) || undefined}
+          >
+            {horizontal ? valueFields : bindingFields}
+          </ChartAxisSection>
+          {!histogram && (
+            <ChartAxisSection
+              axis="Y"
+              value={horizontal ? categoryValue : metricValue}
+              title={(!horizontal && metricTitle) || undefined}
+            >
+              {horizontal ? bindingFields : valueFields}
+            </ChartAxisSection>
+          )}
+        </div>
+        <label className="board-chart-field">
+          Разбивка
+          <Select
+            aria-label="Разбивка"
+            disabled={disabled}
+            value={spec.series ?? ""}
+            onValueChange={(value) =>
+              set({
+                series: value || undefined,
+                ...(histogram && value && !spec.series && { legend: true }),
+              })
+            }
+            options={[{ value: "", label: "Нет" }, ...columnOptions]}
           />
-          С накоплением
         </label>
-      )}
-      {!histogram && (
-        <div className="board-chart-legend">
+        {(histogram || supportsChartStacking(spec.kind)) && spec.series && (
           <label>
             <input
               type="checkbox"
-              checked={spec.legend}
-              onChange={(e) => set({ legend: e.target.checked })}
+              checked={spec.stacked ?? false}
+              onChange={(e) => set({ stacked: e.target.checked })}
             />
-            Легенда
+            С накоплением
           </label>
-          {spec.legend && (
-            <LegendPositionPicker
-              position={spec.legendPosition}
-              align={spec.legendAlign}
-              disabled={disabled}
-              onChange={set}
-            />
-          )}
-        </div>
-      )}
-      <details className="board-chart-appearance">
-        <summary>Оформление</summary>
-        <div className="board-chart-appearance-fields">
-          <div className="board-chart-visibility">
-            {!sparkline && !heatmap && (
-              <label>
-                <input
-                  type="checkbox"
-                  checked={spec.showGrid ?? true}
-                  onChange={(event) => set({ showGrid: event.target.checked })}
+        )}
+        {(histogram || supportsChartStacking(spec.kind)) &&
+          spec.series &&
+          spec.stacked && (
+            <>
+              <label className="board-chart-field">
+                Накопление
+                <Select
+                  aria-label="Режим накопления"
+                  value={spec.stackMode ?? "absolute"}
+                  disabled={disabled}
+                  options={[
+                    { value: "absolute", label: "Значения" },
+                    { value: "percent", label: "До 100%" },
+                  ]}
+                  onValueChange={(mode) =>
+                    set({ stackMode: mode as ChartSpec["stackMode"] })
+                  }
                 />
-                Сетка
               </label>
-            )}
+              {spec.stackMode === "percent" && (
+                <p>
+                  Доли видимых серий. Положительные и отрицательные значения
+                  считаются отдельно.
+                </p>
+              )}
+            </>
+          )}
+        {sparkline && (
+          <KpiFields spec={spec} onChange={set} disabled={disabled} />
+        )}
+      </div>
+      <div className="chart-section" hidden={section !== "Оси"}>
+        <div className="board-inspector-sections">
+          {!sparkline && (
+            <ChartAxisSection
+              axis="X"
+              name="Шкала X"
+              value={horizontal ? metricValue : categoryValue}
+            >
+              {visibility("X")}
+              {(histogram || scatter) && scale("x")}
+              {horizontal && scale("left")}
+            </ChartAxisSection>
+          )}
+          {spec.kind !== "composed" && !sparkline && (
+            <ChartAxisSection
+              axis="Y"
+              name="Шкала Y"
+              value={
+                histogram ? "Частота" : horizontal ? categoryValue : metricValue
+              }
+            >
+              {visibility("Y")}
+              {!horizontal && scale(histogram ? "frequency" : "left")}
+            </ChartAxisSection>
+          )}
+          {sparkline && scale("left")}
+          {spec.kind === "composed" &&
+            (["left", "right"] as const).map((side) => {
+              const names = selectedMetrics
+                .filter((m) => metricAxis(spec, m.id) === side)
+                .map((m) => m.name)
+                .join(", ");
+              const name = side === "left" ? "Левая ось Y" : "Правая ось Y";
+              return (
+                <ChartAxisSection
+                  key={side}
+                  axis="Y"
+                  name={name}
+                  value={
+                    names ||
+                    (hasCount && side === "left"
+                      ? "Количество строк"
+                      : "Нет метрик")
+                  }
+                >
+                  {scale(side)}
+                  <label>
+                    <input
+                      type="checkbox"
+                      aria-label={`Показывать · ${name}`}
+                      checked={
+                        spec.composedAxes?.[side]?.visible ??
+                        spec.showYAxis ??
+                        true
+                      }
+                      onChange={(event) =>
+                        setAxis(side, { visible: event.target.checked })
+                      }
+                    />
+                    Показывать ось
+                  </label>
+                </ChartAxisSection>
+              );
+            })}
+        </div>
+      </div>
+      <div className="chart-section" hidden={section !== "Оформление"}>
+        <ChartColors
+          key={result.id}
+          surface={{
+            background: presentationBackground,
+            gradientEnd,
+            active: section === "Оформление",
+          }}
+          result={result}
+          spec={spec}
+          disabled={disabled}
+          onChange={set}
+          preparedSeries={preparedSeries}
+          preparing={preparingSeries}
+        />
+        {(heatmap || hasSeriesLegend) && (
+          <div className="board-chart-legend">
             <label>
               <input
                 type="checkbox"
-                checked={spec.showLabels ?? false}
-                onChange={(event) => set({ showLabels: event.target.checked })}
+                checked={spec.legend}
+                onChange={(e) => set({ legend: e.target.checked })}
               />
-              {sparkline ? "Последнее значение" : "Значения"}
+              {hasSeriesLegend ? "Легенда" : "Цветовая шкала"}
             </label>
-            {spec.kind === "bar" && spec.stacked && spec.series && (
+            {hasSeriesLegend && spec.legend && (
+              <LegendPositionPicker
+                position={spec.legendPosition}
+                align={spec.legendAlign}
+                disabled={disabled}
+                onChange={set}
+              />
+            )}
+          </div>
+        )}
+        <div className="board-chart-appearance">
+          <div className="board-chart-appearance-fields">
+            <div className="board-chart-visibility">
+              {!sparkline && !heatmap && (
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={spec.showGrid ?? true}
+                    onChange={(event) =>
+                      set({ showGrid: event.target.checked })
+                    }
+                  />
+                  Сетка
+                </label>
+              )}
+              {!(sparkline && spec.kpi?.enabled) && (
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={spec.showLabels ?? false}
+                    onChange={(event) =>
+                      set({ showLabels: event.target.checked })
+                    }
+                  />
+                  {sparkline ? "Последнее значение" : "Значения"}
+                </label>
+              )}
+              {spec.kind === "bar" &&
+                spec.stacked &&
+                spec.stackMode !== "percent" &&
+                spec.series && (
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={spec.showTotals !== false}
+                      onChange={(event) =>
+                        set({ showTotals: event.target.checked })
+                      }
+                    />
+                    Итоги столбцов
+                  </label>
+                )}
+            </div>
+            {spec.showLabels && spec.kind === "bar" && (
               <label>
-                <input
-                  type="checkbox"
-                  checked={spec.showTotals !== false}
-                  onChange={(event) =>
-                    set({ showTotals: event.target.checked })
+                Положение подписей
+                <Select
+                  aria-label="Положение подписей"
+                  disabled={disabled}
+                  value={spec.labelPosition ?? "auto"}
+                  onValueChange={(value) =>
+                    set({ labelPosition: value as ChartSpec["labelPosition"] })
                   }
+                  options={[
+                    { value: "auto", label: "Авто" },
+                    { value: "outside", label: "Снаружи" },
+                    { value: "inside", label: "Внутри" },
+                  ]}
                 />
-                Итоги столбцов
               </label>
             )}
           </div>
-          {spec.showLabels && spec.kind === "bar" && (
-            <label>
-              Положение подписей
-              <Select
-                aria-label="Положение подписей"
-                disabled={disabled}
-                value={spec.labelPosition ?? "auto"}
-                onValueChange={(value) =>
-                  set({ labelPosition: value as ChartSpec["labelPosition"] })
-                }
-                options={[
-                  { value: "auto", label: "Авто" },
-                  { value: "outside", label: "Снаружи" },
-                  { value: "inside", label: "Внутри" },
-                ]}
-              />
-            </label>
-          )}
-          <ChartColors
-            key={result.id}
-            result={result}
-            spec={spec}
-            disabled={disabled}
-            onChange={set}
-            preparedSeries={preparedSeries}
-            preparing={preparingSeries}
-          />
         </div>
-      </details>
+      </div>
     </fieldset>
   );
 }
@@ -855,6 +972,7 @@ export default function ResultView({
   onSourceCapability,
   reportChartStatus,
   presentationBackground,
+  gradientEnd,
   onTableChange,
   visualTable,
   visualTableEnabled,
@@ -871,6 +989,7 @@ export default function ResultView({
   table?: TableSpec;
   reportChartStatus?: boolean;
   presentationBackground?: string;
+  gradientEnd?: string;
   onMetadata?: (result: ResultSet) => void;
   onSourceCapability?: (id: string, supported: boolean) => void;
   onTableChange?: (table: TableSpec, grid?: VisualTableSpec) => void;
@@ -993,6 +1112,7 @@ export default function ResultView({
       table={table}
       visibleColumns={visibleColumns}
       presentationBackground={presentationBackground}
+      gradientEnd={gradientEnd}
     />
   ) : !result || result.id !== id ? (
     <div className="board-loading" role="status">

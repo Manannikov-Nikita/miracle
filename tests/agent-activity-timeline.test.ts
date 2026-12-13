@@ -60,7 +60,7 @@ const render = async (status: AgentTurn["status"] = "running", id = "turn") => {
 const trigger = () =>
   host.querySelector<HTMLButtonElement>(".agent-activity-trigger")!;
 
-it("keeps live actions collapsed until requested, then collapses completed history", async () => {
+it("keeps the manually opened step visible when the task completes", async () => {
   await render();
   expect(trigger().getAttribute("aria-expanded")).toBe("false");
   expect(host.querySelector("ol")).toBeNull();
@@ -70,13 +70,37 @@ it("keeps live actions collapsed until requested, then collapses completed histo
   expect(host.querySelector('[role="dialog"]')).toBeNull();
   expect(host.textContent).toContain("Чтение файла");
   expect(host.textContent).toContain("Прочитан документ проекта");
+  await act(async () =>
+    host
+      .querySelector<HTMLButtonElement>(".agent-activity-details-trigger")!
+      .click(),
+  );
   await render("completed");
-  expect(trigger().getAttribute("aria-expanded")).toBe("false");
-  expect(host.querySelector("ol")).toBeNull();
-  await act(async () => trigger().click());
-  expect(host.querySelector("ol")).not.toBeNull();
-  await render("completed");
+  expect(host.textContent).toContain("technical payload");
   expect(trigger().getAttribute("aria-expanded")).toBe("true");
+});
+
+it("filters failed actions in a long log without changing its total or the next turn", async () => {
+  vi.mocked(activityItems).mockReturnValue([
+    step("good", "completed"),
+    step("bad", "failed"),
+    step("another", "completed"),
+  ] as ReturnType<typeof activityItems>);
+  await render();
+  await act(async () => trigger().click());
+  const filter = host.querySelector<HTMLButtonElement>(
+    ".agent-activity-filter",
+  )!;
+  expect(filter.textContent).toContain("Только ошибки · 1");
+  await act(async () => filter.click());
+  expect(trigger().textContent).toContain("3 действия");
+  expect(host.querySelectorAll("ol > li")).toHaveLength(1);
+  expect(host.querySelector("ol > li")?.getAttribute("data-state")).toBe(
+    "failed",
+  );
+  await render("completed", "next");
+  await act(async () => trigger().click());
+  expect(host.querySelectorAll("ol > li")).toHaveLength(3);
 });
 
 it("preserves manual expansion while work or waiting updates arrive and collapses each new turn", async () => {
@@ -183,6 +207,6 @@ it("shows a non-counted ongoing status when completed actions are followed by mo
     "Агент работает",
   );
   await render("completed");
-  await act(async () => trigger().click());
+  expect(host.querySelector("ol")).not.toBeNull();
   expect(host.querySelector(".agent-activity-current")).toBeNull();
 });

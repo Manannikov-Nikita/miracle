@@ -320,8 +320,13 @@ function Mention() {
           <DotsThree weight="bold" />
           <ShieldCheck />
           <div className="wc-spacer" />
-          Codex CLI <CaretDown />
-          <span>
+          <div className="wc-selector">
+            Модель <CaretDown />
+          </div>
+          <div className="wc-selector">
+            Codex <CaretDown />
+          </div>
+          <span className="wc-send">
             <ArrowUp />
           </span>
         </div>
@@ -438,8 +443,8 @@ function animate(host: HTMLElement, name: string) {
   } else if (name === "new-tab") {
     pointer([
       [0, 58, 48],
-      [0.63, 34, 7],
-      [0.86, 34, 7],
+      [0.63, 30, 7],
+      [0.86, 30, 7],
       [1.43, 49, 25],
       [1.62, 49, 25],
       [1.88, 52, 33, 0],

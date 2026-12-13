@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { ChartSpec } from "../../../shared/types";
 import type { ChartSeriesItem } from "../model";
-import { formatChartNumber } from "../chart-number";
+import { formatChartNumber, formatAxisNumber } from "../chart-number";
 
 /** Board zoom changes screen-space bounds. Geometry uses unscaled CSS pixels. */
 export function usePlotViewport() {
@@ -31,12 +31,16 @@ export function usePlotViewport() {
 export function metricText(
   item: ChartSeriesItem,
   index: number,
-  format: ChartSpec["numberFormat"],
+  format: ChartSpec["numberFormat"] | ChartSpec,
 ) {
   const value = item.data[index]?.[1];
   return (
     item.displayData?.[index]?.value ??
-    (value == null ? "—" : formatChartNumber(value, format))
+    (value == null
+      ? "—"
+      : typeof format === "object"
+        ? formatAxisNumber(value, format)
+        : formatChartNumber(value, format))
   );
 }
 

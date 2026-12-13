@@ -8,6 +8,7 @@ export interface ChartPlotProps {
   colors: string[];
   label: string;
   presentationBackground?: string;
+  gradientEnd?: string;
   loading?: boolean;
 }
 

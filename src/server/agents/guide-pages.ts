@@ -2,10 +2,12 @@ import { z } from "zod";
 import { problem } from "../project-store.js";
 
 const pageSize = 1024;
+const sectionUsage = "For one section omit offset and limit. Use section 'all' for paged JSON.";
+const pageUsage = `Pages contain up to ${pageSize} characters. Concatenate the json chunks and pass nextOffset as offset until nextOffset is null.`;
 const pageArgs = z.object({
   section: z.string().min(1).max(64).optional(),
   offset: z.number().int().nonnegative().optional(),
-  limit: z.number().int().min(1).max(pageSize).optional(),
+  limit: z.number().int().min(1).optional(),
 });
 
 // Guides are process-lifetime constants. Each paged section has one JSON
@@ -15,14 +17,14 @@ export function createGuideReader(guide: Record<string, unknown>) {
   const pages = new Map<string, { json: string; bytes: number }>();
   return {
     properties: {
-      section: { type: "string", enum: [...sections, "all"], description: "Read a topic directly, or all for paged JSON." },
+      section: { type: "string", enum: [...sections, "all"], description: "Omit for the index. " + sectionUsage },
       offset: { type: "integer", minimum: 0 },
-      limit: { type: "integer", minimum: 1, maximum: pageSize },
+      limit: { type: "integer", minimum: 1, description: "Requested page size. " + pageUsage },
     },
     read(input: unknown) {
       const { section, offset, limit } = pageArgs.parse(input);
       if (!section)
-        return { sections, usage: "Pass section to read that topic." };
+        return { sections, usage: sectionUsage + " " + pageUsage };
       if (section !== "all" && !Object.hasOwn(guide, section))
         throw problem(400, "Unknown guide section. Omit section to see the list.");
       const value = section === "all" ? guide : { [section]: guide[section] };
@@ -35,7 +37,8 @@ export function createGuideReader(guide: Record<string, unknown>) {
       if (section !== "all" && offset === undefined && limit === undefined && page.bytes <= 8192)
         return value;
       const start = offset ?? 0;
-      const part = page.json.slice(start, start + (limit ?? pageSize));
+      const length = Math.min(limit ?? pageSize, pageSize);
+      const part = page.json.slice(start, start + length);
       const end = start + part.length;
       return {
         section, json: part, offset: start, totalLength: page.json.length,

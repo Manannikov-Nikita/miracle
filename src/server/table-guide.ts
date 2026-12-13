@@ -65,9 +65,15 @@ export const tableGuide = {
     contract:
       "board_table_patch takes {id,nodeId,baseRevision,mutationId,...changes}. Use the latest board revision and a new UUID. It applies the supplied changes together on one table or chart. Retry an identical operation with its original mutationId. On revision conflict, read again. Use preview_board_table to check values.",
     changes:
-      "appearance merges by field, null resets it. columns merges options by source id. Use label for renaming. Set formula on a computed column, null to clear. Use newColumns for additional fields, appendRows for manual rows. cells uses original row IDs (result.rowIds from a narrow visual preview), not visible sort order. reset:true removes an override. For plain SQL use resultSetId:zeroBasedSnapshotIndex. Never replace a pinned snapshot to style a card.",
+      "appearance merges by field, null resets it. columns merges options by stable ID, including IDs in newColumns. Use label to rename. Set width, align, decimals or nullText to null to restore defaults. Inspect saved settings and expressions with read_board_items and dataFields:['table','visualTable'].",
+    types:
+      "Use newColumns:[{id,name,type}] for an empty column. Add formula for a computed column. Use columns:[{id,type,formula}] to change a manual or computed column. Omit unchanged fields. Set formula:null to remove it. type is text, number or boolean and must match stored values, overrides and formula results. Keep SQL source types intact. Add a computed column for conversions.",
+    cells:
+      "Use appendRows for manual rows. cells uses original row IDs (result.rowIds from a narrow visual preview). For plain SQL use resultSetId:zeroBasedSnapshotIndex. Use value:true or false for checkboxes, null for a blank and reset:true to remove an override. Only tables backed by a source mark overrides with a dot. Never replace a pinned snapshot to style a card.",
     layout:
       "Set filters:[{column,op,value}], sort:{column,direction}, order:[ids], pivot or reshape directly. A supplied list replaces its previous value. Use [] to clear filters, null to clear sort, pivot or reshape. Existing formulas and cell overrides survive appearance edits.",
+    slides:
+      "On slides only, slideTable replaces data.slideTable. Read dataFields:['slideTable'] first to preserve existing settings. Example: {slideTable:{surface:{mode:'solid',color:'#172033'},offset:6,limit:6}} shows rows 7–12 after filtering, reshaping and sorting. The underlying data and preview_board_table remain complete. Omit limit to include the rest. Set slideTable:null to reset the range and surface. Automatic defaults are mode:'auto', 22 px headers and 20 px rows. Use mode:'transparent' for no backplate.",
     exampleChanges: {
       newColumns: [
         {
@@ -128,7 +134,9 @@ export const tableGuide = {
     layout:
       "data.table.columns is keyed by stable column ID. Set hidden, label, align, width, summary and formatting. Set density, wrap and frozenColumns on table. On visual sheets set names, widths, summary and order directly on visualTable.columns. Keep formatting on table.columns.",
     formats:
-      "Use percent for fractions, percent100 for values already in percent. Set currency to RUB, USD or EUR for currency. decimals is 0–12. Mapping values are strings or null. A mapping takes precedence over formatting and thresholds. Threshold values are decimal strings, largest matching lower bound wins.",
+      "Use dataType:'date' for date semantics on an existing field. Use percent for fractions, percent100 for values already in percent. Set currency to RUB, USD or EUR for currency. decimals is 0–12. Mapping values are strings or null. A mapping takes precedence over formatting and thresholds. Threshold values are decimal strings, largest matching lower bound wins.",
+    display:
+      "Editable sheets show empty cells for null by default and checkboxes for booleans. preview_board_table with format:'display' returns text (Да/Нет for plain booleans), with format:'rows' returns raw booleans and null. Use nullText or mappings for explicit labels. Omit width for automatic sizing by heading and cell content.",
     example: {
       rate: {
         format: "percent",

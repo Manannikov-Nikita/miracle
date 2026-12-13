@@ -14,19 +14,23 @@ import {
   CaretLeft,
   CaretRight,
   CaretUp,
+  CheckSquare,
   MarkdownLogo,
+  Square,
 } from "@phosphor-icons/react";
 import type { Cell, ResultSet } from "../../shared/types";
 import type { VisualTableSpec } from "../../shared/visual-table";
 import type { TableSpec, TableViewColumn } from "../../shared/tableTypes";
+import { tableColumnWidths } from "../../shared/tableTypes";
 import { getResultRows } from "../api";
 import { ErrorBox } from "../components/UI";
 import { cellText, isNumericColumn } from "./model";
+import { tableCellDisplay, tableSummaryDisplay } from "./table-cell-display";
+import { fitTableColumnWidths, measureTableColumns } from "./table-column-widths";
 import {
   buildTable,
   snapshotTableSpec,
   formatTableCell,
-  formatTableSummary,
   summaryNames,
   tablePalette,
   tableBarPercent,
@@ -41,6 +45,7 @@ import { writeClipboardText } from "../clipboard-text";
 import { useBoardTableMenu } from "./board-table-menu";
 import { measureHtmlTableContent, observeBoardTableHeight } from "./table-content-size";
 import { tableAppearanceProps, tableRowHeight } from "./table-appearance";
+import { useSlideTable, useSlideTableMeasure } from "./SlideTableFrame";
 import { useBoardFont } from "../font-preferences";
 import BoardTableSurface from "./BoardTableSurface";
 import "./table-view.css";
@@ -163,7 +168,10 @@ export default function TableView({
     ),
   );
   const [expanded, setExpanded] = useState(false);
-  const [offset, setOffset] = useState(0);
+  const [gridOffset, setOffset] = useState(0);
+  const frame = useSlideTable();
+  const slide = !expanded ? frame : null;
+  const offset = slide?.start ?? gridOffset;
   const [rows, setRows] = useState<Cell[][]>(initialRows);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error | null>(null);
@@ -190,7 +198,7 @@ export default function TableView({
     if (!host || !full) return;
     // The canvas card already gates its first mount. Keep its AG Grid and
     // native scroll position when the user pans away, including in expanded view.
-    if ((boardGrid && (expanded || host.closest("[data-board-table-card]"))) ||
+    if (frame || (boardGrid && (expanded || host.closest("[data-board-table-card]"))) ||
         typeof IntersectionObserver === "undefined") {
       setVisible(true);
       return;
@@ -201,7 +209,7 @@ export default function TableView({
     );
     observer.observe(host);
     return () => observer.disconnect();
-  }, [host, boardGrid, expanded, full]);
+  }, [host, boardGrid, expanded, full, !!frame]);
   useEffect(() => {
     setOffset(0);
     scroll.current?.scrollTo(0, 0);
@@ -277,26 +285,119 @@ export default function TableView({
   ]);
   const data = prepared?.data;
   const total = full ? (data?.rows.length ?? 0) : result.rowCount;
-  const safeOffset = Math.min(
+  const safeOffset = slide ? offset : Math.min(
     offset,
     Math.max(0, Math.floor((total - 1) / pageSize) * pageSize),
   );
-  const pageRows = useMemo(
-    () =>
-      full
-        ? (data?.rows.slice(safeOffset, safeOffset + pageSize) ?? [])
-        : (data?.rows ?? []),
-    [data, full, safeOffset],
-  );
+  const pageRows = useMemo(() => {
+    const limit = Math.min(slide?.limit ?? pageSize, pageSize);
+    if (full) return data?.rows.slice(safeOffset, safeOffset + limit) ?? [];
+    return (slide?.limit !== undefined ? data?.rows.slice(0, limit) : data?.rows) ?? [];
+  }, [data, full, safeOffset, slide?.limit]);
   const columns = data?.columns ?? [];
-  const rowHeight = tableRowHeight(spec, 28);
+  const displayed = slide ? { ...spec, appearance: slide.style.appearance } : spec;
+  const rowHeight = tableRowHeight(displayed, slide ? 30 : 28);
   const rowFont = useBoardFont("table", spec.appearance?.rowFontFamily);
+  const headerFont = useBoardFont("table", spec.appearance?.headerFontFamily);
   const virtual = useVirtualizer({
     count: boardGrid ? 0 : pageRows.length,
     getScrollElement: () => scroll.current,
     estimateSize: () => rowHeight,
     overscan: 6,
   });
+  const items = virtual.getVirtualItems();
+  const rowsReady = !pageRows.length || items.length > 0;
+  useSlideTableMeasure(expanded ? null : host, data && rowsReady ? total : undefined, displayed);
+  const htmlCard = !boardGrid && Boolean(host?.closest("[data-canvas-table]"));
+  const [fit, setFit] = useState<{ widths: number[]; preferred: number }>();
+  const measureCard = htmlCard && !!columns.length && !error && rowsReady;
+  // Board drags can recreate the projection. Measure text only for new page
+  // content, settings or fonts, and reuse those measurements during a drag.
+  useLayoutEffect(() => {
+    const viewport = scroll.current;
+    if (!measureCard || !viewport || !data) return;
+    let fixed = 0;
+    const automatic = data.columns.flatMap((column, i) => {
+      if (column.options.width !== undefined) {
+        fixed += column.options.width;
+        return [];
+      }
+      return [
+        {
+          name: column.options.label || column.name,
+          sorted: spec.sort?.column === column.id,
+          values: function* () {
+            for (const row of pageRows)
+              yield tableCellDisplay(row[i], column).text;
+          },
+          summary: Object.hasOwn(data.summaries, column.id)
+            ? tableSummaryDisplay(data.summaries[column.id], column)
+            : undefined,
+        },
+      ];
+    });
+    if (!automatic.length) {
+      setFit(undefined);
+      return;
+    }
+
+    const { min, max } = tableColumnWidths.snapshot;
+    let preferred: number[] | undefined;
+    let wrapped: number[] | undefined;
+    let preferredWidth = 0;
+    let lastWidth = 0;
+    const resize = () => {
+      const width = viewport.clientWidth;
+      if (!preferred || !width || width === lastWidth) return;
+      lastWidth = width;
+      const fitted = fitTableColumnWidths(
+        Math.max(0, width - fixed),
+        preferred,
+        min,
+        max,
+        wrapped,
+      );
+      let index = 0;
+      setFit({
+        widths: data.columns.map(
+          (column) => column.options.width ?? fitted[index++],
+        ),
+        preferred: preferredWidth,
+      });
+    };
+    const measure = () => {
+      const sizes = measureTableColumns(viewport, automatic, max);
+      preferred = sizes?.preferred;
+      wrapped = sizes?.wrapped;
+      if (!preferred) {
+        setFit(undefined);
+        return;
+      }
+      const total = preferred.reduce(
+        (sum, value) => sum + Math.min(max, Math.max(min, value)),
+        0,
+      );
+      preferredWidth = fixed + Math.max(preferred.length * 160, total);
+      lastWidth = 0;
+      resize();
+    };
+    measure();
+    const observer =
+      typeof ResizeObserver === "undefined"
+        ? undefined
+        : new ResizeObserver(resize);
+    observer?.observe(viewport);
+    const fonts = viewport.ownerDocument.fonts;
+    fonts?.addEventListener?.("loadingdone", measure);
+    return () => {
+      observer?.disconnect();
+      fonts?.removeEventListener?.("loadingdone", measure);
+    };
+  }, [measureCard, rows, pageKey, safeOffset, rowFont, headerFont, slide?.limit]);
+  const widths = columns.map(
+    (column, i) =>
+      column.options.width ?? (htmlCard ? fit?.widths[i] : undefined) ?? 160,
+  );
   useEffect(() => {
     virtual.measure();
   }, [
@@ -304,30 +405,32 @@ export default function TableView({
     rowHeight,
     rowFont,
     spec.appearance?.rowFontSize,
-    columns.map((c) => c.options.width).join(","),
+    htmlCard && spec.wrap
+      ? widths.join(",")
+      : columns.map((c) => c.options.width).join(","),
   ]);
-  const items = virtual.getVirtualItems();
   const top = items[0]?.start ?? 0;
   const bottom = items.length
     ? virtual.getTotalSize() - items[items.length - 1].end
     : 0;
-  const width = (column: TableViewColumn) => column.options.width ?? 160;
   const frozen = Math.min(spec.frozenColumns ?? 0, columns.length);
+  const left = [0];
+  for (let i = 1; i < frozen; i++) left.push(left[i - 1] + widths[i - 1]);
   const cellStyle = (
     column: TableViewColumn,
     index: number,
     section: "header" | "row" = "row",
   ): CSSProperties => ({
-    width: width(column),
+    width: widths[index],
     textAlign:
       (section === "header"
         ? spec.appearance?.headerAlign ?? column.options.align
         : column.options.align ?? spec.appearance?.rowAlign) ??
-      (isNumericColumn(column) ? "right" : "left"),
+      (isNumericColumn(column) ? "right" : slide && /\bBool(?:ean)?\b/i.test(column.type) ? "center" : "left"),
     ...(index < frozen
       ? {
           position: "sticky",
-          left: columns.slice(0, index).reduce((n, c) => n + width(c), 0),
+          left: left[index],
           zIndex: 2,
         }
       : {}),
@@ -349,7 +452,6 @@ export default function TableView({
     });
   };
   const failure = error || prepared?.error;
-  const rowsReady = !pageRows.length || items.length > 0;
   const pageRendered = items.length === pageRows.length;
   useLayoutEffect(() => {
     const viewport = scroll.current;
@@ -430,7 +532,17 @@ export default function TableView({
           : `board-result table-view${spec.wrap ? " table-view-wrap" : ""}`
       }
       ref={setHost}
-      {...tableAppearanceProps(spec.appearance, { "--table-row-height": `${rowHeight}px` } as CSSProperties)}
+      {...tableAppearanceProps(displayed.appearance, {
+        "--table-row-height": `${rowHeight}px`,
+        ...(slide && {
+          "--table-surface": slide.style.fill ?? "transparent",
+          "--board-border": slide.style.grid,
+          "--board-border-subtle": slide.style.grid,
+          "--slide-alt-color": slide.style.alternateColor,
+          backgroundColor: slide.style.fill,
+          maxHeight: slide.maxHeight,
+        }),
+      } as CSSProperties)}
     >
       {failure ? (
         <ErrorBox
@@ -500,14 +612,15 @@ export default function TableView({
               aria-busy={busy}
             >
               <table
+                data-table-preferred-width={htmlCard ? fit?.preferred : undefined}
                 style={{
-                  width: columns.reduce((n, c) => n + width(c), 0),
+                  width: widths.reduce((sum, width) => sum + width, 0),
                   minWidth: 0,
                 }}
               >
                 <colgroup>
-                  {columns.map((column) => (
-                    <col key={column.id} style={{ width: width(column) }} />
+                  {columns.map((column, index) => (
+                    <col key={column.id} style={{ width: widths[index] }} />
                   ))}
                 </colgroup>
                 <thead>
@@ -523,8 +636,8 @@ export default function TableView({
                         key={column.id}
                         style={{
                           ...cellStyle(column, index, "header"),
-                          color: spec.appearance?.headerColor,
-                          backgroundColor: spec.appearance?.headerBackground,
+                          color: displayed.appearance?.headerColor,
+                          backgroundColor: displayed.appearance?.headerBackground,
                           zIndex: index < frozen ? 4 : 3,
                         }}
                         aria-sort={
@@ -544,7 +657,9 @@ export default function TableView({
                           }
                           onClick={() => sort(column)}
                         >
-                          <span>{column.options.label || column.name}</span>
+                          <span title={htmlCard ? column.options.label || column.name : undefined}>
+                            {column.options.label || column.name}
+                          </span>
                           {spec.sort?.column === column.id &&
                             (spec.sort.direction === "asc" ? (
                               <CaretUp size={12} />
@@ -569,15 +684,11 @@ export default function TableView({
                       data-index={item.index}
                       ref={virtual.measureElement}
                       className="table-view-row"
-                      data-alternate={(spec.appearance?.striped && item.index % 2 === 1) || undefined}
+                      data-alternate={(displayed.appearance?.striped && item.index % 2 === 1) || undefined}
                     >
                       {columns.map((column, index) => {
                         const value = pageRows[item.index][index];
-                        const display = formatTableCell(
-                          value,
-                          column,
-                          column.options,
-                        );
+                        const display = tableCellDisplay(value, column);
                         const color = display.color
                           ? tablePalette[display.color]
                           : undefined;
@@ -588,7 +699,7 @@ export default function TableView({
                             key={column.id}
                             style={{
                               ...cellStyle(column, index),
-                              color: spec.appearance?.rowColor,
+                              color: slide ? undefined : spec.appearance?.rowColor,
                               ...(mode === "color-text" && color
                                 ? { color }
                                 : {}),
@@ -612,7 +723,11 @@ export default function TableView({
                               />
                             )}
                             <span className="table-cell-text">
-                              {display.text}
+                              {slide && typeof value === "boolean" && display.text === (value ? "☑" : "☐")
+                                ? value
+                                  ? <CheckSquare size="1.1em" weight="fill" role="img" aria-label="Да" />
+                                  : <Square size="1.1em" role="img" aria-label="Нет" />
+                                : display.text}
                             </span>
                           </td>
                         );
@@ -636,7 +751,7 @@ export default function TableView({
                                 {summaryNames[column.options.summary ?? "none"]}
                               </small>
                               <span title={cellText(data.summaries[column.id])}>
-                                {formatTableSummary(
+                                {tableSummaryDisplay(
                                   data.summaries[column.id],
                                   column,
                                 )}

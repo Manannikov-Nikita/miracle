@@ -3,6 +3,8 @@ import { SHAPE_OPTIONS, type ShapeKind } from "../../shared/shapes";
 import { createEmptyVisualTable } from "../../shared/visual-table";
 import { BOARD_CARD_HEADING_SIZES } from "../../shared/board-card-heading";
 import { boardTableGridDimensions } from "./table-content-size";
+import { tableTextHeight } from "./table-appearance";
+import { slideTableDefaults } from "./presentation-table-style";
 import { readFonts } from "../font-preferences";
 
 export type CanvasTool =
@@ -25,7 +27,11 @@ export function defaultTableHeight(
   // AG Grid places its separator below the configured header height.
   const grid =
     headerHeight + 1 + rowHeight * (data.visualTable?.rows?.length ?? 0);
-  if (presentation) return grid;
+  if (presentation) {
+    const { headerFontSize, rowFontSize } = { ...slideTableDefaults, ...data.table?.appearance };
+    return tableTextHeight(headerFontSize, headerHeight) + 1 +
+      tableTextHeight(rowFontSize, rowHeight) * (data.visualTable?.rows?.length ?? 0);
+  }
   const title = data.title.trim()
     ? (data.titleFontSize ?? BOARD_CARD_HEADING_SIZES.title) * 1.2
     : 0;

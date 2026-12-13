@@ -1,8 +1,7 @@
 import type { useChartPaint } from "./mark-paint";
 import { Fragment, type CSSProperties, type ReactNode } from "react";
 import type { ChartSpec } from "../../../shared/types";
-import { formatChartNumber } from "../chart-number";
-import { presentationColors } from "../presentation-colors";
+import { formatAxisNumber } from "../chart-number";
 import { truncateTick } from "./cartesian-geometry";
 import { barRect, type Geometry, type Sample } from "./cartesian-focus";
 
@@ -111,7 +110,7 @@ export default function StackedBarMarks({
         ? "end"
         : "start"
       : "middle";
-    const full = formatChartNumber(total.value, spec.numberFormat);
+    const full = total.label;
     const text = truncateTick(full, labelRoom);
     const normal = g.horizontal ? total.y : total.y + (sign > 0 ? -7 : 9);
     const preferred = outside ? normal - 12 * sign : normal;
@@ -149,8 +148,8 @@ export default function StackedBarMarks({
       const tip = p.outer && length > 0 && rect.rx > 0;
       const direction = value < 0 ? -1 : 1;
       let label: ReactNode;
-      if (p.style?.showLabel ?? spec.showLabels) {
-        const text = p.display ?? formatChartNumber(value, spec.numberFormat);
+      if (!p.clipped && (p.style?.showLabel ?? spec.showLabels)) {
+        const text = p.display ?? formatAxisNumber(value, spec);
         const room = inside
           ? (g.horizontal ? length : g.barWidth) - 4
           : labelRoom;
@@ -189,11 +188,7 @@ export default function StackedBarMarks({
                 y={y}
                 textAnchor={anchor}
                 dominantBaseline="central"
-                style={
-                  inside
-                    ? { fill: presentationColors(color).text, stroke: "none" }
-                    : undefined
-                }
+                style={inside ? paint.insideLabel(p.style, color) : undefined}
               >
                 {caption}
                 {caption !== text && <title>{text}</title>}

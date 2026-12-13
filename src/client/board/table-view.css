@@ -56,6 +56,16 @@
   text-overflow: ellipsis;
   flex: 1;
 }
+[data-canvas-table] .table-view .table-header-sort > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  min-width: 0;
+  line-height: 1.25;
+  max-height: 3.75em;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .table-view .board-table-column-drag,
 .table-view .board-table-column-drag .table-header-sort {
   cursor: grab;

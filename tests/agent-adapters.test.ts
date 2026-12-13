@@ -199,8 +199,8 @@ describe("native agent adapters", () => {
         sessionId: "codex-session",
       });
       expect(events.filter((event) => event.type === "message")).toEqual([
-        { type: "message", text: "Parent before response. " },
-        { type: "message", text: "Parent finished" },
+        { type: "message", text: "Parent before response. ", messageStart: true },
+        { type: "message", text: "Parent finished", messageStart: true },
       ]);
       expect(events.filter((event) => event.type === "approval")).toMatchObject(
         [{ id: "child-approval", details: { threadId: "child-session" } }],
@@ -267,7 +267,7 @@ describe("native agent adapters", () => {
     });
     expect(await p.completion).toEqual({ sessionId: "codex-session" });
     expect(events.filter((e) => e.type === "message")).toEqual([
-      { type: "message", text: "Hello 🌍" },
+      { type: "message", text: "Hello 🌍", messageStart: true },
     ]);
     expect(events.filter((e) => e.type === "approval")).toHaveLength(2);
     const lines = readFileSync(f.trace, "utf8")
@@ -327,7 +327,7 @@ describe("native agent adapters", () => {
     });
     expect(await p.completion).toEqual({ sessionId: "claude-session" });
     expect(events.filter((e) => e.type === "message")).toEqual([
-      { type: "message", text: "Hello 🌍" },
+      { type: "message", text: "Hello 🌍", messageStart: true },
     ]);
     expect(
       events.some((e) => e.type === "action" && e.text.includes("Read")),
@@ -440,7 +440,7 @@ describe("native agent adapters", () => {
     });
     await p.completion;
     expect(events.filter((e) => e.type === "message")).toEqual([
-      { type: "message", text: "Hello 🌍" },
+      { type: "message", text: "Hello 🌍", messageStart: true },
     ]);
   });
 

@@ -16,6 +16,72 @@
   --changelog-width: 88px;
   --changelog-gap: clamp(14px, 2vw, 24px);
 }
+.release-chart-demo {
+  min-height: 340px;
+  margin: 4px 0 20px;
+}
+.release-charts {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 10px 16px;
+  margin: 0;
+}
+.release-charts figcaption {
+  grid-column: 1 / -1;
+  font-size: 13px;
+  color: var(--dim);
+}
+.release-chart {
+  padding: 16px;
+  background: #202225;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.release-chart header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  font-size: 17px;
+  letter-spacing: -0.035em;
+}
+.release-chart header [role="group"] {
+  display: flex;
+  padding: 3px;
+  border-radius: 8px;
+  background: #141518;
+}
+.release-chart header button {
+  font: inherit;
+  font-size: 13px;
+  padding: 3px 10px;
+  color: #b7b9c1;
+  background: none;
+  border: none;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.release-chart header button:hover {
+  color: white;
+}
+.release-chart header button[aria-pressed="true"] {
+  background: #34383d;
+  color: #fff;
+}
+.release-chart .bk-chart {
+  height: 232px;
+  letter-spacing: normal;
+}
+@media (max-width: 990px) {
+  .release-chart-demo {
+    min-height: 659px;
+  }
+  .release-charts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .release-screens {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr));
@@ -148,6 +214,9 @@
   margin: 24px 0 8px;
   font-weight: 525;
   letter-spacing: -0.027em;
+}
+.changelog-body > p + p {
+  margin-top: 12px;
 }
 .changelog-body :is(ul, ol) {
   padding-left: 1.2em;

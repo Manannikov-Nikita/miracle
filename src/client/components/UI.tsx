@@ -68,7 +68,13 @@ export function Modal({
           className={`modal ${wide ? "modal-wide" : ""} ${className}`}
           aria-describedby={description ? "modal-description" : undefined}
           onEscapeKeyDown={(event) => {
-            if (!dismissible) event.preventDefault();
+            // Radix listens in capture, before an inline control can handle Esc.
+            if (
+              !dismissible ||
+              (event.target instanceof Element &&
+                event.target.closest("[data-escape-scope]"))
+            )
+              event.preventDefault();
           }}
           onPointerDownOutside={(event) => {
             if (!dismissible) event.preventDefault();

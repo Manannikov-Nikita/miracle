@@ -7,8 +7,10 @@ import {
   useRef,
   useState,
 } from "react";
-import { axisNumberFormat, metricAxis } from "../../../shared/chart-appearance";
-import { formatChartNumber } from "../chart-number";
+import { metricAxis } from "../../../shared/chart-appearance";
+import { formatAxisNumber } from "../chart-number";
+import AxisNotice from "./AxisNotice";
+import { labelStride } from "./numeric-axis";
 import ChartTooltip from "./ChartTooltip";
 import CartesianFocus from "./CartesianFocus";
 import {
@@ -34,7 +36,11 @@ export default function CartesianPlot(props: ChartPlotProps) {
   const host = useRef<HTMLDivElement>(null);
   const clip = useId();
   const tooltipId = useId();
-  const paint = useChartPaint(props.series, props.colors);
+  const paint = useChartPaint(
+    props.series,
+    props.colors,
+    props.presentationBackground,
+  );
   useLayoutEffect(() => {
     const el = host.current;
     if (!el) return;
@@ -61,10 +67,24 @@ export default function CartesianPlot(props: ChartPlotProps) {
   }, []);
   const g = useMemo(
     () => cartesianGeometry(props, size.width, size.height),
-    [props.spec, props.series, props.colors, size],
+    [props.spec, props.series, props.colors, columns, size],
   );
-  const number = (v: number) =>
-    formatChartNumber(v, axisNumberFormat(spec, "left"));
+  const number = (v: number) => formatAxisNumber(v, spec, "left", columns);
+  const tickLabel = (full: string, pixels: number) => {
+    const text = truncateTick(full, pixels);
+    return text === full ? (
+      full
+    ) : (
+      <>
+        {text}
+        <title>{full}</title>
+      </>
+    );
+  };
+  const primaryStride = g.horizontal
+    ? labelStride(g.ticks, g.right - g.left, 66)
+    : labelStride(g.ticks, g.bottom - g.top, 16);
+  const secondaryStride = labelStride(g.secondary.ticks, g.bottom - g.top, 16);
   const categoryStride = Math.max(
     1,
     Math.ceil((g.horizontal ? 22 : 66) / g.slot),
@@ -84,8 +104,13 @@ export default function CartesianPlot(props: ChartPlotProps) {
   const selected = active ? (samples[active.sample] ?? samples[0]) : undefined;
   const shared = spec.kind === "composed";
   const highlighted = useMemo(() => {
-    if (shared) return samples.filter((sample) => sample.point.value !== null);
-    return selected && selected.point.value !== null ? [selected] : noSamples;
+    if (shared)
+      return samples.filter(
+        (sample) => sample.point.value !== null && !sample.point.clipped,
+      );
+    return selected && selected.point.value !== null && !selected.point.clipped
+      ? [selected]
+      : noSamples;
   }, [shared, samples, selected]);
   // Keep comparisons anchored above the category even when the pointer crosses
   // another series within the same column.
@@ -103,13 +128,14 @@ export default function CartesianPlot(props: ChartPlotProps) {
         name: sample.mark.name,
         color: sample.color,
         value:
+          sample.point.tooltip ??
           sample.point.display ??
           (sample.point.value === null
             ? "—"
-            : formatChartNumber(sample.point.value, sample.mark.numberFormat)),
+            : formatAxisNumber(sample.point.value, spec, sample.mark.side)),
         active: sample === selected,
       })),
-    [samples, selected],
+    [samples, selected, spec],
   );
   const { width, height } = size;
   const categoryTitle = columns.find((c) => c.id === spec.x)?.name;
@@ -183,6 +209,13 @@ export default function CartesianPlot(props: ChartPlotProps) {
       >
         {!loading && paint.defs}
         {!loading && (
+          <AxisNotice
+            clipped={g.clipped}
+            automaticStep={g.automaticStep}
+            width={width}
+          />
+        )}
+        {!loading && (
           <defs>
             <clipPath id={clip}>
               <rect className="bk-reveal" width={width} height={height} />
@@ -190,7 +223,7 @@ export default function CartesianPlot(props: ChartPlotProps) {
           </defs>
         )}
         {g.primaryAssigned &&
-          g.ticks.map((t) => (
+          g.ticks.map((t, i) => (
             <g key={t}>
               {spec.showGrid !== false && (
                 <line
@@ -201,22 +234,23 @@ export default function CartesianPlot(props: ChartPlotProps) {
                   y2={g.horizontal ? g.bottom : g.scale(t)}
                 />
               )}
-              {(g.horizontal ? g.showX : g.showY) && (
-                <text
-                  x={g.horizontal ? g.scale(t) : g.left - 5}
-                  y={
-                    g.horizontal
-                      ? g.bottom + g.bottomGutter + 14
-                      : g.scale(t) + 3
-                  }
-                  textAnchor={g.horizontal ? "middle" : "end"}
-                >
-                  {truncateTick(number(t), g.horizontal ? 56 : g.left - 10)}
-                </text>
-              )}
+              {(g.horizontal ? g.showX : g.showY) &&
+                i % primaryStride === 0 && (
+                  <text
+                    x={g.horizontal ? g.scale(t) : g.left - 5}
+                    y={
+                      g.horizontal
+                        ? g.bottom + g.bottomGutter + 14
+                        : g.scale(t) + 3
+                    }
+                    textAnchor={g.horizontal ? "middle" : "end"}
+                  >
+                    {tickLabel(number(t), g.horizontal ? 56 : g.left - 10)}
+                  </text>
+                )}
             </g>
           ))}
-        {g.secondary.ticks.map((t) =>
+        {g.secondary.ticks.map((t, i) =>
           g.showRightY || (!g.primaryAssigned && spec.showGrid !== false) ? (
             <g key={t}>
               {!g.primaryAssigned && spec.showGrid !== false && (
@@ -228,15 +262,15 @@ export default function CartesianPlot(props: ChartPlotProps) {
                   y2={g.secondary.scale(t)}
                 />
               )}
-              {g.showRightY && (
+              {g.showRightY && i % secondaryStride === 0 && (
                 <text
                   className="bk-right-tick"
                   x={g.right + 5}
                   y={g.secondary.scale(t) + 3}
                   textAnchor="start"
                 >
-                  {truncateTick(
-                    formatChartNumber(t, axisNumberFormat(spec, "right")),
+                  {tickLabel(
+                    formatAxisNumber(t, spec, "right", columns),
                     width - g.right - 10,
                   )}
                 </text>

@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { CaretDown, ChartBarHorizontal, Check } from "@phosphor-icons/react";
 import type { ChartSpec, Column } from "../../shared/types";
@@ -13,6 +14,12 @@ const types = [
   { kind: "sparkline", label: "Спарклайн" },
   { kind: "heatmap", label: "Тепловая карта" },
 ] as const;
+
+export function chartTypeName(spec: ChartSpec) {
+  if (spec.kind === "bar" && spec.orientation === "horizontal")
+    return "Горизонтальные столбцы";
+  return types.find((item) => item.kind === spec.kind)!.label;
+}
 
 function Preview({
   kind,
@@ -118,31 +125,42 @@ function Preview({
 export default function ChartTypePicker({
   spec,
   columns,
+  hint,
   onChange,
   disabled,
 }: {
   spec: ChartSpec;
   columns: Column[];
+  hint?: ReactNode;
   onChange: (spec: ChartSpec) => void;
   disabled: boolean;
 }) {
   const { kind: value, orientation } = spec;
+  const numeric = columns.filter(isNumericColumn);
+  const available = (id: string) => numeric.some((column) => column.id === id);
+  function requirement(kind: ChartSpec["kind"]) {
+    if (kind === "scatter" && numeric.length < 2)
+      return "Нужны два числовых поля";
+    if (kind === "histogram" && !numeric.length) return "Нужно числовое поле";
+  }
   function changeKind(kind: ChartSpec["kind"]) {
-    if (kind === value) return;
-    if (spec.countRows && (kind === "histogram" || kind === "scatter")) {
-      const numeric = columns.find(isNumericColumn);
-      if (numeric)
-        onChange({
-          ...spec,
-          countRows: undefined,
-          kind,
-          x: numeric.id,
-          y: kind === "scatter" ? [numeric.id] : [],
-        });
+    if (kind === value || requirement(kind)) return;
+    if (kind === "scatter") {
+      // Reuse the selected metrics. Prefer an unused numeric X so the
+      // initial scatter does not plot the same column against itself.
+      const selected = spec.y.filter(available);
+      const unused = numeric.filter((c) => !selected.includes(c.id));
+      const x =
+        unused.find((c) => c.id === spec.x)?.id ??
+        unused.find((c) => c.id !== spec.series)?.id ??
+        unused[0]?.id ??
+        selected.at(-1)!;
+      const y = selected.filter((id) => id !== x);
+      if (!y.length) y.push(numeric.find((c) => c.id !== x)!.id);
+      onChange({ ...spec, kind, countRows: undefined, x, y });
       return;
     }
     if (kind === "composed" && !spec.countRows) {
-      const numeric = columns.filter(isNumericColumn);
       const x =
         value === "histogram"
           ? (columns.find((c) => !isNumericColumn(c))?.id ?? spec.x)
@@ -162,40 +180,32 @@ export default function ChartTypePicker({
       onChange({ ...spec, kind });
       return;
     }
-    const numeric = columns.filter(isNumericColumn);
-    const available = (id: string) =>
-      numeric.some((column) => column.id === id);
     const sample = available(spec.x)
       ? spec.x
       : (spec.y.find(available) ?? numeric[0]?.id ?? "");
     if (kind === "histogram") {
-      onChange({ ...spec, kind, x: sample, y: [] });
+      onChange({ ...spec, kind, countRows: undefined, x: sample, y: [] });
       return;
     }
     // A saved histogram has no Y metric. Reuse its observations when returning
-    // to a regular chart; scatter needs numeric bindings on both axes.
+    // to a regular chart.
     const category =
       columns.find((c) => !isNumericColumn(c))?.id ??
       columns.find((c) => c.id !== sample)?.id ??
       sample;
-    const metric =
-      kind === "scatter"
-        ? (numeric.find((c) => c.id !== sample)?.id ?? sample)
-        : sample;
     onChange({
       ...spec,
       kind,
-      x: kind === "scatter" ? sample : category,
-      y: metric ? [metric] : [],
+      x: category,
+      y: sample ? [sample] : [],
     });
   }
   const selected = types.find(({ kind }) => kind === value)!;
   const horizontal = orientation === "horizontal";
-  const selectedLabel =
-    value === "bar" && horizontal ? "Горизонтальные столбцы" : selected.label;
+  const selectedLabel = chartTypeName(spec);
   return (
-    <div className="board-chart-types">
-      <span>Тип графика</span>
+    <span className="board-chart-types">
+      <span>Тип графика{hint}</span>
       <DropdownMenu.Root>
         <DropdownMenu.Trigger
           className="select-trigger board-chart-type-trigger"
@@ -206,6 +216,7 @@ export default function ChartTypePicker({
           <span className="board-chart-type-preview">
             <Preview kind={value} horizontal={horizontal} />
           </span>
+          <span className="board-chart-type-name">{selected.label}</span>
           <CaretDown size={13} aria-hidden="true" />
         </DropdownMenu.Trigger>
         <DropdownMenu.Portal>
@@ -226,29 +237,32 @@ export default function ChartTypePicker({
               value={value}
               onValueChange={(kind) => changeKind(kind as ChartSpec["kind"])}
             >
-              {types.map(({ kind, label }) => (
-                <DropdownMenu.RadioItem
-                  className="board-chart-type-option"
-                  key={kind}
-                  value={kind}
-                  disabled={
-                    disabled ||
-                    ((kind === "histogram" || kind === "scatter") &&
-                      !columns.some(isNumericColumn))
-                  }
-                  textValue={label}
-                  aria-label={label}
-                  title={label}
-                >
-                  <span className="board-chart-type-preview">
-                    <Preview kind={kind} horizontal={horizontal} />
-                  </span>
-                  <span>{label}</span>
-                  <DropdownMenu.ItemIndicator className="board-chart-type-check">
-                    <Check size={10} weight="bold" aria-hidden="true" />
-                  </DropdownMenu.ItemIndicator>
-                </DropdownMenu.RadioItem>
-              ))}
+              {types.map(({ kind, label }) => {
+                const reason = requirement(kind);
+                return (
+                  <DropdownMenu.RadioItem
+                    className="board-chart-type-option"
+                    key={kind}
+                    value={kind}
+                    disabled={disabled || !!reason}
+                    textValue={label}
+                    aria-label={label}
+                    aria-description={reason}
+                    title={reason ?? label}
+                  >
+                    <span className="board-chart-type-preview">
+                      <Preview kind={kind} horizontal={horizontal} />
+                    </span>
+                    <span>
+                      {label}
+                      {reason && <small>{reason}</small>}
+                    </span>
+                    <DropdownMenu.ItemIndicator className="board-chart-type-check">
+                      <Check size={10} weight="bold" aria-hidden="true" />
+                    </DropdownMenu.ItemIndicator>
+                  </DropdownMenu.RadioItem>
+                );
+              })}
             </DropdownMenu.RadioGroup>
           </DropdownMenu.Content>
         </DropdownMenu.Portal>
@@ -270,6 +284,6 @@ export default function ChartTypePicker({
           <ChartBarHorizontal size={17} aria-hidden="true" />
         </label>
       )}
-    </div>
+    </span>
   );
 }

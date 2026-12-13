@@ -9,6 +9,7 @@ import type {
 import {
   parseSqlTableCell,
   formatSqlTableCell,
+  formatVisualTableCell,
 } from "../src/client/board/sql-table-model";
 import { useVisualTableEvaluation } from "../src/client/board/useVisualTableEvaluation";
 import { visualTableMarkdown } from "../src/client/board/visual-table-markdown";
@@ -79,6 +80,16 @@ it("keeps exact numeric input and text whitespace without JS Number coercion", (
       "",
     ),
   ).toBe("9007199254740993,123456789");
+});
+it("applies explicit precision below the first compact scale as well", () => {
+  const column = spec().columns[0];
+  expect(formatVisualTableCell("123", column, { decimals: 2 })).toBe("123.00");
+  expect(formatVisualTableCell("9.8", column, { decimals: 0 })).toBe("10");
+  expect(formatVisualTableCell("1234", column, { decimals: 2 })).toBe("1.23k");
+  expect(formatVisualTableCell("9.8", column, {})).toBe("9,8");
+  expect(
+    formatVisualTableCell("9.8", column, { format: "auto", decimals: 0 }),
+  ).toBe("9,8");
 });
 it("copies every evaluated row in table order and with grid formatting", async () => {
   const table = spec("1");

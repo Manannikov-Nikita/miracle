@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import type { ReactFlowProps } from "@xyflow/react";
 import type { Board } from "../src/shared/types";
 import BoardWorkspace from "../src/client/board/BoardWorkspace";
+import { WorkspaceCanvasTab } from "../src/client/components/WorkspaceFileTab";
 import {
   ProjectSync,
   ProjectSyncContext,
@@ -537,6 +538,57 @@ it("keeps card actions current and displays undo changes after a drag", async ()
     x: 123,
     y: 87,
   });
+});
+
+it("shows board work on the tab without changing the toolbar", async () => {
+  await act(async () =>
+    root.render(
+      createElement(
+        ProjectSyncContext.Provider,
+        { value: project },
+        createElement(WorkspaceCanvasTab, {
+          boardId: board.id,
+          canvasKind: "board",
+          path: "boards/drag-render.board.json",
+          name: board.name,
+          active: true,
+          onClose() {},
+          onSelect() {},
+          onDragStart() {},
+          onError() {},
+        }),
+        createElement(BoardWorkspace, {
+          workspaceId: "drag-render",
+          onOpenSource() {},
+          onNotify() {},
+        }),
+      ),
+    ),
+  );
+  const tools = host.querySelector(".board-tools")!;
+  const buttons = [...tools.children];
+  expect(buttons.length).toBeGreaterThan(0);
+  await act(async () =>
+    project.receiveWorkSnapshot({
+      revision: 1,
+      locks: [
+        {
+          target: { kind: "board", id: board.id },
+          turnId: "turn",
+          chatId: "chat",
+          startedAt: "now",
+        },
+      ],
+    }),
+  );
+  expect([...tools.children]).toEqual(buttons);
+  expect(
+    host.querySelector('[role="tab"] [role="status"]')?.getAttribute("title"),
+  ).toBe("Агент работает с доской");
+  await act(async () =>
+    project.receiveWorkSnapshot({ revision: 2, locks: [] }),
+  );
+  expect(host.querySelector('[role="tab"] [role="status"]')).toBeNull();
 });
 
 it("locks one card without blocking its neighbor or copying and selection", async () => {

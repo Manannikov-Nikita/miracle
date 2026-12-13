@@ -1,6 +1,10 @@
 import { expect, it } from "vitest";
+import Ajv from "ajv";
 import { chartGuide, chartInputSchema } from "../src/server/chart-guide";
-import { composedMetricStyle } from "../src/shared/chart-appearance";
+import {
+  chartPalette,
+  composedMetricStyle,
+} from "../src/shared/chart-appearance";
 import { chartSpecSchema } from "../src/shared/board-schema";
 import { chartSeries } from "../src/client/board/model";
 import { createElement } from "react";
@@ -20,11 +24,28 @@ it("renders the MCP guide example with its documented group colors and controls"
     "Revenue · Online",
     "Revenue · Stores",
   ]);
-  expect(svg).toContain('fill="#82aaff"');
-  expect(svg).toContain('fill="#8ec9b0"');
+  expect(svg).toContain('fill="#e5c76b"');
+  expect(svg).toContain('fill="#b9c87f"');
   expect(svg).not.toContain('class="bk-grid"');
   expect(svg).not.toContain(">Revenue</text>");
   expect(svg).toMatch(/class="bk-(?:value|inside)"[^>]*>320</);
+});
+
+it("uses colors from the active palette in MCP series examples", () => {
+  const { chart } = chartGuide.example;
+  for (const color of Object.values(chart.seriesColors!))
+    expect(chartPalette(chart).colors).toContain(color.toLowerCase());
+  for (const style of Object.values(chartGuide.markAppearance.seriesExample))
+    expect(chartPalette({}).colors).toContain(style.color.toLowerCase());
+  const { defaultColors, example } = chartGuide.histogram;
+  const spec = chartSpecSchema.parse(example);
+  expect(defaultColors.single).toEqual(
+    chartPalette({ kind: "histogram" }).colors,
+  );
+  expect(defaultColors.overlay).toEqual(chartPalette(spec).colors);
+  expect(defaultColors.stacked).toEqual(
+    chartPalette({ ...spec, stacked: true }).colors,
+  );
 });
 
 it("advertises the same accepted HEX casing as persistence", () => {
@@ -71,6 +92,28 @@ it("gives MCP resize examples that match the actual Shift corner geometry", () =
     width: topLeftPatch.width,
     height: topLeftPatch.height,
   });
+});
+
+it("validates the published numeric, percent stack and KPI recipes against both contracts", () => {
+  const validate = new Ajv({ strict: false, validateFormats: false }).compile(chartInputSchema);
+  const { composed, shares, sparkline } = chartGuide.research;
+  for (const chart of [composed, shares, sparkline, chartGuide.histogram.example]) {
+    expect(validate(chart)).toBe(true);
+    expect(chartSpecSchema.parse(chart)).toEqual(chart);
+  }
+  for (const invalid of [
+    { axisSettings: { y: { min: 0 } } },
+    { axisSettings: { left: { step: 0 } } },
+    { axisSettings: { right: { decimals: 9 } } },
+    { axisSettings: { x: { scale: "millions" } } },
+    { stackMode: "100%" },
+    { kpi: { enabled: true, delta: "percent" } },
+    { surface: { mode: "solid", color: "red" } },
+  ]) {
+    const chart = { ...composed, ...invalid };
+    expect(validate(chart)).toBe(false);
+    expect(chartSpecSchema.safeParse(chart).success).toBe(false);
+  }
 });
 
 it("round-trips the new chart kinds and composed marks through the advertised schema", () => {
@@ -126,6 +169,60 @@ it("advertises the persisted histogram contract and validates bin counts on roun
     },
   });
   expect(chartGuide.controls.binCount).toContain("y: []");
+});
+it("advertises shares of visible stacks and the original-value rule semantics", () => {
+  expect(chartInputSchema).toMatchObject({
+    properties: { stackMode: { enum: ["absolute", "percent"] } },
+  });
+  expect(chartGuide.controls.stackMode).toContain("visible groups");
+  expect(chartGuide.controls.stackMode).toContain("before normalization");
+});
+it("keeps the compact axis schema, KPI and surface options in sync with persistence", () => {
+  const { chart } = chartGuide.example;
+  const example = {
+    ...chart,
+    kind: "sparkline",
+    kpi: {
+      enabled: true,
+      delta: "both",
+      comparison: "first",
+      direction: "down",
+    },
+    axisSettings: { left: { numberFormat: "percent100", decimals: 2 } },
+    surface: { mode: "solid", color: "#acBBEE", padding: 8, radius: 8 },
+  };
+  expect(chartSpecSchema.parse(example)).toEqual(example);
+  expect(chartInputSchema).toMatchObject({
+    properties: {
+      axisSettings: {
+        propertyNames: { enum: ["left", "right", "x", "frequency"] },
+        additionalProperties: {
+          properties: {
+            numberFormat: { enum: expect.arrayContaining(["percent100"]) },
+          },
+        },
+      },
+      kpi: { properties: { enabled: { type: "boolean" } } },
+      surface: {
+        properties: {
+          mode: {
+            enum: expect.arrayContaining(["auto", "solid", "transparent"]),
+          },
+        },
+      },
+    },
+  });
+  for (const axisSettings of [
+    { bad: {} },
+    { x: { unknown: 1 } },
+    { left: { min: 5, max: 2 } },
+  ])
+    expect(chartSpecSchema.safeParse({ ...chart, axisSettings }).success).toBe(
+      false,
+    );
+  expect(chartGuide.controls.numberFormat).toContain("percent100");
+  expect(chartGuide.controls.kpi).toContain("previous");
+  expect(chartGuide.controls.surface).toContain("transparent");
 });
 it("builds a global category order across sparse series for each standard categorical chart", () => {
   const { columns, chart } = chartGuide.example;

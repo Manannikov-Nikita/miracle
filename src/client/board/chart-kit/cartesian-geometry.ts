@@ -1,12 +1,11 @@
-import { scaleLinear } from "d3-scale";
+import { axisMagnitude, numericAxis } from "./numeric-axis";
 import { curveBumpX, curveMonotoneX } from "d3-shape";
 import { linePathD, areaClosedD } from "./bklit/line-path";
 import { computeSeriesBarWidth } from "./bklit/series-bar-layout";
 import { splitSignedArea, type BandPoint } from "./stacked-area";
 import { cartesianStacks } from "./cartesian-stacks";
-import { formatChartNumber } from "../chart-number";
+import { formatAxisNumber, resolvedChartFormat } from "../chart-number";
 import {
-  axisNumberFormat,
   metricAxis,
   composedMetricStyle,
   supportsChartStacking,
@@ -35,6 +34,7 @@ export function seriesBarLayout(slot: number, count: number) {
 
 interface Point extends BandPoint {
   display?: string;
+  tooltip?: string;
   color: string;
   style?: ChartMarkStyle;
   keepMarker: boolean;
@@ -42,7 +42,13 @@ interface Point extends BandPoint {
 }
 
 export function cartesianGeometry(
-  { series, spec, colors }: Pick<ChartPlotProps, "series" | "spec" | "colors">,
+  {
+    series,
+    spec,
+    colors,
+    columns,
+  }: Pick<ChartPlotProps, "series" | "spec" | "colors"> &
+    Partial<Pick<ChartPlotProps, "columns">>,
   width: number,
   height: number,
 ) {
@@ -76,18 +82,19 @@ export function cartesianGeometry(
       if (value !== null)
         bound.magnitude = Math.max(bound.magnitude, Math.abs(value));
   }
-  for (const bound of Object.values(bounds)) {
-    if (
-      bound.magnitude > 1e290 ||
-      (bound.magnitude > 0 && bound.magnitude < 1e-290)
-    )
-      bound.unit = bound.magnitude;
+  for (const side of ["left", "right"] as const) {
+    const bound = bounds[side];
+    bound.unit = axisMagnitude(0, bound.magnitude, spec.axisSettings?.[side]);
   }
   const stacked =
     supportsChartStacking(spec.kind) && Boolean(spec.stacked && spec.series);
   const stacks = stacked
     ? cartesianStacks(series, spec, bounds.left.unit)
     : undefined;
+  const formats = {
+    left: resolvedChartFormat(spec, "left", columns),
+    right: resolvedChartFormat(spec, "right", columns),
+  };
   const marks = series.map((s, i) => {
     const style =
       spec.kind === "composed"
@@ -115,6 +122,7 @@ export function cartesianGeometry(
         category: categories.get(key)!,
         value,
         display: display?.value,
+        tooltip: display?.tooltip,
         style,
         color: style?.color ?? display?.color ?? seriesColor,
         keepMarker: Boolean(pointStyle || display?.color),
@@ -125,8 +133,8 @@ export function cartesianGeometry(
       points,
       style,
       side,
-      numberFormat: axisNumberFormat(spec, side),
-      name: s.name,
+      numberFormat: formats[side],
+      name: s.caption ?? s.name,
       key: s.colorKey ?? String(i),
       seriesIndex: i,
       metricId: stacks?.metricIds[i] ?? s.metricId,
@@ -156,34 +164,59 @@ export function cartesianGeometry(
           !(point.style?.showLabel ?? spec.showLabels)
         )
           continue;
-        const text =
-          point.display ?? formatChartNumber(point.value, spec.numberFormat);
+        const text = point.display ?? formatAxisNumber(point.value, spec);
         const space = Math.min(width * 0.14, text.length * 7) + 6;
         if (point.value < 0) before = Math.max(before, space);
         else after = Math.max(after, space);
       }
     }
   }
-  const totals = stacks?.totals ?? [];
+  const totals = (stacks?.totals ?? []).map((total) => ({
+    ...total,
+    label: formatAxisNumber(total.value, spec, "left", columns),
+  }));
   const hasTopTotal = totals.some((t) => t.value >= 0);
   const hasBottomTotal = totals.some((t) => t.value < 0);
   if (horizontal) {
     for (const t of totals) {
-      const text = formatChartNumber(t.value, spec.numberFormat);
-      const space = Math.min(width * 0.14, text.length * 7) + 6;
+      const space = Math.min(width * 0.14, t.label.length * 7) + 6;
       if (t.value < 0) before = Math.max(before, space);
       else after = Math.max(after, space);
     }
   }
-  const axisLeft = showY ? Math.min(horizontal ? 98 : 58, width * 0.24) : 8;
+  const axisWidth = (side: ChartAxisSide) => {
+    const settings = spec.axisSettings?.[side];
+    if (!settings?.unit && !settings?.scale && !settings?.decimals) return 58;
+    const sample = formatAxisNumber(
+      settings?.max ?? bounds[side].magnitude,
+      spec,
+      side,
+      columns,
+    );
+    return Math.max(58, sample.length * 6.4 + 24);
+  };
+  const axisLeft = showY
+    ? Math.min(horizontal ? 98 : axisWidth("left"), width * 0.26)
+    : 8;
   const left = axisLeft + before;
   const right = Math.max(
     left + 1,
-    width - (showRightY ? Math.min(58, width * 0.24) : 12) - after,
+    width -
+      (showRightY ? Math.min(axisWidth("right"), width * 0.26) : 12) -
+      after,
   );
   const twoLabels = Boolean(outside && totals.length);
   const horizontalPadding = horizontal && twoLabels ? 12 : 0;
+  const customBounds = [...assigned].some((side) => {
+    const options = spec.axisSettings?.[side];
+    return (
+      options?.min !== undefined ||
+      options?.max !== undefined ||
+      options?.step !== undefined
+    );
+  });
   const top =
+    (customBounds ? 14 : 0) +
     (hasLabels || (!horizontal && hasTopTotal) ? 20 : 10) +
     (!horizontal && outside && hasTopTotal ? 14 : horizontalPadding);
   const bottomGutter = horizontal
@@ -200,25 +233,20 @@ export function cartesianGeometry(
       ),
     ),
   );
-  function numericAxis(side: ChartAxisSide) {
+  function valueAxis(side: ChartAxisSide) {
     const { min, max, unit } = bounds[side];
-    const axis = scaleLinear()
-      .domain([min, max === min ? 1 : max])
-      .nice(tickCount)
-      .range(horizontal ? [left, right] : [bottom, top]);
-    const scale = (value: number) => axis(value / unit);
-    const ticks = [
-      ...new Set(
-        axis
-          .ticks(tickCount)
-          .map((t) => t * unit)
-          .filter(Number.isFinite),
-      ),
-    ];
-    return { axis, scale, ticks };
+    const settings = assigned.has(side) ? spec.axisSettings?.[side] : undefined;
+    return numericAxis(
+      min,
+      max,
+      horizontal ? [left, right] : [bottom, top],
+      tickCount,
+      settings,
+      unit,
+    );
   }
-  const primary = numericAxis("left");
-  const secondary = numericAxis("right");
+  const primary = valueAxis("left");
+  const secondary = valueAxis("right");
   const { axis, scale, ticks } = primary;
   const slot =
     Math.max(1, horizontal ? bottom - top : right - left) /
@@ -237,10 +265,12 @@ export function cartesianGeometry(
   );
   const laneOffset = (lane: number) =>
     lane * (bars.width + bars.gap) - bars.groupWidth / 2;
-  const zero = scale(0);
+  const zero = primary.bounded(0);
   const plotted = marks
     .map((m) => {
-      const axis = m.side === "left" ? primary.axis : secondary.axis;
+      const valueScale = m.side === "left" ? primary : secondary;
+      const axis = valueScale.axis;
+      const bounded = valueScale.bounded;
       const offset =
         m.style === "bar"
           ? laneOffset(
@@ -287,8 +317,9 @@ export function cartesianGeometry(
           : undefined;
       const points = m.points.map(({ base, end, ...point }) => ({
         ...point,
-        basePx: axis(base),
-        endPx: axis(end),
+        clipped: point.value !== null && valueScale.outside(end),
+        basePx: bounded(base),
+        endPx: bounded(end),
       }));
       return { ...m, points, stroke, fill, parts, offset };
     })
@@ -296,21 +327,27 @@ export function cartesianGeometry(
   return {
     horizontal,
     stacked,
-    stackTotals: totals.map((t) => {
-      const category = categories.get(t.category)!;
-      const cross =
-        center(category) +
-        laneOffset(stacks!.laneByMetric.get(t.metricId)!) +
-        bars.width / 2;
-      const end = axis(t.extent);
-      return {
-        metricId: t.metricId,
-        category,
-        value: t.value,
-        x: horizontal ? end : cross,
-        y: horizontal ? cross : end,
-      };
-    }),
+    clipped: plotted.some((m) => m.points.some((p) => p.clipped)),
+    automaticStep: primary.automaticStep || secondary.automaticStep,
+    cropPaths: customBounds,
+    stackTotals: totals
+      .filter((t) => !primary.outside(t.extent))
+      .map((t) => {
+        const category = categories.get(t.category)!;
+        const cross =
+          center(category) +
+          laneOffset(stacks!.laneByMetric.get(t.metricId)!) +
+          bars.width / 2;
+        const end = axis(t.extent);
+        return {
+          metricId: t.metricId,
+          category,
+          value: t.value,
+          label: t.label,
+          x: horizontal ? end : cross,
+          y: horizontal ? cross : end,
+        };
+      }),
     showX,
     showY,
     showRightY,

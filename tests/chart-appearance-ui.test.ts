@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, createElement, useState } from "react";
+import { act, createElement, Fragment, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { chartSpecSchema } from "../src/shared/board-schema";
 import { ChartSettings } from "../src/client/board/ResultView";
@@ -19,25 +19,30 @@ vi.mock("../src/client/components/Select", () => ({
     value: string;
     disabled?: boolean;
     onValueChange: (value: string) => void;
-    options: { value: string; label: string }[];
+    options: { value: string; label: string; content?: ReactNode }[];
     "aria-label": string;
   }) =>
     createElement(
-      "select",
-      {
-        value: props.value,
-        disabled: props.disabled,
-        "aria-label": props["aria-label"],
-        onChange: (e: { target: { value: string } }) =>
-          props.onValueChange(e.target.value),
-      },
-      props.options.map((option) =>
-        createElement(
-          "option",
-          { key: option.value, value: option.value },
-          option.label,
+      Fragment,
+      null,
+      createElement(
+        "select",
+        {
+          value: props.value,
+          disabled: props.disabled,
+          "aria-label": props["aria-label"],
+          onChange: (e: { target: { value: string } }) =>
+            props.onValueChange(e.target.value),
+        },
+        props.options.map((option) =>
+          createElement(
+            "option",
+            { key: option.value, value: option.value },
+            option.label,
+          ),
         ),
       ),
+      props.options.find((option) => option.value === props.value)?.content,
     ),
 }));
 const result: ResultSet = {
@@ -158,77 +163,142 @@ describe("chart appearance controls", () => {
       );
     });
   }
-  function metricOption(name: string) {
-    return [
-      ...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]'),
-    ].find((option) => option.textContent?.trim() === name);
+  function expectColor(label: string, value: string) {
+    const button = control<HTMLButtonElement>(label);
+    expect(button.title).toBe(value.toUpperCase());
+    const color = document.createElement("span").style;
+    color.backgroundColor = value;
+    expect(button.querySelector("span")?.style.backgroundColor).toBe(
+      color.backgroundColor,
+    );
   }
+  const palettePreview = () =>
+    Array.from(
+      host.querySelectorAll<HTMLElement>(".board-chart-palette-preview span"),
+      (el) => el.style.backgroundColor,
+    );
+  async function colorOptions(label: string) {
+    await keydown(control(label), "ArrowDown");
+    const items = [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+    ];
+    expect(items.length).toBeGreaterThan(0);
+    return items;
+  }
+  async function chooseColor(label: string, option: string) {
+    const items = await colorOptions(label);
+    const item = items.find((el) => el.getAttribute("aria-label") === option);
+    expect(item, option).toBeDefined();
+    await act(async () => item!.click());
+    expect(control(label).getAttribute("aria-expanded")).toBe("false");
+  }
+  const addMetric = () =>
+    host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Добавить метрику"]',
+    );
+  const metricOption = (name: string) =>
+    host.querySelector<HTMLButtonElement>(
+      `button[aria-label="Добавить · ${name}"]`,
+    );
+  const metricCards = () =>
+    Array.from(
+      host.querySelectorAll('button[aria-label^="Удалить метрику · "]'),
+      (button) =>
+        button.getAttribute("aria-label")!.slice("Удалить метрику · ".length),
+    );
 
-  it("chooses multiple metrics from a compact picker and restores the saved selection", async () => {
+  it("adds multiple metric cards inline, keeps only available numeric fields and restores the saved order", async () => {
     await render(initial, false, wideResult);
     await openAxis("Ось Y");
-    const picker = control<HTMLButtonElement>("Столбцы Y");
+    const picker = addMetric()!;
     expect(picker.getAttribute("aria-expanded")).toBe("false");
-    expect(picker.textContent).toContain("Выручка");
-    expect(metricOption("Метрика 30")).toBeUndefined();
-    await keydown(picker, "ArrowDown");
+    expect(metricCards()).toEqual(["Выручка"]);
+    expect(metricOption("Метрика 30")).toBeNull();
+    await click("Добавить метрику");
     expect(picker.getAttribute("aria-expanded")).toBe("true");
-    expect(metricOption("Метрика 30")?.getAttribute("aria-checked")).toBe(
-      "false",
-    );
-    expect(metricOption("Регион")).toBeUndefined();
-    await keydown(metricOption("Метрика 30")!, "Enter");
-    await keydown(metricOption("Метрика 29")!, "Enter");
+    expect(metricOption("Метрика 30")?.textContent).toBe("Метрика 30");
+    expect(metricOption("Выручка")).toBeNull();
+    expect(metricOption("Регион")).toBeNull();
+    expect(metricOption("Месяц")).toBeNull();
+    await click("Добавить · Метрика 30");
+    expect(metricOption("Метрика 30")).toBeNull();
+    await click("Добавить · Метрика 29");
     expect(current.y).toEqual(["value", "metric_30", "metric_29"]);
-    expect(
-      document.getElementById(picker.getAttribute("aria-describedby")!)
-        ?.textContent,
-    ).toBe("Выручка, Метрика 30, Метрика 29");
-    expect(metricOption("Метрика 30")?.getAttribute("aria-checked")).toBe(
-      "true",
-    );
-    await keydown(metricOption("Метрика 29")!, "Escape");
+    expect(metricCards()).toEqual(["Выручка", "Метрика 30", "Метрика 29"]);
+    expect(host.textContent).not.toContain("/20");
+    await keydown(metricOption("Метрика 28")!, "Escape");
     expect(picker.getAttribute("aria-expanded")).toBe("false");
+    expect(metricOption("Метрика 28")).toBeNull();
     await vi.waitFor(() => expect(document.activeElement).toBe(picker));
 
     await render(chartSpecSchema.parse(current), false, wideResult);
+    expect(
+      host.querySelector(
+        'summary[aria-label="Ось Y"] [title="Выручка, Метрика 30, Метрика 29"]',
+      ),
+    ).not.toBeNull();
     await openAxis("Ось Y");
-    await keydown(control("Столбцы Y"), "ArrowDown");
-    expect(metricOption("Метрика 29")?.getAttribute("aria-checked")).toBe(
-      "true",
-    );
-    expect(metricOption("Метрика 30")?.getAttribute("aria-checked")).toBe(
-      "true",
-    );
+    expect(metricCards()).toEqual(["Выручка", "Метрика 30", "Метрика 29"]);
+    await click("Добавить метрику");
+    expect(metricOption("Метрика 29")).toBeNull();
+    expect(metricOption("Метрика 30")).toBeNull();
+    expect(metricOption("Метрика 28")).not.toBeNull();
+    await click("Добавить метрику");
+    expect(metricOption("Метрика 28")).toBeNull();
   });
 
-  it("allows replacing a selected metric when the chart is at its metric limit", async () => {
-    const selected = Array.from(
-      { length: 20 },
-      (_, index) => `metric_${index + 1}`,
-    );
-    await render({ ...initial, y: selected }, false, wideResult);
+  it.each(["bar", "composed"] as const)(
+    "replaces a metric on a %s chart at the limit without showing a counter",
+    async (kind) => {
+      const selected = Array.from(
+        { length: 20 },
+        (_, index) => `metric_${index + 1}`,
+      );
+      await render({ ...initial, kind, y: selected }, false, wideResult);
+      await openAxis("Ось Y");
+      expect(addMetric()).toBeNull();
+      expect(metricCards()).toHaveLength(20);
+      expect(host.textContent).not.toContain("/20");
+      expect(host.textContent).not.toContain(
+        "Чтобы добавить метрику, снимите одну отметку",
+      );
+      expect(current.y).toEqual(selected);
+      await click("Удалить метрику · Метрика 20");
+      await click("Добавить метрику");
+      expect(metricOption("Метрика 20")).not.toBeNull();
+      await click("Добавить · Метрика 21");
+      if (kind === "composed") await change("Вид метрики · Метрика 21", "area");
+      expect(chartSpecSchema.parse(current).y).toEqual([
+        ...selected.slice(0, -1),
+        "metric_21",
+      ]);
+      expect(addMetric()).toBeNull();
+      expect(metricOption("Метрика 20")).toBeNull();
+    },
+  );
+
+  it("shows a saved row count without an add action when there are no numeric fields", async () => {
+    const source = {
+      ...result,
+      columns: result.columns.filter((column) => column.type === "String"),
+    };
+    const count = { ...initial, y: [], countRows: true };
+    await render(count, false, source);
     await openAxis("Ось Y");
-    await keydown(control("Столбцы Y"), "ArrowDown");
-    expect(metricOption("Метрика 21")?.getAttribute("aria-disabled")).toBe(
-      "true",
-    );
-    await act(async () => metricOption("Метрика 21")!.click());
-    expect(current.y).toEqual(selected);
-    await keydown(metricOption("Метрика 20")!, "Enter");
-    expect(metricOption("Метрика 21")?.hasAttribute("aria-disabled")).toBe(
-      false,
-    );
-    await keydown(metricOption("Метрика 21")!, "Enter");
-    expect(current.y).toEqual([...selected.slice(0, -1), "metric_21"]);
+    expect(
+      host.querySelector('summary[aria-label="Ось Y"]')?.textContent,
+    ).toContain("Количество строк");
+    expect(addMetric()).toBeNull();
+    expect(metricCards()).toEqual([]);
+    expect(current).toEqual(count);
   });
 
   it.each([
-    ["vertical", "Ось X", "Ось Y", "Столбцы Y"],
-    ["horizontal", "Ось Y", "Ось X", "Столбцы X"],
+    ["vertical", "Ось X", "Ось Y"],
+    ["horizontal", "Ось Y", "Ось X"],
   ] as const)(
     "replaces a saved row count with DuckDB sales on %s bars",
-    async (orientation, categoryAxis, metricAxis, pickerName) => {
+    async (orientation, categoryAxis, metricAxis) => {
       const source: ResultSet = {
         ...result,
         id: `sales-${orientation}`,
@@ -270,11 +340,19 @@ describe("chart appearance controls", () => {
         ["2026-02", 1],
       ]);
 
-      await keydown(control(pickerName), "ArrowDown");
-      const sales = metricOption("sales");
-      expect(sales?.getAttribute("aria-checked")).toBe("false");
-      expect(metricOption("district")).toBeUndefined();
-      await keydown(sales!, "Enter");
+      const axis = addMetric()?.closest("details");
+      expect(axis?.querySelector("summary")?.getAttribute("aria-label")).toBe(
+        metricAxis,
+      );
+      expect(axis?.textContent).toContain("Количество строк");
+      await click("Добавить метрику");
+      expect(metricOption("district")).toBeNull();
+      expect(metricOption("sales")?.textContent).toBe("sales");
+      await click("Добавить · sales");
+      expect(metricCards()).toEqual(["sales"]);
+      expect(addMetric()).toBeNull();
+      expect(metricOption("sales")).toBeNull();
+      expect(document.activeElement).toBe(axis?.querySelector("summary"));
       const updated = chartSpecSchema.parse(current);
       expect(updated.countRows).toBeUndefined();
       expect(updated.x).toBe("month");
@@ -286,7 +364,32 @@ describe("chart appearance controls", () => {
     },
   );
 
-  it("edits either composed metric from a single style control", async () => {
+  it("preserves the default line and right axis after removing the first composed metric", async () => {
+    await render(
+      { ...initial, kind: "composed", y: ["value", "metric_30"] },
+      false,
+      wideResult,
+    );
+    await openAxis("Ось Y");
+    await click("Удалить метрику · Выручка");
+    const saved = chartSpecSchema.parse(current);
+    expect(saved).toMatchObject({
+      y: ["metric_30"],
+      metricStyles: { metric_30: "line" },
+      metricAxes: { metric_30: "right" },
+    });
+    await render(saved, false, wideResult);
+    await openAxis("Ось Y");
+    expect(metricCards()).toEqual(["Метрика 30"]);
+    expect(control<HTMLSelectElement>("Вид метрики · Метрика 30").value).toBe(
+      "line",
+    );
+    expect(control<HTMLSelectElement>("Ось метрики · Метрика 30").value).toBe(
+      "right",
+    );
+  });
+
+  it("exposes every composed metric with its own style and axis", async () => {
     await render(
       { ...initial, kind: "composed", y: ["value", "metric_30"] },
       false,
@@ -294,11 +397,12 @@ describe("chart appearance controls", () => {
     );
     await openAxis("Ось Y");
     await change("Вид метрики · Выручка", "line");
-    await change("Метрика для оформления", "metric_30");
+
     expect(
       host.querySelectorAll('select[aria-label^="Вид метрики ·"]'),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
     await change("Ось метрики · Метрика 30", "left");
+    await click("Оси");
     await change("Числа · правая ось Y", "percent");
     await click("Показывать · Левая ось Y");
     expect(current.metricAxes).toEqual({ value: "left", metric_30: "left" });
@@ -306,12 +410,38 @@ describe("chart appearance controls", () => {
       left: { visible: false },
       right: { numberFormat: "percent" },
     });
+    await click("Данные");
     await change("Вид метрики · Метрика 30", "area");
     expect(current.metricStyles).toEqual({ value: "line", metric_30: "area" });
-    await change("Метрика для оформления", "value");
+
     expect(control<HTMLSelectElement>("Вид метрики · Выручка").value).toBe(
       "line",
     );
+  });
+
+  it("applies sparkline precision immediately and keeps the unit when cleared", async () => {
+    await render({
+      ...initial,
+      kind: "sparkline",
+      axisSettings: { left: { unit: "₽" } },
+    });
+    await click("Оси");
+    const label = "Знаков после запятой · ось Y";
+    const input = control<HTMLInputElement>(label);
+    expect(input.matches('input[type="number"]')).toBe(true);
+    expect([input.value, input.placeholder]).toEqual(["", "Авто"]);
+    expect([input.min, input.max, input.step]).toEqual(["0", "8", "1"]);
+    for (const decimals of [0, 8]) {
+      await change(label, String(decimals));
+      expect(current.axisSettings?.left).toEqual({ unit: "₽", decimals });
+    }
+    for (const invalid of ["-1", "9", "1.5"]) {
+      await change(label, invalid);
+      expect(current.axisSettings?.left?.decimals).toBe(8);
+    }
+    await change(label, "");
+    expect(current.axisSettings?.left).toEqual({ unit: "₽" });
+    expect(input.value).toBe("");
   });
 
   it.each([
@@ -324,8 +454,15 @@ describe("chart appearance controls", () => {
     "shows the data limit on focus for $spec.kind charts",
     async ({ spec, text }) => {
       await render(spec);
+      const settings = host.querySelector(
+        'fieldset[aria-label="Настройки графика"]',
+      );
+      expect(settings).not.toBeNull();
+      expect(settings?.textContent).not.toContain("Настройки графика");
+      expect(settings?.textContent).not.toContain("2 строки");
       expect(host.textContent).not.toContain(text);
       const hint = control<HTMLButtonElement>("О данных графика");
+      expect(hint.closest(".board-chart-types")).not.toBeNull();
       await act(async () => hint.focus());
       expect(document.querySelector('[role="tooltip"]')?.textContent).toContain(
         text,
@@ -333,22 +470,128 @@ describe("chart appearance controls", () => {
     },
   );
 
+  it("hides legend controls for a single metric and remembers the preference across breakdowns", async () => {
+    await render(initial, false, wideResult);
+    const legend = () => host.querySelector(".board-chart-legend");
+    await click("Оформление");
+    expect(legend()).toBeNull();
+    expect(current.legend).toBe(true);
+    await click("Данные");
+    await openAxis("Ось Y");
+    await click("Добавить метрику");
+    await click("Добавить · Метрика 1");
+    await click("Оформление");
+    expect(control<HTMLInputElement>("Легенда").checked).toBe(true);
+    await click("Легенда");
+    await click("Данные");
+    await click("Удалить метрику · Метрика 1");
+    await click("Оформление");
+    expect(legend()).toBeNull();
+    expect(current.legend).toBe(false);
+    await click("Данные");
+    await change("Разбивка", "group");
+    await click("Оформление");
+    expect(control<HTMLInputElement>("Легенда").checked).toBe(false);
+  });
+
+  it("uses the same inspector disclosure for both style sections, open or closed", async () => {
+    await render();
+    await click("Оформление");
+    const sections = [
+      ...host.querySelectorAll<HTMLDetailsElement>(
+        ".board-chart-colors > details.board-inspector-section",
+      ),
+    ];
+    expect(
+      sections.map((section) => section.querySelector("summary")?.textContent),
+    ).toEqual(["Стили серий", "Условное оформление"]);
+    for (const section of sections) {
+      const title = section.querySelector("summary")!;
+      expect(title.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+      expect(section.open).toBe(false);
+      await act(async () => title.click());
+      expect(section.open).toBe(true);
+      expect(section.querySelector("summary")).toBe(title);
+      await act(async () => title.click());
+      expect(section.open).toBe(false);
+    }
+  });
+
+  it("pairs the surface px fields and hides both on a transparent background", async () => {
+    await render({ ...initial, surface: { mode: "auto" } });
+    await click("Оформление");
+    const names = ["Отступ, пикс.", "Скругление, пикс."];
+    const labels = names.map((name) => {
+      const input = control<HTMLInputElement>(name);
+      const label = input.closest("label")!;
+      expect(label.title).toContain(name.split(",")[0]);
+      expect(label.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+      expect(label.querySelector("span")?.textContent).toBe("px");
+      expect([input.min, input.max]).toEqual(["0", "64"]);
+      return label;
+    });
+    expect(labels[0].parentElement).toBe(labels[1].parentElement);
+    await change(names[0], "0");
+    await change(names[1], "64");
+    expect(current.surface).toEqual({ mode: "auto", padding: 0, radius: 64 });
+    await change("Подложка", "transparent");
+    for (const name of names)
+      expect(host.querySelector(`input[aria-label="${name}"]`)).toBeNull();
+    await change("Подложка", "solid");
+    expect(names.map((name) => control<HTMLInputElement>(name).value)).toEqual([
+      "0",
+      "64",
+    ]);
+  });
+
+  it("only warns for a contrast problem and offers Auto when it solves it", async () => {
+    await render({
+      ...initial,
+      surface: {
+        mode: "transparent",
+        color: "#ffffff",
+        padding: 12,
+        radius: 5,
+      },
+    });
+    const warning = () => host.querySelector<HTMLElement>(".chart-contrast");
+    expect(warning()).toBeNull();
+    await change("Подложка", "solid");
+    expect(warning()?.textContent).toContain("Ряд «Выручка» сливается с фоном");
+    const auto = warning()!.querySelector("button")!;
+    expect(auto.textContent).toBe("Подобрать фон автоматически");
+    await act(async () => auto.click());
+    expect(current.surface).toEqual({
+      mode: "auto",
+      color: "#ffffff",
+      padding: 12,
+      radius: 5,
+    });
+    expect(warning()).toBeNull();
+    await render({
+      ...initial,
+      seriesStyles: { '["value",null,null]': { opacity: 0.1 } },
+    });
+    expect(warning()?.textContent).toContain("Стили серий");
+    expect(warning()?.querySelector("button")).toBeNull();
+  });
+
   it("edits and clears individual series properties while keeping other styles and legacy colors", async () => {
     const key = '["value",null,null]';
     await render({
       ...initial,
       seriesColors: { [key]: "#112233" },
-      seriesStyles: { [key]: { color: "#aabbcc", borderColor: "#224466" } },
+      seriesStyles: { [key]: { color: "#dfb986", borderColor: "#224466" } },
     });
     await openColors();
-    expect(control<HTMLInputElement>("HEX · Выручка").value).toBe("#aabbcc");
+    expectColor("Цвет · Выручка", "#dfb986");
     await click("Стиль · Выручка");
     await change("Узор · Выручка", "crosshatch");
     await change("Непрозрачность · Выручка", "65");
     await change("Линия обводки · Выручка", "dotted");
     await change("Толщина обводки · Выручка", "2.5");
     expect(current.seriesStyles?.[key]).toEqual({
-      color: "#aabbcc",
+      color: "#dfb986",
       borderColor: "#224466",
       pattern: "crosshatch",
       opacity: 0.65,
@@ -358,7 +601,7 @@ describe("chart appearance controls", () => {
     await change("Толщина обводки · Выручка", "9");
     expect(current.seriesStyles?.[key]?.borderWidth).toBe(2.5);
     await click("Сбросить цвет · Выручка");
-    expect(control<HTMLInputElement>("HEX · Выручка").value).toBe("#82aaff");
+    expectColor("Цвет · Выручка", "#82aaff");
     expect(current.seriesColors).toBeUndefined();
     expect(current.seriesStyles?.[key]?.color).toBeUndefined();
     expect(current.seriesStyles?.[key]?.borderColor).toBe("#224466");
@@ -507,7 +750,7 @@ describe("chart appearance controls", () => {
     await render();
     await openAxis("Ось X");
     await openAxis("Ось Y");
-    await openSection("Оформление");
+    await click("Оформление");
     for (const name of ["Показывать ось X", "Показывать ось Y", "Сетка"])
       expect(control<HTMLInputElement>(name).checked).toBe(true);
     expect(control<HTMLInputElement>("Значения").checked).toBe(false);
@@ -573,26 +816,64 @@ describe("chart appearance controls", () => {
     expect(current.showTotals).toBeUndefined();
     expect(totals.checked).toBe(true);
   });
-  it("changes palette and a metric color without fetching or running SQL", async () => {
+  it("shares the selected palette and metric color between Data and Appearance without fetching or running SQL", async () => {
     await render();
+    await click("Оформление");
     await change("Палитра", "warm");
     await openColors();
-    await change("HEX · Выручка", "#123abc");
-    await act(async () =>
-      control<HTMLInputElement>("HEX · Выручка").dispatchEvent(
-        new FocusEvent("focusout", { bubbles: true }),
-      ),
-    );
+    expectColor("Цвет · Выручка", "#f0ad72");
+    const items = await colorOptions("Цвет · Выручка");
+    expect(items.map((item) => item.getAttribute("aria-label"))).toEqual([
+      "Тёплая · #F0AD72",
+      "Тёплая · #EB8C87",
+      "Тёплая · #E5C76B",
+      "Тёплая · #D99DC4",
+      "Тёплая · #B9C87F",
+    ]);
+    await act(async () => items[1].click());
     expect(current.palette).toBe("warm");
-    expect(
-      Object.values(current.seriesStyles ?? {}).map((style) => style.color),
-    ).toContain("#123abc");
+    expect(current.seriesStyles?.['["value",null,null]']?.color).toBe(
+      "#eb8c87",
+    );
+    expect(host.textContent).not.toContain("Свой цвет ·");
+    await click("Данные");
+    await openAxis("Ось Y");
+    expectColor("Цвет метрики · Выручка", "#eb8c87");
+    await chooseColor("Цвет метрики · Выручка", "Тёплая · #B9C87F");
+    await click("Оформление");
+    expectColor("Цвет · Выручка", "#b9c87f");
+    await click("Сбросить цвет · Выручка");
+    expectColor("Цвет · Выручка", "#f0ad72");
+    expect(Object.keys(current.seriesStyles ?? {})).toHaveLength(0);
+    expect(current.seriesColors).toBeUndefined();
     expect(api).not.toHaveBeenCalled();
-    const reset = host.querySelector<HTMLButtonElement>(
-      '[aria-label="Сбросить цвет · Выручка"]',
+  });
+  it("restores palette order across metrics while keeping their other styles", async () => {
+    const first = '["value",null,null]';
+    const second = '["metric_1",null,null]';
+    await render(
+      {
+        ...initial,
+        y: ["value", "metric_1"],
+        seriesColors: { [first]: "#DFB986" },
+        seriesStyles: { [second]: { color: "#c99bd8", pattern: "diagonal" } },
+      },
+      false,
+      wideResult,
+    );
+    await click("Оформление");
+    await openColors();
+    expectColor("Цвет · Выручка", "#dfb986");
+    expectColor("Цвет · Метрика 1", "#c99bd8");
+    const reset = [...host.querySelectorAll("button")].find(
+      (el) => el.textContent === "Вернуть порядок цветов палитры",
     )!;
     await act(async () => reset.click());
-    expect(Object.keys(current.seriesStyles ?? {})).toHaveLength(0);
+    expectColor("Цвет · Выручка", "#82aaff");
+    expectColor("Цвет · Метрика 1", "#8ec9b0");
+    expect(current.seriesColors).toBeUndefined();
+    expect(current.seriesStyles).toEqual({ [second]: { pattern: "diagonal" } });
+    expect(host.contains(reset)).toBe(false);
   });
   it("shows a chart palette snapshot from another browser and clears it when choosing a built-in one", async () => {
     const customPalette = {
@@ -603,18 +884,19 @@ describe("chart appearance controls", () => {
     await render({ ...initial, customPalette });
     const palette = control<HTMLSelectElement>("Палитра");
     expect(palette.selectedOptions[0].textContent).toBe("Фирменная");
-    expect(
-      Array.from(
-        host.querySelectorAll<HTMLElement>(".board-chart-palette-preview span"),
-        (el) => el.style.backgroundColor,
-      ),
-    ).toEqual(["rgb(18, 58, 188)", "rgb(18, 58, 188)"]);
+    expect(palettePreview()).toEqual(["rgb(18, 58, 188)", "rgb(18, 58, 188)"]);
     await change("Палитра", "warm");
     expect(current.palette).toBe("warm");
     expect(current.customPalette).toBeUndefined();
+    expect(palette.selectedOptions[0].textContent).toBe("Тёплая");
+    expect(palettePreview()[0]).toBe("rgb(240, 173, 114)");
   });
-  it("applies library palette changes only when requested", async () => {
-    const palette = { id: "local", name: "Из библиотеки", colors: ["#123abc"] };
+  it("keeps user colors out of the default palette and resets only color assignments on selection and explicit update", async () => {
+    const palette = {
+      id: "local",
+      name: "Из библиотеки",
+      colors: ["#123abc", "#321cab"],
+    };
     const revised = { ...palette, name: "Новое название", colors: ["#ba3210"] };
     const writeLibrary = (palettes: CustomChartPalette[]) =>
       act(async () => {
@@ -627,7 +909,36 @@ describe("chart appearance controls", () => {
       palette,
       { id: "empty", name: "Без цветов", colors: [] },
     ]);
-    await render();
+    const key = '["value",null,null]';
+    const style = { opacity: 0.65, borderColor: "#224466" };
+    const markRules: ChartSpec["markRules"] = [
+      {
+        when: { field: "value", op: "gt", value: 10 },
+        style: { color: "#ac1234" },
+      },
+    ];
+    await render({
+      ...initial,
+      seriesColors: { [key]: "#8ec9b0" },
+      seriesStyles: {
+        [key]: { ...style, color: "#c99bd8" },
+        '["unused",null,null]': { color: "#dfb986" },
+      },
+      markRules,
+    });
+    await openAxis("Ось Y");
+    const metrics = await colorOptions("Цвет метрики · Выручка");
+    expect(metrics.map((item) => item.getAttribute("aria-label"))).toEqual([
+      "Стандартная · #82AAFF",
+      "Стандартная · #8EC9B0",
+      "Стандартная · #DFB986",
+      "Стандартная · #C99BD8",
+      "Стандартная · #EF9292",
+    ]);
+    await keydown(metrics[0], "Escape");
+    await click("Оформление");
+    await openColors();
+    expectColor("Цвет · Выручка", "#c99bd8");
     const picker = control<HTMLSelectElement>("Палитра");
     const options = () => [...picker.options].map((item) => item.textContent);
     expect(options()).not.toContain("Без цветов");
@@ -636,22 +947,36 @@ describe("chart appearance controls", () => {
     )!;
     await change("Палитра", option.value);
     expect(current.customPalette).toEqual(palette);
+    expect(current.seriesColors).toBeUndefined();
+    expect(current.seriesStyles).toEqual({ [key]: style });
+    expect(current.markRules).toEqual(markRules);
+    expectColor("Цвет · Выручка", "#123abc");
+    await chooseColor("Цвет · Выручка", "Из библиотеки · #321CAB");
+    expect(current.seriesStyles?.[key]).toEqual({ ...style, color: "#321cab" });
+    expect(host.textContent).not.toContain("Свой цвет ·");
     await writeLibrary([revised]);
     expect(current.customPalette).toEqual(palette);
+    expect(palettePreview()).toEqual(["rgb(18, 58, 188)", "rgb(50, 28, 171)"]);
+    expectColor("Цвет · Выручка", "#321cab");
     expect(picker.selectedOptions[0].textContent).toBe(palette.name);
     const apply = [...host.querySelectorAll("button")].find(
       (button) => button.textContent === "Применить изменения палитры",
     )!;
     await act(async () => apply.click());
     expect(current.customPalette).toEqual(revised);
+    expect(palettePreview()).toEqual(["rgb(186, 50, 16)"]);
+    expect(current.seriesStyles).toEqual({ [key]: style });
+    expect(current.markRules).toEqual(markRules);
+    expectColor("Цвет · Выручка", "#ba3210");
     expect(picker.selectedOptions[0].textContent).toBe(revised.name);
     expect(host.contains(apply)).toBe(false);
     await writeLibrary([]);
     expect(picker.selectedOptions[0].textContent).toBe(revised.name);
+    expect(palettePreview()).toEqual(["rgb(186, 50, 16)"]);
     expect(chartSpecSchema.parse(current).customPalette).toEqual(revised);
     expect(api).not.toHaveBeenCalled();
   });
-  it("loads saved breakdown values only when opened and preserves each group override", async () => {
+  it("loads saved breakdown values only when opened and resets group colors on palette change", async () => {
     await render({ ...initial, series: "group" });
     expect(api).not.toHaveBeenCalled();
     await openColors();
@@ -659,14 +984,16 @@ describe("chart appearance controls", () => {
     expect(vi.mocked(api).mock.calls[0][0]).toBe(
       "/api/result-sets/snapshot-one/chart",
     );
-    await change("HEX · Выручка · South", "#aa5522");
+    await chooseColor("Цвет · Выручка · South", "Стандартная · #DFB986");
     const key = Object.keys(current.seriesStyles ?? {})[0];
     expect(key).toContain("South");
-    expect(current.seriesStyles?.[key]?.color).toBe("#aa5522");
+    expect(current.seriesStyles?.[key]?.color).toBe("#dfb986");
+    expectColor("Цвет · Выручка · North", "#82aaff");
+    expectColor("Цвет · Выручка · South", "#dfb986");
     await change("Палитра", "cool");
-    expect(control<HTMLInputElement>("HEX · Выручка · South").value).toBe(
-      "#aa5522",
-    );
+    expect(current.seriesStyles).toBeUndefined();
+    expectColor("Цвет · Выручка · North", "#75b9f2");
+    expectColor("Цвет · Выручка · South", "#72d4cc");
     expect(api).toHaveBeenCalledTimes(1);
   });
   it("edits grouped histogram colors from the full table snapshot without fetching raw chart points", async () => {
@@ -695,24 +1022,18 @@ describe("chart appearance controls", () => {
         ],
       }),
     );
-    expect(control<HTMLInputElement>("HEX · North").value).toBe("#155dfc");
-    expect(control<HTMLInputElement>("HEX · South").value).toBe("#8ec5ff");
-    const previews = () =>
-      [
-        ...host.querySelectorAll<HTMLElement>(
-          ".board-chart-palette-preview span",
-        ),
-      ].map((el) => el.style.backgroundColor);
-    expect(previews().slice(0, 2)).toEqual([
+    expectColor("Цвет · North", "#155dfc");
+    expectColor("Цвет · South", "#8ec5ff");
+    expect(palettePreview().slice(0, 2)).toEqual([
       "rgb(21, 93, 252)",
       "rgb(142, 197, 255)",
     ]);
     await click("С накоплением");
-    expect(control<HTMLInputElement>("HEX · North").value).toBe("#2b7fff");
-    expect(previews()[0]).toBe("rgb(43, 127, 255)");
-    await change("HEX · South", "#aabbcc");
+    expectColor("Цвет · North", "#2b7fff");
+    expect(palettePreview()[0]).toBe("rgb(43, 127, 255)");
+    await chooseColor("Цвет · South", "Стандартная · #193CB8");
     expect(current.seriesStyles?.['["value","group","South"]']?.color).toBe(
-      "#aabbcc",
+      "#193cb8",
     );
     const saved = JSON.parse(JSON.stringify(current)) as ChartSpec;
     await render(saved, false, source);
@@ -720,7 +1041,7 @@ describe("chart appearance controls", () => {
       host.querySelector('[aria-label="Тип графика: Гистограмма"]'),
     ).not.toBeNull();
     await openColors();
-    expect(control<HTMLInputElement>("HEX · South").value).toBe("#aabbcc");
+    expectColor("Цвет · South", "#193cb8");
     expect(vi.mocked(api).mock.calls.map(([url]) => url)).toEqual([
       "/api/result-sets/histogram-group-colors/table",
     ]);
@@ -742,19 +1063,32 @@ describe("chart appearance controls", () => {
     ).toBe(false);
   });
 
-  it("keeps invalid HEX local and restores the saved color on blur", async () => {
-    await render();
-    await openColors();
-    const old = control<HTMLInputElement>("HEX · Выручка").value;
-    await change("HEX · Выручка", "#zzzzzz");
-    expect(current.seriesStyles).toBeUndefined();
-    await act(async () =>
-      control<HTMLInputElement>("HEX · Выручка").dispatchEvent(
-        new FocusEvent("focusout", { bubbles: true }),
-      ),
-    );
-    expect(control<HTMLInputElement>("HEX · Выручка").value).toBe(old);
-  });
+  it.each([
+    { seriesColors: { '["value",null,null]': "#112233" } },
+    { seriesStyles: { '["value",null,null]': { color: "#aabbcc" } } },
+  ])(
+    "ignores an out-of-palette assignment without rewriting the saved spec %j",
+    async (saved) => {
+      const spec = { ...initial, ...saved };
+      const before = structuredClone(spec);
+      await render(spec);
+      await openAxis("Ось Y");
+      expectColor("Цвет метрики · Выручка", "#82aaff");
+      await click("Оформление");
+      await openColors();
+      expectColor("Цвет · Выручка", "#82aaff");
+      expect(host.querySelector('[aria-label="HEX · Выручка"]')).toBeNull();
+      expect(host.textContent).not.toContain("Свой цвет ·");
+      const options = await colorOptions("Цвет · Выручка");
+      expect(options[0].getAttribute("aria-checked")).toBe("true");
+      expect(
+        document.querySelector('[aria-label="Палитра цветов"]'),
+      ).toBeNull();
+      expect(document.querySelector('[aria-label="Свой цвет"]')).toBeNull();
+      await keydown(options[0], "Escape");
+      expect(current).toEqual(before);
+    },
+  );
   it("keeps axis settings usable when loading series fails and offers retry", async () => {
     vi.mocked(api).mockRejectedValueOnce(new Error("Snapshot unavailable"));
     await render({ ...initial, series: "group" });
@@ -787,10 +1121,10 @@ describe("chart appearance controls", () => {
     expect(host.textContent).toContain("Не удалось загрузить серии");
     await change("Разбивка", "");
     expect(host.textContent).not.toContain("Не удалось загрузить серии");
-    await change("HEX · Выручка", "#aabbcc");
+    await chooseColor("Цвет · Выручка", "Стандартная · #8EC9B0");
     expect(
       Object.values(current.seriesStyles ?? {}).map((style) => style.color),
-    ).toEqual(["#aabbcc"]);
+    ).toEqual(["#8ec9b0"]);
   });
   it("keeps the search clearable after switching from many groups to a single metric", async () => {
     vi.mocked(api).mockResolvedValueOnce({

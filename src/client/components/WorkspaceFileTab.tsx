@@ -99,7 +99,15 @@ export function WorkspaceFileTab({
         onClick={onSelect}
       >
         {canvasKind && work ? (
-          <AgentWorkIndicator work={work} compact />
+          <AgentWorkIndicator
+            work={work}
+            compact
+            label={
+              canvasKind === "board"
+                ? "Агент работает с доской"
+                : "Агент работает с презентацией"
+            }
+          />
         ) : (
           <Icon size={14} />
         )}

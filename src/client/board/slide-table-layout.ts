@@ -1,0 +1,108 @@
+import { PRESENTATION_MAX_SLIDES } from "../../shared/presentation";
+import type { SlideTableSpec, TableAppearance } from "../../shared/tableTypes";
+import { tableTextHeight } from "./table-appearance";
+import { slideTableDefaults } from "./presentation-table-style";
+
+export type SlideTablePage = { offset: number; limit: number };
+export const slideTableFooter = 30;
+
+export type SlideTableMetrics = {
+  header: number;
+  row: number;
+  summary: number;
+  heights?: number[];
+  tooWide: boolean;
+};
+
+export function slideTableLayout(
+  height: number,
+  metrics: SlideTableMetrics,
+  total: number,
+  range: SlideTableSpec = {},
+  start = range.offset ?? 0,
+) {
+  const offset = range.offset ?? 0;
+  const end = Math.min(total, offset + (range.limit ?? total));
+  const count = Math.max(0, end - offset);
+  const remaining = Math.max(0, end - start);
+  const fixed = metrics.header + metrics.summary;
+  function fit(from: number, room: number) {
+    let used = 0;
+    let size = 0;
+    while (from + size < end) {
+      const next = metrics.heights?.[from + size - start] ?? metrics.row;
+      if (used + next > room) break;
+      used += next;
+      size++;
+    }
+    return { size, used };
+  }
+  const whole = fit(start, height - fixed);
+  const overflow = whole.size < remaining || start > offset;
+  // The range caption belongs to the slide, so never paint it over a cell.
+  const page = overflow ? fit(start, height - fixed - slideTableFooter) : whole;
+  const pages: SlideTablePage[] = [];
+  if (overflow && start === offset) {
+    let from = offset;
+    while (from < end && pages.length <= PRESENTATION_MAX_SLIDES) {
+      const limit = fit(from, height - fixed).size;
+      if (!limit) break;
+      pages.push({ offset: from, limit });
+      from += limit;
+    }
+    if (from < end) pages.length = 0;
+  }
+  let fullHeight = fixed + remaining * metrics.row;
+  metrics.heights?.forEach((value, index) => {
+    if (index < remaining) fullHeight += value - metrics.row;
+  });
+  return {
+    visible: page.size,
+    overflow,
+    pages,
+    count,
+    end,
+    fullHeight,
+    pageHeight: Math.min(
+      fixed + page.used,
+      Math.max(0, height - (overflow ? slideTableFooter : 0)),
+    ),
+  };
+}
+
+/** Keep the header/body hierarchy and never shrink below the user's smaller
+ * existing size. If there is no legible fit the editor offers a split instead. */
+export function slideTableFontFit(
+  height: number,
+  metrics: SlideTableMetrics,
+  count: number,
+  appearance: TableAppearance = {},
+  comfortable = false,
+) {
+  const row = appearance.rowFontSize ?? slideTableDefaults.rowFontSize;
+  const header = appearance.headerFontSize ?? slideTableDefaults.headerFontSize;
+  const lines = Math.max(1, Math.round((metrics.header - 11) / (header * 1.4)));
+  const extra = (metrics.heights ?? []).reduce(
+    (n, value) => n + Math.max(0, value - metrics.row),
+    0,
+  );
+  for (let size = Math.max(row, header) - 1; size >= 12; size--) {
+    const rowFontSize = Math.min(
+      row,
+      Math.round((row * size) / Math.max(row, header)),
+    );
+    const headerFontSize = Math.min(
+      header,
+      Math.round((header * size) / Math.max(row, header)),
+    );
+    if (
+      rowFontSize < Math.min(row, 12) ||
+      headerFontSize < Math.min(header, 12)
+    )
+      break;
+    const body = tableTextHeight(rowFontSize, comfortable ? 38 : 30);
+    const head = tableTextHeight(headerFontSize * lines, 36) + 1;
+    if (head + body * (count + Number(!!metrics.summary)) + extra <= height)
+      return { headerFontSize, rowFontSize };
+  }
+}

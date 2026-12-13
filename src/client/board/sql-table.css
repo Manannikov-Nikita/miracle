@@ -104,6 +104,15 @@
   border: 0;
   border-radius: 0;
 }
+.board-sql-table .ag-checkbox-cell {
+  justify-content: center;
+  --ag-checkbox-indeterminate-background-color: transparent;
+  --ag-checkbox-indeterminate-border-color: color-mix(in srgb, currentColor 50%, transparent);
+  --ag-checkbox-indeterminate-shape-color: transparent;
+}
+.board-sql-table .ag-checkbox-cell input:enabled {
+  cursor: pointer;
+}
 .board-sql-table[data-table-colored-header] .ag-root-wrapper {
   --ag-header-text-color: var(--table-header-color);
 }
@@ -189,24 +198,31 @@
   cursor: grabbing;
 }
 .board-sql-table .ag-header-cell-comp-wrapper {
+  position: static;
   width: 100%;
-  height: 100%;
+  min-width: 0;
 }
 .sql-table-column-header {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
   width: 100%;
-  height: 100%;
   min-width: 0;
-  gap: 6px;
   padding: 5px 0;
 }
+/* Size the header from the resting title. Hover controls must never move rows. */
+.sql-table-column-header::before {
+  content: attr(data-caption);
+  visibility: hidden;
+}
+.sql-table-column-header:has(.is-sorted)::before {
+  margin-inline-end: 24px;
+}
 .sql-table-column-title {
+  position: absolute;
+  inset: 0 8px;
+  container: table-title / size;
   display: flex;
   align-items: center;
-  width: 100%;
   min-width: 0;
+  font-size: var(--table-header-font-size, 12px);
 }
 .is-right-aligned .sql-table-column-title {
   --sql-table-control-gap-start: 0;
@@ -231,17 +247,20 @@
   grid-area: 1 / 3;
   justify-self: end;
 }
+.sql-table-column-header::before,
 .board-workspace .board-sql-table .sql-table-column-name,
 .board-sql-table .sql-table-column-name {
-  display: block;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--header-lines, 3);
   flex: 1;
   min-width: 0;
-  min-height: 24px;
-  padding: 2px 0;
+  padding: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   text-align: left;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
   font-weight: 500;
   font-family: var(--table-header-font-family, var(--font-table, inherit));
   font-size: var(--table-header-font-size, 12px);
@@ -249,6 +268,12 @@
   color: var(--table-header-color, var(--sql-table-muted));
   border: 0;
   background: transparent;
+}
+@container table-title (height < 4.2em) {
+  .sql-table-column-name { --header-lines: 2; }
+}
+@container table-title (height < 2.8em) {
+  .sql-table-column-name { --header-lines: 1; }
 }
 .board-workspace .board-sql-table button.sql-table-column-name:hover,
 .board-sql-table
@@ -274,6 +299,39 @@
 .board-sql-table .sql-table-column-title > button.sql-table-column-formula {
   font-size: 16px;
 }
+.board-sql-table .sql-table-column-title > button.sql-table-column-type {
+  font-size: 13px;
+  font-weight: 500;
+}
+.dropdown-menu.sql-table-type-menu {
+  min-width: 0;
+  box-shadow: none;
+}
+.dropdown-menu.sql-table-type-menu button[role] {
+  display: flex;
+  justify-content: flex-start;
+  min-height: 32px;
+  padding: 6px 9px;
+  gap: 9px;
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background: transparent;
+  border-radius: 6px;
+}
+.dropdown-menu.sql-table-type-menu button:not(:disabled):is(:hover, :focus-visible) {
+  background: var(--menu-highlight);
+  color: var(--menu-highlight-text);
+}
+.sql-table-type-menu button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.sql-table-type-menu button[aria-checked="true"] svg:last-child {
+  margin-left: auto;
+  color: var(--board-accent, var(--accent));
+}
 .board-sql-table
   .sql-table-column-title
   > button.sql-table-column-sort.is-sorted,
@@ -288,6 +346,33 @@
     var(--sql-table-control-gap-end, 0);
   opacity: 1;
   pointer-events: auto;
+}
+/* In a narrow column the two actions share a single vertical strip. */
+@container table-title (width < 78px) {
+  .board-sql-table .sql-table-column-title:has(.sql-table-column-formula)
+    > button.sql-table-column-action {
+    position: absolute;
+    right: -2px;
+    width: 20px;
+    height: 50%;
+    min-height: 0;
+    max-height: 24px;
+    margin: 0;
+  }
+  .sql-table-column-formula { bottom: 50%; }
+  .sql-table-column-sort { top: 50%; }
+  .ag-header-cell:not(:hover, :focus-within)
+    .sql-table-column-header:not(.is-editing)
+    .sql-table-column-title:has(.sql-table-column-formula) .sql-table-column-sort.is-sorted {
+    top: 0;
+    bottom: 0;
+    margin-block: auto;
+  }
+  .ag-header-cell:is(:hover, :focus-within, [aria-sort="ascending"], [aria-sort="descending"])
+    .sql-table-column-title:has(.sql-table-column-formula) .sql-table-column-name,
+  .is-editing .sql-table-column-title:has(.sql-table-column-formula) .sql-table-column-name {
+    margin-inline-end: 18px;
+  }
 }
 .board-sql-table
   .ag-header-cell:is(:hover, :focus-within)
@@ -554,7 +639,7 @@
   /* The static top follows the grid when filters, toolbar or errors change height. */
   align-self: flex-start;
   margin-top: calc(
-    (var(--sql-table-header-height) - var(--sql-table-action-size)) / 2
+    (var(--sql-table-measured-header-height, var(--sql-table-header-height)) - var(--sql-table-action-size)) / 2
   );
   right: calc(
     -1 * (var(--sql-table-action-size) + var(--sql-table-action-gap))

@@ -6,10 +6,12 @@ export default function SqlTableFormulaPopover({
   anchor,
   children,
   onDismiss,
+  maxWidth = 550,
 }: {
   anchor: HTMLButtonElement;
   children: ReactNode;
   onDismiss: (anchor: HTMLButtonElement) => void;
+  maxWidth?: number;
 }) {
   const popover = useRef<HTMLDivElement>(null);
   const host =
@@ -43,7 +45,7 @@ export default function SqlTableFormulaPopover({
           view.innerHeight,
           bounds.height ? bounds.bottom : view.innerHeight,
         ) - margin;
-      const width = Math.max(0, Math.min(550, right - left));
+      const width = Math.max(0, Math.min(maxWidth, right - left));
       element.style.width = `${width}px`;
       const contentHeight =
         element.firstElementChild?.getBoundingClientRect().height ?? 0;
@@ -112,7 +114,7 @@ export default function SqlTableFormulaPopover({
       view.removeEventListener("resize", schedulePosition);
       view.removeEventListener("scroll", schedulePosition, true);
     };
-  }, [anchor, host, onDismiss]);
+  }, [anchor, host, onDismiss, maxWidth]);
 
   return createPortal(
     <div className="sql-table-column-formula-popover" ref={popover}>

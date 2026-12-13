@@ -27,6 +27,11 @@ const chart: ChartSpec = {
   series: "g",
   sort: "asc",
   legend: true,
+  customPalette: {
+    id: "local",
+    name: "Metrics",
+    colors: ["#337755", "#114477"],
+  },
   seriesStyles: { [keyA]: { color: "#114477", opacity: 0.4 } },
   markRules: [
     {
@@ -72,6 +77,37 @@ describe("conditional chart marks", () => {
         markRules: [{ when: { field: "position", op: "last" }, style: {} }],
       }),
     ).toEqual(chartSeries(columns, rows, baseline));
+  });
+  it("removes inactive base colors before matching rules without mutating saved styles", () => {
+    const style = { color: "#114477", borderColor: "#514233", opacity: 0.4 };
+    const saved: ChartSpec = {
+      ...chart,
+      customPalette: undefined,
+      seriesStyles: { [keyA]: style },
+      markRules: [
+        {
+          when: { field: "position", op: "first" },
+          style: { pattern: "dots" },
+        },
+        {
+          when: { field: "position", op: "last" },
+          style: { color: "#aabbcc" },
+        },
+      ],
+    };
+    const [item] = chartSeries(columns, rows, saved);
+    const remaining = { borderColor: "#514233", opacity: 0.4 };
+    expect(item.seriesStyle).toEqual(remaining);
+    expect(item.pointStyles).toEqual([
+      { ...remaining, pattern: "dots" },
+      { ...remaining, color: "#aabbcc" },
+    ]);
+    expect(style.color).toBe("#114477");
+    const [restored] = chartSeries(columns, rows, {
+      ...saved,
+      customPalette: chart.customPalette,
+    });
+    expect(restored.seriesStyle).toEqual(style);
   });
   it.each(["bar", "area", "line", "composed", "heatmap", "sparkline"] as const)(
     "resolves %s after sorting, using typed input rows, stable series keys and independent property priority",

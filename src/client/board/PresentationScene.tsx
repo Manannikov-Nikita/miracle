@@ -40,6 +40,7 @@ function PresentationScene({
       presentation: true,
       inspectPresentationCharts: inspectCharts,
       slideBackground: slide.background,
+      slideGradientEnd: slide.backgroundGradient?.endColor,
       frameSurfaces,
       reportChartStatus: false,
       update: noop,
@@ -50,7 +51,7 @@ function PresentationScene({
       resizeStart: noop,
       resize: noop,
     }),
-    [boardId, slide.background, inspectCharts, frameSurfaces],
+    [boardId, slide.background, slide.backgroundGradient?.endColor, inspectCharts, frameSurfaces],
   );
   const scene = useMemo(() => {
     const elements = presentationSlideContent(document, slide.id);

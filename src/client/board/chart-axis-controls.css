@@ -1,0 +1,70 @@
+.board-inspector-sections > .board-chart-field:first-child {
+  margin-block-start: 8px;
+}
+.chart-axis-controls {
+  min-width: 0;
+  color: var(--board-text);
+}
+.chart-axis-controls > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  min-height: 28px;
+  list-style: none;
+  font-size: 12px;
+}
+.chart-axis-controls > summary::-webkit-details-marker {
+  display: none;
+}
+.chart-axis-controls > summary::before {
+  content: "";
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  width: 5px;
+  height: 5px;
+  transform: rotate(-45deg);
+  margin-right: 2px;
+}
+.chart-axis-controls[open] > summary::before {
+  transform: rotate(45deg);
+}
+.chart-axis-controls > summary > span {
+  flex: 1;
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--board-muted);
+}
+.chart-axis-options {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  padding-block: 4px;
+}
+.chart-axis-options input[type="number"] {
+  appearance: textfield;
+}
+.chart-axis-options input::-webkit-inner-spin-button {
+  appearance: none;
+}
+.chart-axis-options small {
+  color: var(--board-muted);
+  font-size: 11px;
+  line-height: 1.35;
+}
+.chart-axis-bounds {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.chart-axis-bounds input,
+.chart-axis-bounds label {
+  min-width: 0;
+  width: 100%;
+}
+.chart-axis-controls [role="alert"] {
+  font-size: 12px;
+  color: var(--danger, var(--board-text));
+}

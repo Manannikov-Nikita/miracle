@@ -120,7 +120,9 @@ it("keeps a selected pivot metric when reopening a Markdown chart", async () => 
     block: { resultSetId: result.id, view: "chart", table, chart: saved },
     readOnly: false, onChange, onSource: vi.fn(),
   })));
-  expect(host.querySelector(".bk-legend")?.textContent).toContain(metric.name);
+  expect(host.querySelector(".bk-legend")).toBeNull();
+  const plot = host.querySelector('.bk-chart svg[role="img"]');
+  expect(plot?.getAttribute("aria-label")?.split(" · ")).toContain(metric.name);
   await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Построить график"]')!.click());
   expect(onChange.mock.lastCall?.[0].chart.y).toEqual([metric.id]);
 });
@@ -193,6 +195,26 @@ it("previews both Markdown result modes and applies their settings in a single c
     chart: { ...chart, showXAxis: false },
   });
   expect(block).toEqual({ resultSetId: result.id, view: "table", chart });
+});
+
+it("closes metric choices with Escape before dismissing the chart draft", async () => {
+  const { open, onChange } = await markdownEditor("chart");
+  const { dialog, click } = await open();
+  await act(async () => dialog.querySelector<HTMLElement>('summary[aria-label="Ось Y"]')!.click());
+  await click("Добавить метрику");
+  const escape = () => act(async () => {
+    document.activeElement!.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+  });
+  expect(document.activeElement?.getAttribute("aria-label")).toBe("Добавить · Февраль");
+  await escape();
+  expect(dialog.isConnected).toBe(true);
+  expect(document.activeElement?.getAttribute("aria-label")).toBe("Добавить метрику");
+  expect(dialog.querySelector('[aria-label="Добавить · Февраль"]')).toBeNull();
+  await escape();
+  expect(dialog.isConnected).toBe(false);
+  expect(onChange).not.toHaveBeenCalled();
 });
 
 it.each(["Отмена", "Закрыть", "Escape"])(
@@ -893,7 +915,12 @@ it("uses the reshaped schema and renamed fields in chart settings", async () => 
     "Продажи",
   ]);
   expect(host.querySelector('input[type="checkbox"]:checked')).not.toBeNull();
-  expect(host.textContent).not.toContain("Январь");
+  expect(
+    host.querySelector(".board-chart-settings")?.textContent,
+  ).not.toContain("Январь");
+  expect(host.querySelector(".chart-binding-error")?.textContent).toContain(
+    "«Январь»",
+  );
   expect([...x.options].map((o) => o.value)).toContain(
     tableReshapeIds(result.columns).value,
   );
@@ -904,6 +931,26 @@ it("shows reshape conflicts directly instead of drawing the raw snapshot", async
     ...createTableSpec(result.columns),
     reshape: { kind: "pivot", rows: [], column: "city", value: "jan" },
   });
+  expect(host.querySelector('[role="img"]')).toBeNull();
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+    "Поля скрыты или недоступны",
+  );
+  const table: TableSpec = {
+    ...createTableSpec(result.columns),
+    reshape: { kind: "pivot", rows: [], column: "city", value: "jan" },
+  };
+  const transformed = chartTableData(result.columns, rows, table);
+  const pivot = defaultChart(transformed.columns);
+  await act(async () =>
+    root.render(
+      createElement(ResultView, {
+        id: result.id,
+        view: "chart",
+        table,
+        chart: pivot,
+      }),
+    ),
+  );
   expect(host.querySelector('[role="img"]')).not.toBeNull();
   // The same category with no row key would overwrite a cell.
   result = { ...result, id: crypto.randomUUID() };
@@ -934,4 +981,70 @@ it("shows an empty filtered pivot without demanding columns that have no values 
   });
   expect(host.textContent).toContain("Нет строк, подходящих под фильтры.");
   expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
+it("blocks a hidden metric until it is explicitly restored or replaced, even on a style edit", async () => {
+  const layout: TableSpec = {
+    ...createTableSpec(result.columns),
+    columns: { jan: { hidden: true } },
+  };
+  const saved = {
+    ...chart,
+    numberFormat: "percent100" as const,
+    axisSettings: { left: { unit: "п.п." } },
+  };
+  await render(layout);
+  expect(host.querySelector('[role="img"]')).toBeNull();
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+    "Поля скрыты",
+  );
+  const onChange = vi.fn(),
+    onTableChange = vi.fn();
+  await act(async () =>
+    root.render(
+      createElement(ChartSettings, {
+        result,
+        spec: saved,
+        table: layout,
+        onChange,
+        onTableChange,
+      }),
+    ),
+  );
+  expect(onChange).not.toHaveBeenCalled();
+  const action = (label: string) =>
+    [...host.querySelectorAll("button")].find((el) =>
+      el.textContent?.includes(label),
+    )!;
+  await act(async () => action("Оформление").click());
+  const grid = [...host.querySelectorAll("label")]
+    .find((el) => el.textContent?.trim() === "Сетка")!
+    .querySelector("input")!;
+  await act(async () => grid.click());
+  expect(onChange).toHaveBeenLastCalledWith({ ...saved, showGrid: false });
+  await act(async () => action("Вернуть в таблицу").click());
+  const restored = onTableChange.mock.calls[0][0];
+  expect(restored.columns.jan.hidden).toBe(false);
+  await act(async () => action("Выбрать").click());
+  const replacement = onChange.mock.lastCall![0];
+  expect(replacement.y).toEqual(["feb"]);
+  expect(replacement.numberFormat).toBeUndefined();
+  expect(replacement.axisSettings).toBeUndefined();
+  await render(restored);
+  expect(pointValues()).toEqual([20, 10, 30]);
+});
+
+it("warns about repeated category values before a user interprets overlapping bars", async () => {
+  vi.mocked(api).mockResolvedValue({
+    result,
+    rows: [
+      ["A", 10, 0],
+      ["A", 5, 0],
+    ],
+  });
+  await render(createTableSpec(result.columns));
+  expect(host.querySelector(".chart-data-warning")?.textContent).toContain(
+    "сгруппируйте строки в SQL",
+  );
+  expect(pointValues()).toEqual([10, 5]);
 });

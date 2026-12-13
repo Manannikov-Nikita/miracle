@@ -376,10 +376,7 @@ describe("charts built from table data", () => {
     const buttons = [
       ...host.querySelectorAll<HTMLButtonElement>(".bk-legend button"),
     ];
-    expect(buttons.map((b) => b.textContent)).toEqual([
-      "Amount · Mapped",
-      "Amount · Mapped",
-    ]);
+    expect(buttons.map((b) => b.textContent)).toEqual(["Mapped", "Mapped"]);
     await act(async () => buttons[0].click());
     expect(buttons.map((b) => b.getAttribute("aria-pressed"))).toEqual([
       "false",

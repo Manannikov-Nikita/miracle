@@ -122,7 +122,7 @@ describe("cartesian conditional mark appearance", () => {
       expect(affected[0].getAttribute("fill-opacity")).toBe("0.65");
       expect(
         marks
-          .find((m) => m.getAttribute("fill") === "#223344")
+          .find((m) => m.getAttribute("fill") === "#82aaff")
           ?.getAttribute("fill-opacity"),
       ).toBe("0.85");
       await press("Home");
@@ -143,6 +143,11 @@ describe("cartesian conditional mark appearance", () => {
         kind,
         y: kind === "composed" ? ["q", "n"] : ["n"],
         metricStyles: kind === "composed" ? { q: "bar", n: "area" } : undefined,
+        customPalette: {
+          id: "local",
+          name: "Metrics",
+          colors: ["#436b81", "#bf7442", "#226655"],
+        },
         seriesStyles: {
           [chartSeriesColorKey("n", undefined, undefined)]: {
             color: "#226655",
@@ -216,6 +221,11 @@ describe("cartesian conditional mark appearance", () => {
       const saved: ChartSpec = {
         ...base,
         kind,
+        customPalette: {
+          id: "local",
+          name: "Metrics",
+          colors: ["#436b81", "#446699"],
+        },
         seriesColors: {
           [chartSeriesColorKey("n", undefined, undefined)]: "#446699",
         },

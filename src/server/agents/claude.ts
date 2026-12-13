@@ -122,10 +122,10 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
     resultError: Error | undefined;
   const partialMessages = new Set<string>();
   let currentMessage = "initial";
-  let lastWorkerMessage: string | undefined;
+  let lastMessageId: string | undefined;
   const emitText = (text: string, messageId: string) => {
-    if (options.boardOnly && lastWorkerMessage !== messageId) {
-      lastWorkerMessage = messageId;
+    if (lastMessageId !== messageId) {
+      lastMessageId = messageId;
       emit({ type: "message", text, messageStart: true });
     } else emit({ type: "message", text });
   };
@@ -640,7 +640,7 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
         !message.is_error &&
         typeof message.result === "string"
       )
-        emit({ type: "message", text: message.result });
+        emit({ type: "message", text: message.result, messageStart: true });
       if (message.is_error || message.subtype !== "success")
         resultError = providerError(
           (

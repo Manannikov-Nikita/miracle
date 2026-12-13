@@ -63,6 +63,12 @@ export interface TableFilter {
 export type TableReshape =
   | { kind: "melt"; columns: string[]; keyName?: string; valueName?: string }
   | { kind: "pivot"; rows: string[]; column: string; value: string };
+/** A presentation slice is applied after filtering, reshaping and sorting. */
+export interface SlideTableSpec {
+  surface?: { mode: "auto" | "transparent" | "solid"; color?: string };
+  offset?: number;
+  limit?: number;
+}
 export interface TableAppearance {
   headerBackground?: string;
   headerColor?: string;

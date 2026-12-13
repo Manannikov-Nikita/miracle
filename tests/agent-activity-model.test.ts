@@ -24,6 +24,134 @@ const turn = (status: AgentTurn["status"]): AgentTurn => ({
 });
 
 describe("activity timeline model", () => {
+  it("distinguishes equally named Miracle objects and deduplicates by ID", () => {
+    const first = { id: "board-a", label: "Продажи" };
+    const second = { id: "board-b", label: "Продажи" };
+    const [item] = activityItems([event("list", "list_boards", {
+      source: "miracle", tool: "list_boards", resources: [first, second, first],
+    })]);
+    expect(item.resources).toEqual([
+      { id: first.id, label: "Продажи (1)" },
+      { id: second.id, label: "Продажи (2)" },
+    ]);
+  });
+  it("counts parallel guide failures once each and keeps independent transport failures", () => {
+    const name = "custom_chart_guide";
+    const start = (id: string) =>
+      event(id, "read_tool", {
+        id,
+        server: "miracle",
+        tool: "read_tool",
+        phase: "started",
+        arguments: { name, arguments: { limit: 12_000 } },
+      });
+    const failed = (id: string) =>
+      event(id, name, {
+        id,
+        source: "miracle",
+        tool: name,
+        phase: "completed",
+        status: "failed",
+        summary: "Некорректные параметры действия",
+      });
+    const result = {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            code: "VALIDATION_ERROR",
+            error: "limit: too_big (maximum 1024)",
+          }),
+        },
+      ],
+    };
+    const end = (id: string, extra: Record<string, unknown> = {}) =>
+      event(id + "-end", "read_tool", {
+        id,
+        server: "miracle",
+        tool: "read_tool",
+        phase: "completed",
+        status: "failed",
+        result,
+        ...extra,
+      });
+    const calls = Array.from({ length: 7 }, (_, i) => String(i));
+    const items = activityItems([
+      ...calls.map(start),
+      start("network"),
+      start("separate"),
+      ...calls.map((id) => failed("server" + id)),
+      end("network", { error: { message: "Unavailable" } }),
+      end("separate", {
+        result: { ...result, _meta: { "miracle/activityId": "absent" } },
+      }),
+      ...calls.map((id) => end(id)),
+      start("later"),
+      end("later"),
+    ]);
+    expect(items.filter((item) => item.description)).toHaveLength(7);
+    expect(
+      items
+        .filter((item) => !item.description)
+        .map((item) => item.events[0].id),
+    ).toEqual(["network", "separate", "later"]);
+    expect(items.every((item) => item.state === "failed")).toBe(true);
+  });
+
+  it("uses the returned activity ID and only pairs matching failures once", () => {
+    const name = "read_board";
+    const cli = (id: string, tool = name) =>
+      event(id, tool, {
+        id,
+        server: "miracle",
+        tool,
+        phase: "completed",
+        status: "failed",
+        result: { _meta: { "miracle/activityId": "receipt" } },
+      });
+    const items = activityItems([
+      cli("wrong", "read_result"),
+      event("server", name, {
+        id: "receipt",
+        source: "miracle",
+        tool: name,
+        status: "failed",
+      }),
+      cli("matched"),
+      cli("another"),
+    ]);
+    expect(items.map((item) => item.events[0].id)).toEqual([
+      "wrong",
+      "server",
+      "another",
+    ]);
+    expect(items[1].events.map((item) => item.id)).toEqual([
+      "server",
+      "matched",
+    ]);
+  });
+
+  it("pairs a Claude error response only with an enclosed server failure for that tool", () => {
+    const name = "custom_chart_guide";
+    const cli = "mcp__miracle__read_tool";
+    const items = activityItems([
+      event("start", cli, { id: "n", phase: "started", input: { name } }),
+      event("server", name, {
+        id: "s",
+        source: "miracle",
+        tool: name,
+        status: "failed",
+      }),
+      event("end", cli, {
+        id: "n",
+        phase: "completed",
+        isError: true,
+        result: JSON.stringify({ code: "VALIDATION_ERROR", error: "limit" }),
+      }),
+    ]);
+    expect(items.map((item) => item.events[0].id)).toEqual(["server"]);
+  });
+
   it("shows a routed MCP action once while retaining transport failures", () => {
     const native = {
       type: "mcpToolCall",

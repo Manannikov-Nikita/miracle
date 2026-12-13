@@ -107,6 +107,10 @@ const chart: BoardNodeData = {
   view: "chart",
   chart: { kind: "bar", x: "x", y: ["y"], legend: true },
 };
+const groupedChart: BoardNodeData = {
+  ...chart,
+  chart: { ...chart.chart!, series: "x" },
+};
 
 describe("board trackpad scrolling", () => {
   let host: HTMLDivElement;
@@ -235,6 +239,47 @@ describe("board trackpad scrolling", () => {
     };
     return { watched, makeObserver, disconnect, notify };
   }
+  it("shares the chart fill with its captions and removes it when returning to the board theme", async () => {
+    const spec = chart.chart!;
+    const card = () => host.querySelector<HTMLElement>("article")!;
+    const plot = () => card().querySelector<HTMLElement>(".bk-chart")!;
+    await render({
+      ...chart,
+      subtitle: "Units",
+      chart: { ...spec, surface: { mode: "solid", color: "#ffffee", radius: 24, padding: 12 } },
+    });
+    expect(card().style.backgroundColor).toBe("rgb(255, 255, 238)");
+    expect(card().style.borderRadius).toBe("24px");
+    expect(card().style.getPropertyValue("--board-text")).toBe("#20252b");
+    expect(card().style.getPropertyValue("--board-muted")).toBe("#475569");
+    expect(card().querySelector(".board-card-captions p")?.textContent).toBe("Units");
+    expect(plot().style.backgroundColor).toBe("");
+    expect(plot().style.borderRadius).toBe("");
+    expect(plot().style.padding).toBe("12px");
+    await render({
+      ...chart,
+      chart: {
+        ...spec,
+        surface: { mode: "auto" },
+        customPalette: { id: "dark", name: "Dark", colors: ["#27292d"] },
+      },
+    });
+    expect(card().style.backgroundColor).toBe("rgb(255, 255, 255)");
+    expect(plot().style.getPropertyValue("--bk-surface")).toBe("#ffffff");
+    await render({
+      ...chart,
+      chart: {
+        ...spec,
+        surface: { mode: "auto" },
+        seriesColors: { '["y",null,null]': "#27292d" },
+      },
+    });
+    expect(card().style.backgroundColor).toBe("");
+    expect(card().style.borderRadius).toBe("");
+    expect(card().style.getPropertyValue("--board-text")).toBe("");
+    expect(plot().style.padding).toBe("");
+  });
+
   it("renders editable captions in the drag handle of chart and table cards, including legacy SQL tables", async () => {
     for (const variant of [
       { kind: "result", view: "chart" },
@@ -285,14 +330,14 @@ describe("board trackpad scrolling", () => {
   });
   it("loads only nearby canvas charts, keeps their legend state on return and shares an observer", async () => {
     const observer = installVisibilityObserver();
-    await render(chart, "board", [
+    await render(groupedChart, "board", [
       {
         id: "far",
         type: "artifact",
         position: { x: 6000, y: 5000 },
         width: 400,
         height: 300,
-        data: chart,
+        data: groupedChart,
       },
     ]);
     const bodies = host.querySelectorAll<HTMLElement>("[data-canvas-chart]");
@@ -308,8 +353,10 @@ describe("board trackpad scrolling", () => {
       observer.notify(bodies[0], true);
       observer.notify(bodies[1], false);
     });
-    const legend =
-      bodies[0].querySelector<HTMLButtonElement>(".bk-legend button")!;
+    const buttons =
+      bodies[0].querySelectorAll<HTMLButtonElement>(".bk-legend button");
+    expect([...buttons].map((button) => button.textContent)).toEqual(["A", "B"]);
+    const legend = buttons[0];
     expect(legend.getAttribute("aria-pressed")).toBe("true");
     expect(bodies[1].querySelector(".board-chart")).toBeNull();
     await act(async () => legend.click());
@@ -381,14 +428,14 @@ describe("board trackpad scrolling", () => {
 
   it("opens an unvisited selection immediately and keeps its data after deselection", async () => {
     installVisibilityObserver();
-    await render(chart);
+    await render(groupedChart);
     expect(getResultRows).not.toHaveBeenCalled();
-    await render(chart, "board", [], true);
+    await render(groupedChart, "board", [], true);
     expect(host.querySelector(".bk-legend")).not.toBeNull();
-    await render(chart);
+    await render(groupedChart);
     expect(host.querySelector(".bk-legend")).not.toBeNull();
     expect(getResultRows).toHaveBeenCalledOnce();
-    await render({ ...chart, view: "table" });
+    await render({ ...groupedChart, view: "table" });
     expect(host.querySelector(".ag-root-wrapper")).not.toBeNull();
     expect(getResultRows).toHaveBeenCalledOnce();
   });
@@ -414,9 +461,9 @@ describe("board trackpad scrolling", () => {
 
   it("opens a selected distant table and retains its snapshot when switched to a chart", async () => {
     installVisibilityObserver();
-    await render({ ...chart, view: "table" }, "board", [], true);
+    await render({ ...groupedChart, view: "table" }, "board", [], true);
     expect(host.querySelector(".ag-root-wrapper")).not.toBeNull();
-    await render(chart);
+    await render(groupedChart);
     expect(host.querySelector(".bk-legend")).not.toBeNull();
     expect(getResultRows).toHaveBeenCalledOnce();
   });
@@ -697,7 +744,7 @@ describe("board trackpad scrolling", () => {
         vi.spyOn(console, "error").mockImplementation(() => {});
       await render(
         stage === "validation"
-          ? { ...chart, chart: { ...chart.chart!, y: [] } }
+          ? { ...chart, chart: { ...chart.chart!, y: ["missing"] } }
           : chart,
       );
       const details = host.querySelector<HTMLDetailsElement>("details");

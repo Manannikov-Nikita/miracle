@@ -1,31 +1,67 @@
 .table-settings,
-.table-settings-stack {
+.table-settings-stack,
+.table-setting-section,
+.table-appearance {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
   min-width: 0;
-}
-.table-settings-tabs {
-  display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--board-border);
-  border-radius: 6px;
-  background: var(--board-raised);
-}
-:is(.board-workspace, .md-result-settings) .table-settings-tabs button {
-  border: 0;
-  border-radius: 4px;
-  min-width: 0;
-  padding: 6px 4px;
-  color: var(--board-muted);
-  background: transparent;
   font-size: 13px;
 }
-:is(.board-workspace, .md-result-settings) .table-settings-tabs button[aria-pressed="true"] {
-  color: var(--board-text);
-  background: var(--board-border);
+.table-settings {
+  --table-tabs-top: -6px;
+  --table-tabs-height: 33px;
+  gap: 10px;
+}
+.md-result-settings .table-settings {
+  --table-tabs-top: -10px;
+}
+.table-settings-tabs,
+.table-setting-order {
+  position: sticky;
+  z-index: 1;
+  box-shadow: 0 0 0 6px var(--board-surface);
+}
+.table-settings-tabs {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  top: var(--table-tabs-top);
+  min-height: var(--table-tabs-height);
+  z-index: 2;
+}
+.table-settings :is(input, button, summary) {
+  scroll-margin-top: 85px;
+}
+.table-segments {
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  padding: 2px;
+  border-radius: 6px;
+}
+.table-align {
+  grid-template-columns: 42px repeat(3, minmax(0, 1fr));
+}
+:is(.board-workspace, .md-result-settings)
+  .table-segments
+  button[aria-pressed] {
+  min-width: 0;
+  min-height: 24px;
+  padding: 2px;
+}
+.table-settings .table-setting-field,
+.table-frozen,
+.table-settings .table-mapping-source {
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 6fr);
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+  color: var(--board-muted);
+}
+.table-settings .table-setting-field[data-unlabeled] {
+  grid-template-columns: minmax(0, 1fr);
+}
+.table-settings .table-setting-error {
+  grid-column: 1 / -1;
 }
 .table-settings input:not([type="checkbox"]),
 .table-settings .select-trigger {
@@ -34,15 +70,87 @@
   box-sizing: border-box;
   font-size: 13px;
 }
-.table-settings .select-trigger > span:first-child {
+.table-settings-grid,
+.table-column-layout,
+.table-threshold,
+.table-filter-condition {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 6px;
+}
+.table-settings-grid .table-setting-field {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+.table-column-layout {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+  gap: 12px;
+}
+.table-column-layout .table-setting-field,
+.table-threshold .table-setting-field {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+.table-column-layout .board-number-with-unit input {
+  padding-right: 26px;
+  font-variant-numeric: tabular-nums;
+}
+.table-threshold {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+}
+.table-filter-condition {
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+}
+.table-filter-condition > :only-child {
+  grid-column: 1 / -1;
+}
+.table-sort {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.table-sort > .table-setting-field {
+  flex: 1;
+}
+.table-sort:has(.table-segments) > .table-setting-field {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+.table-sort .table-segments {
+  width: 62px;
+}
+.board-workspace .table-settings button.table-expression-trigger {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  gap: 4px 7px;
+  padding: 6px 8px;
+  text-align: left;
+  color: var(--board-muted);
+  background: var(--board-bg);
+  border: 1px solid var(--board-border);
+  border-radius: 8px;
+  font-size: 12px;
+}
+.board-workspace .table-settings button.table-expression-trigger:hover:enabled {
+  background: var(--board-hover);
+  border-color: var(--board-muted);
+}
+.table-expression-trigger > svg:first-child {
+  color: var(--board-accent);
+}
+.table-expression-trigger > span:first-of-type,
+.table-expression-trigger > code {
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
-.table-settings-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 8px;
+.table-expression-trigger > span:first-of-type {
+  color: var(--board-text);
+  font-size: 13px;
+}
+.table-expression-trigger > code {
+  grid-column: 2 / -1;
+  white-space: nowrap;
 }
 .table-settings .table-setting-check {
   flex-direction: row;
@@ -55,47 +163,49 @@
   flex-shrink: 0;
 }
 .table-setting-order {
-  display: flex;
+  top: calc(var(--table-tabs-top) + var(--table-tabs-height) + 10px);
+  background: var(--board-surface);
+  display: grid;
   align-items: center;
-  gap: 4px;
+  grid-template-columns: minmax(0, 1fr) repeat(3, auto);
+  gap: 3px;
 }
-.table-setting-order > label {
-  margin-right: auto;
-}
-.table-setting-order > span {
+:is(.board-workspace, .md-result-settings)
+  .table-setting-order
+  > button:not(.select-trigger),
+:is(.board-workspace, .md-result-settings)
+  .table-settings
+  .table-setting-remove {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  flex-shrink: 0;
   color: var(--board-muted);
-  font-size: 12px;
-  padding: 0 4px;
+}
+:is(.board-workspace, .md-result-settings)
+  .table-setting-order
+  > button[data-hidden] {
+  background: var(--board-raised);
+  color: var(--board-accent);
 }
 .table-settings .table-setting-help {
   margin: 0;
   font-size: 12px;
-  line-height: 1.6;
+  line-height: 1.45;
   color: var(--board-muted);
 }
-.table-setting-details,
 .table-setting-section {
-  border-top: 1px solid var(--board-border);
-  padding-top: 12px;
-}
-.table-setting-details summary {
-  cursor: pointer;
-  font-size: 13px;
-  color: var(--board-text);
-  padding: 2px 0;
-}
-.table-setting-details[open] > summary {
-  margin-bottom: 12px;
-}
-.table-setting-details[open] > :not(summary) + * {
-  margin-top: 10px;
+  border-top: 1px solid var(--board-border-subtle);
+  padding-top: 9px;
 }
 .table-setting-rule {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  border-left: 2px solid var(--board-border);
-  padding: 4px 0 4px 10px;
+  min-width: 0;
+  gap: 6px;
+  background: var(--board-bg);
+  padding: 6px;
+  border-radius: 7px;
 }
 .table-setting-rule-heading {
   display: flex;
@@ -105,10 +215,18 @@
   color: var(--board-muted);
   font-size: 12px;
 }
-.table-setting-rule-heading > .table-setting-remove {
-  margin-left: auto;
+.table-setting-rule-heading > .table-setting-field {
+  flex: 1;
 }
-.board-workspace .table-setting-rule-heading .table-mapping-color {
+.table-setting-rule-heading > span {
+  margin-right: auto;
+}
+.table-setting-section > .table-setting-rule-heading {
+  font-size: 13px;
+}
+:is(.board-workspace, .md-result-settings)
+  .table-setting-rule-heading
+  .table-mapping-color {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -121,7 +239,7 @@
   border-radius: 50%;
   background: transparent;
 }
-.board-workspace .table-mapping-color:hover {
+:is(.board-workspace, .md-result-settings) .table-mapping-color:hover {
   border-color: var(--board-muted);
 }
 .table-mapping-swatch {
@@ -158,11 +276,6 @@
   display: flex;
   margin-left: auto;
 }
-.table-mapping-source {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
 .table-mapping-source-control {
   display: flex;
   align-items: center;
@@ -180,7 +293,9 @@
   outline: none;
   box-shadow: none;
 }
-.board-workspace .table-mapping-source-control > .table-mapping-null {
+:is(.board-workspace, .md-result-settings)
+  .table-mapping-source-control
+  > .table-mapping-null {
   width: 26px;
   min-height: 24px;
   padding: 0;
@@ -190,41 +305,36 @@
   background: transparent;
   color: var(--board-muted);
 }
-.board-workspace .table-setting-rule-heading .table-setting-remove,
-.board-workspace .table-setting-order > button {
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  flex-shrink: 0;
-}
-.table-setting-section {
+.table-lines {
   display: flex;
-  flex-direction: column;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 6px 12px;
 }
-.table-appearance {
+.table-surface-control {
   display: flex;
-  flex-direction: column;
-  gap: 12px;
+  align-items: center;
+  gap: 8px;
   min-width: 0;
-  font-size: 13px;
+}
+.table-surface-control > .select-trigger {
+  flex: 1;
+}
+.table-lines .table-setting-check {
+  font-size: 12px;
 }
 .table-appearance-font,
 .table-appearance-align {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 80px;
+  grid-template-columns: auto minmax(0, 1fr) 66px;
   align-items: center;
   gap: 8px;
+  color: var(--board-muted);
 }
 .table-appearance-font label {
   min-width: 0;
 }
 .table-appearance-align {
   grid-template-columns: auto minmax(0, 1fr);
-  margin-top: 4px;
-}
-.table-appearance-align .shape-settings-segments {
-  grid-template-columns: 41px repeat(3, minmax(0, 1fr));
 }
 .table-appearance-color {
   display: grid;
@@ -256,15 +366,20 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.table-settings button {
+:is(.board-workspace, .md-result-settings) .table-settings .table-setting-reset,
+:is(.board-workspace, .md-result-settings) .table-settings .table-setting-add {
+  align-self: flex-start;
+  justify-self: start;
+  padding-inline: 5px;
+  color: var(--board-muted);
+  font-size: 12px;
+}
+:is(.board-workspace, .md-result-settings) .table-settings .table-setting-add {
+  color: var(--board-accent);
   font-size: 13px;
 }
-.table-setting-rule .table-setting-remove,
-.table-settings .table-setting-reset {
-  align-self: flex-start;
-}
-.table-settings .table-setting-remove {
-  color: var(--board-muted);
+.table-settings .table-setting-remove:hover:enabled {
+  color: var(--board-danger);
 }
 .table-settings .table-setting-warning {
   margin: 0;

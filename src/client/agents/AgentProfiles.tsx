@@ -1,48 +1,203 @@
 import { useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { CheckCircle, Plus, ShieldCheck, Trash } from "@phosphor-icons/react";
+import {
+  ArrowLeft,
+  ChatCircle,
+  Check,
+  CheckCircle,
+  PencilSimple,
+  Plus,
+  ShieldCheck,
+  Trash,
+  X,
+} from "@phosphor-icons/react";
 import type { AgentProfile, AgentProvider } from "../../shared/agents";
 import { api, json } from "../api";
 import { ErrorBox } from "../components/UI";
 import { useAgentPortalContainer } from "./useAgentPortalContainer";
-export default function AgentProfiles({
-  profiles,
-  initialProfileId,
-  onChanged,
-  onBusyChange,
-}: {
+
+type Props = {
   profiles: AgentProfile[];
-  initialProfileId?: string;
+  currentProfileId: string;
+  hasChat: boolean;
   onChanged: () => Promise<void>;
   onBusyChange?: (busy: boolean) => void;
+};
+
+const providers = { codex: "Codex CLI", claude: "Claude CLI" };
+
+function ProfileHeading({
+  title,
+  busy,
+  onBack,
+}: {
+  title: string;
+  busy?: boolean;
+  onBack?: () => void;
+}) {
+  return (
+    <div className="agent-dialog-heading agent-profile-heading">
+      {onBack && (
+        <button
+          type="button"
+          className="agent-icon-button"
+          aria-label="К списку профилей"
+          title="К списку профилей"
+          onClick={onBack}
+          disabled={busy}
+        >
+          <ArrowLeft size={18} />
+        </button>
+      )}
+      <Dialog.Title title={title}>{title}</Dialog.Title>
+      <Dialog.Close
+        className="agent-icon-button"
+        aria-label="Закрыть настройки"
+        disabled={busy}
+      >
+        <X size={18} />
+      </Dialog.Close>
+    </div>
+  );
+}
+
+export default function AgentProfiles({
+  profiles,
+  currentProfileId,
+  hasChat,
+  onChanged,
+  onBusyChange,
+}: Props) {
+  const [view, setView] = useState<
+    | { page: "list"; focus?: string }
+    | { page: "editor"; profile?: AgentProfile }
+  >(profiles.length ? { page: "list" } : { page: "editor" });
+  const current = profiles.find((p) => p.id === currentProfileId);
+  const marker = hasChat ? "В этом чате" : "Для нового чата";
+  if (view.page === "editor") {
+    return (
+      <ProfileEditor
+        initial={view.profile}
+        profiles={profiles}
+        current={current}
+        marker={marker}
+        onChanged={onChanged}
+        onBusyChange={onBusyChange}
+        onBack={() =>
+          setView({ page: "list", focus: view.profile?.id ?? "new" })
+        }
+      />
+    );
+  }
+  const ordered = current
+    ? [current, ...profiles.filter((p) => p.id !== current.id)]
+    : profiles;
+  return (
+    <>
+      <ProfileHeading title="Профили агентов" />
+      <div className="agent-settings agent-profiles">
+        {ordered.length > 0 && (
+          <ul className="agent-profile-list">
+            {ordered.map((profile) => (
+              <li
+                key={profile.id}
+                aria-current={profile === current ? "true" : undefined}
+              >
+                <div>
+                  <strong>{profile.name}</strong>
+                  <div className="agent-profile-meta">
+                    <span>{providers[profile.provider]}</span>
+                    {profile === current && (
+                      <span className="agent-profile-current">
+                        <Check size={13} weight="bold" aria-hidden="true" />
+                        {marker}
+                      </span>
+                    )}
+                    {!profile.trusted && <span>Нужна настройка</span>}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="button small"
+                  autoFocus={view.focus === profile.id}
+                  aria-label={`Изменить профиль · ${profile.name}`}
+                  onClick={() => setView({ page: "editor", profile })}
+                >
+                  <PencilSimple size={14} aria-hidden="true" />
+                  Изменить
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <button
+          type="button"
+          className="button agent-profile-add"
+          autoFocus={view.focus === "new" || !ordered.length}
+          onClick={() => setView({ page: "editor" })}
+        >
+          <Plus size={16} aria-hidden="true" />
+          Новый профиль
+        </button>
+        <p className="agent-hint">
+          {ordered.length
+            ? "Выбрать профиль можно под полем сообщения."
+            : "Профилей пока нет."}
+          {hasChat &&
+            !!ordered.length &&
+            " При смене профиля откроется новый чат."}
+        </p>
+      </div>
+    </>
+  );
+}
+
+function ProfileEditor({
+  initial,
+  profiles,
+  current,
+  marker,
+  onChanged,
+  onBusyChange,
+  onBack,
+}: Pick<Props, "profiles" | "onChanged" | "onBusyChange"> & {
+  initial?: AgentProfile;
+  current?: AgentProfile;
+  marker: string;
+  onBack: () => void;
 }) {
   const portalContainer = useAgentPortalContainer();
-  const initial =
-    profiles.find((p) => p.id === initialProfileId) || profiles[0];
-  const [id, setId] = useState(initial?.id || ""),
-    [name, setName] = useState(initial?.name || ""),
-    [provider, setProvider] = useState<AgentProvider>(
-      initial?.provider || "codex",
-    ),
-    [command, setCommand] = useState(initial?.command || "codex");
-  const [preview, setPreview] = useState(""),
-    [error, setError] = useState(""),
-    [pending, setPending] = useState<"save" | "trust" | "delete" | null>(null),
-    [deleting, setDeleting] = useState(false);
+  const [saved, setSaved] = useState(initial);
+  const [name, setName] = useState(initial?.name ?? "");
+  const [provider, setProvider] = useState<AgentProvider>(
+    initial?.provider ?? "codex",
+  );
+  const [commands, setCommands] = useState({
+    codex: initial?.provider === "codex" ? initial.command : "codex",
+    claude: initial?.provider === "claude" ? initial.command : "claude",
+  });
+  const command = commands[provider];
+  const setCommand = (value: string) =>
+    setCommands((prev) => ({ ...prev, [provider]: value }));
+  const [preview, setPreview] = useState("");
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState<"save" | "trust" | "delete" | null>(
+    null,
+  );
+  const [deleting, setDeleting] = useState(false);
   const busy = pending !== null;
   const deleteTrigger = useRef<HTMLButtonElement>(null);
   const nameInput = useRef<HTMLInputElement>(null);
   const cancelDelete = useRef<HTMLButtonElement>(null);
-  const savedProfile = profiles.find((p) => p.id === id);
-  const choose = (value: string) => {
-    setId(value);
-    const p = profiles.find((p) => p.id === value);
-    setName(p?.name || "");
-    setProvider(p?.provider || "codex");
-    setCommand(p?.command || "codex");
-    setPreview("");
-    setError("");
-  };
+  const id = saved?.id;
+  const savedProfile = profiles.find((p) => p.id === id) ?? saved;
+  const unchanged =
+    savedProfile &&
+    savedProfile.name === name &&
+    savedProfile.command === command;
+  const needsTrust = savedProfile && !savedProfile.trusted;
+  const trustOnly = needsTrust && unchanged;
+  const title = saved ? `Изменить «${saved.name}»` : "Новый профиль";
   const run = async (
     kind: NonNullable<typeof pending>,
     action: () => Promise<void>,
@@ -51,7 +206,7 @@ export default function AgentProfiles({
     onBusyChange?.(true);
     setPending(kind);
     setError("");
-    if (kind === "save") setPreview("");
+    if (kind !== "delete") setPreview("");
     try {
       await action();
     } catch (e) {
@@ -62,235 +217,226 @@ export default function AgentProfiles({
     }
   };
   const save = () =>
-    run("save", async () => {
-      const profile = await api<AgentProfile>(
-        id ? `/api/agent-profiles/${id}` : "/api/agent-profiles",
-        {
-          method: id ? "PATCH" : "POST",
-          body: json({ name, provider, command }),
-        },
-      );
-      setId(profile.id);
+    run(trustOnly ? "trust" : "save", async () => {
+      const profile = trustOnly
+        ? await api<AgentProfile>(`/api/agent-profiles/${id}/trust`, {
+            method: "POST",
+          })
+        : await api<AgentProfile>(
+            id ? `/api/agent-profiles/${id}` : "/api/agent-profiles",
+            {
+              method: id ? "PATCH" : "POST",
+              body: json({ name, provider, command }),
+            },
+          );
+      // A failed check must not turn a saved profile back into a new draft.
+      setSaved(profile);
+      setName(profile.name);
+      setCommand(profile.command);
       await onChanged();
-      const validation = await api<{
-        version: string;
-        commandPreview: string;
-        executable: string;
-      }>(`/api/agent-profiles/${profile.id}/validate`, { method: "POST" });
-      setPreview(`${validation.version}\n${validation.commandPreview}`);
+      try {
+        const validation = await api<{
+          version: string;
+          commandPreview: string;
+        }>(`/api/agent-profiles/${profile.id}/validate`, { method: "POST" });
+        setPreview(`${validation.version}\n${validation.commandPreview}`);
+      } catch (e) {
+        setError(
+          `Профиль сохранён. Проверка не прошла. ${(e as Error).message}`,
+        );
+      }
     });
   return (
-    <div className="agent-profiles">
-      <fieldset className="agent-profile-fields" disabled={busy}>
-        <div className="agent-profile-picker">
+    <>
+      <ProfileHeading
+        title={title}
+        busy={busy}
+        onBack={profiles.length ? onBack : undefined}
+      />
+      <div className="agent-settings agent-profiles">
+        {current && (
+          <div className="agent-profile-context">
+            <ChatCircle size={16} aria-hidden="true" />
+            {current.id === id ? marker : `${marker} выбран «${current.name}»`}
+          </div>
+        )}
+        <fieldset className="agent-profile-fields" disabled={busy}>
           <label>
-            Профиль
-            <select
-              aria-label="Профиль"
-              value={id}
+            Название профиля
+            <input
+              ref={nameInput}
+              autoFocus
+              maxLength={120}
+              value={name}
               onChange={(e) => {
-                if (!busy) choose(e.target.value);
+                setName(e.target.value);
+                setError("");
+              }}
+              placeholder="Например, Аналитика"
+            />
+          </label>
+          {!saved && (
+            <div
+              className="agent-profile-provider"
+              role="group"
+              aria-label="CLI"
+            >
+              {(["codex", "claude"] as const).map((value) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={provider === value}
+                  onClick={() => {
+                    if (value === provider) return;
+                    setProvider(value);
+                    setError("");
+                  }}
+                >
+                  {providers[value]}
+                </button>
+              ))}
+            </div>
+          )}
+          <label>
+            {saved
+              ? `Команда запуска · ${providers[provider]}`
+              : "Команда запуска"}
+            <textarea
+              value={command}
+              maxLength={16384}
+              onChange={(e) => {
+                setCommand(e.target.value);
+                setPreview("");
+                setError("");
+              }}
+              rows={2}
+              spellCheck={false}
+            />
+          </label>
+          <p className="agent-hint">
+            {needsTrust
+              ? "Проверьте команду. Подтверждение разрешит её запуск на этом компьютере."
+              : "Для проверки Miracle запустит локальный CLI с вашей учётной записью."}
+            {saved &&
+              !unchanged &&
+              " Изменения затронут все чаты с этим профилем."}
+          </p>
+        </fieldset>
+        {error && !deleting && <ErrorBox>{error}</ErrorBox>}
+        {preview &&
+          !busy &&
+          savedProfile?.trusted &&
+          savedProfile.command === command && (
+            <div className="agent-profile-result">
+              <p className="agent-profile-trusted" role="status">
+                <CheckCircle size={16} aria-hidden="true" />
+                Команда проверена
+              </p>
+              <pre
+                className="agent-command-preview"
+                aria-label="Фактическая команда запуска"
+              >
+                {preview}
+              </pre>
+            </div>
+          )}
+        <div className="agent-profile-actions">
+          {id && (
+            <button
+              ref={deleteTrigger}
+              type="button"
+              className="agent-icon-button agent-profile-delete"
+              title="Удалить профиль"
+              aria-label="Удалить профиль"
+              disabled={busy}
+              onClick={() => {
+                setError("");
+                setDeleting(true);
               }}
             >
-              {!id && (
-                <option value="" disabled>
-                  Новый профиль
-                </option>
-              )}
-              {profiles.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </label>
+              <Trash size={18} aria-hidden="true" />
+            </button>
+          )}
           <button
             type="button"
-            className="agent-icon-button"
-            aria-label="Новый профиль агента"
-            title="Новый профиль агента"
-            onClick={() => {
-              choose("");
-              nameInput.current?.focus();
-            }}
+            className="button primary"
+            disabled={busy || !name.trim() || !command.trim()}
+            onClick={save}
           >
-            <Plus size={18} aria-hidden="true" />
+            {trustOnly && <ShieldCheck size={16} aria-hidden="true" />}
+            {pending === "save" || pending === "trust"
+              ? "Проверяем…"
+              : trustOnly
+                ? "Доверять и проверить"
+                : id
+                  ? "Сохранить и проверить"
+                  : "Создать и проверить"}
           </button>
         </div>
-        <label>
-          Название
-          <input
-            ref={nameInput}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Например, Codex для аналитики"
-          />
-        </label>
-        <label>
-          CLI
-          <select
-            value={provider}
-            disabled={Boolean(id)}
-            onChange={(e) => {
-              const provider = e.target.value as AgentProvider;
-              setProvider(provider);
-              setCommand(provider);
-              setPreview("");
-            }}
-          >
-            <option value="codex">Codex CLI</option>
-            <option value="claude">Claude CLI</option>
-          </select>
-        </label>
-        <label>
-          Команда запуска
-          <textarea
-            value={command}
-            onChange={(e) => {
-              setCommand(e.target.value);
-              setPreview("");
-            }}
-            rows={3}
-            spellCheck={false}
-          />
-        </label>
-        <p className="agent-hint">
-          Используется установленный локально CLI и его учётная запись.
-          Параметры модели и разрешений сохраняются. Для сложной команды
-          используйте исполняемый скрипт.
-        </p>
-      </fieldset>
-      {error && !deleting && <ErrorBox>{error}</ErrorBox>}
-      {preview && (
-        <pre
-          className="agent-command-preview"
-          aria-label="Фактическая команда запуска"
+        <Dialog.Root
+          open={deleting}
+          onOpenChange={(open) => {
+            if (!busy) setDeleting(open);
+          }}
         >
-          {preview}
-        </pre>
-      )}
-      <div className="agent-profile-actions">
-        <button
-          type="button"
-          className="button primary"
-          disabled={busy || !name.trim() || !command.trim()}
-          onClick={save}
-        >
-          {pending === "save" ? "Проверяем…" : "Сохранить и проверить"}
-        </button>
-        {id && (
-          <button
-            ref={deleteTrigger}
-            type="button"
-            className="agent-icon-button agent-profile-delete"
-            title="Удалить профиль"
-            aria-label="Удалить профиль"
-            disabled={busy}
-            onClick={() => {
-              setError("");
-              setDeleting(true);
-            }}
-          >
-            <Trash size={18} aria-hidden="true" />
-          </button>
-        )}
-      </div>
-      {id && !savedProfile?.trusted && (
-        <div className="agent-profile-trust">
-          <p className="agent-hint">
-            После проверки подтвердите, что доверяете этой команде запуска.
-          </p>
-          <button
-            type="button"
-            className="button"
-            disabled={busy || !preview}
-            onClick={() =>
-              void run("trust", async () => {
-                await api(`/api/agent-profiles/${id}/trust`, {
-                  method: "POST",
-                });
-                await onChanged();
-              })
-            }
-          >
-            <ShieldCheck size={16} aria-hidden="true" />
-            {pending === "trust" ? "Подтверждаем…" : "Доверять этой команде"}
-          </button>
-        </div>
-      )}
-      {preview &&
-        !busy &&
-        !error &&
-        savedProfile?.trusted &&
-        savedProfile.command === command && (
-          <p className="agent-profile-trusted">
-            <CheckCircle size={16} aria-hidden="true" /> Команда проверена,
-            профиль готов к работе
-          </p>
-        )}
-      <Dialog.Root
-        open={deleting}
-        onOpenChange={(open) => {
-          if (!busy) setDeleting(open);
-        }}
-      >
-        <Dialog.Portal container={portalContainer}>
-          <Dialog.Overlay className="agent-dialog-overlay" />
-          <Dialog.Content
-            className="agent-dialog agent-profile-delete-dialog"
-            onEscapeKeyDown={(event) => {
-              event.stopPropagation();
-              if (busy) event.preventDefault();
-            }}
-            onPointerDownOutside={(event) => {
-              if (busy) event.preventDefault();
-            }}
-            onOpenAutoFocus={(event) => {
-              event.preventDefault();
-              cancelDelete.current?.focus();
-            }}
-            onCloseAutoFocus={(event) => {
-              event.preventDefault();
-              (deleteTrigger.current || nameInput.current)?.focus();
-            }}
-          >
-            <Dialog.Title>Удалить профиль?</Dialog.Title>
-            <Dialog.Description>
-              «{savedProfile?.name || name}» исчезнет из списка агентов.
-            </Dialog.Description>
-            {error && <ErrorBox>{error}</ErrorBox>}
-            <div className="agent-actions">
-              <Dialog.Close asChild>
+          <Dialog.Portal container={portalContainer}>
+            <Dialog.Overlay className="agent-dialog-overlay" />
+            <Dialog.Content
+              className="agent-dialog agent-profile-delete-dialog"
+              onEscapeKeyDown={(event) => {
+                event.stopPropagation();
+                if (busy) event.preventDefault();
+              }}
+              onPointerDownOutside={(event) => {
+                if (busy) event.preventDefault();
+              }}
+              onOpenAutoFocus={(event) => {
+                event.preventDefault();
+                cancelDelete.current?.focus();
+              }}
+              onCloseAutoFocus={(event) => {
+                event.preventDefault();
+                (deleteTrigger.current || nameInput.current)?.focus();
+              }}
+            >
+              <Dialog.Title>Удалить профиль?</Dialog.Title>
+              <Dialog.Description>
+                «{savedProfile?.name || name}» исчезнет из списка агентов.
+              </Dialog.Description>
+              {error && <ErrorBox>{error}</ErrorBox>}
+              <div className="agent-actions">
+                <Dialog.Close asChild>
+                  <button
+                    ref={cancelDelete}
+                    type="button"
+                    className="button"
+                    disabled={busy}
+                  >
+                    Отмена
+                  </button>
+                </Dialog.Close>
                 <button
-                  ref={cancelDelete}
                   type="button"
-                  className="button"
+                  className="button danger"
                   disabled={busy}
+                  onClick={() =>
+                    void run("delete", async () => {
+                      await api(`/api/agent-profiles/${id}`, {
+                        method: "DELETE",
+                      });
+                      await onChanged();
+                      onBack();
+                      setDeleting(false);
+                    })
+                  }
                 >
-                  Отмена
+                  {pending === "delete" ? "Удаляем…" : "Удалить"}
                 </button>
-              </Dialog.Close>
-              <button
-                type="button"
-                className="button danger"
-                disabled={busy}
-                onClick={() =>
-                  void run("delete", async () => {
-                    await api(`/api/agent-profiles/${id}`, {
-                      method: "DELETE",
-                    });
-                    await onChanged();
-                    choose(profiles.find((p) => p.id !== id)?.id || "");
-                    setDeleting(false);
-                  })
-                }
-              >
-                {pending === "delete" ? "Удаляем…" : "Удалить"}
-              </button>
-            </div>
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
-    </div>
+              </div>
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
+      </div>
+    </>
   );
 }

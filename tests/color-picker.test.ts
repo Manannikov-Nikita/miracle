@@ -149,7 +149,7 @@ describe("color picker", () => {
     expect(current).toBe("#75b9f2");
   });
 
-  it("puts the chart's embedded palette first even after its library entry was removed", async () => {
+  it("offers only the chart's embedded palette even after its library entry was removed", async () => {
     const onChange = vi.fn();
     await act(async () =>
       root.render(
@@ -178,13 +178,22 @@ describe("color picker", () => {
       section.open = true;
       section.dispatchEvent(new Event("toggle"));
     });
-    await click("Цвет · Продажи");
-    expect(element<HTMLSelectElement>("Палитра цветов").value).toBe(
-      "chart:removed",
-    );
+    expect(element("Цвет · Продажи").title).toBe("#123ABC");
+    await key("Цвет · Продажи", "ArrowDown");
+    const items = [...document.querySelectorAll('[role="menuitemradio"]')];
+    expect(items.map((item) => item.getAttribute("aria-label"))).toEqual([
+      "Отчёт · #123ABC",
+      "Отчёт · #321CAB",
+    ]);
+    expect(items[0].getAttribute("aria-checked")).toBe("true");
+    expect(document.querySelector('[aria-label="Палитра цветов"]')).toBeNull();
+    expect(document.querySelector('[aria-label="Свой цвет"]')).toBeNull();
+    expect(document.querySelector('[aria-label="HEX"]')).toBeNull();
     await click("Отчёт · #321CAB");
     expect(onChange).toHaveBeenCalledOnce();
-    expect(JSON.stringify(onChange.mock.calls[0])).toContain("#321cab");
+    expect(onChange.mock.calls[0][0].seriesStyles).toEqual({
+      '["count",null,null]': { color: "#321cab" },
+    });
   });
 
   it("discards invalid drafts on collapse without confirming another color", async () => {

@@ -17,6 +17,11 @@ vi.mock("../landing/Workspace", () => ({
 async function mount(html: string, version: string) {
   const { window } = new JSDOM(html);
   const { document } = window;
+  // The sparkline waits for a non-empty plot area. JSDOM has no layout.
+  Object.defineProperties(window.HTMLElement.prototype, {
+    clientWidth: { value: 420 },
+    clientHeight: { value: 220 },
+  });
   window.HTMLDialogElement.prototype.showModal = function () {
     this.open = true;
   };
@@ -35,7 +40,10 @@ async function mount(html: string, version: string) {
   vi.resetModules();
   const { Changelog, currentRelease } = await import("../landing/changelog");
   expect(currentRelease).toBe("v" + version);
-  await act(async () => root.render(createElement(Changelog)));
+  await act(async () => {
+    root.render(createElement(Changelog));
+    await import("../landing/ReleaseCharts");
+  });
   const notes = document.getElementById("changelog")!;
   const items = [
     ...notes.querySelectorAll<HTMLDetailsElement>(".changelog-entry"),
@@ -118,26 +126,47 @@ async function fixture(version: string) {
   };
 }
 
-it("opens a new release without moving the screenshots or hiding 0.21.1", async () => {
-  const { root, note } = await fixture("0.24.0");
+it("keeps the working chart examples in 0.24.0 when a new release is added", async () => {
+  const { root, note } = await fixture("0.25.0");
   await note("0.21.0", "");
   await note("0.9.9", "Старая версия");
-  await note("0.25.0", "Планы");
-  const versions = ["0.24.0", "0.23.0", "0.22.0", "0.21.1"];
+  await note("0.26.0", "Планы");
+  const versions = ["0.25.0", "0.24.0", "0.23.0", "0.22.0", "0.21.1"];
   for (const name of versions) await note(name, "## Новое\n\nОписание");
   const html = await injectChangelog(
     await readFile("landing/index.html", "utf8"),
     root,
   );
-  const { notes, items } = await mount(html, "0.24.0");
+  const { notes, items } = await mount(html, "0.25.0");
   expect(items.map((item) => item.id)).toEqual(
     versions.map((name) => "changelog-" + name),
   );
   expect(notes.querySelector(".release-screens")?.closest("details")).toBe(
-    items[1],
+    items[2],
   );
   expect(items[1].open).toBe(false);
   expect(items[0].querySelector("img")).toBeNull();
+  const charts = notes.querySelector(".release-charts")!;
+  expect(charts.closest("details")).toBe(items[1]);
+  items[1].open = true;
+  const click = async (label: string) => {
+    const button = [...charts.querySelectorAll("button")].find(
+      (item) => item.textContent === label,
+    )!;
+    await act(async () => button.click());
+    return button;
+  };
+  expect(charts.textContent).toContain("Набережная");
+  expect(charts.textContent).toContain("33,3%");
+  expect(charts.textContent).toContain("−4,8% · −6");
+  await click("К январю");
+  expect(charts.textContent).toContain("+5,31% · +6");
+  const rooms = await click("2 комнаты");
+  expect(charts.textContent).toContain("55,5%");
+  await click("Сделки");
+  expect(rooms.getAttribute("aria-pressed")).toBe("false");
+  expect(charts.textContent).toContain("252");
+  expect(items[1].open).toBe(true);
 });
 
 it("requires a real matching release note and renders safe Markdown", async () => {

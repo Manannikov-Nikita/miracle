@@ -329,7 +329,7 @@ describe("presentation workspace routing", () => {
       label: "Добавить таблицу",
       kind: "table",
       width: 760,
-      height: 187,
+      height: 232,
       x: 750,
       boardKind: "presentation",
       centerX: 250,
@@ -1554,7 +1554,7 @@ describe("presentation workspace routing", () => {
     const exportButton = slides.querySelector<HTMLButtonElement>('button[aria-label="Экспорт презентации"]')!;
     await act(async () => exportButton.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
     expect([...document.querySelectorAll('[role="menuitem"]')].map(item => item.textContent?.trim())).toEqual([
-      "PowerPoint (.pptx)", "Печать / PDF", "Автономная презентация (.html)", "Текущий слайд (.png)",
+      "Печать / PDF", "Автономная презентация (.html)", "Текущий слайд (.png)",
     ]);
   });
 

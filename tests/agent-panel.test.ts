@@ -23,6 +23,13 @@ describe("local agent panel", () => {
       if (path === "/api/agent-profiles")
         return [
           {
+            id: "other",
+            name: "Other Claude",
+            provider: "claude",
+            command: "claude",
+            trusted: true,
+          },
+          {
             id: "profile",
             name: "Local Codex",
             provider: "codex",
@@ -156,7 +163,9 @@ describe("local agent panel", () => {
       await render(true);
       expect(column.querySelector("[data-close-docked-chat]")).toBeNull();
       await act(async () => {
-        draft.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        draft.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+        );
       });
       expect(changeDock).toHaveBeenLastCalledWith(false);
       await render(false);
@@ -368,6 +377,26 @@ describe("local agent panel", () => {
       ),
     ).toBe(true);
   });
+  it("retries the selected transcript, even if its directory entry did not change", async () => {
+    const original = vi.mocked(api).getMockImplementation()!;
+    let failed = false;
+    vi.mocked(api).mockImplementation((path, options) => {
+      if (path === "/api/chats/chat" && !failed) {
+        failed = true;
+        return Promise.reject(new Error("Не удалось прочитать сообщения"));
+      }
+      return original(path, options);
+    });
+    await act(async () => root.render(createElement(AgentAssistant)));
+    await act(async () => host.querySelector<HTMLButtonElement>(".agent-toggle")!.click());
+    expect(host.textContent).toContain("Не удалось прочитать сообщения");
+    expect(host.textContent).not.toContain("С чего начнём");
+    const retry = [...host.querySelectorAll("button")].find(b => b.textContent === "Повторить подключение");
+    await act(async () => retry!.click());
+    expect(host.textContent).not.toContain("Не удалось прочитать сообщения");
+    expect(host.textContent).toContain("Run command?");
+    expect(vi.mocked(api).mock.calls.filter(([path]) => path === "/api/chats/chat")).toHaveLength(2);
+  });
   it("does not resurrect a completed turn from a delayed active-state refresh", async () => {
     await act(async () =>
       root.render(
@@ -472,6 +501,7 @@ describe("local agent panel", () => {
           const trigger = host.querySelector<HTMLButtonElement>(
             'button[aria-label="Выбрать профиль агента"]',
           )!;
+          expect(trigger.textContent).toContain("Local Codex");
           trigger.focus();
           trigger.dispatchEvent(
             new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
@@ -482,10 +512,25 @@ describe("local agent panel", () => {
             .find((item) => item.textContent?.includes("Настроить агента"))!
             .click(),
         );
+        const dialog = host.querySelector<HTMLElement>(
+          ".agent-settings-dialog",
+        )!;
+        expect(dialog).not.toBeNull();
+        expect(dialog.parentElement?.id).toBe("agent-panel");
+        expect(
+          dialog.querySelector('li[aria-current="true"]')?.textContent,
+        ).toContain("Local Codex");
+        expect(dialog.querySelector("input, textarea")).toBeNull();
+        await act(async () =>
+          dialog
+            .querySelector<HTMLButtonElement>(
+              'button[aria-label="Изменить профиль · Local Codex"]',
+            )!
+            .click(),
+        );
+        return dialog;
       };
-      await openSettings();
-      const dialog = host.querySelector<HTMLElement>(".agent-settings-dialog")!;
-      expect(dialog).not.toBeNull();
+      const dialog = await openSettings();
       await act(async () =>
         [...dialog.querySelectorAll<HTMLButtonElement>("button")]
           .find((button) => button.textContent === "Сохранить и проверить")!
@@ -543,11 +588,8 @@ describe("local agent panel", () => {
           ),
         ),
       );
-      await openSettings();
-      expect(
-        host.querySelector<HTMLInputElement>(".agent-settings-dialog input")!
-          .value,
-      ).toBe("Local Codex");
+      const reopened = await openSettings();
+      expect(reopened.querySelector("input")!.value).toBe("Local Codex");
       expect(
         vi
           .mocked(api)

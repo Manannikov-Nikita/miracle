@@ -1,0 +1,129 @@
+/** Share each additional pixel between columns which still have clipped text.
+ * Recompute from the minimum so shrinking and growing follow the same path. */
+export function fitTableColumnWidths(
+  available: number,
+  preferred: number[],
+  min: number,
+  max: number,
+  wrapped?: number[],
+) {
+  const widths = preferred.map(() => min);
+  let room = Math.floor(available) - min * widths.length;
+  const distribute = (targets: number[]) => {
+    const gaps = targets
+      .map((target, index) => ({
+        index,
+        gap: Math.min(max, Math.ceil(target)) - widths[index],
+      }))
+      .filter(({ gap }) => gap > 0);
+    gaps.sort((a, b) => a.gap - b.gap);
+    gaps.forEach(({ index, gap }, i) => {
+      const add = Math.min(gap, Math.floor(room / (gaps.length - i)));
+      widths[index] += add;
+      room -= add;
+    });
+  };
+  if (room > 0 && wrapped) distribute(wrapped);
+  if (room > 0) distribute(preferred);
+  if (room > 0) distribute(widths.map(() => max));
+  return widths;
+}
+
+type ColumnContent = {
+  name: string;
+  sorted?: boolean;
+  values: () => Iterable<string>;
+  summary?: string;
+};
+
+// Find the narrowest heading that keeps words intact in the three available
+// lines. Compute once per caption/font, never during a resize.
+function wrappedTitle(
+  ctx: CanvasRenderingContext2D,
+  name: string,
+  full: number,
+) {
+  const words = name.trim().split(/\s+/);
+  if (words.length < 2) return full;
+  const sizes = words.map((word) => ctx.measureText(word).width);
+  const space = ctx.measureText(" ").width;
+  let low = Math.ceil(Math.max(...sizes));
+  let high = Math.ceil(full);
+  while (low < high) {
+    const width = Math.floor((low + high) / 2);
+    let lines = 1;
+    let used = 0;
+    for (const size of sizes) {
+      if (used && used + space + size > width) {
+        lines++;
+        used = 0;
+      }
+      used += (used ? space : 0) + size;
+    }
+    if (lines > 3) low = width + 1;
+    else high = width;
+  }
+  return low;
+}
+
+/** Measure the formatted page, including rows outside the virtual viewport.
+ * Canvas metrics use unscaled CSS pixels at every board zoom. */
+export function measureTableColumns(
+  host: HTMLElement,
+  columns: ColumnContent[],
+  max: number,
+) {
+  const doc = host.ownerDocument;
+  const view = doc.defaultView;
+  if (!view?.CanvasRenderingContext2D || !columns.length) return;
+  const grid = host.classList.contains("sql-table-grid");
+  const header = host.querySelector(
+    grid ? ".sql-table-column-name" : ".table-header-sort",
+  );
+  if (!header) return;
+  const cell = host.querySelector(
+    grid
+      ? ".ag-row:not(.ag-row-pinned) .ag-cell-not-inline-editing"
+      : ".table-view-row > td",
+  );
+  const ctx = doc.createElement("canvas").getContext("2d");
+  if (!ctx) return;
+  const headerStyle = view.getComputedStyle(header);
+  const rowStyle = cell ? view.getComputedStyle(cell) : headerStyle;
+  const font = (style: CSSStyleDeclaration, weight = style.fontWeight) =>
+    `${weight} ${style.fontSize} ${style.fontFamily}`;
+  // Both renderers include padding, cell borders and a little rounding room.
+  const inset = grid ? 20 : 24;
+  ctx.font = font(headerStyle);
+  const wrapped = host.closest(".presentation-artifact")
+    ? ([] as number[])
+    : undefined;
+  const widths = columns.map(({ name, sorted }) => {
+    const padding = inset + (sorted ? (grid ? 24 : 17) : 0);
+    const full = ctx.measureText(name).width;
+    wrapped?.push(wrappedTitle(ctx, name, full) + padding);
+    return full + padding;
+  });
+  ctx.font = font(rowStyle, "600");
+  const summaries = columns.map(({ summary }) =>
+    summary ? ctx.measureText(summary).width + inset : 0,
+  );
+  ctx.font = font(rowStyle);
+  const cache = new Map<string, number>();
+  const preferred = columns.map((column, index) => {
+    let width = Math.max(summaries[index], wrapped?.[index] ?? widths[index]);
+    for (const text of column.values()) {
+      if (width >= max) break;
+      if (!text) continue;
+      let size = cache.get(text);
+      if (size === undefined) {
+        size = ctx.measureText(text).width + inset;
+        if (cache.size < 2048) cache.set(text, size);
+      }
+      width = Math.max(width, size);
+    }
+    if (wrapped) wrapped[index] = Math.min(max, Math.ceil(width));
+    return Math.min(max, Math.ceil(Math.max(width, widths[index])));
+  });
+  return { preferred, wrapped };
+}

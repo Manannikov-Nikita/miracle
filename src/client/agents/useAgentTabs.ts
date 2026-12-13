@@ -36,6 +36,7 @@ export type AgentCatalog = {
 
 export type AgentHandle = {
   open: (resetSelection?: boolean) => void;
+  collapse: () => void;
   hasDraft: () => boolean;
   isOpen: () => boolean;
   refresh: () => void;
@@ -44,8 +45,10 @@ export type AgentHandle = {
 type AgentTabs = {
   tabs: AgentTab[];
   selected: Partial<Record<ChatPane, string>>;
+  recentlyClosed: string[];
 };
 
+const recentLimit = 5;
 const slots: ChatPane[] = ["chat", "chat2"];
 const other = (slot: ChatPane) => (slot === "chat" ? "chat2" : "chat");
 const emptyCatalog: AgentCatalog = {
@@ -66,8 +69,12 @@ export function readAgentTabs(saved: unknown, view: PaneView): AgentTabs {
       if (
         !tab ||
         !safeKey(tab.key) ||
-        !isChatPane(tab.slot) ||
-        (tab.chatId && !safeKey(tab.chatId)) ||
+        (tab.slot === null
+          ? tabs.some((t) => t.slot === null)
+          : !isChatPane(tab.slot)) ||
+        (tab.chatId !== undefined &&
+          tab.chatId !== "" &&
+          !safeKey(tab.chatId)) ||
         tabs.some(
           (t) => t.key === tab.key || (tab.chatId && t.chatId === tab.chatId),
         )
@@ -75,8 +82,9 @@ export function readAgentTabs(saved: unknown, view: PaneView): AgentTabs {
         continue;
       tabs.push({
         key: tab.key,
-        chatId: tab.chatId || "",
+        chatId: tab.slot === null ? tab.chatId : tab.chatId || "",
         slot: tab.slot,
+        profileId: safeKey(tab.profileId) ? tab.profileId : undefined,
         number: Number.isSafeInteger(tab.number) ? tab.number : tabs.length + 1,
       });
     }
@@ -102,7 +110,11 @@ export function readAgentTabs(saved: unknown, view: PaneView): AgentTabs {
   }
   if (!tabs.length)
     tabs.push({ key: crypto.randomUUID(), slot: null, number: 1 });
-  return { tabs, selected };
+  const recent = Array.isArray(data?.recentlyClosed) ? data.recentlyClosed : [];
+  const recentlyClosed = [...new Set(recent.filter(safeKey))]
+    .filter((id) => !tabs.some((tab) => tab.slot && tab.chatId === id))
+    .slice(0, recentLimit);
+  return { tabs, selected, recentlyClosed };
 }
 
 export function assignAgentTab(
@@ -126,7 +138,11 @@ export function assignAgentTab(
     selected[slot] = tabs.filter((tab) => tab.slot === slot).at(-1)?.key;
   }
   if (item.slot && !remove) selected[item.slot] = item.key;
-  return { tabs, selected };
+  const recentlyClosed =
+    item.slot && item.chatId && !remove
+      ? layout.recentlyClosed.filter((id) => id !== item.chatId)
+      : layout.recentlyClosed;
+  return { tabs, selected, recentlyClosed };
 }
 
 type OpenChat = {
@@ -145,7 +161,11 @@ export function useAgentTabs(
   hideSlot: (slot: ChatPane) => void,
   rememberView: () => void,
 ) {
-  const [layout, setLayout] = useState<AgentTabs>({ tabs: [], selected: {} });
+  const [layout, setLayout] = useState<AgentTabs>({
+    tabs: [],
+    selected: {},
+    recentlyClosed: [],
+  });
   const [catalog, setCatalog] = useState<AgentCatalog>(emptyCatalog);
   const [host, setHost] = useState<HTMLDivElement | null>(null);
   const [secondHost, setSecondHost] = useState<HTMLDivElement | null>(null);
@@ -163,7 +183,10 @@ export function useAgentTabs(
   const active =
     (view.focusedPane && groupSlot(view.focusedPane)) ?? shown[0] ?? "chat";
   const floating = tabs.find((tab) => !tab.slot);
-  const current = tabs.find((tab) => tab.key === selected[active]) ?? tabs[0];
+  const current =
+    (!docked && floating) ||
+    tabs.find((tab) => tab.key === selected[active]) ||
+    tabs[0];
   const launcher = floating ?? (!docked ? current : undefined);
   const currentPane = isChatPane(view.focusedPane)
     ? view.focusedPane
@@ -263,12 +286,32 @@ export function useAgentTabs(
   function remove(tab: AgentTab, popOut = false) {
     const slot = tab.slot;
     if (!slot) return;
-    let next = assignAgentTab(layout, { ...tab, slot: null }, !popOut);
-    if (!next.tabs.length) {
-      next = {
-        ...next,
-        tabs: [{ key: crypto.randomUUID(), slot: null, chatId: "", number: 1 }],
-      };
+    const panel = handles.current.get(tab.key);
+    // The launcher owns the last tab. Keep its live subscription, pending
+    // requests and draft in memory, even when the user closes the column.
+    const collapse = !popOut && tabs.length === 1;
+    if (
+      !popOut &&
+      !collapse &&
+      panel?.hasDraft() &&
+      !window.confirm(
+        "Закрыть вкладку «" +
+          title(tab) +
+          "» и удалить неотправленный черновик?",
+      )
+    )
+      return;
+    if (collapse) panel?.collapse();
+    const next = assignAgentTab(
+      layout,
+      { ...tab, slot: null },
+      !popOut && !collapse,
+    );
+    if (!popOut && tab.chatId) {
+      next.recentlyClosed = [
+        tab.chatId,
+        ...layout.recentlyClosed.filter((id) => id !== tab.chatId),
+      ].slice(0, recentLimit);
     }
     setLayout(next);
     if (!next.selected[slot]) hideSlot(slot);

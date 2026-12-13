@@ -179,9 +179,17 @@
   display: block;
   margin-bottom: 4px;
 }
-.agent-send.agent-stop {
-  background: var(--agent-hover);
-  color: var(--agent-text);
+.agent-composer-toolbar .agent-stop:not(:disabled) {
+  color: var(--danger, #efadb6);
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.agent-composer-toolbar .agent-composer-submit .agent-stop:hover:not(:disabled) {
+  color: var(--danger, #efadb6);
+  background: color-mix(in srgb, currentColor 22%, transparent);
+}
+.agent-composer-toolbar .agent-composer-submit .agent-stop[aria-busy="true"] {
+  opacity: 1;
+  cursor: progress;
 }
 .agent-steer-error {
   display: block;

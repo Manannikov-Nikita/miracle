@@ -9,14 +9,14 @@ export type {
   DateBatchItem,
   DateBatchProgress,
 } from "./date-batch.js";
-import type { TableSpec } from "./tableTypes.js";
+import type { SlideTableSpec, TableSpec } from "./tableTypes.js";
 import type { CustomChartSpec } from "./custom-charts.js";
 import type { ShapeSpec } from "./shapes.js";
 import type { TextStyleRun, TextStyleSpec } from "./text-style.js";
 import type { VisualTableSpec } from "./visual-table.js";
 export type { ShapeKind, ShapeSpec } from "./shapes.js";
 export type { TextStyleRun, TextStyleSpec } from "./text-style.js";
-export type { TableSpec, TableAppearance, TableColumnOptions } from "./tableTypes.js";
+export type { SlideTableSpec, TableSpec, TableAppearance, TableColumnOptions } from "./tableTypes.js";
 export type Engine = "clickhouse" | "trino" | "duckdb";
 export interface ClickHouseOptions {
   requestTimeoutMs?: number;
@@ -150,7 +150,19 @@ export interface QueryRun {
 }
 export type ChartAxisSide = "left" | "right";
 export type ChartNumberFormat =
-  "auto" | "integer" | "decimal" | "percent" | "compact";
+  "auto" | "integer" | "decimal" | "percent" | "percent100" | "compact";
+/** left/right refer to metric axes, even when bars are horizontal. */
+export type ChartNumericAxis = ChartAxisSide | "x" | "frequency";
+export interface ChartAxisSettings {
+  /** Bounds and steps are in original data units, before display formatting. */
+  min?: number;
+  max?: number;
+  step?: number;
+  numberFormat?: ChartNumberFormat;
+  scale?: "none" | "thousand" | "million" | "billion";
+  decimals?: number;
+  unit?: string;
+}
 export type ChartMetricStyle = "bar" | "line" | "area";
 export type ChartKind =
   | ChartMetricStyle
@@ -170,7 +182,21 @@ export interface CustomChartPalette {
   colors: string[];
 }
 export interface ChartSpec {
+  /** Omitted on older documents, which inherit the canvas or slide. */
+  surface?: {
+    mode: "transparent" | "auto" | "solid";
+    color?: string;
+    padding?: number;
+    radius?: number;
+  };
+  kpi?: {
+    enabled: boolean;
+    comparison?: "previous" | "first" | "none";
+    delta?: "relative" | "absolute" | "both";
+    direction?: "up" | "down" | "neutral";
+  };
   kind: ChartKind;
+  axisSettings?: Partial<Record<ChartNumericAxis, ChartAxisSettings>>;
   /** Count rows for each category and optional breakdown instead of binding a numeric metric. */
   countRows?: boolean;
   /** Number of equal-width histogram intervals; omit for automatic binning. */
@@ -192,6 +218,8 @@ export interface ChartSpec {
   y: string[];
   series?: string;
   stacked?: boolean;
+  /** Normalize each visible stack by sign. Older documents use absolute values. */
+  stackMode?: "absolute" | "percent";
   legend: boolean;
   legendPosition?: "top" | "bottom" | "left" | "right";
   legendAlign?: "start" | "center" | "end";
@@ -204,7 +232,7 @@ export interface ChartSpec {
   palette?: "default" | "cool" | "warm" | "vivid";
   /** A snapshot of the palette at the time it was applied. */
   customPalette?: CustomChartPalette;
-  /** Colors by stable metric / breakdown identity, independent of row order. */
+  /** Active palette swatches by metric / breakdown identity, independent of row order. */
   seriesColors?: Record<string, string>;
   seriesStyles?: Record<string, ChartMarkStyle>;
   /** Matching rules override individual properties in array order. */
@@ -231,6 +259,7 @@ interface BoardArtifactFields {
   visualTableEnabled?: boolean;
   /** A vertical resize distributes spare canvas height across data rows. */
   tableFillHeight?: boolean;
+  slideTable?: SlideTableSpec;
   image?: BoardImage;
   text?: string;
   textStyle?: TextStyleSpec;

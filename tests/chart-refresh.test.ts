@@ -344,7 +344,7 @@ it.each(["vertical", "horizontal"] as const)(
       stacked: true,
       series: "region",
       orientation,
-      seriesColors: { '["y","region","Юг"]': "#f7aa11" },
+      seriesColors: { '["y","region","Юг"]': "#DFB986" },
     };
     await render("saved-stack", spec);
     expectReady();
@@ -353,7 +353,7 @@ it.each(["vertical", "horizontal"] as const)(
     const totals = () =>
       [...host.querySelectorAll(".bk-stack-total")].map((el) => el.textContent);
     expect(totals()).toEqual(expect.arrayContaining(["18", "4"]));
-    expect(host.querySelectorAll('.bk-bar[fill="#f7aa11"]')).toHaveLength(2);
+    expect(host.querySelectorAll('.bk-bar[fill="#dfb986"]')).toHaveLength(2);
     const south = host.querySelector<HTMLButtonElement>(
       '.bk-legend button[title$="Юг"]',
     )!;
@@ -409,7 +409,11 @@ it("bins the full numeric snapshot and includes every histogram group", async ()
   };
   expect(countsByGroup()).toEqual([3062, 3125]);
   expect(host.querySelectorAll(".bk-histogram-bin")).toHaveLength(4);
-  expect(host.querySelector(".bk-legend")).toBeNull();
+  expect(
+    [...host.querySelectorAll(".bk-legend button")]
+      .map((button) => button.textContent)
+      .sort(),
+  ).toEqual(["Север", "Юг"]);
   await act(async () =>
     plot()!.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Home", bubbles: true }),

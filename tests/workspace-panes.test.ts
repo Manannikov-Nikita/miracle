@@ -451,6 +451,8 @@ describe("independent workspace panes on desktop", () => {
   it("groups open documents by dragging a tab, switches peers and restores the group", async () => {
     await render("split");
     await preset("Доска и презентация");
+    expect(host.querySelector(".column-grip")).toBeNull();
+    expect(documentTab("Расходы").draggable).toBe(true);
     const trigger = documentTab("План запуска");
     expect(trigger.draggable).toBe(true);
     const board = pane("board");
@@ -737,22 +739,40 @@ describe("independent workspace panes on desktop", () => {
     expect(tab(paths[0]).getAttribute("aria-selected")).toBe("true");
   });
 
-  it("swaps columns by dragging their headers and restores the order without losing the mounted draft", async () => {
+  const sqlDraft = () =>
+    pane("sql").querySelector<HTMLInputElement>('[aria-label="Test SQL draft"]')!;
+  async function editSqlDraft(value: string) {
+    const draft = sqlDraft();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )!.set!.call(draft, value);
+      draft.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+
+  it("swaps columns from the menu without losing the mounted draft and restores their order", async () => {
     await render("split");
     const editor = pane("sql");
     const board = pane("board");
+    await editSqlDraft("select 42");
     const readOrder = () =>
       [...host.querySelectorAll<HTMLElement>(".pane-host:not([inert])")].map(
         (el) => el.dataset.pane,
       );
     expect(readOrder()).toEqual(["sql", "board"]);
-    const grip = editor
-      .closest(".pane-host")!
-      .querySelector<HTMLElement>(".column-grip")!;
-    await dragTo(grip, board);
+    const swap = (await menuItems("Действия колонки: Редактор")).find(
+      (item) => item.textContent === "Поменять колонки местами",
+    );
+    expect(swap).toBeDefined();
+    await act(async () => swap!.click());
+    await settle();
     expect(readOrder()).toEqual(["board", "sql"]);
     expect(pane("sql")).toBe(editor);
     expect(pane("board")).toBe(board);
+    expect(sqlDraft().value).toBe("select 42");
+    expect(documentTab("Расходы").draggable).toBe(true);
     expect(JSON.parse(localStorage.getItem(viewKey)!).reversed).toBe(true);
     await act(async () => root.unmount());
     root = createRoot(host);
@@ -825,16 +845,7 @@ describe("independent workspace panes on desktop", () => {
     await preset("Редактор и доска");
     expectPanes(true, true);
 
-    const input = host.querySelector<HTMLInputElement>(
-      '[aria-label="Test SQL draft"]',
-    )!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(
-        HTMLInputElement.prototype,
-        "value",
-      )!.set!.call(input, "select 42");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await editSqlDraft("select 42");
     await hideColumn("sql");
     expectPanes(false, true);
     await hideColumn("board");
@@ -845,7 +856,7 @@ describe("independent workspace panes on desktop", () => {
     expectPanes(true, true);
     expect(pane("sql")).toBe(sqlContent);
     expect(pane("board")).toBe(boardContent);
-    expect(input.value).toBe("select 42");
+    expect(sqlDraft().value).toBe("select 42");
   });
 
   it("persists both panes hidden and restores that state on reload", async () => {
