@@ -8,7 +8,7 @@ Miracle — локальная среда для работы с данными.
 
 ## Быстрый старт
 
-Для macOS на Apple Silicon, GNU/Linux x64 и ARM64, а также Windows через WSL 2. Установщик загружает [стабильную версию 0.23.0](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.23.0) вместе с Node.js.
+Для macOS на Apple Silicon, GNU/Linux x64 и ARM64, а также Windows через WSL 2. Установщик загружает [стабильную версию 0.24.0](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.24.0) вместе с Node.js.
 
 ```sh
 curl -fsSL https://github.com/Manannikov-Nikita/miracle/releases/latest/download/install.sh | sh
