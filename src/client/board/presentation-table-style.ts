@@ -10,7 +10,11 @@ export const slideTableDefaults = {
   horizontalLines: true,
 } as const;
 
-function mix(base: string, tint: string, amount: number) {
+export function slideTablePadding(surface?: SlideTableSpec["surface"]) {
+  return surface?.mode === "transparent" ? 0 : (surface?.padding ?? 0);
+}
+
+export function mixTableColors(base: string, tint: string, amount: number) {
   const a = hexToRgb(base)!;
   const b = hexToRgb(tint)!;
   return rgbToHex({
@@ -25,13 +29,13 @@ function mix(base: string, tint: string, amount: number) {
 function tint(base: string, ink: string, alpha: number) {
   const amount = alpha / 255;
   const color =
-    contrastRatio(mix(base, ink, amount), ink) >= 4.5
+    contrastRatio(mixTableColors(base, ink, amount), ink) >= 4.5
       ? ink
       : contrastRatio(ink, "#ffffff") > contrastRatio(ink, "#000000")
         ? "#ffffff"
         : "#000000";
   return {
-    opaque: mix(base, color, amount),
+    opaque: mixTableColors(base, color, amount),
     overlay: color + alpha.toString(16).padStart(2, "0"),
   };
 }
@@ -100,7 +104,8 @@ export function presentationTableStyle(
   const transparent = surface?.mode === "transparent";
   return {
     fill,
-    grid: mix(row, chartSurfaceColors(row).text, 0.19),
+    padding: slideTablePadding(surface),
+    grid: mixTableColors(row, chartSurfaceColors(row).text, 0.19),
     alternateColor: striped ? alternateColor : rowColor,
     checkboxMark: row,
     alternateCheckboxMark: striped ? stripe : row,

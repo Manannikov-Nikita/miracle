@@ -157,8 +157,13 @@ export const boardPatchInputSchema = z.toJSONSchema(
   {
     io: "input",
     metadata: fields,
-    override: ({ jsonSchema: schema }) => {
+    override: ({ zodSchema, jsonSchema: schema }) => {
       // Keep field constraints while omitting redundant JSON Schema keywords.
+      if (zodSchema === operations && schema.oneOf) {
+        // Every variant of the discriminated union requires an object.
+        schema.type = "object";
+        for (const variant of schema.oneOf) delete variant.type;
+      }
       if (
         (schema.type === "string" || schema.type === "number") &&
         (typeof schema.const === schema.type ||
@@ -168,6 +173,9 @@ export const boardPatchInputSchema = z.toJSONSchema(
         delete schema.type;
       if (schema.properties && !Object.keys(schema.properties).length)
         delete schema.properties;
+      if (schema.additionalProperties && typeof schema.additionalProperties === "object" &&
+          !Object.keys(schema.additionalProperties).length)
+        delete schema.additionalProperties;
     },
   },
 );

@@ -30,7 +30,8 @@ import type { TableViewColumn } from "../../shared/tableTypes";
 import { tableCellDisplay } from "./table-cell-display";
 import { api } from "../api";
 import { readFonts } from "../font-preferences";
-import { hexToRgb, rgbToHex } from "../colors/color-values";
+import { mixTableColors, presentationTableStyle } from "./presentation-table-style";
+import { tableScaleTint } from "./tableModel";
 import {
   evaluatedVisualTableLayout,
   savedBoardSqlTable,
@@ -408,16 +409,6 @@ type ChartGrouping = "standard" | "stacked" | "clustered";
 // numeric zero. A literal "0" still becomes <v>0</v> in a numeric cell.
 const workbookValue = (value: number | null) => (value === 0 ? "0" : value);
 
-function defaultStripeBackground(background: string, foreground: string) {
-  const base = hexToRgb(background)!;
-  const ink = hexToRgb(foreground)!;
-  return rgbToHex({
-    r: base.r * 0.92 + ink.r * 0.08,
-    g: base.g * 0.92 + ink.g * 0.08,
-    b: base.b * 0.92 + ink.b * 0.08,
-  });
-}
-
 async function addDataset(
   deck: pptxgen,
   slide: pptxgen.Slide,
@@ -659,13 +650,39 @@ async function addDataset(
     });
     return;
   }
-  const appearance = data.table?.appearance;
-  const colors = appearance ? presentationColors(surface) : undefined;
+  const backing = data.slideTable?.surface;
+  const style = presentationTableStyle(
+    data.table?.appearance,
+    backing,
+    surface,
+    frameSurface ? undefined : source.backgroundGradient?.endColor,
+  );
+  const padding = Math.min(
+    style.padding,
+    Math.max(0, (Math.min(node.width ?? 480, node.height ?? 300) - 1) / 2),
+  );
+  const inset = padding / units;
+  const tableWidth = bounds.w - 2 * inset;
+  if (padding && style.fill) {
+    slide.addShape(deck.ShapeType.rect, {
+      ...bounds,
+      objectName: "Фон таблицы",
+      fill: { color: hex(style.fill) },
+      line: { transparency: 100 },
+    });
+  }
+  const tableSurface = padding || backing?.mode === "solid"
+    ? (style.fill ?? surface)
+    : surface;
+  const appearance = padding
+    ? style.appearance
+    : data.table?.appearance ?? (backing?.mode === "solid" ? {} : undefined);
+  const colors = appearance ? presentationColors(tableSurface) : undefined;
   const ink = tableInk(appearance);
   const rowColor = ink.row ?? colors?.text ?? "#182033";
-  const rowBackground = appearance?.rowBackground ?? surface;
+  const rowBackground = appearance?.rowBackground ?? tableSurface;
   const headerBackground = appearance
-    ? (appearance.headerBackground ?? surface)
+    ? (appearance.headerBackground ?? tableSurface)
     : "#DBEAFE";
   const headerFont = officeFont(
     appearance?.headerFontFamily ?? tableFont,
@@ -686,28 +703,38 @@ async function addDataset(
     },
   }));
   // A board table scrolls within its card. Export the rows visible at the initial scroll position.
-  const cardHeight = node.height ?? 300;
+  const cardHeight = (node.height ?? 300) - 2 * padding;
   const headerHeight = Math.min(
     cardHeight,
     tableTextHeight(appearance?.headerFontSize, 28),
   );
   const rowHeight = tableTextHeight(appearance?.rowFontSize, 28);
-  const rowCount = Math.floor((cardHeight - headerHeight) / rowHeight);
+  // Keep the full filtered ranges for the scale even when exporting a slide slice.
+  const offset = data.slideTable?.offset ?? 0;
+  const rowCount = Math.min(
+    Math.floor((cardHeight - headerHeight) / rowHeight),
+    data.slideTable?.limit ?? table.rows.length,
+  );
   const stripe = appearance?.striped
     ? (appearance.alternateBackground ??
-      defaultStripeBackground(rowBackground, rowColor))
+      mixTableColors(rowBackground, rowColor, 0.08))
     : undefined;
-  const rows = table.rows.slice(0, rowCount).map((row, index) => {
+  const rows = table.rows.slice(offset, offset + rowCount).map((row, index) => {
     const fill = index % 2 === 1 && stripe ? stripe : rowBackground;
-    return row.map((cell, i) => ({
-      text: tableCellDisplay(cell, table.columns[i]).text,
-      options: {
-        ...rowFont,
-        ...(index % 2 === 1 && ink.alternate && { color: hex(ink.alternate) }),
-        align: table.columns[i].options.align ?? appearance?.rowAlign,
-        fill: appearance ? { color: hex(fill) } : undefined,
-      },
-    }));
+    return row.map((cell, i) => {
+      const column = table.columns[i];
+      const tint = tableScaleTint(cell, column.options, table.ranges[column.id]);
+      const color = tint ? mixTableColors(fill, tint.color, tint.amount) : fill;
+      return {
+        text: tableCellDisplay(cell, column).text,
+        options: {
+          ...rowFont,
+          ...(index % 2 === 1 && ink.alternate && { color: hex(ink.alternate) }),
+          align: column.options.align ?? appearance?.rowAlign,
+          fill: appearance || tint ? { color: hex(color) } : undefined,
+        },
+      };
+    });
   });
   const renderedRowHeight =
     data.tableFillHeight && rows.length
@@ -721,8 +748,11 @@ async function addDataset(
   const vertical = appearance?.verticalLines === false ? hidden : line;
   slide.addTable([header, ...rows], {
     ...bounds,
+    x: bounds.x + inset,
+    y: bounds.y + inset,
+    w: tableWidth,
     h: (headerHeight + rows.length * renderedRowHeight) / units,
-    colW: widths.map((w) => (bounds.w * w) / total),
+    colW: widths.map((w) => (tableWidth * w) / total),
     autoPage: false,
     rowH: [headerHeight / units, ...rows.map(() => renderedRowHeight / units)],
     margin: 0.02,
@@ -885,6 +915,13 @@ async function buildPowerPointDeck(board: Board) {
             ...(data.kind === "note" && {
               fill: { color: hex(data.color ?? "#fff2ad") },
             }),
+            ...(data.kind === "text" && {
+              margin: ((data.textStyle?.padding ?? 0) * 72) / units,
+            }),
+            ...(data.kind === "text" && data.textStyle?.background &&
+              data.textStyle.background !== "transparent" && {
+                fill: { color: hex(data.textStyle.background) },
+              }),
           });
         }
       } catch (error) {

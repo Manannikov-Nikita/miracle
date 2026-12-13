@@ -17,6 +17,7 @@ export function normalizeTableColumnWidth(
 }
 
 export type TableColor = "green" | "yellow" | "red" | "blue" | "purple";
+export const defaultTableColorScale = { min: "#e54d4d", max: "#16ae78" };
 export type TableAggregate = "sum" | "avg" | "min" | "max" | "count";
 export type TableFormat =
   | "auto"
@@ -41,7 +42,8 @@ export interface TableColumnOptions {
   prefix?: string;
   suffix?: string;
   nullText?: string;
-  display?: "auto" | "color-text" | "color-background" | "bar";
+  display?: "auto" | "color-text" | "color-background" | "color-scale" | "bar";
+  colorScale?: { min: string; max: string };
   thresholds?: { value: string; color: TableColor }[];
   mappings?: { value: string | null; text: string; color?: TableColor }[];
   summary?: TableAggregate | "none";
@@ -65,7 +67,11 @@ export type TableReshape =
   | { kind: "pivot"; rows: string[]; column: string; value: string };
 /** A presentation slice is applied after filtering, reshaping and sorting. */
 export interface SlideTableSpec {
-  surface?: { mode: "auto" | "transparent" | "solid"; color?: string };
+  surface?: {
+    mode: "auto" | "transparent" | "solid";
+    color?: string;
+    padding?: number;
+  };
   offset?: number;
   limit?: number;
 }

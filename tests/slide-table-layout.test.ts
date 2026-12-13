@@ -32,6 +32,26 @@ it("keeps all complete rows at the exact fit and reserves navigation only for ov
   });
 });
 
+it("reserves both padding edges for pagination, splitting and resizing", () => {
+  const range = { surface: { mode: "auto", padding: 10 } } as const;
+  expect(slideTableLayout(289, metrics, 6, range)).toMatchObject({
+    innerHeight: 269,
+    fullHeight: 290,
+    pageHeight: 232,
+    visible: 5,
+    overflow: true,
+    pages: [
+      { offset: 0, limit: 5 },
+      { offset: 5, limit: 1 },
+    ],
+  });
+  expect(slideTableLayout(290, metrics, 6, range)).toMatchObject({
+    visible: 6,
+    overflow: false,
+    fullHeight: 290,
+  });
+});
+
 it("respects the authored range and does not invent rows past a refreshed result", () => {
   const range = { offset: 6, limit: 8 };
   expect(slideTableLayout(270, metrics, 40, range)).toMatchObject({

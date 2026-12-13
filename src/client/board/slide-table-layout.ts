@@ -1,7 +1,7 @@
 import { PRESENTATION_MAX_SLIDES } from "../../shared/presentation";
 import type { SlideTableSpec, TableAppearance } from "../../shared/tableTypes";
 import { tableTextHeight } from "./table-appearance";
-import { slideTableDefaults } from "./presentation-table-style";
+import { slideTableDefaults, slideTablePadding } from "./presentation-table-style";
 
 export type SlideTablePage = { offset: number; limit: number };
 export const slideTableFooter = 30;
@@ -26,6 +26,8 @@ export function slideTableLayout(
   const count = Math.max(0, end - offset);
   const remaining = Math.max(0, end - start);
   const fixed = metrics.header + metrics.summary;
+  const insets = 2 * slideTablePadding(range.surface);
+  const innerHeight = Math.max(0, height - insets);
   function fit(from: number, room: number) {
     let used = 0;
     let size = 0;
@@ -37,22 +39,22 @@ export function slideTableLayout(
     }
     return { size, used };
   }
-  const whole = fit(start, height - fixed);
+  const whole = fit(start, innerHeight - fixed);
   const overflow = whole.size < remaining || start > offset;
   // The range caption belongs to the slide, so never paint it over a cell.
-  const page = overflow ? fit(start, height - fixed - slideTableFooter) : whole;
+  const page = overflow ? fit(start, innerHeight - fixed - slideTableFooter) : whole;
   const pages: SlideTablePage[] = [];
   if (overflow && start === offset) {
     let from = offset;
     while (from < end && pages.length <= PRESENTATION_MAX_SLIDES) {
-      const limit = fit(from, height - fixed).size;
+      const limit = fit(from, innerHeight - fixed).size;
       if (!limit) break;
       pages.push({ offset: from, limit });
       from += limit;
     }
     if (from < end) pages.length = 0;
   }
-  let fullHeight = fixed + remaining * metrics.row;
+  let fullHeight = insets + fixed + remaining * metrics.row;
   metrics.heights?.forEach((value, index) => {
     if (index < remaining) fullHeight += value - metrics.row;
   });
@@ -63,9 +65,10 @@ export function slideTableLayout(
     count,
     end,
     fullHeight,
+    innerHeight,
     pageHeight: Math.min(
       fixed + page.used,
-      Math.max(0, height - (overflow ? slideTableFooter : 0)),
+      Math.max(0, innerHeight - (overflow ? slideTableFooter : 0)),
     ),
   };
 }

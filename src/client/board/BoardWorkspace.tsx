@@ -9,6 +9,7 @@ import {
   type DroppedOutput,
 } from "../jupyter/output";
 import { requestCanvasTextEdit } from "./canvas-text-edit";
+import { fitTextBlock, resizeTextBlock } from "./text-block-layout";
 import { wrapInFrame, updateFrameNode } from "./frame-tools";
 import CanvasDragOverlay from "./CanvasDragOverlay";
 import type { TableSettingsTarget } from "./TableSettings";
@@ -1924,9 +1925,11 @@ function Workspace({
         change({
           ...current.document,
           nodes: current.document.nodes.map((n) =>
-            n.id === id ? { ...n, data: { ...n.data, ...patch } } : n,
+            n.id === id
+              ? fitTextBlock({ ...n, data: { ...n.data, ...patch } })
+              : n,
           ),
-        });
+        }, true, { editedTextId: "text" in patch || "textRuns" in patch ? id : undefined });
     },
     [change],
   );
@@ -2155,11 +2158,14 @@ function Workspace({
               y: window.innerHeight * 0.35,
             })
           : canvasCenter());
-    const node = createToolNode({ kind }, anchor, {
-      id: crypto.randomUUID(),
-      slideId,
-      textColor: toolTextColor(),
-    });
+    const node = fitTextBlock(
+      createToolNode({ kind }, anchor, {
+        id: crypto.randomUUID(),
+        slideId,
+        textColor: toolTextColor(),
+      }),
+      anchor,
+    );
     if (placeFromCorner) node.position = anchor;
     const nodes =
       kind === "frame" && !point && selectionRef.current.size
@@ -2171,7 +2177,7 @@ function Workspace({
     const document = { ...current.document, nodes };
     try {
       validateCanvasInsertion(document);
-      change(document);
+      change(document, true, { editedTextId: plainText ? node.id : undefined });
     } catch (error) {
       notify((error as Error).message, "error");
       return;
@@ -2519,6 +2525,13 @@ function Workspace({
         next = next.map((node) => visible.get(node.id) ?? node);
         setGuides(completed ? [] : snapped.guides);
       } else setGuides([]);
+      if (completed) {
+        next = next.map((node) =>
+          node.id === activeResize.id && node.data.kind === "text"
+            ? resizeTextBlock(node, !!(activeResize.sides.top || activeResize.sides.bottom))
+            : node,
+        );
+      }
       if (table) {
         // A width-only gesture (or snapping back to the starting edge) must
         // preserve the saved height limit of an automatically fitted table.
@@ -4060,8 +4073,8 @@ function Workspace({
                   return;
                 change({
                   ...current.document,
-                  nodes: updateFrameNode(current.document.nodes, node),
-                });
+                  nodes: updateFrameNode(current.document.nodes, fitTextBlock(node)),
+                }, true, { editedTextId: node.data.kind === "text" ? node.id : undefined });
               }}
               openSource={() => actionContext.openSource(selectedNode.id)}
             />

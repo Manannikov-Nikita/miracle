@@ -73,7 +73,7 @@ export const tableGuide = {
     layout:
       "Set filters:[{column,op,value}], sort:{column,direction}, order:[ids], pivot or reshape directly. A supplied list replaces its previous value. Use [] to clear filters, null to clear sort, pivot or reshape. Existing formulas and cell overrides survive appearance edits.",
     slides:
-      "On slides only, slideTable replaces data.slideTable. Read dataFields:['slideTable'] first to preserve existing settings. Example: {slideTable:{surface:{mode:'solid',color:'#172033'},offset:6,limit:6}} shows rows 7–12 after filtering, reshaping and sorting. The underlying data and preview_board_table remain complete. Omit limit to include the rest. Set slideTable:null to reset the range and surface. Automatic defaults are mode:'auto', 22 px headers and 20 px rows. Use mode:'transparent' for no backplate.",
+      "On slides only, slideTable replaces data.slideTable. Read dataFields:['slideTable'] first to preserve existing settings. Example: {slideTable:{surface:{mode:'solid',color:'#172033',padding:12},offset:6,limit:6}} shows rows 7–12 after filtering, reshaping and sorting. The underlying data and preview_board_table remain complete. Omit limit to include the rest. Set slideTable:null to reset the range and surface. Automatic defaults are mode:'auto', 22 px headers and 20 px rows. Set surface.padding to 0–64 whole pixels (default 0) for auto or solid. Use mode:'transparent' for no backplate or padding.",
     exampleChanges: {
       newColumns: [
         {
@@ -131,6 +131,8 @@ export const tableGuide = {
     },
   },
   columns: {
+    colorScale:
+      "Set display:'color-scale' on a numeric column and colorScale:{min:'#E54D4D',max:'#16AE78'} to tint cells at both extremes of the filtered range. The midpoint, NULLs and constant columns stay neutral. Reverse the colors when lower is better.",
     layout:
       "data.table.columns is keyed by stable column ID. Set hidden, label, align, width, summary and formatting. Set density, wrap and frozenColumns on table. On visual sheets set names, widths, summary and order directly on visualTable.columns. Keep formatting on table.columns.",
     formats:

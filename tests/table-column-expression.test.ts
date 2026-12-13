@@ -8,6 +8,7 @@ import {
   visualTableResultColumns,
 } from "../src/shared/board-table-layout";
 import type { VisualTableSpec } from "../src/shared/visual-table";
+import { tableSpecSchema } from "../src/shared/table-schema";
 
 const grid: VisualTableSpec = {
   version: 1,
@@ -79,4 +80,54 @@ it("shows the selected column type and formula and opens its editor by id", asyn
 it("hides the editor for SQL source columns or when editing is unavailable", async () => {
   expect(await render("price", vi.fn())).toBeNull();
   expect(await render("total")).toBeNull();
+});
+
+it("offers both custom scale colors instead of thresholds for numeric cells", async () => {
+  const colorScale = { min: "#00aabb", max: "#abba00" };
+  const layout = visualTableLayout(grid);
+  const onChange = vi.fn();
+  await act(async () =>
+    root.render(
+      createElement(TableSettings, {
+        grid,
+        result: { columns: visualTableResultColumns(grid) },
+        spec: {
+          ...layout,
+          columns: {
+            price: {
+              display: "color-scale",
+              colorScale,
+              thresholds: [{ value: "30", color: "red" }],
+            },
+          },
+        },
+        target: { section: "columns", columnId: "price" },
+        onChange,
+      }),
+    ),
+  );
+  const section = host.querySelector(
+    'summary[aria-label="Условное оформление"]',
+  )!.parentElement!;
+  expect(section.textContent).toContain("Цветовая шкала");
+  expect(section.textContent).toContain("#00AABB");
+  expect(section.textContent).toContain("#ABBA00");
+  expect(section.querySelector('[aria-label="Цвет порога 1"]')).toBeNull();
+  await act(async () =>
+    section
+      .querySelector<HTMLButtonElement>('[aria-label="Цвет минимума"]')!
+      .click(),
+  );
+  const picker = document.querySelector('[role="dialog"]')!;
+  const swatch = picker.querySelector<HTMLButtonElement>(
+    ".miracle-color-swatch",
+  )!;
+  await act(async () => swatch.click());
+  const apply = [...picker.querySelectorAll("button")].find(
+    (item) => item.textContent === "Применить",
+  )!;
+  await act(async () => apply.click());
+  const saved = tableSpecSchema.parse(onChange.mock.calls[0][0]);
+  expect(saved.columns?.price.colorScale?.max).toBe(colorScale.max);
+  expect(saved.columns?.price.colorScale?.min).not.toBe(colorScale.min);
 });

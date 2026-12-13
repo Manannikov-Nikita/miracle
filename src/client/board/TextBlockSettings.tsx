@@ -1,5 +1,5 @@
 import { resolveTextStyle, type TextStyleSpec } from "../../shared/text-style";
-import { TextSettings } from "./ShapeSettings";
+import { ColorField, SurfacePaddingField, TextSettings } from "./ShapeSettings";
 import { useBoardFont } from "../font-preferences";
 
 const typographyPresets = [
@@ -24,6 +24,12 @@ const typographyPresets = [
     style: { fontFamily: "humanist", fontSize: 20, bold: false },
   },
 ] as const satisfies readonly { short: string; label: string; style: TextStyleSpec }[];
+
+const sizingOptions = [
+  ["auto", "По тексту", "Подбирать ширину и высоту по тексту"],
+  ["height", "Автовысота", "Сохранять ширину и подбирать высоту"],
+  ["fixed", "Вручную", "Сохранять ширину и высоту"],
+] as const;
 
 export default function TextBlockSettings({
   textStyle,
@@ -75,6 +81,38 @@ export default function TextBlockSettings({
         disabled={disabled}
         update={updateStyle}
       />
+      <fieldset className="shape-settings-section">
+        <legend>Блок</legend>
+        <div className="shape-settings-segments" role="group" aria-label="Размер блока">
+          {sizingOptions.map(([sizing, label, title]) => (
+            <button
+              type="button"
+              key={sizing}
+              title={title}
+              aria-pressed={(textStyle?.sizing ?? "height") === sizing}
+              disabled={disabled}
+              onClick={() => updateStyle({ sizing })}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <ColorField
+          label="Подложка"
+          value={textStyle?.background ?? "transparent"}
+          allowTransparent
+          disabled={disabled}
+          onChange={(background) => updateStyle({ background })}
+        />
+        <div className="text-block-padding">
+          <span>Отступ подложки</span>
+          <SurfacePaddingField
+            value={textStyle?.padding ?? 0}
+            disabled={disabled}
+            onChange={(padding) => updateStyle({ padding })}
+          />
+        </div>
+      </fieldset>
     </div>
   );
 }

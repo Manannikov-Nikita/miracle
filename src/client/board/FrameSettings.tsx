@@ -89,25 +89,25 @@ export default function FrameSettings({
         disabled={disabled}
         onChange={(cornerRadius) => change({ ...frame, cornerRadius })}
       />
+      {(frame.layout !== "free" || frame.childIds.length > 0) && (
+        <NumberField
+          label="Внутренний отступ, px"
+          value={frame.padding}
+          min={0}
+          max={FRAME_SPACING_LIMIT}
+          disabled={disabled}
+          onChange={(padding) => change({ ...frame, padding })}
+        />
+      )}
       {frame.layout !== "free" && (
-        <>
-          <NumberField
-            label="Внутренний отступ, px"
-            value={frame.padding}
-            min={0}
-            max={FRAME_SPACING_LIMIT}
-            disabled={disabled}
-            onChange={(padding) => change({ ...frame, padding })}
-          />
-          <NumberField
-            label="Между блоками, px"
-            value={frame.gap}
-            min={0}
-            max={FRAME_SPACING_LIMIT}
-            disabled={disabled}
-            onChange={(gap) => change({ ...frame, gap })}
-          />
-        </>
+        <NumberField
+          label="Между блоками, px"
+          value={frame.gap}
+          min={0}
+          max={FRAME_SPACING_LIMIT}
+          disabled={disabled}
+          onChange={(gap) => change({ ...frame, gap })}
+        />
       )}
       {frame.childIds.length > 0 && (
         <ol className="board-frame-members" aria-label="Блоки во фрейме">

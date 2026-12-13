@@ -2,6 +2,17 @@ import { frameSelectionIds, getBoardFrame } from "../../shared/board-frames";
 import { getNodeVisualBounds } from "../../shared/board-geometry";
 import type { BoardNode } from "../../shared/types";
 
+function boundsWithPadding(members: BoardNode[], padding: number) {
+  const bounds = members.map(getNodeVisualBounds);
+  const x = Math.min(...bounds.map((box) => box.x)) - padding;
+  const y = Math.min(...bounds.map((box) => box.y)) - padding;
+  return {
+    position: { x, y },
+    width: Math.max(...bounds.map((box) => box.right)) - x + padding,
+    height: Math.max(...bounds.map((box) => box.bottom)) - y + padding,
+  };
+}
+
 /** Wrap the selected roots, preserving nested frames and their visual positions.
  * When siblings are wrapped, replace them in their original parent's order. */
 export function wrapInFrame(
@@ -19,9 +30,6 @@ export function wrapInFrame(
   const roots = members.filter((node) => !nested.has(node.id));
   const spec = getBoardFrame(newFrame.data)!;
   if (!roots.length) return [...nodes, newFrame];
-  const bounds = roots.map(getNodeVisualBounds);
-  const x = Math.min(...bounds.map((box) => box.x)) - spec.padding;
-  const y = Math.min(...bounds.map((box) => box.y)) - spec.padding;
   const ids = new Set(roots.map((node) => node.id));
   const grouped = nodes.map((node) => {
     const frame = getBoardFrame(node.data);
@@ -43,9 +51,7 @@ export function wrapInFrame(
     ...grouped,
     {
       ...newFrame,
-      position: { x, y },
-      width: Math.max(...bounds.map((box) => box.right)) - x + spec.padding,
-      height: Math.max(...bounds.map((box) => box.bottom)) - y + spec.padding,
+      ...boundsWithPadding(roots, spec.padding),
       data: {
         ...newFrame.data,
         frame: { ...spec, childIds: roots.map((node) => node.id) },
@@ -58,6 +64,22 @@ export function wrapInFrame(
 export function updateFrameNode(nodes: BoardNode[], next: BoardNode) {
   const old = getBoardFrame(nodes.find((node) => node.id === next.id)?.data);
   const frame = getBoardFrame(next.data);
+  if (frame?.layout === "free" && old && old.padding !== frame.padding) {
+    // Fit only on an explicit padding edit. Free frames remain manually resizable.
+    const ids = new Set(frame.childIds);
+    const members = nodes.filter((node) => ids.has(node.id));
+    if (members.length) {
+      const { position, width, height } = boundsWithPadding(members, frame.padding);
+      const dx = next.position.x - position.x;
+      const dy = next.position.y - position.y;
+      return nodes.map((node) => {
+        if (node.id === next.id) return { ...next, width, height };
+        if (!ids.has(node.id)) return node;
+        const { x, y } = node.position;
+        return { ...node, position: { x: x + dx, y: y + dy } };
+      });
+    }
+  }
   return nodes.map((node) => {
     if (node.id === next.id) return next;
     if (

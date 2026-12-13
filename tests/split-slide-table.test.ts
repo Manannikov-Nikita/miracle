@@ -5,7 +5,7 @@ import { boardDocumentSchema } from "../src/shared/board-schema";
 import { PRESENTATION_MAX_SLIDES } from "../src/shared/presentation";
 import type { BoardDocument, BoardNode } from "../src/shared/types";
 
-const surface = { mode: "solid", color: "#123456" } as const;
+const surface = { mode: "solid", color: "#123456", padding: 12 } as const;
 function deck(): BoardDocument {
   const table: BoardNode = {
     id: "list",

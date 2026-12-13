@@ -82,6 +82,27 @@
   flex-shrink: 0;
   color: var(--board-accent);
 }
+.table-view .board-table-scroll th:has(.table-header-direction) {
+  padding-inline-end: 25px;
+}
+.table-view .board-table-scroll th > .table-header-direction {
+  position: absolute;
+  inset: 0 2px 0 auto;
+  margin: auto;
+  min-width: 20px;
+  width: 20px;
+  height: 24px;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  opacity: 0;
+}
+.table-view .board-table-scroll th:is(:hover, :focus-within, [aria-sort="ascending"], [aria-sort="descending"])
+  > .table-header-direction {
+  opacity: 1;
+}
 .table-cell-text {
   position: relative;
   z-index: 1;

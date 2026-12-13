@@ -137,14 +137,14 @@ export default function SqlTableView(props: Props) {
   const offset = slide?.start ?? gridOffset;
   const layout = props.layout;
   const displayed = slide ? { ...layout!, appearance: slide.style.appearance } : layout;
-  const barColumns = useMemo(
+  const rangeColumns = useMemo(
     () =>
       spec.columns
         .filter((column) => {
           const options = layout?.columns?.[column.id];
           return (
             !options?.hidden &&
-            options?.display === "bar" &&
+            (options?.display === "bar" || options?.display === "color-scale") &&
             column.type === "number"
           );
         })
@@ -154,7 +154,7 @@ export default function SqlTableView(props: Props) {
   const evaluation = useVisualTableEvaluation(
     spec,
     offset,
-    barColumns.length ? barColumns : undefined,
+    rangeColumns.length ? rangeColumns : undefined,
   );
   const ranges = useRef(evaluation.data?.ranges);
   ranges.current = evaluation.data?.ranges;
@@ -499,6 +499,8 @@ export default function SqlTableView(props: Props) {
             Boolean(column.sourceColumnId) &&
             spec.columns.length >= VISUAL_TABLE_LIMITS.columns,
           openEditor: () => inspectColumn(column.id),
+          rename: (name: string) =>
+            change((current) => renameVisualTableColumn(current, column.id, name)),
           openAction: (anchor: HTMLButtonElement) =>
             openColumnEditor(column.id, anchor),
           sort: () => {

@@ -1,6 +1,7 @@
 import type { IHeaderParams } from "ag-grid-community";
 import { bindScaledColumnResize } from "./board-table-grid";
 import { columnTypes } from "./sql-column-types";
+import { editTableColumnName } from "./table-column-rename";
 
 export type SqlTableHeaderOptions = {
   definition: { id: string; name: string };
@@ -14,6 +15,7 @@ export type SqlTableHeaderOptions = {
   align?: "left" | "center" | "right";
   direction?: "asc" | "desc";
   openEditor?: () => void;
+  rename?: (name: string) => boolean;
   openAction?: (trigger: HTMLButtonElement) => void;
   sort: () => void;
   register?: (header: SqlTableHeader) => void;
@@ -41,7 +43,13 @@ export class SqlTableHeader {
     this.name.dataset.columnName = params.definition.id;
     if (this.name instanceof HTMLButtonElement) {
       this.name.type = "button";
-      this.name.addEventListener("click", () => this.params.openEditor?.());
+      const button = this.name;
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        const { definition, rename, openEditor } = this.params;
+        if (!rename || (event.altKey && openEditor)) openEditor?.();
+        else editTableColumnName(button, definition.name, rename);
+      });
     }
     title.append(this.name);
     if (params.editable && params.openAction) {
@@ -94,9 +102,14 @@ export class SqlTableHeader {
       Boolean(this.params.referenced),
     );
     if (this.name instanceof HTMLButtonElement) {
+      if (this.params.rename) {
+        this.name.title = this.params.openEditor
+          ? `${column.name} · Клик — переименовать, Alt + клик — настройки`
+          : `${column.name} · Клик — переименовать`;
+      }
       this.name.setAttribute(
         "aria-label",
-        `Редактировать столбец ${column.name}`,
+        `${this.params.rename ? "Переименовать" : "Редактировать"} столбец ${column.name}`,
       );
       this.name.setAttribute(
         "aria-expanded",

@@ -131,6 +131,7 @@ export function createToolNode(
       }),
       ...(tool.kind === "text" && {
         textStyle: {
+          sizing: "auto",
           fontFamily: fonts.text,
           fontSize: 32,
           textAlign: "left" as const,

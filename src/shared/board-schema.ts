@@ -257,6 +257,7 @@ export const slideTableSchema = z.strictObject({
   surface: chartSpecSchema.shape.surface.unwrap().pick({
     mode: true,
     color: true,
+    padding: true,
   }).optional(),
   offset: z.number().int().min(0).max(1_000_000).optional(),
   limit: z.number().int().min(1).max(1_000_000).optional(),

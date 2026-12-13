@@ -19,13 +19,14 @@ import {
   Square,
 } from "@phosphor-icons/react";
 import type { Cell, ResultSet } from "../../shared/types";
-import type { VisualTableSpec } from "../../shared/visual-table";
+import { visualTableErrorMessage, type VisualTableSpec } from "../../shared/visual-table";
 import type { TableSpec, TableViewColumn } from "../../shared/tableTypes";
 import { tableColumnWidths } from "../../shared/tableTypes";
 import { getResultRows } from "../api";
 import { ErrorBox } from "../components/UI";
 import { cellText, isNumericColumn } from "./model";
 import { tableCellDisplay, tableSummaryDisplay } from "./table-cell-display";
+import { editTableColumnName } from "./table-column-rename";
 import { fitTableColumnWidths, measureTableColumns } from "./table-column-widths";
 import {
   buildTable,
@@ -34,6 +35,7 @@ import {
   summaryNames,
   tablePalette,
   tableBarPercent,
+  tableCellBackground,
 } from "./tableModel";
 import { selectedTableLayout } from "./board-sql-table";
 import {
@@ -164,7 +166,7 @@ export default function TableView({
     spec.sort ||
     spec.filters?.length ||
     Object.values(spec.columns ?? {}).some(
-      (c) => (c.summary && c.summary !== "none") || c.display === "bar",
+      (c) => (c.summary && c.summary !== "none") || c.display === "bar" || c.display === "color-scale",
     ),
   );
   const [expanded, setExpanded] = useState(false);
@@ -177,6 +179,7 @@ export default function TableView({
   const [error, setError] = useState<Error | null>(null);
   const [retry, setRetry] = useState(0);
   const [copyStatus, setCopyStatus] = useState("");
+  const [renameError, setRenameError] = useState("");
   const [copying, setCopying] = useState(false);
   const [visible, setVisible] = useState(false);
   const [loadedFull, setLoadedFull] = useState(false);
@@ -326,6 +329,7 @@ export default function TableView({
         {
           name: column.options.label || column.name,
           sorted: spec.sort?.column === column.id,
+          controlsWidth: onChange ? 15 : undefined,
           values: function* () {
             for (const row of pageRows)
               yield tableCellDisplay(row[i], column).text;
@@ -451,6 +455,18 @@ export default function TableView({
       sort: next,
     });
   };
+  const rename = onChange && ((id: string, label: string) => {
+    const columns = { ...authoredSpec.columns };
+    columns[id] = { ...columns[id], label };
+    try {
+      onChange({ ...authoredSpec, columns });
+      setRenameError("");
+      return true;
+    } catch (error) {
+      setRenameError(visualTableErrorMessage(error));
+      return false;
+    }
+  });
   const failure = error || prepared?.error;
   const pageRendered = items.length === pageRows.length;
   useLayoutEffect(() => {
@@ -593,6 +609,7 @@ export default function TableView({
                 rows={pageRows}
                 spec={spec}
                 onSort={sort}
+                onRename={rename}
                 onResize={
                   onChange
                     ? (widths) => {
@@ -649,24 +666,45 @@ export default function TableView({
                         }
                       >
                         <button
+                          type="button"
                           className="table-header-sort"
+                          aria-label={rename ? `Переименовать столбец ${column.options.label || column.name}` : undefined}
                           title={
-                            onChange
-                              ? "Сортировать таблицу"
+                            rename
+                              ? "Переименовать столбец"
                               : "Сортировать для просмотра"
                           }
-                          onClick={() => sort(column)}
+                          onClick={(event) => {
+                            if (rename)
+                              editTableColumnName(
+                                event.currentTarget,
+                                column.options.label || column.name,
+                                (name) => rename(column.id, name),
+                              );
+                            else sort(column);
+                          }}
                         >
                           <span title={htmlCard ? column.options.label || column.name : undefined}>
                             {column.options.label || column.name}
                           </span>
-                          {spec.sort?.column === column.id &&
+                          {!rename && spec.sort?.column === column.id &&
                             (spec.sort.direction === "asc" ? (
                               <CaretUp size={12} />
                             ) : (
                               <CaretDown size={12} />
                             ))}
                         </button>
+                        {rename && (
+                          <button
+                            type="button"
+                            className="table-header-direction nodrag"
+                            title="Сортировать таблицу"
+                            aria-label={`Сортировка: ${column.options.label || column.name}`}
+                            onClick={() => sort(column)}
+                          >
+                            {spec.sort?.column !== column.id ? "↕" : spec.sort.direction === "asc" ? "↑" : "↓"}
+                          </button>
+                        )}
                         <small title={column.type}>{column.type}</small>
                       </th>
                     ))}
@@ -703,11 +741,7 @@ export default function TableView({
                               ...(mode === "color-text" && color
                                 ? { color }
                                 : {}),
-                              ...(mode === "color-background" && color
-                                ? {
-                                    backgroundColor: `color-mix(in srgb, ${color} 20%, var(--table-cell-background, #202329))`,
-                                  }
-                                : {}),
+                              backgroundColor: tableCellBackground(value, column.options, range, color),
                             }}
                             className={`${value === null ? "board-null " : ""}${index < frozen ? "table-cell-frozen" : ""}`}
                             title={cellText(value)}
@@ -773,6 +807,7 @@ export default function TableView({
               )}
             </div>
           )}
+          {renameError && <p role="alert">{renameError}</p>}
           {(showRowCount || hasPages || copyStatus) && (
             <div
               className={boardGrid ? "sql-table-footer" : "board-table-footer"}

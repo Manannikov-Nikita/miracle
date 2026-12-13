@@ -157,6 +157,24 @@ describe("standalone text content", () => {
     expect(host.querySelector(textEditor)!.textContent).toBe(current.text);
   });
 
+  it("preserves the base font on color-only spans and the background when editing", async () => {
+    await act(async () => root.render(createElement(TextBlockContent, {
+      text: "Образец",
+      textStyle: { ...style, background: "#abcdef", padding: 12 },
+      textRuns: [{ start: 0, end: 3, textColor: "#556677" }],
+      editable: true,
+      onChange: vi.fn(),
+    })));
+    const block = host.querySelector<HTMLElement>(".board-text-content")!;
+    const preview = block.querySelector("span")!.style.cssText;
+    expect(block.querySelector<HTMLElement>(".board-text-value")!.style.padding).toBe("12px");
+    await edit();
+    expect(block.querySelector<HTMLElement>(textEditor)!.style.padding).toBe("12px");
+    expect(block.querySelector("span")!.style.cssText).toBe(preview);
+    expect(block.style.fontFamily).toContain("Georgia");
+    expect(block.style.backgroundColor).toBe("rgb(171, 205, 239)");
+  });
+
   it("keeps a backward selection across the font popup, toggles inherited marks and resets only that selection", async () => {
     await render();
     await edit();
@@ -456,6 +474,22 @@ describe("standalone text content", () => {
     await draw(false);
     expect(host.querySelector("[data-editable-text]")).toBeNull();
     expect(host.querySelector('textarea:not([readonly]),[contenteditable="true"]')).toBeNull();
+  });
+
+  it("changes the sizing mode and can remove a block background", async () => {
+    await render(true);
+    const sizing = [...host.querySelectorAll<HTMLButtonElement>('[aria-label="Размер блока"] button')];
+    expect(sizing[1].getAttribute("aria-pressed")).toBe("true");
+    await act(async () => sizing[0].click());
+    await input(host.querySelector<HTMLInputElement>('[aria-label="HEX · Подложка"]')!, "#ABCDEF");
+    const padding = host.querySelector<HTMLInputElement>('[aria-label="Отступ, пикс."]')!;
+    expect(padding.value).toBe("0");
+    await input(padding, "12");
+    await input(padding, "65");
+    expect(current.textStyle).toEqual({ ...style, sizing: "auto", background: "#abcdef", padding: 12 });
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Цвет · Подложка"]')!.click());
+    await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Без заливки"]')!.click());
+    expect(current.textStyle.background).toBe("transparent");
   });
 
   it("formats the text without duplicating the canvas editor", async () => {

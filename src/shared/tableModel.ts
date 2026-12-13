@@ -13,7 +13,7 @@ import type {
 import { isDateColumn, isNumericColumn } from "./column-types.js";
 import { compareDateValues } from "./date-values.js";
 
-// SQL values can exceed IEEE-754 precision. Only bar widths become Number.
+// SQL values can exceed IEEE-754 precision. Only display percentages become Number.
 const D = Decimal.clone({
   precision: 1000,
   minE: -1000,
@@ -22,6 +22,11 @@ const D = Decimal.clone({
   toExpNeg: -1001,
   toExpPos: 1001,
 });
+// Subtracting opposite extremes can require one more digit of exponent.
+const RangeDecimal = D.clone({ minE: -2000, maxE: 1001 });
+// Avoid expanding 1e1000 into a string longer than decimal() accepts.
+const rangeBound = (value: Decimal) =>
+  value.e === 1000 ? value.toExponential() : value.toString();
 const decimalPattern = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
 const aggregates = ["sum", "avg", "min", "max", "count"];
 const colors = ["green", "yellow", "red", "blue", "purple"];
@@ -178,6 +183,7 @@ function validOptions(options: TableColumnOptions): void {
     "suffix",
     "nullText",
     "display",
+    "colorScale",
     "thresholds",
     "mappings",
     "summary",
@@ -222,9 +228,19 @@ function validOptions(options: TableColumnOptions): void {
     fail("неизвестная валюта.");
   if (
     options.display !== undefined &&
-    !["auto", "color-text", "color-background", "bar"].includes(options.display)
+    !["auto", "color-text", "color-background", "color-scale", "bar"].includes(
+      options.display,
+    )
   )
     fail("неизвестный вид ячейки.");
+  if (
+    options.colorScale !== undefined &&
+    (!options.colorScale ||
+      ![options.colorScale.min, options.colorScale.max].every(
+        (color) => typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color),
+      ))
+  )
+    fail("укажите два цвета шкалы в формате #RRGGBB.");
   if (
     options.summary !== undefined &&
     options.summary !== "none" &&
@@ -836,7 +852,7 @@ export function buildTable(
         if (!max || number.gt(max)) max = number;
       }
       if (min && max)
-        ranges[column.id] = { min: min.toString(), max: max.toString() };
+        ranges[column.id] = { min: rangeBound(min), max: rangeBound(max) };
     }
   }
   return {
@@ -965,19 +981,28 @@ export function formatTableCell(
     ...(color ? { color } : {}),
   };
 }
-export function tableBarPercent(
+/** A constant range has no low/high extremes, but bars still fill the cell. */
+export function tableRangePercent(
   value: Cell,
   range: { min: string; max: string },
-): number {
+  constantAsBar = false,
+): number | undefined {
   const number = decimal(value),
     min = decimal(range.min),
     max = decimal(range.max);
-  if (!number || !min || !max || max.lt(min)) return 0;
-  if (max.eq(min)) return number.gte(max) ? 100 : 0;
-  return D.max(
-    0,
-    D.min(100, number.minus(min).div(max.minus(min)).times(100)),
-  ).toNumber();
+  if (!number || !min || !max || max.lt(min)) return undefined;
+  if (max.eq(min))
+    return constantAsBar ? (number.gte(max) ? 100 : 0) : undefined;
+  if (number.lte(min)) return 0;
+  if (number.gte(max)) return 100;
+  const span = new RangeDecimal(max).minus(min);
+  return new RangeDecimal(number).minus(min).div(span).times(100).toNumber();
+}
+export function tableBarPercent(
+  value: Cell,
+  range: { min: string; max: string },
+) {
+  return tableRangePercent(value, range, true) ?? 0;
 }
 
 /** Shared chart input: table transforms and displayed headings, with raw cell values. */

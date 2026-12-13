@@ -25,7 +25,7 @@ import type {
 import { PRESENTATION_HEIGHT } from "../../shared/presentation";
 import { tableRowHeight } from "./table-appearance";
 import { slideGridMetrics } from "./table-content-size";
-import { presentationTableStyle } from "./presentation-table-style";
+import type { presentationTableStyle } from "./presentation-table-style";
 import {
   slideTableLayout,
   slideTableFontFit,
@@ -128,8 +128,7 @@ type FrameProps = {
   zoom: number;
   height: number;
   top: number;
-  background: string;
-  gradientEnd?: string;
+  style: SlideTableContextValue["style"];
   selected: boolean;
   editor: boolean;
   playback: boolean;
@@ -142,8 +141,7 @@ export default function SlideTableFrame(props: FrameProps) {
   const {
     data,
     height,
-    background,
-    gradientEnd,
+    style,
     editor,
     playback,
     selected,
@@ -159,16 +157,6 @@ export default function SlideTableFrame(props: FrameProps) {
   const report = useCallback((next?: Report) => {
     setInfo((prev) => (sameReport(prev, next) ? prev : next));
   }, []);
-  const style = useMemo(
-    () =>
-      presentationTableStyle(
-        data.table?.appearance,
-        range?.surface,
-        background,
-        gradientEnd,
-      ),
-    [data.table?.appearance, range?.surface, background, gradientEnd],
-  );
   const page = info && slideTableLayout(height, info, info.total, range, start);
   const maxHeight = !selected && page?.overflow ? page.pageHeight : undefined;
   const limit =
@@ -185,7 +173,7 @@ export default function SlideTableFrame(props: FrameProps) {
     info &&
     page?.overflow &&
     slideTableFontFit(
-      height,
+      page.innerHeight,
       info,
       page.count,
       data.table?.appearance,
@@ -344,8 +332,9 @@ export default function SlideTableFrame(props: FrameProps) {
         <div
           className="slide-table-page"
           style={{
-            top: page.pageHeight,
-            height: Math.min(height, slideTableFooter),
+            top: style.padding + page.pageHeight,
+            insetInline: style.padding,
+            height: Math.min(page.innerHeight, slideTableFooter),
             color: style.appearance.headerColor,
             background: style.appearance.headerBackground,
           }}

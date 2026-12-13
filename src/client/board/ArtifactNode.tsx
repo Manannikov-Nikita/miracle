@@ -8,6 +8,7 @@ import {
   useCallback,
   useContext,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   Suspense,
@@ -66,6 +67,7 @@ import { BoardEndpointDrag } from "./BoardEndpointDrag";
 import type { ResizeSides, ResizeSize } from "./resize-snapping";
 import { presentationColors } from "./presentation-colors";
 import SlideTableFrame from "./SlideTableFrame";
+import { presentationTableStyle } from "./presentation-table-style";
 import type { SlideTablePage } from "./slide-table-layout";
 import ShapeTransformControls, {
   type ShapeTransformPatch,
@@ -244,6 +246,13 @@ function ArtifactNode({
     ? actions.frameSurfaces?.get(id) ?? actions.slideBackground ?? "#ffffff"
     : undefined;
   const colors = slideSurface ? presentationColors(slideSurface) : undefined;
+  const tableGradient = actions.frameSurfaces?.has(id) ? undefined : actions.slideGradientEnd;
+  const tableStyle = useMemo(
+    () => tableNode && slideSurface
+      ? presentationTableStyle(data.table?.appearance, data.slideTable?.surface, slideSurface, tableGradient)
+      : undefined,
+    [tableNode, slideSurface, data.table?.appearance, data.slideTable?.surface, tableGradient],
+  );
   const work = actions.nodeWork?.(id);
   const workColor = work?.worker
     ? agentWorkColor(work.worker.color)
@@ -711,6 +720,10 @@ function ArtifactNode({
       <div
         ref={content}
         data-slide-table={slideTableActive || undefined}
+        style={tableStyle?.padding ? {
+          padding: tableStyle.padding,
+          backgroundColor: tableStyle.fill,
+        } : undefined}
         data-editable-text={canEditText || undefined}
         data-text-editing={textEditingActive || undefined}
         onDoubleClick={data.kind === "note" ? undefined : editTextOnDoubleClick}
@@ -912,15 +925,14 @@ function ArtifactNode({
   ) : (
     article
   );
-  if (!presentation || !tableNode) return card;
+  if (!tableStyle) return card;
   return (
     <SlideTableFrame
       data={data}
       zoom={zoom}
       height={rectangle.height}
       top={rectangle.y}
-      background={slideSurface!}
-      gradientEnd={actions.frameSurfaces?.has(id) ? undefined : actions.slideGradientEnd}
+      style={tableStyle}
       selected={!!selected && editable}
       editor={editable}
       playback={!!actions.inspectPresentationCharts}

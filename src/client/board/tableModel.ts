@@ -4,7 +4,12 @@ import type {
   TableColumnOptions,
 } from "../../shared/tableTypes";
 import type { Cell, Column } from "../../shared/types";
-import { formatTableCell, tableBarPercent } from "../../shared/tableModel";
+import { defaultTableColorScale } from "../../shared/tableTypes";
+import {
+  formatTableCell,
+  tableBarPercent,
+  tableRangePercent,
+} from "../../shared/tableModel";
 
 export * from "../../shared/tableModel";
 
@@ -24,12 +29,44 @@ export const summaryNames = {
   none: "",
 };
 
+type TableRange = { min: string; max: string };
+
+/** Fade both ends into the actual row fill, preserving striping and slide transparency. */
+export function tableScaleTint(
+  value: Cell,
+  options: TableColumnOptions,
+  range?: TableRange,
+) {
+  if (options.display !== "color-scale" || !range) return;
+  const percent = tableRangePercent(value, range);
+  if (percent === undefined || percent === 50) return;
+  const scale = options.colorScale ?? defaultTableColorScale;
+  return {
+    color: percent < 50 ? scale.min : scale.max,
+    amount: (Math.abs(percent - 50) / 50) * 0.4,
+  };
+}
+
+export function tableCellBackground(
+  value: Cell,
+  options: TableColumnOptions,
+  range: TableRange | undefined,
+  tint?: string,
+) {
+  const mix =
+    options.display === "color-background" && tint
+      ? { color: tint, amount: 0.2 }
+      : tableScaleTint(value, options, range);
+  if (mix)
+    return `color-mix(in srgb, ${mix.color} ${mix.amount * 100}%, var(--table-cell-background, var(--sql-table-bg, var(--table-surface, var(--board-bg, #202329)))))`;
+}
+
 export function tableGridCellStyle(
   value: Cell,
   column: Column,
   options: TableColumnOptions,
   numeric: boolean,
-  range?: { min: string; max: string },
+  range?: TableRange,
 ) {
   const { color } = formatTableCell(value, column, options);
   const tint = color && tablePalette[color];
@@ -41,10 +78,7 @@ export function tableGridCellStyle(
   return {
     textAlign: options.align ?? `var(--table-row-align, ${autoAlign})`,
     color: options.display === "color-text" && tint ? tint : "",
-    backgroundColor:
-      options.display === "color-background" && tint
-        ? `color-mix(in srgb, ${tint} 20%, var(--table-cell-background, var(--sql-table-bg)))`
-        : "",
+    backgroundColor: tableCellBackground(value, options, range, tint) ?? "",
     backgroundImage:
       bar === undefined
         ? "none"

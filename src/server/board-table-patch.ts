@@ -54,6 +54,7 @@ const columnEdit = options.strict().extend({
   align: options.shape.align.nullable(),
   decimals: options.shape.decimals.nullable(),
   nullText: options.shape.nullText.nullable(),
+  colorScale: options.shape.colorScale.nullable(),
   type: columnType.optional(),
   formula: formula.nullish(),
 });
@@ -64,15 +65,11 @@ const tablePatch = z.strictObject({
   mutationId: z.uuid(),
   appearance: layout.appearance
     .nullable()
-    .describe(
-      "Merge provided appearance fields. null resets all table appearance.",
-    ),
+    .describe("Merge. null resets."),
   tableFillHeight: z.boolean().optional(),
   slideTable: slideTableSchema
     .nullish()
-    .describe(
-      "Replace slide-only surface and row range after sorting. null resets both.",
-    ),
+    .describe("Slide only. Replace. null resets."),
   density: layout.density,
   wrap: layout.wrap,
   frozenColumns: layout.frozenColumns,
@@ -87,7 +84,7 @@ const tablePatch = z.strictObject({
     .max(limits.columns)
     .optional()
     .describe(
-      "Merge by column id. Only manual or computed columns accept type and formula. Use null to clear formula, width, align, decimals or nullText.",
+      "Merge by id. type/formula only for non-source columns. null clears.",
     ),
   newColumns: z
     .array(
@@ -101,8 +98,7 @@ const tablePatch = z.strictObject({
     )
     .min(1)
     .max(limits.columns)
-    .optional()
-    .describe("Add empty columns or supply a formula returning their type."),
+    .optional(),
   appendRows: z
     .array(z.strictObject({ id: key, values: z.record(key, scalar) }))
     .min(1)
@@ -118,9 +114,7 @@ const tablePatch = z.strictObject({
     .min(1)
     .max(500)
     .optional()
-    .describe(
-      "Local overrides. For SQL use resultSetId:originalZeroBasedIndex. reset restores the calculated or original value.",
-    ),
+    .describe("Overrides. SQL rowId = resultSetId:originalZeroBasedIndex."),
 });
 type Patch = z.infer<typeof tablePatch>;
 export const tablePatchInputSchema = toolInputSchema(tablePatch);

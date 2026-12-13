@@ -23,7 +23,13 @@ import {
 } from "../../shared/text-runs";
 import type { BoardArtifactEdit } from "../../shared/types";
 import { rgbToHex } from "../colors/color-values";
-import { fontFamilies } from "./text-fonts";
+import {
+  blockFont,
+  renderTextSegments,
+  runAppearance,
+  styled,
+  textInsets,
+} from "./text-block-layout";
 import { useBoardFont } from "../font-preferences";
 import {
   editorOffset,
@@ -39,50 +45,6 @@ type InlineStyle = Omit<TextStyleRun, "start" | "end">;
 const resetPatch: TextRunPatch = Object.fromEntries(
   textRunStyleKeys.map((key) => [key, null]),
 );
-
-function runAppearance(run: InlineStyle, underline: boolean): CSSProperties {
-  const lines = [
-    (run.underline ?? underline) && "underline",
-    run.strikethrough && "line-through",
-  ].filter(Boolean);
-  return {
-    color: run.textColor,
-    fontSize: run.fontSize === undefined ? undefined : `${run.fontSize}px`,
-    fontFamily: run.fontFamily && fontFamilies[run.fontFamily],
-    fontWeight: run.bold === undefined ? undefined : run.bold ? 700 : 400,
-    fontStyle:
-      run.italic === undefined ? undefined : run.italic ? "italic" : "normal",
-    textDecoration: lines.join(" ") || undefined,
-  };
-}
-
-function styled(run: InlineStyle) {
-  return textRunStyleKeys.some((key) => run[key] !== undefined);
-}
-
-function renderEditor(
-  editor: HTMLElement,
-  segments: ReturnType<typeof textSegments>,
-  endsInNewline: boolean,
-  underline: boolean,
-) {
-  // The browser owns this subtree while typing and composing. React never
-  // reconciles the browser's transient text nodes or element wrappers.
-  const owner = editor.ownerDocument;
-  const contents = owner.createDocumentFragment();
-  for (const segment of segments) {
-    if (underline || styled(segment)) {
-      const span = owner.createElement("span");
-      span.textContent = segment.text;
-      Object.assign(span.style, runAppearance(segment, underline));
-      contents.append(span);
-    } else {
-      contents.append(owner.createTextNode(segment.text));
-    }
-  }
-  if (endsInNewline) contents.append(owner.createElement("br"));
-  editor.replaceChildren(contents);
-}
 
 function computedTextColor(editor: HTMLElement) {
   const match = getComputedStyle(editor).color.match(
@@ -149,7 +111,7 @@ export default function TextBlockContent({
     const offsets = pendingSelection.current ??
       readTextSelection(input) ?? { start: text.length, end: text.length };
     pendingSelection.current = undefined;
-    renderEditor(input, segments, text.endsWith("\n"), inlineUnderline);
+    renderTextSegments(input, segments, text.endsWith("\n"), inlineUnderline);
     if (input.ownerDocument.activeElement === input)
       restoreTextSelection(input, offsets);
   }, [isEditing, text, segments, inlineUnderline]);
@@ -222,7 +184,7 @@ export default function TextBlockContent({
     if (next.length > BOARD_TEXT_LIMIT) {
       const input = editor.current;
       if (input) {
-        renderEditor(input, segments, text.endsWith("\n"), inlineUnderline);
+        renderTextSegments(input, segments, text.endsWith("\n"), inlineUnderline);
         if (range) restoreTextSelection(input, range);
       }
       return;
@@ -314,10 +276,8 @@ export default function TextBlockContent({
 
   const appearance: CSSProperties = {
     color: textStyle?.textColor ?? "var(--board-text)",
-    fontSize: spec.fontSize,
-    fontFamily: fontFamilies[spec.fontFamily],
-    fontWeight: spec.bold ? 700 : 400,
-    fontStyle: spec.italic ? "italic" : "normal",
+    ...blockFont(spec),
+    backgroundColor: textStyle?.background,
     textDecoration: spec.underline && !inlineUnderline ? "underline" : "none",
     textAlign: spec.textAlign,
     justifyContent:
@@ -424,6 +384,7 @@ export default function TextBlockContent({
           key="editor"
           ref={editor}
           className="board-text-editor nodrag nopan nowheel nokey"
+          style={textInsets(textStyle?.padding)}
           role="textbox"
           aria-label="Текст блока"
           aria-multiline="true"
@@ -478,7 +439,7 @@ export default function TextBlockContent({
           }}
         />
       ) : (
-        <div key="preview" className="board-text-value">
+        <div key="preview" className="board-text-value" style={textInsets(textStyle?.padding)}>
           {segments.map((segment) =>
             inlineUnderline || styled(segment) ? (
               <span

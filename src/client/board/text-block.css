@@ -25,19 +25,19 @@
 .board-text-content:active {
   cursor: grabbing;
 }
-.board-text-value {
+.board-text-value,
+.board-text-editor {
+  box-sizing: border-box;
   width: 100%;
   min-height: 1.25em;
   flex-shrink: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.board-text-value {
   user-select: none;
 }
 .board-text-content .board-text-editor {
-  box-sizing: border-box;
-  width: 100%;
-  min-height: 1.25em;
-  flex-shrink: 0;
   margin: 0;
   padding: 0;
   border: 0;
@@ -46,18 +46,20 @@
   box-shadow: none;
   background: transparent;
   color: inherit;
-  font: inherit;
-  text-align: inherit;
-  text-decoration: inherit;
-  line-height: inherit;
   overflow: hidden;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
   cursor: text;
   user-select: text;
 }
 .board-text-editing {
   cursor: text;
+}
+.text-block-padding {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 88px;
+  align-items: center;
+  gap: 6px;
+  color: var(--board-muted);
+  font-size: 12px;
 }
 .board-workspace:has(.board-text-editing) .board-inspector {
   display: none;
@@ -148,12 +150,15 @@ body:has(.board-text-format-font[data-state="open"]) .select-content {
   border-radius: 5px;
   color: var(--muted, #a9adb1);
 }
-.board-text-format-size input {
+.board-text-format .board-text-format-size input {
   appearance: textfield;
   box-sizing: border-box;
-  width: 31px;
+  width: 4ch;
+  height: 100%;
+  margin: 0;
   padding: 0;
   border: 0;
+  border-radius: 0;
   outline: 0;
   box-shadow: none;
   background: transparent;

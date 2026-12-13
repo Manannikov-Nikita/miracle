@@ -123,6 +123,10 @@ const button = (label: string) =>
   Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(
     (b) => b.getAttribute("aria-label") === label || b.title === label,
   )!;
+const inspectColumn = (trigger: HTMLElement) =>
+  trigger.dispatchEvent(
+    new MouseEvent("click", { bubbles: true, altKey: true }),
+  );
 async function openCardMenu(target = host.querySelector("article")!) {
   await act(async () => {
     target.dispatchEvent(
@@ -287,7 +291,79 @@ it("keeps a calculated total in a compact manual table without a row-count bar",
   expect(grid.getPinnedBottomRow(0)?.data?.values[column.id]).toBe("12");
   expect(host.querySelector(".sql-table-footer")).toBeNull();
 });
-it("opens the same inspector from headers and filters and reserves the formula editor for expressions", async () => {
+it("renames a column in place, rewrites formulas and preserves the grid without opening settings", async () => {
+  const inspect = vi.fn();
+  await act(async () =>
+    root.render(
+      createElement(Harness, {
+        card: true,
+        initialSpec: sqlSpec(),
+        onInspectSettings: inspect,
+      }),
+    ),
+  );
+  const wrapper = host.querySelector(".ag-root-wrapper");
+  const rename = async (label: string, value: string, key?: string) => {
+    await act(async () => button(`Переименовать столбец ${label}`).click());
+    const input = host.querySelector<HTMLInputElement>(".table-column-rename")!;
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe(label);
+    expect(input.selectionEnd).toBe(label.length);
+    expect(input.selectionStart).toBe(0);
+    await act(async () => {
+      input.value = value;
+      if (key)
+        input.dispatchEvent(
+          new KeyboardEvent("keydown", { key, bubbles: true }),
+        );
+      else input.blur();
+    });
+    expect(input.isConnected).toBe(false);
+  };
+  await rename("Цена", "Отмена", "Escape");
+  await rename("Цена", "  ", "Enter");
+  await rename("Цена", "  Стоимость  ", "Enter");
+  expect(current.columns[0].name).toBe("Стоимость");
+  expect(current.columns[1].formula).toContain("Стоимость");
+  await rename("Итог", "Сумма");
+  expect(current.columns[1].name).toBe("Сумма");
+  expect(inspect).not.toHaveBeenCalled();
+  expect(host.querySelector(".sql-column-editor")).toBeNull();
+  expect(host.querySelector(".ag-root-wrapper")).toBe(wrapper);
+  expect(current.sort).toBeUndefined();
+  await openCardMenu();
+  await act(async () => menuItem("Отменить изменение таблицы")!.click());
+  expect(current.columns[1].name).toBe("Итог");
+});
+it("restores rename, type and sort controls when a read-only table becomes editable", async () => {
+  const render = (editable: boolean) =>
+    act(async () =>
+      root.render(
+        createElement(Harness, { card: true, editable, allowReaderSort: true }),
+      ),
+    );
+  await render(false);
+  const grid = host.querySelector(".ag-root-wrapper");
+  const name = current.columns[0].name;
+  expect(host.querySelector(".sql-table-column-name")?.tagName).toBe("SPAN");
+  expect(host.querySelector(".sql-table-column-formula")).toBeNull();
+  await render(true);
+  expect(host.querySelector(".ag-root-wrapper")).toBe(grid);
+  expect(host.querySelector(".sql-table-column-name")?.tagName).toBe("BUTTON");
+  expect(button(`Тип столбца ${name}`)).toBeDefined();
+  expect(button(`Сортировка: ${name}`)).toBeDefined();
+  await act(async () => button(`Переименовать столбец ${name}`).click());
+  const input = host.querySelector<HTMLInputElement>(".table-column-rename")!;
+  await act(async () => {
+    input.value = "Переименован";
+    input.blur();
+  });
+  expect(current.columns[0].name).toBe("Переименован");
+  await render(false);
+  expect(host.querySelector(".sql-table-column-name")?.tagName).toBe("SPAN");
+  expect(host.querySelector(".sql-table-column-formula")).toBeNull();
+});
+it("opens the same inspector from Alt-click and filters and reserves the formula editor for expressions", async () => {
   const inspect = vi.fn();
   await act(async () =>
     root.render(
@@ -295,7 +371,9 @@ it("opens the same inspector from headers and filters and reserves the formula e
     ),
   );
   const first = current.columns[0];
-  await act(async () => button(`Редактировать столбец ${first.name}`).click());
+  await act(async () =>
+    inspectColumn(button(`Переименовать столбец ${first.name}`)),
+  );
   expect(inspect).toHaveBeenCalledWith("columns", first.id);
   expect(host.querySelector(".sql-column-editor")).toBeNull();
   await openCardMenu();
@@ -781,7 +859,7 @@ it("sorts a read-only SQL grid for the viewer without changing the board", async
     direction: "asc",
   });
   expect(current.sort).toBeUndefined();
-  expect(button(`Редактировать столбец ${column.name}`)).toBeUndefined();
+  expect(button(`Переименовать столбец ${column.name}`)).toBeUndefined();
 });
 it("does not let a cell-level keyboard event bubble to the board", async () => {
   const key = vi.fn();
@@ -808,7 +886,9 @@ it("opens the clicked column in a local sidebar without recreating the grid and 
   await act(async () => root.render(createElement(Harness)));
   const grid = host.querySelector(".ag-root-wrapper");
   const [first, second] = current.columns;
-  await act(async () => button(`Редактировать столбец ${first.name}`).click());
+  await act(async () =>
+    inspectColumn(button(`Переименовать столбец ${first.name}`)),
+  );
   const sidebar = host.querySelector('[aria-label="Редактор столбца"]')!;
   expect(sidebar).not.toBeNull();
   expect(sidebar.closest(".react-flow__viewport")).toBeNull();
@@ -825,12 +905,16 @@ it("opens the clicked column in a local sidebar without recreating the grid and 
     )!.set!.call(name, "Черновик названия");
     name.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  await act(async () => button(`Редактировать столбец ${second.name}`).click());
+  await act(async () =>
+    inspectColumn(button(`Переименовать столбец ${second.name}`)),
+  );
   expect(
     host.querySelector<HTMLInputElement>('[aria-label="Название столбца"]')!
       .value,
   ).toBe(second.name);
-  await act(async () => button(`Редактировать столбец ${first.name}`).click());
+  await act(async () =>
+    inspectColumn(button(`Переименовать столбец ${first.name}`)),
+  );
   expect(
     host.querySelector<HTMLInputElement>('[aria-label="Название столбца"]')!
       .value,
@@ -845,7 +929,9 @@ it("sorts without opening a sidebar and Escape closes only the column editor", a
   expect(current.sort?.columnId).toBe(first.id);
   expect(host.querySelector('[aria-label="Редактор столбца"]')).toBeNull();
   await act(async () => button("Развернуть таблицу").click());
-  await act(async () => button(`Редактировать столбец ${first.name}`).click());
+  await act(async () =>
+    inspectColumn(button(`Переименовать столбец ${first.name}`)),
+  );
   const sidebar = host.querySelector('[aria-label="Редактор столбца"]')!;
   expect(sidebar.closest(".board-table-surface-expanded")).not.toBeNull();
   await act(async () =>
@@ -880,9 +966,9 @@ it("keeps one column editor per board and preserves drafts when switching tables
   );
   const grids = host.querySelectorAll(".board-sql-table");
   const openFirst = (index: number) =>
-    grids[index]
-      .querySelector<HTMLButtonElement>("[data-column-name]")!
-      .click();
+    inspectColumn(
+      grids[index].querySelector<HTMLButtonElement>("[data-column-name]")!,
+    );
   await act(async () => openFirst(0));
   const name = host.querySelector<HTMLInputElement>(
     '[aria-label="Название столбца"]',
@@ -951,7 +1037,9 @@ it("keeps column editors in separate board panes independent", async () => {
   );
   for (const board of host.querySelectorAll(".board-workspace")) {
     await act(async () =>
-      board.querySelector<HTMLButtonElement>("[data-column-name]")!.click(),
+      inspectColumn(
+        board.querySelector<HTMLButtonElement>("[data-column-name]")!,
+      ),
     );
   }
   expect(host.querySelectorAll('[aria-label="Редактор столбца"]')).toHaveLength(
@@ -1449,6 +1537,11 @@ it("keeps layout settings and in-place editing on the same grid across cell and 
     host.querySelector('.ag-row[row-index="0"] [col-id="price"]')?.textContent,
   ).toBe("10 ₽");
   expect(evaluate.mock.lastCall?.[0].rangeColumns).toEqual(["price"]);
+  await render({
+    ...layout,
+    columns: { price: { display: "bar" }, total: { display: "color-scale" } },
+  });
+  expect(evaluate.mock.lastCall?.[0].rangeColumns).toEqual(["price", "total"]);
   await act(async () => api.setFocusedCell(0, "price"));
   const paste = new Event("paste", { bubbles: true, cancelable: true });
   Object.defineProperty(paste, "clipboardData", {

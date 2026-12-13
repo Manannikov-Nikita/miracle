@@ -397,6 +397,81 @@ it("offers targets only during an arrow drag and clears them after drop or Escap
   }
 });
 
+it("keeps a recovered draft's table editable after saving and restores controls after an agent releases the table", async () => {
+  const grid = {
+    version: 1 as const,
+    columns: [{ id: "n", name: "Число", type: "number" as const }],
+    rows: [{ id: "r", values: { n: 1 } }],
+    edits: [],
+  };
+  board.document.nodes.push({
+    id: "table",
+    type: "artifact",
+    position: { x: 140, y: 180 },
+    data: { kind: "table", title: "Таблица", visualTable: grid },
+  });
+  const draft = structuredClone(board.document);
+  draft.nodes[0].data.text = "Локальный черновик";
+  localStorage.setItem(
+    "miracle:board-draft:drag-render:drag-render",
+    JSON.stringify({ baseRevision: board.revision, document: draft }),
+  );
+  const boardFetch = globalThis.fetch;
+  vi.stubGlobal("fetch", async (path: string, options?: RequestInit) =>
+    path === "/api/visual-table/evaluate"
+      ? Response.json({
+          ...grid,
+          summaries: {},
+          sourceRowCount: 1,
+          totalRowCount: 1,
+          offset: 0,
+          limit: 500,
+          sql: "SELECT 1",
+          parameters: [],
+          elapsedMs: 1,
+        })
+      : boardFetch(path, options),
+  );
+  await import("../src/client/board/SqlTableView");
+  await open(false);
+  const name = () => host.querySelector<HTMLElement>('[data-column-name="n"]')!;
+  expect(name().tagName).toBe("BUTTON");
+  await act(async () => project.prepare());
+  expect(board.document.nodes[0].data.text).toBe("Локальный черновик");
+  expect(name().tagName).toBe("BUTTON");
+  await act(async () =>
+    project.emit({
+      id: 1,
+      type: "agent.work",
+      data: {
+        locks: [
+          {
+            target: { kind: "board-node", boardId: board.id, id: "table" },
+            turnId: "turn",
+            chatId: "chat",
+            startedAt: "now",
+          },
+        ],
+      },
+    }),
+  );
+  expect(name().tagName).toBe("SPAN");
+  await act(async () =>
+    project.emit({ id: 2, type: "agent.work", data: { locks: [] } }),
+  );
+  expect(name().tagName).toBe("BUTTON");
+  await click(name(), "click");
+  const input = host.querySelector<HTMLInputElement>(".table-column-rename")!;
+  await act(async () => {
+    input.value = "Итого";
+    input.blur();
+    await project.prepare();
+  });
+  expect(board.document.nodes[2].data.visualTable?.columns[0].name).toBe(
+    "Итого",
+  );
+});
+
 it("moves a named table by its title or column header and keeps its actions in the context menu", async () => {
   const position = { x: 140, y: 180 };
   const snapshot = "00000000-0000-4000-8000-000000000001";

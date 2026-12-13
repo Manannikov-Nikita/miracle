@@ -171,6 +171,7 @@
 }
 .board-sql-table .ag-header-cell {
   padding-inline: 8px;
+  container: table-caption / inline-size;
 }
 .board-table-draggable-grid .ag-header-cell-resize {
   /* Keep the grip usable when the canvas is zoomed out. */
@@ -207,13 +208,21 @@
   min-width: 0;
   padding: 5px 0;
 }
-/* Size the header from the resting title. Hover controls must never move rows. */
+/* Give the sizing copy and caption the same space before and during hover. */
 .sql-table-column-header::before {
   content: attr(data-caption);
   visibility: hidden;
 }
-.sql-table-column-header:has(.is-sorted)::before {
+.sql-table-column-header:has(.sql-table-column-sort)::before {
   margin-inline-end: 24px;
+}
+.sql-table-column-header:has(.sql-table-column-formula)::before {
+  margin-inline-end: 48px;
+}
+@container table-caption (width < 78px) {
+  .sql-table-column-header:has(.sql-table-column-formula)::before {
+    margin-inline-end: 18px;
+  }
 }
 .sql-table-column-title {
   position: absolute;
@@ -283,7 +292,9 @@
   background: transparent;
 }
 .board-sql-table .sql-table-column-title > button.sql-table-column-action {
-  width: 0;
+  width: 22px;
+  margin-inline: var(--sql-table-control-gap-start, 2px)
+    var(--sql-table-control-gap-end, 0);
   min-width: 0;
   height: 24px;
   min-height: 24px;
@@ -341,9 +352,6 @@
 .board-sql-table
   .sql-table-column-header.is-editing
   button.sql-table-column-action {
-  width: 22px;
-  margin-inline: var(--sql-table-control-gap-start, 2px)
-    var(--sql-table-control-gap-end, 0);
   opacity: 1;
   pointer-events: auto;
 }
@@ -361,16 +369,7 @@
   }
   .sql-table-column-formula { bottom: 50%; }
   .sql-table-column-sort { top: 50%; }
-  .ag-header-cell:not(:hover, :focus-within)
-    .sql-table-column-header:not(.is-editing)
-    .sql-table-column-title:has(.sql-table-column-formula) .sql-table-column-sort.is-sorted {
-    top: 0;
-    bottom: 0;
-    margin-block: auto;
-  }
-  .ag-header-cell:is(:hover, :focus-within, [aria-sort="ascending"], [aria-sort="descending"])
-    .sql-table-column-title:has(.sql-table-column-formula) .sql-table-column-name,
-  .is-editing .sql-table-column-title:has(.sql-table-column-formula) .sql-table-column-name {
+  .sql-table-column-title:has(.sql-table-column-formula) .sql-table-column-name {
     margin-inline-end: 18px;
   }
 }

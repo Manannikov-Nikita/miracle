@@ -86,11 +86,12 @@ it("preserves authored settings and resolves light and dark rows separately", ()
 it("keeps a gradient visible in transparent mode and flags contrast risks", () => {
   const style = presentationTableStyle(
     undefined,
-    { mode: "transparent" },
+    { mode: "transparent", padding: 20 },
     "#000000",
     "#ffffff",
   );
   expect(style.fill).toBeUndefined();
+  expect(style.padding).toBe(0);
   expect(style.appearance.rowBackground).toBeUndefined();
   expect(style.appearance.headerBackground).toMatch(/^#[a-f0-9]{8}$/);
   expect(style.appearance.alternateBackground).toMatch(/^#[a-f0-9]{8}$/);
@@ -144,6 +145,8 @@ it("shows slide defaults without saving inferred settings and resets only appear
       .value;
   const surface = () =>
     host.querySelector<HTMLButtonElement>('[aria-label="Подложка"]');
+  const padding = () =>
+    host.querySelector<HTMLInputElement>('[aria-label="Отступ, пикс."]');
   const press = async (target: HTMLElement, key: string) => {
     await act(async () => {
       target.focus();
@@ -158,6 +161,19 @@ it("shows slide defaults without saving inferred settings and resets only appear
     );
     await act(async () => button("Вид").click());
     expect(surface()?.textContent).toBe("Авто");
+    expect(padding()?.value).toBe("0");
+    expect(current.data.slideTable).toEqual({ offset: 4, limit: 6 });
+    await act(async () => {
+      const input = padding()!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!
+        .set!.call(input, "12");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(current.data.slideTable).toEqual({
+      offset: 4,
+      limit: 6,
+      surface: { mode: "auto", padding: 12 },
+    });
     expect(size()).toBe("20");
     expect(checkbox("Вертикальные линии").checked).toBe(false);
     expect(checkbox("Чередовать фон строк").checked).toBe(true);
@@ -169,7 +185,18 @@ it("shows slide defaults without saving inferred settings and resets only appear
     expect(current.data.slideTable).toEqual({
       offset: 4,
       limit: 6,
-      surface: { mode: "solid" },
+      surface: { mode: "solid", padding: 12 },
+    });
+    expect(padding()?.value).toBe("12");
+    await press(surface()!, "ArrowDown");
+    const transparent = [
+      ...document.querySelectorAll<HTMLElement>('[role="option"]'),
+    ].find((item) => item.textContent?.trim() === "Прозрачная");
+    await press(transparent!, "Enter");
+    expect(padding()).toBeNull();
+    expect(current.data.slideTable?.surface).toEqual({
+      mode: "transparent",
+      padding: 12,
     });
     expect(current.data.table).toBeUndefined();
     await act(async () => checkbox("Чередовать фон строк").click());

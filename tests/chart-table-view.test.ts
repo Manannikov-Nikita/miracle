@@ -711,6 +711,8 @@ it.each([undefined, "#ffffff"])("opens an unsaved SQL snapshot in the editable g
   );
   expect(save).not.toHaveBeenCalled();
   expect(capability).toHaveBeenCalledWith(result.id, true);
+  expect(host.querySelector('[data-column-name="jan"]')?.tagName).toBe("BUTTON");
+  expect(host.querySelector('[data-column-formula="jan"]')).not.toBeNull();
   const grid = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
   await act(async () => grid.setFocusedCell(0, "jan"));
   const paste = new Event("paste", { bubbles: true, cancelable: true });
@@ -783,7 +785,7 @@ it("reads an incompatible source as a snapshot and keeps errors on a saved grid 
   });
   await vi.waitFor(() => expect(evaluateVisualTable).toHaveBeenCalled());
   expect(
-    host.querySelector('[aria-label^="Редактировать столбец"]'),
+    host.querySelector('[aria-label^="Переименовать столбец"]'),
   ).toBeNull();
   const pendingGrid = getGridApi(
     host.querySelector<HTMLElement>(".ag-root-wrapper")!,

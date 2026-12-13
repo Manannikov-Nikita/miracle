@@ -17,3 +17,10 @@
 .canvas-tool-preview > .board-artifact {
   height: 100%;
 }
+.canvas-tool-preview .board-text-content {
+  width: max-content;
+  height: auto;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+}

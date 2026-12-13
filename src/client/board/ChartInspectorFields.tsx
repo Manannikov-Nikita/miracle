@@ -18,7 +18,7 @@ import { Select } from "../components/Select";
 import ColorPicker from "../colors/ColorPicker";
 import ChartPaletteColorPicker from "./ChartPaletteColorPicker";
 import { focusMetricAxis } from "./ChartYColumnPicker";
-import { NumberField } from "./ShapeSettings";
+import { NumberField, SurfacePaddingField } from "./ShapeSettings";
 import { resolveChartSurface, type SeriesInk } from "./chart-surface";
 
 type Props = {
@@ -287,16 +287,11 @@ export function ChartSurfaceFields({
       )}
       {surface.mode !== "transparent" && (
         <div className="chart-surface-dimensions">
-          <NumberField
-            label="Отступ подложки"
-            ariaLabel="Отступ, пикс."
+          <SurfacePaddingField
             icon={<SurfaceIcon field="padding" />}
-            inlineUnit="px"
-            min={0}
-            max={64}
             value={surface.padding ?? 8}
             disabled={disabled}
-            onChange={(padding) => update({ padding: Math.round(padding) })}
+            onChange={(padding) => update({ padding })}
           />
           <NumberField
             label="Скругление углов подложки"

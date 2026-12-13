@@ -26,18 +26,21 @@ export default function SnapshotTableGrid({
   rows,
   spec,
   onSort,
+  onRename,
   onResize,
 }: {
   data: TableViewData;
   rows: Cell[][];
   spec: TableSpec;
   onSort: (column: TableViewColumn) => void;
+  onRename?: (id: string, label: string) => boolean;
   onResize?: (widths: ReadonlyMap<string, number>) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const grid = useRef<GridApi<Cell[]> | undefined>(undefined);
-  const callbacks = useRef({ onSort, onResize });
-  callbacks.current = { onSort, onResize };
+  const callbacks = useRef({ onSort, onRename, onResize });
+  callbacks.current = { onSort, onRename, onResize };
+  const editable = Boolean(onRename);
   const columns = useMemo(
     () =>
       data.columns.map((column, index): ColDef<Cell[]> => {
@@ -51,7 +54,8 @@ export default function SnapshotTableGrid({
           headerComponentParams: {
             definition: { id: column.id, name },
             align: spec.appearance?.headerAlign ?? options.align,
-            editable: false,
+            editable,
+            rename: (name) => callbacks.current.onRename?.(column.id, name) ?? false,
             sortable: true,
             direction:
               spec.sort?.column === column.id ? spec.sort.direction : undefined,
@@ -83,7 +87,7 @@ export default function SnapshotTableGrid({
           tooltipValueGetter: ({ value }) => cellText(value),
         };
       }),
-    [data, spec.sort, spec.frozenColumns, spec.wrap, spec.appearance?.headerAlign],
+    [data, spec.sort, spec.frozenColumns, spec.wrap, spec.appearance?.headerAlign, editable],
   );
   useLayoutEffect(() => {
     if (!host.current) return;

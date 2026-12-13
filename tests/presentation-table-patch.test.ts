@@ -28,7 +28,7 @@ const document = {
   edges: [],
 };
 const range = {
-  surface: { mode: "solid", color: "#172033" },
+  surface: { mode: "solid", color: "#172033", padding: 12 },
   offset: 1,
   limit: 1,
 };
@@ -72,10 +72,20 @@ it("publishes the same slide range and color constraints through MCP and documen
       ...document,
       nodes: [{ ...node, data: { ...node.data, slideTable } }],
     }).success;
+  const scale = (min: string, max?: string) =>
+    validate({
+      ...envelope,
+      columns: [{ id: "n", display: "color-scale", colorScale: { min, max } }],
+    });
+  expect(scale("#123ABC", "#987def")).toBe(true);
+  expect(scale("red", "#987def")).toBe(false);
+  expect(scale("#123ABC")).toBe(false);
   for (const slideTable of [
     range,
     { offset: 0 },
     { surface: { mode: "transparent" } },
+    { surface: { mode: "auto", padding: 0 } },
+    { surface: { mode: "solid", padding: 64 } },
     { limit: 1_000_000 },
   ]) {
     expect(valid(slideTable)).toBe(true);
@@ -88,7 +98,10 @@ it("publishes the same slide range and color constraints through MCP and documen
     { limit: 1_000_001 },
     { surface: { mode: "solid", color: "red" } },
     { surface: { mode: "unknown" } },
-    { surface: { mode: "auto", padding: 1 } },
+    { surface: { mode: "auto", padding: -1 } },
+    { surface: { mode: "auto", padding: 1.5 } },
+    { surface: { mode: "auto", padding: 65 } },
+    { surface: { mode: "solid", radius: 8 } },
   ]) {
     expect(valid(slideTable)).toBe(false);
     expect(validate({ ...envelope, slideTable })).toBe(false);

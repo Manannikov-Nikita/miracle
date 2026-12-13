@@ -17,6 +17,9 @@ import {
 } from "../src/client/board/clipboard";
 
 const style = {
+  background: "#fdecba",
+  padding: 64,
+  sizing: "auto",
   fontFamily: "serif",
   fontSize: 48,
   textColor: "#123456",
@@ -99,6 +102,11 @@ describe("standalone text blocks", () => {
   });
 
   it.each([
+    { background: "url(https://example.invalid)" },
+    { padding: -1 },
+    { padding: 65 },
+    { padding: 1.5 },
+    { sizing: "stretch" },
     { fontSize: 7 },
     { fontSize: 145 },
     { fontSize: Infinity },
@@ -128,6 +136,9 @@ describe("standalone text blocks", () => {
   });
 
   it.each([
+    [{ start: 0, end: 1, background: "#ffffff" }],
+    [{ start: 0, end: 1, padding: 8 }],
+    [{ start: 0, end: 1, sizing: "fixed" }],
     [{ start: 1, end: 1, bold: true }],
     [{ start: 0, end: 24, bold: true }],
     [{ start: 0, end: 1, fontSize: 200 }],
