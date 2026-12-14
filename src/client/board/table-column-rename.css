@@ -1,28 +1,28 @@
-:is(.board-sql-table, .table-view)
-  :is(.sql-table-column-title, th)
-  > input.table-column-rename {
-  position: absolute;
-  z-index: 1;
-  inset: 0;
-  width: 100%;
-  min-width: 0;
-  height: 100%;
-  min-height: 0;
-  box-sizing: border-box;
-  padding: 0 3px;
-  border: 1px solid var(--board-accent, var(--accent));
-  border-radius: 3px;
+button:is(.sql-table-column-name, .table-header-sort):focus-visible {
+  box-shadow: none;
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+/* Keep the caption in flow and scroll excess lines to the caret. */
+.board-sql-table .sql-table-column-name:has(> .table-column-rename) {
+  -webkit-line-clamp: unset;
+  color: var(--table-header-color, var(--sql-table-text));
+}
+:is(.board-sql-table, .table-view) button > span.table-column-rename {
+  display: block;
+  min-width: 1px;
+  min-height: 1lh;
+  max-height: calc(var(--header-lines, 3) * 1lh);
+  -webkit-line-clamp: unset;
+  text-overflow: clip;
+  overflow: auto;
+  scrollbar-width: none;
   outline: none;
-  font-family: var(--table-header-font-family, var(--font-table, inherit));
-  font-size: var(--table-header-font-size, 12px);
-  font-weight: 500;
-  text-align: inherit;
+  box-shadow: none;
+  caret-color: currentColor;
   user-select: text;
   cursor: text;
-  color: var(--table-header-color, var(--board-text));
-  background: var(--table-header-background, var(--board-bg));
 }
-:is(.sql-table-column-title, th):has(> input.table-column-rename)
-  > :is(button, small) {
-  visibility: hidden;
+.table-column-rename[aria-invalid="true"] {
+  text-decoration: underline wavy var(--danger, #d94b4b);
 }

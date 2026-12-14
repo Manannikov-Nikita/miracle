@@ -305,20 +305,23 @@ it("renames a column in place, rewrites formulas and preserves the grid without 
   const wrapper = host.querySelector(".ag-root-wrapper");
   const rename = async (label: string, value: string, key?: string) => {
     await act(async () => button(`Переименовать столбец ${label}`).click());
-    const input = host.querySelector<HTMLInputElement>(".table-column-rename")!;
+    const input = host.querySelector<HTMLSpanElement>(".table-column-rename")!;
     expect(document.activeElement).toBe(input);
-    expect(input.value).toBe(label);
-    expect(input.selectionEnd).toBe(label.length);
-    expect(input.selectionStart).toBe(0);
+    expect(input.textContent).toBe(label);
+    expect(input.closest("button")).toBe(button(`Переименовать столбец ${label}`));
+    expect(input.getAttribute("contenteditable")).toBe("plaintext-only");
+    expect(document.getSelection()?.isCollapsed).toBe(true);
+    expect(host.querySelector(".sql-table-column-title input")).toBeNull();
     await act(async () => {
-      input.value = value;
+      input.textContent = value;
       if (key)
         input.dispatchEvent(
           new KeyboardEvent("keydown", { key, bubbles: true }),
         );
       else input.blur();
     });
-    expect(input.isConnected).toBe(false);
+    expect(input.hasAttribute("contenteditable")).toBe(false);
+    expect(input.textContent).toBe(key === "Escape" || !value.trim() ? label : value.trim());
   };
   await rename("Цена", "Отмена", "Escape");
   await rename("Цена", "  ", "Enter");
@@ -334,6 +337,52 @@ it("renames a column in place, rewrites formulas and preserves the grid without 
   await openCardMenu();
   await act(async () => menuItem("Отменить изменение таблицы")!.click());
   expect(current.columns[1].name).toBe("Итог");
+});
+it("keeps the click position and the caption draft when header alignment changes", async () => {
+  const key = vi.fn();
+  const render = (layout?: TableSpec) => root.render(
+    createElement(Harness, { initialSpec: sqlSpec(), onKeyDown: key, layout }),
+  );
+  await act(async () => render());
+  const title = button("Переименовать столбец Цена");
+  const caption = title.querySelector("span")!;
+  const hit = vi.fn(() => ({ offsetNode: caption.firstChild, offset: 2 }));
+  const original = Object.getOwnPropertyDescriptor(document, "caretPositionFromPoint");
+  Object.defineProperty(document, "caretPositionFromPoint", { configurable: true, value: hit });
+  try {
+    await act(async () => {
+      title.dispatchEvent(new MouseEvent("click", {
+        bubbles: true, detail: 1, clientX: 28, clientY: 10,
+      }));
+    });
+  } finally {
+    if (original) Object.defineProperty(document, "caretPositionFromPoint", original);
+    else Reflect.deleteProperty(document, "caretPositionFromPoint");
+  }
+  expect(hit).toHaveBeenCalledWith(28, 10);
+  expect(document.getSelection()?.focusOffset).toBe(2);
+  expect(document.getSelection()?.isCollapsed).toBe(true);
+  await act(async () => {
+    caption.textContent = "Цена\nза штуку";
+    caption.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    caption.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "Enter", isComposing: true, bubbles: true,
+    }));
+    render({ version: 1, sourceSchema: "", appearance: { headerAlign: "center" } });
+  });
+  expect(key).not.toHaveBeenCalled();
+  expect(current.columns[0].name).toBe("Цена");
+  expect(caption.closest(".is-center-aligned")).not.toBeNull();
+  expect(document.activeElement).toBe(caption);
+  expect(caption.textContent).toBe("Цена за штуку");
+  await act(async () => {
+    caption.textContent = "я".repeat(205);
+    caption.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    expect(caption.textContent).toHaveLength(200);
+    caption.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  expect(document.activeElement).toBe(title);
+  expect(caption.textContent).toBe("Цена");
 });
 it("restores rename, type and sort controls when a read-only table becomes editable", async () => {
   const render = (editable: boolean) =>
@@ -353,9 +402,9 @@ it("restores rename, type and sort controls when a read-only table becomes edita
   expect(button(`Тип столбца ${name}`)).toBeDefined();
   expect(button(`Сортировка: ${name}`)).toBeDefined();
   await act(async () => button(`Переименовать столбец ${name}`).click());
-  const input = host.querySelector<HTMLInputElement>(".table-column-rename")!;
+  const input = host.querySelector<HTMLSpanElement>(".table-column-rename")!;
   await act(async () => {
-    input.value = "Переименован";
+    input.textContent = "Переименован";
     input.blur();
   });
   expect(current.columns[0].name).toBe("Переименован");

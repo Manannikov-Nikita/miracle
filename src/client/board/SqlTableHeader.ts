@@ -28,6 +28,7 @@ export class SqlTableHeader {
   private element = document.createElement("div");
   private params!: HeaderParams;
   private name!: HTMLButtonElement | HTMLSpanElement;
+  private caption = document.createElement("span");
   private action?: HTMLButtonElement;
   private sort?: HTMLButtonElement;
   private unbindResize?: () => void;
@@ -40,6 +41,7 @@ export class SqlTableHeader {
     title.className = "sql-table-column-title";
     this.name = document.createElement(params.editable ? "button" : "span");
     this.name.className = "sql-table-column-name";
+    this.name.append(this.caption);
     this.name.dataset.columnName = params.definition.id;
     if (this.name instanceof HTMLButtonElement) {
       this.name.type = "button";
@@ -48,7 +50,7 @@ export class SqlTableHeader {
         event.stopPropagation();
         const { definition, rename, openEditor } = this.params;
         if (!rename || (event.altKey && openEditor)) openEditor?.();
-        else editTableColumnName(button, definition.name, rename);
+        else editTableColumnName(button, event, definition.name, rename);
       });
     }
     title.append(this.name);
@@ -82,7 +84,8 @@ export class SqlTableHeader {
   private sync() {
     const column = this.params.definition;
     this.element.dataset.caption = column.name;
-    this.name.textContent = column.name;
+    if (!this.caption.hasAttribute("contenteditable"))
+      this.caption.textContent = column.name;
     this.name.title = column.name;
     this.name.style.textAlign = this.params.align ?? "";
     this.element.classList.toggle(

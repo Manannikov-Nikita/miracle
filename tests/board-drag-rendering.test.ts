@@ -461,9 +461,9 @@ it("keeps a recovered draft's table editable after saving and restores controls 
   );
   expect(name().tagName).toBe("BUTTON");
   await click(name(), "click");
-  const input = host.querySelector<HTMLInputElement>(".table-column-rename")!;
+  const input = host.querySelector<HTMLSpanElement>(".table-column-rename")!;
   await act(async () => {
-    input.value = "Итого";
+    input.textContent = "Итого";
     input.blur();
     await project.prepare();
   });

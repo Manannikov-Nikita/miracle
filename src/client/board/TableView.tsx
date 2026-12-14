@@ -678,6 +678,7 @@ export default function TableView({
                             if (rename)
                               editTableColumnName(
                                 event.currentTarget,
+                                event.nativeEvent,
                                 column.options.label || column.name,
                                 (name) => rename(column.id, name),
                               );

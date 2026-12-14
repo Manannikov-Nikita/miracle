@@ -425,10 +425,10 @@ describe("table snapshot rendering", () => {
       root.render(createElement(TableView, { boardGrid, result, initialRows: rows, spec, onChange }));
     });
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Переименовать столбец Значение"]')!.click());
-    const input = container.querySelector<HTMLInputElement>(".table-column-rename")!;
+    const input = container.querySelector<HTMLSpanElement>(".table-column-rename")!;
     expect(document.activeElement).toBe(input);
     await act(async () => {
-      input.value = "Цена";
+      input.textContent = "Цена";
       input.blur();
     });
     expect(onChange).toHaveBeenCalledOnce();
