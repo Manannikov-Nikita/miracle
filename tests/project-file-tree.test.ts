@@ -231,7 +231,8 @@ describe("project file tree", () => {
           return { from: input.path, path: "guide.md", name: "guide.md" };
         },
       });
-      expect(toolbar.querySelectorAll("button")).toHaveLength(2);
+      expect(toolbar.querySelector('[aria-label="Свернуть все папки"]')).not.toBeNull();
+      expect(toolbar.querySelectorAll("button")).toHaveLength(3);
       expect(toolbar.textContent).not.toContain("Корень проекта");
       expect(tree().textContent).not.toContain("Переместить в корень проекта");
       await click("docs");
@@ -383,13 +384,15 @@ describe("project file tree", () => {
   it("keeps a cold folder load inside its row, including when a refresh supersedes the request", async () => {
     await render();
     const folder = item("docs");
+    const children = () => folder.parentElement!.querySelector(':scope > [role="group"]');
     const sibling = item("README.md");
     const first = deferred<ProjectTree>();
     vi.mocked(api).mockImplementationOnce(() => first.promise);
     await act(async () => folder.focus());
     await click("docs");
     expect(folder.getAttribute("aria-busy")).toBe("true");
-    expect(folder.nextElementSibling?.childElementCount).toBe(0);
+    expect(folder.querySelector(".project-folder-loading")).not.toBeNull();
+    expect(children()?.childElementCount).toBe(0);
     expect(item("README.md")).toBe(sibling);
 
     const fresh = deferred<ProjectTree>();
@@ -398,11 +401,12 @@ describe("project file tree", () => {
       .mockImplementationOnce(() => fresh.promise);
     await render({ revision: 1 });
     await act(async () => first.resolve({ ...docsTree, entries: [] }));
-    expect(folder.nextElementSibling?.childElementCount).toBe(0);
+    expect(children()?.childElementCount).toBe(0);
     expect(document.activeElement).toBe(folder);
     await act(async () => fresh.resolve(docsTree));
-    expect(item("docs/guide.md")).toBeTruthy();
+    expect(children()?.contains(item("docs/guide.md"))).toBe(true);
     expect(folder.getAttribute("aria-busy")).toBe("false");
+    expect(folder.querySelector(".project-folder-loading")).toBeNull();
     expect(item("README.md")).toBe(sibling);
   });
 

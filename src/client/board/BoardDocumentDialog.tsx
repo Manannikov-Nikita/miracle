@@ -2,6 +2,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { useRef, useState } from "react";
 import type { BoardKind } from "../../shared/types";
 import { ErrorBox } from "../components/UI";
+import "./board-base.css";
 
 export type BoardDialogAction = "new" | "delete" | "copy";
 

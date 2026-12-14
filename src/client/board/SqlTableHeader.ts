@@ -4,7 +4,7 @@ import { columnTypes } from "./sql-column-types";
 import { editTableColumnName } from "./table-column-rename";
 
 export type SqlTableHeaderOptions = {
-  definition: { id: string; name: string };
+  definition: { id: string; name: string; width?: number };
   editable: boolean;
   sortable?: boolean;
   /** Slide selection toggles editing without changing the caption's line breaks. */
@@ -108,6 +108,10 @@ export class SqlTableHeader {
   private sync() {
     const column = this.params.definition;
     this.element.dataset.caption = column.name;
+    this.element.toggleAttribute(
+      "data-auto-width",
+      column.width === undefined && !this.params.reserveActions,
+    );
     if (
       !this.caption.hasAttribute("contenteditable") &&
       this.caption.textContent !== column.name
@@ -185,6 +189,10 @@ export class SqlTableHeader {
   }
   getGui() {
     return this.element;
+  }
+  startRename() {
+    if (this.name instanceof HTMLButtonElement && this.params.rename)
+      this.name.click();
   }
   handleKeyboard(event: KeyboardEvent) {
     if (!this.action) return false;

@@ -17,7 +17,7 @@ const coloredTokens = new Set([
   "operator",
 ]);
 
-function highlightedSql(sql: string) {
+function highlightedSql(sql: string, wrapLines: boolean) {
   // Keep the original line endings, while carrying SQL lexer state across lines.
   const lines = sql.split(/(\r\n|\r|\n)/);
   const tokenizer = new MonarchTokenizer(
@@ -36,7 +36,7 @@ function highlightedSql(sql: string) {
       if (lineIndex % 2) return line;
       const result = tokenizer.tokenize(line, true, state);
       state = result.endState;
-      return result.tokens.map((token, index) => {
+      const tokens = result.tokens.map((token, index) => {
         const kind = token.type.split(".")[0];
         return (
           <span
@@ -52,6 +52,7 @@ function highlightedSql(sql: string) {
           </span>
         );
       });
+      return wrapLines ? <span key={lineIndex}>{tokens}</span> : tokens;
     });
   } finally {
     tokenizer.dispose();
@@ -60,14 +61,47 @@ function highlightedSql(sql: string) {
 
 export default function AgentSqlPreview({
   sql,
+  highlightChanges = false,
   onOpen,
   onOpened,
 }: {
   sql: string;
+  highlightChanges?: boolean;
   onOpen?: () => Promise<void>;
   onOpened?: () => void;
 }) {
-  const content = useMemo(() => highlightedSql(sql), [sql]);
+  const content = useMemo(
+    () => highlightedSql(sql, highlightChanges),
+    [sql, highlightChanges],
+  );
+  const code = useRef<HTMLElement>(null);
+  const previous = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (!highlightChanges || !code.current) return;
+    // Inserting a newline shifts later rows. Highlight only changed text,
+    // not every row whose line number moved.
+    const before = previous.current;
+    previous.current = new Set(sql.split(/\r\n|\r|\n/));
+    if (
+      !before ||
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+    )
+      return;
+    for (const line of code.current.children) {
+      for (const animation of line.getAnimations?.() ?? []) animation.cancel();
+      if (line.textContent && !before.has(line.textContent))
+        line.animate?.(
+          [
+            {
+              backgroundColor:
+                "color-mix(in srgb, var(--accent) 20%, transparent)",
+            },
+            { backgroundColor: "transparent" },
+          ],
+          { duration: 1050, easing: "ease-out" },
+        );
+    }
+  }, [sql, highlightChanges]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const inFlight = useRef(false);
@@ -124,7 +158,7 @@ export default function AgentSqlPreview({
         </div>
       )}
       <pre>
-        <code>{content}</code>
+        <code ref={code}>{content}</code>
       </pre>
       {error && (
         <p className="agent-sql-preview-error" role="alert">

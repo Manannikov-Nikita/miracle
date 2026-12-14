@@ -1,4 +1,6 @@
 import { axisMagnitude, numericAxis } from "./numeric-axis";
+import { xLabelLayout } from "./x-axis-labels";
+import { formatChartDate } from "../../../shared/chart-date";
 import { curveBumpX, curveMonotoneX } from "d3-shape";
 import { linePathD, areaClosedD } from "./bklit/line-path";
 import { computeSeriesBarWidth } from "./bklit/series-bar-layout";
@@ -12,6 +14,7 @@ import {
 } from "../../../shared/chart-appearance";
 import type { ChartPlotProps } from "./plot-types";
 import type { ChartAxisSide, ChartMarkStyle } from "../../../shared/types";
+import { hasPointPaint, overridesPaint } from "./point-appearance";
 import { styledPathRuns } from "./styled-path";
 
 /** Adapted from Bklit UI's series-bar-layout.ts. Allow subpixel bins on dense boards. */
@@ -125,7 +128,8 @@ export function cartesianGeometry(
         tooltip: display?.tooltip,
         style,
         color: style?.color ?? display?.color ?? seriesColor,
-        keepMarker: Boolean(pointStyle || display?.color),
+        keepMarker:
+          !!display?.color || overridesPaint(pointStyle, s.seriesStyle),
       };
     });
     if (style !== "bar") points.sort((a, b) => a.category - b.category);
@@ -195,10 +199,24 @@ export function cartesianGeometry(
     );
     return Math.max(58, sample.length * 6.4 + 24);
   };
+  const categoryNames = [...categories.keys()].map(
+    (x) => labels.get(x) ?? series[0]?.categoryLabels?.[x] ?? x,
+  );
+  const categoryTicks = spec.categoryDateFormat
+    ? categoryNames.map((name) =>
+        formatChartDate(name, spec.categoryDateFormat),
+      )
+    : categoryNames;
+  const xLabels = xLabelLayout(
+    spec,
+    width,
+    height,
+    horizontal ? undefined : categoryTicks,
+  );
   const axisLeft = showY
     ? Math.min(horizontal ? 98 : axisWidth("left"), width * 0.26)
     : 8;
-  const left = axisLeft + before;
+  const left = Math.max(axisLeft + before, xLabels.leftInset);
   const right = Math.max(
     left + 1,
     width -
@@ -223,7 +241,10 @@ export function cartesianGeometry(
     ? horizontalPadding
     : (outside && (bounds.left.min < 0 || bounds.right.min < 0) ? 14 : 0) +
       (hasBottomTotal ? 14 : 0);
-  const bottom = Math.max(top + 1, height - (showX ? 32 : 10) - bottomGutter);
+  const bottom = Math.max(
+    top + 1,
+    height - (showX ? 32 : 10) - bottomGutter - xLabels.extraHeight,
+  );
   const tickCount = Math.max(
     2,
     Math.min(
@@ -296,13 +317,7 @@ export function cartesianGeometry(
           : "";
       // Legacy table colors apply to the marker. Only a chart style can recolor its incoming path.
       const parts =
-        m.style !== "bar" &&
-        m.points.some(
-          (p) =>
-            p.value !== null &&
-            p.style !== undefined &&
-            (p.style !== m.seriesStyle || p.color !== m.color),
-        )
+        m.style !== "bar" && hasPointPaint(series[m.seriesIndex])
           ? styledPathRuns(
               pathPoints.map((p) =>
                 !p.style?.color && p.color !== m.color
@@ -367,9 +382,9 @@ export function cartesianGeometry(
     center,
     marks: plotted,
     barWidth: bars.width,
-    categories: [...categories.keys()].map(
-      (x) => labels.get(x) ?? series[0]?.categoryLabels?.[x] ?? x,
-    ),
+    categories: categoryNames,
+    categoryTicks,
+    xLabels,
   };
 }
 

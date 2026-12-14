@@ -584,7 +584,11 @@ it("edits an original SQL cell from a reshaped table and restores the projection
   await vi.waitFor(() => expect(host.textContent).toContain("Месяц"));
   expect(evaluateVisualTable).not.toHaveBeenCalled();
   await select("Редактировать исходные строки");
-  await vi.waitFor(() => expect(command("Добавить строку")).toBeDefined());
+  await vi.waitFor(() =>
+    expect(host.querySelector('.sql-table-grid-frame [aria-label="Редактируемая таблица"]')).not.toBeNull(),
+  );
+  expect(command("Добавить строку")).toBeUndefined();
+  expect(host.querySelector('[aria-label="Добавить строку"]')).not.toBeNull();
   const api = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
   await vi.waitFor(() => expect(api.getDisplayedRowAtIndex(0)).toBeDefined());
   const row = api.getDisplayedRowAtIndex(0)!;
@@ -739,11 +743,6 @@ it.each([undefined, "#ffffff"])("opens an unsaved SQL snapshot in the editable g
   const save = vi.fn(),
     capability = vi.fn();
   const commands = () => registry.getItems().map((item) => item.label);
-  const choose = (label: string) =>
-    act(async () => {
-      await registry.getItems().find((item) => item.label === label)!
-        .onSelect!();
-    });
   const copy = "Скопировать таблицу в Markdown";
   await act(async () => {
     await import("../src/client/board/SqlTableView");
@@ -777,15 +776,19 @@ it.each([undefined, "#ffffff"])("opens an unsaved SQL snapshot in the editable g
   expect(save).toHaveBeenCalledWith(expect.objectContaining({
     edits: [expect.objectContaining({ rowId: result.id + ":0", columnId: "jan", value: "73" })],
   }));
-  expect(commands()).toContain("Добавить столбец");
-  expect(commands()).toContain(copy);
+  expect(commands()).not.toContain("Добавить столбец");
+  expect(host.querySelector('[aria-label="Добавить столбец"]')).not.toBeNull();
+  expect(commands()).not.toContain(copy);
+  const more = registry.getItems().find((item) => item.label === "Ещё");
+  const copyItem = more?.children?.find((item) => item.label === copy);
+  expect(copyItem?.disabled).toBe(false);
   expect(commands()).not.toContain("Формулы");
   expect(commands()).not.toContain("Обычный вид");
   expect(host.querySelector(".sql-table-toolbar")).toBeNull();
   expect(host.querySelector(".sql-table-source-legend")).toBeNull();
   const write = vi.spyOn(clipboard, "writeClipboardText").mockResolvedValue();
   try {
-    await choose(copy);
+    await act(async () => copyItem!.onSelect!());
     expect(write).toHaveBeenCalledOnce();
     expect(await write.mock.calls[0][0]).toContain(
       "| Город | Январь | Февраль |",

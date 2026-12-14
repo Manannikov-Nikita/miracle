@@ -1,4 +1,5 @@
 import type {
+  ColDef,
   Column,
   ColumnResizedEvent,
   GridApi,
@@ -10,21 +11,81 @@ import {
   measureTableColumns,
 } from "./table-column-widths";
 
-const preferredWidths = new WeakMap<Column, number>();
-const wrappedWidths = new WeakMap<Column, number>();
+const measurements = new WeakMap<
+  Column,
+  {
+    minimum: number;
+    preferred: number;
+    wrapped?: number;
+  }
+>();
+// Grid minWidth would also block an explicit drag below the title width.
+// Only suspend flex while the title needs the space. The marker expires
+// when the grid replaces the definition or a user changes the actual width.
+const heldWidths = new WeakMap<ColDef, number>();
+const resizingCards = new WeakMap<HTMLElement, { fit?: () => void }>();
+
+/** Native flex follows the pointer. Rebalance by content once the card settles. */
+export function deferTableColumnFit(card: HTMLElement) {
+  const pending: { fit?: () => void } = {};
+  resizingCards.set(card, pending);
+  return () => {
+    if (resizingCards.get(card) !== pending) return;
+    resizingCards.delete(card);
+    pending.fit?.();
+  };
+}
 
 export function preferredColumnWidth(column: Column) {
   return (
-    preferredWidths.get(column) ??
+    measurements.get(column)?.preferred ??
     column.getColDef().width ??
     column.getMinWidth()
   );
 }
 
+export function minimumColumnWidth(column: Column) {
+  return measurements.get(column)?.minimum ?? column.getMinWidth();
+}
+
+export function hasAutomaticWidth(column: Column) {
+  return (
+    !!column.getFlex() ||
+    heldWidths.get(column.getColDef()) === column.getActualWidth()
+  );
+}
+
+export function syncColumnWidth<T>(
+  api: GridApi<T>,
+  column: Column,
+  width?: number,
+) {
+  const colId = column.getColId();
+  if (width !== undefined) {
+    heldWidths.delete(column.getColDef());
+    if (column.getFlex() || width !== column.getActualWidth())
+      api.applyColumnState({ state: [{ colId, width, flex: null }] });
+  } else if (!hasAutomaticWidth(column)) {
+    api.applyColumnState({ state: [{ colId, flex: 1 }] });
+  }
+}
+
+function holdColumnWidths<T>(
+  api: GridApi<T>,
+  columns: Column[],
+  widths: number[],
+) {
+  const state = columns.flatMap((column, i) => {
+    const width = widths[i];
+    if (!column.getFlex() && column.getActualWidth() === width) return [];
+    heldWidths.set(column.getColDef(), width);
+    return [{ colId: column.getColId(), flex: null, width }];
+  });
+  if (state.length) api.applyColumnState({ state });
+}
+
 function measurePage<T>(host: HTMLElement, api: GridApi<T>) {
-  const automatic = api
-    .getDisplayedCenterColumns()
-    .filter((column) => column.getFlex());
+  const automatic = api.getAllDisplayedColumns().filter(hasAutomaticWidth);
   if (!automatic.length) return;
   const rows: IRowNode<T>[] = [];
   api.forEachNodeAfterFilterAndSort((row) => rows.push(row));
@@ -40,7 +101,9 @@ function measurePage<T>(host: HTMLElement, api: GridApi<T>) {
         header?.reserveActions || (header?.editable && header.openAction)
           ? 48
           : header?.sortable
-            ? 24
+            ? header.align === "center"
+              ? 48
+              : 24
             : 0,
       *values() {
         for (const row of rows) yield value(row);
@@ -49,43 +112,78 @@ function measurePage<T>(host: HTMLElement, api: GridApi<T>) {
     };
   });
   const widths = measureTableColumns(host, columns, automatic[0].getMaxWidth());
-  widths?.preferred.forEach((width, index) => {
+  if (!widths) return;
+  widths.preferred.forEach((width, index) => {
     const column = automatic[index];
-    preferredWidths.set(column, Math.max(column.getMinWidth(), width));
-    if (widths.wrapped) wrappedWidths.set(column, widths.wrapped[index]);
+    // Slides have a fixed frame and deliberately allow three-line captions.
+    const min = column.getMinWidth();
+    measurements.set(column, {
+      minimum: widths.wrapped ? min : Math.max(min, widths.headers[index]),
+      preferred: Math.max(min, width),
+      wrapped: widths.wrapped?.[index],
+    });
   });
+  // Frozen columns sit outside the flex viewport.
+  if (widths.wrapped) return;
+  const pinned = automatic.filter((column) => column.isPinned());
+  if (pinned.length)
+    holdColumnWidths(
+      api,
+      pinned,
+      pinned.map((column) =>
+        Math.max(column.getColDef().width ?? 0, minimumColumnWidth(column)),
+      ),
+    );
 }
 
-/** Keep AG Grid responsible for actual widths, including during manual drags.
- * Flex weights are local to the viewport and never become authored widths. */
-function fitColumns<T>(api: GridApi<T>) {
+/** Automatic widths are local to the viewport and never become authored widths. */
+function fitColumns<T>(api: GridApi<T>, resizing: boolean) {
   const center = api.getDisplayedCenterColumns();
-  const automatic = center.filter((column) => column.getFlex());
-  if (automatic.length < 2 || !preferredWidths.has(automatic[0])) return;
+  const automatic = center.filter(hasAutomaticWidth);
+  if (!automatic.length || !measurements.has(automatic[0])) return;
   // The center viewport already excludes frozen columns and the scrollbar.
   const { left, right } = api.getHorizontalPixelRange();
   if (right <= left) return;
   const fixed = center.reduce(
-    (sum, column) => sum + (column.getFlex() ? 0 : column.getActualWidth()),
+    (sum, column) =>
+      sum + (hasAutomaticWidth(column) ? 0 : column.getActualWidth()),
     0,
   );
+  const available = right - left - fixed;
+  const minimums = automatic.map(minimumColumnWidth);
+  const slide = measurements.get(automatic[0])?.wrapped !== undefined;
+  if (!slide && minimums.reduce((sum, width) => sum + width, 0) > available) {
+    holdColumnWidths(api, automatic, minimums);
+    return;
+  }
+  const flexible = automatic.every((column) => column.getFlex());
+  if (
+    resizing &&
+    flexible &&
+    automatic.every((column, i) => column.getActualWidth() >= minimums[i])
+  )
+    return;
   const widths = fitTableColumnWidths(
-    right - left - fixed,
+    available,
     automatic.map(preferredColumnWidth),
-    automatic[0].getMinWidth(),
+    minimums,
     automatic[0].getMaxWidth(),
-    wrappedWidths.has(automatic[0])
+    slide
       ? automatic.map(
-          (column) => wrappedWidths.get(column) ?? preferredColumnWidth(column),
+          (column) =>
+            measurements.get(column)?.wrapped ?? preferredColumnWidth(column),
         )
       : undefined,
   );
-  if (automatic.every((column, i) => column.getActualWidth() === widths[i]))
+  if (
+    flexible &&
+    automatic.every((column, i) => column.getActualWidth() === widths[i])
+  )
     return;
-  const state = automatic.map((column, i) => ({
-    colId: column.getColId(),
-    flex: widths[i],
-  }));
+  const state = automatic.map((column, i) => {
+    heldWidths.delete(column.getColDef());
+    return { colId: column.getColId(), flex: widths[i] };
+  });
   if (state.some(({ flex }, i) => automatic[i].getFlex() !== flex))
     api.applyColumnState({ state });
 }
@@ -97,8 +195,12 @@ export function observeTableColumnWidths<T>(
 ) {
   const view = host.ownerDocument.defaultView;
   if (!view) return;
+  const card = host.closest<HTMLElement>("[data-board-table-card]");
   const fit = () => {
-    if (!api.isDestroyed()) fitColumns(api);
+    if (api.isDestroyed()) return;
+    const pending = card && resizingCards.get(card);
+    if (pending) pending.fit = fit;
+    fitColumns(api, !!pending);
   };
   const measure = () => {
     if (api.isDestroyed()) return;
@@ -129,6 +231,8 @@ export function observeTableColumnWidths<T>(
   };
   api.addEventListener("columnResized", onResize);
   return () => {
+    const pending = card && resizingCards.get(card);
+    if (pending?.fit === fit) delete pending.fit;
     view.cancelAnimationFrame(frame);
     unsubscribe();
     host.ownerDocument.fonts?.removeEventListener?.("loadingdone", measure);

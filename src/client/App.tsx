@@ -19,7 +19,7 @@ import type {
 import { catalogDragType, readCatalogDrag, type CatalogFile } from "./catalog-drag";
 import { duckDBExportFolder } from "../shared/query-exports";
 import { LOCAL_DUCKDB_ID, localTableSql } from "../shared/local-duckdb";
-import type { ProjectDocumentRef, ProjectTextFile } from "../shared/project-files";
+import { projectDocumentFileKind, type ProjectDocumentRef, type ProjectTextFile } from "../shared/project-files";
 import { isSqlProjectFile } from "./project-file-drafts";
 import type {
   ProjectFileDeleter,
@@ -34,7 +34,7 @@ import {
 import { createMetadataStore } from "./metadata-store";
 import { workspaceStorageId } from "./workspace-storage";
 import { closedDocuments, type ClosedDocument } from "./closed-documents";
-import { Brand, ErrorBox, Spinner, Toasts } from "./components/UI";
+import { Brand, ErrorBox, IconButton, Spinner, Toasts } from "./components/UI";
 import { deferredDocument } from "./components/DeferredContent";
 import { prepareSqlEditor } from "./components/DeferredEditor";
 import Connections from "./components/Connections";
@@ -85,6 +85,7 @@ import ProjectGitButton, {
 } from "./git/ProjectGitButton";
 import ExplorerPanel from "./components/ExplorerPanel";
 import { type NotebookDirectoryListing } from "./jupyter/notebook-search";
+import { resolveWikiFile, type MarkdownFileLinks, type WikiLocation } from "./wiki-files";
 import type { NotebookSearchNavigation } from "../shared/workspace-search";
 import { useJupyterProfiles } from "./jupyter/useJupyterProfiles";
 import { useNotebookTabs } from "./jupyter/useNotebookTabs";
@@ -371,6 +372,7 @@ export default function App() {
   const [helpOpen, setHelpOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [emptySearchHost, setEmptySearchHost] = useState<HTMLDivElement | null>(null);
   const [launcher, setLauncher] = useState<{
     pane: Pane;
     trigger: HTMLButtonElement;
@@ -1126,6 +1128,42 @@ export default function App() {
       await revealLinkedEditor(item.windowId, target.line, signal);
     return element;
   }
+  function fileWikiLinks(location: WikiLocation, column: EditorGroup): MarkdownFileLinks {
+    return {
+      location,
+      open: target => void openWikiLink(
+        location, target, visiblePanes[1] === editorPanes[column] ? 1 : 0,
+      ),
+    };
+  }
+  async function openWikiLink(location: WikiLocation, target: string, column: EditorGroup) {
+    const signal = fileOpenScope.current.signal;
+    try {
+      const { scope, path } = await resolveWikiFile(location, target, signal);
+      signal.throwIfAborted();
+      let destination: WorkspaceFileTarget;
+      if (scope === "jupyter") {
+        const { connectionId } = location;
+        if (!connectionId || connectionId !== jupyter.connection?.id)
+          throw new Error("Для перехода по ссылке подключитесь к Jupyter.");
+        destination = /\.ipynb$/i.test(path) ? { notebook: path, connectionId }
+          : { remote: { connectionId, path } };
+      } else if (projectDocumentFileKind(path)) {
+        const { document } = await api<{ document: ProjectDocumentRef | null }>(
+          "/api/project/document/open", { method: "POST", body: JSON.stringify({ path }), signal },
+        );
+        if (!document || document.kind === "query") throw new Error("Не удалось открыть документ по ссылке.");
+        destination = { canvas: document.kind, id: document.id };
+      } else {
+        destination = await resolveDocument({ kind: "file", path }, signal);
+      }
+      signal.throwIfAborted();
+      // Keep the source tab, including any unsaved edits or live kernel.
+      await openWorkspaceFile(destination, true, signal, { column });
+    } catch (error) {
+      if (!signal.aborted) notify(error instanceof Error ? error.message : "Не удалось открыть ссылку.", "error");
+    }
+  }
   function notebookContent(path: string, key: string, column: EditorGroup, active: boolean) {
     const workspace = notebooks.workspace(path);
     if (!workspace.document)
@@ -1152,6 +1190,9 @@ export default function App() {
         focusOnOpen={active && focusedPane === editorPanes[column]}
         onRename={(trigger) => showNotebookRename(path, workspace.document?.last_modified, () => trigger.focus())}
         onOpenNotebook={(path, append) => { void openWorkspaceFile({ notebook: path }, append); }}
+        onOpenWiki={workspace.connection
+          ? fileWikiLinks({ path, connectionId: workspace.connection.id }, column).open
+          : undefined}
         searchNavigation={
           active && notebookNavigation?.target.path === path
             ? notebookNavigation
@@ -1273,6 +1314,21 @@ export default function App() {
       return { kind: "notebook", id: notebook, group };
     const sql = sqlExplorer.current?.active(group);
     if (sql) return { kind: "sql", id: sql, group };
+  }
+  function activeExplorerFile() {
+    const tab = selectedFile(lastContentPane.current ?? activePane);
+    if (!tab) return;
+    if (tab.kind === "canvas") return { documentId: tab.id };
+    if (tab.kind === "notebook") return { path: tab.id, remote: true };
+    if (tab.kind === "remote") {
+      const file = remoteActive(tab.group);
+      if (file && !file.deleted) return { path: file.path, remote: true };
+      return;
+    }
+    const file = sqlExplorer.current?.windows().find(item => item.id === tab.id);
+    if (file?.deleted) return;
+    if (file?.path) return { path: file.path };
+    if (file?.queryId) return { documentId: file.queryId };
   }
   function showFileInColumn(
     column: EditorGroup,
@@ -1923,7 +1979,7 @@ export default function App() {
           </WorkspaceDocumentBody>
         );
       })}
-      {remote.tabs.map(({ id, column, windowKey }) => {
+      {remote.tabs.map(({ id, column, windowKey, path, connectionId }) => {
         const active =
           remoteActive(column)?.id === id &&
           visiblePanes.includes(editorPanes[column]);
@@ -1934,8 +1990,13 @@ export default function App() {
             host={documentHosts[column]}
             active={active}
           >
-            {remote.render(id, active && focusedPane === editorPanes[column],
-              active && linkNavigation?.windowId === "remote:" + windowKey ? linkNavigation : undefined)}
+            {remote.render(
+              id,
+              active && focusedPane === editorPanes[column],
+              active && linkNavigation?.windowId === "remote:" + windowKey ? linkNavigation : undefined,
+              active ? { engine: notebookSqlSource?.connection.engine, onNotify: notify } : undefined,
+              fileWikiLinks({ scope: "jupyter", path, connectionId }, column),
+            )}
           </WorkspaceDocumentBody>
         );
       })}
@@ -2048,6 +2109,7 @@ export default function App() {
                 kind={explorer}
                 workspaceId={workspaceId}
                 fileView={projectFileView}
+                activeFile={activeExplorerFile}
                 connections={connections}
                 activeConnectionId={connectionId}
                 onConnectionChange={setConnectionId}
@@ -2090,6 +2152,8 @@ export default function App() {
                     workspaceId={workspaceId}
                     level={level}
                     mount={mount}
+                    reveal={mount?.reveal}
+                    onNotify={notify}
                     filter={filter}
                     onSearchStatus={onSearchStatus}
                     onConnect={() => setConnectionsOpen(true)}
@@ -2164,20 +2228,21 @@ export default function App() {
                   }
                 }}
               >
+                <div className="workbench-search-host" ref={setEmptySearchHost} />
                 <div className="workbench-create-tiles" role="group" aria-label="Создать документ">
-                  <button type="button" onClick={() => createInColumn("terminal", "sql")}>
+                  <IconButton label="Открыть терминал" onClick={() => createInColumn("terminal", "sql")}>
                     <TerminalWindow size={24} aria-hidden="true" />
-                    Открыть терминал
-                  </button>
-                  {documentChoices.map(({ kind, action, Icon }) => (
-                    <button
+                    Терминал
+                  </IconButton>
+                  {documentChoices.map(({ kind, label, action, Icon }) => (
+                    <IconButton
                       key={kind}
-                      type="button"
+                      label={action}
                       onClick={(event) => createInColumn(kind, kind, event.currentTarget)}
                     >
                       <Icon size={24} aria-hidden="true" />
-                      {action}
-                    </button>
+                      {label}
+                    </IconButton>
                   ))}
                 </div>
               </div>
@@ -2214,6 +2279,7 @@ export default function App() {
                 <WorkspaceSearch
                   key={`search:${workspaceId}`}
                   workspaceId={workspaceId}
+                  inlineHost={emptySearchHost}
                   open={searchOpen}
                   onOpenChange={changeSearchOpen}
                   launcher={launcher && {
@@ -2392,6 +2458,9 @@ export default function App() {
                                       metadata={metadata}
                                       sourceToOpen={sourceToOpen}
                                       onExplorerEditorChange={registerSqlExplorer}
+                                      fileWikiLinks={(path, column) => fileWikiLinks({
+                                        scope: "project", path, connectionId: jupyter.connection?.id,
+                                      }, column)}
                                       createQueryRequest={createQueryRequest}
                                       onCreateQueryConsumed={(id) =>
                                         setCreateQueryRequest((current) =>

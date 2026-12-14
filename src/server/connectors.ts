@@ -141,6 +141,10 @@ export async function executeEngine(
   onCancel: (cancel: () => Promise<void>) => void,
   sink?: QueryRowSink,
 ): Promise<EngineResult> {
+  if (c.engine === "jdbc") {
+    const { executeJdbc } = await import("./jdbc/bridge.js");
+    return executeJdbc(c, source, limits, signal, onCancel, sink);
+  }
   if (c.engine === "duckdb") {
     const { streamLocalDuckDB } = await import("./local-duckdb.js");
     const localCancel = new AbortController();
@@ -165,7 +169,7 @@ export async function executeEngine(
     ? clickhouse(c, source, id, limits, signal, onCancel, sink)
     : trino(c, source, limits, signal, onCancel, sink);
 }
-function collector(limits: QueryLimits, sink?: QueryRowSink) {
+export function collector(limits: QueryLimits, sink?: QueryRowSink) {
   const rows: Cell[][] = [];
   let byteCount = 0;
   let rowCount = 0;

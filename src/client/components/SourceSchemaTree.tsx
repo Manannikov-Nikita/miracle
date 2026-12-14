@@ -8,6 +8,8 @@ import {
   TextT,
 } from "@phosphor-icons/react";
 import { duckdbIdentifier } from "../../shared/local-duckdb";
+import { JDBC_DEFAULT_SCHEMA } from "../../shared/jdbc";
+import { jdbcTablePreview } from "../jdbc-sql";
 import {
   sameTrinoCatalog,
   trinoIdentifier,
@@ -36,10 +38,14 @@ export interface ExplorerSourceView {
 }
 
 const pageSize = 100;
-const schemaLabel = (scope: { catalog?: string; schema: string }) =>
-  [scope.catalog, scope.schema].filter(Boolean).join(".");
-const tableLabel = (table: SchemaTable) =>
-  `${schemaLabel(table)}.${table.name}`;
+const schemaTitle = (schema: string, jdbc: boolean) =>
+  jdbc && schema === JDBC_DEFAULT_SCHEMA ? "По умолчанию" : schema;
+const schemaLabel = (scope: { catalog?: string; schema: string }, jdbc: boolean) =>
+  [scope.catalog, schemaTitle(scope.schema, jdbc)].filter(Boolean).join(".");
+const tableLabel = (table: SchemaTable, jdbc: boolean) =>
+  jdbc && table.schema === JDBC_DEFAULT_SCHEMA
+    ? table.name
+    : `${schemaLabel(table, jdbc)}.${table.name}`;
 
 export default function SourceSchemaTree({
   source,
@@ -64,6 +70,7 @@ export default function SourceSchemaTree({
       limits: {},
     });
   const view = views.get(source.id)!;
+  const jdbc = source.engine === "jdbc";
   const search = filter.trim();
   // Completed schemas retain their table arrays while other schemas stream.
   // Re-rank only the changed schema for an active search.
@@ -90,7 +97,7 @@ export default function SourceSchemaTree({
           );
         return Math.max(
           score(table.name),
-          score(tableLabel(table), true),
+          score(tableLabel(table, jdbc), true),
           columns[0]?.score || 0,
         );
       });
@@ -111,13 +118,13 @@ export default function SourceSchemaTree({
         scope,
         ...result,
         score: Math.max(
-          score(scope.schema),
-          score(schemaLabel(scope), true),
+          score(schemaTitle(scope.schema, jdbc)),
+          score(schemaLabel(scope, jdbc), true),
           result.bestScore,
         ),
       };
     };
-  }, [search]);
+  }, [search, jdbc]);
   const groups = useMemo(
     () =>
       search
@@ -166,6 +173,10 @@ export default function SourceSchemaTree({
     redraw();
   }
   function openTable(table: SchemaTable) {
+    if (jdbc) {
+      onOpenSource(jdbcTablePreview(source, table));
+      return;
+    }
     const identifier =
       source.engine === "duckdb"
         ? duckdbIdentifier
@@ -256,7 +267,8 @@ export default function SourceSchemaTree({
         .slice(0, schemaLimit)
         .map(({ scope, tables, columnHits }, index) => {
           const key = metadataSchemaKey(scope);
-          const label = schemaLabel(scope);
+          const schemaName = schemaTitle(scope.schema, jdbc);
+          const label = schemaLabel(scope, jdbc);
           const expanded = Boolean(search) || view.expandedSchemas.has(key);
           const limit = search ? searchRemaining : view.limits[key] || pageSize;
           const visible = expanded ? tables.slice(0, limit) : [];
@@ -287,10 +299,10 @@ export default function SourceSchemaTree({
                 <Database size={14} />
                 <span>
                   <SearchHighlight
-                    text={scope.schema}
+                    text={schemaName}
                     query={filter}
                     searchText={label}
-                    textOffset={label.length - scope.schema.length}
+                    textOffset={label.length - schemaName.length}
                   />
                 </span>
                 <small>
@@ -352,6 +364,7 @@ export default function SourceSchemaTree({
                   )}
                   {visible.map((table) => {
                     const tableKey = metadataTableKey(table);
+                    const fullName = tableLabel(table, jdbc);
                     const matchingColumns = columnHits?.get(table) || [];
                     const tableExpanded = view.expandedTables.has(tableKey);
                     const columns = tableExpanded
@@ -374,11 +387,11 @@ export default function SourceSchemaTree({
                       <div key={tableKey}>
                         <button
                           className="table-tree-item"
-                          aria-label={`Таблица ${tableLabel(table)}`}
+                          aria-label={`Таблица ${fullName}`}
                           aria-expanded={
                             tableExpanded || matchingColumns.length > 0
                           }
-                          title={tableLabel(table)}
+                          title={fullName}
                           onClick={() => toggleTable(table)}
                           onDoubleClick={() => openTable(table)}
                         >
@@ -394,10 +407,8 @@ export default function SourceSchemaTree({
                             <SearchHighlight
                               text={table.name}
                               query={filter}
-                              searchText={tableLabel(table)}
-                              textOffset={
-                                tableLabel(table).length - table.name.length
-                              }
+                              searchText={fullName}
+                              textOffset={fullName.length - table.name.length}
                             />
                           </span>
                         </button>

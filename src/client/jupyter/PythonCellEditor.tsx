@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useCodeFont } from "../font-preferences";
 import {
   acceptCompletion,
@@ -11,9 +11,11 @@ import {
 } from "@codemirror/autocomplete";
 import {
   defaultKeymap,
+  deleteLine,
   history,
   historyKeymap,
   indentWithTab,
+  isolateHistory,
   redo,
   toggleLineComment,
   undo,
@@ -35,6 +37,7 @@ import {
 import { EditorView, keymap } from "@codemirror/view";
 import { classHighlighter } from "@lezer/highlight";
 import {
+  commandKey,
   isSplitCell,
   runCellMode,
   type RunCellMode,
@@ -42,7 +45,9 @@ import {
 import type { JupyterCompletion } from "../../shared/jupyter";
 import { pythonSignatureHelp, type InspectPython } from "./python-signature-help";
 import { pythonCompletions } from "./python-completion";
-import { notebookSql, notebookSqlSource, type NotebookSqlSource } from "./notebook-sql";
+import { notebookSql, notebookSqlSource, selectedSqlFragment, type NotebookSqlSource } from "./notebook-sql";
+import { formatPythonSql } from "../python-sql-format";
+import type { SqlFormatPreferences } from "../sql-format-preferences";
 import {
   pythonCompletionAppearance,
   pythonCompletionPortal,
@@ -51,6 +56,8 @@ import {
 export interface PythonCellProps {
   value: string;
   sqlSource?: NotebookSqlSource;
+  sqlFormat?: SqlFormatPreferences;
+  onSqlCommandChange?: (command: { run(): void } | null) => void;
   label: string;
   readOnly: boolean;
   kernelGeneration?: number;
@@ -80,7 +87,7 @@ function cellOptions({ readOnly, label, sqlSource }: PythonCellProps) {
       "aria-multiline": "true",
       "aria-readonly": String(readOnly),
       "aria-keyshortcuts":
-        "Control+Space Shift+Tab Control+Enter Meta+Enter Shift+Enter Alt+Enter Escape",
+        "Control+Space Shift+Tab Control+Alt+L Meta+Alt+L Control+Enter Meta+Enter Shift+Enter Alt+Enter Escape",
       spellcheck: "false",
       autocapitalize: "off",
       autocorrect: "off",
@@ -90,6 +97,7 @@ function cellOptions({ readOnly, label, sqlSource }: PythonCellProps) {
 
 export function PythonCellEditor(props: PythonCellProps) {
   const fontFamily = useCodeFont();
+  const [formatError, setFormatError] = useState("");
   const host = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const helpRef = useRef<ReturnType<typeof pythonSignatureHelp> | null>(null);
@@ -103,6 +111,36 @@ export function PythonCellEditor(props: PythonCellProps) {
     );
     const signatures = pythonSignatureHelp((...args) => latest.current.onInspect?.(...args) ?? Promise.resolve(null));
     helpRef.current = signatures;
+    const formatCommand = {
+      run() {
+        const { state } = view;
+        const fragment = selectedSqlFragment(state);
+        const { sqlFormat, sqlSource } = latest.current;
+        if (!fragment || sqlFormat?.disabled) return;
+        closeCompletion(view);
+        signatures.close(view);
+        view.focus();
+        const selection = state.selection.main;
+        try {
+          const edit = formatPythonSql(
+            state.doc.toString(), selection, sqlSource?.connection.engine ?? "clickhouse",
+            sqlFormat ?? {}, fragment,
+          );
+          if (!edit) return;
+          const { from, to, insert, anchor, head } = edit;
+          view.dispatch({
+            changes: { from, to, insert },
+            selection: selection.anchor > selection.head ? { anchor: head, head: anchor } : { anchor, head },
+            annotations: isolateHistory.of("full"),
+            userEvent: "input.format",
+            scrollIntoView: true,
+          });
+        } catch {
+          setFormatError("Не удалось отформатировать SQL. Проверьте синтаксис запроса и выбранный диалект.");
+        }
+      },
+    };
+    let canFormat = false;
     const view = new EditorView({
       parent: host.current,
       doc: latest.current.value,
@@ -134,6 +172,15 @@ export function PythonCellEditor(props: PythonCellProps) {
           EditorView.domEventHandlers({
             keydown(event, editor) {
               if (event.isComposing || event.keyCode === 229) return false;
+              if (
+                event.ctrlKey !== event.metaKey && event.altKey &&
+                !event.shiftKey && commandKey(event) === "l" &&
+                !(event.ctrlKey && event.getModifierState("AltGraph")) &&
+                selectedSqlFragment(editor.state)
+              ) {
+                if (!event.repeat) formatCommand.run();
+                return true;
+              }
               const mode = runCellMode(event);
               if (mode) {
                 if (!event.repeat) {
@@ -165,6 +212,7 @@ export function PythonCellEditor(props: PythonCellProps) {
           }),
         ),
         keymap.of([
+          { mac: "Mod-Backspace", run: deleteLine, preventDefault: true },
           { key: "Shift-Tab", run: (editor) => signatures.close(editor) || signatures.open(editor) },
           { key: "Tab", run: acceptCompletion },
           ...completionKeymap,
@@ -199,6 +247,12 @@ export function PythonCellEditor(props: PythonCellProps) {
           },
         ]),
         EditorView.updateListener.of((update) => {
+          if (update.docChanged || update.selectionSet) setFormatError("");
+          const available = !!selectedSqlFragment(update.state);
+          if (available !== canFormat) {
+            canFormat = available;
+            latest.current.onSqlCommandChange?.(available ? formatCommand : null);
+          }
           if (!completionStatus(update.state)) completion.cancel();
           if (
             update.docChanged &&
@@ -211,6 +265,7 @@ export function PythonCellEditor(props: PythonCellProps) {
     });
     viewRef.current = view;
     return () => {
+      if (canFormat) latest.current.onSqlCommandChange?.(null);
       completion.cancel();
       helpRef.current = null;
       viewRef.current = null;
@@ -259,5 +314,10 @@ export function PythonCellEditor(props: PythonCellProps) {
     }
   }, [props.value, props.readOnly, props.label, props.sqlSource]);
 
-  return <div ref={host} className="jupyter-python-editor" />;
+  return (
+    <>
+      <div ref={host} className="jupyter-python-editor" />
+      {formatError && <p className="jupyter-error" role="alert">{formatError}</p>}
+    </>
+  );
 }

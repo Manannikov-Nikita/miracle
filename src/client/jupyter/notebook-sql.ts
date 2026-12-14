@@ -13,10 +13,12 @@ import { Decoration, EditorView } from "@codemirror/view";
 import type { Connection } from "../../shared/types";
 import type { MetadataStore } from "../metadata-store";
 import { sqlCompletionInput, sqlSuggestions } from "../sql-completion";
+import type { SqlContextToken } from "../sql-completion-context";
 import {
-  tokenizeSqlContext,
-  type SqlContextToken,
-} from "../sql-completion-context";
+  containsSqlSelection,
+  readPythonSql,
+  type PythonSqlFragment,
+} from "../python-sql";
 import { clickhouseSqlLanguage } from "../sql-highlighting";
 
 export interface NotebookSqlSource {
@@ -34,39 +36,10 @@ export const notebookSqlSource = Facet.define<
   combine: (values) => values[0],
 });
 
-interface Fragment {
-  from: number;
-  to: number;
-  sql: string;
-  replacements: { from: number; to: number; closed: boolean }[];
-}
-
 const keywords = new Set<string>([
   ...clickhouseSqlLanguage.keywords,
   ...clickhouseSqlLanguage.operators,
 ]);
-const sqlTarget =
-  /(?:\b|_)(?:(?:sql|query)\s*=|(?:read_sql(?:_query)?|execute(?:many)?|query|sql)\s*\()\s*$/i;
-const statementStarts = [
-  /^SELECT\b/i,
-  /^WITH\s+(?:RECURSIVE\s+)?[^\s(]+\s*(?:\([^)]*\)\s*)?AS\b/i,
-  /^EXPLAIN\s+(?:ANALYZE|SELECT|WITH)\b/i,
-  /^(?:INSERT\s+(?:INTO|OVERWRITE)|UPDATE\s+\S+\s+SET|DELETE\s+FROM|MERGE\s+INTO)\b/i,
-  /^(?:CREATE|ALTER|DROP|TRUNCATE)\s+(?:OR|TEMP|TEMPORARY|TABLE|DATABASE|SCHEMA|VIEW|INDEX)\b/i,
-  /^SHOW\s+(?:TABLES|SCHEMAS|DATABASES)\b/i,
-];
-
-function looksLikeSql(clean: string) {
-  // Match a statement after optional comments. Standalone English verbs such
-  // as "Use", "Set" or "Create" often introduce documentation, too.
-  const start = clean.replace(/^[\s(]+/, "").trimEnd();
-  return (
-    statementStarts.some((pattern) => pattern.test(start)) ||
-    (start.length >= 2 &&
-      start.length < 6 &&
-      ["SELECT", "WITH"].some((name) => name.startsWith(start.toUpperCase())))
-  );
-}
 
 function tokenClass(token: SqlContextToken, next?: SqlContextToken) {
   if (token.kind === "string") return "tok-string";
@@ -80,47 +53,17 @@ function tokenClass(token: SqlContextToken, next?: SqlContextToken) {
 
 function readSql(state: EditorState) {
   const engine = state.facet(notebookSqlSource)?.connection.engine;
-  const fragments: Fragment[] = [];
+  const fragments: PythonSqlFragment[] = [];
+  const slice = (from: number, to: number) => state.sliceDoc(from, to);
   const marks: Range<Decoration>[] = [];
   syntaxTree(state).iterate({
     enter(cursor) {
       if (cursor.name !== "String" && cursor.name !== "FormatString") return;
-      const opener = /^[fru]{0,2}("""|''')/i.exec(
-        state.sliceDoc(cursor.from, Math.min(cursor.from + 5, cursor.to)),
-      );
-      if (!opener) return;
-      const node = cursor.node;
-      const from = node.from + opener[0].length;
-      const closed =
-        !node.lastChild?.type.isError &&
-        state.sliceDoc(node.to - 3, node.to) === opener[1];
-      const to = closed ? node.to - 3 : node.to;
-      if (from > to) return;
-
-      // Keep UTF-16 offsets intact while excluding Python expressions, even
-      // when they contain quotes, comments or nested strings of their own.
-      const replacements = node
-        .getChildren("FormatReplacement")
-        .map((child) => ({
-          from: child.from,
-          to: child.to,
-          closed: child.lastChild?.name === "}",
-        }));
-      let sql = state.sliceDoc(from, to);
-      if (replacements.length) {
-        const chars = sql.split("");
-        for (const hole of replacements)
-          for (let i = hole.from - from; i < hole.to - from; i++)
-            if (chars[i] !== "\n") chars[i] = " ";
-        sql = chars.join("");
-      }
-      const { tokens, clean } = tokenizeSqlContext(sql, engine);
-      if (
-        !looksLikeSql(clean) &&
-        !sqlTarget.test(state.sliceDoc(Math.max(0, node.from - 100), node.from))
-      )
-        return;
-      fragments.push({ from, to, sql, replacements });
+      const result = readPythonSql(cursor.node, slice, engine);
+      if (!result) return;
+      const { fragment, tokens } = result;
+      const { sql, from, replacements } = fragment;
+      fragments.push(fragment);
 
       // The SQL lexer skips whitespace and comments. Gaps containing text
       // are comments. Split them and SQL literals around f-string expressions.
@@ -169,15 +112,19 @@ export const notebookSql = StateField.define({
 export function sqlAtCursor({ state, pos }: CompletionContext) {
   return state
     .field(notebookSql)
+    .fragments.find((fragment) =>
+      containsSqlSelection(fragment, { from: pos, to: pos }),
+    );
+}
+
+export function selectedSqlFragment(state: EditorState) {
+  if (state.readOnly || state.selection.ranges.length !== 1) return;
+  return state
+    .field(notebookSql)
     .fragments.find(
       (fragment) =>
-        pos >= fragment.from &&
-        pos <= fragment.to &&
-        !fragment.replacements.some(
-          (hole) =>
-            pos > hole.from &&
-            (pos < hole.to || (!hole.closed && pos === hole.to)),
-        ),
+        fragment.formattable &&
+        containsSqlSelection(fragment, state.selection.main),
     );
 }
 
@@ -191,7 +138,7 @@ const kinds = {
 
 export function sqlCompletions(
   context: CompletionContext,
-  fragment: Fragment,
+  fragment: PythonSqlFragment,
 ): CompletionResult | null {
   if (context.state.readOnly) return null;
   const source = context.state.facet(notebookSqlSource);

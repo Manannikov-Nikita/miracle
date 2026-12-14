@@ -1,17 +1,15 @@
-import type { ReactNode } from "react";
+import { useMemo, useRef, type ReactNode } from "react";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import {
   ArrowCounterClockwise,
   Check,
-  LineSegment,
-  Palette,
   TextT,
   Trash,
-  X,
 } from "@phosphor-icons/react";
 import type { BoardEdgeAppearance } from "../../shared/types";
-import { edgeAppearance, edgeColors } from "./edge-appearance";
-import "./board-edge-palette.css";
+import { useAppearance } from "../appearance";
+import ColorPicker from "../colors/ColorPicker";
+import { edgeAppearance } from "./edge-appearance";
 
 function ChoiceMenu({
   label,
@@ -55,75 +53,6 @@ function ChoiceMenu({
                 <Menu.ItemIndicator className="board-edge-menu-check">
                   <Check size={14} />
                 </Menu.ItemIndicator>
-              </Menu.RadioItem>
-            ))}
-          </Menu.RadioGroup>
-        </Menu.Content>
-      </Menu.Portal>
-    </Menu.Root>
-  );
-}
-
-function ColorMenu({
-  color,
-  choose,
-}: {
-  color?: string;
-  choose: (color: string | undefined) => void;
-}) {
-  return (
-    <Menu.Root modal={false}>
-      <Menu.Trigger asChild>
-        <button type="button" aria-label="Цвет линии" title="Цвет линии">
-          <Palette size={18} color={color ?? "var(--board-muted)"} />
-        </button>
-      </Menu.Trigger>
-      <Menu.Portal>
-        <Menu.Content
-          className="board-edge-menu board-edge-palette menu-surface nodrag nopan nowheel nokey"
-          aria-label="Цвет линии"
-          sideOffset={8}
-          collisionPadding={12}
-          loop
-          onKeyDown={(event) => event.stopPropagation()}
-        >
-          <Menu.RadioGroup
-            className="board-edge-palette-group"
-            value={color ?? "default"}
-            onValueChange={(value) =>
-              choose(value === "default" ? undefined : value)
-            }
-            onKeyDown={(event) => {
-              if (event.key !== "ArrowLeft" && event.key !== "ArrowRight")
-                return;
-              event.preventDefault();
-              event.stopPropagation();
-              const items = [
-                ...event.currentTarget.querySelectorAll<HTMLElement>(
-                  '[role="menuitemradio"]',
-                ),
-              ];
-              const index = items.indexOf(
-                document.activeElement as HTMLElement,
-              );
-              const step = event.key === "ArrowRight" ? 1 : -1;
-              items[(index + step + items.length) % items.length]?.focus();
-            }}
-          >
-            {edgeColors.map(({ label, value, color: background }) => (
-              <Menu.RadioItem
-                className="board-edge-swatch"
-                key={value ?? "default"}
-                value={value ?? "default"}
-                aria-label={label}
-                title={label}
-                textValue={label}
-              >
-                <span
-                  className="board-edge-color"
-                  style={{ background }}
-                  aria-hidden="true"
-                />
               </Menu.RadioItem>
             ))}
           </Menu.RadioGroup>
@@ -193,6 +122,13 @@ export default function BoardEdgeToolbar({
   onDelete: () => void;
   onClose: () => void;
 }) {
+  const toolbar = useRef<HTMLDivElement>(null);
+  const theme = useAppearance();
+  const defaultColor = useMemo(() => {
+    const muted = typeof document !== "undefined" &&
+      getComputedStyle(document.documentElement).getPropertyValue("--muted").trim();
+    return muted || "#a9adb1";
+  }, [theme]);
   const current = edgeAppearance(appearance);
   const update = (patch: BoardEdgeAppearance) => {
     if (
@@ -212,18 +148,20 @@ export default function BoardEdgeToolbar({
       : "none";
   return (
     <div
+      ref={toolbar}
       className="board-edge-toolbar nodrag nopan nowheel nokey"
       role="toolbar"
       aria-label="Оформление стрелки"
       onPointerDown={(event) => event.stopPropagation()}
-      // This portal is a React child of the edge. A bubbled click selects
-      // it again in XYFlow, undoing Close and even referencing deleted edges.
+      // Avoid reselecting a deleted edge through the parent XYFlow portal.
       onClick={(event) => event.stopPropagation()}
       onDoubleClick={(event) => event.stopPropagation()}
-      onKeyDown={(event) => {
-        event.stopPropagation();
-        if (event.key === "Escape") {
+      onKeyDown={(event) => event.stopPropagation()}
+      onKeyDownCapture={(event) => {
+        // Let popovers handle their own Escape before closing the toolbar.
+        if (event.key === "Escape" && event.currentTarget.contains(event.target as Node)) {
           event.preventDefault();
+          event.stopPropagation();
           onClose();
         }
       }}
@@ -269,17 +207,30 @@ export default function BoardEdgeToolbar({
           <ArrowCounterClockwise size={18} />
         </button>
       )}
-      <ColorMenu
-        color={appearance?.color}
-        choose={(color) => update({ color })}
+      <ColorPicker
+        compact
+        beside={toolbar}
+        label="Цвет линии"
+        value={appearance?.color ?? defaultColor}
+        defaultOption={{
+          label: "По умолчанию",
+          selected: appearance?.color === undefined,
+          onSelect: () => update({ color: undefined }),
+        }}
+        confirmation={{ label: "Применить" }}
+        onChange={(color) => {
+          if (appearance?.color?.toLowerCase() !== color) update({ color });
+        }}
       />
       <ChoiceMenu
         label="Толщина линии"
         icon={
-          <LineSegment
-            size={18}
-            weight={current.width >= 3 ? "bold" : "regular"}
-          />
+          <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor"
+            strokeLinecap="round" aria-hidden="true">
+            <path d="M2 4.5h16" />
+            <path d="M2 10h16" strokeWidth="2" />
+            <path d="M2 16h16" strokeWidth="3" />
+          </svg>
         }
         value={String(appearance?.width ?? "default")}
         choices={[
@@ -356,14 +307,6 @@ export default function BoardEdgeToolbar({
         onClick={onDelete}
       >
         <Trash size={16} />
-      </button>
-      <button
-        type="button"
-        aria-label="Закрыть свойства стрелки"
-        title="Закрыть"
-        onClick={onClose}
-      >
-        <X size={16} />
       </button>
     </div>
   );

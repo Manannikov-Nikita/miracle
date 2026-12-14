@@ -20,6 +20,7 @@ export const nodePatchSchema = z.strictObject({
 export const edgePatchSchema = z.strictObject({
   label: edge.label,
   labelPosition: edge.labelPosition.nullable(),
+  labelOffset: edge.labelOffset.nullable(),
   appearance: edge.appearance,
   source: edge.source.nullable(),
   target: edge.target.nullable(),
@@ -112,7 +113,7 @@ const operationList = z
 const fields = z
   .registry<z.core.JSONSchemaMeta>()
   .add(uuid, { id: "uuid", format: "uuid" })
-  .add(node.id, { id: "itemId" })
+  .add(node.id, { id: "id" })
   .add(edge.sourcePoint.unwrap(), { id: "point" })
   .add(edge.appearance.unwrap(), { id: "appearance" })
   .add(edge.sourceHandle.unwrap(), { id: "handle" })
@@ -139,7 +140,7 @@ const fields = z
     })),
   })
   .add(nodeData.shape.chart, {
-    description: "Complete chart. See chart_guide: schema.",
+    description: "Full chart per chart_guide.schema",
   })
   .add(edgePatchSchema.shape.bend, {
     description: edgePatchSchema.shape.bend.description,

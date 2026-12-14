@@ -12,6 +12,7 @@ it("keeps each legend position selectable within the Markdown control strip", as
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const style = document.createElement("style");
   style.textContent =
+    readFileSync("src/client/board/board-base.css", "utf8") +
     readFileSync("src/client/board/board.css", "utf8") +
     readFileSync("src/client/board/markdown-result.css", "utf8");
   document.head.append(style);

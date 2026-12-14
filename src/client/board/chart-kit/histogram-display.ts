@@ -1,6 +1,7 @@
 import { hasChartLabels } from "./point-appearance";
 import { isPercentStack } from "./cartesian-stacks";
 import { axisMagnitude, numericAxis } from "./numeric-axis";
+import { xLabelLayout } from "./x-axis-labels";
 import type { ChartSpec } from "../../../shared/types";
 import type { HistogramBin } from "../histogram-bins";
 import {
@@ -100,8 +101,12 @@ export function histogramGeometry(
   const bins = series[0]?.histogramBins ?? [];
   const showX = spec.showXAxis !== false,
     showY = spec.showYAxis !== false;
-  const left = showY ? Math.min(62, width * 0.24) : 8,
-    right = Math.max(left + 1, width - 12);
+  const xLabels = xLabelLayout(spec, width, height);
+  const left = Math.max(
+    showY ? Math.min(62, width * 0.24) : 8,
+    xLabels.leftInset,
+  );
+  const right = Math.max(left + 1, width - 12);
   const settings = spec.axisSettings?.x,
     frequency = spec.axisSettings?.frequency;
   const manual = [settings, frequency].some(
@@ -112,7 +117,7 @@ export function histogramGeometry(
   );
   const top =
       (manual ? 14 : 0) + (hasChartLabels(series, spec.showLabels) ? 19 : 9),
-    bottom = Math.max(top + 1, height - (showX ? 33 : 9));
+    bottom = Math.max(top + 1, height - (showX ? 33 : 9) - xLabels.extraHeight);
   const min = bins[0]?.lower ?? 0,
     max = bins.at(-1)?.upper ?? 1;
   const constant = bins.length > 0 && max === min;
@@ -210,6 +215,7 @@ export function histogramGeometry(
     bottom,
     showX,
     showY,
+    xLabels,
     columns,
     stacked,
     xTicks,

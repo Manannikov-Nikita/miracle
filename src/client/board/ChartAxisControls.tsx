@@ -1,4 +1,9 @@
 import { useState } from "react";
+import {
+  CHART_LABEL_ANGLES,
+  CHART_LABEL_STEPS,
+} from "../../shared/chart-appearance";
+import { CHART_DATE_FORMATS, formatChartDate } from "../../shared/chart-date";
 import type {
   ChartAxisSettings,
   ChartNumberFormat,
@@ -23,6 +28,95 @@ type Props = {
   disabled?: boolean;
   onChange: (patch: Partial<ChartSpec>) => void;
 };
+
+const dateFormats = [
+  { value: "", label: "Авто" },
+  ...CHART_DATE_FORMATS.map((value) => ({
+    value,
+    label: formatChartDate("2026-07-23 14:30:00", value),
+  })),
+];
+
+export function ChartTickControls({
+  spec,
+  axis,
+  disabled,
+  onChange,
+}: Pick<Props, "spec" | "disabled" | "onChange"> & { axis: "X" | "Y" }) {
+  const horizontal = spec.kind === "bar" && spec.orientation === "horizontal";
+  const category =
+    spec.kind !== "scatter" &&
+    spec.kind !== "histogram" &&
+    axis === (horizontal ? "Y" : "X");
+  if ((axis === "X" ? spec.showXAxis : spec.showYAxis) === false) return null;
+  return (
+    <>
+      {category && (
+        <label className="board-chart-field">
+          Формат даты
+          <Select
+            aria-label={"Формат даты · ось " + axis}
+            disabled={disabled}
+            value={spec.categoryDateFormat ?? ""}
+            options={dateFormats}
+            onValueChange={(value) =>
+              onChange({
+                categoryDateFormat: CHART_DATE_FORMATS.find(
+                  (format) => format === value,
+                ),
+              })
+            }
+          />
+        </label>
+      )}
+      {axis === "X" && (
+        <>
+          <label className="board-chart-field">
+            Поворот
+            <Select
+              aria-label="Поворот подписей оси X"
+              disabled={disabled}
+              value={String(spec.xLabelAngle ?? 0)}
+              options={CHART_LABEL_ANGLES.map((angle) => ({
+                value: String(angle),
+                label: angle + "°",
+              }))}
+              onValueChange={(value) =>
+                onChange({
+                  xLabelAngle: CHART_LABEL_ANGLES.find(
+                    (angle) => angle !== 0 && String(angle) === value,
+                  ),
+                })
+              }
+            />
+          </label>
+          <label className="board-chart-field">
+            Подписи
+            <Select
+              aria-label="Частота подписей оси X"
+              disabled={disabled}
+              value={String(spec.xLabelStep ?? "")}
+              options={[
+                { value: "", label: "Авто" },
+                ...CHART_LABEL_STEPS.map((step) => ({
+                  value: String(step),
+                  label: step === 1 ? "Все" : "Каждая " + step + "-я",
+                })),
+              ]}
+              onValueChange={(value) =>
+                onChange({
+                  xLabelStep: CHART_LABEL_STEPS.find(
+                    (step) => String(step) === value,
+                  ),
+                })
+              }
+            />
+          </label>
+        </>
+      )}
+    </>
+  );
+}
 
 const bounds = [
   ["min", "Минимум"],

@@ -1,0 +1,61 @@
+.cm-tooltip.cm-tooltip-autocomplete.markdown-wiki-menu {
+  z-index: 60;
+  width: min(390px, calc(100vw - 16px));
+  border: 1px solid var(--menu-border);
+  border-radius: 9px;
+  background: var(--menu-bg);
+  color: var(--menu-text);
+  box-shadow: 0 10px 28px #0004;
+  overflow: hidden;
+}
+.cm-tooltip.cm-tooltip-autocomplete.markdown-wiki-menu > ul {
+  min-width: 0;
+  max-width: 100%;
+  max-height: min(256px, calc(100vh - 16px));
+  padding: 5px;
+  overscroll-behavior: contain;
+  font: 13px/1.3 var(--font-sans, "Inter Variable", Inter, system-ui, sans-serif);
+}
+.cm-tooltip.cm-tooltip-autocomplete.markdown-wiki-menu > ul > li {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  gap: 0 9px;
+  align-items: center;
+  min-height: 36px;
+  padding: 6px 9px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.cm-tooltip.cm-tooltip-autocomplete.markdown-wiki-menu > ul > li:hover {
+  background: var(--hover);
+}
+.cm-tooltip.cm-tooltip-autocomplete.markdown-wiki-menu > ul > li[aria-selected] {
+  background: var(--menu-highlight);
+  color: var(--menu-highlight-text);
+}
+.markdown-wiki-menu svg {
+  grid-area: 1 / 1 / 3;
+  width: 16px;
+  height: 16px;
+  stroke: var(--accent);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+}
+.markdown-wiki-menu small {
+  grid-area: 1 / 3 / 3;
+}
+.markdown-wiki-menu :is(.cm-completionLabel, .cm-completionDetail) {
+  grid-column: 2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.markdown-wiki-menu .cm-completionLabel:not(:has(+ .cm-completionDetail)) {
+  grid-row: 1 / 3;
+}
+.markdown-wiki-menu :is(.cm-completionDetail, small) {
+  margin: 0;
+  font-size: 11px;
+  font-style: normal;
+  color: var(--muted);
+}

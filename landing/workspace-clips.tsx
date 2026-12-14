@@ -26,6 +26,8 @@ import WorkspaceColumn, {
   documentChoices,
 } from "../src/client/components/WorkspaceColumn";
 import { WorkspaceFileTab } from "../src/client/components/WorkspaceFileTab";
+import { clipTimeline } from "./clip-timeline";
+import { animateDocument, documentScenes } from "./document-clips";
 import { SqlCode } from "./SqlCode";
 import "../src/client/components/workspace-search.css";
 import "./workspace-clips.css";
@@ -281,11 +283,14 @@ function NewTab() {
   );
 }
 
-const question = "Сколько двухкомнатных квартир?";
+const question = "Сравни число сделок в SQL и CSV";
+const dealsTab = { id: "deals", name: "Сделки" };
 const csv = "data/apartments.csv";
-function Attachment({ removable = false }) {
+function Attachments({ removable = false }) {
   return (
     <AgentContextChips
+      editorTarget={dealsTab}
+      onEditorTargetChange={removable ? noop : undefined}
       filePaths={[csv]}
       boardNodes={[]}
       onFilesChange={removable ? noop : undefined}
@@ -293,27 +298,40 @@ function Attachment({ removable = false }) {
   );
 }
 
+function MentionPicker({ withTab = false }) {
+  return (
+    <div
+      className={`wc-picker ${withTab ? "wc-picker-all" : "wc-picker-files"}`}
+    >
+      <div>
+        Добавить в контекст <kbd>esc</kbd>
+      </div>
+      {withTab && (
+        <>
+          <div>Открытые вкладки</div>
+          <div>
+            <Code /> {dealsTab.name} <small>SQL · вкладка 1</small>
+          </div>
+        </>
+      )}
+      <div>Файлы проекта</div>
+      <div>
+        <FileText /> {csv}
+      </div>
+    </div>
+  );
+}
+
 function Mention() {
   return (
     <>
       <div className="wc-composer">
-        <div className="wc-picker">
-          <div>
-            Добавить в контекст <kbd>esc</kbd>
-          </div>
-          <div>Файлы проекта</div>
-          <div>
-            <FileText /> {csv}
-          </div>
-          <div>
-            <FileText /> notebooks/apartments.ipynb
-          </div>
-        </div>
-        <div className="wc-file">
-          <Attachment removable />
-        </div>
+        <MentionPicker withTab />
+        <MentionPicker />
+        <Attachments removable />
         <div className="wc-draft">
-          {question} <span className="wc-typing">@apar</span>
+          {question} <span className="wc-typing wc-tab-mention">@</span>
+          <span className="wc-typing wc-file-mention">@apa</span>
         </div>
         <div className="wc-controls">
           <Plus />
@@ -333,68 +351,22 @@ function Mention() {
       </div>
       <div className="wc-sent">
         <div>
-          <Attachment />
+          <Attachments />
           {question}
         </div>
         <div className="wc-answer">
-          Из 4 800 квартир <strong>2 053</strong> — двухкомнатные.
+          В обоих источниках по <strong>4 800</strong> сделок.
         </div>
       </div>
     </>
   );
 }
 
-// Offsets are measured in seconds. Use a single clock even for transient elements
-// so that scrubbing backwards always reconstructs the same frame.
-function animate(host: HTMLElement, name: string) {
-  const duration = 5.6;
-  function track(selector: string, frames: [number, Keyframe][]) {
-    const element = host.querySelector(selector)!;
-    const timeline = frames.map(([time, style]) => ({
-      ...style,
-      offset: time / duration,
-    }));
-    if (timeline[0].offset > 0) timeline.unshift({ ...timeline[0], offset: 0 });
-    if (timeline[timeline.length - 1].offset < 1)
-      timeline.push({ ...timeline[timeline.length - 1], offset: 1 });
-    const animation = element.animate(timeline, {
-      duration: duration * 1000,
-      fill: "both",
-    });
-    animation.pause();
-    animation.currentTime = 0;
-  }
-  function show(selector: string, start: number, end = duration) {
-    const keys: [number, Keyframe][] = [];
-    if (start > 0) keys.push([start - 0.12, { opacity: 0 }]);
-    keys.push([start, { opacity: 1 }], [end, { opacity: 1 }]);
-    if (end < duration) keys.push([end + 0.12, { opacity: 0 }]);
-    track(selector, keys);
-  }
-  function type(selector: string, start: number, end: number) {
-    const count = host.querySelector(selector)!.textContent!.length;
-    track(selector, [
-      [
-        start,
-        { clipPath: "inset(0 100% 0 0)", easing: `steps(${count}, end)` },
-      ],
-      [end, { clipPath: "inset(0 0% 0 0)" }],
-    ]);
-  }
-  function pointer(points: [number, number, number, number?][]) {
-    track(
-      ".wc-cursor",
-      points.map(([t, x, y, opacity = 1]) => [
-        t,
-        {
-          left: x + "%",
-          top: y + "%",
-          opacity,
-          easing: "ease-in-out",
-        },
-      ]),
-    );
-  }
+function animate(host: HTMLElement, name: keyof typeof workspaceScenes) {
+  const { track, show, type, pointer } = clipTimeline(
+    host,
+    name === "mention" ? 7.2 : 5.6,
+  );
   if (name === "search") {
     type(".wc-typing", 0.12, 0.95);
     show(".wc-search-empty", 0, 0.92);
@@ -463,31 +435,42 @@ function animate(host: HTMLElement, name: string) {
     type(".wc-code > div:first-child .wc-line", 1.89, 2.59);
     type(".wc-code > div:last-child .wc-line", 2.59, 3.07);
     show(".wc-table", 4.06);
-  } else {
-    type(".wc-typing", 0.22, 0.89);
-    show(".wc-typing", 0, 2.04);
-    show(".wc-picker", 0.59, 2.04);
+  } else if (name === "mention") {
+    show(".wc-tab-mention", 0.19, 1.68);
+    show(".wc-picker-all", 0.34, 1.68);
     track(".wc-composer", [
-      [2.08, { paddingTop: "2.5cqw" }],
-      [2.29, { paddingTop: "11.5cqw" }],
+      [1.8, { paddingTop: "2.5cqw" }],
+      [2.03, { paddingTop: "11.5cqw" }],
     ]);
-    show(".wc-file", 2.32);
-    show(".wc-composer", 0, 3.41);
-    show(".wc-sent", 3.61);
-    type(".wc-answer", 3.77, 4.55);
+    show(".wc-composer .agent-context-chip:first-child", 2.06);
+    type(".wc-file-mention", 2.36, 2.94);
+    show(".wc-file-mention", 0, 3.98);
+    show(".wc-picker-files", 2.67, 3.98);
+    show(".wc-composer .agent-context-chip:last-child", 4.12);
+    show(".wc-composer", 0, 5);
+    show(".wc-sent", 5.2);
+    type(".wc-answer", 5.32, 6.02);
     pointer([
-      [0.89, 83, 49, 0],
-      [1.12, 81, 46],
-      [1.88, 43, 29],
-      [2.12, 43, 29],
-      [3.18, 87, 82],
-      [3.41, 87, 82],
-      [3.63, 88, 84, 0],
+      [0.38, 72, 58, 0],
+      [0.61, 69, 54],
+      [1.36, 31, 32],
+      [1.68, 31, 32],
+      [2.34, 59, 56, 0],
+      [2.72, 65, 50, 0],
+      [3.04, 62, 46],
+      [3.67, 48, 34],
+      [3.98, 48, 34],
+      [4.78, 87, 83],
+      [5, 87, 83],
+      [5.22, 88, 85, 0],
     ]);
+  } else {
+    animateDocument(host, name);
   }
 }
 
 const workspaceScenes = {
+  ...documentScenes,
   search: Search,
   windows: Windows,
   "new-tab": NewTab,
@@ -510,9 +493,11 @@ export function WorkspaceClip({
   return (
     <div ref={host} className={"wc-ui wc-" + name} inert aria-hidden="true">
       <Scene />
-      <svg className="wc-cursor" viewBox="0 0 18 24">
-        <path d="M1 1L16 11.6l-7 1.1 4.2 7.7-3.4 1.8-4.1-7.9L1 19Z" />
-      </svg>
+      {name !== "notebook-sql" && (
+        <svg className="wc-cursor" viewBox="0 0 18 24">
+          <path d="M1 1L16 11.6l-7 1.1 4.2 7.7-3.4 1.8-4.1-7.9L1 19Z" />
+        </svg>
+      )}
     </div>
   );
 }

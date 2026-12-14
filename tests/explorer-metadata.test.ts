@@ -276,6 +276,30 @@ describe("schema explorer", () => {
     expect(container.querySelector('[role="status"]')).toBeNull();
   });
 
+  it("waits for the local match on a fast Down and returns focus to the tree on Escape", async () => {
+    vi.useFakeTimers();
+    await render("queries");
+    const input = container.querySelector("input")!;
+    input.focus();
+    vi.mocked(api).mockResolvedValueOnce({
+      files: ["queries/report.sql"],
+      truncated: false,
+    });
+    await search("report");
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent("keydown", {key:"ArrowDown", bubbles:true}));
+      await vi.advanceTimersByTimeAsync(180);
+    });
+    const row = container.querySelector<HTMLButtonElement>('[title="queries/report.sql"]')!;
+    expect(row.querySelector("mark")?.textContent).toBe("report");
+    expect(document.activeElement).toBe(row);
+    await act(async () => {
+      row.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true}));
+    });
+    expect(input.value).toBe("");
+    expect(document.activeElement).toBe(container.querySelector('[role="tree"]'));
+  });
+
   it("restores the file viewport without adopting scroll events from another sidebar panel", async () => {
     const view: ProjectExplorerView = {
       listings: new Map(), selected: "", selectedDirectory: "", scrollTop: 0,

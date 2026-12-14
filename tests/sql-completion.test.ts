@@ -4,6 +4,8 @@ import {
   type MetadataStore,
 } from "../src/client/metadata-store";
 import type { SchemaTable, SqlFunctionCatalog } from "../src/shared/types";
+import { JDBC_DEFAULT_SCHEMA } from "../src/shared/jdbc";
+import { jdbcTablePreview } from "../src/client/jdbc-sql";
 import {
   createSqlMetadataLoader,
   referencedSqlTables,
@@ -29,6 +31,44 @@ const tables: SchemaTable[] = [
 ];
 
 describe("SQL suggestions", () => {
+  it("uses unqualified JDBC tables when the driver has no schema support", () => {
+    const source = { id: "c", engine: "jdbc" as const, url: "jdbc:sqlite:sample" };
+    const table = {
+      schema: JDBC_DEFAULT_SCHEMA,
+      name: 'sales "2026"',
+      columns: [{ name: "order id", type: "integer" }],
+    };
+    const preview = jdbcTablePreview(source, table);
+    expect(preview.sql).toBe('SELECT *\nFROM "sales ""2026"""\nLIMIT 100;');
+    expect(preview.schema).toBeUndefined();
+    const from = "SELECT * FROM ";
+    const suggestions = sqlSuggestions(from, from, [table], source);
+    expect(suggestions.some((item) => item.kind === "schema")).toBe(false);
+    expect(suggestions).toContainEqual(
+      expect.objectContaining({ kind: "table", insertText: '"sales ""2026"""' }),
+    );
+    const select = 'SELECT t. FROM "sales ""2026""" AS t';
+    expect(sqlSuggestions(select, "SELECT t.", [table], source)).toContainEqual(
+      expect.objectContaining({ kind: "column", insertText: '"order id"' }),
+    );
+  });
+  it.each([
+    ["jdbc:mysql://db/test", "SELECT *\nFROM `demo`.`sales`\nLIMIT 100;"],
+    ["jdbc:sqlserver://db", 'SELECT TOP 100 *\nFROM "demo"."sales";'],
+    ["jdbc:oracle:thin:@db", 'SELECT *\nFROM "demo"."sales"\nFETCH FIRST 100 ROWS ONLY;'],
+  ])("creates a limited JDBC preview for %s", (url, sql) => {
+    const preview = jdbcTablePreview({ id: "c", url, schema: "home" }, tables[0]);
+    expect(preview).toMatchObject({ connectionId: "c", sql, schema: "home" });
+  });
+  it("keeps generic SQL suggestions for JDBC without a driver function list", () => {
+    const suggestions = sqlSuggestions("SELECT ", "SELECT ", [], { engine: "jdbc" }, {
+      functions: [],
+      aggregateCombinators: [],
+    });
+    expect(suggestions).toContainEqual(
+      expect.objectContaining({ kind: "function", label: "sum" }),
+    );
+  });
   it("inserts plain DuckDB table names without quotes", () => {
     const sql = "SELECT * FROM analytics.";
     expect(
@@ -359,6 +399,17 @@ function metadataRequest(
 }
 
 describe("shared lazy completion metadata", () => {
+  it("requests JDBC schemas and tables within the connection catalog", async () => {
+    const paths: string[] = [];
+    const { loader } = completionLoader(metadataRequest(paths));
+    await loader.tables("conn-a", "SELECT * FROM demo.sales ", {
+      engine: "jdbc",
+      catalog: "warehouse",
+      schema: "demo",
+    });
+    expect(paths.some((path) => path.includes("schema=demo"))).toBe(true);
+    expect(paths.some((path) => path.includes("catalog="))).toBe(false);
+  });
   it.each([
     ["SELECT * FROM archive.existing", "SELECT * FROM archive.exi"],
     [

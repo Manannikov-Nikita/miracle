@@ -20,16 +20,17 @@
 }
 .chart-mark-color {
   grid-column: 1 / -1;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto 58px auto;
+  display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   color: var(--board-muted);
-  font-size: 12px;
+  font-size: 13px;
 }
-.chart-mark-color-value {
-  font-size: 11px;
-  font-family: var(--font-mono, monospace);
+.chart-mark-color > span {
+  margin-right: auto;
+}
+.chart-mark-color .miracle-color-trigger {
+  white-space: nowrap;
 }
 .chart-mark-series-editor,
 .chart-mark-rule-editor {

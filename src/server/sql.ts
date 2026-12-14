@@ -1,6 +1,9 @@
+import type { Engine } from "../shared/types.js";
+
 /** Defense in depth. Engine users MUST also have read-only database privileges. */
-export function assertReadOnly(sql: string): void {
-  readOnlyDelimiter(sql, true);
+export function assertReadOnly(sql: string, engine?: Engine): void {
+  if (engine === "jdbc") readOnlyDelimiter(sql, false, false);
+  else readOnlyDelimiter(sql, true);
 }
 
 /** Trino's HTTP statement protocol accepts SQL without a final CLI delimiter. */
@@ -9,7 +12,13 @@ export function normalizeTrinoSql(sql: string): string {
   return delimiter < 0 ? sql : sql.slice(0, delimiter) + sql.slice(delimiter + 1);
 }
 
-function readOnlyDelimiter(sql: string, backslashEscapes: boolean): number {
+/** Do not treat # as a comment in generic SQL (it can be an operator). */
+export function normalizeJdbcSql(sql: string): string {
+  const delimiter = readOnlyDelimiter(sql, false, false);
+  return delimiter < 0 ? sql : sql.slice(0, delimiter) + sql.slice(delimiter + 1);
+}
+
+function readOnlyDelimiter(sql: string, backslashEscapes: boolean, hashComments = true): number {
   if (typeof sql !== "string" || !sql.trim() || sql.length > 1000000)
     throw new Error("SQL пустой или слишком большой");
   const tokens: string[] = [];
@@ -22,7 +31,7 @@ function readOnlyDelimiter(sql: string, backslashEscapes: boolean): number {
       i++;
       continue;
     }
-    if (sql.startsWith("--", i) || c === "#") {
+    if (sql.startsWith("--", i) || (hashComments && c === "#")) {
       const end = sql.indexOf("\n", i);
       i = end < 0 ? sql.length : end + 1;
       continue;

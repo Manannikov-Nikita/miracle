@@ -27,6 +27,7 @@ import { visualTableErrorMessage } from "../../shared/visual-table";
 import type { SlideTableSpec, TableSpec } from "../../shared/tableTypes";
 import { createTableSpec, snapshotTableSpec } from "./tableModel";
 import CustomChartDetails from "./CustomChartDetails";
+import MarkdownBlockSettings from "./MarkdownBlockSettings";
 import ShapeSettings, { NumberField } from "./ShapeSettings";
 import TextBlockSettings from "./TextBlockSettings";
 
@@ -86,6 +87,8 @@ export default function Inspector({
   const firstField = useRef<HTMLInputElement>(null);
   const panel = useRef<HTMLElement>(null);
   const showCardHeadings = !presentation && hasBoardCardHeading(node.data);
+  const markdownBlock = !presentation && node.data.kind === "markdown";
+  const [editingTitle, setEditingTitle] = useState<string>();
   const showNameField =
     !showCardHeadings &&
     node.data.kind !== "shape" &&
@@ -294,16 +297,34 @@ export default function Inspector({
             <input
               ref={firstField}
               maxLength={500}
-              value={node.data.title}
+              placeholder={markdownBlock ? "Без заголовка" : undefined}
+              value={
+                markdownBlock && node.data.title === "Markdown" && editingTitle !== node.id
+                  ? ""
+                  : node.data.title
+              }
               readOnly={!editable}
-              onChange={(e) =>
+              onBlur={() => setEditingTitle(undefined)}
+              onChange={(e) => {
+                // Keep the prefix visible while typing a title like “Markdown 101”.
+                if (markdownBlock) setEditingTitle(node.id);
                 change({
                   ...node,
                   data: { ...node.data, title: e.target.value },
-                })
-              }
+                });
+              }}
             />
           </label>
+        )}
+        {markdownBlock && (
+          <MarkdownBlockSettings
+            key={node.id}
+            textStyle={node.data.textStyle}
+            disabled={!editable}
+            onChange={(textStyle) => {
+              if (editable) change({ ...node, data: { ...node.data, textStyle } });
+            }}
+          />
         )}
         {node.data.kind === "frame" && (
           <FrameSettings

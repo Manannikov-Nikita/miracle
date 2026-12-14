@@ -6,7 +6,9 @@ const chartStyles = readFileSync(
   "src/client/board/chart-kit/charts.css",
   "utf8",
 );
-const boardStyles = readFileSync("src/client/board/board.css", "utf8");
+const boardStyles =
+  readFileSync("src/client/board/board-base.css", "utf8") +
+  readFileSync("src/client/board/board.css", "utf8");
 import type { ChartSeriesItem } from "../src/client/board/model";
 import type { ChartSpec } from "../src/shared/types";
 

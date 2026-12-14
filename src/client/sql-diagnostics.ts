@@ -1,5 +1,5 @@
 import type { Engine, SqlFunctionCatalog } from "../shared/types";
-import { trinoAggregates } from "./sql-functions";
+import { standardAggregates } from "./sql-functions";
 import { isClickhouseAggregateFunction } from "./clickhouse-completion";
 import {
   tokenizeSqlContext,
@@ -83,7 +83,7 @@ const aggregate = (name: string, options: SqlValidationOptions) => {
   if (windowOnly.has(lower)) return false;
   return options.engine === "clickhouse"
     ? isClickhouseAggregateFunction(name, options.functions)
-    : trinoAggregates.has(lower) ||
+    : standardAggregates(options.engine).has(lower) ||
         Boolean(
           options.functions?.functions.some(
             (fn) => fn.name.toLowerCase() === lower && fn.isAggregate,

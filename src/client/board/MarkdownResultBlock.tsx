@@ -17,6 +17,7 @@ import { Chart, ChartSettings } from "./ResultView";
 import TableSettings from "./TableSettings";
 import { createTableSpec, snapshotTableSpec } from "./tableModel";
 import TableView from "./TableView";
+import "./board-base.css";
 import "./board.css";
 import "./markdown-result.css";
 

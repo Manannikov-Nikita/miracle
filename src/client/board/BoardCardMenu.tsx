@@ -11,13 +11,18 @@ import {
   SlidersHorizontal,
   Trash,
 } from "@phosphor-icons/react";
-import { hasBoardCardHeading, isBoardTableCard } from "../../shared/board-card-heading";
+import {
+  hasBoardCardHeading,
+  isBoardTableCard,
+} from "../../shared/board-card-heading";
 import type { BoardNodeData } from "../../shared/types";
 import type { BoardActions } from "./board-actions";
 import {
   BoardTableMenuCommands,
   BoardTableMenuContext,
   createTableMenuRegistry,
+  TableMenuItems,
+  type BoardColumnMenu,
 } from "./board-table-menu";
 
 const menuLabels = {
@@ -48,6 +53,7 @@ export default function BoardCardMenu({
   else if (table) labels = menuLabels.table;
   else if (hasBoardCardHeading(data)) labels = menuLabels.chart;
   const [tableMenu] = useState(createTableMenuRegistry);
+  const [columnMenu, setColumnMenu] = useState<BoardColumnMenu>();
   const trigger = useRef<HTMLElement>(null);
   const focusAfterClose = useRef<
     "properties" | "source" | "card" | "text" | "chat" | null
@@ -57,6 +63,7 @@ export default function BoardCardMenu({
       modal={false}
       onOpenChange={(open) => {
         if (open) focusAfterClose.current = null;
+        else setColumnMenu(undefined);
       }}
     >
       <BoardTableMenuContext.Provider value={table ? tableMenu : null}>
@@ -65,13 +72,25 @@ export default function BoardCardMenu({
           ref={trigger}
           data-board-card-menu={id}
           aria-haspopup="menu"
+          onContextMenu={(event) => {
+            const header =
+              table && editable && event.target instanceof Element
+                ? event.target.closest(".ag-header-cell[col-id]")
+                : null;
+            const columnId = header?.getAttribute("col-id");
+            setColumnMenu(
+              columnId ? tableMenu.getColumnMenu(columnId) : undefined,
+            );
+          }}
         >
           {children}
         </ContextMenu.Trigger>
       </BoardTableMenuContext.Provider>
       <ContextMenu.Portal>
         <ContextMenu.Content
-          aria-label={labels.actions}
+          aria-label={
+            columnMenu ? `Столбец «${columnMenu.name}»` : labels.actions
+          }
           className="dropdown-menu board-card-menu nodrag nopan nowheel"
           collisionPadding={8}
           onEscapeKeyDown={() => {
@@ -114,86 +133,104 @@ export default function BoardCardMenu({
           onKeyUp={(event) => event.stopPropagation()}
           onClick={(event) => event.stopPropagation()}
         >
-          {slideText && (
-            <ContextMenu.Item
-              disabled={!editable}
-              onSelect={() => {
-                focusAfterClose.current = "text";
-              }}
-            >
-              <PencilSimple size={16} aria-hidden="true" />
-              Редактировать текст
-            </ContextMenu.Item>
-          )}
-          <ContextMenu.Item
-            onSelect={() => {
-              focusAfterClose.current = "properties";
-              actions.inspect(id);
-            }}
-          >
-            <SlidersHorizontal size={16} aria-hidden="true" />
-            {labels.properties}
-          </ContextMenu.Item>
-          {actions.presentation && actions.discuss && (
-            <ContextMenu.Item
-              onSelect={() => {
-                focusAfterClose.current = "chat";
-              }}
-            >
-              <ChatCircle size={16} aria-hidden="true" />
-              Обсудить с агентом
-            </ContextMenu.Item>
-          )}
-          {actions.switchView &&
-            actions.editable &&
-            (table || data.view === "chart") && (
-              <ContextMenu.Item
-                disabled={!editable || actions.canSwitchView?.(data) === false}
-                onSelect={() => {
-                  focusAfterClose.current = "properties";
-                  actions.switchView?.(id, table ? "chart" : "table");
-                }}
-              >
-                {table ? (
-                  <ChartBar size={16} aria-hidden="true" />
-                ) : (
-                  <Table size={16} aria-hidden="true" />
-                )}
-                {table ? "Показать как график" : "Показать как таблицу"}
-              </ContextMenu.Item>
-            )}
-          {data.source && (
-            <ContextMenu.Item
-              onSelect={() => {
-                focusAfterClose.current = "source";
-                actions.openSource(id);
-              }}
-            >
-              <Code size={16} aria-hidden="true" />
-              Открыть исходный SQL
-            </ContextMenu.Item>
-          )}
-          {table && <BoardTableMenuCommands registry={tableMenu} />}
-          {actions.editable && (
+          {columnMenu ? (
             <>
-              <ContextMenu.Separator />
-              {actions.presentation && actions.duplicate && (
+              <ContextMenu.Label className="board-column-menu-name">
+                {columnMenu.name}
+              </ContextMenu.Label>
+              <TableMenuItems items={columnMenu.items} />
+              {columnMenu.hint && (
+                <div className="board-column-menu-hint">{columnMenu.hint}</div>
+              )}
+            </>
+          ) : (
+            <>
+              {slideText && (
                 <ContextMenu.Item
                   disabled={!editable}
-                  onSelect={() => actions.duplicate?.(id)}
+                  onSelect={() => {
+                    focusAfterClose.current = "text";
+                  }}
                 >
-                  <Copy size={16} aria-hidden="true" />
-                  Дублировать
+                  <PencilSimple size={16} aria-hidden="true" />
+                  Редактировать текст
                 </ContextMenu.Item>
               )}
               <ContextMenu.Item
-                className="board-menu-danger"
-                disabled={!editable || !(actions.canRemoveNode?.(id) ?? true)}
-                onSelect={() => actions.remove(id)}
+                onSelect={() => {
+                  focusAfterClose.current = "properties";
+                  actions.inspect(id);
+                }}
               >
-                <Trash size={16} aria-hidden="true" />
-                {frame ? "Удалить фрейм" : "Удалить блок"}
+                <SlidersHorizontal size={16} aria-hidden="true" />
+                {labels.properties}
               </ContextMenu.Item>
+              {actions.presentation && actions.discuss && (
+                <ContextMenu.Item
+                  onSelect={() => {
+                    focusAfterClose.current = "chat";
+                  }}
+                >
+                  <ChatCircle size={16} aria-hidden="true" />
+                  Обсудить с агентом
+                </ContextMenu.Item>
+              )}
+              {actions.switchView &&
+                actions.editable &&
+                (table || data.view === "chart") && (
+                  <ContextMenu.Item
+                    disabled={
+                      !editable || actions.canSwitchView?.(data) === false
+                    }
+                    onSelect={() => {
+                      focusAfterClose.current = "properties";
+                      actions.switchView?.(id, table ? "chart" : "table");
+                    }}
+                  >
+                    {table ? (
+                      <ChartBar size={16} aria-hidden="true" />
+                    ) : (
+                      <Table size={16} aria-hidden="true" />
+                    )}
+                    {table ? "Показать как график" : "Показать как таблицу"}
+                  </ContextMenu.Item>
+                )}
+              {data.source && (
+                <ContextMenu.Item
+                  onSelect={() => {
+                    focusAfterClose.current = "source";
+                    actions.openSource(id);
+                  }}
+                >
+                  <Code size={16} aria-hidden="true" />
+                  Открыть исходный SQL
+                </ContextMenu.Item>
+              )}
+              {table && <BoardTableMenuCommands registry={tableMenu} />}
+              {actions.editable && (
+                <>
+                  <ContextMenu.Separator />
+                  {actions.presentation && actions.duplicate && (
+                    <ContextMenu.Item
+                      disabled={!editable}
+                      onSelect={() => actions.duplicate?.(id)}
+                    >
+                      <Copy size={16} aria-hidden="true" />
+                      Дублировать
+                    </ContextMenu.Item>
+                  )}
+                  <ContextMenu.Item
+                    className="board-menu-danger"
+                    disabled={
+                      !editable || !(actions.canRemoveNode?.(id) ?? true)
+                    }
+                    onSelect={() => actions.remove(id)}
+                  >
+                    <Trash size={16} aria-hidden="true" />
+                    {frame ? "Удалить фрейм" : "Удалить блок"}
+                  </ContextMenu.Item>
+                </>
+              )}
             </>
           )}
         </ContextMenu.Content>

@@ -1,4 +1,13 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   ArrowElbowDownLeft,
@@ -67,8 +76,35 @@ const icons = {
   files: FileText,
 };
 
+// Measure the natural height inside the animated viewport. Observing the
+// viewport itself would restart the transition on every animation frame.
+function SearchViewport({ children, keepHeight = false }: { children: ReactNode; keepHeight?: boolean }) {
+  const content = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const node = content.current;
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const viewport = node.parentElement!;
+    let height = 0;
+    const observer = new ResizeObserver(([entry]) => {
+      // Retain the space for results while the user clears and retypes a query.
+      height = keepHeight ? Math.max(height, entry.contentRect.height) : entry.contentRect.height;
+      viewport.style.height = `${height}px`;
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [keepHeight]);
+  return (
+    <div className="workspace-search-viewport">
+      <div className="workspace-search-content" ref={content}>
+        {children}
+      </div>
+    </div>
+  );
+}
+
 export default function WorkspaceSearch({
   workspaceId,
+  inlineHost,
   open,
   onOpenChange,
   onOpenFile,
@@ -79,6 +115,7 @@ export default function WorkspaceSearch({
   onNavigate,
 }: {
   workspaceId: string;
+  inlineHost?: HTMLElement | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onOpenFile: (
@@ -102,6 +139,8 @@ export default function WorkspaceSearch({
   const canvas = useCanvasWorkspace();
   const id = useId();
   const anchor = launcher?.trigger;
+  const inline = Boolean(inlineHost && !launcher);
+  const visible = inline || open;
   const [position, setPosition] = useState<{ left: number; top: number; maxHeight: number }>();
   useLayoutEffect(() => {
     if (!open || !anchor) return;
@@ -125,6 +164,7 @@ export default function WorkspaceSearch({
   const pendingOpen = useRef<(() => void) | null>(null);
   const successfulClose = useRef(false);
   const [query, setQuery] = useState("");
+  const [inlineExpanded, setInlineExpanded] = useState(false);
   const [response, setResponse] = useState<SearchResponse | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -136,11 +176,11 @@ export default function WorkspaceSearch({
   const [submittedQuery, setSubmittedQuery] = useState("");
   const notebooks = useNotebookSearch(
     notebookContext,
-    open && submittedQuery === trimmed ? trimmed : "",
+    visible && submittedQuery === trimmed ? trimmed : "",
     retry,
   );
   const notebookItems = notebooks.items;
-  const groups = SEARCH_GROUPS.flatMap((type) => {
+  const matches = SEARCH_GROUPS.flatMap((type) => {
     const saved =
       response?.query === trimmed
         ? response.groups.find((group) => group.type === type)
@@ -156,28 +196,47 @@ export default function WorkspaceSearch({
     }
     return saved?.items.length ? [saved] : [];
   });
+  const hasQuery = Boolean(trimmed);
+  const searching =
+    visible && hasQuery && (submittedQuery !== trimmed || pending || notebooks.pending);
+  const incomplete = response?.incomplete || notebooks.incomplete;
+  const noMatches =
+    !searching && !error && !incomplete && response?.query === trimmed && !matches.length;
+  const awaitingMatches = searching && !matches.length && !error && !incomplete;
+  const connectionId = notebookContext?.connectionId;
+  // Keep the last list in place while typing, but never let it handle input.
+  const [previous, setPrevious] = useState<{
+    groups: typeof matches;
+    type: typeof activeType;
+    key: typeof activeKey;
+    connectionId: typeof connectionId;
+  }>();
+  const preview =
+    awaitingMatches && previous?.connectionId === connectionId
+      ? previous
+      : undefined;
+  const groups = preview?.groups ?? matches;
+  const displayedType = preview?.type ?? activeType;
   const recent = launcher && !trimmed ? launcher.recent : undefined;
-  const showResults = !recent || recent.length > 0;
-  const currentItems = recent
-    ? recent.length > 0
-    : (response?.query === trimmed && !pending) || Boolean(notebookItems.length);
+  const waiting = awaitingMatches && !preview;
+  const showResults = inline ? inlineExpanded : !recent || recent.length > 0;
+  const currentItems = recent ? recent.length > 0 : matches.length > 0;
+  const displayItems = currentItems || Boolean(preview);
   const tabs = [
     {
       type: "all" as const,
       label: "Все",
       total: groups.reduce((sum, group) => sum + group.total, 0),
     },
-    ...(currentItems
-      ? groups.map((group) => ({
-          type: group.type,
-          label: labels[group.type],
-          total: group.total,
-        }))
-      : []),
+    ...groups.map((group) => ({
+      type: group.type,
+      label: labels[group.type],
+      total: group.total,
+    })),
   ];
-  const showTabs = !recent && tabs.length > 1;
+  const showTabs = showResults && !recent && tabs.length > 1;
   const visibleGroups = groups.filter(
-    (group) => activeType === "all" || group.type === activeType,
+    (group) => displayedType === "all" || group.type === displayedType,
   );
   const items: (SearchResult | LauncherItem)[] = recent
     ? recent.map(closedDocumentPreview)
@@ -187,12 +246,12 @@ export default function WorkspaceSearch({
 
   const active = Math.max(
     0,
-    items.findIndex((item) => item.key === activeKey),
+    items.findIndex((item) => item.key === (preview?.key ?? activeKey)),
   );
   const setActive = (index: number) => setActiveKey(items[index]?.key);
 
   const changeType = (type: SearchGroupKey | "all", focusTab = false) => {
-    if (opening) return;
+    if (opening || preview) return;
     setActiveType(type);
     setActiveKey(undefined);
     if (results.current) results.current.scrollTop = 0;
@@ -236,12 +295,12 @@ export default function WorkspaceSearch({
       if (otherDialog) return;
       event.preventDefault();
       event.stopPropagation();
-      if (open) field.current?.focus();
+      if (visible) field.current?.focus();
       else onOpenChange(true);
     };
     window.addEventListener("keydown", shortcut, true);
     return () => window.removeEventListener("keydown", shortcut, true);
-  }, [open, onOpenChange, workspaceId]);
+  }, [visible, onOpenChange, workspaceId]);
 
   useEffect(() => {
     navigation.current?.abort();
@@ -259,7 +318,7 @@ export default function WorkspaceSearch({
     setError("");
     setActiveKey(undefined);
     setActiveType("all");
-    if (!open || !trimmed) {
+    if (!visible || !trimmed) {
       setPending(false);
       return;
     }
@@ -290,7 +349,11 @@ export default function WorkspaceSearch({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [open, trimmed, workspaceId, retry]);
+  }, [visible, trimmed, workspaceId, retry]);
+
+  useEffect(() => {
+    if (!searching) setPrevious(undefined);
+  }, [searching]);
 
   useEffect(() => {
     if (currentItems)
@@ -314,15 +377,54 @@ export default function WorkspaceSearch({
     onOpenChange(value);
   };
 
-  // The rail and shortcut can open the controlled dialog directly.
+  // The rail and agent can request search while the field is already on screen.
+  useLayoutEffect(() => {
+    if (inline && open) {
+      field.current?.focus();
+      onOpenChange(false);
+    }
+  }, [inline, open, onOpenChange]);
+
   useEffect(() => {
+    if (inline) return;
     if (open) {
       navigation.current?.abort();
       successfulClose.current = false;
-      setQuery("");
-      setOpening("");
     }
-  }, [open]);
+    // A selected canvas may still be mounting after the empty view disappears.
+    setQuery("");
+    setInlineExpanded(false);
+    setOpening("");
+  }, [inline, open]);
+
+  const editQuery = useCallback((value: string) => {
+    navigation.current?.abort();
+    pendingOpen.current = null;
+    setOpening("");
+    setQuery(value);
+  }, []);
+
+  const dismissInline = useCallback(() => {
+    setInlineExpanded(false);
+    editQuery("");
+  }, [editQuery]);
+
+  useEffect(() => {
+    if (!inline || !inlineHost || !inlineExpanded) return;
+    const dismissOutside = (event: Event) => {
+      if (inlineHost.isConnected && !inlineHost.contains(event.target as Node))
+        dismissInline();
+    };
+    document.addEventListener("pointerdown", dismissOutside, true);
+    return () => {
+      document.removeEventListener("pointerdown", dismissOutside, true);
+    };
+  }, [inline, inlineHost, inlineExpanded, dismissInline]);
+
+  function clearInline() {
+    editQuery("");
+    field.current?.focus();
+  }
 
   function runLauncherAction(action: () => void) {
     successfulClose.current = true;
@@ -348,6 +450,15 @@ export default function WorkspaceSearch({
       }
       if (controller.signal.aborted) return;
       onNavigate?.(append);
+      if (inline) {
+        // There is no dialog close/focus event to commit file navigation here.
+        const commit = pendingOpen.current;
+        pendingOpen.current = null;
+        setInlineExpanded(false);
+        setQuery("");
+        commit?.();
+        return;
+      }
       successfulClose.current = true;
       changeOpen(false);
     } catch (reason) {
@@ -425,6 +536,340 @@ export default function WorkspaceSearch({
     }
   }
 
+  const content = (
+    <>
+      <div className="workspace-search-input-row">
+        <MagnifyingGlass size={24} aria-hidden="true" />
+        <input
+          ref={field}
+          type="text"
+          role="combobox"
+          aria-label="Поиск по проекту"
+          aria-autocomplete="list"
+          aria-expanded={showResults}
+          aria-controls={showResults ? `${id}-results` : undefined}
+          aria-activedescendant={
+            showResults && currentItems && items[active]
+              ? `${id}-result-${active}`
+              : undefined
+          }
+          placeholder={launcher ? "Поиск по документам проекта" : "Поиск по проекту"}
+          maxLength={200}
+          autoComplete="off"
+          spellCheck={false}
+          value={query}
+          onChange={(event) => {
+            const value = event.target.value;
+            const next = value.trim();
+            if (inline && value) setInlineExpanded(true);
+            if ((matches.length || noMatches) && next && next !== trimmed) {
+              setPrevious({
+                groups: matches,
+                type: activeType,
+                key: activeKey,
+                connectionId,
+              });
+            }
+            editQuery(value);
+          }}
+          onKeyDown={(event) => {
+            if (
+              event.nativeEvent.isComposing ||
+              !currentItems ||
+              !items.length ||
+              opening
+            )
+              return;
+            if (
+              !launcher && (event.key === "ArrowLeft" || event.key === "ArrowRight") &&
+              !event.metaKey &&
+              !event.ctrlKey &&
+              !event.altKey &&
+              !event.shiftKey &&
+              tabs.length > 1
+            ) {
+              event.preventDefault();
+              stepType(event.key === "ArrowRight" ? 1 : -1);
+            } else if (
+              event.key === "ArrowDown" ||
+              event.key === "ArrowUp"
+            ) {
+              event.preventDefault();
+              setActive(
+                (active +
+                  (event.key === "ArrowDown" ? 1 : -1) +
+                  items.length) %
+                  items.length,
+              );
+            } else if (event.key === "Enter") {
+              event.preventDefault();
+              void select(items[active], event.altKey);
+            }
+          }}
+        />
+        {searching && submittedQuery === trimmed && (
+          <span className="workspace-search-progress" role="status">
+            <Spinner />
+          </span>
+        )}
+        {inline ? (
+          query ? (
+            <IconButton label="Очистить поиск" onClick={clearInline}>
+              <X size={18} />
+            </IconButton>
+          ) : inlineExpanded ? (
+            <kbd aria-hidden="true">Esc</kbd>
+          ) : (
+            <kbd aria-hidden="true">{/Mac/.test(navigator.platform) ? "⌘ K" : "Ctrl K"}</kbd>
+          )
+        ) : (
+          <Dialog.Close asChild>
+            <IconButton label="Закрыть поиск">
+              <X size={20} />
+            </IconButton>
+          </Dialog.Close>
+        )}
+      </div>
+      {launcher && (
+        <div className="workspace-launcher-actions" role="group" aria-label="Создать документ или открыть терминал">
+          <IconButton label="Открыть терминал" onClick={() => runLauncherAction(() => launcher.create("terminal"))}>
+            <TerminalWindow size={20} />
+            <span>Терминал</span>
+          </IconButton>
+          <IconButton label="Новый чат с агентом" onClick={() => runLauncherAction(() => launcher.create("chat"))}>
+            <Robot size={20} />
+            <span>Чат</span>
+          </IconButton>
+          {documentChoices.map(({ kind, action, label, Icon }) => (
+            <IconButton key={kind} label={action} onClick={() => runLauncherAction(() => launcher.create(kind))}>
+              <Icon size={20} />
+              <span>{kind === "presentation" ? "Слайды" : label}</span>
+            </IconButton>
+          ))}
+        </div>
+      )}
+      <div
+        hidden={!showTabs}
+        inert={Boolean(preview)}
+        className="workspace-search-tabs"
+        role="tablist"
+        aria-label="Типы документов"
+      >
+        {tabs.map((tab) => (
+          <button
+            key={tab.type}
+            type="button"
+            role="tab"
+            id={`${id}-tab-${tab.type}`}
+            aria-selected={displayedType === tab.type}
+            aria-controls={`${id}-panel`}
+            aria-disabled={Boolean(opening)}
+            tabIndex={activeType === tab.type ? 0 : -1}
+            onClick={() => changeType(tab.type)}
+            onKeyDown={(event) => {
+              if (
+                event.nativeEvent.isComposing ||
+                opening ||
+                event.metaKey ||
+                event.ctrlKey ||
+                event.altKey ||
+                event.shiftKey
+              )
+                return;
+              if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+                event.preventDefault();
+                stepType(event.key === "ArrowRight" ? 1 : -1, true);
+              } else if (event.key === "Home" || event.key === "End") {
+                event.preventDefault();
+                changeType(
+                  tabs[event.key === "Home" ? 0 : tabs.length - 1].type,
+                  true,
+                );
+              } else if (
+                event.key === "ArrowDown" ||
+                event.key === "ArrowUp"
+              ) {
+                event.preventDefault();
+                setActive(
+                  event.key === "ArrowDown"
+                    ? 0
+                    : Math.max(0, items.length - 1),
+                );
+                field.current?.focus();
+              }
+            }}
+          >
+            <span>{tab.label}</span>
+            {displayItems && (
+              <span className="workspace-search-tab-count">
+                {tab.total}
+              </span>
+            )}
+          </button>
+        ))}
+      </div>
+      <div
+        hidden={!showResults}
+        inert={Boolean(preview)}
+        className="workspace-search-panel"
+        role={showTabs ? "tabpanel" : undefined}
+        id={`${id}-panel`}
+        aria-labelledby={showTabs ? `${id}-tab-${displayedType}` : undefined}
+      >
+        {recent && showResults && (
+          <div className="workspace-launcher-recent">Недавно закрытые</div>
+        )}
+        <div
+          ref={results}
+          className="workspace-search-results"
+          id={`${id}-results`}
+          role="listbox"
+          aria-label={recent ? "Недавно закрытые" : "Результаты поиска"}
+          aria-busy={searching || Boolean(opening)}
+        >
+          {error && (
+            <div
+              className="workspace-search-message workspace-search-error"
+              role="alert"
+            >
+              <strong>{error}</strong>
+              <button
+                className="button small"
+                onClick={() => setRetry((value) => value + 1)}
+              >
+                Повторить поиск
+              </button>
+            </div>
+          )}
+          {(!trimmed || waiting) && !launcher && showResults && (
+            <div className="workspace-search-message" aria-hidden={inline && waiting}>
+              <p>Введите название, путь или фрагмент текста.</p>
+              <span>Доски, презентации, SQL, ноутбуки и файлы проекта</span>
+            </div>
+          )}
+          {notebooks.limited && (
+            <p className="workspace-search-warning" role="status">
+              Показаны первые 40 совпадений Jupyter. Уточните запрос.
+            </p>
+          )}
+          {notebooks.incomplete && (
+            <p className="workspace-search-warning" role="status">
+              Удалённые ноутбуки проверены частично. Если нужного совпадения
+              нет, откройте файл и повторите поиск.
+            </p>
+          )}
+          {response?.incomplete && (
+            <p className="workspace-search-warning" role="status">
+              Не все документы удалось проверить. Результаты могут быть
+              неполными.
+            </p>
+          )}
+          {(noMatches || preview?.groups.length === 0) && (
+            <div className="workspace-search-message" role="status">
+              <strong>Ничего не найдено</strong>
+              <p>Попробуйте другое название или фрагмент текста.</p>
+            </div>
+          )}
+          {displayItems &&
+            items.map((result, index) => {
+              const Icon = icons[result.group];
+              return (
+                <div
+                  key={result.key}
+                  id={`${id}-result-${index}`}
+                  role="option"
+                  aria-selected={active === index}
+                  aria-disabled={Boolean(opening)}
+                  className={`workspace-search-result${active === index ? " is-active" : ""}`}
+                  onMouseMove={() => {
+                    if (!opening) setActive(index);
+                  }}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={(event) => void select(result, event.altKey)}
+                >
+                  <Icon size={21} aria-hidden="true" />
+                  <div className="workspace-search-result-copy">
+                    <strong>{result.title}</strong>
+                    <span className="workspace-search-result-path">
+                      {result.subtitle}
+                    </span>
+                    {result.snippet && (
+                      <p>
+                        {result.snippet.text.slice(0, result.snippet.start)}
+                        <mark>
+                          {result.snippet.text.slice(
+                            result.snippet.start,
+                            result.snippet.end,
+                          )}
+                        </mark>
+                        {result.snippet.text.slice(result.snippet.end)}
+                      </p>
+                    )}
+                  </div>
+                  {opening === result.key ? (
+                    <Spinner />
+                  ) : (
+                    active === index && (
+                      <ArrowElbowDownLeft
+                        size={16}
+                        className="workspace-search-enter"
+                        aria-hidden="true"
+                      />
+                    )
+                  )}
+                </div>
+              );
+            })}
+          {!recent && displayItems &&
+            visibleGroups
+              .filter((group) => group.total > group.items.length)
+              .map((group) => (
+                <p key={group.type} className="workspace-search-limit">
+                  {labels[group.type]}: показано {group.items.length} из{" "}
+                  {group.total}. Уточните запрос.
+                </p>
+              ))}
+        </div>
+      </div>
+      <div className="workspace-search-footer" hidden={!!launcher || !showResults}>
+        <span>
+          {notebookContext
+            ? "Документы проекта и ноутбуки подключённого Jupyter"
+            : "Поиск по сохранённым документам"}
+        </span>
+        <span>
+          <kbd>← →</kbd> тип <kbd>↑ ↓</kbd> выбор <kbd>Enter</kbd> открыть{" "}
+          <kbd>Esc</kbd> закрыть
+        </span>
+      </div>
+    </>
+  );
+
+  if (inline && inlineHost) {
+    return createPortal(
+      <div
+        className="workspace-search-dialog workspace-search-inline"
+        tabIndex={-1}
+        data-expanded={inlineExpanded}
+        onBlur={(event) => {
+          if (inlineExpanded && inlineHost.isConnected && !inlineHost.contains(event.relatedTarget))
+            dismissInline();
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            event.stopPropagation();
+            dismissInline();
+            if (event.target instanceof HTMLElement) event.target.blur();
+          }
+        }}
+      >
+        <SearchViewport keepHeight={inlineExpanded}>{content}</SearchViewport>
+      </div>,
+      inlineHost,
+    );
+  }
+
   return (
     <Dialog.Root open={open} onOpenChange={changeOpen}>
       <Dialog.Portal>
@@ -452,300 +897,7 @@ export default function WorkspaceSearch({
           <Dialog.Title className="workspace-search-sr-only">
             Поиск по проекту
           </Dialog.Title>
-          <div className="workspace-search-input-row">
-            <MagnifyingGlass size={24} aria-hidden="true" />
-            <input
-              ref={field}
-              type="text"
-              role="combobox"
-              aria-label="Поиск по проекту"
-              aria-autocomplete="list"
-              aria-expanded={showResults}
-              aria-controls={showResults ? `${id}-results` : undefined}
-              aria-activedescendant={
-                currentItems && items[active]
-                  ? `${id}-result-${active}`
-                  : undefined
-              }
-              placeholder={launcher ? "Поиск по документам проекта" : "Поиск по проекту"}
-              maxLength={200}
-              autoComplete="off"
-              spellCheck={false}
-              value={query}
-              onChange={(event) => {
-                navigation.current?.abort();
-                setOpening("");
-                setQuery(event.target.value);
-              }}
-              onKeyDown={(event) => {
-                if (
-                  event.nativeEvent.isComposing ||
-                  !currentItems ||
-                  !items.length ||
-                  opening
-                )
-                  return;
-                if (
-                  !launcher && (event.key === "ArrowLeft" || event.key === "ArrowRight") &&
-                  !event.metaKey &&
-                  !event.ctrlKey &&
-                  !event.altKey &&
-                  !event.shiftKey &&
-                  tabs.length > 1
-                ) {
-                  event.preventDefault();
-                  stepType(event.key === "ArrowRight" ? 1 : -1);
-                } else if (
-                  event.key === "ArrowDown" ||
-                  event.key === "ArrowUp"
-                ) {
-                  event.preventDefault();
-                  setActive(
-                    (active +
-                      (event.key === "ArrowDown" ? 1 : -1) +
-                      items.length) %
-                      items.length,
-                  );
-                } else if (event.key === "Enter") {
-                  event.preventDefault();
-                  void select(items[active], event.altKey);
-                }
-              }}
-            />
-            {pending && <Spinner />}
-            <Dialog.Close asChild>
-              <IconButton label="Закрыть поиск">
-                <X size={20} />
-              </IconButton>
-            </Dialog.Close>
-          </div>
-          {launcher && (
-            <div className="workspace-launcher-actions" role="group" aria-label="Создать документ или открыть терминал">
-              <IconButton label="Открыть терминал" onClick={() => runLauncherAction(() => launcher.create("terminal"))}>
-                <TerminalWindow size={20} />
-                <span>Терминал</span>
-              </IconButton>
-              <IconButton label="Новый чат с агентом" onClick={() => runLauncherAction(() => launcher.create("chat"))}>
-                <Robot size={20} />
-                <span>Чат</span>
-              </IconButton>
-              {documentChoices.map(({ kind, action, label, Icon }) => (
-                <IconButton key={kind} label={action} onClick={() => runLauncherAction(() => launcher.create(kind))}>
-                  <Icon size={20} />
-                  <span>{kind === "presentation" ? "Слайды" : label}</span>
-                </IconButton>
-              ))}
-            </div>
-          )}
-          <div
-            hidden={!showTabs}
-            className="workspace-search-tabs"
-            role="tablist"
-            aria-label="Типы документов"
-          >
-            {tabs.map((tab) => (
-              <button
-                key={tab.type}
-                type="button"
-                role="tab"
-                id={`${id}-tab-${tab.type}`}
-                aria-selected={activeType === tab.type}
-                aria-controls={`${id}-panel`}
-                aria-disabled={Boolean(opening)}
-                tabIndex={activeType === tab.type ? 0 : -1}
-                onClick={() => changeType(tab.type)}
-                onKeyDown={(event) => {
-                  if (
-                    event.nativeEvent.isComposing ||
-                    opening ||
-                    event.metaKey ||
-                    event.ctrlKey ||
-                    event.altKey ||
-                    event.shiftKey
-                  )
-                    return;
-                  if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-                    event.preventDefault();
-                    stepType(event.key === "ArrowRight" ? 1 : -1, true);
-                  } else if (event.key === "Home" || event.key === "End") {
-                    event.preventDefault();
-                    changeType(
-                      tabs[event.key === "Home" ? 0 : tabs.length - 1].type,
-                      true,
-                    );
-                  } else if (
-                    event.key === "ArrowDown" ||
-                    event.key === "ArrowUp"
-                  ) {
-                    event.preventDefault();
-                    setActive(
-                      event.key === "ArrowDown"
-                        ? 0
-                        : Math.max(0, items.length - 1),
-                    );
-                    field.current?.focus();
-                  }
-                }}
-              >
-                <span>{tab.label}</span>
-                {currentItems && (
-                  <span className="workspace-search-tab-count">
-                    {tab.total}
-                  </span>
-                )}
-              </button>
-            ))}
-          </div>
-          <div
-            hidden={!showResults}
-            className="workspace-search-panel"
-            role={showTabs ? "tabpanel" : undefined}
-            id={`${id}-panel`}
-            aria-labelledby={showTabs ? `${id}-tab-${activeType}` : undefined}
-          >
-            {recent && showResults && (
-              <div className="workspace-launcher-recent">Недавно закрытые</div>
-            )}
-            <div
-              ref={results}
-              className="workspace-search-results"
-              id={`${id}-results`}
-              role="listbox"
-              aria-label={recent ? "Недавно закрытые" : "Результаты поиска"}
-              aria-busy={pending || Boolean(opening)}
-            >
-              {error && (
-                <div
-                  className="workspace-search-message workspace-search-error"
-                  role="alert"
-                >
-                  <strong>{error}</strong>
-                  <button
-                    className="button small"
-                    onClick={() => setRetry((value) => value + 1)}
-                  >
-                    Повторить поиск
-                  </button>
-                </div>
-              )}
-              {!trimmed && !launcher && (
-                <div className="workspace-search-message">
-                  <p>Введите название, путь или фрагмент текста.</p>
-                  <span>Доски, презентации, SQL, ноутбуки и файлы проекта</span>
-                </div>
-              )}
-              {trimmed && pending && (
-                <div className="workspace-search-message" role="status">
-                  <span>Ищем в сохранённых документах…</span>
-                </div>
-              )}
-              {notebooks.limited && (
-                <p className="workspace-search-warning" role="status">
-                  Показаны первые 40 совпадений Jupyter. Уточните запрос.
-                </p>
-              )}
-              {notebooks.incomplete && (
-                <p className="workspace-search-warning" role="status">
-                  Удалённые ноутбуки проверены частично. Если нужного совпадения
-                  нет, откройте файл и повторите поиск.
-                </p>
-              )}
-              {notebooks.pending && !pending && (
-                <p className="workspace-search-warning" role="status">
-                  Ищем в удалённых ноутбуках…
-                </p>
-              )}
-              {response?.incomplete && (
-                <p className="workspace-search-warning" role="status">
-                  Не все документы удалось проверить. Результаты могут быть
-                  неполными.
-                </p>
-              )}
-              {trimmed &&
-                !pending &&
-                !error &&
-                response &&
-                !items.length &&
-                !response.incomplete &&
-                !notebooks.pending &&
-                !notebooks.incomplete && (
-                  <div className="workspace-search-message" role="status">
-                    <strong>Ничего не найдено</strong>
-                    <p>Попробуйте другое название или фрагмент текста.</p>
-                  </div>
-                )}
-              {currentItems &&
-                items.map((result, index) => {
-                  const Icon = icons[result.group];
-                  return (
-                    <div
-                      key={result.key}
-                      id={`${id}-result-${index}`}
-                      role="option"
-                      aria-selected={active === index}
-                      aria-disabled={Boolean(opening)}
-                      className={`workspace-search-result${active === index ? " is-active" : ""}`}
-                      onMouseMove={() => {
-                        if (!opening) setActive(index);
-                      }}
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={(event) => void select(result, event.altKey)}
-                    >
-                      <Icon size={21} aria-hidden="true" />
-                      <div className="workspace-search-result-copy">
-                        <strong>{result.title}</strong>
-                        <span className="workspace-search-result-path">
-                          {result.subtitle}
-                        </span>
-                        {result.snippet && (
-                          <p>
-                            {result.snippet.text.slice(0, result.snippet.start)}
-                            <mark>
-                              {result.snippet.text.slice(
-                                result.snippet.start,
-                                result.snippet.end,
-                              )}
-                            </mark>
-                            {result.snippet.text.slice(result.snippet.end)}
-                          </p>
-                        )}
-                      </div>
-                      {opening === result.key ? (
-                        <Spinner />
-                      ) : (
-                        active === index && (
-                          <ArrowElbowDownLeft
-                            size={16}
-                            className="workspace-search-enter"
-                            aria-hidden="true"
-                          />
-                        )
-                      )}
-                    </div>
-                  );
-                })}
-              {!recent && currentItems &&
-                visibleGroups
-                  .filter((group) => group.total > group.items.length)
-                  .map((group) => (
-                    <p key={group.type} className="workspace-search-limit">
-                      {labels[group.type]}: показано {group.items.length} из{" "}
-                      {group.total}. Уточните запрос.
-                    </p>
-                  ))}
-            </div>
-          </div>
-          <div className="workspace-search-footer" hidden={!!launcher}>
-            <span>
-              {notebookContext
-                ? "Документы проекта и ноутбуки подключённого Jupyter"
-                : "Поиск по сохранённым документам"}
-            </span>
-            <span>
-              <kbd>← →</kbd> тип <kbd>↑ ↓</kbd> выбор <kbd>Enter</kbd> открыть{" "}
-              <kbd>Esc</kbd> закрыть
-            </span>
-          </div>
+          <SearchViewport>{content}</SearchViewport>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

@@ -29,7 +29,12 @@ import { ConnectionIcon, connectionTypeNames } from "./ConnectionIcon";
 import type { MetadataStore } from "../metadata-store";
 import SourceSchemaTree, { type ExplorerSourceView } from "./SourceSchemaTree";
 import SearchHighlight from "./SearchHighlight";
-import ProjectFileTree, { type ProjectDocumentOpener, type ProjectFileTreeView, type RemoteFileTreeRenderer } from "./ProjectFileTree";
+import { treeRows, type ExplorerFile } from "./project-tree-actions";
+import ProjectFileTree, {
+  type ProjectDocumentOpener,
+  type ProjectFileTreeView,
+  type RemoteFileTreeRenderer,
+} from "./ProjectFileTree";
 import { duckDBExportFolder } from "../../shared/query-exports";
 import { LOCAL_DUCKDB_ID } from "../../shared/local-duckdb";
 import type { ProjectTextFile } from "../../shared/project-files";
@@ -41,6 +46,7 @@ export type { ExplorerSourceView } from "./SourceSchemaTree";
 export type ExplorerKind = "sources" | "queries" | "history";
 export interface ProjectExplorerView extends ProjectFileTreeView {
   scrollTop: number;
+  search?: string;
 }
 export default function Explorer({
   kind,
@@ -57,6 +63,7 @@ export default function Explorer({
   onClose,
   workspaceId = "",
   fileView,
+  activeFile,
   onOpenFile,
   onOpenFileBeside,
   remoteFiles,
@@ -80,6 +87,7 @@ export default function Explorer({
   onClose?: () => void;
   workspaceId?: string;
   fileView?: ProjectExplorerView;
+  activeFile?: () => ExplorerFile | undefined;
   onOpenFile?: (file: ProjectTextFile, append?: boolean) => void;
   onOpenFileBeside?: (file: ProjectTextFile) => void;
   revealNotebookMount?: number;
@@ -91,15 +99,42 @@ export default function Explorer({
 }) {
   const [filters, setFilters] = useState<Record<ExplorerKind, string>>({
     sources: "",
-    queries: "",
+    queries: fileView?.search ?? "",
     history: "",
   });
   const filter = filters[kind];
   const [fullNames, setFullNames] = useState(false);
-  const setFilter = (value: string) =>
+  const setFilter = (value: string) => {
+    if (kind === "queries" && fileView) fileView.search = value;
     setFilters((current) => ({ ...current, [kind]: value }));
+  };
   const searchInput = useRef<HTMLInputElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const files = kind === "queries" && !!onOpenFile;
+  const pendingSearchKey = useRef<{
+    query: string;
+    key: string;
+    alt: boolean;
+  } | null>(null);
+  function navigateResults(key: string, alt: boolean) {
+    const body = bodyRef.current;
+    if (!body) return;
+    const rows = treeRows(body);
+    const row = key === "ArrowUp" ? rows.at(-1) : rows[0];
+    if (
+      body.querySelector('[role="tree"][aria-busy="true"]') ||
+      (!row && body.querySelector('[aria-busy="true"]'))
+    ) {
+      pendingSearchKey.current = { query: filter, key, alt };
+      return;
+    }
+    if (!row) return;
+    row.focus();
+    if (key === "Enter")
+      row.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, altKey: alt }),
+      );
+  }
   useLayoutEffect(() => {
     if (kind === "queries" && fileView && bodyRef.current)
       bodyRef.current.scrollTop = fileView.scrollTop;
@@ -185,8 +220,48 @@ export default function Explorer({
   }, [history, query, search, kind]);
   return (
     <aside
-      className={`explorer ${onClose ? "explorer-drawer" : ""}${kind === "sources" && fullNames ? " explorer-full-names" : ""}`}
+      className={`explorer ${onClose ? "explorer-drawer" : ""}${kind === "sources" && fullNames ? " explorer-full-names" : ""}${files ? " explorer-files" : ""}`}
       aria-label={title}
+      onKeyDown={(event) => {
+        if (!files || event.defaultPrevented || event.nativeEvent.isComposing)
+          return;
+        const target = event.target as HTMLElement;
+        if (
+          target !== searchInput.current &&
+          !target.closest(".project-file-tree")
+        )
+          return;
+        if (
+          target !== searchInput.current &&
+          target.closest("input,textarea,form")
+        )
+          return;
+        const mod = event.metaKey || event.ctrlKey;
+        if (
+          (mod &&
+            (event.code === "KeyF" || event.key.toLowerCase() === "f") &&
+            !event.shiftKey &&
+            !event.altKey) ||
+          (!mod && event.key === "/" && target !== searchInput.current)
+        ) {
+          event.preventDefault();
+          searchInput.current?.focus();
+          searchInput.current?.select();
+        } else if (target === searchInput.current && !mod && bodyRef.current) {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            if (filter) setFilter("");
+            else
+              bodyRef.current
+                .querySelector<HTMLElement>('[role="tree"]')
+                ?.focus();
+          } else if (["Enter", "ArrowDown", "ArrowUp"].includes(event.key)) {
+            event.preventDefault();
+            if (!event.repeat) navigateResults(event.key, event.altKey);
+          }
+        }
+      }}
     >
       <div className="explorer-toolbar">
         <div className="explorer-search">
@@ -195,8 +270,15 @@ export default function Explorer({
             ref={searchInput}
             aria-label={`Поиск: ${title}`}
             value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            placeholder="Поиск…"
+            maxLength={files ? 200 : undefined}
+            onBlur={() => {
+              pendingSearchKey.current = null;
+            }}
+            onChange={(e) => {
+              pendingSearchKey.current = null;
+              setFilter(e.target.value);
+            }}
+            placeholder={files ? "Поиск по имени или пути" : "Поиск…"}
           />
           {filter && (
             <IconButton
@@ -211,6 +293,7 @@ export default function Explorer({
           )}
         </div>
         <div className="explorer-actions">
+          {files && <span className="project-tree-title">Файлы</span>}
           {kind === "queries" && onOpenFile && (
             <div ref={setFileActionsTarget} className="project-tree-actions" />
           )}
@@ -318,6 +401,7 @@ export default function Explorer({
           <ProjectFileTree
             key={workspaceId}
             view={fileView}
+            activeFile={activeFile}
             exportFolder={duckDBExportFolder(connections)}
             workspaceId={workspaceId}
             filter={filter}
@@ -335,6 +419,15 @@ export default function Explorer({
             onDeleteFile={onDeleteFile}
             onNotify={onNotify}
             onClearFilter={() => setFilter("")}
+            onResultsReady={() => {
+              const pending = pendingSearchKey.current;
+              pendingSearchKey.current = null;
+              if (
+                pending?.query === filter &&
+                document.activeElement === searchInput.current
+              )
+                navigateResults(pending.key, pending.alt);
+            }}
             actionsTarget={fileActionsTarget}
           />
         )}

@@ -172,6 +172,11 @@
 .bk-category-tick[data-inspected] {
   opacity: 0;
 }
+.bk-cartesian .bk-category-tick[transform][data-inspected] {
+  opacity: 1;
+  fill: var(--bk-text);
+  font-weight: 650;
+}
 .bk-category-chip rect {
   fill: var(--bk-text);
 }

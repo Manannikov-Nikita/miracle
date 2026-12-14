@@ -10,6 +10,7 @@ import { tableSpecSchema } from "./table-schema.js";
 import { visualTableSpecSchema } from "./visual-table.js";
 import { DATE_ALIAS_PATTERN, dateRangeDates } from "./date-batch.js";
 import { customChartSchema } from "./custom-chart-schema.js";
+import { CHART_DATE_FORMATS } from "./chart-date.js";
 import {
   boardKind,
   PRESENTATION_GRID_LIMITS,
@@ -28,6 +29,8 @@ import {
   BOARD_CARD_SUBTITLE_LIMIT,
 } from "./board-card-heading.js";
 import {
+  CHART_LABEL_ANGLES,
+  CHART_LABEL_STEPS,
   CHART_METRIC_LIMIT,
   HISTOGRAM_BIN_LIMIT,
   CHART_SERIES_COLOR_KEY_LIMIT,
@@ -153,6 +156,9 @@ export const chartSpecSchema = z.object({
   legendAlign: z.enum(["start", "center", "end"]).optional(),
   showXAxis: z.boolean().optional(),
   showYAxis: z.boolean().optional(),
+  categoryDateFormat: z.enum(CHART_DATE_FORMATS).optional(),
+  xLabelAngle: z.literal(CHART_LABEL_ANGLES).optional(),
+  xLabelStep: z.literal(CHART_LABEL_STEPS).optional(),
   showGrid: z.boolean().optional(),
   showLabels: z.boolean().optional(),
   showTotals: z.boolean().optional(),
@@ -429,6 +435,7 @@ export const boardDocumentSchema = z
             targetHandle: edgeHandle.optional(),
             label: z.string().max(500).optional(),
             labelPosition: z.number().finite().min(0).max(1).optional(),
+            labelOffset: boardEdgePointSchema.optional(),
             appearance: boardEdgeAppearanceSchema.optional(),
           })
           .superRefine((edge, context) => {

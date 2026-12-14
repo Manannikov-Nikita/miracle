@@ -23,7 +23,8 @@ export function connectionValidationError(error: ZodError) {
   const field = String(first?.path[0] ?? "");
   const messages: Record<string, string> = {
     name: "Введите название подключения: от 1 до 200 символов.",
-    engine: "Выберите тип базы данных: ClickHouse или Trino.",
+    engine: "Выберите тип подключения ClickHouse, Trino или JDBC.",
+    jdbc: "Проверьте JAR-файлы и имя класса JDBC-драйвера.",
     url: "Проверьте адрес сервера: укажите полный URL с http:// или https://.",
     username:
       "Проверьте имя пользователя: оно должно быть строкой не длиннее 200 символов.",

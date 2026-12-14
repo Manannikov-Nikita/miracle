@@ -15,7 +15,7 @@ import { SqlTableHeader, type SqlTableHeaderOptions } from "./SqlTableHeader";
 import { registerBoardTableGrid } from "./table-content-size";
 import { observeTableColumnWidths } from "./board-table-column-sizing";
 import { tableHeaderHeight, tableRowHeight } from "./table-appearance";
-import { cellText, isNumericColumn } from "./model";
+import { isNumericColumn } from "./model";
 import { tableCellDisplay, tableSummaryDisplay } from "./table-cell-display";
 import { summaryNames, tableGridCellStyle } from "./tableModel";
 import "./sql-table.css";
@@ -52,7 +52,7 @@ export default function SnapshotTableGrid({
           headerName: name,
           headerComponent: SqlTableHeader,
           headerComponentParams: {
-            definition: { id: column.id, name },
+            definition: { id: column.id, name, width: options.width },
             align: spec.appearance?.headerAlign ?? options.align,
             editable,
             rename: (name) => callbacks.current.onRename?.(column.id, name) ?? false,
@@ -84,7 +84,6 @@ export default function SnapshotTableGrid({
               isNumericColumn(column),
               node.rowPinned ? undefined : range,
             ),
-          tooltipValueGetter: ({ value }) => cellText(value),
         };
       }),
     [data, spec.sort, spec.frozenColumns, spec.wrap, spec.appearance?.headerAlign, editable],

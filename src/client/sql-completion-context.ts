@@ -54,7 +54,15 @@ const unquote = (text: string) =>
 // This is a tolerant lexer for an unfinished editor buffer, not a SQL validator.
 // Token offsets let us keep expressions verbatim while ignoring structural
 // punctuation inside literals, comments and quoted names.
-function tokenize(sql: string, engine?: Engine) {
+function tokenize(
+  sql: string,
+  engine?: Engine,
+  options?: {
+    skipDisabled?: boolean;
+    onLineComment?: (offset: number) => void;
+    onBlockComment?: (start: number, end: number) => void;
+  },
+) {
   const tokens: Token[] = [];
   const clean = sql.split("");
   let depth = 0;
@@ -72,8 +80,15 @@ function tokenize(sql: string, engine?: Engine) {
       (engine === "clickhouse" && sql[i] === "#")
     ) {
       if (sql.startsWith("--", i) || sql[i] === "#") {
+        options?.onLineComment?.(start);
         while (i < sql.length && sql[i] !== "\n") i++;
         if (i === sql.length) inCode = false;
+      } else if (options?.skipDisabled && /^\/\* *sql-formatter-disable *\*\//.test(sql.slice(i))) {
+        // Match the dialect formatter's opaque region, only at a real comment.
+        // Completion must continue to see the SQL inside the region.
+        const enable = /\/\* *sql-formatter-enable *\*\//g;
+        enable.lastIndex = i;
+        i = enable.test(sql) ? enable.lastIndex : sql.length;
       } else {
         let nesting = 1;
         i += 2;
@@ -87,6 +102,7 @@ function tokenize(sql: string, engine?: Engine) {
           } else i++;
         }
         if (nesting) complete = false;
+        else options?.onBlockComment?.(start, i);
       }
       for (let j = start; j < i; j++) if (clean[j] !== "\n") clean[j] = " ";
       continue;
@@ -94,7 +110,7 @@ function tokenize(sql: string, engine?: Engine) {
     let kind: Token["kind"] = "symbol";
     const delimiter = sql[i];
     const heredoc =
-      (engine === "clickhouse" || engine === "duckdb") && delimiter === "$"
+      (engine === "clickhouse" || engine === "duckdb" || engine === "jdbc") && delimiter === "$"
         ? sql.slice(i).match(/^\$(?:[A-Za-z_][\w]*)?\$/)?.[0]
         : undefined;
     if (heredoc) {
@@ -397,7 +413,7 @@ export function sqlSelectAliasOffsets(
   sql: string,
   engine?: Engine,
 ): number[][] {
-  const { tokens } = tokenize(sql, engine);
+  const { tokens } = tokenize(sql, engine, { skipDisabled: true });
   return queryScopes(tokens, sql.length).map((scope) => {
     const end = clausesFor(tokens, scope)[1]?.start ?? scope.end;
     return listItems(

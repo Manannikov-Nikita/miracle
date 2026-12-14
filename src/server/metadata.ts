@@ -8,6 +8,7 @@ import type {
   MetadataSchema,
 } from "../shared/metadata.js";
 import type { SchemaTable } from "../shared/types.js";
+import { jdbcMetadata } from "./jdbc/bridge.js";
 import {
   engineMetadata,
   quoteIdentifier,
@@ -45,7 +46,7 @@ const invalidCursor = () =>
 function decodeCursor(
   value: string | undefined,
   scope: string,
-  kind: Kind,
+  kind: Kind | "jdbc",
 ): CursorKey | undefined {
   if (!value) return;
   try {
@@ -54,7 +55,7 @@ function decodeCursor(
     const decoded = z
       .object({
         scope: z.literal(scope),
-        after: kind === "columns" ? columnKey : identifier,
+        after: kind === "jdbc" ? z.string().regex(/^\d{1,9}$/) : kind === "columns" ? columnKey : identifier,
       })
       .strict()
       .parse(JSON.parse(buffer.toString("utf8")));
@@ -95,7 +96,7 @@ export async function readPage(
   const schema = query.schema;
   const table = query.table;
   const catalog =
-    c.engine === "trino" ? (query.catalog ?? c.catalog) : undefined;
+    c.engine === "trino" || c.engine === "jdbc" ? (query.catalog ?? c.catalog) : undefined;
   const scope = createHash("sha256")
     .update(
       JSON.stringify([
@@ -107,8 +108,25 @@ export async function readPage(
       ]),
     )
     .digest("hex");
-  const after = decodeCursor(query.cursor, scope, kind);
   const limit = query.limit ?? (kind === "columns" ? 1000 : 500);
+  if (c.engine === "jdbc") {
+    // DatabaseMetaData returns driver-ordered result sets, not SQL cursors.
+    const offset = Number(decodeCursor(query.cursor, scope, "jdbc") ?? 0);
+    const { rows } = await jdbcMetadata(c, kind, {
+      catalog, schema, table, offset, limit: limit + 1,
+    }, signal);
+    const next = () => String(offset + limit);
+    if (kind === "schemas")
+      return page(rows.map(([name]) => ({ schema: String(name) })), limit, scope, next);
+    if (kind === "tables")
+      return page(rows.map(([name]) => ({ schema: schema!, name: String(name) })), limit, scope, next);
+    const columns: MetadataColumn[] = rows.map(([table, name, type, ordinal], i) => ({
+      table: String(table), name: String(name), type: String(type ?? ""),
+      position: Number(ordinal) > 0 ? Number(ordinal) : offset + i + 1,
+    }));
+    return page(columns, limit, scope, next);
+  }
+  const after = decodeCursor(query.cursor, scope, kind);
   const literal = (value: string) => quoteLiteral(value, c.engine);
   const info = `${catalog ? quoteIdentifier(catalog) + "." : ""}information_schema`;
   const ch = c.engine === "clickhouse";

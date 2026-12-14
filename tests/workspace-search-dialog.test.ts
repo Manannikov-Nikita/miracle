@@ -66,14 +66,17 @@ const groupedResponse = (query: string): SearchResponse => ({
   ],
   incomplete: false,
 });
-function Harness() {
+function Harness({ inline = false }: { inline?: boolean }) {
   const [open, setOpen] = useState(false);
+  const [inlineHost, setInlineHost] = useState<HTMLDivElement | null>(null);
   return createElement(
     "div",
     null,
     createElement("button", { onClick: () => setOpen(true) }, "Открыть поиск"),
+    inline && createElement("div", { ref: setInlineHost }),
     createElement(WorkspaceSearch, {
       workspaceId: "test",
+      inlineHost,
       open,
       onOpenChange: setOpen,
       onOpenFile,
@@ -135,6 +138,55 @@ async function key(key: string, altKey = false) {
 async function tick(ms = 250) {
   await act(async () => vi.advanceTimersByTimeAsync(ms));
 }
+async function focusInlineSearch() {
+  await act(async () => root.render(createElement(Harness, { inline: true })));
+  await open();
+  expect(document.activeElement).toBe(input());
+  return input().closest<HTMLElement>(".workspace-search-inline")!;
+}
+it("keeps inline search expanded when correcting a keyboard layout or clearing the field", async () => {
+  const search = await focusInlineSearch();
+  expect(search.dataset.expanded).toBe("false");
+  await type("кум");
+  expect(search.dataset.expanded).toBe("true");
+  await type("");
+  expect(search.dataset.expanded).toBe("true");
+  await tick();
+  expect(mocks.api).not.toHaveBeenCalled();
+
+  await type("rev");
+  await tick();
+  expect(options()).toHaveLength(1);
+  await act(async () => tab("SQL").focus());
+  expect(search.dataset.expanded).toBe("true");
+  const clear = search.querySelector<HTMLButtonElement>('[aria-label="Очистить поиск"]')!;
+  await act(async () => clear.click());
+  expect(input().value).toBe("");
+  expect(document.activeElement).toBe(input());
+  expect(search.dataset.expanded).toBe("true");
+  expect(options()).toHaveLength(0);
+  await key("Enter");
+  expect(mocks.api).toHaveBeenCalledTimes(1);
+  await key("Escape");
+  expect(search.dataset.expanded).toBe("false");
+  expect(document.activeElement).not.toBe(input());
+});
+it.each(["pointer", "focus"])("collapses inline search on outside %s", async (gesture) => {
+  const search = await focusInlineSearch();
+  await type("rev");
+  if (gesture === "pointer") {
+    await type("");
+    await act(async () => {
+      document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    });
+  } else {
+    await act(async () => host.querySelector("button")!.focus());
+  }
+  expect(search.dataset.expanded).toBe("false");
+  expect(input().value).toBe("");
+  await tick();
+  expect(mocks.api).not.toHaveBeenCalled();
+});
 it("focuses the search field, debounces typing, and shows highlighted results with type tabs", async () => {
   await open();
   expect(document.activeElement).toBe(input());

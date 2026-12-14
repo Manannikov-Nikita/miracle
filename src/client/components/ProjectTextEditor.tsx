@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { deferredDocument } from "./DeferredContent";
 import { DeferredEditor as Editor, loadedMonaco } from "./DeferredEditor";
 import type * as Monaco from "monaco-editor/editor/editor.api.js";
 import { FloppyDisk } from "@phosphor-icons/react";
+import PythonSqlFormat, { type PythonSqlOptions } from "./PythonSqlFormat";
 import { ensureFileLanguage } from "../file-highlighting";
 import {
   editorModelPath,
@@ -11,6 +12,7 @@ import {
 } from "../project-file-drafts";
 import { IconButton, Spinner } from "./UI";
 import type { MarkdownEditorSnapshot } from "../board/MarkdownEditor";
+import type { MarkdownFileLinks } from "../wiki-files";
 import { MAX_PROJECT_FILE_BYTES } from "../../shared/project-files";
 import "./project-text-editor.css";
 import {
@@ -31,11 +33,13 @@ export default function ProjectTextEditor({
   modelPath = editorModelPath(workspaceId, file.id),
   saving,
   readOnly = false,
+  sqlFormatting,
   onChange,
   onSave,
   revealRequest,
   onRevealComplete,
   markdownSnapshots,
+  wikiLinks,
   onInsertionCaret,
   resultReveal,
   onResultRevealed,
@@ -45,11 +49,13 @@ export default function ProjectTextEditor({
   modelPath?: string;
   saving: boolean;
   readOnly?: boolean;
+  sqlFormatting?: PythonSqlOptions;
   onChange: (value: string) => void;
   onSave: () => void;
   revealRequest?: TextSearchRevealRequest;
   onRevealComplete?: (requestId: string, found: boolean) => void;
   markdownSnapshots?: Map<string, MarkdownEditorSnapshot>;
+  wikiLinks?: MarkdownFileLinks;
   onInsertionCaret?: (position: number) => void;
   resultReveal?: {position: number};
   onResultRevealed?: () => void;
@@ -59,12 +65,15 @@ export default function ProjectTextEditor({
     file.deleted ? null : { kind: "file", id: file.path },
   );
   const applyingDraft = useRef(false);
-  const locked = () =>
-    readOnly ||
-    Boolean(
-      !file.deleted &&
-      findAgentWork(currentAgentWork(project), { kind: "file", id: file.path }),
-    );
+  const locked = useCallback(
+    () =>
+      readOnly ||
+      Boolean(
+        !file.deleted &&
+        findAgentWork(currentAgentWork(project), { kind: "file", id: file.path }),
+      ),
+    [readOnly, file.deleted, file.path, project],
+  );
   const change = (value: string) => {
     if (!applyingDraft.current && !locked()) onChange(value);
   };
@@ -174,6 +183,15 @@ export default function ProjectTextEditor({
           </span>
         </div>
         <AgentWorkIndicator work={work} />
+        {language === "python" && sqlFormatting && (
+          <PythonSqlFormat
+            editor={editor}
+            modelPath={modelPath}
+            options={sqlFormatting}
+            readOnly={readOnly || Boolean(work)}
+            locked={locked}
+          />
+        )}
         <IconButton
           label="Сохранить файл (⌘S / Ctrl+S)"
           disabled={file.deleted || saving || Boolean(work)}
@@ -190,6 +208,7 @@ export default function ProjectTextEditor({
             <MarkdownEditor
               key={`${workspaceId}:${file.id}`}
               value={file.content}
+              wikiLinks={wikiLinks}
               onChange={change}
               readOnly={readOnly || Boolean(work)}
               ariaLabel={`Редактор файла ${file.path}`}

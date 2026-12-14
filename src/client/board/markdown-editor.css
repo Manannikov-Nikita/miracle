@@ -93,6 +93,14 @@
   text-underline-offset: 3px;
   cursor: text;
 }
+.board-markdown-editor .md-wiki-source {
+  text-decoration-style: dotted;
+}
+.board-markdown-editor .md-wiki-link:is(:hover, :focus-visible) {
+  background-color: color-mix(in srgb, currentColor 12%, transparent);
+  border-radius: 3px;
+}
+.board-markdown-editor .md-wiki-link,
 .board-markdown-editor.is-readonly .md-preview-link {
   cursor: pointer;
 }

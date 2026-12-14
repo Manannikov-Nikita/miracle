@@ -4,6 +4,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { ProjectStore, problem } from "./project-store.js";
 import {
+  copyProjectFile,
   createProjectFile,
   createProjectDirectory,
   deleteProjectEntry,
@@ -37,11 +38,12 @@ export function registerProjectRoutes(
   });
   app.get("/api/project/files", async (req) => {
     need(req);
-    const { q } = z
-      .object({ q: z.string().max(200).default("") })
+    const { q, explorer } = z
+      .object({ q: z.string().max(200).default(""), explorer: z.literal("1").optional() })
       .parse(req.query);
-    const result = await searchProjectFiles(store.context, q);
-    return store.documents?.search(result, q) ?? result;
+    const result = await searchProjectFiles(store.context, q, { explorer: !!explorer });
+    const matches = store.documents?.search(result, q) ?? result;
+    return result.folders ? { ...matches, folders: result.folders } : matches;
   });
   app.get("/api/project/tree", async (req) => {
     need(req);
@@ -59,6 +61,11 @@ export function registerProjectRoutes(
       .object({ path: z.string().min(1).max(4096) })
       .parse(req.query);
     return { document: store.documents?.lookup(path) ?? null };
+  });
+  app.get("/api/project/document-path", async (req) => {
+    need(req);
+    const { id } = z.object({ id: z.uuid() }).parse(req.query);
+    return { path: store.documents?.documentPath(id) ?? null };
   });
   app.post("/api/project/document/open", async (req) => {
     need(req);
@@ -101,6 +108,30 @@ export function registerProjectRoutes(
     reply.code(201);
     return file;
   });
+  app.post("/api/project/file/copy", async (req, reply) => {
+    need(req);
+    assertProjectGitIdle(store.context);
+    const input = z
+      .object({
+        path: z.string().min(1).max(4096),
+        directory: z.string().max(4096),
+        name: z.string().min(1).max(255),
+      })
+      .parse(req.body);
+    const copy = store.atomic(() =>
+      copyProjectFile(store.context, input, (source, path) => {
+        store.work.checkProjectFileEntries([source.path, path], false);
+        const document = store.documents?.lookup(source.path);
+        if (document?.kind === "query")
+          store.work.check([{ kind: "query", id: document.id }]);
+        if (store.documents?.lookup(path))
+          throw problem(409, "Имя занято документом проекта", "FILE_ALREADY_EXISTS");
+        syncMarkdownResultRefs(store.db, path, source.content);
+      }),
+    );
+    reply.code(201);
+    return copy;
+  });
   app.post("/api/project/directory", async (req, reply) => {
     need(req);
     assertProjectGitIdle(store.context);
@@ -137,7 +168,10 @@ export function registerProjectRoutes(
     need(req);
     assertProjectGitIdle(store.context);
     const input = z
-      .object({ path: z.string().min(1).max(4096) })
+      .object({
+        path: z.string().min(1).max(4096),
+        expectedKind: z.enum(["file", "directory"]).optional(),
+      })
       .parse(req.query);
     const removed = store.atomic(() =>
       deleteProjectEntry(store.context, input, (path, descendants) => {

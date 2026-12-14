@@ -23,7 +23,85 @@
   color: inherit;
   cursor: pointer;
 }
-.engine-picker {
+.engine-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.connection-create-dialog .connection-form {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  gap: 0;
+}
+.connection-create-dialog .connection-form-fields {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding: var(--modal-padding);
+}
+.connection-create-dialog .connection-form-fields > * {
+  flex-shrink: 0;
+}
+.connection-create-dialog .connection-form-footer {
+  position: static;
+  margin: 0;
+  padding: 16px var(--modal-padding);
+  border-top: 1px solid var(--border);
+}
+.connection-create-dialog .connection-form-footer > :is(.error-box, .connection-test-status) {
+  max-height: 24dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.connection-create-dialog .connection-form .connection-form-actions {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+@media (max-width: 720px) {
+  .engine-picker .engine-option {
+    flex-direction: column;
+    gap: 5px;
+    padding-inline: 4px;
+  }
+  .connection-create-dialog .form-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.jdbc-driver {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.jdbc-files {
+  display: flex;
   flex-wrap: wrap;
-  margin-bottom: 14px;
+  gap: 6px;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.jdbc-files li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 9px;
+  max-width: 100%;
+  background: var(--control-bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 12px;
+}
+.jdbc-files li > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.jdbc-files .icon-button {
+  height: 24px;
+  width: 24px;
 }

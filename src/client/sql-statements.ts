@@ -74,8 +74,8 @@ export function sqlStatementAt(
       }
       continue;
     }
-    if (engine === "clickhouse" && c === "$") {
-      // Match the server's ClickHouse heredoc delimiter grammar.
+    if ((engine === "clickhouse" || engine === "jdbc") && c === "$") {
+      // Match server-side dollar-quoted strings, including PostgreSQL via JDBC.
       const tag = sql.slice(i).match(/^\$(?:[A-Za-z_][\w]*)?\$/)?.[0];
       if (tag) {
         const end = sql.indexOf(tag, i + tag.length);

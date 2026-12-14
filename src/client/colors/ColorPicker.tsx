@@ -38,6 +38,11 @@ export type ColorPickerProps = {
   compact?: boolean;
   className?: string;
   addTrigger?: boolean;
+  defaultOption?: {
+    label: string;
+    selected: boolean;
+    onSelect: () => void;
+  };
   paletteId?: string;
   beside?: RefObject<HTMLElement | null>;
   confirmation?: {
@@ -57,6 +62,7 @@ export default function ColorPicker({
   compact = false,
   className = "",
   addTrigger = false,
+  defaultOption,
   paletteId,
   beside,
   confirmation,
@@ -72,6 +78,9 @@ export default function ColorPicker({
   const [eyeError, setEyeError] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
   const [fieldsValid, setFieldsValid] = useState(true);
+  // With explicit confirmation the parent retains the theme color until Apply.
+  const [pickedCustom, setPickedCustom] = useState(false);
+  const defaultSelected = defaultOption?.selected && !(confirmation && pickedCustom);
   const trigger = useRef<HTMLButtonElement>(null);
   const [panel, setPanel] = useState<HTMLDivElement | null>(null);
   const eyeAbort = useRef<AbortController | null>(null);
@@ -165,8 +174,15 @@ export default function ColorPicker({
   const changeHsv = (next: HSV) => {
     if (disabled) return false;
     const hex = rgbToHex(hsvToRgb(next));
-    if (!confirmation && value !== hex && onChange(hex) === false) return false;
+    // The initial custom color can also be the first explicit choice.
+    if (
+      !confirmation &&
+      (defaultOption?.selected || value !== hex) &&
+      onChange(hex) === false
+    )
+      return false;
     setHsv(next);
+    if (confirmation && defaultOption) setPickedCustom(true);
     setTransparent(false);
     lastEmitted.current = hex;
     return true;
@@ -209,6 +225,7 @@ export default function ColorPicker({
         if (next) {
           setExpanded(false);
           if (confirmation) {
+            setPickedCustom(false);
             setHsv(rgbToHsv(hexToRgb(value) ?? { r: 255, g: 255, b: 255 }));
             setTransparent(value === "transparent" && allowTransparent);
             setFieldsValid(true);
@@ -225,7 +242,8 @@ export default function ColorPicker({
           ref={trigger}
           className={`miracle-color-trigger nokey nodrag ${compact ? "is-compact" : ""} ${addTrigger ? "is-add" : ""} ${className}`}
           aria-label={label}
-          title={label}
+          aria-description={compact && defaultOption?.selected ? defaultOption.label : undefined}
+          title={compact && defaultOption?.selected ? `${label} · ${defaultOption.label}` : label}
           disabled={disabled}
           onPointerDown={(event) => event.stopPropagation()}
           onClick={(event) => event.stopPropagation()}
@@ -235,6 +253,11 @@ export default function ColorPicker({
         >
           {addTrigger ? (
             <Plus size={16} aria-hidden="true" />
+          ) : defaultOption?.selected && !compact ? (
+            <>
+              {defaultOption.label}
+              <CaretDown size={14} aria-hidden="true" />
+            </>
           ) : (
             <>
               <span
@@ -291,8 +314,22 @@ export default function ColorPicker({
               </button>
             </Dialog.Close>
           </div>
+          {defaultOption && (
+            <button
+              type="button"
+              className="miracle-color-no-fill"
+              aria-pressed={defaultSelected}
+              onClick={() => {
+                if (!defaultOption.selected) defaultOption.onSelect();
+                setOpen(false);
+              }}
+            >
+              {defaultOption.label}
+              {defaultSelected && <Check size={14} aria-hidden="true" />}
+            </button>
+          )}
           <ColorSwatches
-            current={transparent ? null : color}
+            current={transparent || defaultSelected ? null : color}
             select={choose}
             saved={palette.colors}
             paletteId={paletteId}
@@ -305,6 +342,7 @@ export default function ColorPicker({
               aria-pressed={transparent}
               onClick={() => {
                 if (confirmation || onChange("transparent") !== false) {
+                  if (confirmation && defaultOption) setPickedCustom(true);
                   setTransparent(true);
                   lastEmitted.current = "transparent";
                 }
@@ -448,7 +486,7 @@ export default function ColorPicker({
                 className="button primary small"
                 disabled={!fieldsValid || picking}
                 onClick={() => {
-                  if (onChange(transparent ? "transparent" : color) !== false)
+                  if (defaultSelected || onChange(transparent ? "transparent" : color) !== false)
                     setOpen(false);
                 }}
               >

@@ -50,6 +50,7 @@ describe("arrow endpoint validation", () => {
       labelPosition: 0,
     },
     { ...free, labelPosition: 1 },
+    { ...attached, labelOffset: { x: -1_000_000, y: 1_000_000 } },
   ])("round-trips attached, free and mixed endpoints: %j", (edge) => {
     const input = document([edge]);
     expect(boardDocumentSchema.parse(input)).toEqual(input);
@@ -85,6 +86,14 @@ describe("arrow endpoint validation", () => {
     { ...free, labelPosition: Number.POSITIVE_INFINITY },
     { ...free, labelPosition: null },
     { ...free, labelPosition: "0.5" },
+    { ...free, labelOffset: null },
+    { ...free, labelOffset: { x: 1 } },
+    { ...free, labelOffset: { x: 0, y: "12" } },
+    { ...free, labelOffset: { x: Number.NaN, y: 0 } },
+    { ...free, labelOffset: { x: 0, y: Number.POSITIVE_INFINITY } },
+    { ...free, labelOffset: { x: -1_000_001, y: 0 } },
+    { ...free, labelOffset: { x: 0, y: 1_000_001 } },
+    { ...free, labelOffset: { x: 0, y: 0, z: 1 } },
   ])("rejects an invalid arrow endpoint or label position: %j", (edge) => {
     expect(boardDocumentSchema.safeParse(document([edge])).success).toBe(false);
   });
@@ -155,12 +164,52 @@ describe("free arrow persistence and operations", () => {
       sourcePoint: { x: 50, y: 70 },
       targetPoint: { x: 750, y: 250 },
       labelPosition: 0.2,
+      labelOffset: { x: 15.5, y: -34.25 },
+      appearance: { ...free.appearance, color: "#37bD90" },
     };
     const saved = operations.updateBoard(created.id, {
       baseRevision: created.revision,
       document: document([moved]),
     });
     expect(operations.board(saved.id).document.edges).toEqual([moved]);
+  });
+
+  it("moves a slide caption and resets only its offset without changing the path or its anchor", () => {
+    const created = operations.createBoard({
+      name: "Arrows",
+      kind: "presentation",
+    });
+    const edge = {
+      ...free,
+      slideId: created.document.slides![0].id,
+      appearance: { path: "bezier" },
+      bend: { x: 60, y: 30 },
+    };
+    const offsetEdge = { ...edge, labelOffset: { x: 10, y: 20 } };
+    const added = operations.patchBoard(created.id, {
+      baseRevision: created.revision,
+      mutationId: randomUUID(),
+      operations: [{ type: "add_edge", edge: offsetEdge }],
+    });
+    expect(operations.board(added.id).document.edges).toEqual([offsetEdge]);
+    const move = (
+      baseRevision: number,
+      labelOffset: { x: number; y: number } | null,
+    ) =>
+      operations.patchBoard(created.id, {
+        baseRevision,
+        mutationId: randomUUID(),
+        operations: [
+          { type: "update_edge", id: edge.id, patch: { labelOffset } },
+        ],
+      });
+    const labelOffset = { x: -25.5, y: 48 };
+    const moved = move(added.revision, labelOffset);
+    expect(operations.board(moved.id).document.edges).toEqual([
+      { ...edge, labelOffset },
+    ]);
+    const reset = move(moved.revision, null);
+    expect(operations.board(reset.id).document.edges).toStrictEqual([edge]);
   });
 
   it("supports free arrows through add_edge", () => {
@@ -242,6 +291,7 @@ describe("free arrow persistence and operations", () => {
     { target: "missing" },
     { source: null, sourcePoint: { x: 1_000_001, y: 0 } },
     { labelPosition: 1.1 },
+    { labelOffset: { x: 0, y: 1_000_001 } },
     { unsupported: true },
   ])(
     "rejects the entire batch when an endpoint patch is invalid: %j",

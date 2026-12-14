@@ -25,7 +25,7 @@ import { BrowserExecutions, type BrowserCellRequest } from "./jupyter-browser-ex
 import { runBrowserNotebookCell } from "./jupyter-agent.js";
 import { recordGuardedNotebookSave } from "./jupyter-cell-revisions.js";
 import { NotebookExecution } from "./agents/notebook-execution.js";
-import { searchRemoteNotebooks } from "./jupyter-search.js";
+import { searchRemoteNotebooks, type JupyterSearchMode } from "./jupyter-search.js";
 
 const specs = z.object({
   kernelspecs: z.record(
@@ -195,6 +195,7 @@ interface Connection {
   profileScope?: string;
   search?: AbortController;
   mentionSearch?: AbortController;
+  fileSearch?: AbortController;
   receipts: Map<string, MutationReceipt>;
   host: string;
   transport: "direct" | "ssh";
@@ -351,6 +352,7 @@ export class JupyterService {
     this.store?.work.releaseNotebookConnection(id);
     item.search?.abort();
     item.mentionSearch?.abort();
+    item.fileSearch?.abort();
     for (const kernel of item.kernels.values()) cancelEditorRequests(kernel);
     try {
       await Promise.allSettled(item.starting);
@@ -561,10 +563,10 @@ export class JupyterService {
     path: string,
     excludePath: string | undefined,
     signal: AbortSignal,
-    namesOnly = false,
+    mode: JupyterSearchMode = "content",
   ) {
     const item = this.connection(connectionId);
-    const channel = namesOnly ? "mentionSearch" : "search";
+    const channel = mode === "files" ? "fileSearch" : mode === "names" ? "mentionSearch" : "search";
     item[channel]?.abort();
     const search = new AbortController();
     item[channel] = search;
@@ -577,7 +579,7 @@ export class JupyterService {
         path,
         excludePath,
         AbortSignal.any([search.signal, signal]),
-        namesOnly,
+        mode,
       );
     } finally {
       if (item[channel] === search) item[channel] = undefined;

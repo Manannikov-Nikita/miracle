@@ -162,7 +162,7 @@ it("migrates an existing version 7 workspace without altering its boards", async
     [{ schemaVersion: 1, nodes: [], edges: [] }],
   );
   app.miracle.db.sqlite.exec(
-    "DROP TABLE markdown_result_refs; DROP TABLE connection_metadata_pages; DROP TABLE project_documents; DROP TABLE IF EXISTS board_images; PRAGMA user_version=7;",
+    "ALTER TABLE connections DROP COLUMN jdbc_options_encrypted; DROP TABLE markdown_result_refs; DROP TABLE connection_metadata_pages; DROP TABLE project_documents; DROP TABLE IF EXISTS board_images; PRAGMA user_version=7;",
   );
   await app.close();
   const migrated = await open(join(root, "data"));

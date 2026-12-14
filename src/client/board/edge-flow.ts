@@ -103,6 +103,8 @@ export function edgeGeometryKey(edge: BoardEdge) {
     edge.targetPoint?.x ?? null,
     edge.targetPoint?.y ?? null,
     edge.labelPosition ?? 0.5,
+    edge.labelOffset?.x ?? 0,
+    edge.labelOffset?.y ?? 0,
     edge.bend?.x ?? null,
     edge.bend?.y ?? null,
     edge.appearance?.path ?? "smoothstep",

@@ -11,26 +11,50 @@ import { CaretRight, Check } from "@phosphor-icons/react";
 
 export type BoardTableMenuItem = {
   label: string;
+  icon?: typeof Check;
+  danger?: boolean;
   disabled?: boolean;
   checked?: boolean;
   onSelect?: () => void;
   children?: BoardTableMenuItem[];
 };
+export type BoardColumnMenu = {
+  name: string;
+  items: BoardTableMenuItem[];
+  hint?: string;
+};
+type ColumnMenuProvider = (columnId: string) => BoardColumnMenu | undefined;
 
 // The result view and its grid own separate commands. Only an open menu needs
 // to rerender when a row selection, a clipboard operation or an undo stack changes.
 export function createTableMenuRegistry() {
-  const groups = new Map<string, BoardTableMenuItem[]>();
+  const groups = new Map<
+    string,
+    {
+      commands: BoardTableMenuItem[];
+      columnMenu?: ColumnMenuProvider;
+    }
+  >();
   const listeners = new Set<() => void>();
   let items: BoardTableMenuItem[] = [];
   function publish() {
-    items = Array.from(groups.values()).flat();
+    items = Array.from(groups.values()).flatMap((group) => group.commands);
     listeners.forEach((listener) => listener());
   }
   return {
-    set(id: string, commands: BoardTableMenuItem[]) {
-      groups.set(id, commands);
+    set(
+      id: string,
+      commands: BoardTableMenuItem[],
+      columnMenu?: ColumnMenuProvider,
+    ) {
+      groups.set(id, { commands, columnMenu });
       publish();
+    },
+    getColumnMenu(id: string) {
+      for (const group of groups.values()) {
+        const menu = group.columnMenu?.(id);
+        if (menu) return menu;
+      }
     },
     remove(id: string) {
       if (groups.delete(id)) publish();
@@ -48,12 +72,15 @@ export function createTableMenuRegistry() {
 type Registry = ReturnType<typeof createTableMenuRegistry>;
 export const BoardTableMenuContext = createContext<Registry | null>(null);
 
-export function useBoardTableMenu(items: BoardTableMenuItem[]) {
+export function useBoardTableMenu(
+  items: BoardTableMenuItem[],
+  columnMenu?: ColumnMenuProvider,
+) {
   const registry = useContext(BoardTableMenuContext);
   const id = useId();
   useLayoutEffect(() => {
-    registry?.set(id, items);
-  }, [registry, id, items]);
+    registry?.set(id, items, columnMenu);
+  }, [registry, id, items, columnMenu]);
   useLayoutEffect(() => () => registry?.remove(id), [registry, id]);
   return registry !== null;
 }
@@ -64,7 +91,9 @@ export function preserveTableTextMenu(event: MouseEvent<HTMLElement>) {
   const selection = target.ownerDocument.getSelection();
   if (
     !event.currentTarget.contains(target) ||
-    target.closest("input,textarea,select,[contenteditable=true]") ||
+    target.closest(
+      "input,textarea,select,[contenteditable=true],[contenteditable=plaintext-only]",
+    ) ||
     (selection &&
       !selection.isCollapsed &&
       selection.getRangeAt(0).intersectsNode(target))
@@ -72,16 +101,22 @@ export function preserveTableTextMenu(event: MouseEvent<HTMLElement>) {
     event.stopPropagation();
 }
 
-function TableMenuItems({ items }: { items: BoardTableMenuItem[] }) {
+export function TableMenuItems({ items }: { items: BoardTableMenuItem[] }) {
   return items.map((item) => {
+    const icon = item.icon && <item.icon size={16} aria-hidden="true" />;
     if (item.children) {
       return (
         <ContextMenu.Sub key={item.label}>
           <ContextMenu.SubTrigger
             disabled={item.disabled || !item.children.length}
           >
+            {icon}
             {item.label}
-            <CaretRight size={14} aria-hidden="true" />
+            <CaretRight
+              size={14}
+              style={{ marginLeft: "auto" }}
+              aria-hidden="true"
+            />
           </ContextMenu.SubTrigger>
           <ContextMenu.Portal>
             <ContextMenu.SubContent
@@ -106,6 +141,7 @@ function TableMenuItems({ items }: { items: BoardTableMenuItem[] }) {
           disabled={item.disabled}
           onSelect={item.onSelect}
         >
+          {icon}
           {item.label}
           <ContextMenu.ItemIndicator>
             <Check size={14} aria-hidden="true" />
@@ -115,9 +151,11 @@ function TableMenuItems({ items }: { items: BoardTableMenuItem[] }) {
     return (
       <ContextMenu.Item
         key={item.label}
+        className={item.danger ? "board-menu-danger" : undefined}
         disabled={item.disabled}
         onSelect={item.onSelect}
       >
+        {icon}
         {item.label}
       </ContextMenu.Item>
     );

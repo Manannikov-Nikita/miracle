@@ -67,6 +67,7 @@ function Palette({ palette }: { palette: (typeof palettes)[number] }) {
     y: ["new", "resale"],
     legend: true,
     showYAxis: false,
+    xLabelStep: 1,
     showLabels: true,
   };
   const series = chartSeries(markets, prices, spec);

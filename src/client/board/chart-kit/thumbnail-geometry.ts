@@ -6,7 +6,11 @@ import {
 import type { ChartMarkStyle, ChartMetricStyle } from "../../../shared/types";
 import type { ChartSeriesItem } from "../model";
 import type { ChartPlotProps } from "./plot-types";
-import { pointAppearance } from "./point-appearance";
+import {
+  hasPointPaint,
+  overridesPaint,
+  pointAppearance,
+} from "./point-appearance";
 import { splitSignedArea, type BandPoint } from "./stacked-area";
 import { unitPosition } from "./unit-position";
 
@@ -387,6 +391,7 @@ function sparkline({ series, colors }: Input, batch: Batch) {
       rows === 1 ? 0 : Math.round((row * (series.length - 1)) / (rows - 1));
     const item = series[j],
       n = item.data.length;
+    const customized = overridesPaint(item.seriesStyle) || hasPointPaint(item);
     const low = new Float64Array(n),
       high = new Float64Array(n),
       gap = new Uint8Array(n);
@@ -420,10 +425,9 @@ function sparkline({ series, colors }: Input, batch: Batch) {
         base: 0,
         end: value ?? 0,
         oppositeBase: 0,
-        color:
-          item.seriesStyle || item.pointStyles
-            ? pointAppearance(item, idx, colors[j]).color
-            : colors[j],
+        color: customized
+          ? pointAppearance(item, idx, colors[j]).color
+          : colors[j],
         gapBefore,
       });
       last = idx;
@@ -577,6 +581,9 @@ function cartesian({ series, colors, spec }: Input, batch: Batch) {
     const duplicateRange = new Map<number, [number, number]>();
     for (const j of selected) {
       const item = series[j];
+      const styledPoints = mark !== "bar" && hasPointPaint(item);
+      const usePointColors =
+        mark === "bar" || styledPoints || overridesPaint(item.seriesStyle);
       item.data.forEach(([x, v], i) => {
         const c = order.get(String(x))!,
           k = next[c];
@@ -589,15 +596,14 @@ function cartesian({ series, colors, spec }: Input, batch: Batch) {
         const normalized = v / bound.unit,
           existing = target.get(k);
         const style = item.pointStyles?.[i] ?? item.seriesStyle;
-        const pointColor =
-          mark === "bar" || item.seriesStyle || item.pointStyles
-            ? pointAppearance(item, i, colors[j]).color
-            : colors[j];
+        const pointColor = usePointColors
+          ? pointAppearance(item, i, colors[j]).color
+          : colors[j];
         if (
           existing &&
           !combine &&
           !stacked &&
-          !item.pointStyles &&
+          !styledPoints &&
           mark !== "bar"
         ) {
           // Repeated categories can form a vertical run even in a single series.

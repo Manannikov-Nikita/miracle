@@ -31,7 +31,15 @@ export const ScatterAxes = memo(function ScatterAxes({
   width: number;
   height: number;
 }) {
-  const xStride = labelStride(g.xAxis.ticks, g.right - g.left, 66);
+  const xStride =
+    spec.xLabelStep ??
+    labelStride(g.xAxis.ticks, g.right - g.left, g.xLabels.spacing);
+  const xLabelWidth = g.xLabels.angle
+    ? g.xLabels.maxWidth
+    : Math.min(
+        82,
+        (xStride * (g.right - g.left)) / Math.max(1, g.xAxis.ticks.length - 1),
+      );
   const yStride = labelStride(g.yAxis.ticks, g.bottom - g.top, 16);
   return (
     <>
@@ -39,14 +47,11 @@ export const ScatterAxes = memo(function ScatterAxes({
       {g.xAxis.ticks.map((t, i) => {
         const x = g.xAxis.at(t);
         const full = scatterTick(t, spec, "x", columns);
-        const text = truncateTick(
-          full,
-          Math.min(
-            82,
-            (xStride * (g.right - g.left)) /
-              Math.max(1, g.xAxis.ticks.length - 1),
-          ),
-        );
+        const text = truncateTick(full, xLabelWidth);
+        const room = text.length * 3.3 + 1;
+        const labelX = g.xLabels.angle
+          ? x
+          : Math.max(room, Math.min(width - room, x));
         return (
           <g key={t}>
             {spec.showGrid !== false && (
@@ -61,12 +66,7 @@ export const ScatterAxes = memo(function ScatterAxes({
             {g.showX && i % xStride === 0 && (
               <text
                 className="bk-scatter-tick-x"
-                x={Math.max(
-                  text.length * 3.3 + 1,
-                  Math.min(width - text.length * 3.3 - 1, x),
-                )}
-                y={g.bottom + 14}
-                textAnchor="middle"
+                {...g.xLabels.position(labelX, g.bottom)}
               >
                 {text}
                 {text !== full && <title>{full}</title>}

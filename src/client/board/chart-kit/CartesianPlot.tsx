@@ -82,13 +82,14 @@ export default function CartesianPlot(props: ChartPlotProps) {
     );
   };
   const primaryStride = g.horizontal
-    ? labelStride(g.ticks, g.right - g.left, 66)
+    ? (spec.xLabelStep ??
+      labelStride(g.ticks, g.right - g.left, g.xLabels.spacing))
     : labelStride(g.ticks, g.bottom - g.top, 16);
   const secondaryStride = labelStride(g.secondary.ticks, g.bottom - g.top, 16);
-  const categoryStride = Math.max(
-    1,
-    Math.ceil((g.horizontal ? 22 : 66) / g.slot),
-  );
+  const categoryStride = g.horizontal
+    ? Math.max(1, Math.ceil(22 / g.slot))
+    : (spec.xLabelStep ?? Math.max(1, Math.ceil(g.xLabels.spacing / g.slot)));
+  const tickBaseline = g.bottom + g.bottomGutter;
   // Most charts on a board are never inspected. Build the hit index on demand
   // and reuse it until the data or its geometry changes.
   const focusIndex = useMemo(() => {
@@ -237,15 +238,22 @@ export default function CartesianPlot(props: ChartPlotProps) {
               {(g.horizontal ? g.showX : g.showY) &&
                 i % primaryStride === 0 && (
                   <text
-                    x={g.horizontal ? g.scale(t) : g.left - 5}
-                    y={
-                      g.horizontal
-                        ? g.bottom + g.bottomGutter + 14
-                        : g.scale(t) + 3
-                    }
-                    textAnchor={g.horizontal ? "middle" : "end"}
+                    {...(g.horizontal
+                      ? g.xLabels.position(g.scale(t), tickBaseline)
+                      : {
+                          x: g.left - 5,
+                          y: g.scale(t) + 3,
+                          textAnchor: "end",
+                        })}
                   >
-                    {tickLabel(number(t), g.horizontal ? 56 : g.left - 10)}
+                    {tickLabel(
+                      number(t),
+                      g.horizontal
+                        ? g.xLabels.angle
+                          ? g.xLabels.maxWidth
+                          : 56
+                        : g.left - 10,
+                    )}
                   </text>
                 )}
             </g>
@@ -292,25 +300,27 @@ export default function CartesianPlot(props: ChartPlotProps) {
             { length: Math.ceil(g.categories.length / categoryStride) },
             (_, tick) => {
               const i = tick * categoryStride;
-              const name = g.categories[i];
+              const name = g.categoryTicks[i];
+              const available = g.horizontal
+                ? g.axisLeft - 18
+                : g.xLabels.angle
+                  ? g.xLabels.maxWidth
+                  : g.slot * categoryStride;
               return (
                 <text
                   key={i}
                   className="bk-category-tick"
                   data-inspected={i === active?.category || undefined}
-                  x={g.horizontal ? g.axisLeft - 5 : g.center(i)}
-                  y={
-                    g.horizontal
-                      ? g.center(i) + 3
-                      : g.bottom + g.bottomGutter + 14
-                  }
-                  textAnchor={g.horizontal ? "end" : "middle"}
+                  {...(g.horizontal
+                    ? {
+                        x: g.axisLeft - 5,
+                        y: g.center(i) + 3,
+                        textAnchor: "end",
+                      }
+                    : g.xLabels.position(g.center(i), tickBaseline))}
                 >
-                  {truncateTick(
-                    name,
-                    g.horizontal ? g.axisLeft - 18 : g.slot * categoryStride,
-                  )}
-                  <title>{name}</title>
+                  {truncateTick(name, available)}
+                  <title>{g.categories[i]}</title>
                 </text>
               );
             },

@@ -7,6 +7,7 @@ import {
   Trash,
 } from "@phosphor-icons/react";
 import { ErrorBox, IconButton, Modal, Spinner } from "./UI";
+import { Select } from "./Select";
 import ChartPaletteSettings from "../colors/ChartPaletteSettings";
 import ColorPicker from "../colors/ColorPicker";
 import ProjectFolderSettings from "./ProjectFolderSettings";
@@ -28,9 +29,12 @@ import {
   type SavedColor,
 } from "../colors/saved-colors";
 import {
+  saveSqlCommentStyle,
   saveSqlRelationColors,
+  useSqlCommentStyle,
   useSqlRelationColors,
 } from "../sql-editor-preferences";
+import "./settings-layout.css";
 import "../colors/color-settings.css";
 
 const sections = [
@@ -219,6 +223,7 @@ export default function SettingsDialog({
   const [section, setSection] =
     useState<(typeof sections)[number]["id"]>("colors");
   const relationColors = useSqlRelationColors();
+  const commentStyle = useSqlCommentStyle();
   const [saveFailed, setSaveFailed] = useState(false);
   const opener = useRef<HTMLElement | null>(null);
   const wasOpen = useRef(false);
@@ -236,7 +241,7 @@ export default function SettingsDialog({
       open={open}
       onOpenChange={onOpenChange}
       title="Настройки"
-      className="color-settings"
+      className="settings-layout color-settings"
       onCloseAutoFocus={(event) => {
         if (opener.current?.isConnected) {
           event.preventDefault();
@@ -420,6 +425,24 @@ export default function SettingsDialog({
         hidden={section !== "sql"}
       >
         {open && section === "sql" && <DateAliasSetting />}
+        <div className="sql-comment-setting">
+          <label htmlFor={`${id}-sql-comment`}>Комментарий по умолчанию</label>
+          <Select
+            id={`${id}-sql-comment`}
+            value={commentStyle}
+            options={[
+              { value: "block", label: "Многострочный  /* … */" },
+              { value: "line", label: "Построчный  --" },
+            ]}
+            onValueChange={(value) =>
+              setSaveFailed(!saveSqlCommentStyle(value === "line" ? "line" : "block"))
+            }
+          />
+          <p className="color-settings-note">
+            <kbd>⌘?</kbd> или <kbd>Ctrl+/</kbd> — добавить или снять комментарий.{" "}
+            <kbd>⌥⌘/</kbd> или <kbd>Ctrl+Alt+/</kbd> — другой тип.
+          </p>
+        </div>
         <div className="sql-relation-color-setting">
           <label htmlFor={`${id}-relation-colors`}>
             Цвета таблиц и алиасов

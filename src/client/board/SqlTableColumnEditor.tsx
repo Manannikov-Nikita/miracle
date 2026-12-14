@@ -31,14 +31,12 @@ import {
 import {
   formatVisualFormulaColumnReference,
   normalizeVisualFormulaQuotes,
-  parseVisualTableFormula,
   visualFormulaColumnReferences,
-  visualFormulaDependencies,
   visualTableAggregateFunctions,
   visualTableScalarFunctions,
 } from "../../shared/visual-table-formula";
 import { evaluateVisualTable } from "../api";
-import { prepareSqlTableColumnCandidate } from "./sql-table-column-candidate";
+import { columnRemovalHint, prepareSqlTableColumnCandidate } from "./sql-table-column-candidate";
 import SqlTableFormulaPreview from "./SqlTableFormulaPreview";
 import SqlTableFormulaSuggestions from "./SqlTableFormulaSuggestions";
 import {
@@ -360,8 +358,7 @@ export default function SqlTableColumnEditor({
   );
   const normalizedName = effectiveName.toLocaleLowerCase();
   const missingFormula = creatingFormula && !formula.trim();
-  const pivot = layout?.pivot,
-    reshape = layout?.reshape;
+  const pivot = layout?.pivot;
   const needsNumber = pivot?.value === id && pivot.aggregate !== "count";
   let draftHint: string | undefined;
   if (!normalizedName) draftHint = "Введите название столбца.";
@@ -375,42 +372,12 @@ export default function SqlTableColumnEditor({
     draftHint = "Введите SQL-выражение для нового столбца.";
   else if (formula.trim().length > VISUAL_TABLE_LIMITS.formulaLength)
     draftHint = "Сократите формулу до 2 000 символов.";
-  const removeHint = useMemo(() => {
-    if (!columnId || source || spec.columns.length <= 1) return;
-    const required = pivot
-      ? [pivot.row, pivot.column, pivot.value]
-      : reshape?.kind === "melt"
-        ? reshape.columns
-        : reshape
-          ? [...reshape.rows, reshape.column, reshape.value]
-          : [];
-    if (
-      required.includes(id) ||
-      ((pivot || reshape) && layout?.sort?.column === id)
-    )
-      return "Столбец используется в преобразовании таблицы. Измените его настройки перед удалением.";
-    try {
-      const dependents = spec.columns.filter((item) =>
-        item.id !== id && item.formula?.trim()
-          ? visualFormulaDependencies(
-              parseVisualTableFormula(item.formula, spec.columns),
-            ).includes(id)
-          : false,
-      );
-      if (dependents.length)
-        return `Перед удалением измените формулы в столбцах ${dependents.map((item) => `«${item.name}»`).join(", ")}.`;
-    } catch (failure) {
-      return visualTableErrorMessage(failure);
-    }
-  }, [
-    columnId,
-    id,
-    source,
-    spec.columns,
-    pivot,
-    reshape,
-    layout?.sort?.column,
-  ]);
+  const removeHint = useMemo(
+    () => columnId && !source && spec.columns.length > 1
+      ? columnRemovalHint(spec.columns, id, layout)
+      : undefined,
+    [columnId, source, spec.columns, id, layout],
+  );
   const closeButton = useRef<HTMLButtonElement>(null);
   const nameInput = useRef<HTMLInputElement>(null);
   const draftChange = useRef(onDraftChange);

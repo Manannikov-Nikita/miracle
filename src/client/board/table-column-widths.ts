@@ -3,12 +3,12 @@
 export function fitTableColumnWidths(
   available: number,
   preferred: number[],
-  min: number,
+  min: number | readonly number[],
   max: number,
   wrapped?: number[],
 ) {
-  const widths = preferred.map(() => min);
-  let room = Math.floor(available) - min * widths.length;
+  const widths = preferred.map((_, i) => typeof min === "number" ? min : min[i]);
+  let room = Math.floor(available) - widths.reduce((sum, width) => sum + width, 0);
   const distribute = (targets: number[]) => {
     const gaps = targets
       .map((target, index) => ({
@@ -106,11 +106,11 @@ export function measureTableColumns(
   const wrapped = host.closest(".presentation-artifact")
     ? ([] as number[])
     : undefined;
-  const widths = columns.map(({ name, sorted, controlsWidth }) => {
+  const headers = columns.map(({ name, sorted, controlsWidth }) => {
     const padding = inset + (controlsWidth ?? (sorted ? (grid ? 24 : 17) : 0));
     const full = ctx.measureText(name).width;
     wrapped?.push(wrappedTitle(ctx, name, full) + padding);
-    return full + padding;
+    return Math.min(max, Math.ceil(full + padding));
   });
   ctx.font = font(rowStyle, "600");
   const summaries = columns.map(({ summary }) =>
@@ -119,7 +119,7 @@ export function measureTableColumns(
   ctx.font = font(rowStyle);
   const cache = new Map<string, number>();
   const preferred = columns.map((column, index) => {
-    let width = Math.max(summaries[index], wrapped?.[index] ?? widths[index]);
+    let width = Math.max(summaries[index], wrapped?.[index] ?? headers[index]);
     for (const text of column.values()) {
       if (width >= max) break;
       if (!text) continue;
@@ -131,7 +131,7 @@ export function measureTableColumns(
       width = Math.max(width, size);
     }
     if (wrapped) wrapped[index] = Math.min(max, Math.ceil(width));
-    return Math.min(max, Math.ceil(Math.max(width, widths[index])));
+    return Math.min(max, Math.ceil(Math.max(width, headers[index])));
   });
-  return { preferred, wrapped };
+  return { headers, preferred, wrapped };
 }

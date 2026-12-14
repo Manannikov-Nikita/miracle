@@ -239,6 +239,69 @@
 .jupyter-markdown :is(a, .jupyter-markdown-link) {
   color: var(--accent);
   text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.jupyter-markdown .jupyter-markdown-link {
+  display: inline;
+  padding: 0;
+  font: inherit;
+  text-align: inherit;
+}
+.jupyter-markdown-link:hover {
+  color: var(--accent-hover);
+}
+.jupyter-wiki-menu {
+  position: fixed;
+  z-index: 60;
+  width: min(390px, calc(100vw - 16px));
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--menu-border);
+  border-radius: 9px;
+  padding: 5px;
+  background: var(--menu-bg);
+  color: var(--menu-text);
+  box-shadow: 0 10px 28px #0004;
+  font-size: 13px;
+}
+.jupyter-wiki-menu button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 9px;
+  border-radius: 5px;
+  text-align: left;
+}
+.jupyter-wiki-menu button[aria-selected="true"] {
+  background: var(--menu-highlight);
+  color: var(--menu-highlight-text);
+}
+.jupyter-wiki-menu svg {
+  flex: none;
+  color: var(--accent);
+}
+.jupyter-wiki-menu span {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.jupyter-wiki-menu :is(strong, small) {
+  font-weight: 400;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.jupyter-wiki-menu small {
+  flex: none;
+  font-size: 11px;
+  color: var(--muted);
+}
+.jupyter-wiki-menu [role="status"] {
+  padding: 8px 10px;
+  color: var(--muted);
 }
 .jupyter-markdown img {
   max-width: 100%;
@@ -258,10 +321,6 @@
 }
 .jupyter-error {
   color: var(--danger);
-}
-.explorer-body:has(.jupyter-directory) .project-file-tree {
-  flex: 0 0 auto;
-  padding-bottom: 12px;
 }
 .jupyter-directory-pending {
   position: relative;
@@ -460,19 +519,17 @@
 
 .jupyter-cell .jupyter-markdown,
 .jupyter-cell .jupyter-markdown pre,
-.jupyter-cell .notebook-output-list,
-.jupyter-cell .notebook-output-table {
+.jupyter-cell .notebook-output-list {
   overflow: visible;
 }
 .jupyter-cell .notebook-output-list {
   grid-template-columns: minmax(0, 1fr);
 }
-.jupyter-cell .jupyter-markdown pre,
-.jupyter-cell .notebook-output-table :is(td, th) {
+.jupyter-cell .jupyter-markdown pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.jupyter-cell :is(.notebook-output-table, .jupyter-markdown) table {
+.jupyter-cell .jupyter-markdown table {
   max-width: 100%;
   overflow-wrap: anywhere;
 }

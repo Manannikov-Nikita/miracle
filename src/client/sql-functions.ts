@@ -22,7 +22,7 @@ export const commonSqlFunctions: SqlFunction[] = [
   { name: "CAST", syntax: "CAST(value AS type)", isAggregate: false },
 ];
 
-export const trinoAggregates = new Set([
+const trinoAggregates = new Set([
   ...commonAggregates,
   ..."any_value arbitrary array_agg bool_and bool_or checksum count_if every geometric_mean listagg max_by min_by bitwise_and_agg bitwise_or_agg bitwise_xor_agg histogram map_agg map_union multimap_agg approx_distinct approx_most_frequent approx_percentile approx_set merge qdigest_agg tdigest_agg numeric_histogram covar_pop covar_samp kurtosis regr_intercept regr_slope skewness stddev stddev_pop stddev_samp variance var_pop var_samp reduce_agg".split(
     " ",
@@ -51,15 +51,19 @@ const trinoOffline: SqlFunction[] = [
   })),
 ];
 
-export function trinoNonScalarFunction(
+export const standardAggregates = (engine?: Engine) =>
+  engine === "jdbc" ? commonAggregates : trinoAggregates;
+
+export function standardNonScalarFunction(
   name: string,
+  engine: Engine | undefined,
   catalog?: SqlFunctionCatalog,
 ) {
   const lower = name.toLowerCase();
   return (
     lower === "grouping" ||
     trinoWindows.has(lower) ||
-    trinoAggregates.has(lower) ||
+    standardAggregates(engine).has(lower) ||
     Boolean(
       catalog?.functions.some(
         (fn) =>
@@ -101,7 +105,7 @@ export function sqlFunctionSuggestion(
 }
 
 export function standardFunctionSuggestions(
-  engine: "trino" | "duckdb" | undefined,
+  engine: Exclude<Engine, "clickhouse"> | undefined,
   catalog: SqlFunctionCatalog | undefined,
   rowExpression: boolean,
 ) {
@@ -110,6 +114,9 @@ export function standardFunctionSuggestions(
       (engine === "trino" ? trinoOffline : commonSqlFunctions))
     : commonSqlFunctions;
   const byName = new Map(functions.map((fn) => [fn.name.toLowerCase(), fn]));
+  if (engine === "jdbc")
+    for (const fn of commonSqlFunctions)
+      if (!byName.has(fn.name.toLowerCase())) byName.set(fn.name.toLowerCase(), fn);
   // These are SQL expressions and do not appear in Trino's SHOW FUNCTIONS.
   if (engine === "trino")
     for (const name of trinoSpecialForms)

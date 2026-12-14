@@ -1,4 +1,4 @@
-import type { SchemaTable, SqlFunctionCatalog } from "../shared/types";
+import type { Engine, SchemaTable, SqlFunctionCatalog } from "../shared/types";
 import { describeError } from "./error-message";
 import type {
   MetadataColumn,
@@ -9,7 +9,7 @@ import type {
 type Status = "idle" | "loading" | "ready" | "error";
 type Priority = "foreground" | "background";
 type Request = <T>(path: string, options?: RequestInit) => Promise<T>;
-type Context = { catalog?: string; schema?: string; database?: string };
+type Context = { engine?: Engine; catalog?: string; schema?: string; database?: string };
 export interface SchemaMetadata extends MetadataSchema {
   tables: SchemaTable[];
   status: Status;
@@ -512,7 +512,7 @@ export function createMetadataStore(
         const preferred = [...entry.scopes.values()].find(
           (s) =>
             s.scope.schema === (context.schema || context.database) &&
-            (!context.catalog || s.scope.catalog === context.catalog),
+            (context.engine === "jdbc" || !context.catalog || s.scope.catalog === context.catalog),
         );
         if (preferred)
           void tablesPage(entry, preferred, "foreground").catch(() => {});

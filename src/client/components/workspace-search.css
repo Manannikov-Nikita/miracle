@@ -22,6 +22,34 @@
 .workspace-search-dialog [hidden] {
   display: none;
 }
+.workspace-search-viewport {
+  position: relative;
+  container-type: inline-size;
+  --search-footer-height: 42px;
+  min-height: 0;
+  max-height: inherit;
+  overflow: clip;
+}
+.workspace-search-content {
+  display: flex;
+  flex-direction: column;
+  max-height: inherit;
+}
+/* Reserve space in the measured content, but keep the hints on the moving edge. */
+.workspace-search-content:has(> .workspace-search-footer:not([hidden]))::after {
+  content: "";
+  flex: none;
+  height: var(--search-footer-height);
+}
+.workspace-search-progress {
+  display: flex;
+  color: var(--muted);
+  animation: workspace-search-appear 120ms ease-out 180ms backwards;
+}
+.workspace-search-panel[inert]:has(.workspace-search-result),
+.workspace-search-tabs[inert] {
+  opacity: 0.72;
+}
 .workspace-search-dialog:where([data-state="open"]) {
   animation: workspace-search-appear 120ms ease-out;
 }
@@ -248,17 +276,28 @@
   color: var(--warning);
 }
 .workspace-search-footer {
-  flex: none;
-  min-height: 42px;
+  position: absolute;
+  inset: auto 0 0;
+  height: var(--search-footer-height);
+  background: var(--surface);
   padding: 12px 20px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
+  white-space: nowrap;
   gap: 10px;
   border-top: 1px solid var(--border-subtle);
   color: var(--muted);
   font-size: 11px;
+}
+.workspace-search-footer > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@container (max-width: 580px) {
+  .workspace-search-footer > span:last-child {
+    display: none;
+  }
 }
 .workspace-search-footer kbd {
   padding: 0 2px;
@@ -292,13 +331,85 @@
   .workspace-search-footer {
     padding: 10px 16px;
   }
-  .workspace-search-footer > span:last-child {
-    display: none;
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   .workspace-search-dialog {
     animation: none;
+  }
+  .workspace-search-progress {
+    animation-duration: 0s;
+  }
+}
+
+.workspace-search-inline {
+  position: absolute;
+  top: 0;
+  z-index: 1;
+  width: var(--workbench-start-width);
+  max-height: min(640px, 50dvh + 60px);
+  border-color: var(--border);
+  border-radius: 10px;
+  box-shadow: none;
+}
+.workspace-search-inline:focus-within {
+  border-color: var(--accent);
+}
+.workspace-search-inline[data-expanded="true"] {
+  width: 100%;
+  box-shadow: 0 12px 36px #0003;
+}
+.workspace-search-inline[data-expanded="true"] .workspace-search-content {
+  min-height: 100%;
+}
+.workspace-search-inline .workspace-search-results:has(> .workspace-search-message:only-child) {
+  display: grid;
+}
+.workspace-search-inline .workspace-search-message[aria-hidden="true"] {
+  visibility: hidden;
+}
+.workspace-search-inline .workspace-search-input-row {
+  min-height: 48px;
+  padding: 6px 12px 6px 16px;
+  gap: 8px;
+  border-bottom-color: transparent;
+}
+.workspace-search-inline[data-expanded="true"] .workspace-search-input-row {
+  border-bottom-color: var(--border);
+}
+.workspace-search-inline .workspace-search-input-row input {
+  font-size: 15px;
+}
+.workspace-search-inline .workspace-search-input-row > svg {
+  width: 19px;
+  height: 19px;
+}
+.workspace-search-inline .workspace-search-input-row kbd {
+  font-size: 12px;
+  border-width: 1px;
+  border-radius: 5px;
+  background: transparent;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .workspace-search-viewport {
+    transition: height 220ms cubic-bezier(0.22, 0.8, 0.25, 1);
+  }
+  .workspace-search-panel,
+  .workspace-search-tabs {
+    transition: opacity 140ms ease-out;
+  }
+  .workspace-search-panel[inert],
+  .workspace-search-tabs[inert] {
+    transition-delay: 80ms;
+  }
+  .workspace-search-inline {
+    transition: width 220ms cubic-bezier(0.22, 0.8, 0.25, 1), box-shadow 180ms ease-out;
+  }
+  .workspace-search-message,
+  .workspace-search-result {
+    animation: workspace-search-appear 140ms ease-out;
+  }
+  .workspace-search-inline .workspace-search-footer:not([hidden]) {
+    animation: workspace-search-appear 140ms ease-out 60ms backwards;
   }
 }
 

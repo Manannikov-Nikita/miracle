@@ -205,6 +205,30 @@ it("does not replace an empty folder created at the move destination during pref
   expect(readFileSync(original, "utf8")).toBe("keep");
 });
 
+it("rejects a deletion if the file or folder in the confirmation has changed kind", async () => {
+  const replacement = file("notes/keep.md", "preserve");
+  const single = file("reports", "preserve");
+  const app = Fastify();
+  registerProjectRoutes(app, routeStore(app), () => {});
+  try {
+    for (const [path, expectedKind] of [
+      ["notes", "file"],
+      ["reports", "directory"],
+    ]) {
+      const response = await app.inject({
+        method: "DELETE",
+        url: `/api/project/entry?path=${path}&expectedKind=${expectedKind}`,
+      });
+      expect(response.statusCode).toBe(409);
+      expect(response.json().code).toBe("FILE_ENTRY_CHANGED");
+    }
+    expect(readFileSync(replacement, "utf8")).toBe("preserve");
+    expect(readFileSync(single, "utf8")).toBe("preserve");
+  } finally {
+    await app.close();
+  }
+});
+
 it("authenticates file and recursive folder deletion and returns the deleted path", async () => {
   file("notes.txt", "delete me");
   file("source/nested/.notes.md", "delete me");

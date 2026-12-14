@@ -20,7 +20,7 @@
     ).join("\n");
     const headings = Array.from(
       { length: 80 },
-      (_, i) => "<th>field_" + i + "</th>",
+      (_, i) => "<th>price_per_square_meter_" + i + "</th>",
     ).join("");
     const values = Array.from(
       { length: 80 },
@@ -116,7 +116,7 @@
         "Notebook overflowed horizontally",
       );
       for (const element of host.querySelectorAll(
-        ".jupyter-cell, .cm-scroller, textarea, .jupyter-markdown, .jupyter-markdown pre, .notebook-output-list, .notebook-output-list pre, .notebook-output-table, .notebook-output-list img",
+        ".jupyter-cell, .cm-scroller, textarea, .jupyter-markdown, .jupyter-markdown pre, .notebook-output-list, .notebook-output-list pre, .notebook-output-list img",
       )) {
         check(
           element.scrollHeight <= element.clientHeight + 1 &&
@@ -144,12 +144,22 @@
         fields[2].querySelector("textarea").clientHeight > 900,
         "Raw source did not grow",
       );
+      const output = host.querySelector(".notebook-output-table");
+      const last = output.querySelector("td:last-child");
       check(
-        host.querySelectorAll(".notebook-output-table td").length === 80 &&
-          host.querySelector(".notebook-output-table td:last-child")
-            .textContent === "value_79",
-        "Table lost columns",
+        output.scrollWidth > output.clientWidth &&
+          output.scrollHeight <= output.clientHeight + 1 &&
+          output.querySelector("thead th").clientHeight < 45,
+        "Wide tables must scroll horizontally with single-line headers",
       );
+      output.scrollLeft = output.scrollWidth;
+      check(
+        output.querySelectorAll("td").length === 80 &&
+          last.textContent === "value_79" &&
+          last.getBoundingClientRect().right <= output.getBoundingClientRect().right + 1,
+        "The last column was lost or cannot be scrolled into view",
+      );
+      output.scrollLeft = 0;
       check(
         host.querySelector(".notebook-output-list img").width <=
           fields[0].clientWidth,

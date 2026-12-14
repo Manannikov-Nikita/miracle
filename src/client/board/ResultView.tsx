@@ -28,7 +28,7 @@ import { Select } from "../components/Select";
 import { ErrorBox } from "../components/UI";
 import { chartDuplicateWarning, isNumericColumn } from "./model";
 import { chartPercentWarning } from "./chart-number";
-import ChartAxisControls from "./ChartAxisControls";
+import ChartAxisControls, { ChartTickControls } from "./ChartAxisControls";
 import { KpiFields, MetricRows } from "./ChartInspectorFields";
 import "./chart-inspector.css";
 import BoardChartPlot from "./BoardChartPlot";
@@ -576,6 +576,12 @@ function ChartSettingsFields({
           />
           Показывать ось {axis}
         </label>
+        <ChartTickControls
+          axis={axis}
+          spec={spec}
+          disabled={disabled}
+          onChange={set}
+        />
       </>
     );
   };

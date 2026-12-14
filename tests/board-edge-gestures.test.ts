@@ -312,6 +312,51 @@ describe("board arrow gestures", () => {
     expect(changes[0].patch.labelPosition).toBeCloseTo(0.8, 3);
     expect(document.querySelector("input")).toBeNull();
   });
+  it("moves the label off the path, keeps its grab point on the next drag and snaps it back", async () => {
+    await render();
+    const label = document.querySelector<HTMLButtonElement>(".board-edge-label")!;
+    const originalPath = visiblePath().getAttribute("d");
+    // At 2x zoom a 60px movement on screen is 30 board units.
+    await pointer(label, "pointerdown", 780, 450);
+    await pointer(window, "pointermove", 980, 510);
+    expect(label.style.left).toBe("450px");
+    expect(label.style.top).toBe("230px");
+    expect(document.querySelector(".board-edge-toolbar")).toBeNull();
+    expect(changes).toHaveLength(0);
+    await pointer(window, "pointerup", 980, 510);
+    expect(changes[0].patch).toEqual({ labelPosition: 0.7, labelOffset: { x: 0, y: 30 } });
+    expect(document.querySelector(".board-edge-toolbar")).not.toBeNull();
+    await pointer(label, "pointerdown", 990, 510);
+    await pointer(window, "pointermove", 1090, 510);
+    expect(label.style.top).toBe("230px");
+    expect(label.style.left).toBe("500px");
+    await pointer(window, "pointerup", 1090, 455);
+    expect(changes).toHaveLength(2);
+    expect(changes[1].patch).toHaveProperty("labelOffset", undefined);
+    expect(changes[1].patch.labelPosition).toBe(0.8);
+    expect(label.style.top).toBe("200px");
+    expect(visiblePath().getAttribute("d")).toBe(originalPath);
+  });
+  it("cancels the drag if another editor moves the caption", async () => {
+    await render();
+    const label = document.querySelector<HTMLButtonElement>(".board-edge-label")!;
+    await pointer(label, "pointerdown", 800, 450);
+    await pointer(window, "pointermove", 830, 510);
+    await act(async () => external({ labelOffset: { x: -5, y: 14 } }));
+    await pointer(window, "pointerup", 830, 510);
+    expect(changes).toHaveLength(0);
+    expect(label.style.left).toBe("345px");
+    expect(label.style.top).toBe("214px");
+  });
+  it("nudges the label with Alt and the arrow keys in screen pixels", async () => {
+    await render();
+    const label = document.querySelector<HTMLButtonElement>(".board-edge-label")!;
+    await act(async () => label.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowUp", altKey: true, shiftKey: true, bubbles: true }),
+    ));
+    expect(changes[0].patch).toEqual({ labelOffset: { x: 0, y: -5 } });
+    expect(label.style.top).toBe("195px");
+  });
   it("moves the label with keyboard keys and avoids saving again at the path limit", async () => {
     await render();
     const label =

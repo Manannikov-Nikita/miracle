@@ -1,10 +1,10 @@
-.changelog-section {
+.changelog {
   max-width: 1140px;
   margin-block: 72px;
   padding-top: 52px;
   border-top: 1px solid var(--line);
 }
-.changelog-section h2 {
+.changelog h2 {
   margin: 0 0 28px;
   color: var(--heading);
   font-size: clamp(36px, 4vw, 56px);
@@ -15,10 +15,14 @@
 .changelog-list {
   --changelog-width: 88px;
   --changelog-gap: clamp(14px, 2vw, 24px);
+  --area-width: clamp(158px, 16vw, 200px);
 }
 .release-chart-demo {
+  --board-text: #f0f2f4;
+  --board-muted: #bec2c9;
+  --board-border: #42454c;
   min-height: 340px;
-  margin: 4px 0 20px;
+  margin: 20px 0;
 }
 .release-charts {
   display: grid;
@@ -82,14 +86,7 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
-.release-screens {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr));
-  align-items: start;
-  gap: 18px;
-  margin: 2px 0 24px;
-}
-.release-screens > button {
+.release-screen {
   min-width: 0;
   padding: 0;
   border: 0;
@@ -104,17 +101,17 @@
   border-radius: 9px;
   cursor: zoom-in;
 }
-.release-screens > button span {
+.release-screen span {
   display: flex;
   gap: 8px;
   justify-content: space-between;
   align-items: baseline;
 }
-.release-screens > button svg {
+.release-screen svg {
   flex: none;
   color: var(--dim);
 }
-.release-screens > button img {
+.release-screen img {
   display: block;
   width: 100%;
   height: auto;
@@ -124,10 +121,10 @@
   border: 1px solid var(--line);
   border-radius: 9px;
 }
-.release-screens > button:is(:hover, :focus-visible) :is(span, svg) {
+.release-screen:is(:hover, :focus-visible) :is(span, svg) {
   color: #94d4c9;
 }
-.release-screens > button:is(:hover, :focus-visible) img {
+.release-screen:is(:hover, :focus-visible) img {
   border-color: #94d4c9;
 }
 .viewer:has(.release-preview) {
@@ -200,7 +197,6 @@
   text-transform: uppercase;
 }
 .changelog-body {
-  padding-left: calc(var(--changelog-width) + var(--changelog-gap));
   padding-bottom: 28px;
   font-size: 15px;
   line-height: 1.6;
@@ -208,15 +204,62 @@
   color: #b7b9c1;
   overflow-wrap: anywhere;
 }
-.changelog-body :is(h3, h4) {
-  color: var(--heading);
-  font-size: 18px;
-  margin: 24px 0 8px;
+.changelog-section {
+  display: grid;
+  align-items: start;
+  grid-template-columns: var(--area-width) minmax(0, 1fr);
+  gap: 12px var(--changelog-gap);
+  padding-block: 24px;
+  border-top: 1px solid var(--line);
+}
+.changelog-areas {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 22px;
+  margin: -5px 0 20px calc(var(--changelog-width) + var(--changelog-gap));
+  font-size: 14px;
+  letter-spacing: -0.015em;
+}
+.changelog-areas a {
+  text-underline-offset: 4px;
+}
+.changelog-areas a:hover {
+  text-decoration: underline;
+}
+.changelog-section:has(.release-screen) {
+  grid-template-columns: var(--area-width) minmax(0, 1fr) 26%;
+}
+.changelog-section h3 {
+  position: sticky;
+  top: 88px;
+  color: #a5e1d4;
+  font-size: 19px;
+  margin: 0;
   font-weight: 525;
   letter-spacing: -0.027em;
+  line-height: 1.35;
 }
-.changelog-body > p + p {
+.changelog-copy > * {
+  margin: 0;
+}
+.changelog-copy > * + * {
   margin-top: 12px;
+}
+.changelog-copy > h4 {
+  color: var(--heading);
+  font-size: 17px;
+  line-height: 1.45;
+  font-weight: 535;
+  letter-spacing: -0.02em;
+}
+.changelog-copy > * + h4 {
+  margin-top: 24px;
+}
+.changelog-copy > h4 + * {
+  margin-top: 6px;
+}
+.changelog-copy > :is(p, ul, ol) {
+  max-width: 78ch;
 }
 .changelog-body :is(ul, ol) {
   padding-left: 1.2em;
@@ -257,9 +300,6 @@
   padding-left: 1em;
   border-left: 2px solid var(--dim);
 }
-.changelog-body > :first-child {
-  margin-top: 0;
-}
 .changelog-body a {
   color: #9be2d7;
 }
@@ -269,10 +309,21 @@
 .changelog-link {
   font-size: 14px;
   display: inline-block;
-  margin-top: 6px;
+  margin-left: calc(var(--area-width) + var(--changelog-gap));
 }
-@media (max-width: 960px) {
-  .changelog-body {
-    padding-left: 0;
+@media (max-width: 860px) {
+  .changelog-section,
+  .changelog-section:has(.release-screen) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .release-screen {
+    max-width: 340px;
+  }
+  .changelog-section h3 {
+    position: static;
+  }
+  .changelog-areas,
+  .changelog-link {
+    margin-left: 0;
   }
 }

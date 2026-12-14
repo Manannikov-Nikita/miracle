@@ -2,10 +2,13 @@ import {
   formatMarkdownResult,
   type MarkdownResult,
 } from "../../shared/markdown-result";
-import { lazy, Suspense, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import { parseAgentObjectLink } from "../../shared/agent-object-link";
+import { markdownWikiLinks, remarkWikiLinks, type MarkdownWikiLink } from "../markdown-wiki";
+import type { MarkdownFileLinks } from "../wiki-files";
+import { markdownWikiCompletion } from "./markdown-wiki-completion";
 import {
   markdownRemarkPlugins,
   markdownRehypePlugins,
@@ -20,6 +23,7 @@ import {
   StateEffect,
   StateField,
   Transaction,
+  type Extension,
 } from "@codemirror/state";
 import {
   Decoration,
@@ -30,6 +34,7 @@ import {
 } from "@codemirror/view";
 import {
   defaultKeymap,
+  deleteLine,
   history,
   historyField,
   historyKeymap,
@@ -55,6 +60,18 @@ import {
 const focusPreview = StateEffect.define<boolean>();
 const externalUpdate = Annotation.define<boolean>();
 const snapshotFields = { history: historyField };
+const fileLinks = Facet.define<boolean, boolean>({ combine: values => values.includes(true) });
+const wikiPlugins = [...markdownRemarkPlugins, remarkWikiLinks];
+// The syntax tree is reused across selection and focus changes.
+const wikiCache = new WeakMap<Tree, MarkdownWikiLink[]>();
+function wikiRanges(tree: Tree, source: string) {
+  let ranges = wikiCache.get(tree);
+  if (!ranges) {
+    ranges = markdownWikiLinks(source);
+    wikiCache.set(tree, ranges);
+  }
+  return ranges;
+}
 
 /** Widgets only replace syntax; their source ranges always remain in the CM document. */
 class MarkerWidget extends WidgetType {
@@ -176,11 +193,12 @@ class TableWidget extends WidgetType {
   constructor(
     readonly source: string,
     readonly from: number,
+    readonly wiki: boolean,
   ) {
     super();
   }
   eq(other: TableWidget) {
-    return this.source === other.source && this.from === other.from;
+    return this.source === other.source && this.from === other.from && this.wiki === other.wiki;
   }
   toDOM(view: EditorView) {
     const dom = document.createElement("div");
@@ -204,7 +222,7 @@ class TableWidget extends WidgetType {
     const from = this.from;
     root.render(
       <ReactMarkdown
-        remarkPlugins={markdownRemarkPlugins}
+        remarkPlugins={this.wiki ? wikiPlugins : markdownRemarkPlugins}
         rehypePlugins={markdownRehypePlugins}
         urlTransform={(url, key, node) =>
           node.tagName === "a" &&
@@ -215,6 +233,10 @@ class TableWidget extends WidgetType {
             : defaultUrlTransform(url)
         }
         components={{
+          button: ({ title, children }) => this.wiki && title ? (
+            <span className="md-preview-link md-wiki-link" data-md-wiki={title}
+              title={title} role="link" tabIndex={0}>{children}</span>
+          ) : <span>{children}</span>,
           th: ({ node, ...props }) => (
             <th
               {...props}
@@ -359,12 +381,14 @@ function decorationsFor(
 ): DecorationSet {
   const source = state.doc.toString();
   const links = state.facet(objectLinks);
+  const wiki = state.facet(fileLinks);
   const ranges = planMarkdownPreview(
     source,
     activeSourceLines(state, focused),
     tree,
     state.facet(resultEmbeds),
     Boolean(links),
+    wiki ? wikiRanges(tree, source) : [],
   ).map((part: PreviewPart) => {
     if (part.kind === "line")
       return Decoration.line({ class: part.className }).range(part.from);
@@ -392,7 +416,7 @@ function decorationsFor(
     if (part.kind === "table")
       return Decoration.replace({
         block: true,
-        widget: new TableWidget(source.slice(part.from, part.to), part.from),
+        widget: new TableWidget(source.slice(part.from, part.to), part.from, wiki),
       }).range(part.from, part.to);
     if (part.kind === "marker" || part.kind === "rule")
       return Decoration.replace({
@@ -403,6 +427,20 @@ function decorationsFor(
         ),
       }).range(part.from, part.to);
     if (part.kind === "link") {
+      if (part.wikiTarget) {
+        const preview = part.className === "md-wiki-link";
+        const attributes: Record<string, string> = {
+          "data-md-wiki": part.wikiTarget,
+          title: preview ? part.wikiTarget : "⌘/Ctrl + клик для перехода к файлу",
+        };
+        if (preview) {
+          attributes.role = "link";
+          attributes.tabindex = "0";
+        }
+        return Decoration.mark({
+          class: "md-preview-link " + part.className, attributes,
+        }).range(part.from, part.to);
+      }
       const href = links === "only" ? undefined : part.href;
       return Decoration.mark({
         tagName: href ? "a" : "span",
@@ -468,6 +506,8 @@ export interface MarkdownEditorSnapshot {
 
 export type MarkdownEditorProps = {
   value: string;
+  /** Editor-specific commands installed once, when the view is created. */
+  extensions?: Extension;
   deferEditor?: boolean;
   focusOnActivate?: boolean;
   onChange: (value: string) => void;
@@ -478,6 +518,7 @@ export type MarkdownEditorProps = {
   maxLength?: number;
   allowResultEmbeds?: boolean;
   allowObjectLinks?: ObjectLinkMode;
+  wikiLinks?: MarkdownFileLinks;
   onInsertionCaret?: (position: number) => void;
   resultReveal?: { position: number };
   onResultRevealed?: () => void;
@@ -489,6 +530,7 @@ export type MarkdownEditorProps = {
 
 export default function MarkdownEditor({
   value,
+  extensions,
   deferEditor = false,
   focusOnActivate = false,
   onChange,
@@ -499,6 +541,7 @@ export default function MarkdownEditor({
   maxLength = MAX_MARKDOWN_LENGTH,
   allowResultEmbeds = false,
   allowObjectLinks = false,
+  wikiLinks,
   onInsertionCaret,
   resultReveal,
   onResultRevealed,
@@ -521,6 +564,11 @@ export default function MarkdownEditor({
   const maxLengthRef = useRef(maxLength);
   const readOnlyCompartment = useRef(new Compartment());
   const labelCompartment = useRef(new Compartment());
+  const wikiCompartment = useRef(new Compartment());
+  const { path, scope, connectionId } = wikiLinks?.location ?? {};
+  const wikiExtension = useMemo(() => path
+    ? [fileLinks.of(true), markdownWikiCompletion({ path, scope, connectionId })]
+    : [], [path, scope, connectionId]);
   onChangeRef.current = onChange;
   onSaveRef.current = onSave;
   onCursorChangeRef.current = onCursorChange;
@@ -546,7 +594,10 @@ export default function MarkdownEditor({
         EditorState.allowMultipleSelections.of(true),
         markdown({ extensions: GFM }),
         history(),
+        extensions ?? [],
+        wikiCompartment.current.of(wikiExtension),
         keymap.of([
+          { mac: "Mod-Backspace", run: deleteLine, preventDefault: true },
           {
             key: "Mod-s",
             run: () => {
@@ -645,6 +696,12 @@ export default function MarkdownEditor({
 
   useLayoutEffect(() => {
     const view = viewRef.current;
+    if (view && wikiCompartment.current.get(view.state) !== wikiExtension)
+      view.dispatch({ effects: wikiCompartment.current.reconfigure(wikiExtension) });
+  }, [wikiExtension]);
+
+  useLayoutEffect(() => {
+    const view = viewRef.current;
     if (!view) return;
     const changes =
       view.state.doc.toString() !== value
@@ -734,9 +791,29 @@ export default function MarkdownEditor({
     });
   }, [ariaLabel]);
 
+  // Capture before CodeMirror reveals the source line and removes the clicked mark.
+  function followWiki(event: MouseEvent<HTMLDivElement>) {
+    if (!wikiLinks || event.button !== 0) return;
+    const link = (event.target as Element).closest<HTMLElement>("[data-md-wiki]");
+    if (!link?.dataset.mdWiki ||
+        (!link.classList.contains("md-wiki-link") && !event.metaKey && !event.ctrlKey)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.type === "click" && event.detail < 2) wikiLinks.open(link.dataset.mdWiki);
+  }
   return (
     <div
       ref={host}
+      onMouseDownCapture={followWiki}
+      onClickCapture={followWiki}
+      onKeyDownCapture={event => {
+        if (!wikiLinks || (event.key !== "Enter" && event.key !== " ")) return;
+        const link = (event.target as Element).closest<HTMLElement>('[role="link"][data-md-wiki]');
+        if (!link?.dataset.mdWiki) return;
+        event.preventDefault();
+        event.stopPropagation();
+        wikiLinks.open(link.dataset.mdWiki);
+      }}
       className={`board-markdown-editor nodrag nopan nowheel nokey${readOnly ? " is-readonly" : ""}`}
       onKeyDown={(event) => event.stopPropagation()}
       onKeyUp={(event) => event.stopPropagation()}

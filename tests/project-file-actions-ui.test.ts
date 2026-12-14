@@ -145,6 +145,74 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+async function treeKey(key:string, modifiers:KeyboardEventInit = {}) {
+  await act(async () => document.activeElement?.dispatchEvent(
+    new KeyboardEvent("keydown",{key,bubbles:true,cancelable:true,...modifiers})
+  ));
+}
+
+it("selects a range, collapses it with an arrow and confirms just the target files",async () => {
+  await click(row("docs"));
+  await act(async () => row("docs/sub").focus());
+  await treeKey("ArrowDown",{shiftKey:true});
+  expect(container.querySelectorAll('[aria-selected="true"]')).toHaveLength(2);
+  await treeKey("ArrowUp");
+  expect(container.querySelectorAll('[aria-selected="true"]')).toHaveLength(1);
+  await act(async () => row("README.md").dispatchEvent(
+    new MouseEvent("click",{bubbles:true,metaKey:true})
+  ));
+  expect(onOpen).not.toHaveBeenCalled();
+  await treeKey("Backspace",{metaKey:true});
+  expect(dialog().textContent).toContain("docs/sub");
+  expect(dialog().textContent).toContain("README.md");
+  expect(dialog().textContent).not.toContain("guide.md");
+  expect(deleted).not.toHaveBeenCalled();
+  await click(button("Удалить"));
+  expect(deleted.mock.calls).toEqual([
+    [{ path: "docs/sub", expectedKind: "directory" }],
+    [{ path: "README.md", expectedKind: "file" }],
+  ]);
+});
+
+it("uses the focused tree folder for a cut and moves selected descendants only once",async () => {
+  await click(row("docs"));
+  await act(async () => row("docs").focus());
+  await treeKey("ArrowDown",{shiftKey:true});
+  await treeKey("x",{ctrlKey:true});
+  await act(async () => row("archive").focus());
+  await treeKey("v",{ctrlKey:true});
+  expect(moved).toHaveBeenCalledExactlyOnceWith({path:"docs",directory:"archive"});
+  expect(row("archive/docs").getAttribute("aria-selected")).toBe("true");
+  expect(container.textContent).not.toContain("Вырезано");
+});
+
+it("keeps the document extension on rename and focuses the active file through closed folders",async () => {
+  const path = "docs/Sales.board.json";
+  entries.push({name:"Sales.board.json",kind:"file",path});
+  props = {...props,activeFile:()=>({path})};
+  await render();
+  await click(container.querySelector<HTMLButtonElement>('[aria-label="Показать активный файл"]')!);
+  expect(document.activeElement).toBe(row(path));
+  expect(onOpen).not.toHaveBeenCalled();
+  await treeKey("F2");
+  const input = row(path).querySelector("input")!;
+  expect(input.selectionEnd).toBe("Sales".length);
+});
+
+it("retries a copy collision without altering the source, then selects the new file",async () => {
+  const copy = {name:"README (копия 2).md",path:"README (копия 2).md",kind:"file" as const};
+  await act(async () => row("README.md").focus());
+  vi.mocked(api).mockRejectedValueOnce(Object.assign(new Error("exists"),{ code:"FILE_ALREADY_EXISTS" }))
+    .mockImplementationOnce(async () => { entries.push(copy); return copy; });
+  await treeKey("d",{metaKey:true});
+  const calls = vi.mocked(api).mock.calls.filter(([url]) => url.endsWith("/copy"));
+  expect(calls.map(([,options]) => JSON.parse(String(options?.body)).name)).toEqual([
+    "README (копия).md",copy.name
+  ]);
+  expect(row("README.md")).toBeTruthy();
+  expect(document.activeElement).toBe(row(copy.path));
+});
+
 it("right-click selects the target without opening files or expanding folders", async () => {
   const event = await context(row("docs"));
   expect(event.defaultPrevented).toBe(true);
@@ -267,7 +335,7 @@ it("requires confirmation before deleting and explains that open drafts remain",
   await context(row("docs"));
   await click(menuItem("Удалить"));
   await click(button("Удалить"));
-  expect(deleted).toHaveBeenCalledWith({ path: "docs" });
+  expect(deleted).toHaveBeenCalledWith({ path: "docs", expectedKind: "directory" });
   expect(container.querySelector('[title="docs"]')).toBeNull();
 });
 
@@ -417,6 +485,7 @@ it("shows the Jupyter root directly in the notebook folder and opens nested file
   const openNotebook = vi.fn();
   const openRemoteFile = vi.fn();
   const openDocument = vi.fn();
+  const listingCache: JupyterDirectoryCache = new Map();
   vi.mocked(api).mockImplementation(async (url) => {
     const target = new URL(url, "http://localhost");
     const directory = target.searchParams.get("path") ?? "";
@@ -446,7 +515,7 @@ it("shows the Jupyter root directly in the notebook folder and opens nested file
     onOpenDocument: openDocument,
     remoteFiles: (filter, level, onSearchStatus, mount) =>
       createElement(JupyterDirectory, {
-        workspace, filter, level, onSearchStatus, mount,
+        workspace, filter, level, onSearchStatus, mount, listingCache,
         onOpened: vi.fn(), onOpenFile: openRemoteFile, onConnect: vi.fn(),
         onOpenNotebook: openNotebook,
       }),
@@ -477,6 +546,11 @@ it("shows the Jupyter root directly in the notebook folder and opens nested file
 
   await click(row("README.md"));
   expect(openRemoteFile).toHaveBeenLastCalledWith({ connectionId: "c", path: "README.md" }, false);
+  await act(async () => row("README.md").focus());
+  expect(container.querySelector<HTMLButtonElement>('[aria-label="Создать файл"]')!.disabled).toBe(true);
+  await treeKey("Backspace", {metaKey:true});
+  expect(dialog()).toBeNull();
+  expect(deleted).not.toHaveBeenCalled();
   await click(remoteNotebooks);
   expect(listed).toEqual(["", "notebooks"]);
   await click(row("notebooks/apartments.ipynb"));
@@ -496,19 +570,35 @@ it("shows the Jupyter root directly in the notebook folder and opens nested file
   await click(row(boardPath));
   expect(openDocument).toHaveBeenCalledExactlyOnceWith(board, false, expect.any(AbortSignal), false);
 
+  // Closing a branch keeps its last listing searchable without opening it again.
+  await click(remoteNotebooks);
+  await click(row("data"));
   props = { ...props, filter: "readme" };
   await render();
   expect(row("README.md")).toBeTruthy();
   expect(container.querySelector('[title="data"]')).toBeNull();
+  const reads = [...listed];
   props = { ...props, filter: "apartments" };
   await render();
   await act(async () => vi.waitFor(() => {
     expect(api).toHaveBeenCalledWith(
-      "/api/project/files?q=apartments", { signal: expect.any(AbortSignal) },
+      "/api/project/files?q=apartments&explorer=1", { signal: expect.any(AbortSignal) },
     );
   }));
-  expect(container.textContent).toContain("Файлы не найдены");
-  expect(container.querySelector('[title="notebooks/apartments.ipynb"]')).toBeNull();
+  expect(container.textContent).not.toContain("Файлы не найдены");
+  expect(container.textContent).toContain("Jupyter · загруженные папки");
+  const result = row("notebooks/apartments.ipynb");
+  expect(result.querySelector("small")?.textContent).toBe("notebooks");
+  expect(result.querySelector("mark")?.textContent).toBe("apartments");
+  await context(result);
+  await click(menuItem("Открыть в новой вкладке"));
+  expect(openNotebook).toHaveBeenLastCalledWith("notebooks/apartments.ipynb", true);
+  props = { ...props, filter: "2026/INPUT" };
+  await render();
+  const csv = row("data/2026/input.csv");
+  expect(csv.querySelector("small mark")?.textContent).toBe("2026");
+  expect(csv.querySelector("mark")?.textContent).toBe("input");
+  expect(listed).toEqual(reads);
 
   workspace = { ...workspace, connection: null };
   props = { ...props, filter: "", remoteConnected: false };
@@ -549,7 +639,7 @@ it("keeps local search results in a shared notebook folder before its parent is 
   };
   await render();
   await act(async () => vi.waitFor(() => expect(api).toHaveBeenCalledWith(
-    "/api/project/files?q=notes", { signal: expect.any(AbortSignal) },
+    "/api/project/files?q=notes&explorer=1", { signal: expect.any(AbortSignal) },
   )));
   expect(row(path)).toBeTruthy();
 });
@@ -845,4 +935,57 @@ it("renames a remote notebook by menu or F2 and preserves its new row through st
   expect(document.activeElement).toBe(row(finalPath));
   expect(container.querySelector(`[title="${original.path}"]`)).toBeNull();
   expect(moved).not.toHaveBeenCalled();
+});
+
+it("reveals a remote file once per request, without opening it or loading unrelated folders", async () => {
+  const path = "data2/2026/result.csv";
+  const files: Record<string, JupyterEntry[]> = {
+    "": [
+      { type: "directory", name: "data10", path: "data10" },
+      { type: "directory", name: "data2", path: "data2" },
+    ],
+    data2: [{ type: "directory", name: "2026", path: "data2/2026" }],
+    "data2/2026": [{ type: "file", name: "result.csv", path }],
+  };
+  const listed: string[] = [];
+  vi.mocked(api).mockImplementation(async (url) => {
+    const directory = new URL(url, "http://localhost").searchParams.get("path")!;
+    listed.push(directory);
+    return { type: "directory", content: files[directory] };
+  });
+  const onOpenFile = vi.fn();
+  const onNotify = vi.fn();
+  const workspace = { connection: { id: "c", host: "lab" }, revision: 1 } as NotebookWorkspace;
+  const reveal = (sequence: number) => act(async () => root.render(createElement(
+    "div", { role: "tree", tabIndex: 0 },
+    createElement("button", { role: "treeitem", title: "local.txt" }),
+    createElement(JupyterDirectory, {
+      workspace, onOpenFile, onNotify, onConnect: vi.fn(), onOpened: vi.fn(),
+      mount: { actionsTarget: null }, filter: "", reveal: { path, sequence },
+    }),
+  )));
+  await reveal(1);
+  expect(listed).toEqual(["", "data2", "data2/2026"]);
+  expect(container.querySelector<HTMLElement>("[data-remote-path]")?.title).toBe("data2");
+  expect(row(path).tabIndex).toBe(-1);
+  expect(row(path).getAttribute("aria-selected")).toBe("true");
+  expect(document.activeElement).toBe(row(path));
+  await act(async () => row("local.txt").focus());
+  expect(row(path).getAttribute("aria-selected")).toBe("false");
+  await click(row("data2"));
+  await reveal(1);
+  expect(row("data2").getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(row("local.txt"));
+  await reveal(2);
+  expect(document.activeElement).toBe(row(path));
+  expect(onOpenFile).not.toHaveBeenCalled();
+  const writeText = vi.fn();
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  await context(row(path));
+  await click(menuItem("Копировать путь"));
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(path);
+  expect(onNotify).toHaveBeenCalledWith("Путь скопирован", "success");
+  await context(row(path));
+  await click(menuItem("Открыть в новой вкладке"));
+  expect(onOpenFile).toHaveBeenCalledExactlyOnceWith({ connectionId: "c", path }, true);
 });

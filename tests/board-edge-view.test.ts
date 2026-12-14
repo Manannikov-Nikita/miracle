@@ -114,6 +114,14 @@ describe("inline board edge editing", () => {
     expect(button).not.toBeNull();
     await act(async () => button!.click());
   }
+  async function dismissToolbar() {
+    const toolbar = host.querySelector<HTMLElement>('[role="toolbar"]')!;
+    await act(async () => {
+      toolbar.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+    });
+  }
   async function fill(value: string) {
     const input = document.querySelector<HTMLInputElement>(
       'input[aria-label="Подпись стрелки"]',
@@ -194,13 +202,13 @@ describe("inline board edge editing", () => {
     await render(true);
     expect(toolbarViewport).toHaveBeenCalled();
     toolbarViewport.mockClear();
-    await click("Закрыть свойства стрелки");
+    await dismissToolbar();
     await act(async () => externalLabel!("Новая подпись"));
     expect(toolbarViewport).not.toHaveBeenCalled();
   });
   it("releases the zoom subscription and empty overlay after deselection", async () => {
     await render();
-    await click("Закрыть свойства стрелки");
+    await dismissToolbar();
     zoomRead.mockClear();
     canvasRoot.mockClear();
     await act(async () => externalLabel!(""));
@@ -307,10 +315,15 @@ describe("inline board edge editing", () => {
     await choose("Толщина линии", "3 px");
     expect(path().style.strokeWidth).toBe("3");
     expect(path().style.strokeDasharray).toBe("12 9");
-    await choose("Цвет линии", "Синий");
-    expect(path().style.stroke).toBe("rgb(145, 181, 255)");
+    await click("Цвет линии");
+    await click("Базовый цвет #3B82F6");
+    const apply = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
+      .find(button => button.textContent === "Применить");
+    await act(async () => apply!.click());
+    await act(async () => new Promise(resolve => setTimeout(resolve, 0)));
+    expect(path().style.stroke).toBe("rgb(59, 130, 246)");
     expect(host.querySelector("marker path")?.getAttribute("fill")).toBe(
-      "#91b5ff",
+      "#3b82f6",
     );
     await choose("Наконечники", "С двух сторон");
     expect(path().getAttribute("marker-start")).toBe(
@@ -319,7 +332,7 @@ describe("inline board edge editing", () => {
     await choose("Форма линии", "Прямая");
     expect(path().getAttribute("d")).toBe("M 100,200L 600,200");
     expect(changes).toHaveLength(5);
-    await click("Закрыть свойства стрелки");
+    await dismissToolbar();
     expect(document.querySelector('[role="toolbar"]')).toBeNull();
     expect(changes).toHaveLength(5);
   });

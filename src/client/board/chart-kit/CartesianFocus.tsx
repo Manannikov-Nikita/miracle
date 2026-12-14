@@ -14,7 +14,8 @@ function CategoryChip({
   height: number;
 }) {
   if (!(g.horizontal ? g.showY : g.showX)) return null;
-  const name = g.categories[category];
+  if (!g.horizontal && g.xLabels.angle) return null;
+  const name = g.categoryTicks[category];
   // Allow a skipped tick to acquire a label without hiding neighbouring categories.
   const limit = Math.max(
     0,

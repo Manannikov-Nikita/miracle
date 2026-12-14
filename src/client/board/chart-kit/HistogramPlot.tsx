@@ -149,7 +149,15 @@ export default function HistogramPlot(props: ChartPlotProps) {
     [g, series, colors, paint, spec],
   );
   const axisName = columns.find((c) => c.id === spec.x)?.name ?? spec.x;
-  const xStride = labelStride(g.xTicks, g.right - g.left, 66);
+  const xStride =
+    spec.xLabelStep ??
+    labelStride(g.xTicks, g.right - g.left, g.xLabels.spacing);
+  const xLabelWidth = g.xLabels.angle
+    ? g.xLabels.maxWidth
+    : Math.min(
+        90,
+        (xStride * (g.right - g.left)) / Math.max(1, g.xTicks.length - 1),
+      );
   const yStride = labelStride(g.yTicks, g.bottom - g.top, 16);
   const empty = !g.columns.length && !loading;
   const select = (i: number, keyboard: boolean) =>
@@ -285,22 +293,16 @@ export default function HistogramPlot(props: ChartPlotProps) {
           !empty &&
           g.xTicks.map(({ x, label: t, value }, i) => {
             if (i % xStride !== 0) return null;
-            const abbreviated = truncateTick(
-              t,
-              Math.min(
-                90,
-                (xStride * (g.right - g.left)) /
-                  Math.max(1, g.xTicks.length - 1),
-              ),
-            );
+            const abbreviated = truncateTick(t, xLabelWidth);
             const room = abbreviated.length * 3.5 + 1;
+            const labelX = g.xLabels.angle
+              ? x
+              : Math.max(room, Math.min(width - room, x));
             return (
               <text
                 key={value}
                 className="bk-histogram-tick-x"
-                x={Math.max(room, Math.min(width - room, x))}
-                y={g.bottom + 14}
-                textAnchor="middle"
+                {...g.xLabels.position(labelX, g.bottom)}
               >
                 {abbreviated}
                 {abbreviated !== t && <title>{t}</title>}

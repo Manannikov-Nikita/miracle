@@ -169,12 +169,16 @@ export function pandasDataResource(resource: unknown): Table | undefined {
   return { type: "table", rows, headerRowCount: 1, columnTypes: types };
 }
 
-export function notebookVisualTable(table: Table): VisualTableSpec {
+export function notebookHeaderRowCount(table: Table) {
+  if (table.headerRowCount !== undefined) return table.headerRowCount;
   const firstData = table.rows.findIndex((row) =>
     row.some((cell) => !cell.heading),
   );
-  const headings =
-    table.headerRowCount ?? (firstData < 0 ? table.rows.length : firstData);
+  return firstData < 0 ? table.rows.length : firstData;
+}
+
+export function notebookVisualTable(table: Table): VisualTableSpec {
+  const headings = notebookHeaderRowCount(table);
   const dimensions = table.caption?.match(
     /^(\d+) rows?\s*[×x]\s*(\d+) columns?$/i,
   );

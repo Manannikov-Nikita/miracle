@@ -18,6 +18,7 @@ import {
   isVisualTableNumeric,
   visualTableBoolean,
   createResultVisualTable,
+  orderedManualRows,
   visualTableSourceSchema,
   visualTableSpecSchema,
   type VisualTableColumn,
@@ -255,6 +256,13 @@ function validateInput(input: EvaluateVisualTableInput) {
             "Тип исходного столбца нельзя менять. Добавьте вычисляемый столбец.",
           );
       }
+    if (
+      table.rows?.some(
+        ({ beforeSourceIndex }) =>
+          beforeSourceIndex !== undefined && beforeSourceIndex >= result.rowCount,
+      )
+    )
+      throw issue("Добавленная строка ссылается на отсутствующую строку снимка.");
     const manualRows = new Set(table.rows?.map((row) => row.id));
     for (const edit of table.edits)
       if (
@@ -996,7 +1004,7 @@ async function executeVisualTable(
       interrupt();
     }, executionMs);
     const snapshotRowCount = input.source?.result.rowCount ?? 0;
-    const manualRows = table.rows ?? [];
+    const manualRows = orderedManualRows(table);
     const rowCount = snapshotRowCount + manualRows.length;
     const sourceIndices = new Map(
       input.source?.result.columns.map((c, index) => [c.id, index]),
@@ -1096,16 +1104,24 @@ async function executeVisualTable(
     checkActive();
     const appender = await connection.createAppender("visual_source");
     try {
-      for (let row = 0; row < rowCount; row++) {
+      // Merge the manual rows into the snapshot without copying its cells.
+      // Only __order changes. Source IDs and edits use the original row index.
+      let manualIndex = 0;
+      for (let order = 0; order < rowCount; order++) {
+        const sourceIndex = order - manualIndex;
+        const gap =
+          manualRows[manualIndex]?.beforeSourceIndex ?? snapshotRowCount;
+        const row =
+          sourceIndex === gap ? snapshotRowCount + manualIndex++ : sourceIndex;
         appender.appendVarchar(rowId(row));
-        appender.appendInteger(row);
+        appender.appendInteger(order);
         for (const column of table.columns) {
           const value = valueAt(row, column);
           if (value === null) appender.appendNull();
           else appender.appendVarchar(String(value));
         }
         appender.endRow();
-        if (row % 500 === 0) {
+        if (order % 500 === 0) {
           await yieldImmediate();
           checkActive();
         }

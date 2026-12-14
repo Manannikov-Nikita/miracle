@@ -7,7 +7,7 @@ import {
   startOutputDrag,
   type DisplayOutput,
 } from "./output";
-import { NotebookTable } from "./NotebookTable";
+import { NotebookOutputTable } from "./NotebookOutputTable";
 import { PlotlyOutput } from "./PlotlyOutput";
 import {
   NotebookMarkdown,
@@ -65,31 +65,7 @@ export function OutputList({
           case "plotly":
             return <PlotlyOutput key={index} figure={item.figure} onSave={onSave} />;
           case "table":
-            return (
-              <div className="notebook-output-table" key={index}>
-                <NotebookTable>
-                  {item.caption && <caption>{item.caption}</caption>}
-                  <tbody>
-                    {item.rows.map((row, i) => (
-                      <tr key={i}>
-                        {row.map((cell, j) => {
-                          const Tag = cell.heading ? "th" : "td";
-                          return (
-                            <Tag
-                              key={j}
-                              rowSpan={cell.rowSpan}
-                              colSpan={cell.colSpan}
-                            >
-                              {cell.text}
-                            </Tag>
-                          );
-                        })}
-                      </tr>
-                    ))}
-                  </tbody>
-                </NotebookTable>
-              </div>
-            );
+            return <NotebookOutputTable key={index} item={item} />;
         }
       })}
     </div>

@@ -19,6 +19,7 @@ import {
   directionToward,
   endpointPatch,
   pointAlongPath,
+  sampleEdgePath,
   translateEdge,
   type BoardEdgeGeometryPatch,
   type EdgeEnd,
@@ -33,6 +34,8 @@ type Preview = {
   kind: GestureKind;
   geometry: EdgeGeometry;
   labelPosition: number;
+  labelAnchor?: EdgePoint;
+  labelOffset?: EdgePoint;
   snap?: SnapHandle;
   bend?: BoardEdge["bend"];
   path?: "smoothstep" | "straight" | "bezier";
@@ -53,6 +56,7 @@ type Drag = {
   screenStart: EdgePoint;
   worldStart: EdgePoint;
   grabOffset?: EdgePoint;
+  samples?: EdgePoint[];
   geometry: EdgeGeometry;
   expected: BoardEdge;
   onCommit: Options["onCommit"];
@@ -117,6 +121,8 @@ export default function useEdgeGestures(options: Options) {
     edge?.sourceHandle,
     edge?.targetHandle,
     edge?.labelPosition,
+    edge?.labelOffset?.x,
+    edge?.labelOffset?.y,
     edge?.bend,
     edge?.appearance?.path,
     options.geometry,
@@ -178,6 +184,8 @@ export default function useEdgeGestures(options: Options) {
       };
       let geometry = drag.geometry;
       let labelPosition = drag.expected.labelPosition ?? 0.5;
+      let labelOffset = drag.expected.labelOffset;
+      let labelAnchor: EdgePoint | undefined;
       let snap: SnapHandle | undefined;
       let bend = drag.expected.bend;
       let path = drag.expected.appearance?.path;
@@ -203,9 +211,19 @@ export default function useEdgeGestures(options: Options) {
                 ),
               };
       } else if (drag.kind === "label") {
-        labelPosition =
-          closestPathPosition(current.path(), grabbedPoint) ?? labelPosition;
-        drag.patch = { labelPosition };
+        const path = current.path();
+        drag.samples ??= sampleEdgePath(path);
+        labelPosition = closestPathPosition(drag.samples, grabbedPoint) ?? labelPosition;
+        labelAnchor = pointAlongPath(path, labelPosition);
+        if (!labelAnchor) return;
+        const offset = boundedPoint({
+          x: Math.round((grabbedPoint.x - labelAnchor.x) * 100) / 100,
+          y: Math.round((grabbedPoint.y - labelAnchor.y) * 100) / 100,
+        });
+        // Keep the grab point under the pointer, snapping only within six
+        // screen pixels. The anchor stays attached as the blocks move.
+        labelOffset = Math.hypot(offset.x, offset.y) * zoom <= 6 ? undefined : offset;
+        drag.patch = { labelPosition, labelOffset };
       } else if (drag.kind === "bend") {
         if (
           pointer.clientX === drag.screenStart.x &&
@@ -254,6 +272,8 @@ export default function useEdgeGestures(options: Options) {
         kind: drag.kind,
         geometry,
         labelPosition,
+        labelAnchor,
+        labelOffset,
         snap,
         bend,
         path,
@@ -295,8 +315,8 @@ export default function useEdgeGestures(options: Options) {
       worldStart,
       grabOffset: grabbedAnchor
         ? {
-            x: grabbedAnchor.x - worldStart.x,
-            y: grabbedAnchor.y - worldStart.y,
+            x: grabbedAnchor.x - worldStart.x + (kind === "label" ? current.edge.labelOffset?.x ?? 0 : 0),
+            y: grabbedAnchor.y - worldStart.y + (kind === "label" ? current.edge.labelOffset?.y ?? 0 : 0),
           }
         : undefined,
       geometry: current.geometry,
@@ -339,17 +359,21 @@ export default function useEdgeGestures(options: Options) {
         ].includes(key)
       )
         return;
-      const step = event.shiftKey ? 0.1 : 0.025;
-      const old = current.edge.labelPosition ?? 0.5;
-      const value =
-        key === "Home"
-          ? 0
-          : key === "End"
-            ? 1
-            : old + (["ArrowLeft", "ArrowUp"].includes(key) ? -step : step);
-      patch = {
-        labelPosition: Math.round(clampFraction(value) * 10000) / 10000,
-      };
+      if (event.altKey && key.startsWith("Arrow")) {
+        const step = (event.shiftKey ? 10 : 1) / store.getState().transform[2];
+        const offset = current.edge.labelOffset ?? { x: 0, y: 0 };
+        patch = { labelOffset: boundedPoint({
+          x: offset.x + (key === "ArrowLeft" ? -step : key === "ArrowRight" ? step : 0),
+          y: offset.y + (key === "ArrowUp" ? -step : key === "ArrowDown" ? step : 0),
+        }) };
+      } else {
+        const step = event.shiftKey ? 0.1 : 0.025;
+        const old = current.edge.labelPosition ?? 0.5;
+        const value = key === "Home" ? 0 : key === "End" ? 1
+          : old + (["ArrowLeft", "ArrowUp"].includes(key) ? -step : step);
+        patch = { labelPosition: Math.round(clampFraction(value) * 10000) / 10000 };
+        if (current.edge.labelOffset) patch.labelOffset = undefined;
+      }
     } else if (kind === "bend") {
       if (key === "Delete" || key === "Backspace") {
         patch = { bend: undefined };

@@ -513,7 +513,9 @@ describe("independent workspace panes on desktop", () => {
     const picker = document.querySelector<HTMLElement>(
       '[role="group"][aria-label="Тип подключения"]',
     )!;
-    expect(picker.querySelectorAll("button")).toHaveLength(3);
+    expect(
+      [...picker.querySelectorAll("button")].map((item) => item.textContent?.trim()),
+    ).toEqual(["ClickHouse", "Trino", "JDBC", "Jupyter"]);
     await act(async () => byText("Jupyter").click());
     const form = document.querySelector<HTMLFormElement>(
       "form.connection-form",
