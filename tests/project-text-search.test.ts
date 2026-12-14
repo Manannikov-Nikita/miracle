@@ -190,7 +190,7 @@ it("formats SQL as one Monaco edit in a Python draft and cancels a stale selecti
   await action.run();
   expect(executeEdits).toHaveBeenCalledOnce();
   expect(pushUndoStop).toHaveBeenCalledTimes(2);
-  expect(value).toBe('rows = db.sql("""SELECT id\nFROM sales""")  # keep');
+  expect(value).toBe('rows = db.sql("""SELECT id\n                 FROM sales""")  # keep');
   expect(selection.positionLineNumber).toBe(2);
   expect(props.sqlFormatting!.onNotify).not.toHaveBeenCalled();
   expect(props.onSave).not.toHaveBeenCalled();

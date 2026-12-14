@@ -1,3 +1,4 @@
+import { combinatorDescriptions } from "./clickhouse-combinators";
 import type { SqlFunction, SqlFunctionCatalog } from "../shared/types";
 import { commonSqlFunctions, sqlFunctionSuggestion } from "./sql-functions";
 import type { SqlSuggestion } from "./sql-completion";
@@ -663,24 +664,6 @@ builtinFunctions.push(
 const builtinByName = new Map(
   builtinFunctions.map((fn) => [fn.name.toLowerCase(), fn]),
 );
-const combinatorDescriptions: Record<string, string> = {
-  If: "Учитывает только строки, для которых последнее условие истинно.",
-  Array: "Агрегирует элементы массивов, переданных аргументами.",
-  ForEach: "Агрегирует каждую позицию массивов отдельно.",
-  Map: "Агрегирует значения отображения отдельно для каждого ключа.",
-  Distinct: "Агрегирует уникальные сочетания аргументов.",
-  State: "Возвращает промежуточное состояние AggregateFunction.",
-  Merge: "Объединяет состояния агрегатной функции и возвращает итог.",
-  SimpleState:
-    "Возвращает SimpleAggregateFunction; доступно только для поддерживаемых функций.",
-  OrDefault:
-    "Возвращает значение типа по умолчанию, если нет значений для агрегации.",
-  OrNull: "Возвращает NULL, если нет значений для агрегации.",
-  Resample:
-    "Агрегирует по интервалам: nameResample(start, end, step)(value, key).",
-  ArgMin: "Учитывает только строки с минимальным дополнительным аргументом.",
-  ArgMax: "Учитывает только строки с максимальным дополнительным аргументом.",
-};
 // Deliberately bounded canonical combinations, not arbitrary permutations.
 // Array precedes If; State follows argument/condition adapters; MergeState uses both.
 const suffixPatterns = [
@@ -688,6 +671,7 @@ const suffixPatterns = [
   ["Array"],
   ["Array", "If"],
   ["ForEach"],
+  ["Tuple"],
   ["Map"],
   ["Distinct"],
   ["Distinct", "If"],

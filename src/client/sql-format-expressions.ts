@@ -1,5 +1,6 @@
 import { clickhouse, duckdb, sql as jdbc, trino } from "sql-formatter";
 import type { Engine } from "../shared/types";
+import { hasClickhouseCombinator } from "./clickhouse-combinators";
 import type { SqlContextToken as Token } from "./sql-completion-context";
 import {
   AUTO_SQL_RULER_COLUMN,
@@ -19,6 +20,23 @@ type Expression = (Parentheses | Branches) & { end: number };
 
 const keyword = (token?: Token) =>
   token?.kind === "word" ? token.text.toUpperCase() : "";
+
+// A table or CTE may itself be named e.g. logMap. Its column list is
+// separate even if its name looks like a combined aggregate.
+function declaresColumns(tokens: Token[], start: number, end: number) {
+  let context = start - 2;
+  while (tokens[context]?.text === ".") context -= 2;
+  if (
+    keyword(tokens[context]) === "EXISTS" &&
+    keyword(tokens[context - 1]) === "NOT" &&
+    keyword(tokens[context - 2]) === "IF"
+  )
+    context -= 3;
+  return (
+    /^(TABLE|INTO|VIEW|INDEX)$/.test(keyword(tokens[context])) ||
+    (keyword(tokens[end + 1]) === "AS" && tokens[end + 2]?.text === "(")
+  );
+}
 
 // Keep indexes into the original token stream. Only the whitespace before a
 // token is editable. Comments occupy gaps too, and must stay byte-for-byte.
@@ -62,6 +80,7 @@ export function formatSqlExpressions(
   options: SqlFormatPreferences,
 ) {
   const formatParens =
+    (engine === "clickhouse" && /\s\(/.test(sql)) ||
     options.spaceBeforeCall ||
     options.spaceInsideCall ||
     options.spaceInsideParens ||
@@ -100,36 +119,54 @@ export function formatSqlExpressions(
   // sql-formatter renders built-ins and parameterized types without a space.
   // A user-defined function can have a gap before its argument list.
   if (formatParens) {
-    const dialect = { clickhouse, duckdb, jdbc, trino }[engine].tokenizerOptions;
+    const dialect = { clickhouse, duckdb, jdbc, trino }[engine]
+      .tokenizerOptions;
     const types = new Set(
       dialect.reservedDataTypes.map((name) => name.toUpperCase()),
     );
+    const argumentLists = new Set<number>();
     for (const [start, group] of spans) {
       if (!("commas" in group)) continue;
       const previous = tokens[start - 1];
       const word = keyword(previous);
       const beforeName = tokens[start - 2];
       const name = previous?.kind === "word" || previous?.kind === "quoted";
+      // The upstream formatter treats composed names as identifiers and
+      // separates the parameters of quantilesIf(...)(...) from its arguments.
+      // Edit token gaps only, never the contents of comments or string literals.
+      const argumentsOnly = argumentLists.has(start);
+      const parameters =
+        engine === "clickhouse" && name && tokens[group.end + 1]?.text === "(";
+      const composed =
+        engine === "clickhouse" && name && hasClickhouseCombinator(word);
       const call =
-        name &&
-        !/^(IN|NOT|AND|OR|WHEN|THEN|ELSE|EXISTS|SELECT|WHERE|ON|HAVING)$/.test(
-          word,
-        ) &&
-        (gaps[start] === "" ||
-          /^(SELECT|FROM|WHERE|WHEN|THEN|ELSE|AND|OR|ON|HAVING)$/.test(
-            keyword(beforeName),
-          ) ||
-          /^[.(,=+*/-]$/.test(beforeName?.text ?? ""));
+        argumentsOnly ||
+        (name &&
+          !/^(IN|NOT|AND|OR|WHEN|THEN|ELSE|EXISTS|SELECT|WHERE|ON|HAVING)$/.test(
+            word,
+          ) &&
+          (composed ||
+            parameters ||
+            gaps[start] === "" ||
+            /^(SELECT|FROM|WHERE|WHEN|THEN|ELSE|AND|OR|ON|HAVING)$/.test(
+              keyword(beforeName),
+            ) ||
+            /^[.(,=+*/-]$/.test(beforeName?.text ?? "")));
       if (
         types.has(word) ||
         /^(SELECT|WITH|FROM|VALUES)$/.test(keyword(tokens[start + 1])) ||
         /^(OVER|AS|VALUES|USING|FILTER)$/.test(word) ||
-        /^(TABLE|INTO|WITH|VIEW|INDEX)$/.test(keyword(beforeName))
+        (composed || parameters
+          ? declaresColumns(tokens, start, group.end)
+          : /^(TABLE|INTO|WITH|VIEW|INDEX)$/.test(keyword(beforeName)))
       ) {
         spans.delete(start);
         continue;
       }
-      if (call && options.spaceBeforeCall) space(start);
+      if (call && parameters) argumentLists.add(group.end + 1);
+      if (argumentsOnly) space(start, 0);
+      else if (call && (composed || parameters || options.spaceBeforeCall))
+        space(start, options.spaceBeforeCall ? 1 : 0);
       if (
         group.end > start + 1 &&
         (call ? options.spaceInsideCall : options.spaceInsideParens)

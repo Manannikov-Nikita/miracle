@@ -14,6 +14,28 @@ function cursor(source: string, needle: string) {
 }
 
 describe("SQL in Python triple-quoted strings", () => {
+  it("aligns aliases from the first SQL column after inline Python code", () => {
+    const source =
+      '\tsql = f"""select uniqIf(id, ok) users, sum(n) as total, k cnt from {table}"""';
+    const edit = formatPythonSql(
+      source,
+      cursor(source, "sum"),
+      "clickhouse",
+      {},
+    )!;
+    const output = apply(source, edit);
+    const [first, second, third, fourth] = output.split("\n");
+    expect(first).toContain('sql = f"""SELECT uniqIf(id, ok)');
+    expect(first.indexOf("users")).toBe(second.indexOf("total"));
+    expect(first.indexOf("users")).toBe(third.indexOf("cnt"));
+    expect(fourth.indexOf("FROM")).toBe(first.indexOf("SELECT"));
+    expect(fourth).toContain('FROM {table}"""');
+    expect(output.slice(edit.anchor, edit.anchor + 3)).toBe("sum");
+    expect(
+      formatPythonSql(output, cursor(output, "sum"), "clickhouse", {}),
+    ).toBeUndefined();
+  });
+
   it("formats only the current query, keeping CRLF, Python indentation and cursor offsets", () => {
     const before = [
       'other = """select 1"""  # 📊',

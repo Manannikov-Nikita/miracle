@@ -171,6 +171,7 @@ export {
   clausesFor as sqlScopeClauses,
   listItems as sqlScopeListItems,
   projection as sqlProjection,
+  projectionAlias as sqlProjectionAlias,
 };
 export type { Token as SqlContextToken, Scope as SqlQueryScope };
 
@@ -223,6 +224,13 @@ function clausesFor(tokens: Token[], scope: Scope): Clause[] {
     if (token.depth !== scope.depth || token.kind !== "word") continue;
     if (isDistinctFrom(tokens, index)) continue;
     const upper = token.text.toUpperCase();
+    // TIMESTAMP WITH TIME ZONE can occur inside an unparenthesized cast.
+    if (
+      upper === "WITH" &&
+      isWord(tokens[index + 1], "TIME") &&
+      isWord(tokens[index + 2], "ZONE")
+    )
+      continue;
     let name: SqlCompletionClause | undefined;
     let body = token.end;
     if (
@@ -308,14 +316,8 @@ const binaryWords = new Set([
 ]);
 for (const keyword of binaryWords) aliasKeywords.add(keyword);
 
-function projection(
-  tokens: Token[],
-  clean: string,
-  depth: number,
-): SqlProjection | undefined {
-  if (!tokens.length) return;
-  let end = tokens.length;
-  let alias: string | undefined;
+function projectionAlias(tokens: Token[], depth: number) {
+  const end = tokens.length;
   const last = tokens[end - 1];
   const previous = tokens[end - 2];
   if (
@@ -324,8 +326,7 @@ function projection(
     previous?.depth === depth &&
     isWord(previous, "AS")
   ) {
-    alias = last.text;
-    end -= 2;
+    return { alias: last, as: previous };
   } else if (
     tokens.length > 1 &&
     isName(last) &&
@@ -342,9 +343,19 @@ function projection(
       isWord(tokens[end - 4], "AT")
     )
   ) {
-    alias = last.text;
-    end--;
+    return { alias: last };
   }
+}
+
+function projection(
+  tokens: Token[],
+  clean: string,
+  depth: number,
+): SqlProjection | undefined {
+  if (!tokens.length) return;
+  const suffix = projectionAlias(tokens, depth);
+  const alias = suffix?.alias.text;
+  const end = tokens.length - (suffix?.as ? 2 : suffix ? 1 : 0);
   const expressionTokens = tokens.slice(0, end);
   if (!expressionTokens.length) return;
   const expression = clean
@@ -406,34 +417,6 @@ function listItems(
   }
   if (includeLast && item.length) items.push(item);
   return items;
-}
-
-/** Explicit projection aliases, grouped by SELECT, with original SQL offsets. */
-export function sqlSelectAliasOffsets(
-  sql: string,
-  engine?: Engine,
-): number[][] {
-  const { tokens } = tokenize(sql, engine, { skipDisabled: true });
-  return queryScopes(tokens, sql.length).map((scope) => {
-    const end = clausesFor(tokens, scope)[1]?.start ?? scope.end;
-    return listItems(
-      tokens,
-      tokens[scope.index].end,
-      end,
-      scope.depth,
-      true,
-    ).flatMap((item) => {
-      const alias = item.at(-1);
-      const as = item.at(-2);
-      return item.length >= 3 &&
-        isName(alias) &&
-        alias?.depth === scope.depth &&
-        isWord(as, "AS") &&
-        as?.depth === scope.depth
-        ? [as.start]
-        : [];
-    });
-  });
 }
 
 function completedList(
