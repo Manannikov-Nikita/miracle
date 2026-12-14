@@ -82,6 +82,10 @@
   color: var(--sql-table-accent);
   background: color-mix(in srgb, var(--sql-table-accent) 12%, transparent);
 }
+.sql-table-toolbar button.sql-table-restore-formula {
+  color: var(--sql-table-accent);
+  white-space: nowrap;
+}
 .sql-table-grid {
   flex: 1;
   min-height: 0;
@@ -137,6 +141,63 @@
 .board-sql-table .ag-cell-inline-editing {
   --ag-cell-editing-shadow: none;
   --ag-input-focus-shadow: none;
+}
+.board-sql-table .sql-table-text:is(.ag-cell-wrap-text, .ag-cell-inline-editing) {
+  padding: 4px calc(var(--ag-cell-horizontal-padding) - 1px);
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  align-content: center;
+}
+.board-sql-table .sql-table-text.ag-cell-wrap-text .ag-cell-value::after {
+  content: "\200b";
+}
+.board-sql-table .sql-table-text.ag-cell-inline-editing {
+  height: 100%;
+  border-radius: 0;
+  background-color: transparent;
+  background-image: none;
+}
+.board-sql-table .sql-table-text.ag-cell-inline-editing .ag-cell-wrapper {
+  height: auto;
+  min-height: 0;
+  line-height: inherit;
+}
+/* A mirror in normal flow uses the cell's actual width, font and zoom.
+   The zero-width space preserves an empty final line after Shift+Enter. */
+.board-sql-table .sql-table-text .sql-table-cell-editor {
+  display: block;
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.sql-table-cell-editor::after {
+  content: attr(data-text) "\200b";
+  visibility: hidden;
+}
+.board-sql-table .sql-table-cell-editor textarea {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  resize: none;
+  overflow: hidden;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  box-shadow: none;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  text-align: inherit;
+  letter-spacing: inherit;
+  white-space: inherit;
+  overflow-wrap: inherit;
 }
 .board-sql-table .ag-cell-inline-editing input.ag-input-field-input {
   text-align: inherit;
@@ -291,8 +352,9 @@
   color: var(--table-header-color, var(--sql-table-text));
   background: transparent;
 }
-.board-sql-table .sql-table-column-title > button.sql-table-column-action {
+.board-sql-table .sql-table-column-title > .sql-table-column-action {
   width: 22px;
+  flex-shrink: 0;
   margin-inline: var(--sql-table-control-gap-start, 2px)
     var(--sql-table-control-gap-end, 0);
   min-width: 0;
@@ -358,7 +420,7 @@
 /* In a narrow column the two actions share a single vertical strip. */
 @container table-title (width < 78px) {
   .board-sql-table .sql-table-column-title:has(.sql-table-column-formula)
-    > button.sql-table-column-action {
+    > .sql-table-column-action {
     position: absolute;
     right: -2px;
     width: 20px;
@@ -440,10 +502,12 @@
   position: absolute;
   top: 3px;
   right: 3px;
-  width: 4px;
-  height: 4px;
+  width: 5px;
+  height: 5px;
   background: var(--warning, #d4b579);
+  box-shadow: 0 0 0 1px var(--sql-table-bg);
   border-radius: 50%;
+  pointer-events: none;
 }
 .board-sql-table .ag-row-pinned {
   font-weight: 600;
@@ -601,6 +665,7 @@
 .board-sql-table button.sql-table-edge-action:disabled {
   --sql-table-action-opacity: 0.4;
 }
+.presentation-node-content[data-slide-table] .board-sql-table button.sql-table-edge-action,
 .board-sql-table:is(:hover, :focus-within) button.sql-table-edge-action,
 .react-flow__node:is(:hover, :focus-within)
   .board-sql-table

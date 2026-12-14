@@ -1,21 +1,14 @@
 import {
+  caretAtClick,
   readTextSelection,
   restoreTextSelection,
 } from "./text-editor-selection";
 import "./table-column-rename.css";
 
 function placeCaret(editor: HTMLElement, click: MouseEvent) {
-  const doc = editor.ownerDocument;
-  const selection = doc.getSelection();
-  if (click.detail) {
-    const { clientX: x, clientY: y } = click;
-    const caret = doc.caretPositionFromPoint?.(x, y);
-    const range = !caret && doc.caretRangeFromPoint?.(x, y);
-    if (caret && editor.contains(caret.offsetNode))
-      return selection?.collapse(caret.offsetNode, caret.offset);
-    if (range && editor.contains(range.startContainer))
-      return selection?.collapse(range.startContainer, range.startOffset);
-  }
+  const selection = editor.ownerDocument.getSelection();
+  const caret = caretAtClick(editor, click);
+  if (caret) return selection?.collapse(caret.node, caret.offset);
   // Keyboard activation or a click in the unused part of the header.
   selection?.collapse(editor, editor.childNodes.length);
 }

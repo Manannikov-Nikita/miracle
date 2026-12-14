@@ -565,6 +565,7 @@ export async function buildApp(
         workspaceBinding,
         instanceId,
         projectRoot,
+        visualTableApi: 2,
         csrfToken: browserSession.csrf,
         eventCursor: projectStore.eventCursor(),
       };
@@ -1608,11 +1609,14 @@ export async function buildApp(
       return { result, rows: data };
     });
     let pendingVisualTableEvaluations = 0;
-    app.post("/api/visual-table/evaluate", async (req) => {
+    app.post("/api/visual-table/evaluate", async (req, reply) => {
       need(req);
       const input = z
         .object({
           table: visualTableSpecSchema,
+          snapshot: z.literal(true).optional(),
+          previewColumnId: z.string().min(1).max(200).optional(),
+          validateAll: z.boolean().optional(),
           rangeColumns: z
             .array(z.string().min(1).max(200))
             .max(VISUAL_TABLE_LIMITS.columns)
@@ -1636,6 +1640,18 @@ export async function buildApp(
         .strict()
         .parse(req.body);
       const resultId = input.table.sourceResultSetId;
+      if (
+        input.snapshot &&
+        (input.offset !== undefined ||
+          input.limit !== undefined ||
+          input.validateAll ||
+          input.previewColumnId ||
+          input.rangeColumns)
+      )
+        throw err(
+          422,
+          "Для полного снимка нельзя указывать страницу или параметры предпросмотра.",
+        );
       if (input.resultSetId !== undefined && input.resultSetId !== resultId)
         throw err(422, "Данные запроса не соответствуют источнику таблицы.");
       if (pendingVisualTableEvaluations >= 10)
@@ -1644,10 +1660,18 @@ export async function buildApp(
           "Слишком много таблиц пересчитываются. Повторите через несколько секунд.",
         );
       pendingVisualTableEvaluations++;
+      // The POST body may already be fully read. Only a closed response
+      // before we have sent the result means the caller stopped waiting.
+      const cancellation = new AbortController();
+      const disconnect = () => cancellation.abort();
+      reply.raw.once("close", disconnect);
       try {
+        if (reply.raw.destroyed) disconnect();
+        cancellation.signal.throwIfAborted();
         let source;
         if (resultId) {
           const result = await getResult(resultId);
+          cancellation.signal.throwIfAborted();
           checkTableSourceMetadata(
             result.rowCount,
             result.columns.length,
@@ -1660,9 +1684,20 @@ export async function buildApp(
             throw err(422, "Снимок неполный. Повторите исходный SQL.");
           source = { result, rows: data };
         }
-        const { evaluateVisualTable } = await import("./visual-table.js");
+        const { evaluateVisualTable, evaluateVisualTableSnapshot } =
+          await import("./visual-table.js");
+        cancellation.signal.throwIfAborted();
+        if (input.snapshot)
+          return await evaluateVisualTableSnapshot({
+            table: input.table,
+            signal: cancellation.signal,
+            source,
+          });
         return await evaluateVisualTable({
           table: input.table,
+          signal: cancellation.signal,
+          previewColumnId: input.previewColumnId,
+          validateAll: input.validateAll,
           rangeColumns: input.rangeColumns,
           source,
           offset: input.offset,
@@ -1677,6 +1712,7 @@ export async function buildApp(
           failure.code,
         );
       } finally {
+        reply.raw.off("close", disconnect);
         pendingVisualTableEvaluations--;
       }
     });

@@ -1,9 +1,10 @@
+import { Decimal } from "decimal.js";
 import { z } from "zod";
 import type { Column, ResultSet } from "./types.js";
 import { tableColumnWidths } from "./tableTypes.js";
 import { isNumericColumn } from "./column-types.js";
 import {
-  renameVisualFormulaReferences,
+  rebindVisualFormulaReferences,
   visualFormulaLengthLimit,
 } from "./visual-table-formula.js";
 
@@ -20,6 +21,8 @@ export interface VisualTableColumn {
 export interface VisualTableRow {
   id: string;
   values: Record<string, VisualTableScalar>;
+  /** Preview only. The saved row schema intentionally excludes this value. */
+  formulaValue?: VisualTableScalar;
 }
 export interface VisualTableEdit {
   rowId: string;
@@ -49,6 +52,13 @@ export interface VisualTableSpec {
     value?: string;
   }>;
   sort?: { columnId: string; direction: "asc" | "desc"; semanticType?: "date" };
+}
+/** Column widths affect layout only. Never omit row values named "width". */
+export function visualTableCalculationKey(table: VisualTableSpec) {
+  return JSON.stringify({
+    ...table,
+    columns: table.columns.map(({ width, ...column }) => column),
+  });
 }
 export interface VisualTableResult {
   columns: VisualTableColumn[];
@@ -97,6 +107,52 @@ export function isVisualTableNumeric(value: VisualTableScalar): boolean {
     /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value.trim())
   );
 }
+
+/** Undefined means an incompatible cell, distinct from a blank or false. */
+export function visualTableBoolean(value: unknown): boolean | null | undefined {
+  if (value === null || typeof value === "boolean") return value;
+  if (value === 0 || value === 1) return value === 1;
+  if (typeof value !== "string") return;
+  const text = value.trim().toLowerCase().replace(",", ".");
+  if (!text) return null;
+  if (["true", "да", "1"].includes(text)) return true;
+  if (["false", "нет", "0"].includes(text)) return false;
+  // Numeric cells can store exact decimal strings. Don't round near-one
+  // values to one or underflow a tiny nonzero exponent to zero.
+  if (!isVisualTableNumeric(text)) return;
+  if (!/[1-9]/.test(text.split("e", 1)[0])) return false;
+  if (new Decimal(text).eq(1)) return true;
+}
+
+// Normalize the parsed copy before checking the entire candidate. Reject
+// incompatible values in accepts() without changing the original table.
+function normalizeBooleanCells(table: VisualTableSpec) {
+  const flags = new Set(
+    table.columns
+      .filter((column) => column.type === "boolean")
+      .map((column) => column.id),
+  );
+  if (!flags.size) return table;
+  for (const row of table.rows ?? []) {
+    for (const [id, value] of Object.entries(row.values)) {
+      if (!flags.has(id)) continue;
+      const parsed = visualTableBoolean(value);
+      if (parsed !== undefined) row.values[id] = parsed;
+    }
+  }
+  for (const edit of table.edits) {
+    if (!flags.has(edit.columnId)) continue;
+    const parsed = visualTableBoolean(edit.value);
+    if (parsed !== undefined) edit.value = parsed;
+  }
+  for (const filter of table.filters ?? []) {
+    if (!flags.has(filter.columnId) || filter.value === undefined) continue;
+    const parsed = visualTableBoolean(filter.value);
+    if (typeof parsed === "boolean") filter.value = String(parsed);
+  }
+  return table;
+}
+
 function accepts(column: VisualTableColumn, value: VisualTableScalar) {
   return (
     value === null ||
@@ -207,6 +263,7 @@ export const visualTableSpecSchema: z.ZodType<VisualTableSpec> = z
       .optional(),
   })
   .strict()
+  .overwrite(normalizeBooleanCells)
   .superRefine((table, context) => {
     const fail = (message: string) =>
       context.addIssue({ code: "custom", message });
@@ -383,6 +440,35 @@ export function createResultVisualTable(result: ResultSet): VisualTableSpec {
     edits: [],
   });
 }
+/** Rebind saved expressions together, so even a swap of two names is atomic.
+ * The interactive editor offers the original names while editing a draft.
+ * Expressions added programmatically are written for the resulting schema. */
+export function rebindVisualTableColumns(
+  before: VisualTableColumn[],
+  after: VisualTableColumn[],
+  draftId?: string,
+): VisualTableColumn[] {
+  const previous = new Map(before.map((column) => [column.id, column]));
+  if (
+    before.length === after.length &&
+    after.every((column) => previous.get(column.id)?.name === column.name)
+  )
+    return after;
+  return after.map((column) => {
+    if (
+      !column.formula ||
+      (column.id !== draftId &&
+        previous.get(column.id)?.formula !== column.formula)
+    )
+      return column;
+    const formula = rebindVisualFormulaReferences(
+      column.formula,
+      before,
+      after,
+    );
+    return formula === column.formula ? column : { ...column, formula };
+  });
+}
 export function renameVisualTableColumn(
   table: VisualTableSpec,
   id: string,
@@ -392,20 +478,10 @@ export function renameVisualTableColumn(
     throw new Error("Столбец не найден.");
   return visualTableSpecSchema.parse({
     ...table,
-    columns: table.columns.map((c) => ({
-      ...c,
-      ...(c.id === id ? { name } : {}),
-      ...(c.formula === undefined
-        ? {}
-        : {
-            formula: renameVisualFormulaReferences(
-              c.formula,
-              table.columns,
-              id,
-              name.trim(),
-            ),
-          }),
-    })),
+    columns: rebindVisualTableColumns(
+      table.columns,
+      table.columns.map((c) => (c.id === id ? { ...c, name: name.trim() } : c)),
+    ),
   });
 }
 export function setVisualTableCell(

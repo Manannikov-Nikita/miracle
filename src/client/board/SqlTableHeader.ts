@@ -7,6 +7,8 @@ export type SqlTableHeaderOptions = {
   definition: { id: string; name: string };
   editable: boolean;
   sortable?: boolean;
+  /** Slide selection toggles editing without changing the caption's line breaks. */
+  reserveActions?: boolean;
   selected?: boolean;
   actionSelected?: boolean;
   manualType?: keyof typeof columnTypes;
@@ -26,9 +28,10 @@ type HeaderParams = IHeaderParams & SqlTableHeaderOptions;
 /** Update title and selection in place without rebuilding the grid or moving focus. */
 export class SqlTableHeader {
   private element = document.createElement("div");
+  private title = document.createElement("div");
   private params!: HeaderParams;
   private name!: HTMLButtonElement | HTMLSpanElement;
-  private caption = document.createElement("span");
+  private caption!: HTMLSpanElement;
   private action?: HTMLButtonElement;
   private sort?: HTMLButtonElement;
   private unbindResize?: () => void;
@@ -37,10 +40,24 @@ export class SqlTableHeader {
     this.params = params;
     this.unbindResize = bindScaledColumnResize(params);
     this.element.className = "sql-table-column-header";
-    const title = document.createElement("div");
-    title.className = "sql-table-column-title";
+    this.title.className = "sql-table-column-title";
+    this.element.append(this.title);
+    this.element.addEventListener("pointerdown", (event) =>
+      event.stopPropagation(),
+    );
+    this.buildTitle();
+    this.sync();
+    params.register?.(this);
+  }
+  private buildTitle() {
+    const params = this.params;
+    this.action = undefined;
+    this.sort = undefined;
+    // Slide measurement observes the title element across selection changes.
+    const title = document.createDocumentFragment();
     this.name = document.createElement(params.editable ? "button" : "span");
     this.name.className = "sql-table-column-name";
+    this.caption = document.createElement("span");
     this.name.append(this.caption);
     this.name.dataset.columnName = params.definition.id;
     if (this.name instanceof HTMLButtonElement) {
@@ -54,6 +71,15 @@ export class SqlTableHeader {
       });
     }
     title.append(this.name);
+    // Empty spans share the buttons' geometry, including the narrow and
+    // centered layouts. Read-only slides have no focusable editing controls.
+    const reserve = (kind: "formula" | "sort") => {
+      if (!params.reserveActions) return;
+      const space = document.createElement("span");
+      space.className = `sql-table-column-action sql-table-column-${kind}`;
+      space.setAttribute("aria-hidden", "true");
+      title.append(space);
+    };
     if (params.editable && params.openAction) {
       const action = (this.action = document.createElement("button"));
       action.type = "button";
@@ -65,7 +91,7 @@ export class SqlTableHeader {
         this.params.openAction?.(action);
       });
       title.append(action);
-    }
+    } else reserve("formula");
     if (params.sortable ?? params.editable) {
       const sort = (this.sort = document.createElement("button"));
       sort.type = "button";
@@ -73,18 +99,19 @@ export class SqlTableHeader {
       sort.title = "Сортировка по столбцу";
       sort.addEventListener("click", () => this.params.sort());
       title.append(sort);
+    } else {
+      reserve("sort");
+      params.eGridHeader.removeAttribute("aria-sort");
     }
-    this.element.append(title);
-    this.element.addEventListener("pointerdown", (event) =>
-      event.stopPropagation(),
-    );
-    this.sync();
-    params.register?.(this);
+    this.title.replaceChildren(title);
   }
   private sync() {
     const column = this.params.definition;
     this.element.dataset.caption = column.name;
-    if (!this.caption.hasAttribute("contenteditable"))
+    if (
+      !this.caption.hasAttribute("contenteditable") &&
+      this.caption.textContent !== column.name
+    )
       this.caption.textContent = column.name;
     this.name.title = column.name;
     this.name.style.textAlign = this.params.align ?? "";
@@ -191,14 +218,14 @@ export class SqlTableHeader {
     this.params.unregister?.(this);
   }
   refresh(params: HeaderParams) {
-    if (
-      params.definition.id !== this.params.definition.id ||
+    if (params.definition.id !== this.params.definition.id) return false;
+    const rebuild =
       params.editable !== this.params.editable ||
       Boolean(params.openAction) !== Boolean(this.params.openAction) ||
-      params.sortable !== this.params.sortable
-    )
-      return false;
+      params.sortable !== this.params.sortable ||
+      params.reserveActions !== this.params.reserveActions;
     this.params = params;
+    if (rebuild) this.buildTitle();
     this.sync();
     return true;
   }

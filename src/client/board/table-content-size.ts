@@ -72,6 +72,52 @@ function naturalRowHeight(row: IRowNode, minimum: number) {
     : row.rowHeight ?? minimum;
 }
 
+/** AG Grid pauses auto-height measurement for the cell being edited. The
+ * preview still has to leave room for wrapped neighbours and any manual fill. */
+export function previewTableRowHeight(api: GridApi, row: IRowNode, cell: HTMLElement) {
+  const minimum = api.getSizesForCurrentTheme().rowHeight;
+  const original = naturalRowHeight(row, minimum);
+  const container = cell.closest(".ag-row");
+  let preview: number | undefined;
+  function setHeight(height: number) {
+    stretchedRows.delete(row);
+    row.setRowHeight(height);
+  }
+  return {
+    resize(content: number) {
+      if (api.isDestroyed()) return;
+      let height = Math.max(minimum, content + verticalInsets(cell));
+      if (container && height < original) {
+        for (const other of container.querySelectorAll<HTMLElement>(
+          ".ag-cell-auto-height:not(.ag-cell-inline-editing) > .ag-cell-wrapper",
+        )) {
+          height = Math.max(height, other.offsetHeight + verticalInsets(other.parentElement!));
+        }
+      }
+      if (naturalRowHeight(row, minimum) === height) return;
+      preview = height;
+      setHeight(height);
+      api.onRowHeightChanged();
+      if (row.rowIndex !== null) api.ensureIndexVisible(row.rowIndex);
+    },
+    restore() {
+      if (preview === undefined || api.isDestroyed() || preview === original ||
+        naturalRowHeight(row, minimum) !== preview) return;
+      setHeight(original);
+      // Destruction may happen during a grid redraw. Finish that pass first.
+      queueMicrotask(() => {
+        if (!api.isDestroyed()) api.onRowHeightChanged();
+      });
+    },
+  };
+}
+
+function verticalInsets(cell: HTMLElement) {
+  const style = getComputedStyle(cell);
+  return [style.paddingTop, style.paddingBottom, style.borderTopWidth, style.borderBottomWidth]
+    .reduce((sum, value) => sum + (Number.parseFloat(value) || 0), 0);
+}
+
 /** Leave headings, pinned totals and scrollbars at their measured heights. */
 function stretchGridRows(grid: HTMLElement, api: GridApi, fill: boolean) {
   const viewport = grid.querySelector<HTMLElement>(".ag-grid-viewport");
@@ -363,7 +409,8 @@ export function slideGridMetrics(host: HTMLElement, rowHeight: number, wrap: boo
   const summary = gridPartHeight(host, ".ag-grid-pinned-bottom-rows",
     api.getPinnedBottomRowCount() * rowHeight);
   const widths = api.getAllDisplayedColumns().reduce((sum, col) => sum + col.getActualWidth(), 0);
-  const heights = wrap ? Array.from({ length: api.getDisplayedRowCount() }, (_, i) => {
+  const variableHeight = wrap || host.querySelector(".sql-table-cell-editor");
+  const heights = variableHeight ? Array.from({ length: api.getDisplayedRowCount() }, (_, i) => {
     const row = api.getDisplayedRowAtIndex(i);
     return row ? naturalRowHeight(row, rowHeight) : rowHeight;
   }) : undefined;

@@ -119,10 +119,8 @@ import {
 } from "./agent-work";
 import { normalizeRotation } from "./shape-rotation";
 import type { ShapeTransformPatch } from "./ShapeTransformControls";
-import ArtifactNode, {
-  BoardActions,
-  type ArtifactFlowNode,
-} from "./ArtifactNode";
+import ArtifactNode, { type ArtifactFlowNode } from "./ArtifactNode";
+import { BoardActions } from "./board-actions";
 import Inspector from "./Inspector";
 import ShapePicker from "./ShapePicker";
 import { presentationColors } from "./presentation-colors";

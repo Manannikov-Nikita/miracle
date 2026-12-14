@@ -37,7 +37,11 @@ function measurePage<T>(host: HTMLElement, api: GridApi<T>) {
     return {
       name: definition.headerName ?? "",
       controlsWidth:
-        header?.editable && header.openAction ? 48 : header?.sortable ? 24 : 0,
+        header?.reserveActions || (header?.editable && header.openAction)
+          ? 48
+          : header?.sortable
+            ? 24
+            : 0,
       *values() {
         for (const row of rows) yield value(row);
       },

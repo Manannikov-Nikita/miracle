@@ -33,6 +33,7 @@ function Harness({
   onInspectSettings,
   card = false,
   allowReaderSort = false,
+  presentationBackground,
 }: {
   editable?: boolean;
   onKeyDown?: () => void;
@@ -41,6 +42,7 @@ function Harness({
   onInspectSettings?: (section: "columns" | "data", columnId?: string) => void;
   card?: boolean;
   allowReaderSort?: boolean;
+  presentationBackground?: string;
 }) {
   const [table, setTable] = useState(
     () => initialSpec ?? createEmptyVisualTable(),
@@ -53,6 +55,7 @@ function Harness({
     onInspectSettings,
     editable,
     allowReaderSort,
+    presentationBackground,
     onChange: setTable,
   });
   return createElement(
@@ -412,6 +415,60 @@ it("restores rename, type and sort controls when a read-only table becomes edita
   expect(host.querySelector(".sql-table-column-name")?.tagName).toBe("SPAN");
   expect(host.querySelector(".sql-table-column-formula")).toBeNull();
 });
+it("keeps slide column weights and cell nodes intact when selecting and deselecting a table", async () => {
+  const initialSpec = createEmptyVisualTable();
+  const [text, flag] = initialSpec.columns;
+  flag.type = "boolean";
+  initialSpec.rows![0].values[text.id] = "Длинная подпись в несколько строк";
+  const render = (editable: boolean) =>
+    act(async () =>
+      root.render(
+        createElement(Harness, {
+          initialSpec,
+          card: true,
+          editable,
+          presentationBackground: "#ffffff",
+          layout: { version: 1, sourceSchema: "slide", wrap: true },
+        }),
+      ),
+    );
+  await render(false);
+  const grid = host.querySelector<HTMLElement>(".ag-root-wrapper")!;
+  const api = getGridApi(grid)!;
+  const defs = api.getGridOption("columnDefs");
+  const cell = grid.querySelector(
+    `.ag-row[row-index="0"] [col-id="${text.id}"]`,
+  )!;
+  const header = grid.querySelector(
+    `.ag-header-cell[col-id="${text.id}"] .sql-table-column-title`,
+  )!;
+  const renders = evaluate.mock.calls.length;
+  // Simulate the unequal weights produced by the content measurement pass.
+  await act(async () => {
+    api.applyColumnState({ state: [{ colId: text.id, flex: 3 }] });
+  });
+  for (const editable of [true, false, true]) {
+    await render(editable);
+    expect(api.getGridOption("columnDefs")).toBe(defs);
+    expect(api.getColumn(text.id)?.getFlex()).toBe(3);
+    expect(cell.isConnected).toBe(true);
+    expect(header.isConnected).toBe(true);
+    expect(header.querySelectorAll(".sql-table-column-action")).toHaveLength(2);
+    expect(header.querySelectorAll("button")).toHaveLength(editable ? 3 : 0);
+    expect(header.querySelectorAll('[aria-hidden="true"]')).toHaveLength(
+      editable ? 0 : 2,
+    );
+    expect(Boolean(button(`Переименовать столбец ${text.name}`))).toBe(
+      editable,
+    );
+    expect(Boolean(button(`Тип столбца ${text.name}`))).toBe(editable);
+    expect(Boolean(button(`Сортировка: ${text.name}`))).toBe(editable);
+    expect(
+      grid.querySelector<HTMLInputElement>('input[type="checkbox"]')?.disabled,
+    ).toBe(!editable);
+    expect(evaluate.mock.calls).toHaveLength(renders);
+  }
+});
 it("opens the same inspector from Alt-click and filters and reserves the formula editor for expressions", async () => {
   const inspect = vi.fn();
   await act(async () =>
@@ -469,6 +526,48 @@ it("deletes the manual row under the pointer and protects SQL source rows", asyn
     expect(
       menuItem("Удалить выбранную строку")?.getAttribute("aria-disabled"),
     ).toBe("true"),
+  );
+});
+it("restores only the formula cell under the pointer and supports undo", async () => {
+  const initialSpec = createEmptyVisualTable();
+  const [label, subtotal] = initialSpec.columns;
+  subtotal.formula = "10 + 5";
+  const [first, second] = initialSpec.rows!;
+  const edits = [
+    { rowId: first.id, columnId: label.id, value: "Позиция" },
+    { rowId: first.id, columnId: subtotal.id, value: "11" },
+    { rowId: second.id, columnId: subtotal.id, value: null },
+  ];
+  initialSpec.edits = edits;
+  await act(async () =>
+    root.render(createElement(Harness, { card: true, initialSpec })),
+  );
+  const cell = (index: number, id: string) =>
+    host.querySelector<HTMLElement>(
+      `.ag-row[row-index="${index}"] [col-id="${id}"]`,
+    )!;
+  expect(cell(0, label.id).classList.contains("sql-table-overridden")).toBe(
+    false,
+  );
+  expect(cell(1, subtotal.id).classList.contains("sql-table-overridden")).toBe(
+    true,
+  );
+  const api = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
+  await act(async () => api.setFocusedCell(0, subtotal.id));
+  await openCardMenu(cell(1, subtotal.id));
+  await vi.waitFor(() => expect(menuItem("Вернуть формулу")).toBeDefined());
+  await act(async () => menuItem("Вернуть формулу")!.click());
+  expect(current.edits).toEqual(edits.slice(0, 2));
+  expect(current.columns[1].formula).toBe(subtotal.formula);
+  expect(cell(1, subtotal.id).classList.contains("sql-table-overridden")).toBe(
+    false,
+  );
+  await openCardMenu(cell(1, subtotal.id));
+  await vi.waitFor(() => expect(menuItem("Вернуть формулу")).toBeUndefined());
+  await act(async () => menuItem("Отменить изменение таблицы")!.click());
+  expect(current.edits).toEqual(edits);
+  expect(cell(1, subtotal.id).classList.contains("sql-table-overridden")).toBe(
+    true,
   );
 });
 it("adds a manual row and keeps table undo and redo scoped to that definition", async () => {
@@ -564,6 +663,76 @@ it("leaves empty text and number cells blank and respects a configured placehold
   expect(first((await addEmptyColumn("Число")).id)).toBe("");
 });
 
+it("edits multiline text inside the cell and restores its height on Escape", async () => {
+  let measure!: () => void;
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private readonly callback: () => void) {}
+      observe(target: Element) {
+        if (target.classList.contains("sql-table-cell-editor"))
+          measure = this.callback;
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const initialSpec = createEmptyVisualTable();
+  const { id, name } = initialSpec.columns[0];
+  initialSpec.rows![0].values[id] = "Строка";
+  await act(async () => root.render(createElement(Harness, { initialSpec })));
+  const api = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
+  const row = api.getDisplayedRowAtIndex(0)!;
+  const originalHeight = row.rowHeight!;
+  const cell = host.querySelector<HTMLElement>(
+    `.ag-row[row-index="0"] [col-id="${id}"]`,
+  )!;
+  await act(async () => api.startEditingCell({ rowIndex: 0, colKey: id }));
+  const editor = cell.querySelector<HTMLElement>(".sql-table-cell-editor")!;
+  const input = editor.querySelector("textarea")!;
+  expect(input.getAttribute("aria-label")).toBe(name);
+  expect(input.value).toBe("Строка");
+  expect(document.activeElement).toBe(input);
+  const draft = "Строка\nДругая строка\n";
+  await act(async () => {
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        shiftKey: true,
+        bubbles: true,
+      }),
+    );
+    enterFormula(input, draft);
+    Object.defineProperty(editor, "offsetHeight", {
+      value: originalHeight * 3,
+    });
+    measure();
+  });
+  expect(editor.dataset.text).toBe(draft);
+  expect(row.rowHeight).toBeGreaterThan(originalHeight);
+  expect(current.edits).toHaveLength(0);
+  await act(async () => {
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    // AG Grid defers cancellation until after keyboard event dispatch.
+    await vi.waitFor(() => expect(editor.isConnected).toBe(false));
+  });
+  expect(row.rowHeight).toBe(originalHeight);
+  expect(current.edits).toHaveLength(0);
+  await act(async () => api.startEditingCell({ rowIndex: 0, colKey: id }));
+  await act(async () => {
+    enterFormula(cell.querySelector("textarea")!, draft);
+    api.stopEditing();
+  });
+  expect(current.edits).toEqual([
+    { rowId: initialSpec.rows![0].id, columnId: id, value: draft },
+  ]);
+});
 it("toggles an empty checkbox with one click and can undo the edit separately", async () => {
   await act(async () => root.render(createElement(Harness)));
   const { id } = await addEmptyColumn("Да / нет");

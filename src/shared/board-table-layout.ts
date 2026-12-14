@@ -3,7 +3,7 @@ import type { TableColumnOptions } from "./tableTypes.js";
 import { isDateColumn } from "./column-types.js";
 import {
   createResultVisualTable,
-  renameVisualTableColumn,
+  rebindVisualTableColumns,
   visualTableSpecSchema,
   VISUAL_TABLE_LIMITS,
   type VisualTableSpec,
@@ -192,6 +192,8 @@ export function visualTableLayout(
   const transformed = stored.pivot || stored.reshape;
   return {
     ...stored,
+    // A handwritten table grows with its contents. Keep the compact SQL default.
+    ...(!grid.sourceResultSetId && stored.wrap === undefined && { wrap: true }),
     sourceSchema: tableSourceSchema(metadata),
     columns,
     order:
@@ -294,19 +296,9 @@ export function applyVisualTableLayout(
       };
     });
     if (update.some((column, index) => column !== grid.columns[index])) {
-      // Migrating a plain snapshot may swap several labels. Validate the final
-      // names as a set; the formula editor changes one named reference at a time.
-      if (grid.columns.some((column) => column.formula)) {
-        for (const [index, column] of update.entries())
-          if (column.name !== grid.columns[index].name)
-            changed = renameVisualTableColumn(changed, column.id, column.name);
-      }
       changed = {
         ...changed,
-        columns: update.map((column, index) => ({
-          ...column,
-          formula: changed.columns[index].formula,
-        })),
+        columns: rebindVisualTableColumns(grid.columns, update),
       };
     }
   }

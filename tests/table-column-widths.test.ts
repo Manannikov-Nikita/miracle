@@ -17,6 +17,13 @@ it("shares space only among clipped columns until all content fits", () => {
   expect(fit(420)).toEqual([180, 80, 160]);
 });
 
+it("keeps slide columns equal while every label fits and allocates extra space to long values", () => {
+  const fit = (preferred: number[]) =>
+    fitTableColumnWidths(600, preferred, 80, 600, preferred);
+  expect(fit([100, 150, 90])).toEqual([200, 200, 200]);
+  expect(fit([400, 150, 90])).toEqual([360, 150, 90]);
+});
+
 it("respects width limits, rounding and the available pixel budget", () => {
   const fit = (width: number) =>
     fitTableColumnWidths(width, [10, 100.1, 2000], 80, 400);

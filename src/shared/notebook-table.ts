@@ -2,6 +2,7 @@ import { Decimal } from "decimal.js";
 import type { StoredNotebookOutput } from "./notebook-output.js";
 import {
   VISUAL_TABLE_LIMITS as limits,
+  visualTableBoolean,
   visualTableSpecSchema,
   type VisualTableColumn,
   type VisualTableScalar,
@@ -68,7 +69,14 @@ function scalar(
   if (s === undefined) return null;
   if (type === "text") return s;
   if (missing(s)) return null;
-  if (type === "boolean") return s === "True";
+  if (type === "boolean") {
+    const parsed = visualTableBoolean(s);
+    if (parsed === undefined)
+      throw new Error(
+        "Для логического столбца нужны значения 0 / 1 или True / False.",
+      );
+    return parsed;
+  }
   const n = Number(s);
   // Preserve exact large integers and high precision decimals. The native
   // visual-table engine accepts decimal strings in numeric columns.
@@ -129,8 +137,9 @@ export function pandasDataResource(resource: unknown): Table | undefined {
     const row: Cell[] = [];
     for (const [i, name] of names.entries()) {
       if (!Object.hasOwn(record, name)) return;
-      const v = record[name],
-        type = types[i];
+      const type = types[i];
+      const v =
+        type === "boolean" ? visualTableBoolean(record[name]) : record[name];
       if (
         v !== null &&
         (type === "number"

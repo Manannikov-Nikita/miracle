@@ -14,7 +14,10 @@ import {
 } from "@phosphor-icons/react";
 import { columnTypes } from "./sql-column-types";
 import { isVisualTableDecimalInput } from "./sql-table-model";
-import type { VisualTableSpec } from "../../shared/visual-table";
+import {
+  visualTableBoolean,
+  type VisualTableSpec,
+} from "../../shared/visual-table";
 import type { Column, ResultSet } from "../../shared/types";
 import type {
   TableColor,
@@ -858,11 +861,8 @@ function DataSettings({
         const next = { ...filter, ...patch };
         if (operandType(next) === "number" && !validNumber(next.value ?? ""))
           next.value = "0";
-        if (
-          operandType(next) === "boolean" &&
-          !["true", "false"].includes(next.value ?? "")
-        )
-          next.value = "true";
+        if (operandType(next) === "boolean")
+          next.value = String(visualTableBoolean(next.value) ?? true);
         return next;
       }),
     });

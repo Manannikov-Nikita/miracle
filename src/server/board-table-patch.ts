@@ -22,6 +22,7 @@ import type {
 } from "../shared/types.js";
 import {
   canEditVisualTableCell,
+  rebindVisualTableColumns,
   visualTableSpecSchema,
   VISUAL_TABLE_LIMITS as limits,
   type VisualTableSpec,
@@ -90,7 +91,7 @@ const tablePatch = z.strictObject({
     .array(
       z.strictObject({
         id: key,
-        name: key,
+        name: z.string().trim().min(1).max(200),
         type: columnType,
         formula: formula.optional(),
         width: width.optional(),
@@ -125,10 +126,10 @@ function updateGrid(grid: VisualTableSpec, args: Patch) {
   const updates = new Map<string, z.infer<typeof columnEdit>>();
   for (const edit of args.columns ?? [])
     updates.set(edit.id, { ...updates.get(edit.id), ...edit });
-  const columns: VisualTableSpec["columns"] = [
+  const columns = rebindVisualTableColumns(grid.columns, [
     ...grid.columns,
     ...(args.newColumns ?? []),
-  ];
+  ]);
   const next: VisualTableSpec = {
     ...grid,
     columns: columns.map((column) => {
@@ -320,6 +321,7 @@ export async function patchBoardTable(
         nodeId,
         revision: baseRevision,
         slide,
+        validateAll: true,
         format: "rows",
         offset: 0,
         limit: 1,

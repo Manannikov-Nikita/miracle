@@ -23,8 +23,15 @@ export function fitTableColumnWidths(
       room -= add;
     });
   };
-  if (room > 0 && wrapped) distribute(wrapped);
-  if (room > 0) distribute(preferred);
+  // Slide columns can share the space equally when all captions and values
+  // fit. Fixed widths have already been excluded by the caller.
+  const fitsEvenly = wrapped && preferred.every(
+    (width) => Math.ceil(width) * preferred.length <= available,
+  );
+  if (!fitsEvenly) {
+    if (room > 0 && wrapped) distribute(wrapped);
+    if (room > 0) distribute(preferred);
+  }
   if (room > 0) distribute(widths.map(() => max));
   return widths;
 }

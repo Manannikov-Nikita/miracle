@@ -105,6 +105,32 @@ it("reuses the loaded page for both rows when only the reference quotes changed"
   expect(fetchTable).not.toHaveBeenCalled();
 });
 
+it("shows the raw formula beside the override for the sorted row, including a manual blank", async () => {
+  const edited: VisualTableSpec = {
+    ...spec,
+    edits: [{ rowId: "row-4", columnId: cost.id, value: null }],
+  };
+  const saved = page(["50", null]);
+  saved.rows[0].id = "row-5";
+  saved.rows[1].id = "row-4";
+  const preview = structuredClone(saved);
+  preview.rows[1].formulaValue = "40";
+  fetchTable.mockResolvedValueOnce(Response.json(preview));
+  await render({ spec: edited, page: saved, initialRow: 1 });
+  await finishDebounce();
+  expect(fetchTable).toHaveBeenCalledOnce();
+  expect(JSON.parse(String(fetchTable.mock.calls[0][1]?.body))).toMatchObject({
+    previewColumnId: cost.id,
+    table: { edits: edited.edits, filters: edited.filters, sort: edited.sort },
+  });
+  expect(host.querySelector("output")?.textContent).toBe("По формуле · 40");
+  expect(host.textContent).toContain("Вручную · пусто");
+  await act(async () => previous().click());
+  expect(host.querySelector("output")?.textContent).toBe("= 50");
+  expect(host.textContent).not.toContain("Вручную");
+  expect(fetchTable).toHaveBeenCalledOnce();
+});
+
 it("evaluates only the settled draft with the existing filters and ignores a late obsolete response", async () => {
   const first = { ...cost, formula: "[Количество] * 11" };
   const second = {

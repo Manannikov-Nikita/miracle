@@ -47,7 +47,7 @@ import { writeClipboardText } from "../clipboard-text";
 import { useBoardTableMenu } from "./board-table-menu";
 import { measureHtmlTableContent, observeBoardTableHeight } from "./table-content-size";
 import { tableAppearanceProps, tableRowHeight } from "./table-appearance";
-import { useSlideTable, useSlideTableMeasure } from "./SlideTableFrame";
+import { useSlideTable, useSlideTableMeasure } from "./slide-table-context";
 import { useBoardFont } from "../font-preferences";
 import BoardTableSurface from "./BoardTableSurface";
 import "./table-view.css";
@@ -173,6 +173,8 @@ export default function TableView({
   const [gridOffset, setOffset] = useState(0);
   const frame = useSlideTable();
   const slide = !expanded ? frame : null;
+  // Pivot and snapshot tables keep the sort gutter when the slide loses focus.
+  const separateSort = Boolean(slide?.editor || onChange);
   const offset = slide?.start ?? gridOffset;
   const [rows, setRows] = useState<Cell[][]>(initialRows);
   const [busy, setBusy] = useState(false);
@@ -329,7 +331,7 @@ export default function TableView({
         {
           name: column.options.label || column.name,
           sorted: spec.sort?.column === column.id,
-          controlsWidth: onChange ? 15 : undefined,
+          controlsWidth: separateSort ? 15 : undefined,
           values: function* () {
             for (const row of pageRows)
               yield tableCellDisplay(row[i], column).text;
@@ -397,7 +399,7 @@ export default function TableView({
       observer?.disconnect();
       fonts?.removeEventListener?.("loadingdone", measure);
     };
-  }, [measureCard, rows, pageKey, safeOffset, rowFont, headerFont, slide?.limit]);
+  }, [measureCard, rows, pageKey, safeOffset, rowFont, headerFont, slide?.limit, separateSort]);
   const widths = columns.map(
     (column, i) =>
       column.options.width ?? (htmlCard ? fit?.widths[i] : undefined) ?? 160,
@@ -428,7 +430,7 @@ export default function TableView({
     width: widths[index],
     textAlign:
       (section === "header"
-        ? spec.appearance?.headerAlign ?? column.options.align
+        ? spec.appearance?.headerAlign ?? column.options.align ?? (slide ? "left" : undefined)
         : column.options.align ?? spec.appearance?.rowAlign) ??
       (isNumericColumn(column) ? "right" : slide && /\bBool(?:ean)?\b/i.test(column.type) ? "center" : "left"),
     ...(index < frozen
@@ -688,17 +690,19 @@ export default function TableView({
                           <span title={htmlCard ? column.options.label || column.name : undefined}>
                             {column.options.label || column.name}
                           </span>
-                          {!rename && spec.sort?.column === column.id &&
+                          {!separateSort && spec.sort?.column === column.id &&
                             (spec.sort.direction === "asc" ? (
                               <CaretUp size={12} />
                             ) : (
                               <CaretDown size={12} />
                             ))}
                         </button>
-                        {rename && (
+                        {separateSort && (
                           <button
                             type="button"
                             className="table-header-direction nodrag"
+                            disabled={!rename}
+                            aria-hidden={!rename || undefined}
                             title="Сортировать таблицу"
                             aria-label={`Сортировка: ${column.options.label || column.name}`}
                             onClick={() => sort(column)}

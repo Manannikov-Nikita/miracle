@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  visualTableCalculationKey,
   visualTableErrorMessage,
   type VisualTableResult,
   type VisualTableSpec,
@@ -30,7 +31,8 @@ export function useVisualTableEvaluation(
   rangeColumns?: string[],
 ) {
   const key = useMemo(
-    () => JSON.stringify([table, offset, rangeColumns]),
+    () =>
+      visualTableCalculationKey(table) + JSON.stringify([offset, rangeColumns]),
     [table, offset, rangeColumns],
   );
   const scope = table.sourceResultSetId ?? "manual";

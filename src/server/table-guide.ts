@@ -4,9 +4,12 @@ import {
   visualTableSpecSchema,
 } from "../shared/visual-table.js";
 import {
+  visualFormulaCatalog,
+  visualFormulaOperators,
   visualTableAggregateFunctions,
+  visualTablePatternOperators,
   visualTableScalarFunctions,
-} from "../shared/visual-table-formula.js";
+} from "../shared/visual-formula-catalog.js";
 import { tableSourceSchema } from "../shared/tableModel.js";
 import { toolInputSchema } from "./agents/tool-schema.js";
 
@@ -69,7 +72,7 @@ export const tableGuide = {
     types:
       "Use newColumns:[{id,name,type}] for an empty column. Add formula for a computed column. Use columns:[{id,type,formula}] to change a manual or computed column. Omit unchanged fields. Set formula:null to remove it. type is text, number or boolean and must match stored values, overrides and formula results. Keep SQL source types intact. Add a computed column for conversions.",
     cells:
-      "Use appendRows for manual rows. cells uses original row IDs (result.rowIds from a narrow visual preview). For plain SQL use resultSetId:zeroBasedSnapshotIndex. Use value:true or false for checkboxes, null for a blank and reset:true to remove an override. Only tables backed by a source mark overrides with a dot. Never replace a pinned snapshot to style a card.",
+      "Use appendRows for manual rows. cells uses original row IDs (result.rowIds from a narrow visual preview). For plain SQL use resultSetId:zeroBasedSnapshotIndex. Use value:true or false for checkboxes, null for a blank and reset:true to remove an override. Changing a manual column to boolean converts numeric and text 0/1 to false/true, preserving blanks. Dots mark SQL and formula overrides. Never replace a pinned snapshot to style a card.",
     layout:
       "Set filters:[{column,op,value}], sort:{column,direction}, order:[ids], pivot or reshape directly. A supplied list replaces its previous value. Use [] to clear filters, null to clear sort, pivot or reshape. Existing formulas and cell overrides survive appearance edits.",
     slides:
@@ -100,11 +103,19 @@ export const tableGuide = {
   example: { type: "add_node", node: example },
   formulas: {
     syntax:
-      'Use double quotes for column names, e.g. "Orders" / nullif("Visits", 0). Escape a double quote by doubling it. Single quotes delimit text. No leading equals sign or arbitrary SQL. Avoid cyclic references.',
+      'Use double quotes for column names, e.g. "Orders" / nullif("Visits", 0). Escape a double quote by doubling it. Single quotes delimit text. A leading equals sign is optional. Arbitrary SQL and cyclic references are unsupported.',
     scalar: [...visualTableScalarFunctions],
     aggregate: [...visualTableAggregateFunctions],
+    signatures: [...visualFormulaCatalog.values()].map(
+      (item) => item.signature,
+    ),
+    operators: visualFormulaOperators.map((item) => item.label),
+    conditions:
+      "Use CASE WHEN condition THEN value [WHEN ...] [ELSE value] END. Use IS NULL for missing values. Both bounds of BETWEEN are inclusive. Match the result type to the column. ROUND accepts a literal integer precision from -38 to 38.",
+    patternOperators: [...visualTablePatternOperators],
+    patterns: `Use "Region" ILIKE '%north%' for a case-insensitive substring match (boolean). LIKE is case-sensitive. % matches zero or more characters, _ matches one. For a text result use IF("Region" ILIKE '%north%', 'Yes', 'No').`,
     order:
-      'Base edits apply before formulas. Formulas use the full unfiltered sheet. Aggregates act as windows, e.g. sum("Orders"). Local overrides apply after each formula. Filters and sorting follow. Use column.summary for the footer.',
+      'Base edits apply before formulas. Aggregates use the full unfiltered sheet and cannot be nested. COUNT() and COUNT(*) count rows. COUNT("Orders") skips NULL. Local overrides apply after each formula and feed dependent columns. Filters and sorting follow. Use column.summary for the filtered footer.',
     cells:
       "Manual rows use row.id and values[columnId]. Each local override is {rowId,columnId,value} in visualTable.edits. For a SQL row, rowId is resultSetId + ':' + its original zero-based snapshot index. Never use a sorted or filtered position. Remove the edit to restore the calculated value.",
   },

@@ -24,6 +24,7 @@ export interface LocalSession {
   workspaceId: string;
   csrfToken: string;
   instanceId?: string;
+  visualTableApi?: number;
   workspaceBinding?: string;
 }
 export const localInstanceRestarted = "miracle:instance-restarted";
@@ -206,22 +207,62 @@ export async function api<T>(
     return request<T>(path, options);
   }
 }
+type TableRequest = {
+  table: import("../shared/visual-table").VisualTableSpec;
+  previewColumnId?: string;
+  validateAll?: boolean;
+  rangeColumns?: string[];
+  offset?: number;
+  limit?: number;
+};
+type TablePage = import("../shared/visual-table").VisualTableResult;
+type TableSnapshot = { rows: import("../shared/types").Cell[][] };
+
 export function evaluateVisualTable(
-  input: {
-    table: import("../shared/visual-table").VisualTableSpec;
-    rangeColumns?: string[];
-    offset?: number;
-    limit?: number;
+  input: TableRequest & { preferSnapshot: boolean },
+  signal?: AbortSignal,
+): Promise<TablePage | TableSnapshot>;
+export function evaluateVisualTable(
+  input: TableRequest,
+  signal?: AbortSignal,
+): Promise<TablePage>;
+export async function evaluateVisualTable(
+  {
+    preferSnapshot,
+    previewColumnId,
+    validateAll,
+    ...input
+  }: TableRequest & {
+    preferSnapshot?: boolean;
   },
   signal?: AbortSignal,
-) {
-  return api<import("../shared/visual-table").VisualTableResult>(
-    "/api/visual-table/evaluate",
-    {
+): Promise<TablePage | TableSnapshot> {
+  // An open workspace may still be connected to the previous server.
+  const supportsPreview =
+    !localSession || (localSession.visualTableApi ?? 1) >= 2;
+  const request = <T>(body: unknown) =>
+    api<T>("/api/visual-table/evaluate", {
       method: "POST",
-      body: JSON.stringify(input),
+      body: JSON.stringify(body),
       signal,
-    },
+    });
+  if (preferSnapshot && supportsPreview) {
+    try {
+      return await request<TableSnapshot>({
+        table: input.table,
+        snapshot: true,
+      });
+    } catch (error) {
+      if (
+        !(error instanceof ApiRequestError) ||
+        error.code !== "VISUAL_TABLE_SNAPSHOT_TOO_LARGE"
+      )
+        throw error;
+      signal?.throwIfAborted();
+    }
+  }
+  return request<TablePage>(
+    supportsPreview ? { ...input, previewColumnId, validateAll } : input,
   );
 }
 export function getResultRows(id: string, offset = 0, limit = 500) {

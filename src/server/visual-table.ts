@@ -1,4 +1,5 @@
 import {
+  DuckDBDecimalValue,
   DuckDBInstance,
   DuckDBScalarFunction,
   HUGEINT,
@@ -15,6 +16,7 @@ import {
   VISUAL_TABLE_LIMITS as limits,
   VISUAL_TABLE_VALUE_UNSUPPORTED,
   isVisualTableNumeric,
+  visualTableBoolean,
   createResultVisualTable,
   visualTableSourceSchema,
   visualTableSpecSchema,
@@ -24,10 +26,16 @@ import {
   type VisualTableSpec,
 } from "../shared/visual-table.js";
 import {
+  isVisualTablePatternOperator,
   parseVisualTableFormula,
   visualFormulaDependencies,
   type VisualFormulaNode,
 } from "../shared/visual-table-formula.js";
+import {
+  inferVisualFormulaType,
+  visualFormulaCatalog,
+  visualFormulaInteger,
+} from "../shared/visual-formula-catalog.js";
 
 export interface EvaluateVisualTableInput {
   table: VisualTableSpec;
@@ -35,6 +43,11 @@ export interface EvaluateVisualTableInput {
   offset?: number;
   limit?: number;
   rangeColumns?: string[];
+  /** Validate all computed values (even filtered rows) before saving a formula. */
+  validateAll?: boolean;
+  /** Also report the formula's value before a manual override is applied. */
+  previewColumnId?: string;
+  signal?: AbortSignal;
 }
 const quote = (value: string) => `"${value.replaceAll('"', '""')}"`;
 const issue = (message: string, statusCode = 422) =>
@@ -44,6 +57,10 @@ const unsupportedValue = (message: string) =>
 const executionMs = 15000;
 const maxExpressionBytes = 256 * 1024;
 const maxCompiledSqlBytes = 1024 * 1024;
+const nonFiniteReason =
+  'результат не является конечным числом. При делении на ноль используйте, например, "Сумма" / NULLIF("Количество", 0), чтобы получить пустое значение.';
+const unsafeIntegerReason = "результат нельзя представить без потери точности.";
+const tooLongReason = "результат превышает 10 000 символов.";
 function joinSql(parts: string[], maximum = maxExpressionBytes): string {
   let bytes = 0;
   for (const part of parts) {
@@ -57,29 +74,22 @@ function joinSql(parts: string[], maximum = maxExpressionBytes): string {
 }
 function alwaysNull(
   node: VisualFormulaNode,
-  columnFormula: (id: string) => VisualFormulaNode | undefined,
-  visited = new Set<string>(),
+  nullColumns: ReadonlySet<string>,
 ): boolean {
   if (node.kind === "literal") return node.value === null;
-  if (node.kind === "column") {
-    if (visited.has(node.id)) return false;
-    const formula = columnFormula(node.id);
-    return formula
-      ? alwaysNull(formula, columnFormula, new Set([...visited, node.id]))
-      : false;
-  }
+  if (node.kind === "column") return nullColumns.has(node.id);
   if (node.kind !== "call") return false;
-  const isNull = (arg: VisualFormulaNode) =>
-    alwaysNull(arg, columnFormula, visited);
+  const isNull = (arg: VisualFormulaNode) => alwaysNull(arg, nullColumns);
   if (node.name === "if") return node.args.slice(1).every(isNull);
-  if (node.name === "nullif") return isNull(node.args[0]);
+  if (["nullif", "min", "max"].includes(node.name)) return isNull(node.args[0]);
   if (["coalesce", "least", "greatest"].includes(node.name))
     return node.args.every(isNull);
   return false;
 }
 let active = 0;
 const queue: Array<() => void> = [];
-async function acquire() {
+async function acquire(signal?: AbortSignal) {
+  signal?.throwIfAborted();
   if (active < 2) {
     active++;
     return;
@@ -90,18 +100,28 @@ async function acquire() {
       429,
     );
   await new Promise<void>((resolve, reject) => {
-    const ready = () => {
+    const cleanup = () => {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+    };
+    const ready = () => {
+      cleanup();
       active++;
       resolve();
     };
-    const timer = setTimeout(() => {
+    const cancel = (reason: unknown) => {
+      cleanup();
       const index = queue.indexOf(ready);
       if (index >= 0) queue.splice(index, 1);
-      reject(
+      reject(reason);
+    };
+    const abort = () => cancel(signal?.reason);
+    const timer = setTimeout(() => {
+      cancel(
         issue("Не удалось дождаться пересчёта таблицы. Повторите запрос.", 429),
       );
     }, executionMs);
+    signal?.addEventListener("abort", abort, { once: true });
     queue.push(ready);
   });
 }
@@ -151,11 +171,12 @@ function inputValue(
     return String(value);
   }
   if (column.type === "boolean") {
-    if (typeof value !== "boolean")
+    const parsed = visualTableBoolean(value);
+    if (parsed === undefined)
       throw unsupportedValue(
         `«${column.name}»: ожидается логическое значение.`,
       );
-    return value;
+    return parsed;
   }
   const text =
     typeof value === "string"
@@ -255,6 +276,9 @@ function compile(
   limit: number,
   dateSort: boolean,
   rangeColumnIds: string[] = [],
+  validateAll = false,
+  previewColumnId?: string,
+  snapshot = false,
 ) {
   const parameters: VisualTableScalar[] = [];
   const bind = (value: VisualTableScalar) => {
@@ -354,11 +378,38 @@ function compile(
       .filter((edit) => edit.value !== null)
       .map((edit) => edit.columnId),
   );
+  // calculate() visits dependencies first. Remember their NULL status instead
+  // of walking each shared subgraph again for every consumer.
+  const nullColumns = new Set<string>();
   const nullExpression = (node: VisualFormulaNode) =>
-    alwaysNull(node, (id) =>
-      nonNullOverrides.has(id) ? undefined : formulas.get(id)?.ast,
-    );
-  function render(node: VisualFormulaNode, insideWindow = false): string {
+    alwaysNull(node, nullColumns);
+  // Avoid a separate precision query for text searches, text lists and
+  // boolean conditions. Unknown or mixed types still need the round trip.
+  function needsPrecisionCheck(args: VisualFormulaNode[]) {
+    let common: "text" | "boolean" | undefined;
+    for (const arg of args) {
+      if (nullExpression(arg)) continue;
+      const type = inferVisualFormulaType(arg, table.columns);
+      if (!type || type === "number" || (common && type !== common))
+        return true;
+      common = type;
+    }
+    return false;
+  }
+  // Precision checks run in separate SELECTs. Preserve short-circuit evaluation
+  // in those SELECTs as well as in the actual formula.
+  const when = (condition: string | undefined, sql: string) =>
+    condition ? joinSql(["CASE WHEN ", condition, " THEN ", sql, " END"]) : sql;
+  const list = (items: string[]) =>
+    joinSql(items.flatMap((item, index) => (index ? [", ", item] : [item])));
+  function render(
+    node: VisualFormulaNode,
+    insideWindow = false,
+    condition?: string,
+  ): string {
+    const child = (arg: VisualFormulaNode) =>
+      render(arg, insideWindow, condition);
+    const checked = (sql: string) => when(condition, sql);
     switch (node.kind) {
       case "column":
         return alias.get(node.id)!;
@@ -366,20 +417,56 @@ function compile(
         return numberLiteral(node.value);
       case "literal":
         return bind(node.value);
-      case "unary":
-        return joinSql(["(", node.op, render(node.value, insideWindow), ")"]);
+      case "unary": {
+        const value = child(node.value);
+        if (node.op === "IS NULL") return joinSql(["(", value, " IS NULL)"]);
+        return joinSql(["(", node.op === "NOT" ? "NOT " : node.op, value, ")"]);
+      }
+      case "in":
+      case "between": {
+        const args =
+          node.kind === "in"
+            ? [node.value, ...node.values]
+            : [node.value, node.low, node.high];
+        const operands = args.map(child);
+        if (needsPrecisionCheck(args))
+          checkCommonType(
+            operands.filter((_, i) => !nullExpression(args[i])).map(checked),
+            joinSql(["COALESCE(", list(operands), ")"]),
+          );
+        return node.kind === "in"
+          ? joinSql(["(", operands[0], " IN (", list(operands.slice(1)), "))"])
+          : joinSql([
+              "(",
+              operands[0],
+              " BETWEEN ",
+              operands[1],
+              " AND ",
+              operands[2],
+              ")",
+            ]);
+      }
       case "binary": {
-        const left = render(node.left, insideWindow),
-          right = render(node.right, insideWindow);
-        if (node.op === "/") checkFloatingOperands(left, right);
+        const left = child(node.left),
+          right = child(node.right);
+        if (node.op === "/")
+          checkFloatingOperands(checked(left), checked(right));
         const expression = joinSql(["(", left, " ", node.op, " ", right, ")"]);
+        if (["AND", "OR", "||"].includes(node.op)) return expression;
+        // Pattern matching doesn't coerce the two strings to the boolean
+        // result type. Only the operator is emitted, the pattern stays bound.
+        if (isVisualTablePatternOperator(node.op)) return expression;
         const comparison = ["=", "!=", "<>", "<", ">", "<=", ">="].includes(
           node.op,
         );
+        if (comparison && !needsPrecisionCheck([node.left, node.right]))
+          return expression;
         checkCommonType(
-          [left, right].filter(
-            (_, index) => !nullExpression(index ? node.right : node.left),
-          ),
+          [left, right]
+            .filter(
+              (_, index) => !nullExpression(index ? node.right : node.left),
+            )
+            .map(checked),
           comparison
             ? joinSql(["COALESCE(", left, ", ", right, ")"])
             : expression,
@@ -390,54 +477,78 @@ function compile(
       case "call": {
         if (insideWindow && node.window)
           throw issue("Нельзя вкладывать агрегатные функции друг в друга.");
-        const args = node.args.map((arg, index) => {
-          if (node.name === "round" && index === 1) {
-            const literal =
-              arg.kind === "number"
-                ? arg.value
-                : arg.kind === "unary" && arg.value.kind === "number"
-                  ? `${arg.op}${arg.value.value}`
-                  : "";
-            const precision = Number(literal);
-            if (
-              !literal ||
-              !Number.isInteger(precision) ||
-              Math.abs(precision) > 38
-            )
-              throw issue(
-                "Точность ROUND должна быть целым числом от −38 до 38.",
-              );
-            return typed(precision, "INTEGER");
+        const args: string[] = [];
+        const selected: string[] = [];
+        const argumentTypes = visualFormulaCatalog.get(
+          node.name,
+        )?.argumentTypes;
+        const commonType =
+          ["if", "coalesce", "least", "greatest", "nullif"].includes(
+            node.name,
+          ) &&
+          needsPrecisionCheck(
+            node.name === "if" ? node.args.slice(1) : node.args,
+          );
+        // A window function computes over the entire input set, even if an IF
+        // above it only consumes the window result on some rows.
+        let active = node.window ? undefined : condition;
+        for (const [index, arg] of node.args.entries()) {
+          if (argumentTypes?.[index] === "precision") {
+            // Literal and range are validated in the shared function catalog.
+            args.push(typed(visualFormulaInteger(arg)!, "INTEGER"));
+            continue;
           }
-          return render(arg, insideWindow || node.window);
-        });
+          if (node.name === "if" && index > 0) {
+            active = when(
+              condition,
+              joinSql([
+                "(",
+                args[0],
+                index === 1 ? ") IS TRUE" : ") IS NOT TRUE",
+              ]),
+            );
+          } else if (node.name === "coalesce" && index > 0) {
+            active = when(active, joinSql(["(", args[index - 1], ") IS NULL"]));
+          }
+          let sql = render(arg, insideWindow || node.window, active);
+          if (argumentTypes?.[index] === "integer") {
+            // A plain BIGINT cast rounds non-integral offsets silently.
+            sql = joinSql([
+              "(CASE WHEN ",
+              sql,
+              " <> TRUNC(",
+              sql,
+              ") THEN error('",
+              node.name.toUpperCase(),
+              " ожидает целое число в аргументе №",
+              String(index + 1),
+              ".') ELSE CAST(",
+              sql,
+              " AS BIGINT) END)",
+            ]);
+          }
+          args.push(sql);
+          if (
+            commonType &&
+            !(node.name === "if" && index === 0) &&
+            !nullExpression(arg)
+          )
+            selected.push(when(active, sql));
+        }
         if (["avg", "sqrt", "power"].includes(node.name))
-          checkFloatingOperands(...args);
+          checkFloatingOperands(...(node.window ? args : args.map(checked)));
         const expression = joinSql([
           node.name.toUpperCase(),
           "(",
-          ...args.flatMap((arg, index) => (index ? [", ", arg] : [arg])),
+          list(args),
           ")",
           node.window ? " OVER ()" : "",
         ]);
-        if (
-          ["if", "coalesce", "least", "greatest", "nullif"].includes(node.name)
-        ) {
-          const operands = args.filter(
-            (_, index) =>
-              !(node.name === "if" && index === 0) &&
-              !nullExpression(node.args[index]),
-          );
+        if (commonType) {
           checkCommonType(
-            operands,
+            selected,
             node.name === "nullif"
-              ? joinSql([
-                  "COALESCE(",
-                  ...args.flatMap((arg, index) =>
-                    index ? [", ", arg] : [arg],
-                  ),
-                  ")",
-                ])
+              ? joinSql(["COALESCE(", list(args), ")"])
               : expression,
           );
         }
@@ -445,7 +556,7 @@ function compile(
       }
     }
   }
-  function applyEdits(columns: VisualTableColumn[]) {
+  function applyEdits(columns: VisualTableColumn[], nullOnly = false) {
     const replacements: string[] = [];
     for (const column of columns) {
       const edits = table.edits.filter((edit) => edit.columnId === column.id);
@@ -468,11 +579,15 @@ function compile(
           `WHEN "__row_id" = ${row} THEN CAST(${value} AS ${types.get(column.id)!})`,
         );
       });
+      const field = alias.get(column.id)!;
+      const fallback = nullOnly
+        ? `CAST(${field} AS ${types.get(column.id)!})`
+        : field;
       replacements.push(
         joinSql([
           "CASE ",
           ...branches.flatMap((branch, i) => (i ? [" ", branch] : [branch])),
-          ` ELSE ${alias.get(column.id)} END AS ${alias.get(column.id)}`,
+          ` ELSE ${fallback} END AS ${field}`,
         ]),
       );
       if (checks.length)
@@ -511,6 +626,14 @@ function compile(
         { column: c, ast: parseVisualTableFormula(c.formula!, table.columns) },
       ]),
   );
+  if (previewColumnId !== undefined && !formulas.has(previewColumnId))
+    throw issue("Для предпросмотра выберите столбец с формулой.");
+  const previewColumn =
+    previewColumnId &&
+    table.edits.some((edit) => edit.columnId === previewColumnId)
+      ? formulas.get(previewColumnId)?.column
+      : undefined;
+  const rawTypes: { column: VisualTableColumn; sql: string }[] = [];
   const resolving = new Set<string>(),
     resolved = new Set<string>();
   function calculate(id: string) {
@@ -521,16 +644,40 @@ function compile(
     const { column, ast } = formulas.get(id)!;
     for (const dependency of visualFormulaDependencies(ast))
       if (formulas.has(dependency)) calculate(dependency);
+    const nullOnly = nullExpression(ast);
+    if (!nonNullOverrides.has(id) && nullOnly) nullColumns.add(id);
     const next = `calculation_${++stage}`;
     addCte(
       `${next} AS (\n  SELECT * REPLACE (${render(ast)} AS ${alias.get(id)}) FROM ${current}\n)`,
     );
     current = next;
-    applyEdits([column]);
+    if (!nullOnly && table.edits.some((edit) => edit.columnId === id)) {
+      // Some type pairs fail to bind the override's CASE at all. Give a
+      // column-specific diagnostic before DuckDB sees that generated SQL.
+      const inferred = inferVisualFormulaType(ast, table.columns);
+      if (inferred) validateColumnType(column, inferred);
+      // CASE can promote an unedited formula to the type of the override.
+      // Ask the binder for its original type without reading a second copy
+      // of the values, including when every row is filtered or overridden.
+      rawTypes.push({
+        column,
+        sql: `(SELECT ${alias.get(id)} FROM ${current} LIMIT 0)`,
+      });
+    }
+    if (previewColumn?.id === id) {
+      // The visible data, dependent formulas, filters and row order must still
+      // reflect edits. Keep the unedited result for the preview alongside it.
+      addCte(
+        `before_override AS (SELECT *, ${alias.get(id)} AS "__formula_value" FROM ${current})`,
+      );
+      current = "before_override";
+    }
+    applyEdits([column], nullOnly);
     resolving.delete(id);
     resolved.add(id);
   }
   for (const id of formulas.keys()) calculate(id);
+  const beforeFilters = current;
   const conditions = (table.filters ?? []).map((filter) => {
     const column = table.columns.find((c) => c.id === filter.columnId)!;
     const name = alias.get(column.id)!;
@@ -575,7 +722,9 @@ function compile(
   }
   orderKeys.push(`${current}."__order"`);
   const rowOrder = orderKeys.join(", ");
-  const sql = `${prefix}SELECT "__row_id", ${table.columns.map((c) => `${alias.get(c.id)} AS ${quote(c.name)}`).join(", ")}\nFROM ${current}\nORDER BY ${rowOrder}\nLIMIT ${limit} OFFSET ${offset};`;
+  const previewField = previewColumn ? ', "__formula_value"' : "";
+  const page = snapshot ? "" : `\nLIMIT ${limit} OFFSET ${offset}`;
+  const sql = `${prefix}SELECT "__row_id", ${table.columns.map((c) => `${alias.get(c.id)} AS ${quote(c.name)}`).join(", ")}${previewField}\nFROM ${current}\nORDER BY ${rowOrder}${page};`;
   const summaries = table.columns.filter(
     (c) => c.summary && c.summary !== "none",
   );
@@ -593,95 +742,258 @@ function compile(
       `MAX(${alias.get(c.id)})`,
     ]),
   ];
-  const summarySql = `${prefix}SELECT ${summaryFields.join(", ")} FROM ${current};`;
+  const totals = `SELECT ${summaryFields.join(", ")} FROM ${current}`;
+  // Validate before filtering and pagination. Report just the first failing
+  // source row per formula, never all rows or their potentially large values.
+  const validationFields: string[] = [];
+  const validations: {
+    column: VisualTableColumn;
+    index: number;
+    reason: string;
+  }[] = [];
+  if (validateAll) {
+    for (const { column } of formulas.values()) {
+      const field = alias.get(column.id)!;
+      const check = (invalid: string, reason: string) => {
+        validations.push({ column, index: validationFields.length, reason });
+        validationFields.push(`MIN(CASE WHEN ${invalid} THEN "__order" END)`);
+      };
+      if (column.type === "text") {
+        check(tooLong(field), tooLongReason);
+      } else if (column.type === "number") {
+        // Disambiguate isfinite(NULL) from date/timestamp overloads. This
+        // conversion is used only for the guard, never for the result.
+        const numeric = `CAST(${field} AS DOUBLE)`;
+        check(`NOT isfinite(${numeric})`, nonFiniteReason);
+        check(
+          `typeof(${field}) IN ('FLOAT', 'DOUBLE') AND isfinite(${numeric})
+           AND ABS(${numeric}) > 9007199254740991`,
+          unsafeIntegerReason,
+        );
+      } else {
+        // Force evaluation of boolean formulas to catch hidden runtime errors.
+        validationFields.push(`MIN(${field})`);
+      }
+    }
+  }
+  const summarySql = validationFields.length
+    ? `${prefix}SELECT * FROM (${totals}) t CROSS JOIN (SELECT ${validationFields.join(", ")} FROM ${beforeFilters}) v;`
+    : `${prefix}${totals};`;
   for (const column of summaries)
     if (column.summary === "avg") checkFloatingOperands(alias.get(column.id)!);
   // DuckDB division/AVG/SQRT/POWER use floating point. Reject operands with
   // more than 15 significant decimal digits instead of silently narrowing them.
   const risk = `(ABS(v) > 9007199254740991 OR LENGTH(TRIM(REGEXP_REPLACE(CAST(v AS VARCHAR), '[^0-9]', '', 'g'), '0')) > 15)`;
-  const checks = [
-    ...precisionChecks.map((check) =>
-      retainSql(
-        joinSql([
-          `(SELECT COALESCE(BOOL_OR(${risk}), FALSE) FROM (SELECT `,
-          check.expression,
-          ` AS v FROM ${check.source}) precise)`,
-        ]),
-      ),
+  // Distinguish invalid operands (e.g. AVG of 1/0) from loss of precision.
+  // The maximum reports non-finite values first, without a second scan.
+  const operandChecks = precisionChecks.map((check) =>
+    retainSql(
+      joinSql([
+        `(SELECT MAX(CASE WHEN NOT isfinite(CAST(v AS DOUBLE)) THEN 2 WHEN ${risk} THEN 1 ELSE 0 END) FROM (SELECT `,
+        check.expression,
+        ` AS v FROM ${check.source}) precise)`,
+      ]),
     ),
-    ...exactEditChecks,
-    ...commonTypeChecks,
-  ];
-  const precisionSql = checks.length
-    ? joinSql(
-        [
-          prefix,
-          "SELECT ",
-          ...checks.flatMap((check, i) => (i ? [" OR ", check] : [check])),
-          " AS loses_precision;",
-        ],
-        maxCompiledSqlBytes,
-      )
-    : undefined;
+  );
+  const checks = [...exactEditChecks, ...commonTypeChecks];
+  const precisionSql =
+    checks.length || operandChecks.length || rawTypes.length
+      ? joinSql(
+          [
+            prefix,
+            "SELECT GREATEST(0, CASE WHEN ",
+            ...(checks.length ? [] : ["FALSE"]),
+            ...checks.flatMap((check, i) => (i ? [" OR ", check] : [check])),
+            " THEN 1 ELSE 0 END",
+            ...operandChecks.flatMap((check) => [", ", check]),
+            ") AS risk",
+            ...rawTypes.flatMap(({ sql }) => [", ", sql]),
+            ";",
+          ],
+          maxCompiledSqlBytes,
+        )
+      : undefined;
   joinSql([sql, summarySql, precisionSql ?? ""], maxCompiledSqlBytes);
-  return { sql, summarySql, summaries, rangeColumns, parameters, precisionSql };
+  return {
+    sql,
+    summarySql,
+    summaries,
+    rangeColumns,
+    parameters,
+    precisionSql,
+    validations,
+    previewColumn,
+    nullColumns,
+    rawTypes,
+  };
+}
+
+// JavaScript's string.length counts UTF-16 code units. Only scan for astral
+// characters where counting code points alone cannot settle the comparison.
+function tooLong(field: string) {
+  const text = `CAST(${field} AS VARCHAR)`;
+  return `CASE WHEN length(${text}) <= ${Math.floor(limits.cellLength / 2)} THEN FALSE
+               WHEN length(${text}) > ${limits.cellLength} THEN TRUE
+               ELSE length(regexp_replace(${text}, '[\\x{10000}-\\x{10FFFF}]', 'xx', 'g')) > ${limits.cellLength} END`;
 }
 
 function outputScalar(value: unknown, name: string): VisualTableScalar {
+  // getRowsJson() turns NaN and infinity into ordinary strings. Read native
+  // numbers instead and only stringify types which need lossless transport.
+  if (typeof value === "bigint" || value instanceof DuckDBDecimalValue)
+    return String(value);
   if (typeof value === "string" && value.length > limits.cellLength)
-    throw issue(`«${name}»: результат превышает 10 000 символов.`);
+    throw issue(`«${name}»: ${tooLongReason}`);
   if (value === null || typeof value === "string" || typeof value === "boolean")
     return value;
-  if (
-    typeof value === "number" &&
-    Number.isFinite(value) &&
-    (!Number.isInteger(value) || Number.isSafeInteger(value))
-  )
-    return value;
-  throw issue(
-    `«${name}»: результат нельзя представить без потери точности или он не является конечным числом.`,
-  );
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) throw issue(`«${name}»: ${nonFiniteReason}`);
+    if (!Number.isInteger(value) || Number.isSafeInteger(value)) return value;
+  }
+  throw issue(`«${name}»: ${unsafeIntegerReason}`);
 }
-function validateResultTypes(
-  reader: DuckDBResultReader,
-  columns: VisualTableColumn[],
+function validateResultType(
+  column: VisualTableColumn,
+  type: string,
+  nullOnly: boolean,
 ) {
-  columns.forEach((column, index) => {
-    const type = String(reader.columnType(index + 1));
-    const numeric =
-      /^(?:DECIMAL|FLOAT|DOUBLE|HUGEINT|UHUGEINT|BIGINT|UBIGINT|INTEGER|UINTEGER|SMALLINT|USMALLINT|TINYINT|UTINYINT)/.test(
-        type,
-      );
-    if (
-      ["INTEGER", '"NULL"'].includes(type) &&
-      reader.getRows().every((row) => row[index + 1] === null)
-    )
-      return;
-    if (column.type === "number" && !numeric)
-      throw issue(`«${column.name}»: формула должна возвращать число.`);
-    if (column.type === "boolean" && type !== "BOOLEAN")
-      throw issue(
-        `«${column.name}»: формула должна возвращать логическое значение.`,
-      );
-    if (column.type === "text" && type !== "VARCHAR")
-      throw issue(`«${column.name}»: формула должна возвращать текст.`);
-  });
+  // DuckDB may expose untyped NULL as INTEGER. Only accept that fallback
+  // when the formula itself is NULL-only, regardless of the visible page.
+  if (type === '"NULL"' || (type === "INTEGER" && nullOnly)) return;
+  const numeric =
+    /^(?:DECIMAL|FLOAT|DOUBLE|HUGEINT|UHUGEINT|BIGINT|UBIGINT|INTEGER|UINTEGER|SMALLINT|USMALLINT|TINYINT|UTINYINT)/.test(
+      type,
+    );
+  const actual = numeric
+    ? "number"
+    : type === "BOOLEAN"
+      ? "boolean"
+      : type === "VARCHAR"
+        ? "text"
+        : undefined;
+  if (!actual)
+    throw issue(
+      `Формула столбца «${column.name}» возвращает неподдерживаемый тип ${type}.`,
+    );
+  validateColumnType(column, actual);
 }
 
-export async function evaluateVisualTable(
+function validateColumnType(
+  column: VisualTableColumn,
+  actual: VisualTableColumn["type"],
+) {
+  if (column.type === actual) return;
+  const labels = { number: "Число", boolean: "Да / нет", text: "Текст" };
+  throw issue(
+    `Для столбца «${column.name}» выбран тип «${labels[column.type]}». Формула возвращает «${labels[actual]}». Выберите этот тип результата или измените формулу.`,
+  );
+}
+
+function validateResultTypes(
+  reader: Pick<DuckDBResultReader, "columnType">,
+  columns: VisualTableColumn[],
+  nullColumns: ReadonlySet<string>,
+) {
+  columns.forEach((column, index) =>
+    validateResultType(
+      column,
+      String(reader.columnType(index + 1)),
+      nullColumns.has(column.id),
+    ),
+  );
+}
+
+type Snapshot = { rows: Cell[][] };
+
+function snapshotTooLarge() {
+  return Object.assign(
+    issue(
+      "Результат слишком велик для одного снимка. Загрузите его по страницам.",
+    ),
+    { code: "VISUAL_TABLE_SNAPSHOT_TOO_LARGE" },
+  );
+}
+
+/** Reuse the compiled plan and source once for a chart. Don't materialize
+ * another copy of the full result in the DuckDB reader or send debug SQL. */
+async function readSnapshot(
+  connection: DuckDBConnection,
+  plan: ReturnType<typeof compile>,
+  columns: VisualTableColumn[],
+  checkActive: () => void,
+): Promise<Snapshot> {
+  const rows: Cell[][] = [];
+  let bytes = Buffer.byteLength('{"rows":[]}');
+  const result = await connection.stream(plan.sql, plan.parameters);
+  try {
+    validateResultTypes(result, columns, plan.nullColumns);
+    for await (const chunk of result) {
+      checkActive();
+      const vectors = columns.map((_, index) =>
+        chunk.getColumnVector(index + 1),
+      );
+      for (let i = 0; i < chunk.rowCount; i++) {
+        const row = vectors.map((vector, index) =>
+          outputScalar(vector.getItem(i), columns[index].name),
+        );
+        bytes += Buffer.byteLength(JSON.stringify(row)) + (rows.length ? 1 : 0);
+        if (
+          bytes > limits.sourceBytes ||
+          (rows.length + 1) * columns.length > limits.sourceCells
+        )
+          throw snapshotTooLarge();
+        rows.push(row);
+      }
+      await yieldImmediate();
+    }
+    checkActive();
+    return { rows };
+  } finally {
+    result.closeSync();
+  }
+}
+
+export function evaluateVisualTableSnapshot(input: EvaluateVisualTableInput) {
+  return executeVisualTable(input, true);
+}
+
+export function evaluateVisualTable(input: EvaluateVisualTableInput) {
+  return executeVisualTable(input, false);
+}
+
+function executeVisualTable(
   input: EvaluateVisualTableInput,
-): Promise<VisualTableResult> {
+  snapshot: true,
+): Promise<Snapshot>;
+function executeVisualTable(
+  input: EvaluateVisualTableInput,
+  snapshot: false,
+): Promise<VisualTableResult>;
+async function executeVisualTable(
+  input: EvaluateVisualTableInput,
+  snapshot: boolean,
+): Promise<VisualTableResult | Snapshot> {
   const start = performance.now();
+  const { signal } = input;
+  signal?.throwIfAborted();
   const { table, offset, limit } = validateInput(input);
-  await acquire();
+  await acquire(signal);
   let instance: DuckDBInstance | undefined,
     connection: DuckDBConnection | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined,
     timedOut = false;
+  const interrupt = () => connection?.interrupt();
+  const checkActive = () => {
+    signal?.throwIfAborted();
+    if (timedOut)
+      throw issue("Пересчёт таблицы занял слишком много времени.", 408);
+  };
   try {
+    checkActive();
+    signal?.addEventListener("abort", interrupt, { once: true });
     timer = setTimeout(() => {
       timedOut = true;
-      connection?.interrupt();
+      interrupt();
     }, executionMs);
     const snapshotRowCount = input.source?.result.rowCount ?? 0;
     const manualRows = table.rows ?? [];
@@ -720,8 +1032,7 @@ export async function evaluateVisualTable(
             : "VARCHAR",
       );
       await yieldImmediate();
-      if (timedOut)
-        throw issue("Пересчёт таблицы занял слишком много времени.", 408);
+      checkActive();
     }
     const sortedSourceId = table.columns.find(
       (c) => c.id === table.sort?.columnId,
@@ -739,6 +1050,9 @@ export async function evaluateVisualTable(
       limit,
       dateSort,
       input.rangeColumns,
+      input.validateAll,
+      input.previewColumnId,
+      snapshot,
     );
     instance = await DuckDBInstance.create(":memory:", {
       memory_limit: "128MB",
@@ -749,7 +1063,9 @@ export async function evaluateVisualTable(
       allow_unsigned_extensions: "false",
       max_expression_depth: "200",
     });
+    checkActive();
     connection = await instance.connect();
+    checkActive();
     if (dateSort) {
       const dateOrder = DuckDBScalarFunction.create({
         name: "miracle_date_order",
@@ -774,11 +1090,10 @@ export async function evaluateVisualTable(
         dateOrder.destroySync();
       }
     }
-    if (timedOut)
-      throw issue("Пересчёт таблицы занял слишком много времени.", 408);
     await connection.run(
       `CREATE TEMP TABLE visual_source ("__row_id" VARCHAR, "__order" INTEGER, ${table.columns.map((_, i) => `${quote(`c_${i}`)} VARCHAR`).join(", ")})`,
     );
+    checkActive();
     const appender = await connection.createAppender("visual_source");
     try {
       for (let row = 0; row < rowCount; row++) {
@@ -792,8 +1107,7 @@ export async function evaluateVisualTable(
         appender.endRow();
         if (row % 500 === 0) {
           await yieldImmediate();
-          if (timedOut)
-            throw issue("Пересчёт таблицы занял слишком много времени.", 408);
+          checkActive();
         }
       }
       appender.flushSync();
@@ -803,13 +1117,23 @@ export async function evaluateVisualTable(
     let rowsReader: DuckDBResultReader | undefined,
       summaryReader: DuckDBResultReader | undefined;
     try {
+      checkActive();
       if (plan.precisionSql) {
         const check = await connection.runAndReadAll(
           plan.precisionSql,
           plan.parameters,
         );
         try {
-          if (check.getRowsJson()[0][0])
+          plan.rawTypes.forEach(({ column }, index) =>
+            validateResultType(
+              column,
+              String(check.columnType(index + 1)),
+              false,
+            ),
+          );
+          const risk = check.getRows()[0][0];
+          if (risk === 2) throw issue(`Ошибка вычисления — ${nonFiniteReason}`);
+          if (risk === 1)
             throw issue(
               "Вычисление или локальная правка привели бы к потере точности. Округлите исходное значение явно.",
             );
@@ -817,14 +1141,36 @@ export async function evaluateVisualTable(
           check.closeSync();
         }
       }
+      checkActive();
+      if (snapshot)
+        return await readSnapshot(connection, plan, table.columns, checkActive);
       rowsReader = await connection.runAndReadAll(plan.sql, plan.parameters);
-      validateResultTypes(rowsReader, table.columns);
+      checkActive();
+      validateResultTypes(rowsReader, table.columns, plan.nullColumns);
+      const values = rowsReader.getRows();
       summaryReader = await connection.runAndReadAll(
         plan.summarySql,
         plan.parameters,
       );
-      const rows = rowsReader.getRowsJson().map((row) => ({
+      checkActive();
+      const summary = summaryReader.getRows()[0];
+      const validationOffset =
+        1 + plan.summaries.length + 2 * plan.rangeColumns.length;
+      plan.validations.forEach(({ column, index, reason }) => {
+        const failedRow = summary[validationOffset + index];
+        if (failedRow === null) return;
+        throw issue(
+          `«${column.name}», исходная строка ${Number(failedRow) + 1} — ${reason}`,
+        );
+      });
+      const rows = values.map((row) => ({
         id: String(row[0]),
+        ...(plan.previewColumn && {
+          formulaValue: outputScalar(
+            row[table.columns.length + 1],
+            plan.previewColumn.name,
+          ),
+        }),
         values: Object.fromEntries(
           table.columns.map((column, index) => [
             column.id,
@@ -832,7 +1178,6 @@ export async function evaluateVisualTable(
           ]),
         ),
       }));
-      const summary = summaryReader.getRowsJson()[0];
       const summaries = Object.fromEntries(
         plan.summaries.map((column, index) => [
           column.id,
@@ -843,13 +1188,12 @@ export async function evaluateVisualTable(
         Object.create(null);
       plan.rangeColumns.forEach((column, index) => {
         const start = 1 + plan.summaries.length + 2 * index;
-        const min = summary[start],
-          max = summary[start + 1];
+        const min = outputScalar(summary[start], column.name),
+          max = outputScalar(summary[start + 1], column.name);
         if (min !== null && max !== null)
           ranges[column.id] = { min: String(min), max: String(max) };
       });
-      if (timedOut)
-        throw issue("Пересчёт таблицы занял слишком много времени.", 408);
+      checkActive();
       return {
         columns: table.columns,
         rows,
@@ -868,12 +1212,17 @@ export async function evaluateVisualTable(
       summaryReader?.closeSync();
     }
   } catch (error) {
+    signal?.throwIfAborted();
     if (timedOut)
       throw issue(
         "Пересчёт таблицы занял слишком много времени. Упростите формулу.",
         408,
       );
     if (error instanceof Error && !("statusCode" in error)) {
+      // An unpaginated ORDER BY can exceed DuckDB's memory limit before
+      // streaming starts. The chart can still fall back to bounded pages.
+      if (snapshot && /Out of Memory Error/i.test(error.message))
+        throw snapshotTooLarge();
       if (/overflow|out of range|DECIMAL[^\n]*failed/i.test(error.message))
         throw issue(
           "Вычисление выходит за поддерживаемую точность DuckDB. Уменьшите число значащих разрядов.",
@@ -882,6 +1231,7 @@ export async function evaluateVisualTable(
     }
     throw error;
   } finally {
+    signal?.removeEventListener("abort", interrupt);
     if (timer) clearTimeout(timer);
     try {
       connection?.closeSync();

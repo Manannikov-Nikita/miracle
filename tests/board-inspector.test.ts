@@ -874,13 +874,17 @@ describe("board inspector settings integration", () => {
     await choose("Итог столбца", "Минимум");
     expect(current.data.visualTable?.columns[0].summary).toBe("min");
     await click(button("Вид"));
+    expect(checkbox("Переносить текст").checked).toBe(true);
     await click(checkbox("Переносить текст"));
+    expect(checkbox("Переносить текст").checked).toBe(false);
     await click(button("График"));
     expect(current.data.view).toBe("chart");
     expect(current.data.visualTable?.rows).toEqual(sheet.rows);
     await click(button("Таблица"));
     await click(button("Вид"));
     expect(current.data.title).toBe("");
+    expect(checkbox("Переносить текст").checked).toBe(false);
+    await click(checkbox("Переносить текст"));
     expect(checkbox("Переносить текст").checked).toBe(true);
     expect(current.data.visualTable?.columns).toEqual([
       { ...sheet.columns[0], summary: "min" },

@@ -4,6 +4,18 @@ export type TextEditorSelection = {
   backwards?: boolean;
 };
 
+export function caretAtClick(editor: HTMLElement, click: MouseEvent) {
+  if (!click.detail) return;
+  const doc = editor.ownerDocument;
+  const { clientX: x, clientY: y } = click;
+  const caret = doc.caretPositionFromPoint?.(x, y);
+  if (caret && editor.contains(caret.offsetNode))
+    return { node: caret.offsetNode, offset: caret.offset };
+  const range = !caret && doc.caretRangeFromPoint?.(x, y);
+  if (range && editor.contains(range.startContainer))
+    return { node: range.startContainer, offset: range.startOffset };
+}
+
 export function editorOffset(editor: HTMLElement, node: Node, offset: number) {
   const preceding = editor.ownerDocument.createRange();
   preceding.selectNodeContents(editor);
