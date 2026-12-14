@@ -749,6 +749,40 @@ it.each(['"""', 'f"""'])("renders SQL colors inside the Python string style for 
   }
 });
 
+it.each([
+  { key: "l", ctrlKey: true },
+  { key: "д", metaKey: true },
+])("formats just the SQL at the caret in one undo step with $key", async ({ key: letter, ...modifier }) => {
+  const source = 'q = f"""select id,price from sales_{year} where id|={item.id}"""\nprint(q)';
+  const editor = await openAt(source);
+  const event = key(editor, letter, { ...modifier, code: "KeyL", altKey: true });
+  expect(event.defaultPrevented).toBe(true);
+  const result = editor.state.doc.toString();
+  expect(result).toContain("SELECT id,");
+  expect(result).toContain("FROM sales_{year}");
+  expect(result).toContain('WHERE id = {item.id}"""\nprint(q)');
+  expect(editor.state.selection.main.head).toBe(result.indexOf("id =") + 2);
+  expect(props.onRun).not.toHaveBeenCalled();
+  expect(props.onComplete).not.toHaveBeenCalled();
+  expect(undo(editor)).toBe(true);
+  expect(editor.state.doc.toString()).toBe(source.replace("|", ""));
+});
+
+it("keeps the format command out of Python expressions and locked cells", async () => {
+  const onSqlCommandChange = vi.fn();
+  await render({ onSqlCommandChange });
+  const editor = await openAt('query = f"""select {item.|id} from sales"""');
+  const format = () => key(editor, "l", { ctrlKey: true, altKey: true, code: "KeyL" });
+  format();
+  expect(onSqlCommandChange).not.toHaveBeenCalled();
+  editor.dispatch({ selection: { anchor: props.value.indexOf("sales") } });
+  expect(onSqlCommandChange).toHaveBeenLastCalledWith({ run: expect.any(Function) });
+  await render({ readOnly: true });
+  expect(onSqlCommandChange).toHaveBeenLastCalledWith(null);
+  format();
+  expect(props.onChange).not.toHaveBeenCalled();
+});
+
 it("offers SQL automatically while starting a triple-quoted query and keeps Python after it", async () => {
   const editor = await openAt('query = """\nse|\n"""\npri');
   type(editor, "l");

@@ -91,6 +91,75 @@
   padding-top: 6px;
   font-size: 12px;
 }
+.notebook-output-content .notebook-output-table {
+  --output-divider: color-mix(in srgb, var(--border) 72%, transparent);
+  width: fit-content;
+  max-width: 100%;
+  overscroll-behavior-x: contain;
+  border: 1px solid var(--border);
+  border-radius: var(--block-radius);
+  font-family: var(--font-table, inherit);
+}
+.notebook-output-content .notebook-output-table:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+.notebook-output-content .notebook-output-table table {
+  width: max-content;
+  border-collapse: separate;
+  border-spacing: 0;
+  line-height: 18px;
+}
+.notebook-output-content .notebook-output-table :is(td, th) {
+  padding: 6px 12px;
+  background: var(--row-fill, var(--bg));
+  border-bottom: 0;
+  text-align: left;
+}
+.notebook-output-content .notebook-output-table :is(td, th):not(:last-child) {
+  border-right: 1px solid var(--output-divider);
+}
+.notebook-output-content .notebook-output-table thead {
+  --row-fill: var(--surface-raised);
+}
+.notebook-output-content .notebook-output-table thead tr > * {
+  padding-block: 7px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 550;
+}
+.notebook-output-content .notebook-output-table thead [colspan] {
+  text-align: center;
+}
+.notebook-output-content .notebook-output-table tbody tr + tr > * {
+  border-top: 1px solid var(--output-divider);
+}
+.notebook-output-content .notebook-output-table tbody tr:nth-child(even) {
+  --row-fill: var(--surface);
+}
+.notebook-output-content .notebook-output-table tbody tr:hover {
+  --row-fill: color-mix(in srgb, var(--accent) 12%, var(--bg));
+}
+.notebook-output-content .notebook-output-table tbody th {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+.notebook-output-content .notebook-output-table [data-number] {
+  text-align: right;
+}
+.notebook-output-content .notebook-output-table[data-pin-index] tr > th:first-child {
+  position: sticky;
+  left: 0;
+  border-right: 1px solid var(--border);
+}
+.notebook-output-content .notebook-output-table caption {
+  position: sticky;
+  left: 0;
+  width: fit-content;
+  padding: 6px 12px;
+  color: var(--muted);
+}
 .notebook-plotly {
   width: 100%;
   height: 320px;

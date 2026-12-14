@@ -7,9 +7,10 @@ import { mountBoardChart } from "./helpers/chart-render";
 
 const chart = mountBoardChart();
 const styles = document.createElement("style");
-// Load the workspace controls last, as in the presentation editor.
+// Keep the legend readable even when the workspace controls load last.
 styles.textContent = [
   "chart-kit/charts.css",
+  "board-base.css",
   "board.css",
   "presentation-show.css",
   "markdown-result.css",

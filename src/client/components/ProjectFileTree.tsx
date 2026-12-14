@@ -20,12 +20,18 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  FilePlus,
+  FileMd,
+  FileCode,
+  FileCsv,
+  CrosshairSimple,
+  ArrowsInLineVertical,
+  DotsThree,
+  ClipboardText,
   Check,
-  Plus,
   X,
 } from "@phosphor-icons/react";
 import type {
-  MoveProjectFile,
   ProjectTextFile,
   ProjectTree,
   ProjectTreeEntry,
@@ -55,6 +61,22 @@ import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
 import { projectDocumentFileKind } from "../../shared/project-files";
 import { fileOpenEvents } from "../file-open-events";
 import { startCatalogDrag } from "../catalog-drag";
+import { writeClipboardText } from "../clipboard-text";
+import SearchHighlight from "./SearchHighlight";
+import {
+  ancestors,
+  canCopy,
+  canPaste,
+  copyFile,
+  nameEnd,
+  openTreeMenu,
+  parentPath,
+  topLevelEntries,
+  treeRows,
+  within,
+  type ExplorerFile,
+  type FileClipboard,
+} from "./project-tree-actions";
 import "./project-files.css";
 
 const documentIcons = {
@@ -81,10 +103,13 @@ export interface ProjectFileTreeView {
   listings: Map<string, ProjectTree>;
   selected: string;
   selectedDirectory: string;
+  clipboard?: FileClipboard;
 }
-export type RemoteFileSearchStatus = "loading" | "matches" | "empty" | "error" | "disconnected";
+export type RemoteFileSearchStatus =
+  "loading" | "matches" | "empty" | "error" | "disconnected";
 export interface RemoteFileMount {
   actionsTarget: HTMLElement | null;
+  reveal?: { path: string; sequence: number };
 }
 export type RemoteFileTreeRenderer = (
   filter: string,
@@ -101,6 +126,7 @@ type DirectoryState = {
 };
 type SearchState = {
   files: string[];
+  folders?: string[];
   documents?: Record<string, ProjectDocumentRef>;
   truncated: boolean;
   loading?: boolean;
@@ -118,6 +144,7 @@ function cachedDirectories(
 export default function ProjectFileTree({
   workspaceId,
   view,
+  activeFile,
   exportFolder = DEFAULT_EXPORT_FOLDER,
   filter,
   revision,
@@ -132,10 +159,12 @@ export default function ProjectFileTree({
   onDeleteFile,
   onNotify,
   onClearFilter,
+  onResultsReady,
   actionsTarget,
 }: {
   workspaceId: string;
   view?: ProjectFileTreeView;
+  activeFile?: () => ExplorerFile | undefined;
   exportFolder?: string;
   filter: string;
   revision: number;
@@ -150,6 +179,7 @@ export default function ProjectFileTree({
   onDeleteFile?: ProjectFileDeleter;
   onNotify: (message: string, tone?: "error" | "success" | "info") => void;
   onClearFilter?: () => void;
+  onResultsReady?: () => void;
   actionsTarget?: HTMLElement | null;
 }) {
   const workLocks = useAgentWorkLocks();
@@ -157,29 +187,55 @@ export default function ProjectFileTree({
   const menuTrigger = useRef<HTMLElement | null>(null);
   const skipMenuFocus = useRef(false);
   const pendingTreeFocus = useRef(false);
+  const revealSequence = useRef(0);
+  const [remoteReveal, setRemoteReveal] = useState<RemoteFileMount["reveal"]>();
+  const [clipboard, setClipboard] = useState<FileClipboard | undefined>(
+    view?.clipboard,
+  );
+  useLayoutEffect(() => {
+    if (view) view.clipboard = clipboard;
+  }, [clipboard, view]);
+  const [multiple, setMultiple] = useState<ReadonlySet<string>>(new Set());
+  const anchor = useRef("");
+  const keepSelection = useRef(false);
   const [menuEntry, setMenuEntry] = useState<ProjectTreeEntry | null>(null);
+  const [menuEntries, setMenuEntries] = useState<ProjectTreeEntry[]>([]);
   const [operation, setOperation] = useState<ProjectFileOperation | null>(null);
   const [renaming, setRenaming] = useState<ProjectTreeEntry | null>(null);
   const [renameName, setRenameName] = useState("");
   const [renameError, setRenameError] = useState("");
   const renameInput = useRef<HTMLInputElement>(null);
-  const within = (path: string, root: string) =>
-    path === root || path.startsWith(`${root}/`);
-  const locked = (path: string) =>
-    workLocks.some(
-      (work) => work.target.kind === "file" && within(work.target.id, path),
+  const locked = (path: string) => {
+    const ref = workLocks.length ? documentAt(path) : undefined;
+    return workLocks.some(
+      ({ target }) =>
+        (target.kind === "file" && within(target.id, path)) ||
+        (!!ref &&
+          target.id === ref.id &&
+          target.kind === (ref.kind === "presentation" ? "board" : ref.kind)),
     );
+  };
+  function selectedRow() {
+    return treeRef.current?.querySelector<HTMLElement>(
+      'button[data-project-path][aria-selected="true"]',
+    );
+  }
   function restoreTreeFocus() {
     pendingTreeFocus.current = true;
-    const target = treeRef.current?.querySelector<HTMLElement>(
-      '[aria-selected="true"]',
-    );
+    const target = selectedRow();
     (target || treeRef.current)?.focus();
     if (target || !selected) pendingTreeFocus.current = false;
   }
   function beginOperation(entry: ProjectTreeEntry, action: ProjectFileAction) {
-    if (movingRef.current || creatingRef.current || locked(entry.path) ||
-        isDedicatedJupyterFolder(entry.path)) return;
+    const entries = topLevelEntries(selectionFor(entry));
+    if (
+      movingRef.current ||
+      creatingRef.current ||
+      entries.some(
+        (item) => locked(item.path) || isDedicatedJupyterFolder(item.path),
+      )
+    )
+      return;
     if (
       (action === "delete" && !onDeleteFile) ||
       (action !== "delete" && !onMoveFile)
@@ -189,17 +245,32 @@ export default function ProjectFileTree({
     setOpening("");
     cancelCreate();
     if (action === "rename") {
+      if (entries.length > 1 || multiple.size) return;
       setRenameName(entry.name);
       setRenameError("");
       setRenaming(entry);
     } else {
       setRenaming(null);
-      setOperation({ entry, action });
+      setOperation({ entry: entries[0], entries, action });
     }
   }
   function menuAction(action: ProjectMenuAction) {
     skipMenuFocus.current = true;
-    if (action === "open-beside") {
+    if (action === "paste") {
+      if (clipboard) void transfer(clipboard, destinationFor(menuEntry));
+    } else if (action === "open-tab" && menuEntry) {
+      void open(menuEntry.path, "append");
+    } else if (action === "reveal" && menuEntry) {
+      revealLocal(menuEntry.path);
+    } else if (
+      action === "copy-path" ||
+      action === "copy" ||
+      action === "cut" ||
+      action === "duplicate"
+    ) {
+      skipMenuFocus.current = action === "duplicate";
+      if (menuEntry) fileCommand(action, menuEntry);
+    } else if (action === "open-beside") {
       if (menuEntry?.kind === "file" && onOpenFileBeside)
         void open(menuEntry.path, "beside");
     } else if (action === "new-file" || action === "new-directory") {
@@ -207,13 +278,19 @@ export default function ProjectFileTree({
         action === "new-file" ? "file" : "directory",
         menuEntry?.path || "",
       );
-    } else if (menuEntry) beginOperation(menuEntry, action);
+    } else if (
+      menuEntry &&
+      (action === "rename" || action === "move" || action === "delete")
+    )
+      beginOperation(menuEntry, action);
   }
   function contextTarget(entry: ProjectTreeEntry | null, target: HTMLElement) {
     skipMenuFocus.current = false;
     menuTrigger.current = target;
-    select(entry?.path || "", entry?.kind !== "file");
+    if (!entry || !multiple.has(entry.path))
+      select(entry?.path || "", entry?.kind !== "file");
     setMenuEntry(entry);
+    setMenuEntries(entry ? selectionFor(entry) : []);
   }
   const storageKey = `miracle:project-tree:${workspaceId}`;
   const [expanded, setExpanded] = useState<Set<string>>(() => {
@@ -233,8 +310,8 @@ export default function ProjectFileTree({
   const [listings] = useState(
     () => view?.listings ?? new Map<string, ProjectTree>(),
   );
-  const [directories, setDirectories] = useState(
-    () => cachedDirectories(listings),
+  const [directories, setDirectories] = useState(() =>
+    cachedDirectories(listings),
   );
   const [notebookActionsTarget, setNotebookActionsTarget] =
     useState<HTMLDivElement | null>(null);
@@ -242,8 +319,12 @@ export default function ProjectFileTree({
   const notebookFolder = rootTree?.notebookFolder;
   const sharedNotebookFolder = !!rootTree?.notebookFolderShared;
   function isJupyterOnlyDirectory(path: string) {
-    return remoteConnected && !!notebookFolder && !sharedNotebookFolder &&
-      within(path, notebookFolder);
+    return (
+      remoteConnected &&
+      !!notebookFolder &&
+      !sharedNotebookFolder &&
+      within(path, notebookFolder)
+    );
   }
   function isDedicatedJupyterFolder(path: string) {
     return path === notebookFolder && isJupyterOnlyDirectory(path);
@@ -253,6 +334,10 @@ export default function ProjectFileTree({
     selectedDirectory: view?.selectedDirectory ?? "",
   }));
   const { selected, selectedDirectory } = selection;
+  const [remoteSelected, setRemoteSelected] = useState(false);
+  useEffect(() => {
+    setRemoteSelected(false);
+  }, [remoteConnected, filter]);
   useLayoutEffect(() => {
     if (view) Object.assign(view, selection);
   }, [selection, view]);
@@ -271,6 +356,7 @@ export default function ProjectFileTree({
   const creatingRef = useRef(false);
   const [draggedFile, setDraggedFile] = useState<string | null>(null);
   const draggedFileRef = useRef<string | null>(null);
+  const dragEntries = useRef<ProjectTreeEntry[]>([]);
   const [dropPath, setDropPath] = useState<string | null>(null);
   const [moving, setMoving] = useState<string | null>(null);
   const movingRef = useRef(false);
@@ -287,26 +373,239 @@ export default function ProjectFileTree({
   const generation = useRef(0);
   const selectionRevision = useRef(0);
   const search = filter.trim();
+  const latestSearch = useRef(search);
+  latestSearch.current = search;
   const [remoteSearch, setRemoteSearch] = useState<{
     query: string;
     status: RemoteFileSearchStatus;
   }>();
-  const reportRemoteSearch = useCallback((query: string, status: RemoteFileSearchStatus) => {
-    setRemoteSearch(previous => previous?.query === query && previous.status === status
-      ? previous : { query, status });
-  }, []);
-  const remoteStatus = !remoteFiles ? "disconnected"
-    : remoteSearch?.query === search ? remoteSearch.status : "loading";
-  const searchFiles = searchResult.files.filter((path) =>
-    !remoteConnected || !notebookFolder || !path.startsWith(notebookFolder + "/") ||
-    !!documentAt(path) || (sharedNotebookFolder && !/\.ipynb$/i.test(path)),
+  const reportRemoteSearch = useCallback(
+    (query: string, status: RemoteFileSearchStatus) => {
+      setRemoteSearch((previous) =>
+        previous?.query === query && previous.status === status
+          ? previous
+          : { query, status },
+      );
+    },
+    [],
   );
+  const remoteStatus = !remoteFiles
+    ? "disconnected"
+    : remoteSearch?.query === search
+      ? remoteSearch.status
+      : "loading";
+  const searchFiles = searchResult.files.filter(
+    (path) =>
+      !remoteConnected ||
+      !notebookFolder ||
+      !path.startsWith(notebookFolder + "/") ||
+      !!documentAt(path) ||
+      (sharedNotebookFolder && !/\.ipynb$/i.test(path)),
+  );
+  const searchFolders =
+    searchResult.folders?.filter(
+      (path) => !isJupyterOnlyDirectory(path) || path === notebookFolder,
+    ) ?? [];
+  useEffect(() => {
+    if (
+      search &&
+      !searchResult.loading &&
+      (searchFiles.length || searchFolders.length || remoteStatus !== "loading")
+    )
+      onResultsReady?.();
+  }, [search, searchResult, remoteStatus]);
+  useLayoutEffect(() => {
+    if (!multiple.size || moving) return;
+    const remaining = localRows().filter((row) =>
+      multiple.has(row.dataset.projectPath!),
+    );
+    if (remaining.length === multiple.size) return;
+    setMultiple(
+      new Set(
+        remaining.length > 1
+          ? remaining.map((row) => row.dataset.projectPath!)
+          : [],
+      ),
+    );
+    if (
+      remaining.length &&
+      !remaining.some((row) => row.dataset.projectPath === selected)
+    ) {
+      const entry = rowEntry(remaining[0]);
+      rememberSelection(entry.path, destinationFor(entry));
+    }
+  }, [directories, searchResult, moving, expanded, multiple, selected]);
+
+  function localRows() {
+    return treeRef.current
+      ? treeRows(treeRef.current).filter((row) => !!row.dataset.projectPath)
+      : [];
+  }
+  function rowEntry(row: HTMLElement): ProjectTreeEntry {
+    const path = row.dataset.projectPath!;
+    return (
+      directories[parentPath(path)]?.tree?.entries.find(
+        (entry) => entry.path === path,
+      ) ?? {
+        path,
+        name: path.split("/").at(-1)!,
+        kind: row.hasAttribute("aria-expanded") ? "directory" : "file",
+        document: searchResult.documents?.[path],
+      }
+    );
+  }
+  function selectionFor(entry: ProjectTreeEntry) {
+    if (!multiple.has(entry.path)) return [entry];
+    const entries = localRows()
+      .filter((row) => multiple.has(row.dataset.projectPath!))
+      .map(rowEntry);
+    return entries.length ? entries : [entry];
+  }
+  function destinationFor(entry: ProjectTreeEntry | null) {
+    return !entry
+      ? ""
+      : entry.kind === "directory"
+        ? entry.path
+        : parentPath(entry.path);
+  }
+  function extendSelection(row: HTMLButtonElement, range: boolean) {
+    const path = row.dataset.projectPath!;
+    const rows = localRows();
+    const from = rows.findIndex(
+      (item) => item.dataset.projectPath === (anchor.current || selected),
+    );
+    const to = rows.indexOf(row);
+    let paths: Set<string>;
+    if (range && from >= 0) {
+      paths = new Set(
+        rows
+          .slice(Math.min(from, to), Math.max(from, to) + 1)
+          .map((item) => item.dataset.projectPath!),
+      );
+      anchor.current = rows[from].dataset.projectPath!;
+    } else {
+      paths = new Set(
+        multiple.size ? multiple : selected && from >= 0 ? [selected] : [],
+      );
+      if (paths.has(path)) paths.delete(path);
+      else paths.add(path);
+      anchor.current = path;
+    }
+    const current = paths.has(path)
+      ? row
+      : rows.find((item) => paths.has(item.dataset.projectPath!));
+    const entry = current && rowEntry(current);
+    select(entry?.path || "", entry?.kind !== "file", true);
+    setMultiple(paths.size > 1 ? paths : new Set());
+    keepSelection.current = true;
+    (current ?? treeRef.current)?.focus();
+    keepSelection.current = false;
+  }
+  function fileCommand(
+    action: "copy-path" | "copy" | "cut" | "duplicate",
+    entry: ProjectTreeEntry,
+  ) {
+    if (movingRef.current || creatingRef.current) return;
+    const items = selectionFor(entry);
+    if (action === "copy-path") {
+      void writeClipboardText(items.map((item) => item.path).join("\n")).then(
+        () =>
+          onNotify(
+            items.length > 1 ? "Пути скопированы" : "Путь скопирован",
+            "success",
+          ),
+        () => onNotify("Не удалось скопировать путь", "error"),
+      );
+      return;
+    }
+    const entries = topLevelEntries(items);
+    if (
+      entries.some(
+        (item) => locked(item.path) || isDedicatedJupyterFolder(item.path),
+      )
+    ) {
+      onNotify(
+        "Выбранные объекты сейчас недоступны для этой операции.",
+        "info",
+      );
+      return;
+    }
+    if (action !== "cut" && !entries.every(canCopy)) {
+      onNotify("Копировать можно текстовые файлы проекта до 2 МиБ.", "info");
+      return;
+    }
+    if (action === "duplicate") void transfer({ action: "copy", entries });
+    else if (action === "copy" || onMoveFile) {
+      setClipboard({ action, entries });
+      if (multiple.size) {
+        setMultiple(new Set());
+        rememberSelection(entry.path, destinationFor(entry));
+      }
+    }
+  }
+  function revealLocal(path: string, folder = false) {
+    onClearFilter?.();
+    select(path, folder);
+    const parents = ancestors(folder ? path : parentPath(path));
+    setExpanded((previous) => new Set([...previous, ...parents]));
+    for (const folder of ["", ...parents]) {
+      if (!requests.current.has(folder)) void load(folder);
+    }
+    pendingTreeFocus.current = true;
+  }
+  async function revealActive() {
+    const current = activeFile?.();
+    const sequence = ++revealSequence.current;
+    if (!current) {
+      onNotify("У активной вкладки нет файла в проводнике.", "info");
+      return;
+    }
+    try {
+      if ("path" in current && current.remote) {
+        if (!notebookFolder || !remoteConnected) {
+          onNotify("Каталог Jupyter недоступен.", "info");
+          return;
+        }
+        onClearFilter?.();
+        select("", true);
+        const parents = ancestors(notebookFolder);
+        setExpanded((previous) => new Set([...previous, ...parents]));
+        parents.forEach(loadIfNeeded);
+        setRemoteReveal({ path: current.path, sequence });
+        return;
+      }
+      const path =
+        "path" in current
+          ? current.path
+          : (
+              await api<{ path: string | null }>(
+                `/api/project/document-path?id=${encodeURIComponent(current.documentId)}`,
+              )
+            ).path;
+      if (!mounted.current || sequence !== revealSequence.current) return;
+      if (path) revealLocal(path);
+      else onNotify("У документа нет файла в проекте.", "info");
+    } catch (error) {
+      if (mounted.current) onNotify((error as Error).message, "error");
+    }
+  }
+  function collapseAll() {
+    onClearFilter?.();
+    select("", true);
+    setExpanded(new Set());
+    treeRef.current?.focus();
+  }
 
   useEffect(() => {
-    if (!pendingTreeFocus.current || operation || moving || renaming) return;
-    const target = treeRef.current?.querySelector<HTMLElement>(
-      '[aria-selected="true"]',
-    );
+    if (
+      !pendingTreeFocus.current ||
+      operation ||
+      moving ||
+      renaming ||
+      creatingIn !== null
+    )
+      return;
+    const target = selectedRow();
     if (
       target ||
       !selected ||
@@ -314,17 +613,23 @@ export default function ProjectFileTree({
     ) {
       pendingTreeFocus.current = false;
       (target || treeRef.current)?.focus();
+      target?.scrollIntoView?.({ block: "nearest" });
     }
-  }, [directories, selected, operation, moving, renaming]);
+  }, [
+    directories,
+    selected,
+    operation,
+    moving,
+    renaming,
+    creatingIn,
+    search,
+    expanded,
+  ]);
 
   function focusRename() {
     if (!renaming) return;
     renameInput.current?.focus();
-    const dot = renaming.kind === "file" ? renaming.name.lastIndexOf(".") : -1;
-    renameInput.current?.setSelectionRange(
-      0,
-      dot > 0 ? dot : renaming.name.length,
-    );
+    renameInput.current?.setSelectionRange(0, nameEnd(renaming));
   }
   useEffect(focusRename, [renaming]);
   useEffect(() => {
@@ -341,7 +646,16 @@ export default function ProjectFileTree({
     if (creatingIn !== null) nameInput.current?.focus();
   }, [creatingIn, creating]);
 
-  function select(path: string, isDirectory: boolean) {
+  function select(path: string, isDirectory: boolean, extend = false) {
+    if (keepSelection.current) return;
+    setRemoteSelected(false);
+    if (!extend) {
+      anchor.current = path;
+      if (multiple.size) setMultiple(new Set());
+    }
+    pendingTreeFocus.current = false;
+    revealSequence.current++;
+    setRemoteReveal(undefined);
     selectionRevision.current++;
     if (creatingIn !== null && !creatingRef.current) cancelCreate();
     if (renaming && renaming.path !== path && !movingRef.current)
@@ -359,6 +673,7 @@ export default function ProjectFileTree({
     parent = selectedDirectory,
   ) {
     if (movingRef.current || isJupyterOnlyDirectory(parent)) return;
+    if (multiple.size) setMultiple(new Set());
     setRenaming(null);
     if (creatingIn !== null) {
       nameInput.current?.focus();
@@ -381,8 +696,9 @@ export default function ProjectFileTree({
     setCreatingIn(parent);
   }
 
-  function cancelCreate() {
+  function cancelCreate(restore = false) {
     if (creatingRef.current) return;
+    if (restore) pendingTreeFocus.current = true;
     setCreatingIn(null);
     setCreateError("");
   }
@@ -429,6 +745,7 @@ export default function ProjectFileTree({
             await open(file.path, "append");
           else onOpenFile(file as ProjectTextFile, true);
         } else {
+          pendingTreeFocus.current = true;
           setExpanded((current) => new Set([...current, file.path]));
           void load(file.path);
         }
@@ -486,7 +803,7 @@ export default function ProjectFileTree({
               event.stopPropagation();
               if (event.key === "Escape") {
                 event.preventDefault();
-                cancelCreate();
+                cancelCreate(true);
               }
               if (event.key === "Enter" && event.nativeEvent.isComposing)
                 event.preventDefault();
@@ -507,7 +824,7 @@ export default function ProjectFileTree({
             label={
               folder ? "Отменить создание папки" : "Отменить создание файла"
             }
-            onClick={cancelCreate}
+            onClick={() => cancelCreate(true)}
             disabled={creating}
           >
             <X size={13} />
@@ -551,14 +868,12 @@ export default function ProjectFileTree({
     }
     setRenameError("");
     try {
-      await performMove(renaming, {
-        path: renaming.path,
-        directory: renaming.path.slice(
-          0,
-          Math.max(0, renaming.path.lastIndexOf("/")),
-        ),
-        name: renameName,
-      });
+      await mutateEntries(
+        [renaming],
+        "move",
+        parentPath(renaming.path),
+        renameName,
+      );
       if (mounted.current) {
         setRenaming(null);
         pendingTreeFocus.current = true;
@@ -800,13 +1115,12 @@ export default function ProjectFileTree({
   }, [revealNotebookMount]);
 
   useEffect(() => {
-    generation.current++;
-    requests.current.forEach((request) => request.abort());
-    requests.current.clear();
-    // Closed folders keep their last snapshot until they are opened and revalidated.
-    setDirectories(cachedDirectories(listings));
-    void load("");
-    expanded.forEach((path) => void load(path));
+    if (!movingRef.current) {
+      // Closed folders keep their last snapshot until they are opened and revalidated.
+      setDirectories(cachedDirectories(listings));
+      void load("");
+      expanded.forEach((path) => void load(path));
+    }
     return () => {
       generation.current++;
       requests.current.forEach((request) => request.abort());
@@ -828,6 +1142,8 @@ export default function ProjectFileTree({
   );
 
   useLayoutEffect(() => {
+    setMultiple(new Set());
+    anchor.current = "";
     setSearchResult({ files: [], truncated: false, loading: !!search });
   }, [workspaceId, search]);
 
@@ -836,7 +1152,7 @@ export default function ProjectFileTree({
     const controller = new AbortController();
     const timer = setTimeout(() => {
       void api<SearchState>(
-        `/api/project/files?q=${encodeURIComponent(search)}`,
+        `/api/project/files?q=${encodeURIComponent(search)}&explorer=1`,
         { signal: controller.signal },
       )
         .then((result) => {
@@ -877,6 +1193,8 @@ export default function ProjectFileTree({
   }
 
   async function open(path: string, mode: "replace" | "append" | "beside") {
+    if (multiple.size) setMultiple(new Set());
+    anchor.current = path;
     if (renaming && !movingRef.current) setRenaming(null);
     const selectedAt = ++selectionRevision.current;
     const controller = new AbortController();
@@ -890,7 +1208,8 @@ export default function ProjectFileTree({
     setOpening(path);
     try {
       let document = documentAt(path);
-      if (document?.kind === "query" || isSqlProjectFile(path)) prepareSqlEditor();
+      if (document?.kind === "query" || isSqlProjectFile(path))
+        prepareSqlEditor();
       if (!document && onOpenDocument && projectDocumentFileKind(path)) {
         const resolved = await api<{ document: ProjectDocumentRef | null }>(
           "/api/project/document/open",
@@ -941,100 +1260,120 @@ export default function ProjectFileTree({
     } finally {
       addedOpens.current.delete(controller);
       if (openRequest.current === controller) openRequest.current = null;
-      if (!controller.signal.aborted && selectedAt === selectionRevision.current)
+      if (
+        !controller.signal.aborted &&
+        selectedAt === selectionRevision.current
+      )
         setOpening("");
     }
   }
 
+  // Some browser menus dispatch clipboard events without a preceding keydown.
+  // Use only the in-project selection, never clipboard text as a file path.
+  function clipboardEvent(event: React.ClipboardEvent<HTMLDivElement>) {
+    const source = event.target as HTMLElement;
+    const row = source.closest<HTMLElement>("button[data-project-path]");
+    if (!row && source !== event.currentTarget) return;
+    if (event.type === "paste" ? !clipboard : !row) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.type === "paste" && clipboard) {
+      const destination = row ? destinationFor(rowEntry(row)) : "";
+      if (allowPaste(destination)) void transfer(clipboard, destination);
+    } else if (row)
+      fileCommand(event.type === "copy" ? "copy" : "cut", rowEntry(row));
+  }
   function navigate(event: KeyboardEvent<HTMLDivElement>) {
+    const source = event.target as HTMLElement;
     if (
-      (event.target as HTMLElement).closest(
-        "input, textarea, [contenteditable=true]",
-      )
+      event.defaultPrevented ||
+      event.nativeEvent.isComposing ||
+      source.closest("input,textarea,form,[contenteditable=true]")
     )
       return;
+    const target = source.closest<HTMLButtonElement>("button[role=treeitem]");
+    if (!target && source !== event.currentTarget) return;
+    const local = target?.dataset.projectPath ? target : undefined;
+    const mod = event.metaKey || event.ctrlKey;
+    const key = event.code?.startsWith("Key")
+      ? event.code.slice(3).toLowerCase()
+      : event.key.toLowerCase();
+    const handle = (run: () => void) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) run();
+    };
     if (
       event.key === "ContextMenu" ||
       (event.key === "F10" && event.shiftKey)
     ) {
-      event.preventDefault();
-      event.stopPropagation();
-      const target =
-        (event.target as HTMLElement).closest<HTMLElement>(
-          '[role="treeitem"]',
-        ) || event.currentTarget;
-      const bounds = target.getBoundingClientRect();
-      target.dispatchEvent(
-        new MouseEvent("contextmenu", {
-          bubbles: true,
-          cancelable: true,
-          button: 2,
-          clientX: bounds.left + 16,
-          clientY: bounds.top + 16,
-        }),
-      );
-      return;
+      const row = target ?? event.currentTarget;
+      return handle(() => openTreeMenu(row));
+    }
+    if (event.key === "Escape")
+      return handle(() => {
+        if (multiple.size && local)
+          select(
+            local.dataset.projectPath!,
+            local.hasAttribute("aria-expanded"),
+          );
+        else if (clipboard) setClipboard(undefined);
+        else if (search) {
+          onClearFilter?.();
+          event.currentTarget.focus();
+        } else {
+          select("", true);
+          event.currentTarget.focus();
+        }
+      });
+    if (local && event.key === "F2")
+      return handle(() => beginOperation(rowEntry(local), "rename"));
+    if (
+      local &&
+      !event.altKey &&
+      !event.shiftKey &&
+      ((!mod && event.key === "Delete") ||
+        (event.metaKey && event.key === "Backspace"))
+    )
+      return handle(() => beginOperation(rowEntry(local), "delete"));
+    if ((local || !target) && mod && !event.altKey) {
+      if (!event.shiftKey && key === "v" && clipboard)
+        return handle(() => {
+          const directory = local ? destinationFor(rowEntry(local)) : "";
+          if (allowPaste(directory)) void transfer(clipboard, directory);
+        });
+      if (local && key === "c")
+        return handle(() =>
+          fileCommand(event.shiftKey ? "copy-path" : "copy", rowEntry(local)),
+        );
+      if (local && !event.shiftKey && (key === "x" || key === "d"))
+        return handle(() =>
+          fileCommand(key === "x" ? "cut" : "duplicate", rowEntry(local)),
+        );
     }
     if (
-      event.key === "F2" &&
-      (event.target as Element).closest(".jupyter-directory")
+      mod ||
+      event.altKey ||
+      ![
+        "ArrowDown",
+        "ArrowUp",
+        "ArrowLeft",
+        "ArrowRight",
+        "Home",
+        "End",
+      ].includes(event.key)
     )
       return;
-    if (event.key === "F2") {
-      const target = (event.target as HTMLElement).closest<HTMLElement>(
-        '[role="treeitem"]',
-      );
-      if (target) {
-        event.preventDefault();
-        event.stopPropagation();
-        beginOperation(
-          {
-            path: target.title,
-            name: target.title.split("/").at(-1)!,
-            kind: target.hasAttribute("aria-expanded") ? "directory" : "file",
-          },
-          "rename",
-        );
-      }
-      return;
-    }
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      if (creatingIn !== null) cancelCreate();
-      else select("", true);
-      event.currentTarget.focus();
-      return;
-    }
-    const target = (event.target as HTMLElement).closest<HTMLButtonElement>(
-      "button[role=treeitem]",
-    );
-    const items = [
-      ...event.currentTarget.querySelectorAll<HTMLButtonElement>(
-        "button[role=treeitem]",
-      ),
-    ];
-    if (!target) {
-      const next =
-        event.key === "ArrowDown" || event.key === "Home"
-          ? items[0]
-          : event.key === "ArrowUp" || event.key === "End"
-            ? items.at(-1)
-            : undefined;
-      if (next) {
-        event.preventDefault();
-        next.focus();
-      }
-      return;
-    }
-    const index = items.indexOf(target);
+    const items = treeRows(event.currentTarget);
+    const index = target ? items.indexOf(target) : -1;
     let next: HTMLButtonElement | undefined;
     if (event.key === "ArrowDown")
       next = items[Math.min(index + 1, items.length - 1)];
-    else if (event.key === "ArrowUp") next = items[Math.max(0, index - 1)];
+    else if (event.key === "ArrowUp")
+      next = index < 0 ? items.at(-1) : items[Math.max(0, index - 1)];
     else if (event.key === "Home") next = items[0];
     else if (event.key === "End") next = items.at(-1);
-    else if (event.key === "ArrowRight") {
+    else if (event.key === "ArrowRight" && target) {
       if (target.getAttribute("aria-expanded") === "false") target.click();
       else if (target.getAttribute("aria-expanded") === "true") {
         const candidate = items[index + 1];
@@ -1045,7 +1384,7 @@ export default function ProjectFileTree({
         )
           next = candidate;
       }
-    } else if (event.key === "ArrowLeft") {
+    } else if (event.key === "ArrowLeft" && target) {
       if (target.getAttribute("aria-expanded") === "true") target.click();
       else {
         const level = Number(target.getAttribute("aria-level"));
@@ -1054,13 +1393,20 @@ export default function ProjectFileTree({
           .reverse()
           .find((item) => Number(item.getAttribute("aria-level")) < level);
       }
-    } else return;
+    }
     event.preventDefault();
-    next?.focus();
+    if (event.shiftKey && local && next?.dataset.projectPath)
+      extendSelection(next, true);
+    else if (next) {
+      if (multiple.size && next.dataset.projectPath)
+        select(next.dataset.projectPath, next.hasAttribute("aria-expanded"));
+      next.focus();
+    }
   }
 
   function clearDrag() {
     draggedFileRef.current = null;
+    dragEntries.current = [];
     setDraggedFile(null);
     setDropPath(null);
   }
@@ -1069,117 +1415,216 @@ export default function ProjectFileTree({
     generation.current++;
     requests.current.forEach((request) => request.abort());
     requests.current.clear();
-    setDirectories({});
+    setDirectories(cachedDirectories(listings));
     setExpanded(nextExpanded);
     void load("");
     nextExpanded.forEach((path) => void load(path));
   }
-  async function performMove(entry: ProjectTreeEntry, input: MoveProjectFile) {
-    if (!input.name && isJupyterOnlyDirectory(input.directory) && !documentAt(entry.path))
-      throw new Error("Папка подключена к Jupyter. Выберите локальную папку для перемещения.");
-    if (!onMoveFile || movingRef.current)
+  async function mutateEntries(
+    entries: ProjectTreeEntry[],
+    action: "move" | "copy" | "delete",
+    directory?: string,
+    name?: string,
+  ) {
+    if (
+      movingRef.current ||
+      creatingRef.current ||
+      (action === "move" && !onMoveFile) ||
+      (action === "delete" && !onDeleteFile)
+    )
       throw new Error("Дождитесь завершения операции");
+    const operations = entries.filter(
+      (entry) =>
+        action !== "move" || !!name || parentPath(entry.path) !== directory,
+    );
+    if (!operations.length) return;
+    if (
+      operations.some(
+        (entry) => isDedicatedJupyterFolder(entry.path) || locked(entry.path),
+      )
+    )
+      throw new Error("Один из объектов сейчас недоступен для этой операции.");
+    if (
+      !name &&
+      operations.some(
+        (entry) =>
+          isJupyterOnlyDirectory(directory ?? parentPath(entry.path)) &&
+          (action === "copy" || !entry.document),
+      )
+    )
+      throw new Error("Папка подключена к Jupyter. Выберите локальную папку.");
+    if (
+      action === "move" &&
+      directory &&
+      operations.some((entry) => within(directory, entry.path))
+    )
+      throw new Error("Нельзя переместить папку внутрь себя.");
     const selectionAtStart = selectionRevision.current;
     movingRef.current = true;
-    setMoving(input.path);
+    setMoving(operations[0].path);
     openRequest.current?.abort();
     setOpening("");
     cancelCreate();
+    const done: Array<{
+      from: string;
+      path: string;
+      name: string;
+      folder: boolean;
+    }> = [];
+    const occupied = new Map<string, Set<string>>();
+    let nextExpanded = new Set(expanded);
+    let failure: string | undefined;
     try {
-      const result = await onMoveFile(input);
-      listings.clear();
-      if (!mounted.current) return;
-      onClearFilter?.();
-      const nextExpanded = new Set(
-        [...expanded].map((path) =>
-          within(path, result.from)
-            ? result.path + path.slice(result.from.length)
-            : path,
-        ),
-      );
-      const parts = input.directory.split("/").filter(Boolean);
-      parts.forEach((_, index) =>
-        nextExpanded.add(parts.slice(0, index + 1).join("/")),
-      );
-      refreshTree(nextExpanded);
-      if (selectionRevision.current === selectionAtStart) {
-        rememberSelection(
-          result.path,
-          entry.kind === "directory" ? result.path : input.directory,
-        );
+      // The editor updates draft identities and history on each successful move.
+      // Stop at the first failure and never resubmit a completed deletion.
+      for (const entry of operations) {
+        if (!mounted.current) break;
+        const path = entry.path;
+        const destination = directory ?? parentPath(path);
+        let result;
+        if (action === "delete") {
+          await onDeleteFile!({ path, expectedKind: entry.kind });
+          result = { path: parentPath(path), name: entry.name };
+          nextExpanded = new Set(
+            [...nextExpanded].filter((folder) => !within(folder, path)),
+          );
+        } else if (action === "move") {
+          const moved = await onMoveFile!({
+            path,
+            directory: destination,
+            ...(name ? { name } : {}),
+          });
+          nextExpanded = new Set(
+            [...nextExpanded].map((folder) =>
+              within(folder, moved.from)
+                ? moved.path + folder.slice(moved.from.length)
+                : folder,
+            ),
+          );
+          result = moved;
+        } else {
+          const names =
+            occupied.get(destination) ??
+            new Set(
+              listings.get(destination)?.entries.map((item) => item.name),
+            );
+          occupied.set(destination, names);
+          result = await copyFile(entry, destination, names);
+        }
+        ancestors(destination).forEach((folder) => nextExpanded.add(folder));
+        done.push({
+          from: path,
+          path: result.path,
+          name: result.name,
+          folder: entry.kind === "directory",
+        });
       }
-      if (input.name)
-        onNotify(
-          `${entry.kind === "directory" ? "Папка" : "Файл"} ${result.name} ${entry.kind === "directory" ? "переименована" : "переименован"}`,
-          "success",
-        );
+    } catch (error) {
+      if (!done.length) throw error;
+      failure = (error as Error).message;
     } finally {
       movingRef.current = false;
       if (mounted.current) setMoving(null);
     }
-  }
-  async function moveFile(path: string, directory: string) {
-    if (path.slice(0, Math.max(0, path.lastIndexOf("/"))) === directory) return;
-    const entry = Object.values(directories)
-      .flatMap((state) => state.tree?.entries || [])
-      .find((entry) => entry.path === path) || {
-      path,
-      name: path.split("/").at(-1)!,
-      kind: "file" as const,
-    };
-    try {
-      await performMove(entry, { path, directory });
-    } catch (error) {
-      if (mounted.current) onNotify((error as Error).message, "error");
+    if (!done.length) return;
+    // Keep unrelated rows and the remote mount in place while folders refresh.
+    if (action !== "copy") {
+      const removed = new Set(done.map((item) => item.from));
+      for (const [path, tree] of listings) {
+        if (done.some((item) => item.folder && within(path, item.from)))
+          listings.delete(path);
+        else if (tree.entries.some((entry) => removed.has(entry.path))) {
+          listings.set(path, {
+            ...tree,
+            entries: tree.entries.filter((entry) => !removed.has(entry.path)),
+          });
+        }
+      }
+    }
+    if (!mounted.current) return;
+    if (action !== "copy") {
+      setClipboard((previous) => {
+        if (!previous) return;
+        const remaining = previous.entries.filter(
+          (item) => !done.some((change) => within(item.path, change.from)),
+        );
+        return remaining.length
+          ? { ...previous, entries: remaining }
+          : undefined;
+      });
+    }
+    const last = done.at(-1)!;
+    if (
+      selectionAtStart === selectionRevision.current &&
+      search === latestSearch.current
+    ) {
+      onClearFilter?.();
+      anchor.current = last.path;
+      setMultiple(new Set());
+      rememberSelection(
+        last.path,
+        last.folder || action === "delete" ? last.path : parentPath(last.path),
+      );
+      pendingTreeFocus.current = true;
+    }
+    refreshTree(nextExpanded);
+    if (failure) {
+      onNotify(
+        `Выполнено ${done.length} из ${operations.length}. Остановка на «${operations[done.length].name}». ${failure}`,
+        "error",
+      );
+    } else if (done.length > 1) {
+      const verb =
+        action === "move"
+          ? "Перемещено"
+          : action === "delete"
+            ? "Удалено"
+            : "Скопировано";
+      onNotify(`${verb} объектов: ${done.length}`, "success");
+    } else if (action === "copy") {
+      onNotify(`Создана копия «${last.name}»`, "success");
+    } else if (name || action === "delete") {
+      onNotify(
+        last.folder
+          ? `Папка ${last.name} ${name ? "переименована" : "удалена"}`
+          : `Файл ${last.name} ${name ? "переименован" : "удалён"}`,
+        "success",
+      );
     }
   }
+
+  async function transfer(data: FileClipboard, directory?: string) {
+    try {
+      await mutateEntries(
+        data.entries,
+        data.action === "cut" ? "move" : "copy",
+        directory,
+      );
+    } catch (error) {
+      if (mounted.current) {
+        onNotify((error as Error).message, "error");
+        restoreTreeFocus();
+      }
+    }
+  }
+
   async function confirmOperation(
     current: ProjectFileOperation,
     value: string,
   ) {
-    const { entry, action } = current;
-    if (action !== "delete") {
-      await performMove(entry, {
-        path: entry.path,
-        directory: value,
-      });
-      return;
-    }
-    if (!onDeleteFile || movingRef.current)
-      throw new Error("Дождитесь завершения операции");
-    movingRef.current = true;
-    setMoving(entry.path);
-    openRequest.current?.abort();
-    setOpening("");
-    cancelCreate();
-    try {
-      const result = await onDeleteFile({ path: entry.path });
-      listings.clear();
-      if (!mounted.current) return;
-      onClearFilter?.();
-      refreshTree(
-        new Set([...expanded].filter((path) => !within(path, result.path))),
-      );
-      const parent = result.path.slice(0, Math.max(0, result.path.lastIndexOf("/")));
-      setSelection((current) =>
-        within(current.selected, result.path)
-          ? { selected: parent, selectedDirectory: parent }
-          : current,
-      );
-      onNotify(
-        `${entry.kind === "directory" ? "Папка" : "Файл"} ${entry.name} ${entry.kind === "directory" ? "удалена" : "удалён"}`,
-        "success",
-      );
-    } finally {
-      movingRef.current = false;
-      if (mounted.current) setMoving(null);
-    }
+    await mutateEntries(
+      current.entries ?? [current.entry],
+      current.action,
+      current.action === "move" ? value : undefined,
+    );
   }
 
   function isTreeBackground(target: EventTarget) {
     return (
       target instanceof Element &&
-      !target.closest('[role="treeitem"], .project-create-file, button, input')
+      !target.closest(
+        '[role="treeitem"], .project-create-file, .jupyter-directory, button, input',
+      )
     );
   }
 
@@ -1190,10 +1635,10 @@ export default function ProjectFileTree({
         !!path &&
         !movingRef.current &&
         !renaming &&
-        (!isJupyterOnlyDirectory(directory) || !!documentAt(path)) &&
-        !within(directory, path) &&
+        (!isJupyterOnlyDirectory(directory) ||
+          dragEntries.current.every((entry) => !!entry.document)) &&
         (directory !== "" || isTreeBackground(event.target)) &&
-        path.slice(0, Math.max(0, path.lastIndexOf("/"))) !== directory
+        canPaste({ action: "cut", entries: dragEntries.current }, directory)
       );
     };
     return {
@@ -1226,26 +1671,65 @@ export default function ProjectFileTree({
         event.stopPropagation();
         if (!accepts(event)) return;
         event.preventDefault();
-        const path = draggedFileRef.current!;
+        const entries = dragEntries.current;
         clearDrag();
-        void moveFile(path, directory);
+        void transfer({ action: "cut", entries }, directory);
       },
     };
   }
 
-  function fileRow(
-    path: string,
-    name: string,
-    level: number,
-    document: ProjectDocumentRef | undefined,
-    fullPath = false,
-  ) {
+  const cut = new Set(
+    clipboard?.action === "cut"
+      ? clipboard.entries.map((entry) => entry.path)
+      : [],
+  );
+  function rowProps(path: string) {
+    return {
+      "data-project-path": path,
+      "data-cut": cut.has(path) || undefined,
+      "aria-selected": selected === path || multiple.has(path),
+      tabIndex: -1,
+      onFocus: (event: React.FocusEvent<HTMLButtonElement>) => {
+        if (!multiple.has(path))
+          select(path, event.currentTarget.hasAttribute("aria-expanded"));
+      },
+    };
+  }
+  function moreButton(name: string) {
+    return (
+      <IconButton
+        tabIndex={-1}
+        className="project-row-more"
+        label={`Действия с ${name}`}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={(event) => {
+          const row = event.currentTarget.previousElementSibling;
+          if (row instanceof HTMLButtonElement) openTreeMenu(row);
+        }}
+      >
+        <DotsThree size={15} weight="bold" />
+      </IconButton>
+    );
+  }
+  function fileRow(entry: ProjectTreeEntry, level: number, fullPath = false) {
+    const { path, name, document } = entry;
+    const folder = entry.kind === "directory";
     if (renaming?.path === path) return renameRow(renaming, level, fullPath);
-    const Icon = document
-      ? documentIcons[document.kind]
-      : /\.sql$/i.test(name)
-        ? Code
-        : FileText;
+    const Icon = folder
+      ? Folder
+      : document
+        ? documentIcons[document.kind]
+        : /\.sql$/i.test(name)
+          ? Code
+          : /\.(md|markdown)$/i.test(name)
+            ? FileMd
+            : /\.(csv|tsv)$/i.test(name)
+              ? FileCsv
+              : /\.(json|py|js|ts|sh|yaml|yml|toml)$/i.test(name)
+                ? FileCode
+                : /\.parquet$/i.test(name)
+                  ? Database
+                  : FileText;
     const work = workLocks.find(
       (work) =>
         (work.target.kind === "file" && work.target.id === path) ||
@@ -1255,79 +1739,118 @@ export default function ProjectFileTree({
           work.target.id === document.id),
     );
     return (
-      <button
-        type="button"
-        role="treeitem"
-        aria-level={level}
-        aria-selected={selected === path}
-        aria-busy={opening === path}
-        disabled={moving === path}
-        draggable={!moving && !creating && !renaming}
-        onDragStart={(event) => {
-          if (movingRef.current || creatingRef.current || renaming) {
-            event.preventDefault();
-            return;
+      <div key={path} role="none" className="project-entry">
+        <button
+          type="button"
+          role="treeitem"
+          aria-level={level}
+          aria-expanded={folder ? false : undefined}
+          {...(folder ? dropTarget(path) : {})}
+          {...rowProps(path)}
+          aria-busy={opening === path}
+          disabled={moving === path}
+          draggable={
+            !moving && !creating && !renaming && !isDedicatedJupyterFolder(path)
           }
-          if (onMoveFile && !work) {
-            draggedFileRef.current = path;
-            setDraggedFile(path);
-            event.dataTransfer.setData(
-              "application/x-miracle-project-file",
+          onDragStart={(event) => {
+            if (movingRef.current || creatingRef.current || renaming) {
+              event.preventDefault();
+              return;
+            }
+            if (onMoveFile && !work) {
+              dragEntries.current = topLevelEntries(selectionFor(entry));
+              draggedFileRef.current = path;
+              setDraggedFile(path);
+              event.dataTransfer.setData(
+                "application/x-miracle-project-file",
+                path,
+              );
+            }
+            if (folder || dragEntries.current.length > 1) {
+              event.dataTransfer.effectAllowed = "move";
+              return;
+            }
+            startCatalogDrag(event.dataTransfer, workspaceId, {
+              kind: "project",
               path,
-            );
-          }
-          startCatalogDrag(event.dataTransfer, workspaceId, {
-            kind: "project",
-            path,
-          });
-        }}
-        onDragEnd={clearDrag}
-        key={path}
-        title={path}
-        className={`project-file-row ${selected === path ? "selected" : ""}${work ? " agent-work-active" : ""}`}
-        style={{ paddingLeft: 12 + (level - 1) * 14 + (fullPath ? 0 : 18) }}
-        onContextMenu={(event) =>
-          contextTarget({ path, name, kind: "file" }, event.currentTarget)
-        }
-        {...fileOpenEvents((append) =>
-          void open(path, append ? "append" : "replace"),
-        )}
-        onFocus={() => select(path, false)}
-      >
-        <Icon
-          size={15}
-          data-document-kind={document?.kind}
-          aria-hidden="true"
-        />
-        <span className="project-file-name">
-          {name}
-          {fullPath && path.includes("/") && (
-            <small>{path.slice(0, path.lastIndexOf("/"))}</small>
-          )}
-        </span>
-        {remoteConnected && notebookFolder && within(path, notebookFolder) && (
-          <span className="project-file-origin">Проект</span>
-        )}
-        <AgentWorkIndicator compact work={work} />
-        {opening === path && (
-          <span className="project-file-loading" aria-hidden="true">
-            …
+            });
+          }}
+          onDragEnd={clearDrag}
+          title={path}
+          className={`project-file-row ${selected === path || multiple.has(path) ? "selected" : ""}${work ? " agent-work-active" : ""}${dropPath === path ? " project-drop-active" : ""}`}
+          style={{ paddingLeft: 12 + (level - 1) * 14 + (fullPath ? 0 : 18) }}
+          onContextMenu={(event) => contextTarget(entry, event.currentTarget)}
+          {...(folder
+            ? { onClick: () => revealLocal(path, true) }
+            : fileOpenEvents(
+                (append) => void open(path, append ? "append" : "replace"),
+              ))}
+        >
+          <Icon
+            size={15}
+            data-document-kind={
+              document?.kind ??
+              (/\.sql$/i.test(name)
+                ? "query"
+                : /\.parquet$/i.test(name)
+                  ? "exports"
+                  : undefined)
+            }
+            aria-hidden="true"
+          />
+          <span className="project-file-name">
+            {fullPath ? (
+              <SearchHighlight
+                text={name}
+                query={search}
+                searchText={path}
+                textOffset={path.length - name.length}
+              />
+            ) : (
+              name
+            )}
+            {fullPath && path.includes("/") && (
+              <small>
+                <SearchHighlight
+                  text={parentPath(path)}
+                  query={search}
+                  searchText={path}
+                />
+              </small>
+            )}
           </span>
-        )}
-      </button>
+          {remoteConnected &&
+            notebookFolder &&
+            within(path, notebookFolder) && (
+              <span className="project-file-origin">Проект</span>
+            )}
+          <AgentWorkIndicator compact work={work} />
+          {opening === path && (
+            <span className="project-file-loading" aria-hidden="true">
+              …
+            </span>
+          )}
+        </button>
+        {moreButton(name)}
+      </div>
     );
   }
 
   function directory(path: string, level: number, jupyterMount = false) {
     const state = directories[path];
-    const connectedNotebookBranch = remoteConnected &&
+    const connectedNotebookBranch =
+      remoteConnected &&
       (jupyterMount || (!!notebookFolder && within(path, notebookFolder)));
     const showLocal = !connectedNotebookBranch || sharedNotebookFolder;
     const entries = state?.tree?.entries;
     const localEntries = connectedNotebookBranch
-      ? entries?.filter((entry) => sharedNotebookFolder
-        ? entry.kind === "directory" || !/\.ipynb$/i.test(entry.name)
-        : !!entry.document || !!entry.folderKinds?.length || !!entry.containsManagedDocuments)
+      ? entries?.filter((entry) =>
+          sharedNotebookFolder
+            ? entry.kind === "directory" || !/\.ipynb$/i.test(entry.name)
+            : !!entry.document ||
+              !!entry.folderKinds?.length ||
+              !!entry.containsManagedDocuments,
+        )
       : entries;
     return (
       <>
@@ -1349,22 +1872,23 @@ export default function ProjectFileTree({
             }
           />
         )}
-        {jupyterMount && remoteFiles?.(search, level, undefined, {
-          actionsTarget: notebookActionsTarget,
-        })}
+        {jupyterMount &&
+          remoteFiles?.(search, level, undefined, {
+            actionsTarget: notebookActionsTarget,
+            reveal: remoteReveal,
+          })}
         {localEntries?.map((entry) =>
           entry.kind === "file" ? (
-            fileRow(
-              entry.path,
-              entry.name,
-              level,
-              entry.document ?? searchResult.documents?.[entry.path],
-            )
+            fileRow(entry, level)
           ) : (
             <div
               key={entry.path}
               role="none"
-              className={entry.folderKinds?.includes("notebook") ? "project-notebook-folder" : undefined}
+              className={
+                entry.folderKinds?.includes("notebook")
+                  ? "project-entry project-notebook-folder"
+                  : "project-entry"
+              }
             >
               {renaming?.path === entry.path ? (
                 renameRow(entry, level)
@@ -1375,10 +1899,11 @@ export default function ProjectFileTree({
                   aria-level={level}
                   aria-expanded={expanded.has(entry.path)}
                   aria-busy={
-                    expanded.has(entry.path) && !!directories[entry.path]?.loading
+                    expanded.has(entry.path) &&
+                    !!directories[entry.path]?.loading
                   }
-                  aria-selected={selected === entry.path}
-                  className={`project-file-row project-folder-row ${selected === entry.path ? "selected" : ""}${dropPath === entry.path ? " project-drop-active" : ""}`}
+                  {...rowProps(entry.path)}
+                  className={`project-file-row project-folder-row ${selected === entry.path || multiple.has(entry.path) ? "selected" : ""}${dropPath === entry.path ? " project-drop-active" : ""}`}
                   {...dropTarget(entry.path)}
                   title={entry.path}
                   style={{ paddingLeft: 12 + (level - 1) * 14 }}
@@ -1403,6 +1928,7 @@ export default function ProjectFileTree({
                       event.preventDefault();
                       return;
                     }
+                    dragEntries.current = topLevelEntries(selectionFor(entry));
                     draggedFileRef.current = entry.path;
                     setDraggedFile(entry.path);
                     event.dataTransfer.effectAllowed = "move";
@@ -1416,7 +1942,6 @@ export default function ProjectFileTree({
                     contextTarget(entry, event.currentTarget)
                   }
                   onClick={() => toggle(entry.path)}
-                  onFocus={() => select(entry.path, true)}
                 >
                   <CaretRight
                     size={12}
@@ -1424,7 +1949,12 @@ export default function ProjectFileTree({
                     aria-hidden="true"
                   />
                   {entry.path === exportFolder && (
-                    <Database size={16} weight="duotone" data-document-kind="exports" aria-label="Экспорт DuckDB" />
+                    <Database
+                      size={16}
+                      weight="duotone"
+                      data-document-kind="exports"
+                      aria-label="Экспорт DuckDB"
+                    />
                   )}
                   {entry.folderKinds?.length ? (
                     entry.folderKinds.map((kind) => {
@@ -1439,7 +1969,9 @@ export default function ProjectFileTree({
                         />
                       );
                     })
-                  ) : entry.path === exportFolder ? null : expanded.has(entry.path) ? (
+                  ) : entry.path === exportFolder ? null : expanded.has(
+                      entry.path,
+                    ) ? (
                     <FolderOpen size={15} aria-hidden="true" />
                   ) : (
                     <Folder size={15} aria-hidden="true" />
@@ -1451,17 +1983,34 @@ export default function ProjectFileTree({
                   {expanded.has(entry.path) &&
                     directories[entry.path]?.loading &&
                     !directories[entry.path]?.tree && (
-                      <span className="project-folder-loading" aria-hidden="true">
+                      <span
+                        className="project-folder-loading"
+                        aria-hidden="true"
+                      >
                         …
                       </span>
                     )}
                 </button>
               )}
+              {renaming?.path !== entry.path &&
+                !entry.folderKinds?.includes("notebook") &&
+                moreButton(entry.name)}
               {entry.folderKinds?.includes("notebook") && (
-                <div ref={setNotebookActionsTarget} className="project-notebook-actions" />
+                <div
+                  ref={setNotebookActionsTarget}
+                  className="project-notebook-actions"
+                />
               )}
               {expanded.has(entry.path) && (
-                <div role="group">
+                <div
+                  role="group"
+                  className="project-children"
+                  style={
+                    {
+                      "--guide": `${18 + (level - 1) * 14}px`,
+                    } as React.CSSProperties
+                  }
+                >
                   {directory(
                     entry.path,
                     level + 1,
@@ -1490,27 +2039,60 @@ export default function ProjectFileTree({
     );
   }
 
+  const busy = creating || !!moving;
+  const remoteTarget =
+    remoteSelected || isJupyterOnlyDirectory(selectedDirectory);
   const actions = (
     <>
       <IconButton
         label="Создать файл"
-        title={`Создать файл: ${selectedDirectory || "корень проекта"}`}
+        title={
+          remoteTarget
+            ? "Для создания файла используйте меню Jupyter"
+            : `Создать файл: ${selectedDirectory || "корень проекта"}`
+        }
         onClick={() => startCreate()}
-        disabled={creating || !!moving || isJupyterOnlyDirectory(selectedDirectory)}
+        disabled={busy || remoteTarget}
       >
-        <Plus size={14} />
+        <FilePlus size={15} />
       </IconButton>
       <IconButton
         label="Создать папку"
-        title={`Создать папку: ${selectedDirectory || "корень проекта"}`}
+        title={
+          remoteTarget
+            ? "Выберите локальную папку"
+            : `Создать папку: ${selectedDirectory || "корень проекта"}`
+        }
         onClick={() => startCreate("directory")}
-        disabled={creating || !!moving || isJupyterOnlyDirectory(selectedDirectory)}
+        disabled={busy || remoteTarget}
       >
-        <FolderPlus size={14} />
+        <FolderPlus size={15} />
+      </IconButton>
+      {activeFile && (
+        <IconButton
+          label="Показать активный файл"
+          disabled={creating || !!moving}
+          onClick={() => void revealActive()}
+        >
+          <CrosshairSimple size={15} />
+        </IconButton>
+      )}
+      <IconButton
+        label="Свернуть все папки"
+        disabled={creating || !!moving || (!expanded.size && !search)}
+        onClick={collapseAll}
+      >
+        <ArrowsInLineVertical size={15} />
       </IconButton>
     </>
   );
 
+  const menuTarget = destinationFor(menuEntry);
+  const movable = !menuEntries.some((item) =>
+    isDedicatedJupyterFolder(item.path),
+  );
+  const allowPaste = (path: string) =>
+    !!clipboard && canPaste(clipboard, path) && !isJupyterOnlyDirectory(path);
   return (
     <>
       {actionsTarget
@@ -1518,13 +2100,77 @@ export default function ProjectFileTree({
         : actionsTarget === undefined && (
             <div className="project-tree-actions">{actions}</div>
           )}
+      {(clipboard || multiple.size > 1) && (
+        <div className="project-selection-bar" role="status">
+          <span title={clipboard?.entries.map((item) => item.path).join("\n")}>
+            {multiple.size > 1
+              ? `Выбрано: ${multiple.size}`
+              : clipboard?.action === "cut"
+                ? `Вырезано: ${clipboard.entries.length}`
+                : `Скопировано: ${clipboard?.entries.length}`}
+          </span>
+          {multiple.size > 1 ? (
+            <IconButton
+              label="Действия с выбранными"
+              disabled={busy}
+              onClick={() => {
+                const row = selectedRow();
+                if (row) openTreeMenu(row);
+              }}
+            >
+              <DotsThree size={16} />
+            </IconButton>
+          ) : (
+            clipboard && (
+              <IconButton
+                label={
+                  remoteTarget
+                    ? "Выберите локальную папку для вставки"
+                    : `Вставить: ${selectedDirectory || "корень проекта"}`
+                }
+                disabled={
+                  busy || remoteTarget || !allowPaste(selectedDirectory)
+                }
+                onClick={() => void transfer(clipboard, selectedDirectory)}
+              >
+                <ClipboardText size={15} />
+              </IconButton>
+            )
+          )}
+          <IconButton
+            label={
+              multiple.size > 1
+                ? "Снять выделение"
+                : "Очистить буфер проводника"
+            }
+            disabled={busy}
+            onClick={() => {
+              if (multiple.size > 1) select("", true);
+              else setClipboard(undefined);
+              treeRef.current?.focus();
+            }}
+          >
+            <X size={13} />
+          </IconButton>
+        </div>
+      )}
       <ProjectFileContextMenu
         entry={menuEntry}
-        busy={creating || !!moving}
-        locked={!!menuEntry && locked(menuEntry.path)}
+        count={menuEntries.length}
+        search={!!search}
+        busy={busy}
+        locked={menuEntries.some((item) => locked(item.path))}
         canCreate={!isJupyterOnlyDirectory(menuEntry?.path ?? "")}
-        canMove={!!onMoveFile && !isDedicatedJupyterFolder(menuEntry?.path ?? "")}
-        canDelete={!!onDeleteFile && !isDedicatedJupyterFolder(menuEntry?.path ?? "")}
+        canMove={!!onMoveFile && movable}
+        canCopy={
+          !!menuEntries.length &&
+          menuEntries.every(
+            (item) =>
+              canCopy(item) && !isJupyterOnlyDirectory(parentPath(item.path)),
+          )
+        }
+        canPaste={clipboard && allowPaste(menuTarget)}
+        canDelete={!!onDeleteFile && movable}
         canOpenBeside={
           !!onOpenFileBeside && !/\.parquet$/i.test(menuEntry?.path ?? "")
         }
@@ -1544,8 +2190,48 @@ export default function ProjectFileTree({
           className={`project-file-tree${dropPath === "" ? " project-root-drop-active" : ""}`}
           role="tree"
           aria-label="Файлы проекта"
+          aria-multiselectable="true"
+          aria-busy={!!search && !!searchResult.loading}
           tabIndex={0}
           {...dropTarget("")}
+          onCut={clipboardEvent}
+          onCopy={clipboardEvent}
+          onPaste={clipboardEvent}
+          onFocusCapture={(event) => {
+            if ((event.target as HTMLElement).closest("[data-remote-path]")) {
+              select("", true);
+              setRemoteSelected(true);
+            } else if (event.target === event.currentTarget)
+              setRemoteSelected(false);
+          }}
+          onMouseDownCapture={(event) => {
+            if (
+              event.button !== 0 ||
+              !event.target ||
+              !(event.target instanceof Element)
+            )
+              return;
+            const row = event.target.closest<HTMLElement>(
+              "button[data-project-path]",
+            );
+            if (row && (event.shiftKey || event.metaKey || event.ctrlKey))
+              event.preventDefault();
+          }}
+          onClickCapture={(event) => {
+            if (!(event.target instanceof Element)) return;
+            const row = event.target.closest<HTMLButtonElement>(
+              "button[data-project-path]",
+            );
+            if (
+              row &&
+              (event.shiftKey || event.metaKey || event.ctrlKey) &&
+              !event.altKey
+            ) {
+              event.preventDefault();
+              event.stopPropagation();
+              extendSelection(row, event.shiftKey);
+            }
+          }}
           onClick={(event) => {
             if (!isTreeBackground(event.target)) return;
             select("", true);
@@ -1569,12 +2255,26 @@ export default function ProjectFileTree({
                   {searchResult.error}
                 </p>
               )}
+              {!!(searchFiles.length || searchFolders.length) &&
+                remoteConnected && (
+                  <p className="project-search-scope">Проект</p>
+                )}
+              {searchFolders.map((path) =>
+                fileRow(
+                  { path, name: path.split("/").at(-1)!, kind: "directory" },
+                  1,
+                  true,
+                ),
+              )}
               {searchFiles.map((path) =>
                 fileRow(
-                  path,
-                  path.split("/").at(-1)!,
+                  {
+                    path,
+                    name: path.split("/").at(-1)!,
+                    kind: "file",
+                    document: documentAt(path),
+                  },
                   1,
-                  documentAt(path),
                   true,
                 ),
               )}
@@ -1582,7 +2282,9 @@ export default function ProjectFileTree({
                 !searchResult.error &&
                 !searchResult.truncated &&
                 !searchFiles.length &&
-                (remoteStatus === "empty" || remoteStatus === "disconnected") && (
+                !searchFolders.length &&
+                (remoteStatus === "empty" ||
+                  remoteStatus === "disconnected") && (
                   <p className="project-tree-note" role="status">
                     Файлы не найдены
                   </p>
@@ -1608,6 +2310,11 @@ export default function ProjectFileTree({
         <ProjectFileActionDialog
           key={`${operation.action}:${operation.entry.path}`}
           operation={operation}
+          excludedDirectory={
+            remoteConnected && !sharedNotebookFolder
+              ? notebookFolder
+              : undefined
+          }
           onClose={() => setOperation(null)}
           onConfirm={confirmOperation}
           onRestoreFocus={restoreTreeFocus}

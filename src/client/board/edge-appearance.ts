@@ -3,19 +3,6 @@ import type { BoardEdge, BoardEdgeAppearance } from "../../shared/types";
 import { angularRoute, roundedPath } from "./edge-routing";
 import type { EdgeGeometry, EdgePoint } from "./edge-geometry";
 
-export const edgeColors = [
-  {
-    label: "По умолчанию",
-    value: undefined,
-    color: "var(--board-muted, var(--muted))",
-  },
-  { label: "Зелёный", value: "#a4c3b2", color: "#a4c3b2" },
-  { label: "Синий", value: "#91b5ff", color: "#91b5ff" },
-  { label: "Жёлтый", value: "#e6c28d", color: "#e6c28d" },
-  { label: "Красный", value: "#e6a0a5", color: "#e6a0a5" },
-  { label: "Фиолетовый", value: "#c5a4eb", color: "#c5a4eb" },
-];
-
 export function edgeAppearance(value: BoardEdgeAppearance = {}) {
   const width = value.width ?? 1.5;
   return {

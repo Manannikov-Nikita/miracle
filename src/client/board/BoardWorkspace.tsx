@@ -173,7 +173,7 @@ import {
 } from "./clipboard";
 import { loadDefaultPresentationGrid } from "../presentation-grid-preferences";
 import { PresentationGridOverlay } from "./PresentationGrid";
-import { placePresentationNodes } from "./presentation-grid";
+import { placePresentationNodes, slideGridSettings } from "./presentation-grid";
 import PresentationSlides from "./PresentationSlides";
 import PresentationShow, {
   requestPresentationFullscreen,
@@ -312,6 +312,10 @@ function Workspace({
       (slide) => slide.id === slideSelections[board.id],
     ) ?? board?.document.slides?.[0];
   const slideId = slide?.id;
+  const slideMetadataEditable = !!(
+    board && slide && editable && !store.conflict &&
+    !slideWork(agentLocks, board.id, slide.id)
+  );
   const activeRef = useRef(active);
   activeRef.current = active;
   const slideRef = useRef(slideId);
@@ -2686,6 +2690,7 @@ function Workspace({
           ? {
               ...edge,
               ...patch,
+              ...(patch.label === "" ? { labelPosition: undefined, labelOffset: undefined } : {}),
               ...(patch.appearance
                 ? {
                     appearance: { ...edge.appearance, ...patch.appearance },
@@ -3114,6 +3119,13 @@ function Workspace({
           target.closest("input,textarea,select,[contenteditable=true]")
         )
           return;
+        if (e.key === "Escape" && selectedEdge && !editingEdge && !show && !dialog) {
+          e.preventDefault();
+          e.stopPropagation();
+          setSelectedEdge(null);
+          workspaceRef.current?.focus({ preventScroll: true });
+          return;
+        }
         if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey &&
           e.key.toLowerCase() === "s" && editable && !dialog && !show &&
           !gesture.current && !store.loading && !store.conflict) {
@@ -3201,6 +3213,17 @@ function Workspace({
             return;
           }
           if (!e.ctrlKey && !e.metaKey) {
+            if (
+              !e.shiftKey && slideMetadataEditable && !transferDrag.current &&
+              (e.code === "KeyG" || /^[gп]$/i.test(e.key))
+            ) {
+              e.preventDefault();
+              if (!e.repeat) {
+                const grid = slideGridSettings(slide.grid);
+                updateSlide(slide.id, { grid: { ...grid, visible: !grid.visible } });
+              }
+              return;
+            }
             if (e.shiftKey && e.key === "F5") {
               e.preventDefault();
               if (!e.repeat) void startShow(target);
@@ -3401,11 +3424,7 @@ function Workspace({
             structureEditable={
               editable && !store.conflict && !boardWork(agentLocks, board.id)
             }
-            metadataEditable={
-              editable &&
-              !store.conflict &&
-              !slideWork(agentLocks, board.id, slide.id)
-            }
+            metadataEditable={slideMetadataEditable}
             deletionEditable={
               editable &&
               !store.conflict &&

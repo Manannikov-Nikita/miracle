@@ -121,8 +121,13 @@ function legacySix(path: string) {
   `);
   return db;
 }
-function legacyEleven(path: string) {
+function legacyTwelve(path: string) {
   const db = fresh(path);
+  db.sqlite.exec("ALTER TABLE connections DROP COLUMN jdbc_options_encrypted; PRAGMA user_version=12;");
+  return db;
+}
+function legacyEleven(path: string) {
+  const db = legacyTwelve(path);
   db.sqlite.exec(`
     DROP INDEX agent_one_active_turn;
     CREATE UNIQUE INDEX agent_one_active_turn ON agent_turns((1)) WHERE status IN ('running','waiting');
@@ -328,7 +333,7 @@ it("migrates the single active turn index to one per chat without losing history
 });
 
 describe("versioned workspace backups", () => {
-  it.each([1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12])(
+  it.each([1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13])(
     "preserves version %i on backup/restore, then permits upgrading old backups",
     async (schemaVersion) => {
       const root = makeRoot();
@@ -352,7 +357,8 @@ describe("versioned workspace backups", () => {
                         ? legacyEight(path)
                         : schemaVersion === 10
                           ? legacyTen(path)
-                          : schemaVersion === 11 ? legacyEleven(path) : fresh(path);
+                          : schemaVersion === 11 ? legacyEleven(path)
+                          : schemaVersion === 12 ? legacyTwelve(path) : fresh(path);
       if (schemaVersion >= 2)
         db.query(
           "INSERT INTO query_runs(id,status,source,batch) VALUES('batch','interrupted','{}',?1)",
@@ -382,9 +388,9 @@ describe("versioned workspace backups", () => {
       expect(version(copy)).toBe(WORKSPACE_SCHEMA_VERSION);
       expect(
         copy.query(
-          "SELECT name FROM pragma_table_info('connections') WHERE name='trino_options_encrypted'",
+          "SELECT name FROM pragma_table_info('connections') WHERE name IN ('trino_options_encrypted', 'jdbc_options_encrypted')",
         ).rows,
-      ).toHaveLength(1);
+      ).toHaveLength(2);
       if (schemaVersion === 1)
         expect(
           copy.query("SELECT rows FROM result_chunks").rows[0].rows,

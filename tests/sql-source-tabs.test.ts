@@ -7,6 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { EditorView } from "@codemirror/view";
 import { undo } from "@codemirror/commands";
 import { saveAutosaveInterval } from "../src/client/autosave-preferences";
+import { saveSqlFormatPreferences } from "../src/client/sql-format-preferences";
 import SqlWorkspace, {
   SQL_TAB_DRAG_TYPE,
   type SqlColumnId,
@@ -41,11 +42,12 @@ vi.mock("@monaco-editor/react", () => ({
     value?: string;
     defaultValue?: string;
     onChange: (value: string) => void;
-    options?: { readOnly?: boolean };
+    options?: { readOnly?: boolean; rulers?: number[] };
   }) =>
     createElement("textarea", {
       "aria-label": "Test SQL editor",
       "data-model-path": p.path,
+      "data-rulers": p.options?.rulers?.join(","),
       value: p.value ?? p.defaultValue ?? "",
       readOnly: p.options?.readOnly,
       onChange: (event: { target: { value: string } }) =>
@@ -2533,7 +2535,7 @@ describe("chart source SQL tabs", () => {
       editorApi(
         async (url, options) => {
           if (
-            url === "/api/project/entry?path=reports" &&
+            url === "/api/project/entry?path=reports&expectedKind=directory" &&
             options.method === "DELETE"
           )
             return Response.json({ path: "reports" });
@@ -2551,7 +2553,7 @@ describe("chart source SQL tabs", () => {
     const before = projectDrafts();
     expect(remove).toBeTypeOf("function");
     await act(async () => {
-      await remove!({ path: "reports" });
+      await remove!({ path: "reports", expectedKind: "directory" });
     });
     expect(projectDrafts()).toMatchObject([
       { id: before[0].id, deleted: true, content: "# Unsaved notes" },
@@ -3912,6 +3914,23 @@ describe("chart source SQL tabs", () => {
     expect(saved).toEqual([
       expect.objectContaining({ id: first, sql: draft.sql }),
     ]);
+  });
+
+  it("updates the SQL ruler with the active dialect and its line width", async () => {
+    seed("events.sql");
+    saveSqlFormatPreferences(undefined, { maxLineLength: 88 });
+    await render();
+    expect(editor().dataset.rulers).toBe("88");
+    await act(async () => {
+      saveSqlFormatPreferences("trino", { maxLineLength: 120 });
+    });
+    expect(editor().dataset.rulers).toBe("120");
+    await act(async () => {
+      saveSqlFormatPreferences("trino", { maxLineLength: 0 });
+    });
+    expect(editor().dataset.rulers).toBe("100");
+    await clickTab("events.sql");
+    expect(editor().dataset.rulers).toBe("88");
   });
 
   it("opens the literal chart title and its pinned SQL and query context", async () => {

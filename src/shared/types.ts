@@ -2,6 +2,8 @@ import type { StoredNotebookOutput } from "./notebook-output.js";
 import type { BoardFrame } from "./board-frames.js";
 import type { BoardImage } from "./board-images.js";
 import type { ChartMarkStyle, ChartMarkRule } from "./chart-mark-style.js";
+import type { ChartDateFormat } from "./chart-date.js";
+import type { CHART_LABEL_ANGLES, CHART_LABEL_STEPS } from "./chart-appearance.js";
 import type { DateRangeOptions, DateBatchProgress } from "./date-batch.js";
 export type {
   DateRangeOptions,
@@ -17,7 +19,11 @@ import type { VisualTableSpec } from "./visual-table.js";
 export type { ShapeKind, ShapeSpec } from "./shapes.js";
 export type { TextStyleRun, TextStyleSpec } from "./text-style.js";
 export type { SlideTableSpec, TableSpec, TableAppearance, TableColumnOptions } from "./tableTypes.js";
-export type Engine = "clickhouse" | "trino" | "duckdb";
+export type Engine = "clickhouse" | "trino" | "duckdb" | "jdbc";
+export interface JdbcOptions {
+  jars: { name: string; sha256: string }[];
+  driverClass?: string;
+}
 export interface ClickHouseOptions {
   requestTimeoutMs?: number;
   compression?: boolean;
@@ -61,6 +67,7 @@ export interface Connection {
   exportFolder?: string;
   clickhouse?: ClickHousePublicOptions;
   trino?: TrinoPublicOptions;
+  jdbc?: JdbcOptions;
   createdAt?: string;
 }
 export interface ConnectionInput {
@@ -74,6 +81,7 @@ export interface ConnectionInput {
   schema?: string;
   clickhouse?: ClickHouseOptions | null;
   trino?: TrinoOptions | null;
+  jdbc?: JdbcOptions;
 }
 export interface SchemaTable {
   catalog?: string;
@@ -225,6 +233,12 @@ export interface ChartSpec {
   legendAlign?: "start" | "center" | "end";
   showXAxis?: boolean;
   showYAxis?: boolean;
+  /** Format only category ticks. Categories move to Y for horizontal bars. */
+  categoryDateFormat?: ChartDateFormat;
+  /** Counterclockwise rotation of the physical X tick labels in degrees. */
+  xLabelAngle?: (typeof CHART_LABEL_ANGLES)[number];
+  /** Display every Nth X tick. Omitted means fit to available space. */
+  xLabelStep?: (typeof CHART_LABEL_STEPS)[number];
   showGrid?: boolean;
   showLabels?: boolean;
   showTotals?: boolean;
@@ -314,6 +328,8 @@ export interface BoardEdge {
   targetHandle?: BoardHandleSide;
   label?: string;
   labelPosition?: number;
+  /** Board-space offset from the point at labelPosition on the edge path. */
+  labelOffset?: BoardEdgePoint;
   appearance?: BoardEdgeAppearance;
 }
 export type BoardKind = "board" | "presentation";

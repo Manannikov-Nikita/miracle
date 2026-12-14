@@ -34,11 +34,14 @@ export function prepareDateBatch(
   if (source.dateRange && !placeholder)
     throw new Error(`Для запуска по датам добавьте ${datePlaceholder(source.dateRange.alias)} в SQL`);
   if (!source.dateRange) {
-    assertReadOnly(source.sql);
+    assertReadOnly(source.sql, engine.engine);
     return;
   }
   const dates = dateRangeDates(source.dateRange);
-  assertReadOnly(substituteDate(source.sql, dates[0]!, engine.engine, source.dateRange.alias));
+  assertReadOnly(
+    substituteDate(source.sql, dates[0]!, engine.engine, source.dateRange.alias),
+    engine.engine,
+  );
   return {
     total: dates.length,
     completed: 0,
@@ -271,7 +274,7 @@ export async function performDateBatch(options: {
         }, limits.timeoutMs);
         try {
           const sql = substituteDate(source.sql, item.date, engine.engine, source.dateRange?.alias);
-          assertReadOnly(sql);
+          assertReadOnly(sql, engine.engine);
           const output = await executeEngine(
             engine,
             { ...source, sql, dateRange: undefined },

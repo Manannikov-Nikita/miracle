@@ -185,6 +185,11 @@ export class ProjectDocuments {
     return this.db.query("SELECT path FROM project_documents WHERE id=?1 AND kind='query'", [id]).rows[0]?.path as string | undefined;
   }
 
+  documentPath(id: string): string | undefined {
+    return this.db.query("SELECT path FROM project_documents WHERE id=?1", [id])
+      .rows[0]?.path;
+  }
+
   private rows(): Binding[] {
     return this.db.query("SELECT * FROM project_documents").rows as Binding[];
   }

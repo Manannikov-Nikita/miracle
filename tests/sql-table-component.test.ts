@@ -222,12 +222,18 @@ it("puts compact table commands in the card menu and restores the card after exp
   expect(host.querySelector(".sql-table-toolbar")).toBeNull();
   expect(host.querySelector(".sql-table-footer")).toBeNull();
   await openCardMenu();
-  expect(menuItem("Настройки столбцов")).toBeDefined();
-  expect(
-    menuItem("Отменить изменение таблицы")?.getAttribute("aria-disabled"),
-  ).toBe("true");
+  expect(menuItem("Ещё")).toBeDefined();
+  expect(menuItem("Строки и столбцы")).toBeUndefined();
+  expect(menuItem("Добавить строку")).toBeUndefined();
+  expect(menuItem("Добавить столбец")).toBeUndefined();
+  expect(menuItem("Отменить изменение таблицы")).toBeUndefined();
+  await act(async () =>
+    menuItem("Ещё")!.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    ),
+  );
   const rows = current.rows!.length;
-  await act(async () => menuItem("Добавить строку")!.click());
+  await act(async () => button("Добавить строку").click());
   expect(current.rows).toHaveLength(rows + 1);
   await openCardMenu();
   await act(async () => menuItem("Отменить изменение таблицы")!.click());
@@ -266,6 +272,76 @@ it("puts compact table commands in the card menu and restores the card after exp
   );
   expect(host.querySelector(".sql-table-toolbar")).toBeNull();
   expect(host.querySelector(".sql-table-footer")).toBeNull();
+});
+
+it("offers insertion near the left and header edges and inserts at the chosen divider", async () => {
+  await act(async () => root.render(createElement(Harness, { card: true })));
+  const { rows, columns } = current;
+  const frame = host.querySelector<HTMLElement>(".sql-table-grid-frame")!;
+  const row = frame.querySelector<HTMLElement>('.ag-row[row-index="0"]')!;
+  vi.spyOn(frame, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(100, 50, 360, 240),
+  );
+  vi.spyOn(row, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(100, 80, 360, 30),
+  );
+  const hover = (target: HTMLElement, clientX: number, clientY: number) =>
+    act(async () => {
+      target.dispatchEvent(
+        new PointerEvent("pointermove", {
+          bubbles: true,
+          pointerType: "mouse",
+          clientX,
+          clientY,
+        }),
+      );
+    });
+  await hover(row, 200, 109);
+  expect(button("Вставить строку")).toBeUndefined();
+  await hover(row, 108, 109);
+  await act(async () => button("Вставить строку").click());
+  expect(current.rows).toEqual([
+    rows![0],
+    { id: expect.any(String), values: {} },
+    ...rows!.slice(1),
+  ]);
+  const header = frame.querySelector<HTMLElement>(
+    `.ag-header-cell[col-id="${columns[0].id}"]`,
+  )!;
+  vi.spyOn(header, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(100, 50, 120, 30),
+  );
+  await hover(header, 160, 64);
+  expect(button("Вставить столбец")).toBeUndefined();
+  await hover(header, 219, 64);
+  const insertColumn = button("Вставить столбец");
+  expect(insertColumn).toBeDefined();
+  await openNewColumnMenu(insertColumn);
+  await act(async () => menuItem("Текст")!.click());
+  expect(current.columns).toEqual([
+    columns[0],
+    expect.objectContaining({ type: "text", name: "Столбец 4" }),
+    ...columns.slice(1),
+  ]);
+});
+
+it("deletes a manual column from its header and protects SQL source columns", async () => {
+  const initialSpec = sqlSpec();
+  initialSpec.columns.unshift({ id: "extra", name: "Скидка", type: "number" });
+  await act(async () =>
+    root.render(createElement(Harness, { card: true, initialSpec })),
+  );
+  const header = (id: string) =>
+    host.querySelector<HTMLElement>(`.ag-header-cell[col-id="${id}"]`)!;
+  await openCardMenu(header("extra"));
+  expect(menuItem("Настройки столбца")).toBeDefined();
+  expect(menuItem("Удалить блок")).toBeUndefined();
+  await act(async () => menuItem("Удалить столбец")!.click());
+  expect(current.columns).toEqual(initialSpec.columns.slice(1));
+  await vi.waitFor(() => expect(header("price")).not.toBeNull());
+  await openCardMenu(header("price"));
+  expect(menuItem("Настройки столбца")).toBeDefined();
+  expect(menuItem("Удалить столбец")).toBeUndefined();
 });
 
 it("keeps a calculated total in a compact manual table without a row-count bar", async () => {
@@ -522,11 +598,11 @@ it("deletes the manual row under the pointer and protects SQL source rows", asyn
   await act(async () => menuItem("Удалить выбранную строку")!.click());
   expect(current.rows?.map((row) => row.id)).toEqual(["manual"]);
   await clickRow(0);
-  await vi.waitFor(() =>
-    expect(
-      menuItem("Удалить выбранную строку")?.getAttribute("aria-disabled"),
-    ).toBe("true"),
-  );
+  await vi.waitFor(() => {
+    expect(menuItem("Фильтры таблицы")).toBeDefined();
+    expect(menuItem("Удалить выбранную строку")).toBeUndefined();
+  });
+  expect(current.rows?.map((row) => row.id)).toEqual(["manual"]);
 });
 it("restores only the formula cell under the pointer and supports undo", async () => {
   const initialSpec = createEmptyVisualTable();
@@ -1288,13 +1364,12 @@ const sqlSpec = (): VisualTableSpec => ({
   rows: [{ id: "manual", values: { price: "30" } }],
   edits: [],
 });
-it("adds a manual column from the SQL card menu and keeps it when formula editing is cancelled", async () => {
+it("adds a manual column from the SQL card edge and keeps it when formula editing is cancelled", async () => {
   const initialSpec = sqlSpec();
   await act(async () =>
     root.render(createElement(Harness, { card: true, initialSpec })),
   );
-  await openCardMenu();
-  const added = await addEmptyColumn("Число", menuItem("Добавить столбец")!);
+  const added = await addEmptyColumn("Число");
   expect(current.sourceResultSetId).toBe(initialSpec.sourceResultSetId);
   await act(async () => button("Тип столбца Столбец 3").click());
   const menu = await columnTypeMenu();

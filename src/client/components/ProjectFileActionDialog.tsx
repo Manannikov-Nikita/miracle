@@ -5,28 +5,70 @@ import {
   House,
   WarningCircle,
 } from "@phosphor-icons/react";
-import type { ProjectTree, ProjectTreeEntry } from "../../shared/project-files";
+import {
+  projectDocumentFileKind,
+  type ProjectTree,
+  type ProjectTreeEntry,
+} from "../../shared/project-files";
 import { api } from "../api";
+import { projectPathContains } from "../project-file-drafts";
 import { Modal } from "./UI";
-import type { ProjectFileAction } from "./ProjectFileContextMenu";
 
 export interface ProjectFileOperation {
-  action: Exclude<ProjectFileAction, "rename">;
+  action: "move" | "delete";
   entry: ProjectTreeEntry;
+  entries?: ProjectTreeEntry[];
 }
 const parentPath = (path: string) =>
   path.slice(0, Math.max(0, path.lastIndexOf("/")));
 
+const plural = new Intl.PluralRules("ru");
+function operationTitle({ action, entry, entries }: ProjectFileOperation) {
+  if (entries && entries.length > 1) {
+    const form = plural.select(entries.length);
+    const word =
+      form === "one" ? "объект" : form === "few" ? "объекта" : "объектов";
+    const count = `${entries.length} ${word}`;
+    return action === "move" ? `Переместить ${count}` : `Удалить ${count}?`;
+  }
+  if (action === "move") return "Переместить";
+  return entry.kind === "directory" ? "Удалить папку?" : "Удалить файл?";
+}
+
+function deletionWarning(entries: ProjectTreeEntry[]) {
+  if (entries.some((item) => item.kind === "directory")) {
+    const subject =
+      entries.length === 1
+        ? "Папка будет удалена"
+        : "Выбранные объекты будут удалены";
+    return `${subject} безвозвратно вместе со всем содержимым, включая доски, презентации и сохранённые запросы.`;
+  }
+  if (entries.length > 1)
+    return entries.some(
+      (item) => item.document || projectDocumentFileKind(item.path),
+    )
+      ? "Выбранные файлы будут безвозвратно удалены, включая исходники досок, презентаций и сохранённых запросов."
+      : "Файлы будут безвозвратно удалены с диска.";
+  const file = entries[0];
+  const kind = file.document?.kind ?? projectDocumentFileKind(file.path);
+  if (kind === "board") return "Вместе с файлом безвозвратно удалится доска.";
+  if (kind === "presentation")
+    return "Вместе с файлом безвозвратно удалится презентация.";
+  if (kind === "query")
+    return "Вместе с файлом безвозвратно удалится сохранённый запрос.";
+  return "Файл будет безвозвратно удалён с диска.";
+}
+
 function FolderPicker({
-  entry,
+  excluded,
   directory,
   onChange,
   onReady,
 }: {
-  entry: ProjectTreeEntry;
+  excluded: (path: string) => boolean;
   directory: string;
   onChange: (path: string) => void;
-  onReady: (ready: boolean) => void;
+  onReady: (directory: string | undefined) => void;
 }) {
   const [tree, setTree] = useState<ProjectTree>();
   const [error, setError] = useState("");
@@ -35,7 +77,7 @@ function FolderPicker({
     const controller = new AbortController();
     setTree(undefined);
     setError("");
-    onReady(false);
+    onReady(undefined);
     void api<ProjectTree>(
       `/api/project/tree?path=${encodeURIComponent(directory)}`,
       { signal: controller.signal },
@@ -43,7 +85,7 @@ function FolderPicker({
       .then((result) => {
         if (!controller.signal.aborted) {
           setTree(result);
-          onReady(true);
+          onReady(directory);
         }
       })
       .catch((error: Error) => {
@@ -52,12 +94,7 @@ function FolderPicker({
     return () => controller.abort();
   }, [directory, retry, onReady]);
   const folders = tree?.entries.filter(
-    (item) =>
-      item.kind === "directory" &&
-      !(
-        entry.kind === "directory" &&
-        (item.path === entry.path || item.path.startsWith(`${entry.path}/`))
-      ),
+    (item) => item.kind === "directory" && !excluded(item.path),
   );
   return (
     <div className="project-folder-picker">
@@ -124,9 +161,7 @@ function FolderPicker({
           </button>
         ))}
         {tree && !folders?.length && (
-          <p className="project-tree-note">
-            Вложенных папок нет. Можно переместить сюда.
-          </p>
+          <p className="project-tree-note">Нет доступных вложенных папок.</p>
         )}
         {tree?.truncated && (
           <p className="project-tree-note">Показана часть содержимого папки.</p>
@@ -138,19 +173,29 @@ function FolderPicker({
 
 export default function ProjectFileActionDialog({
   operation,
+  excludedDirectory,
   onClose,
   onConfirm,
   onRestoreFocus,
 }: {
   operation: ProjectFileOperation;
+  excludedDirectory?: string;
   onClose: () => void;
   onConfirm: (operation: ProjectFileOperation, value: string) => Promise<void>;
   onRestoreFocus: () => void;
 }) {
   const { action, entry } = operation;
-  const [value, setValue] = useState(parentPath(entry.path));
+  const entries = operation.entries?.length ? operation.entries : [entry];
+  const folders = entries.filter((item) => item.kind === "directory");
+  const excluded = (path: string) =>
+    (!!excludedDirectory && projectPathContains(excludedDirectory, path)) ||
+    folders.some((folder) => projectPathContains(folder.path, path));
+  const [value, setValue] = useState(() => {
+    const parent = parentPath(entry.path);
+    return excluded(parent) ? "" : parent;
+  });
   const [busy, setBusy] = useState(false);
-  const [ready, setReady] = useState(action !== "move");
+  const [readyDirectory, setReadyDirectory] = useState<string>();
   const [error, setError] = useState("");
   const formRef = useRef<HTMLFormElement>(null);
   const busyRef = useRef(false);
@@ -161,14 +206,11 @@ export default function ProjectFileActionDialog({
       alive.current = false;
     };
   }, []);
-  const title =
-    action === "move"
-      ? "Переместить"
-      : entry.kind === "directory"
-        ? "Удалить папку?"
-        : "Удалить файл?";
   const invalidMove =
-    action === "move" && (!ready || value === parentPath(entry.path));
+    action === "move" &&
+    (readyDirectory !== value ||
+      excluded(value) ||
+      entries.every((item) => parentPath(item.path) === value));
   async function submit() {
     if (busyRef.current || invalidMove) return;
     busyRef.current = true;
@@ -187,7 +229,7 @@ export default function ProjectFileActionDialog({
   return (
     <Modal
       open
-      title={title}
+      title={operationTitle(operation)}
       dismissible={!busy}
       onOpenChange={(open) => {
         if (!open) onClose();
@@ -215,17 +257,29 @@ export default function ProjectFileActionDialog({
           void submit();
         }}
       >
-        <p className="project-operation-path" title={entry.path}>
-          {entry.path}
-        </p>
+        {entries.length > 1 ? (
+          <ul
+            className="project-operation-path project-operation-paths"
+            aria-label="Выбранные файлы и папки"
+            tabIndex={0}
+          >
+            {entries.map((item) => (
+              <li key={item.path}>{item.path}</li>
+            ))}
+          </ul>
+        ) : (
+          <p className="project-operation-path" title={entry.path}>
+            {entry.path}
+          </p>
+        )}
         {action === "move" && (
           <fieldset disabled={busy} className="project-move-fieldset">
             <legend>Выберите папку назначения</legend>
             <FolderPicker
-              entry={entry}
+              excluded={excluded}
               directory={value}
               onChange={setValue}
-              onReady={setReady}
+              onReady={setReadyDirectory}
             />
           </fieldset>
         )}
@@ -233,14 +287,9 @@ export default function ProjectFileActionDialog({
           <div className="project-delete-explanation">
             <WarningCircle size={20} aria-hidden="true" />
             <div>
-              <p>
-                {entry.kind === "directory"
-                  ? "Папка будет удалена с диска вместе со всем содержимым."
-                  : "Файл будет удалён с диска."}
-              </p>
+              <p>{deletionWarning(entries)}</p>
               <p className="muted">
-                Открытые файлы останутся в редакторе как черновики — их можно
-                будет скачать.
+                В редакторе останутся только черновики открытых текстовых файлов.
               </p>
             </div>
           </div>
@@ -275,7 +324,7 @@ export default function ProjectFileActionDialog({
                 : "Сохранение…"
               : action === "delete"
                 ? "Удалить"
-                : title}
+                : "Переместить"}
           </button>
         </div>
       </form>

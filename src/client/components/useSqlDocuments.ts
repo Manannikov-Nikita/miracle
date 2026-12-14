@@ -1268,8 +1268,9 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   const deleteProjectFile = useCallback<ProjectFileDeleter>(
     (input) =>
       mutateProjectFiles(input.path, undefined, async () => {
+        const kind = input.expectedKind ? `&expectedKind=${input.expectedKind}` : "";
         const deleted = await api<ProjectFileDeletion>(
-          `/api/project/entry?path=${encodeURIComponent(input.path)}`,
+          `/api/project/entry?path=${encodeURIComponent(input.path)}${kind}`,
           { method: "DELETE" },
         );
         filesRef.current = filesRef.current.map((file) =>

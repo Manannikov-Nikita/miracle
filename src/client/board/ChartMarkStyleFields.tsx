@@ -42,20 +42,24 @@ export default function ChartMarkStyleFields({
         value={style[property] ?? style.color ?? baseColor}
         disabled={disabled}
         onChange={(color) => set(property, color)}
-        compact
+        defaultOption={{
+          label: "Без изменений",
+          selected: style[property] === undefined,
+          onSelect: () => set(property, undefined),
+        }}
       />
-      <span className="chart-mark-color-value">
-        {style[property] ?? "Авто"}
-      </span>
-      <button
-        type="button"
-        className="chart-mark-icon"
-        disabled={disabled || !style[property]}
-        aria-label={`Сбросить · ${label} · ${context}`}
-        onClick={() => set(property, undefined)}
-      >
-        <ArrowCounterClockwise size={14} aria-hidden="true" />
-      </button>
+      {style[property] && (
+        <button
+          type="button"
+          className="chart-mark-icon"
+          disabled={disabled}
+          aria-label={`Сбросить · ${label} · ${context}`}
+          title={`Сбросить ${label.toLowerCase()}`}
+          onClick={() => set(property, undefined)}
+        >
+          <ArrowCounterClockwise size={14} aria-hidden="true" />
+        </button>
+      )}
     </div>
   );
   return (

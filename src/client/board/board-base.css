@@ -1,0 +1,126 @@
+/* The document dialog can open before the canvas editor loads. */
+.board-workspace,
+.md-result,
+.md-result-editor,
+.board-dialog {
+  --board-bg: var(--bg, #202225);
+  --board-surface: var(--surface, #27292d);
+  --board-raised: var(--surface-raised, #303338);
+  --board-control: var(--control-bg, #2b2d31);
+  --board-hover: var(--hover, #34373b);
+  --board-border: var(--border, #3b3e43);
+  --board-border-subtle: var(--border-subtle, #ffffff0d);
+  --board-text: var(--text, #eeeff0);
+  --board-muted: var(--muted, #a9adb1);
+  --board-accent: var(--accent, #a4c3b2);
+  --board-danger: var(--danger, #e6a0a5);
+  --board-warning: var(--warning, #e6c28d);
+}
+
+:is(.board-workspace, .md-result-settings) button:not(.select-trigger),
+.board-dialog button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 27px;
+  padding: 3px 8px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--board-text);
+  font: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+:is(.board-workspace, .md-result-settings) button:not(.select-trigger):hover:where(:enabled),
+.board-dialog button:hover:where(:enabled) {
+  background: var(--board-hover);
+}
+:is(.board-workspace, .md-result-settings) button:not(.select-trigger):disabled,
+.board-dialog button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+:is(.board-workspace, .md-result-settings) .select-trigger {
+  min-width: 0;
+  min-height: 27px;
+  padding: 5px 7px;
+  font: inherit;
+}
+:is(.board-workspace, .md-result-settings) input:not([type="checkbox"]),
+.board-dialog input {
+  min-width: 0;
+  background: var(--board-control);
+  border: 1px solid var(--board-border);
+  border-radius: 4px;
+  color: var(--board-text);
+  padding: 5px 7px;
+  font: inherit;
+}
+:is(.board-workspace, .md-result-settings) input[type="checkbox"] {
+  width: auto;
+  flex: none;
+  margin: 0;
+  accent-color: var(--board-accent);
+}
+
+:is(.board-inspector, .md-result-settings) label,
+.board-dialog label,
+.board-edge-editor label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 13px;
+  color: var(--board-muted);
+}
+
+.board-dialog-overlay {
+  position: fixed;
+  inset: 0;
+  background: #0008;
+  z-index: 100;
+}
+.board-dialog {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(420px, calc(100vw - 32px));
+  background: var(--board-surface);
+  color: var(--board-text);
+  border: 1px solid var(--board-border);
+  border-radius: 8px;
+  padding: 22px;
+  z-index: 101;
+  font-size: 13px;
+  box-shadow: 0 16px 60px #0005;
+}
+.board-dialog h2 {
+  font-size: 18px;
+  font-weight: 500;
+  margin: 0 0 12px;
+}
+.board-dialog p {
+  color: var(--board-muted);
+  line-height: 1.6;
+  margin: 0 0 16px;
+}
+.board-dialog form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.board-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.board-dialog button.board-primary {
+  background: var(--board-accent);
+  color: var(--board-bg);
+}
+.board-dialog button.board-danger {
+  background: var(--board-danger);
+  color: var(--board-bg);
+}

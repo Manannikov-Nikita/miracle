@@ -7,6 +7,7 @@ import {
   CHART_POINT_LIMIT,
   chartSeriesColor,
 } from "../../shared/chart-appearance";
+import { formatChartDate } from "../../shared/chart-date";
 import {
   PRESENTATION_WIDTH as WIDTH,
   PRESENTATION_HEIGHT as HEIGHT,
@@ -220,7 +221,7 @@ function drawEdge(
     );
     context.font = "14px sans-serif";
     context.textAlign = "center";
-    context.fillText(edge.label, center.x, center.y - 4);
+    context.fillText(edge.label, center.x + (edge.labelOffset?.x ?? 0), center.y + (edge.labelOffset?.y ?? 0) - 4);
   }
   context.restore();
 }
@@ -457,12 +458,17 @@ async function addDataset(
       spec.stacked && spec.series && spec.kind !== "sparkline",
     );
     const xAxis = spec.axisSettings?.x;
+    const horizontal = spec.kind === "bar" && spec.orientation === "horizontal";
     if (
       !["bar", "line", "area", "histogram", "sparkline"].includes(spec.kind) ||
       !format ||
       format.length > 255 ||
       /[\x00-\x1f]/.test(format) ||
       (spec.kind === "sparkline" && spec.kpi?.enabled) ||
+      // Office can skip category labels, but not individual value labels.
+      (horizontal &&
+        spec.showXAxis !== false &&
+        spec.xLabelStep !== undefined) ||
       // Office renders the bins as categories, without a numeric X range.
       (spec.kind === "histogram" &&
         (xAxis?.min !== undefined ||
@@ -471,7 +477,7 @@ async function addDataset(
       isPercentStack(spec) ||
       // Office stacks every series together, Miracle groups by metric too.
       (stacked && spec.y.length > 1) ||
-      spec.markRules?.length
+      spec.markRules?.some(({ style }) => Object.keys(style).length > 0)
     )
       return addRenderedNode(slide, board, source, node);
     const series = tableChartSeries(table, spec);
@@ -489,7 +495,12 @@ async function addDataset(
     const categories = series[0].xCategories;
     if (categories && categories.length * series.length > CHART_POINT_LIMIT)
       return addRenderedNode(slide, board, source, node);
-    const labels = categories?.map((x) => series[0].categoryLabels?.[x] ?? x);
+    const labels = categories?.map((x) =>
+      formatChartDate(
+        series[0].categoryLabels?.[x] ?? x,
+        spec.categoryDateFormat,
+      ),
+    );
     const intervals = series[0].histogramBins?.map((bin, i, bins) =>
       histogramRange(
         bin,
@@ -622,6 +633,11 @@ async function addDataset(
       valAxisLabelFontFace: officeFonts.sans,
       catAxisLabelFontSize: 12,
       valAxisLabelFontSize: 12,
+      catAxisLabelRotate:
+        !horizontal && spec.xLabelAngle ? -spec.xLabelAngle : undefined,
+      valAxisLabelRotate:
+        horizontal && spec.xLabelAngle ? -spec.xLabelAngle : undefined,
+      catAxisLabelFrequency: horizontal ? undefined : spec.xLabelStep?.toString(),
       dataLabelFontSize: 12,
       legendFontSize: 12,
       valGridLine: {

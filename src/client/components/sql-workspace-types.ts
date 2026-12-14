@@ -7,6 +7,7 @@ import type {
 import type { ProjectTextFile } from "../../shared/project-files";
 import type { TextSearchNavigationRequest } from "../../shared/workspace-search";
 import type { MetadataStore } from "../metadata-store";
+import type { MarkdownFileLinks } from "../wiki-files";
 import type {
   ProjectFileMover,
   ProjectFileDeleter,
@@ -40,6 +41,7 @@ export interface SqlExplorerEditor {
   ): Promise<boolean>;
 }
 export interface SqlWorkspaceProps {
+  fileWikiLinks?: (path: string, column: SqlColumnId) => MarkdownFileLinks;
   onExplorerEditorChange?: (editor: SqlExplorerEditor | null) => void;
   columns?: SqlWorkspaceColumns;
   workspaceId: string;

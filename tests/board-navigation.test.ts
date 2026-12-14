@@ -795,9 +795,10 @@ describe("board navigation is local view state", () => {
     ).toEqual(["note", "other-note"]);
 
     await act(async () => flow.actions!.inspect("note"));
-    expect(
-      host.querySelector<HTMLInputElement>(".board-inspector input")?.value,
-    ).toBe("Markdown");
+    const title = host.querySelector<HTMLInputElement>(".board-inspector input")!;
+    expect(title.value).toBe("");
+    expect(title.placeholder).toBe("Без заголовка");
+    expect(flow.props.nodes![0].data.title).toBe("Markdown");
     await act(async () =>
       host
         .querySelector<HTMLButtonElement>('[aria-label="Закрыть свойства"]')!
@@ -921,7 +922,7 @@ describe("board navigation is local view state", () => {
       id: "markdown",
       type: "artifact",
       position: { x: 400, y: 0 },
-      data: { kind: "markdown", title: "Markdown", text: "Second block" },
+      data: { kind: "markdown", title: "Наблюдения", text: "Second block" },
     });
     await open();
     await act(async () =>
@@ -943,7 +944,7 @@ describe("board navigation is local view state", () => {
     await act(async () => flow.actions!.inspect("markdown"));
     expect(
       host.querySelector<HTMLInputElement>(".board-inspector input")?.value,
-    ).toBe("Markdown");
+    ).toBe("Наблюдения");
     expect(properties.disabled).toBe(false);
 
     await act(async () =>

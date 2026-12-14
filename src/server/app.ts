@@ -1,5 +1,8 @@
 import { registerProjectTerminal } from "./project-terminal.js";
 import { sameSqlPasswordRecipient } from "../shared/sql-password.js";
+import { jdbcUrlError } from "../shared/jdbc.js";
+import { jdbcFiles, registerJdbcDrivers } from "./jdbc/drivers.js";
+import { jdbcMetadata } from "./jdbc/bridge.js";
 import { localDuckDBConnection, localTableForPath } from "./local-duckdb.js";
 import { CHART_POINT_LIMIT } from "../shared/chart-appearance.js";
 import { registerJupyterProfiles } from "./jupyter-profiles.js";
@@ -91,6 +94,7 @@ import {
 import {
   sourceSchema,
   connectionSchema,
+  jdbcOptionsSchema,
   boardKindSchema,
 } from "./validation.js";
 import type {
@@ -488,6 +492,7 @@ export async function buildApp(
       return reply.code(201).send(editor);
     });
     registerQueryExportSettings(app, projectStore);
+    registerJdbcDrivers(app, need);
     const metadataCache = createMetadataCache(db);
     const storage = { store: projectStore, quotaBytes: limits.quotaBytes, tables: snapshotTables, metadata: metadataCache };
     let storageScan: ReturnType<typeof getStorageUsage> | undefined;
@@ -606,12 +611,28 @@ export async function buildApp(
         ? JSON.parse(box.decrypt(r.trino_options_encrypted))
         : undefined;
     }
+    const savedJdbcSchema = z.object({
+      url: z.string().refine((value) => !jdbcUrlError(value)),
+      jdbc: jdbcOptionsSchema,
+    });
+    function savedJdbcOptions(r: any) {
+      if (r.engine !== "jdbc") return;
+      try {
+        return savedJdbcSchema.parse(JSON.parse(box.decrypt(r.jdbc_options_encrypted)));
+      } catch {
+        // Keep the entry editable and other connections available. Without a
+        // verified recipient we cannot launch Java or reuse the saved password.
+        return undefined;
+      }
+    }
     function connectionDto(r: any) {
+      const jdbc = savedJdbcOptions(r);
       return {
         id: r.id,
         name: r.name,
         engine: r.engine,
-        url: r.url,
+        url: r.engine === "jdbc" ? (jdbc?.url ?? "") : r.url,
+        jdbc: jdbc?.jdbc,
         username: r.username,
         database: r.database_name || undefined,
         catalog: r.catalog || undefined,
@@ -640,7 +661,7 @@ export async function buildApp(
         clickhouse: savedClickHouseOptions(r),
         trino: savedTrinoOptions(r),
       };
-      c.trinoAuth = trinoAuth.context(c, `saved:${id}`);
+      if (c.engine !== "jdbc") c.trinoAuth = trinoAuth.context(c, `saved:${id}`);
       return c;
     }
     app.get("/api/connections", async (req) => {
@@ -651,9 +672,18 @@ export async function buildApp(
     function validateConnection(input: unknown, savedUrl?: string): EngineConnection {
       const b = connectionSchema.parse(input);
       try {
-        b.url = validateConnectionUrl(b.url, savedUrl);
-        validateClickHouseConnection(b);
-        validateTrinoConnection(b);
+        if (b.engine === "jdbc") {
+          const error = jdbcUrlError(b.url);
+          if (error) throw new Error(error);
+          if (!b.jdbc) throw new Error("Выберите JAR-файл JDBC-драйвера.");
+          if (b.clickhouse || b.trino)
+            throw new Error("Параметры ClickHouse и Trino недоступны для JDBC.");
+        } else {
+          if (b.jdbc) throw new Error("Выберите тип подключения JDBC для использования JAR-файлов.");
+          b.url = validateConnectionUrl(b.url, savedUrl);
+          validateClickHouseConnection(b);
+          validateTrinoConnection(b);
+        }
       } catch (e: any) {
         if (e instanceof ConnectionDiagnosticError) throw e;
         throw err(400, e.message);
@@ -673,6 +703,7 @@ export async function buildApp(
         engine: patch.engine ?? old.engine,
         url: patch.url ?? old.url,
         username: patch.username ?? old.username,
+        jdbc: patch.jdbc ?? (patch.engine && patch.engine !== old.engine ? undefined : old.jdbc),
       };
       // Public DTO flags never participate in merging: only decrypted saved options do.
       const merged = validateConnection({
@@ -699,6 +730,8 @@ export async function buildApp(
       c.clickhouse ? box.encrypt(JSON.stringify(c.clickhouse)) : null;
     const encryptedTrinoOptions = (c: EngineConnection) =>
       c.trino ? box.encrypt(JSON.stringify(c.trino)) : null;
+    const encryptedJdbcOptions = (c: EngineConnection) =>
+      c.jdbc ? box.encrypt(JSON.stringify({ url: c.url, jdbc: c.jdbc })) : null;
     const connectionWriteSchema = connectionSchema.extend({
       authSessionId: z.uuid().optional(),
     });
@@ -717,7 +750,7 @@ export async function buildApp(
           authSessionId,
           id ? `saved:${id}` : undefined,
         );
-      else if (id) c.trinoAuth = trinoAuth.context(c, `saved:${id}`);
+      else if (id && c.engine !== "jdbc") c.trinoAuth = trinoAuth.context(c, `saved:${id}`);
       return c;
     }
     app.post("/api/connections/auth/start", async (req) => {
@@ -745,14 +778,15 @@ export async function buildApp(
       need(req);
       const { authSessionId, ...input } = connectionWriteSchema.parse(req.body);
       const b = validateConnection(input);
+      if (b.engine === "jdbc") jdbcFiles(b.jdbc);
       if (authSessionId) trinoAuth.sessionContext(b, authSessionId);
       const r = db.query(
-        "INSERT INTO connections(id,name,engine,url,username,password_encrypted,database_name,catalog,schema_name,clickhouse_options_encrypted,trino_options_encrypted) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) RETURNING *",
+        "INSERT INTO connections(id,name,engine,url,username,password_encrypted,database_name,catalog,schema_name,clickhouse_options_encrypted,trino_options_encrypted,jdbc_options_encrypted) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) RETURNING *",
         [
           randomUUID(),
           b.name,
           b.engine,
-          b.url,
+          b.engine === "jdbc" ? "" : b.url,
           b.username,
           b.password ? box.encrypt(b.password) : "",
           b.database,
@@ -760,6 +794,7 @@ export async function buildApp(
           b.schema,
           encryptedOptions(b),
           encryptedTrinoOptions(b),
+          encryptedJdbcOptions(b),
         ],
       ).rows[0];
       if (authSessionId) trinoAuth.promote(b, authSessionId, `saved:${r.id}`);
@@ -776,15 +811,16 @@ export async function buildApp(
         .parse(req.body);
       const old = await connection(id);
       const b = mergedConnection(old, patch);
+      if (b.engine === "jdbc") jdbcFiles(b.jdbc);
       if (authSessionId)
         trinoAuth.sessionContext(b, authSessionId, `saved:${id}`);
       const r = db.query(
-        "UPDATE connections SET name=?2,engine=?3,url=?4,username=?5,password_encrypted=?6,database_name=?7,catalog=?8,schema_name=?9,clickhouse_options_encrypted=?10,trino_options_encrypted=?11 WHERE id=?1 RETURNING *",
+        "UPDATE connections SET name=?2,engine=?3,url=?4,username=?5,password_encrypted=?6,database_name=?7,catalog=?8,schema_name=?9,clickhouse_options_encrypted=?10,trino_options_encrypted=?11,jdbc_options_encrypted=?12 WHERE id=?1 RETURNING *",
         [
           id,
           b.name,
           b.engine,
-          b.url,
+          b.engine === "jdbc" ? "" : b.url,
           b.username,
           b.password ? box.encrypt(b.password) : "",
           b.database,
@@ -792,6 +828,7 @@ export async function buildApp(
           b.schema,
           encryptedOptions(b),
           encryptedTrinoOptions(b),
+          encryptedJdbcOptions(b),
         ],
       ).rows[0];
       metadataCache.connectionChanged(id);
@@ -811,7 +848,9 @@ export async function buildApp(
         authSessionId,
       );
       try {
-        const result = await engineMetadata(c, "SELECT version()");
+        const result = c.engine === "jdbc"
+          ? await jdbcMetadata(c, "test", {}, req.signal)
+          : await engineMetadata(c, "SELECT version()");
         return { ok: true, version: String(result.rows[0]?.[0] || "") };
       } catch (e: any) {
         if (e instanceof ConnectionDiagnosticError) throw e;
@@ -831,7 +870,9 @@ export async function buildApp(
       need(req);
       const c = await connection(uuid(req));
       try {
-        const r = await engineMetadata(c, "SELECT version()");
+        const r = c.engine === "jdbc"
+          ? await jdbcMetadata(c, "test", {}, req.signal)
+          : await engineMetadata(c, "SELECT version()");
         return { ok: true, version: String(r.rows[0]?.[0] || "") };
       } catch (e: any) {
         if (e instanceof ConnectionDiagnosticError) throw e;
@@ -870,6 +911,10 @@ export async function buildApp(
       need(req);
       const c = await connection(uuid(req));
       try {
+        if (c.engine === "jdbc") {
+          const { rows } = await jdbcMetadata(c, "allTables", {}, req.signal);
+          return rows.map(([schema, name]) => ({ schema: String(schema), name: String(name) }));
+        }
         const sql =
           c.engine === "clickhouse"
             ? "SELECT database, name FROM system.tables WHERE database NOT IN ('system','INFORMATION_SCHEMA','information_schema') ORDER BY database,name"
@@ -900,6 +945,10 @@ export async function buildApp(
         })
         .parse(req.query);
       try {
+        if (c.engine === "jdbc") {
+          const { rows } = await jdbcMetadata(c, "columns", q, req.signal);
+          return rows.map(([, name, type]) => ({ name: String(name), type: String(type ?? "") }));
+        }
         const sql =
           c.engine === "clickhouse"
             ? `SELECT name,type FROM system.columns WHERE database=${quoteLiteral(q.schema, c.engine)} AND table=${quoteLiteral(q.table, c.engine)} ORDER BY position`
@@ -920,6 +969,7 @@ export async function buildApp(
         need(req);
         const c = await connection(uuid(req));
         try {
+          if (c.engine === "jdbc") return { functions: [], aggregateCombinators: [] };
           if (c.engine === "duckdb") {
             const result = await engineMetadata(
               c,
@@ -1174,7 +1224,7 @@ export async function buildApp(
           "Экспорт поддерживает один SQL-запрос без запуска по датам",
         );
       try {
-        assertReadOnly(source.sql);
+        assertReadOnly(source.sql, engine.engine);
       } catch (error) {
         throw err(400, (error as Error).message);
       }

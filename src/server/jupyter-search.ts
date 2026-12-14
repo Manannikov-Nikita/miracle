@@ -43,6 +43,8 @@ const cellShape = z.object({
   source: z.union([z.string(), z.array(z.string())]),
 });
 
+export type JupyterSearchMode = "content" | "names" | "files";
+
 export async function searchRemoteNotebooks(
   tunnel: JupyterTunnel,
   connectionId: string,
@@ -51,12 +53,14 @@ export async function searchRemoteNotebooks(
   directory: string,
   excludePath: string | undefined,
   signal: AbortSignal,
-  namesOnly = false,
+  mode: JupyterSearchMode = "content",
 ) {
   contentsPath(directory);
   if (excludePath) contentsPath(excludePath);
   const prepared = prepareSearchQuery(query);
   const items: SearchResult[] = [];
+  const files: string[] = [];
+  const needle = query.normalize("NFC").toLocaleLowerCase();
   let incomplete = false;
   const byteLimit = new AbortController();
   const stop = AbortSignal.any([
@@ -112,9 +116,9 @@ export async function searchRemoteNotebooks(
     connectionId,
     path,
   });
-  const dirs = directory.split("/").includes(".ipynb_checkpoints")
-    ? []
-    : [directory];
+  const ignored = (name: string) =>
+    mode === "files" ? name.startsWith(".") : name === ".ipynb_checkpoints";
+  const dirs = directory.split("/").some(ignored) ? [] : [directory];
   const notebooks: { path: string; name: string }[] = [];
   const seen = new Set(dirs);
   function add(result: SearchResult) {
@@ -150,7 +154,7 @@ export async function searchRemoteNotebooks(
           continue;
         }
         const child = parsed.data;
-        if (child.name === ".ipynb_checkpoints" || child.path === excludePath)
+        if (ignored(child.name) || child.path === excludePath)
           continue;
         if (
           child.path !== (list.path ? list.path + "/" : "") + child.name ||
@@ -172,11 +176,16 @@ export async function searchRemoteNotebooks(
           else incomplete = true;
           continue;
         }
-        if (
-          !child.name.endsWith(".ipynb") ||
-          !["notebook", "file"].includes(child.type)
-        )
+        if (!["notebook", "file"].includes(child.type)) continue;
+        // Wiki-link suggestions only use directory metadata, including for large files.
+        if (mode === "files") {
+          if (child.path.normalize("NFC").toLocaleLowerCase().includes(needle)) {
+            if (files.length < limits.results) files.push(child.path);
+            else incomplete = true;
+          }
           continue;
+        }
+        if (!child.name.endsWith(".ipynb")) continue;
         const hit = notebookNameResult(
           host,
           target(child.path),
@@ -184,7 +193,7 @@ export async function searchRemoteNotebooks(
           prepared,
         );
         if (hit) add(hit);
-        if (namesOnly) continue;
+        if (mode === "names") continue;
         if (
           notebooks.length >= limits.notebooks ||
           (child.size ?? 0) > limits.notebookBytes
@@ -193,7 +202,7 @@ export async function searchRemoteNotebooks(
         else notebooks.push(child);
       }
     }
-    if (entries > limits.entries || items.length >= limits.results) {
+    if (entries > limits.entries || items.length + files.length >= limits.results) {
       if (offset < dirs.length || notebooks.length) incomplete = true;
       break;
     }
@@ -258,6 +267,7 @@ export async function searchRemoteNotebooks(
     }
   }
   cancelled();
+  if (mode === "files") return { files, incomplete };
   items.sort((a, b) => (b.relevance ?? 0) - (a.relevance ?? 0));
   return { items, incomplete };
 }

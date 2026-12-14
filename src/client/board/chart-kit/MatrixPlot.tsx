@@ -1,4 +1,6 @@
 import { isPanningPointer } from "./svg-point";
+import { xLabelLayout } from "./x-axis-labels";
+import { formatChartDate } from "../../../shared/chart-date";
 // Bklit UI's heatmap rectangle layout and column-wave entrance, adapted for
 // SQL categories and signed metrics. bklit/bklit-ui@76299da (MIT).
 import {
@@ -71,11 +73,31 @@ export default function MatrixPlot({
   const scaleHeight = hasScale ? 24 : 0;
   const xTitle = spec.showXAxis !== false && spec.xLabel?.trim();
   const yTitle = spec.showYAxis !== false && spec.yLabel?.trim();
+  const titleFor = (col: number) =>
+    series[0]?.categoryLabels?.[categories[col]] ?? categories[col];
+  const ticks = useMemo(
+    () =>
+      categories.map((key) =>
+        formatChartDate(
+          series[0]?.categoryLabels?.[key] ?? key,
+          spec.categoryDateFormat,
+        ),
+      ),
+    [categories, series, spec.categoryDateFormat],
+  );
+  const xLabels = useMemo(
+    () => xLabelLayout(spec, width, height - scaleHeight, ticks),
+    [spec, width, height, scaleHeight, ticks],
+  );
   const labelWidth = spec.showYAxis !== false ? Math.min(100, width * 0.22) : 0;
-  const left = labelWidth + (yTitle ? 16 : 0) + 5;
+  const left = Math.max(labelWidth + (yTitle ? 16 : 0) + 5, xLabels.leftInset);
   const top = 4;
   const bottom =
-    scaleHeight + (spec.showXAxis !== false ? 20 : 0) + (xTitle ? 15 : 0) + 4;
+    scaleHeight +
+    (spec.showXAxis !== false ? 20 : 0) +
+    (xTitle ? 15 : 0) +
+    4 +
+    xLabels.extraHeight;
   const gridWidth = Math.max(1, width - left - 5);
   const gridHeight = Math.max(1, height - top - bottom);
   const columnSlot = gridWidth / Math.max(1, categories.length);
@@ -191,9 +213,8 @@ export default function MatrixPlot({
   }, [loading]);
   const active = !loading && focus ? cells[focus.col]?.[focus.row] : null;
   const item = active && series[active.row];
-  const titleFor = (col: number) =>
-    series[0]?.categoryLabels?.[categories[col]] ?? categories[col];
-  const xLabelStride = Math.max(1, Math.ceil(60 / xStep));
+  const xLabelStride =
+    spec.xLabelStep ?? Math.max(1, Math.ceil(xLabels.spacing / xStep));
   const yLabelStride = Math.max(1, Math.ceil(15 / yStep));
   const onKeyDown = (event: KeyboardEvent<SVGSVGElement>) => {
     let col = focus?.col ?? 0,
@@ -361,14 +382,17 @@ export default function MatrixPlot({
                 col % xLabelStride === 0 && (
                   <text
                     key={category}
-                    x={startX + (col + 0.5) * xStep}
-                    y={startY + series.length * yStep + 13}
-                    textAnchor="middle"
+                    {...xLabels.position(
+                      startX + (col + 0.5) * xStep,
+                      startY + series.length * yStep - 1,
+                    )}
                     className="matrix-tick"
                   >
                     {shorten(
-                      titleFor(col),
-                      Math.min(90, xStep * xLabelStride - 3),
+                      ticks[col],
+                      xLabels.angle
+                        ? xLabels.maxWidth
+                        : Math.min(90, xStep * xLabelStride - 3),
                     )}
                   </text>
                 ),

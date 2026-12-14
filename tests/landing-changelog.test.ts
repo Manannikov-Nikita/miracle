@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { JSDOM } from "jsdom";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
+import Markdown from "react-markdown";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { injectChangelog } from "../scripts/landing-changelog.mjs";
 import config from "../landing/vite.config";
@@ -56,6 +58,63 @@ async function mount(html: string, version: string) {
   return { document, notes, items };
 }
 
+it("groups the published notes by product without losing paragraphs or list items", async () => {
+  const { document } = new JSDOM(
+    await injectChangelog("<!-- miracle-release-notes -->"),
+  ).window;
+  const sections = {
+    "0.24.1": ["Доски", "Презентации", "Ноутбуки", "Агенты"],
+    "0.24.0": ["Доски", "Презентации", "Агенты"],
+    "0.23.0": [
+      "Ноутбуки",
+      "Markdown",
+      "Хранилище",
+      "Оформление",
+      "Установка и обновление",
+      "Доски",
+      "Презентации",
+      "Рабочая область",
+      "Агенты",
+    ],
+    "0.22.0": [
+      "Рабочая область",
+      "Терминал",
+      "Агенты",
+      "Установка и обновление",
+      "Оформление",
+      "Доски",
+      "Презентации",
+      "SQL-редактор",
+    ],
+    "0.21.1": ["Подключения", "Зависимости и обновление"],
+  };
+  for (const [version, names] of Object.entries(sections)) {
+    const item = document.getElementById("changelog-" + version)!;
+    expect(item.querySelectorAll("summary")).toHaveLength(1);
+    const headings = item.querySelectorAll(
+      ".changelog-body > section.changelog-section > h3",
+    );
+    expect([...headings].map((node) => node.textContent)).toEqual(names);
+    const children = await readFile(
+      `.github/release-notes/${version}.md`,
+      "utf8",
+    );
+    const original = document.createElement("div");
+    original.innerHTML = renderToStaticMarkup(
+      createElement(Markdown, { children }),
+    );
+    const text = (nodes: NodeListOf<Element>) =>
+      [...nodes].map((node) => node.textContent).sort();
+    expect(text(item.querySelectorAll(".changelog-copy :is(p, li)"))).toEqual(
+      text(original.querySelectorAll("p, li")),
+    );
+  }
+  const first = document.getElementById("changelog-0.21.1")!;
+  expect(first.querySelector(".changelog-copy a")?.getAttribute("href")).toBe(
+    "https://github.com/Manannikov-Nikita/miracle/blob/v0.21.1/docs/release-validation.md",
+  );
+});
+
 it("shows releases since 0.21.1 and expands each screenshot in its own 0.23.0 entry", async () => {
   const { version } = JSON.parse(await readFile("package.json", "utf8"));
   const html = await readFile("landing/index.html", "utf8");
@@ -81,11 +140,11 @@ it("shows releases since 0.21.1 and expands each screenshot in its own 0.23.0 en
     "changelog-0.23.0",
   ) as HTMLDetailsElement;
   release.open = true;
-  const buttons = [
-    ...notes.querySelectorAll<HTMLButtonElement>(".release-screens button"),
-  ];
+  const screenshot = 'button[aria-haspopup="dialog"]';
+  const buttons = [...notes.querySelectorAll<HTMLButtonElement>(screenshot)];
   expect(buttons).toHaveLength(3);
   const images = ["jupyter.webp", "markdown.webp", "storage.webp"];
+  const areas = ["Ноутбуки", "Markdown", "Хранилище"];
   const captions = [
     /SQL в Jupyter/,
     /графиков и таблиц в Markdown/,
@@ -93,6 +152,9 @@ it("shows releases since 0.21.1 and expands each screenshot in its own 0.23.0 en
   ];
   for (const [index, button] of buttons.entries()) {
     expect(button.closest("details")).toBe(release);
+    expect(
+      button.closest(".changelog-section")?.querySelector("h3")?.textContent,
+    ).toBe(areas[index]);
     expect(button.textContent).toMatch(captions[index]);
     const src = button.querySelector("img")!.src;
     expect(src).toContain(images[index]);
@@ -110,7 +172,7 @@ it("shows releases since 0.21.1 and expands each screenshot in its own 0.23.0 en
   }
   release.querySelector("summary")!.click();
   expect(release.open).toBe(false);
-  expect(notes.querySelector("details[open] .release-screens")).toBeNull();
+  expect(notes.querySelector(`details[open] ${screenshot}`)).toBeNull();
 });
 
 async function fixture(version: string) {
@@ -132,7 +194,11 @@ it("keeps the working chart examples in 0.24.0 when a new release is added", asy
   await note("0.9.9", "Старая версия");
   await note("0.26.0", "Планы");
   const versions = ["0.25.0", "0.24.0", "0.23.0", "0.22.0", "0.21.1"];
-  for (const name of versions) await note(name, "## Новое\n\nОписание");
+  await note(versions[0], "## Новое\n\n## Доски\n\nОписание");
+  for (const name of versions.slice(1)) {
+    const text = await readFile(`.github/release-notes/${name}.md`, "utf8");
+    await note(name, text);
+  }
   const html = await injectChangelog(
     await readFile("landing/index.html", "utf8"),
     root,
@@ -141,13 +207,16 @@ it("keeps the working chart examples in 0.24.0 when a new release is added", asy
   expect(items.map((item) => item.id)).toEqual(
     versions.map((name) => "changelog-" + name),
   );
-  expect(notes.querySelector(".release-screens")?.closest("details")).toBe(
-    items[2],
-  );
+  expect(
+    notes.querySelector('button[aria-haspopup="dialog"]')?.closest("details"),
+  ).toBe(items[2]);
   expect(items[1].open).toBe(false);
   expect(items[0].querySelector("img")).toBeNull();
   const charts = notes.querySelector(".release-charts")!;
   expect(charts.closest("details")).toBe(items[1]);
+  expect(
+    charts.closest(".changelog-section")?.querySelector("h3")?.textContent,
+  ).toBe("Доски");
   items[1].open = true;
   const click = async (label: string) => {
     const button = [...charts.querySelectorAll("button")].find(
@@ -167,6 +236,52 @@ it("keeps the working chart examples in 0.24.0 when a new release is added", asy
   expect(rooms.getAttribute("aria-pressed")).toBe("false");
   expect(charts.textContent).toContain("252");
   expect(items[1].open).toBe(true);
+});
+
+it("uses the headings of new releases and groups only areas with changes", async () => {
+  const { root, note } = await fixture("1.0.0");
+  await note(
+    "1.0.0",
+    [
+      "# Miracle 1.0.0 — Тема",
+      "Введение",
+      "## Доски",
+      "### Стрелки",
+      "[Описание][docs]",
+      "## Презентации",
+      "## Ноутбуки",
+      "```md",
+      "## Код",
+      "```",
+      "## Доски",
+      "- Таблицы",
+      "",
+      "[docs]: ../../README.md",
+    ].join("\n"),
+  );
+  const { document } = new JSDOM(
+    await injectChangelog("<!-- miracle-release-notes -->", root),
+  ).window;
+  expect(document.querySelector(".changelog-topic")?.textContent).toBe("Тема");
+  const groups = [...document.querySelectorAll(".changelog-section")];
+  expect(groups.map((group) => group.querySelector("h3")?.textContent)).toEqual(
+    ["Общее", "Доски", "Ноутбуки"],
+  );
+  expect(groups[1].querySelector("h4")?.textContent).toBe("Стрелки");
+  expect(groups[1].querySelector("li")?.textContent).toBe("Таблицы");
+  expect(groups[1].querySelector("a")?.href).toContain(
+    "/blob/v1.0.0/README.md",
+  );
+  expect(groups[2].querySelector("code")?.textContent).toContain("## Код");
+  const links = [...document.querySelectorAll(".changelog-areas a")];
+  expect(links.map((link) => link.textContent)).toEqual([
+    "Общее",
+    "Доски",
+    "Ноутбуки",
+  ]);
+  for (const [index, link] of links.entries()) {
+    expect(link.getAttribute("href")).toBe("#" + groups[index].id);
+  }
 });
 
 it("requires a real matching release note and renders safe Markdown", async () => {

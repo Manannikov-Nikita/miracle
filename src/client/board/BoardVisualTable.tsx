@@ -137,6 +137,13 @@ export default function BoardVisualTable({
       <SqlTableView
         {...props}
         layout={layout}
+        onHideColumn={onTableChange && !transformed ? (id) => {
+          const columns = {
+            ...layout.columns,
+            [id]: { ...layout.columns?.[id], hidden: true },
+          };
+          onTableChange(storedVisualTableLayout(spec, { ...layout, columns }));
+        } : undefined}
         initialFormulaColumn={editingRows ? formulaColumn : undefined}
       />
     </Suspense>

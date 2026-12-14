@@ -136,6 +136,53 @@ describe("Markdown project files", () => {
     );
     expect(changes).not.toHaveBeenCalled();
   });
+  it("opens a wiki label from preview and allows ordinary editing on its source line", async () => {
+    const path = "docs/links.markdown";
+    const source = [
+      "---", "title: [[metadata]]", "---", "",
+      "📊 См. [[../queries/sales.sql|Продажи]] и [[./План.md]].", "",
+      "\\[[escaped]] `[[code]]` $[[formula]]$", "",
+      "~~~", "[[fenced]]", "~~~",
+    ].join("\n");
+    const open = vi.fn();
+    await render({ file: file(path, source), wikiLinks: { location: { path, scope: "project" }, open } });
+    const links = container.querySelectorAll<HTMLElement>("[data-md-wiki]");
+    expect([...links].map(link => link.textContent)).toEqual(["Продажи", "План.md"]);
+    links[0].click();
+    expect(open).toHaveBeenCalledWith("../queries/sales.sql");
+    links[1].dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(open).toHaveBeenLastCalledWith("./План.md");
+
+    await act(async () => {
+      view().dispatch({ selection: { anchor: source.indexOf("Продажи") } });
+      view().focus();
+    });
+    const raw = container.querySelector<HTMLElement>(".md-wiki-source")!;
+    expect(raw.textContent).toBe("[[../queries/sales.sql|Продажи]]");
+    raw.click();
+    expect(open).toHaveBeenCalledTimes(2);
+    raw.dispatchEvent(new MouseEvent("click", { ctrlKey: true, bubbles: true }));
+    expect(open).toHaveBeenCalledTimes(3);
+    expect(open).toHaveBeenLastCalledWith("../queries/sales.sql");
+    expect(view().state.doc.toString()).toBe(source);
+    expect(changes).not.toHaveBeenCalled();
+  });
+  it("keeps table links navigable in a locked file and updates handlers without replacing the editor", async () => {
+    const path = "docs/readme.md";
+    const source = "| Файл |\n| --- |\n| [[./a.md]] |\n";
+    const open = vi.fn();
+    await render({ file: file(path, source), readOnly: true, wikiLinks: { location: { path }, open } });
+    const original = view();
+    const next = vi.fn();
+    await render({ wikiLinks: { location: { path, scope: "project", connectionId: "lab" }, open: next } });
+    const link = container.querySelector<HTMLElement>(".md-preview-table [data-md-wiki]")!;
+    expect(link.textContent).toBe("a.md");
+    link.click();
+    expect(next).toHaveBeenCalledWith("./a.md");
+    expect(open).not.toHaveBeenCalled();
+    expect(view()).toBe(original);
+    expect(changes).not.toHaveBeenCalled();
+  });
   it("retains a Markdown draft while the agent locks its file and restores editing on release", async () => {
     await render();
     await act(async () =>

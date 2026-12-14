@@ -42,8 +42,9 @@ let executionGate: Promise<void> | undefined;
 let outputOverride: unknown[] | undefined;
 function Pane({
   onOpenNotebook,
+  onOpenWiki,
   agentRuns,
-}: Pick<ComponentProps<typeof NotebookPane>, "onOpenNotebook"> & {
+}: Pick<ComponentProps<typeof NotebookPane>, "onOpenNotebook" | "onOpenWiki"> & {
   agentRuns?: NotebookWorkspace["agentRuns"];
 }) {
   workspace = useJupyterNotebook("shortcuts");
@@ -52,6 +53,7 @@ function Pane({
     active: true,
     onSelect: () => {},
     onOpenNotebook,
+    onOpenWiki,
     children: null,
   });
 }
@@ -797,6 +799,50 @@ it("renders Markdown, edits its source and renders it again without running Pyth
   await press("Enter", { shiftKey: true });
   expect(document.activeElement).toBe(cells()[1]);
   expect(first.querySelector("h2")?.textContent).toBe("Итоги");
+  expect(executions).toEqual([]);
+});
+
+it("completes files in Markdown and dismisses suggestions before leaving the cell", async () => {
+  const onOpenWiki = vi.fn();
+  const impl = vi.mocked(api).getMockImplementation()!;
+  vi.mocked(api).mockImplementation(async (url, opts) => {
+    if (url.startsWith("/api/project/files?")) return { files: ["queries/sales.sql"] };
+    if (url.startsWith(base + "/search?")) return { files: ["sales.ipynb"] };
+    return impl(url, opts);
+  });
+  await act(async () => {
+    workspace.changeCellType(0, "markdown");
+    root.render(createElement(Pane, { onOpenWiki }));
+  });
+  const first = cells()[0];
+  await act(async () => first.focus());
+  await press("Enter");
+  const area = first.querySelector("textarea")!;
+  const input = async (text: string) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, text);
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+  await input("См. [[sa");
+  expect(document.querySelector(".jupyter-wiki-menu")).toBeTruthy();
+  await press("Escape");
+  expect(document.querySelector(".jupyter-wiki-menu")).toBeNull();
+  expect(document.activeElement).toBe(area);
+  await input("См. [[sales");
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 200)); });
+  expect(document.querySelectorAll(".jupyter-wiki-menu [role=option]")).toHaveLength(2);
+  await press("ArrowDown");
+  await press("Tab");
+  expect(area.value).toBe("См. [[queries/sales.sql]]");
+  expect(area.selectionStart).toBe(area.value.length);
+  await press("z", { metaKey: true });
+  expect(area.value).toBe("См. [[sales");
+  await press("z", { metaKey: true, shiftKey: true });
+  expect(area.value).toBe("См. [[queries/sales.sql]]");
+  await press("Escape");
+  await act(async () => first.querySelector<HTMLButtonElement>(".jupyter-markdown-link")!.click());
+  expect(onOpenWiki).toHaveBeenCalledWith("queries/sales.sql", false);
   expect(executions).toEqual([]);
 });
 

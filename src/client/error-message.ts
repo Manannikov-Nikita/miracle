@@ -35,6 +35,7 @@ export function describeError(
   if (code && !details.includes(code))
     details += `${details ? "\n\n" : ""}Код: ${code}`;
   const text = details || message;
+  const jdbc = options.engine === "jdbc" || code.startsWith("JDBC_");
   const result = (title: string, hint: string) => ({ title, hint, details });
   const syntaxError = () =>
     result(
@@ -115,7 +116,9 @@ export function describeError(
         if (field === "url")
           return result(
             "Некорректный адрес подключения.",
-            "Укажите полный адрес с http:// или https:// и правильным портом.",
+            jdbc
+              ? "Укажите JDBC URL в формате выбранного драйвера."
+              : "Укажите полный адрес с http:// или https:// и правильным портом.",
           );
         const labels: Record<string, string> = {
           name: "Название",
@@ -124,6 +127,8 @@ export function describeError(
           database: "База данных",
           catalog: "Каталог",
           schema: "Схема",
+          driverClass: "Класс драйвера",
+          jars: "JAR-файлы драйвера",
           requestTimeoutMs: "Таймаут",
           caCert: "CA-сертификат",
           clientCert: "Сертификат клиента",
@@ -158,8 +163,21 @@ export function describeError(
   )
     return memoryError();
 
+  // The bridge preserves SQLState without forwarding the driver's raw message.
+  const sqlState = jdbc ? /\bSQLState ([0-9A-Z]{5})\b/.exec(text)?.[1] : undefined;
+  if (sqlState === "42601") return syntaxError();
+  if (sqlState?.startsWith("08"))
+    return result(
+      "Нет соединения с базой данных по JDBC.",
+      "Проверьте адрес в JDBC URL, доступность базы и настройки TLS драйвера.",
+    );
+  if (sqlState?.startsWith("42") && sqlState !== "42501")
+    return result(
+      "Ошибка SQL или недостаточно прав.",
+      "Проверьте имена таблиц и столбцов, синтаксис запроса и права на чтение.",
+    );
   if (
-    /CONNECTION_DNS|\bENOTFOUND\b|\bEAI_AGAIN\b|не удалось найти сервер/i.test(
+    /CONNECTION_DNS|\bENOTFOUND\b|\bEAI_AGAIN\b|UnknownHostException|не удалось найти сервер/i.test(
       text,
     )
   )
@@ -179,7 +197,9 @@ export function describeError(
   )
     return result(
       "Адрес сервера не совпадает с сертификатом.",
-      "Используйте HTTPS-адрес с именем, указанным в сертификате сервера.",
+      jdbc
+        ? "Укажите в JDBC URL имя сервера из сертификата."
+        : "Используйте HTTPS-адрес с именем, указанным в сертификате сервера.",
     );
   if (/CERT_NOT_YET_VALID|certificate is not yet valid/i.test(text))
     return result(
@@ -201,13 +221,16 @@ export function describeError(
       "Проверьте сертификат сервера и дату на компьютере.",
     );
   if (
+    (jdbc && /PKIX path building failed|unable to find valid certification path/i.test(text)) ||
     /CONNECTION_TLS_CA|SELF_SIGNED_CERT|UNABLE_TO_GET_ISSUER_CERT|UNABLE_TO_VERIFY_LEAF_SIGNATURE|CERT_UNTRUSTED|INVALID_CA|CERT_SIGNATURE_FAILURE|self[- ]signed certificate|unable to verify[^\n]*certificate|unable to get local issuer certificate|не удалось проверить сертификат TLS/i.test(
       text,
     )
   )
     return result(
       "Не удалось проверить сертификат сервера.",
-      "Добавьте доверенный CA-сертификат или цепочку в формате PEM в настройках подключения.",
+      jdbc
+        ? "Проверьте настройки TLS драйвера и доверенные сертификаты Java."
+        : "Добавьте доверенный CA-сертификат или цепочку в формате PEM в настройках подключения.",
     );
   if (
     /CONNECTION_TLS_CLIENT_CERT|ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED|ERR_SSL_SSLV3_ALERT_BAD_CERTIFICATE|ERR_SSL_TLSV1_ALERT_UNKNOWN_CA/.test(
@@ -225,9 +248,11 @@ export function describeError(
   )
     return result(
       "Указан порт другого протокола.",
-      options.engine === "trino"
-        ? "Укажите HTTP(S)-адрес и порт координатора Trino."
-        : "Укажите HTTP(S)-порт ClickHouse из настроек сервера; порт нативного протокола здесь не подходит.",
+      jdbc
+        ? "Проверьте адрес и порт в JDBC URL для выбранного драйвера."
+        : options.engine === "trino"
+          ? "Укажите HTTP(S)-адрес и порт координатора Trino."
+          : "Укажите HTTP(S)-порт ClickHouse из настроек сервера; порт нативного протокола здесь не подходит.",
     );
   if (
     /CONNECTION_TLS_PROTOCOL|ERR_SSL_WRONG_VERSION_NUMBER|wrong version number|plain HTTP request was sent to HTTPS port/i.test(
@@ -235,8 +260,12 @@ export function describeError(
     )
   )
     return result(
-      "Не удалось согласовать HTTPS-подключение.",
-      "Проверьте, что http:// или https:// в адресе соответствует протоколу сервера и выбранному порту.",
+      jdbc
+        ? "Не удалось согласовать TLS-подключение."
+        : "Не удалось согласовать HTTPS-подключение.",
+      jdbc
+        ? "Проверьте порт в JDBC URL и настройки TLS драйвера."
+        : "Проверьте, что http:// или https:// в адресе соответствует протоколу сервера и выбранному порту.",
     );
   if (/отменён или истёк таймаут/i.test(text))
     return result(
@@ -266,6 +295,7 @@ export function describeError(
     );
 
   if (
+    sqlState?.startsWith("28") ||
     /CONNECTION_AUTH|AUTHENTICATION_FAILED|authentication failed|invalid (?:user(?:name)? or )?password|password is incorrect|incorrect password|неверн(?:ый|ое) (?:пароль|имя пользователя)/i.test(
       text,
     )
@@ -284,6 +314,7 @@ export function describeError(
       "Проверьте способ входа, имя пользователя и пароль в настройках подключения.",
     );
   if (
+    sqlState === "42501" ||
     code === "CONNECTION_ACCESS" ||
     /(?:^|\r?\n)Trino\r?\n(?:PERMISSION_DENIED|ACCESS_DENIED)(?:\r?\n|$)/i.test(
       text,
@@ -308,15 +339,17 @@ export function describeError(
       "Проверьте название базы в подключении или запросе и выберите существующую базу данных.",
     );
   if (
+    sqlState === "3D000" ||
     /CONNECTION_CATALOG|CATALOG_NOT_FOUND|catalog[^\n]*(?:does not exist|not found)|unknown catalog/i.test(
       text,
     )
   )
     return result(
-      "Каталог Trino не найден.",
+      jdbc ? "Каталог не найден." : "Каталог Trino не найден.",
       "Проверьте каталог в настройках подключения или запросе и выберите существующий каталог.",
     );
   if (
+    sqlState === "3F000" ||
     /CONNECTION_SCHEMA|SCHEMA_NOT_FOUND|schema[^\n]*(?:does not exist|not found)|unknown schema/i.test(
       text,
     )
@@ -358,7 +391,7 @@ export function describeError(
     !/[\n{}<>]|DB::Exception|Stack trace/.test(shortMessage)
   ) {
     const instruction =
-      /^(.+?[.!?])\s+((?:Проверьте|Укажите|Выберите|Добавьте|Загрузите|Сохраните|Перезагрузите|Повторите|Откройте|Обновите|Разрешите|Настройте|Исправьте|Дождитесь|Обратитесь)(?=\s).+)$/u.exec(
+      /^(.+?[.!?])\s+((?:Проверьте|Укажите|Установите|Выберите|Добавьте|Загрузите|Сохраните|Перезагрузите|Повторите|Откройте|Обновите|Разрешите|Настройте|Исправьте|Дождитесь|Обратитесь)(?=\s).+)$/u.exec(
         shortMessage,
       );
     if (instruction && instruction[1].length <= 120)

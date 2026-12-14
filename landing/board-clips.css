@@ -52,6 +52,15 @@
   animation: none;
   transition: none;
 }
+/* This clip renders the plot without the editor's board-base stylesheet. */
+.bc-scene-palette {
+  --board-bg: var(--bg);
+  --board-surface: var(--surface);
+  --board-border: var(--border);
+  --board-border-subtle: var(--border-subtle);
+  --board-text: var(--text);
+  --board-muted: #c5c9cf;
+}
 .bc-scene .bc-palette {
   position: absolute;
   inset: 0;
@@ -60,26 +69,31 @@
   inset: 4cqw 43cqw 4cqw 2.5cqw;
 }
 .bc-bars {
+  --plot-scale: 0.75;
   position: relative;
   min-height: 0;
   flex: 1;
   margin: 1cqw 1.4cqw 0;
 }
-/* Leave the real plot enough layout width to label all three districts. */
+/* The plot caps bar width in pixels. Scale bars and labels together in the viewer. */
+.feature-film.full .bc-bars {
+  --plot-scale: 1.8;
+}
 .bc-bars .bk-cartesian {
-  width: 133.333%;
-  height: 133.333%;
-  transform: scale(0.75);
+  width: calc(100% / var(--plot-scale));
+  height: calc(100% / var(--plot-scale));
+  transform: scale(var(--plot-scale));
   transform-origin: top left;
 }
 .bc-bars .bk-cartesian svg text {
-  font-size: min(3.55cqw, 19px);
+  font-size: min(calc(2.85cqw / var(--plot-scale)), 17px);
 }
 .bc-bars .bk-cartesian svg .bk-value {
+  font-variant-numeric: tabular-nums;
   font-weight: 600;
 }
-.feature-film.full .bc-bars .bk-category-tick {
-  transform: translateY(6px);
+.bc-bars .bk-category-tick {
+  transform: translateY(4px);
 }
 .bc-bars .bk-cartesian .bk-axis-name {
   display: none;
@@ -87,7 +101,7 @@
 .bc-legend {
   display: flex;
   justify-content: center;
-  font-size: 2.48cqw;
+  font-size: 2.85cqw;
   color: var(--board-muted);
   gap: 2cqw;
   padding-bottom: 2.5cqw;
@@ -321,14 +335,17 @@
   z-index: 3;
   position: absolute;
   top: 19.5cqw;
-  right: 3cqw;
-  width: 50cqw;
+  right: 1.5cqw;
+  width: 42cqw;
   padding: 1cqw;
   background: #2b2d31;
   border: 1px solid #45484e;
   border-radius: 1.55cqw;
   box-shadow: 0 2cqw 6cqw #0006;
   animation-name: bc-menu;
+}
+.bc-menu .board-chart-palette-preview {
+  height: 2.9cqw;
 }
 .bc-menu > div {
   position: relative;
@@ -340,7 +357,7 @@
 }
 .bc-menu .board-chart-palette-name {
   width: 19cqw;
-  margin-left: 1.75cqw;
+  margin-left: 1.25cqw;
   font-size: 2.8cqw;
   color: #d3d5d9;
 }
@@ -414,7 +431,7 @@
   }
   67%,
   72% {
-    transform: translate(83cqw, 48cqw);
+    transform: translate(74cqw, 48cqw);
   }
   78% {
     opacity: 1;

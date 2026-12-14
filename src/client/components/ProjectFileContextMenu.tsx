@@ -7,37 +7,84 @@ import {
   ArrowRight,
   PencilSimple,
   Trash,
+  Copy,
+  CopySimple,
+  ClipboardText,
+  Scissors,
+  Path,
+  Tabs,
+  FolderOpen,
 } from "@phosphor-icons/react";
 import type { ProjectTreeEntry } from "../../shared/project-files";
 
 export type ProjectFileAction = "rename" | "move" | "delete";
 export type ProjectMenuAction =
-  ProjectFileAction | "new-file" | "new-directory" | "open-beside";
+  | ProjectFileAction
+  | "new-file"
+  | "new-directory"
+  | "open-beside"
+  | "open-tab"
+  | "copy"
+  | "cut"
+  | "paste"
+  | "copy-path"
+  | "duplicate"
+  | "reveal";
 
 export default function ProjectFileContextMenu({
   children,
   entry,
+  count,
   busy,
   locked,
   canMove,
   canDelete,
-  canCreate = true,
+  canCreate,
   canOpenBeside,
+  canCopy,
+  canPaste,
+  search,
   onAction,
   onCloseAutoFocus,
 }: {
   children: ReactElement;
   entry: ProjectTreeEntry | null;
+  count: number;
   busy: boolean;
   locked: boolean;
   canMove: boolean;
   canDelete: boolean;
-  canCreate?: boolean;
-  canOpenBeside?: boolean;
+  canCreate: boolean;
+  canOpenBeside: boolean;
+  canCopy: boolean;
+  canPaste?: boolean;
+  search: boolean;
   onAction: (action: ProjectMenuAction) => void;
   onCloseAutoFocus: (event: Event) => void;
 }) {
+  const multiple = count > 1;
   const folder = !entry || entry.kind === "directory";
+  const mac = /Mac/.test(navigator.platform);
+  const mod = mac ? "⌘" : "Ctrl+";
+  function item(
+    action: ProjectMenuAction,
+    Icon: typeof Copy,
+    text: string,
+    key?: string,
+    disabled = false,
+  ) {
+    return (
+      <ContextMenu.Item
+        className={action === "delete" ? "project-menu-delete" : undefined}
+        disabled={disabled || busy}
+        onSelect={() => onAction(action)}
+      >
+        <Icon size={16} />
+        {text}
+        {key && <span className="project-menu-shortcut">{key}</span>}
+      </ContextMenu.Item>
+    );
+  }
   return (
     <ContextMenu.Root>
       <ContextMenu.Trigger asChild>{children}</ContextMenu.Trigger>
@@ -49,57 +96,78 @@ export default function ProjectFileContextMenu({
           onCloseAutoFocus={onCloseAutoFocus}
         >
           <ContextMenu.Label className="project-menu-label">
-            {entry?.name || "Корень проекта"}
+            {multiple
+              ? `Выбрано объектов: ${count}`
+              : entry?.name || "Корень проекта"}
           </ContextMenu.Label>
-          {canOpenBeside && !folder && <ContextMenu.Item disabled={busy} onSelect={() => onAction("open-beside")}>
-            <Columns size={16}/>Открыть в соседней колонке
-          </ContextMenu.Item>}
-          {folder && canCreate && (
+          {!multiple && !folder && (
             <>
-              <ContextMenu.Item
-                disabled={busy || locked}
-                onSelect={() => onAction("new-file")}
-              >
-                <FilePlus size={16} />
-                Новый файл
-              </ContextMenu.Item>
-              <ContextMenu.Item
-                disabled={busy || locked}
-                onSelect={() => onAction("new-directory")}
-              >
-                <FolderPlus size={16} />
-                Новая папка
-              </ContextMenu.Item>
+              {item(
+                "open-tab",
+                Tabs,
+                "Открыть в новой вкладке",
+                mac ? "⌥↵" : "Alt+↵",
+              )}
+              {canOpenBeside &&
+                item("open-beside", Columns, "Открыть в соседней колонке")}
+              {search && item("reveal", FolderOpen, "Показать в папке")}
+              <ContextMenu.Separator className="project-menu-separator" />
+            </>
+          )}
+          {!multiple && folder && canCreate && (
+            <>
+              {item("new-file", FilePlus, "Новый файл", undefined, locked)}
+              {item(
+                "new-directory",
+                FolderPlus,
+                "Новая папка",
+                undefined,
+                locked,
+              )}
               {entry && (
                 <ContextMenu.Separator className="project-menu-separator" />
               )}
             </>
           )}
+          {entry &&
+            canMove &&
+            item("cut", Scissors, "Вырезать", mod + "X", locked)}
+          {entry &&
+            canCopy &&
+            item("copy", Copy, "Копировать", mod + "C", locked)}
+          {!multiple &&
+            canPaste !== undefined &&
+            item("paste", ClipboardText, "Вставить", mod + "V", !canPaste)}
           {entry && (
             <>
-              <ContextMenu.Item
-                disabled={busy || locked || !canMove}
-                onSelect={() => onAction("rename")}
-              >
-                <PencilSimple size={16} />
-                Переименовать<span className="project-menu-shortcut">F2</span>
-              </ContextMenu.Item>
-              <ContextMenu.Item
-                disabled={busy || locked || !canMove}
-                onSelect={() => onAction("move")}
-              >
-                <ArrowRight size={16} />
-                Переместить…
-              </ContextMenu.Item>
-              <ContextMenu.Separator className="project-menu-separator" />
-              <ContextMenu.Item
-                className="project-menu-delete"
-                disabled={busy || locked || !canDelete}
-                onSelect={() => onAction("delete")}
-              >
-                <Trash size={16} />
-                Удалить…
-              </ContextMenu.Item>
+              {canCopy &&
+                item("duplicate", CopySimple, "Дублировать", mod + "D", locked)}
+              {item(
+                "copy-path",
+                Path,
+                multiple ? "Копировать пути" : "Копировать путь",
+                mod + (mac ? "⇧C" : "Shift+C"),
+              )}
+              {canMove && (
+                <>
+                  <ContextMenu.Separator className="project-menu-separator" />
+                  {!multiple &&
+                    item("rename", PencilSimple, "Переименовать", "F2", locked)}
+                  {item("move", ArrowRight, "Переместить…", undefined, locked)}
+                </>
+              )}
+              {canDelete && (
+                <>
+                  <ContextMenu.Separator className="project-menu-separator" />
+                  {item(
+                    "delete",
+                    Trash,
+                    "Удалить…",
+                    mac ? "⌘⌫" : "Del",
+                    locked,
+                  )}
+                </>
+              )}
             </>
           )}
           {locked && (

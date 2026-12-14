@@ -826,6 +826,56 @@ it("searches remote notebook names and cell sources through the Contents API, ex
   }
 });
 
+it("suggests visible Jupyter files for wiki links without fetching any file contents", async () => {
+  const { app, connect, remote } = setup();
+  try {
+    const { id } = await connect();
+    const url = endpoint + "/" + id + "/search";
+    const entry = (path: string, type = "file") => ({
+      name: path.split("/").at(-1), path, type,
+    });
+    const nested = "queries/cafe\u0301.sql";
+    const root = {
+      type: "directory", path: "",
+      content: [
+        entry("open.ipynb", "notebook"), entry("analysis.ipynb", "notebook"),
+        entry("queries", "directory"), entry("notes.md"), entry(".env"),
+        entry(".miracle", "directory"), entry(".git", "directory"),
+        entry(".ipynb_checkpoints", "directory"),
+      ],
+    };
+    remote.mockClear().mockImplementation(async path => {
+      if (path === "api/contents") return root;
+      if (path === "api/contents/queries")
+        return { type: "directory", path: "queries", content: [entry(nested)] };
+      throw new Error("Unexpected request " + path);
+    });
+    const search = async (q: string, path = "") =>
+      (await app.inject({ method: "GET", url, query: {
+        filesOnly: "1", q, path, excludePath: "open.ipynb",
+      } })).json();
+    expect(await search("")).toEqual({
+      files: ["analysis.ipynb", "notes.md", nested], incomplete: false,
+    });
+    expect(await search("RIES/CAFÉ")).toEqual({ files: [nested], incomplete: false });
+    expect(await search("", ".miracle/hidden")).toEqual({ files: [], incomplete: false });
+    expect(remote.mock.calls.map(([path]) => path)).toEqual([
+      "api/contents", "api/contents/queries", "api/contents", "api/contents/queries",
+    ]);
+
+    root.content = Array.from({ length: 41 }, (_, i) => entry(i + ".py"));
+    const limited = await search(".py");
+    expect(limited.files).toHaveLength(40);
+    expect(limited.incomplete).toBe(true);
+    const names = await app.inject({ method: "GET", url, query: { namesOnly: "1", q: ".py" } });
+    expect(names.json()).toEqual({ items: [], incomplete: false });
+    for (const query of [{ q: "" }, { q: "", namesOnly: "1" }])
+      expect((await app.inject({ method: "GET", url, query })).statusCode).toBeGreaterThanOrEqual(400);
+  } finally {
+    await app.close();
+  }
+});
+
 it("returns registered Python kernels without credentials and refuses other clients' kernels", async () => {
   const { app, connect, remote, tunnel } = setup();
   try {
@@ -898,6 +948,9 @@ it("cancels the in-flight Contents reads when a new search supersedes the old on
       .inject({ method: "GET", url, query: { q: "previous" } })
       .then((r) => r.statusCode);
     await batch;
+    const hints = await app.inject({ method: "GET", url, query: { filesOnly: "1" } });
+    expect(hints.json()).toEqual({ files: [], incomplete: false });
+    expect(reads.every((read) => !read.aborted)).toBe(true);
     const replacement = await app.inject({
       method: "GET",
       url,

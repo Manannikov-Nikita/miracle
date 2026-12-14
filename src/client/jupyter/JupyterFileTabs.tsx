@@ -3,6 +3,7 @@ import { useCodeFont } from "../font-preferences";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type * as Monaco from "monaco-editor/editor/editor.api.js";
 import { MonacoHost } from "../components/DeferredEditor";
+import PythonSqlFormat, { type PythonSqlOptions } from "../components/PythonSqlFormat";
 import { deferredDocument } from "../components/DeferredContent";
 import { revealMonacoText, type EditorLinkNavigation } from "../components/text-editor-reveal";
 import { DownloadSimple, File, FloppyDisk } from "@phosphor-icons/react";
@@ -14,6 +15,7 @@ import {
 } from "../../shared/jupyter";
 import { useFileAutosave } from "../use-file-autosave";
 import { api } from "../api";
+import type { MarkdownFileLinks } from "../wiki-files";
 import { IconButton, Spinner } from "../components/UI";
 import { ensureFileLanguage } from "../file-highlighting";
 import { fileLanguage } from "../project-file-drafts";
@@ -303,7 +305,13 @@ export function useJupyterFileTabs(
       }
     },
     disconnect,
-    render(id: string, active = true, linkNavigation?: EditorLinkNavigation) {
+    render(
+      id: string,
+      active = true,
+      linkNavigation?: EditorLinkNavigation,
+      sqlFormatting?: PythonSqlOptions,
+      wikiLinks?: MarkdownFileLinks,
+    ) {
       const tab = currentFiles.find((entry) => entry.id === id);
       return (
         tab && (
@@ -312,6 +320,8 @@ export function useJupyterFileTabs(
             tab={tab}
             active={active}
             linkNavigation={linkNavigation}
+            sqlFormatting={sqlFormatting}
+            wikiLinks={wikiLinks}
             connected={tab.target.connectionId === connectionId}
             disconnecting={tab.target.connectionId === disconnecting}
             onRetry={() => load(tab)}
@@ -328,6 +338,8 @@ function JupyterFilePane({
   tab,
   active,
   linkNavigation,
+  sqlFormatting,
+  wikiLinks,
   connected,
   disconnecting,
   onChange,
@@ -337,6 +349,8 @@ function JupyterFilePane({
   tab: FileTab;
   active: boolean;
   linkNavigation?: EditorLinkNavigation;
+  sqlFormatting?: PythonSqlOptions;
+  wikiLinks?: MarkdownFileLinks;
   connected: boolean;
   disconnecting: boolean;
   onChange: (content: string) => void;
@@ -352,7 +366,10 @@ function JupyterFilePane({
   }, [linkNavigation, document]);
   const editable =
     connected && !tab.deleted && document?.kind === "text" && document.writable;
-  const isMarkdown = fileLanguage(target.path) === "markdown";
+  const language = fileLanguage(target.path);
+  const isMarkdown = language === "markdown";
+  const [pythonEditor, setPythonEditor] =
+    useState<Monaco.editor.IStandaloneCodeEditor | null>(null);
   const readOnly = !editable || disconnecting;
   return (
     <div className="jupyter-remote-file" ref={viewer} tabIndex={-1}>
@@ -362,6 +379,14 @@ function JupyterFilePane({
             {target.path}
           </span>
         </div>
+        {editable && language === "python" && sqlFormatting && (
+          <PythonSqlFormat
+            editor={pythonEditor}
+            modelPath={editorPath(tab.id)}
+            options={sqlFormatting}
+            readOnly={readOnly}
+          />
+        )}
         {editable && (
           <IconButton
             label="Сохранить файл (⌘S / Ctrl+S)"
@@ -416,6 +441,7 @@ function JupyterFilePane({
         <div className="project-markdown-file">
           <MarkdownEditor
             value={tab.draft ?? document.content}
+            wikiLinks={wikiLinks}
             readOnly={readOnly}
             ariaLabel={`Редактор файла ${target.path}`}
             focusOnActivate={active && !linkNavigation}
@@ -431,6 +457,7 @@ function JupyterFilePane({
           {(monaco) => (
             <JupyterTextEditor
               monaco={monaco}
+              onEditor={language === "python" ? setPythonEditor : undefined}
               id={tab.id}
               path={target.path}
               value={tab.draft ?? document.content}
@@ -493,6 +520,7 @@ function JupyterFilePane({
 
 function JupyterTextEditor(props: {
   monaco: typeof Monaco;
+  onEditor?: (editor: Monaco.editor.IStandaloneCodeEditor | null) => void;
   id: string;
   path: string;
   value: string;
@@ -510,7 +538,7 @@ function JupyterTextEditor(props: {
   const modelValue = useRef(props.value);
 
   useLayoutEffect(() => {
-    const { id, path, value, readOnly, monaco } = latest.current;
+    const { id, path, value, readOnly, monaco, onEditor } = latest.current;
     const model = monaco.editor.createModel(
       value,
       "plaintext",
@@ -531,6 +559,7 @@ function JupyterTextEditor(props: {
       stickyScroll: { enabled: false },
     });
     editor.current = instance;
+    onEditor?.(instance);
     modelValue.current = value;
     const changes = model.onDidChangeContent((event) => {
       if (event.isFlush) return; // A fresh server snapshot set below.
@@ -550,6 +579,7 @@ function JupyterTextEditor(props: {
       })
       .catch(() => {});
     return () => {
+      onEditor?.(null);
       saveAction.dispose();
       changes.dispose();
       instance.dispose();

@@ -216,16 +216,18 @@ export function JupyterConnectionForm({
           SSH использует ключи и настройки OpenSSH на машине, где запущен
           Miracle. Отпечаток хоста должен быть подтверждён в known_hosts.
         </p>}
+      </fieldset>
+      <div className="connection-form-footer">
         {error !== undefined && <ErrorBox error={error} />}
         <div className="modal-actions connection-form-actions">
-          <button type="button" className="button" onClick={onBack}>
+          <button type="button" className="button" disabled={busy} onClick={onBack}>
             <ArrowLeft size={16} /> Назад
           </button>
-          <button type="submit" className="button primary">
+          <button type="submit" className="button primary" disabled={busy}>
             {busy && <Spinner />} Сохранить
           </button>
         </div>
-      </fieldset>
+      </div>
     </form>
   );
 }

@@ -3,13 +3,13 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { GridFour } from "@phosphor-icons/react";
 import { presentationGridSchema } from "../../shared/board-schema";
 import {
-  DEFAULT_PRESENTATION_GRID,
   PRESENTATION_GRID_LIMITS,
   PRESENTATION_HEIGHT,
   PRESENTATION_WIDTH,
   presentationGridLines,
 } from "../../shared/presentation";
 import type { PresentationGrid } from "../../shared/types";
+import { slideGridSettings } from "./presentation-grid";
 import "./presentation-grid.css";
 
 const fields = [
@@ -38,7 +38,8 @@ export function PresentationGridSettings({
           type="button"
           disabled={disabled}
           aria-label="Сетка слайда"
-          title="Сетка слайда"
+          title={`Сетка слайда · ${grid?.visible ? "Скрыть" : "Показать"} (G / П)`}
+          aria-keyshortcuts="G"
           data-visible={grid?.visible || undefined}
         >
           <GridFour size={17} aria-hidden="true" />
@@ -52,7 +53,7 @@ export function PresentationGridSettings({
             Размеры задаются в пикселях слайда.
           </Dialog.Description>
           <PresentationGridForm
-            grid={grid ?? { ...DEFAULT_PRESENTATION_GRID, snap: false }}
+            grid={slideGridSettings(grid)}
             disabled={disabled}
             onCancel={() => setOpen(false)}
             onChange={(next) => {

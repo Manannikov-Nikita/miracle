@@ -1,7 +1,6 @@
 import { useEffect, useId, useState, type FormEvent } from "react";
 import {
   ArrowLeft,
-  CheckCircle,
   Database,
   Eye,
   EyeSlash,
@@ -29,10 +28,12 @@ import { ConnectionIcon, connectionTypeNames } from "./ConnectionIcon";
 import ClickHouseConnectionOptions, {
   clickhouseFormError,
 } from "./ClickHouseConnectionOptions";
+import JdbcConnectionOptions, { jdbcFormError } from "./JdbcConnectionOptions";
 import TrinoConnectionOptions, {
   trinoFormError,
 } from "./TrinoConnectionOptions";
 import { useTrinoLogin } from "./useTrinoLogin";
+import "./settings-layout.css";
 import "./Connections.css";
 const blank: ConnectionInput = {
   name: "",
@@ -104,7 +105,7 @@ export default function Connections({
     profileName?: string;
   }>();
   const [deleteError, setDeleteError] = useState<unknown>();
-  const [readingCertificate, setReadingCertificate] = useState(false);
+  const [readingFile, setReadingFile] = useState(false);
   const [draftTesting, setDraftTesting] = useState(false);
   const [draftStatus, setDraftStatus] = useState<
     TestStatus & { form: ConnectionInput }
@@ -141,6 +142,7 @@ export default function Connections({
             database: c.database || "",
             catalog: c.catalog || "",
             schema: c.schema || "",
+            jdbc: c.jdbc,
             clickhouse: c.clickhouse
               ? {
                   requestTimeoutMs: c.clickhouse.requestTimeoutMs,
@@ -161,7 +163,7 @@ export default function Connections({
     );
     setSaveError(undefined);
     setDraftStatus(undefined);
-    setReadingCertificate(false);
+    setReadingFile(false);
     setPasswordVisible(false);
     setJdbcUrl("");
     setJdbcError(undefined);
@@ -171,8 +173,9 @@ export default function Connections({
   const needsPasswordChoice = recipientChanged && form.password === undefined;
   const passwordDisabled =
     (editing?.hasPassword && form.password === "") || !!form.clickhouse?.tls?.certificateAuth;
-  const passwordHint =
-    "Введите пароль для нового адреса или пользователя либо выберите «Без пароля».";
+  const passwordHint = form.engine === "jdbc"
+    ? "Адрес, пользователь или драйвер изменился. Введите пароль заново или выберите «Без пароля»."
+    : "Введите пароль для нового адреса или пользователя либо выберите «Без пароля».";
 
   function changeRecipient(patch: Partial<ConnectionInput>) {
     setPasswordVisible(false);
@@ -205,9 +208,11 @@ export default function Connections({
     }
   }
   function validate() {
-    const optionsError = form.engine === "clickhouse"
-      ? clickhouseSettingsError || clickhouseFormError(form.url, form.clickhouse, editing?.clickhouse)
-      : trinoFormError(form.url, form.trino, editing?.trino);
+    const optionsError = form.engine === "jdbc"
+      ? jdbcFormError(form.url, form.jdbc)
+      : form.engine === "clickhouse"
+        ? clickhouseSettingsError || clickhouseFormError(form.url, form.clickhouse, editing?.clickhouse)
+        : trinoFormError(form.url, form.trino, editing?.trino);
     return optionsError || (needsPasswordChoice ? passwordHint : undefined);
   }
   function resetExpiredLogin(error: unknown) {
@@ -253,6 +258,7 @@ export default function Connections({
   }
   async function save(e: FormEvent) {
     e.preventDefault();
+    if (readingFile) return;
     setDraftStatus(undefined);
     const validation = validate();
     if (validation) {
@@ -329,6 +335,7 @@ export default function Connections({
     }
   }
   const formPending = busy || draftTesting || jupyter?.busy === "connect";
+  const creating = editing === null && !editedProfile;
   const editedEngine = editing === null && editedProfile ? "jupyter" : editing?.engine;
   return (
     <>
@@ -345,54 +352,59 @@ export default function Connections({
               : "Новое подключение"
             : "Подключения"
         }
-        description="Источники данных вашей рабочей области"
-        wide
+        description={creating ? undefined : "Источники данных вашей рабочей области"}
+        className={creating ? "settings-layout connection-create-dialog" : undefined}
+        wide={!creating}
       >
-        {editing === null && !editedProfile && (
+        {creating && (
           <div
-            className="engine-picker"
+            className="settings-tabs engine-picker"
             role="group"
             aria-label="Тип подключения"
           >
-            {(["clickhouse", "trino"] as const).map((engine) => (
+            {(["clickhouse", "trino", "jdbc"] as const).map((engine) => (
               <button
                 type="button"
                 key={engine}
                 aria-pressed={!jupyterForm && form.engine === engine}
-                className={`engine-option ${!jupyterForm && form.engine === engine ? "selected" : ""}`}
+                className="engine-option"
                 onClick={() => {
                   setJupyterForm(false);
-                  if (engine !== form.engine)
+                  if (engine !== form.engine) {
+                    setClickhouseSettingsError(undefined);
+                    setJdbcUrl("");
+                    setJdbcError(undefined);
                     changeRecipient({
                       engine,
                       clickhouse: undefined,
                       trino: undefined,
+                      jdbc: engine === "jdbc" ? { jars: [] } : undefined,
+                      database: "",
+                      catalog: "",
+                      schema: "",
                       url:
                         engine === "clickhouse"
                           ? "http://localhost:8123"
-                          : "http://localhost:8080",
+                          : engine === "trino" ? "http://localhost:8080" : "",
                     });
+                  }
                 }}
-                disabled={formPending || readingCertificate}
+                disabled={formPending || readingFile}
               >
-                <ConnectionIcon engine={engine} badge />
+                <ConnectionIcon engine={engine} size={18} />
                 <span>{connectionTypeNames[engine]}</span>
-                {!jupyterForm && form.engine === engine && (
-                  <CheckCircle size={16} />
-                )}
               </button>
             ))}
             {jupyter && (
               <button
                 type="button"
-                className={`engine-option ${jupyterForm ? "selected" : ""}`}
+                className="engine-option"
                 aria-pressed={jupyterForm}
-                disabled={formPending || readingCertificate}
+                disabled={formPending || readingFile}
                 onClick={() => setJupyterForm(true)}
               >
-                <ConnectionIcon engine="jupyter" badge />
+                <ConnectionIcon engine="jupyter" size={18} />
                 <span>Jupyter</span>
-                {jupyterForm && <CheckCircle size={16} />}
               </button>
             )}
           </div>
@@ -431,9 +443,10 @@ export default function Connections({
             aria-busy={formPending}
           >
             <fieldset
+              key={form.engine}
               className="connection-form-fields"
               aria-label="Параметры подключения"
-              disabled={formPending || readingCertificate}
+              disabled={formPending || readingFile}
             >
               {form.engine === "trino" && (
                 <details className="connection-options">
@@ -478,40 +491,51 @@ export default function Connections({
                   placeholder="Например, Analytics · production"
                 />
               </label>
-              <label>
-                HTTP-адрес сервера
-                <input
-                  required
-                  type="url"
-                  value={form.url}
-                  onChange={(e) => changeRecipient({ url: e.target.value })}
-                  placeholder={
-                    form.engine === "clickhouse"
-                      ? "https://clickhouse.company.ru:8443"
-                      : "https://trino.company.ru"
-                  }
+              {form.engine === "jdbc" ? (
+                <JdbcConnectionOptions
+                  key={editing?.id ?? "new"}
+                  url={form.url}
+                  options={form.jdbc}
+                  onUrlChange={(url) => changeRecipient({ url })}
+                  onChange={(jdbc) => changeRecipient({ jdbc })}
+                  onPendingChange={setReadingFile}
                 />
-                <small className="muted">
-                  Адрес должен быть доступен серверу Miracle. Для внешних
-                  подключений используйте HTTPS.
-                </small>
-                <small className="muted">
-                  Если {form.engine === "clickhouse" ? "ClickHouse" : "Trino"}{" "}
-                  работает на этом компьютере, используйте{" "}
-                  <code>
-                    http://127.0.0.1:
-                    {form.engine === "clickhouse" ? "8123" : "8080"}
-                  </code>
-                  .
-                </small>
-              </label>
+              ) : (
+                <label>
+                  HTTP-адрес сервера
+                  <input
+                    required
+                    type="url"
+                    value={form.url}
+                    onChange={(e) => changeRecipient({ url: e.target.value })}
+                    placeholder={
+                      form.engine === "clickhouse"
+                        ? "https://clickhouse.company.ru:8443"
+                        : "https://trino.company.ru"
+                    }
+                  />
+                  <small className="muted">
+                    Адрес должен быть доступен серверу Miracle. Для внешних
+                    подключений используйте HTTPS.
+                  </small>
+                  <small className="muted">
+                    Если {form.engine === "clickhouse" ? "ClickHouse" : "Trino"}{" "}
+                    работает на этом компьютере, используйте{" "}
+                    <code>
+                      http://127.0.0.1:
+                      {form.engine === "clickhouse" ? "8123" : "8080"}
+                    </code>
+                    .
+                  </small>
+                </label>
+              )}
               <div className="form-row">
                 <label>
                   Пользователь
                   <input
                     required={
-                      form.engine !== "trino" ||
-                      !form.trino?.externalAuthentication
+                      form.engine === "clickhouse" ||
+                      (form.engine === "trino" && !form.trino?.externalAuthentication)
                     }
                     autoComplete="off"
                     value={form.username}
@@ -599,7 +623,7 @@ export default function Connections({
                       onChange={(e) =>
                         setForm((f) => ({ ...f, catalog: e.target.value }))
                       }
-                      placeholder="tpch"
+                      placeholder={form.engine === "jdbc" ? "По умолчанию" : "tpch"}
                     />
                   </label>
                   <label>
@@ -609,7 +633,7 @@ export default function Connections({
                       onChange={(e) =>
                         setForm((f) => ({ ...f, schema: e.target.value }))
                       }
-                      placeholder="tiny"
+                      placeholder={form.engine === "jdbc" ? "По умолчанию" : "tiny"}
                     />
                   </label>
                 </div>
@@ -713,31 +737,33 @@ export default function Connections({
                   connectionId={editing?.url === form.url && editing?.username === form.username ? editing.id : undefined}
                   onSettingsError={setClickhouseSettingsError}
                   disabled={busy || draftTesting}
-                  onPendingChange={setReadingCertificate}
+                  onPendingChange={setReadingFile}
                   onUrlChange={(url) => changeRecipient({ url })}
                   onChange={(clickhouse) =>
                     setForm((current) => ({ ...current, clickhouse }))
                   }
                 />
-              ) : (
+              ) : form.engine === "trino" ? (
                 <TrinoConnectionOptions
                   key={editing?.id ?? "new"}
                   url={form.url}
                   options={form.trino}
                   saved={editing?.trino}
                   disabled={busy || draftTesting}
-                  onPendingChange={setReadingCertificate}
+                  onPendingChange={setReadingFile}
                   onUrlChange={(url) => changeRecipient({ url })}
                   onChange={(trino) =>
                     setForm((current) => ({ ...current, trino }))
                   }
                 />
-              )}
+              ) : null}
               <div className="info-box">
                 <ShieldCheck size={18} />
                 <span>
-                  Используйте пользователя БД с правами только на чтение. Данные
-                  подключения доступны только серверу.
+                  Используйте пользователя БД с правами только на чтение.{" "}
+                  {form.engine === "jdbc"
+                    ? "Драйвер получит адрес базы и данные для входа."
+                    : "Данные подключения доступны только серверу."}
                 </span>
               </div>
             </fieldset>
@@ -786,7 +812,7 @@ export default function Connections({
                     disabled={
                       busy ||
                       draftTesting ||
-                      readingCertificate ||
+                      readingFile ||
                       login.pending
                     }
                     onClick={(event) => {
@@ -802,7 +828,7 @@ export default function Connections({
                     disabled={
                       busy ||
                       draftTesting ||
-                      readingCertificate ||
+                      readingFile ||
                       login.pending
                     }
                   >
@@ -840,7 +866,7 @@ export default function Connections({
                       <strong title={c.name}>{c.name}</strong>
                       <span title={c.url}>
                         {connectionTypeNames[c.engine]} ·{" "}
-                        {c.url}
+                        {c.engine === "jdbc" && !c.jdbc ? "Нужно настроить заново" : c.url}
                       </span>
                       {testStatus &&
                         (testStatus.ok ? (

@@ -17,7 +17,11 @@ import { trendLine } from "./bklit/trend-line";
 import { categoryText, metricText, usePlotViewport } from "./compact-plot";
 import ChartTooltip from "./ChartTooltip";
 import { SkeletonMarks } from "../ChartSkeleton";
-import { pointAppearance } from "./point-appearance";
+import {
+  hasPointPaint,
+  overridesPaint,
+  pointAppearance,
+} from "./point-appearance";
 import { useChartPaint } from "./mark-paint";
 import { styledPathRuns } from "./styled-path";
 import { trendKpi } from "./trend-kpi";
@@ -104,7 +108,10 @@ const TrendRow = memo(function TrendRow({
   };
   const clear = () =>
     setSelection((prev) => (prev?.key === rowKey ? null : prev));
-  const customized = Boolean(item.seriesStyle || item.pointStyles);
+  const customized = useMemo(
+    () => overridesPaint(item.seriesStyle) || hasPointPaint(item),
+    [item],
+  );
   const marks = useMemo(() => {
     const data = points.map((p, i) => ({
       ...p,
@@ -150,7 +157,11 @@ const TrendRow = memo(function TrendRow({
           const single =
             !Number.isFinite(points[i - 1]?.y) &&
             !Number.isFinite(points[i + 1]?.y);
-          if (p.value === null || (!single && !item.pointStyles?.[i]))
+          if (
+            p.value === null ||
+            (!single &&
+              !overridesPaint(item.pointStyles?.[i], item.seriesStyle))
+          )
             return null;
           return (
             <circle

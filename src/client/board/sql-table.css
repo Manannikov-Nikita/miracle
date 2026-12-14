@@ -274,6 +274,10 @@
   content: attr(data-caption);
   visibility: hidden;
 }
+/* Offscreen headers retain their first measurement until they scroll back in. */
+.sql-table-column-header[data-auto-width]::before {
+  --header-lines: 1;
+}
 .sql-table-column-header:has(.sql-table-column-sort)::before {
   margin-inline-end: 24px;
 }
@@ -629,6 +633,73 @@
 }
 [data-canvas-table] .sql-table-grid-area {
   min-height: 0;
+}
+.sql-table-grid-frame {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.sql-table-insert {
+  --insert-size: calc(20 * var(--insert-unit));
+  --insert-inset: calc(12 * var(--insert-unit));
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+}
+.sql-table-insert::before {
+  content: "";
+  position: absolute;
+  background: var(--sql-table-accent);
+}
+.sql-table-insert-row::before {
+  top: var(--insert-position);
+  inset-inline: 0;
+  height: calc(2 * var(--insert-unit));
+  transform: translateY(-50%);
+}
+.sql-table-insert-column::before {
+  left: var(--insert-position);
+  inset-block: 0;
+  width: calc(2 * var(--insert-unit));
+  transform: translateX(-50%);
+}
+.sql-table-insert-column:has([aria-expanded="true"]):not(:hover)::before {
+  display: none;
+}
+.board-sql-table .sql-table-insert button.nodrag {
+  position: absolute;
+  pointer-events: auto;
+  padding: 0;
+  min-width: 0;
+  min-height: 0;
+  width: var(--insert-size);
+  height: var(--insert-size);
+  border: none;
+  border-radius: 50%;
+  color: var(--board-bg, var(--sql-table-bg));
+  background: var(--sql-table-accent);
+  box-shadow: 0 1px 4px #0003;
+  transform: translate(-50%, -50%);
+}
+.board-sql-table .sql-table-insert button.nodrag:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  background: var(--sql-table-text);
+}
+.sql-table-insert button > svg {
+  width: calc(14 * var(--insert-unit));
+  height: calc(14 * var(--insert-unit));
+  pointer-events: none;
+}
+.sql-table-insert-row button {
+  left: calc(14 * var(--insert-unit));
+  top: var(--insert-position);
+}
+.sql-table-insert-column button {
+  left: clamp(var(--insert-inset), var(--insert-position), 100% - var(--insert-inset));
+  top: max(var(--insert-inset), var(--sql-table-measured-header-height, var(--sql-table-header-height)));
 }
 /* In a card the React Flow node is the containing block, so the grid and
    the card body can keep clipping their contents below the edge buttons. */

@@ -81,12 +81,14 @@ jobs:
       - name: Installed bundled-runtime lifecycle, backup and restore
         shell: bash
         run: node tests/local-install-smoke.mjs ".local/releases/miracle-$(node -p 'JSON.parse(require("fs").readFileSync("package.json")).version')-${{ matrix.target }}.tar.gz"
-      - name: Update published 0.24.0 installation through miracle update
+      - name: Update the previous published installation through miracle update
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          previous="0.24.0"
+          version="$(node -p 'JSON.parse(require("fs").readFileSync("package.json")).version')"
+          previous="0.24.1"
+          if [[ "$version" == "$previous" ]]; then previous="0.24.0"; fi
           directory=".local/update-source/$previous"
           mkdir -p "$directory"
           base="https://github.com/Manannikov-Nikita/miracle/releases/download/v$previous"
@@ -94,7 +96,6 @@ jobs:
           curl -fL --retry 3 "$base/$asset" -o "$directory/$asset"
           curl -fL --retry 3 "$base/$asset.sha256" -o "$directory/$asset.sha256"
           curl -fL --retry 3 "$base/install.sh" -o "$directory/install.sh"
-          version="$(node -p 'JSON.parse(require("fs").readFileSync("package.json")).version')"
           node tests/upgrade-smoke.mjs ".local/releases/miracle-$version-$TARGET.tar.gz" "$directory/$asset"
       - uses: actions/upload-artifact@v7
         with:

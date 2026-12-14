@@ -1,10 +1,16 @@
 import { getNodeVisualBounds } from "../../shared/board-geometry";
 import { unionBounds } from "../../shared/board-layout";
 import {
+  DEFAULT_PRESENTATION_GRID,
   presentationInsertionOffset,
   presentationInsertionScale,
 } from "../../shared/presentation";
 import type { BoardNode, PresentationGrid } from "../../shared/types";
+
+// Slides created without a grid never had snapping enabled.
+export function slideGridSettings(grid?: PresentationGrid): PresentationGrid {
+  return grid ?? { ...DEFAULT_PRESENTATION_GRID, snap: false };
+}
 
 export function placePresentationNodes(
   nodes: BoardNode[],

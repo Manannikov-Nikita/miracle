@@ -6,6 +6,8 @@ import type {
 } from "../shared/types";
 import type { MetadataSchema } from "../shared/metadata";
 import { duckdbIdentifier } from "../shared/local-duckdb";
+import { JDBC_DEFAULT_SCHEMA } from "../shared/jdbc";
+import { jdbcIdentifier } from "./jdbc-sql";
 import { sameTrinoCatalog, trinoIdentifier } from "../shared/trino-identifiers";
 import {
   nameRelevance,
@@ -28,7 +30,7 @@ import {
 
 import {
   standardFunctionSuggestions,
-  trinoNonScalarFunction,
+  standardNonScalarFunction,
 } from "./sql-functions";
 
 import {
@@ -40,6 +42,7 @@ import {
 
 type Context = Pick<QuerySource, "database" | "catalog" | "schema"> & {
   engine?: Engine;
+  url?: string;
 };
 export interface SqlSuggestion {
   label: string;
@@ -207,10 +210,12 @@ const parts = (value: string) =>
       ? part.slice(1, -1).replace(/""/g, '"').replace(/``/g, "`")
       : part,
   );
-const tableParts = (table: SchemaTable) =>
-  [table.catalog, table.schema, table.name].filter((part): part is string =>
-    Boolean(part),
-  );
+const tableParts = (table: SchemaTable, context: Context) =>
+  context.engine === "jdbc" && table.schema === JDBC_DEFAULT_SCHEMA
+    ? [table.name]
+    : [table.catalog, table.schema, table.name].filter((part): part is string =>
+        Boolean(part),
+      );
 const matches = (actual: string[], suffix: string[]) =>
   actual.length >= suffix.length &&
   suffix.every(
@@ -220,6 +225,7 @@ const matches = (actual: string[], suffix: string[]) =>
 function quote(value: string, context: Context = {}) {
   if (context.engine === "duckdb") return duckdbIdentifier(value);
   if (context.engine === "trino") return trinoIdentifier(value);
+  if (context.engine === "jdbc") return jdbcIdentifier(value, context.url);
   return /^[\p{L}_$][\p{L}\p{N}\p{M}_$]*$/u.test(value) &&
     !reservedFor(context).has(value.toUpperCase())
     ? value
@@ -258,7 +264,7 @@ export function sqlCompletionInput(
   )
     return ordinary;
   const delimiter = token.text[0];
-  if (delimiter === "`" && engine !== "clickhouse") return ordinary;
+  if (delimiter === "`" && engine !== "clickhouse" && engine !== "jdbc") return ordinary;
   let end = ordinary.end;
   for (
     let i = offset;
@@ -299,11 +305,8 @@ function qualifierAtCursor(beforeCursor: string) {
 
 // Preserve offsets and quoted identifiers while masking literals/comments. The
 // cursor state also prevents suggestions inside an unfinished literal/comment.
-function scanSql(sql: string, backslashEscapes = false) {
-  const { tokens, clean, inCode } = tokenizeSqlContext(
-    sql,
-    backslashEscapes ? "clickhouse" : "trino",
-  );
+function scanSql(sql: string, engine?: Engine) {
+  const { tokens, clean, inCode } = tokenizeSqlContext(sql, engine);
   const chars = clean.split("");
   for (const token of tokens) {
     if (token.kind !== "string") continue;
@@ -357,7 +360,9 @@ function tablesForPath(
   context: Context,
 ) {
   if (!path.length) return [];
-  const candidates = tables.filter((table) => matches(tableParts(table), path));
+  const candidates = tables.filter((table) =>
+    matches(tableParts(table, context), path),
+  );
   if (context.engine === "trino" && context.catalog && path.length < 3)
     return candidates.filter(
       (table) =>
@@ -368,7 +373,9 @@ function tablesForPath(
     );
   const preferred = candidates.filter(
     (table) =>
-      (!context.catalog || table.catalog === context.catalog) &&
+      (context.engine === "jdbc" ||
+        !context.catalog ||
+        table.catalog === context.catalog) &&
       (!(context.schema || context.database) ||
         table.schema === (context.schema || context.database)),
   );
@@ -471,7 +478,7 @@ function projectionSuggestions(
         projection.functionNames.some((name) =>
           context.engine === "clickhouse"
             ? isClickhouseAggregateFunction(name, catalog)
-            : trinoNonScalarFunction(name, catalog),
+            : standardNonScalarFunction(name, context.engine, catalog),
         ),
     ),
   );
@@ -487,7 +494,7 @@ function projectionSuggestions(
       let changed = false;
       for (const projection of analysis.projections) {
         if (unsafe.has(projection)) continue;
-        const code = scanSql(projection.expression, true).code;
+        const code = scanSql(projection.expression, "clickhouse").code;
         if (
           [...code.matchAll(new RegExp(identifier, "gu"))].some((match) =>
             aliases.has(normalize(parts(match[0])[0])),
@@ -578,7 +585,7 @@ export function sqlSuggestions(
     quotedIdentifier?: boolean;
   } = {},
 ): SqlSuggestion[] {
-  const scanned = scanSql(beforeCursor, context.engine === "clickhouse");
+  const scanned = scanSql(beforeCursor, context.engine);
   if (!scanned.inCode) return [];
   const qualifier = qualifierAtCursor(scanned.code);
   const structure = sqlStructure(sql, context.engine);
@@ -626,7 +633,7 @@ export function sqlSuggestions(
       ? bind(aliasReference)
       : qualifier.length
         ? tables
-            .filter((table) => matches(tableParts(table), qualifier))
+            .filter((table) => matches(tableParts(table, context), qualifier))
             .map((table) => ({ table }))
         : local.flatMap(bind);
   const columnTables = bindings.map(({ table }) => table);
@@ -710,7 +717,7 @@ export function sqlSuggestions(
             label: qualify ? insertText : column.name,
             insertText,
             kind: "column",
-            detail: [tableParts(table).join("."), column.type]
+            detail: [tableParts(table, context).join("."), column.type]
               .filter(Boolean)
               .join(" · "),
             ...(expressionClause && !qualifier.length
@@ -724,7 +731,7 @@ export function sqlSuggestions(
   if (!aliasReference) {
     for (const table of tables) {
       if (!canAdd("table")) break;
-      const path = tableParts(table);
+      const path = tableParts(table, context);
       const currentCatalog =
         context.engine === "trino" &&
         sameTrinoCatalog(table.catalog, context.catalog);
@@ -757,6 +764,7 @@ export function sqlSuggestions(
     }
     const schemas = new Map<string, { insertText: string; name: string }>();
     for (const scope of options.schemas || tables) {
+      if (context.engine === "jdbc" && scope.schema === JDBC_DEFAULT_SCHEMA) continue;
       const path = [scope.catalog, scope.schema].filter(
         (part): part is string => Boolean(part),
       );
@@ -870,8 +878,10 @@ export function createSqlMetadataLoader(metadata: MetadataStore) {
       context: Context = {},
       beforeCursor = sql,
     ) {
+      // JDBC metadata belongs to the selected catalog and has no catalog prefix.
+      if (context.engine === "jdbc") context = { ...context, catalog: undefined };
       metadata.activate(connectionId, context);
-      const { code } = scanSql(beforeCursor, context.engine === "clickhouse");
+      const { code } = scanSql(beforeCursor, context.engine);
       const qualifier = qualifierAtCursor(code);
       const scopes = new Map<string, MetadataSchema>();
       const wanted = new Map<string, SchemaTable>();
@@ -879,7 +889,7 @@ export function createSqlMetadataLoader(metadata: MetadataStore) {
         scopes.set(JSON.stringify([scope.catalog, scope.schema]), scope);
       };
       const addTable = (table: SchemaTable) => {
-        wanted.set(JSON.stringify(tableParts(table)), table);
+        wanted.set(JSON.stringify(tableParts(table, context)), table);
       };
       const defaultSchema = context.schema || context.database;
       if (defaultSchema)
@@ -964,7 +974,7 @@ export function createSqlMetadataLoader(metadata: MetadataStore) {
       ))
         addTable(table);
       for (const table of metadata.getTables(connectionId))
-        if (qualifier.length && matches(tableParts(table), qualifier))
+        if (qualifier.length && matches(tableParts(table, context), qualifier))
           addTable(table);
 
       // Start exact SQL targets alongside schema discovery. Neither a long schema

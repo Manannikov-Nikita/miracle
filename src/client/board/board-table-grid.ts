@@ -134,6 +134,8 @@ export const boardTableGridOptions = {
   ...boardTableGridDimensions,
   enableCellTextSelection: true,
   animateRows: false,
+  // Applying new flex weights must not start a 200 ms slide on every drag frame.
+  suppressColumnMoveAnimation: true,
   tooltipShowDelay: 300,
   localeText: { noRowsToShow: "Нет строк", loadingOoo: "Загрузка…" },
 } satisfies GridOptions;

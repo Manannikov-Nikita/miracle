@@ -9,9 +9,8 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type RefObject,
-  type TextareaHTMLAttributes,
 } from "react";
-import { PencilSimple, Play, Plus, X } from "@phosphor-icons/react";
+import { PencilSimple, Play, Plus, TextAlignLeft, X } from "@phosphor-icons/react";
 import { EditorView } from "@codemirror/view";
 import {
   resolveSearchMatch,
@@ -23,7 +22,9 @@ import { NotebookKernelToolbar, NotebookSaveStatus } from "./NotebookKernelToolb
 import { NotebookScrollAnchor } from "./NotebookScrollAnchor";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
 import { NotebookMarkdown, type NotebookMarkdownLocation } from "./NotebookMarkdown";
+import { NotebookTextarea } from "./NotebookTextarea";
 import { PythonCellEditor } from "./PythonCellEditor";
+import { useSqlFormatPreferences, type SqlFormatPreferences } from "../sql-format-preferences";
 import type { NotebookSqlSource } from "./notebook-sql";
 import { sourceText, type NotebookWorkspace } from "./useJupyterNotebook";
 import type { JupyterCell } from "../../shared/jupyter";
@@ -48,6 +49,7 @@ export function NotebookPane({
   onRename,
   focusOnOpen = true,
   onOpenNotebook,
+  onOpenWiki,
   searchNavigation,
   onSearchHandled,
 }: {
@@ -58,6 +60,7 @@ export function NotebookPane({
   onRename?: (trigger: HTMLButtonElement) => void;
   focusOnOpen?: boolean;
   onOpenNotebook?: (path: string, append?: boolean) => void;
+  onOpenWiki?: NotebookMarkdownLocation["onOpenWiki"];
   searchNavigation?: NotebookSearchNavigation;
   onSearchHandled?: (requestId: string, missing: boolean) => void;
 }) {
@@ -137,6 +140,7 @@ export function NotebookPane({
             onHelp={openHelp}
             focusOnOpen={focusOnOpen}
             onOpenNotebook={onOpenNotebook}
+            onOpenWiki={onOpenWiki}
             searchNavigation={searchNavigation}
             onSearchHandled={onSearchHandled}
           />
@@ -172,36 +176,12 @@ interface NotebookCellsProps {
   onHelp: () => void;
   focusOnOpen: boolean;
   onOpenNotebook?: (path: string, append?: boolean) => void;
+  onOpenWiki?: NotebookMarkdownLocation["onOpenWiki"];
   searchNavigation?: NotebookSearchNavigation;
   onSearchHandled?: (requestId: string, missing: boolean) => void;
 }
 
 type ClipboardCommand = "copy" | "cut" | "pasteBefore" | "pasteAfter";
-
-function NotebookTextarea(props: TextareaHTMLAttributes<HTMLTextAreaElement>) {
-  const ref = useRef<HTMLTextAreaElement>(null);
-  useLayoutEffect(() => {
-    const field = ref.current;
-    if (!field || globalThis.CSS?.supports?.("field-sizing", "content")) return;
-    function fit() {
-      if (!field) return;
-      field.style.height = "auto";
-      field.style.height = field.scrollHeight + "px";
-    }
-    fit();
-    const parent = field.parentElement;
-    if (!parent || typeof ResizeObserver === "undefined") return;
-    let width = parent.clientWidth;
-    const observer = new ResizeObserver(() => {
-      if (width === parent.clientWidth) return;
-      width = parent.clientWidth;
-      fit();
-    });
-    observer.observe(parent);
-    return () => observer.disconnect();
-  }, [props.value]);
-  return <textarea {...props} ref={ref} />;
-}
 
 interface CellActions {
   workspace: NotebookWorkspace;
@@ -214,6 +194,7 @@ interface CellActions {
 interface CellRowProps {
   cell: JupyterCell;
   sqlSource?: NotebookSqlSource;
+  sqlFormat: SqlFormatPreferences;
   index: number;
   cellId?: string;
   isSelected: boolean;
@@ -237,8 +218,9 @@ interface CellRowProps {
 const NotebookCellRow = memo(function NotebookCellRow({
   cell, index, cellId, isSelected, editing, showMarkdown, cellWork, queued, running, agentRun,
   sourceWritable, writable, runDisabled, markdownDisabled, kernelGeneration,
-  notebookName, markdownLocation, saveFromOutput, actions, sqlSource,
+  notebookName, markdownLocation, saveFromOutput, actions, sqlSource, sqlFormat,
 }: CellRowProps) {
+  const [sqlCommand, setSqlCommand] = useState<{ run(): void } | null>(null);
   const code = cell.cell_type === "code";
   const markdown = cell.cell_type === "markdown";
   const source = sourceText(cell.source);
@@ -297,6 +279,15 @@ const NotebookCellRow = memo(function NotebookCellRow({
             </code>
             {agentRun && <span role="status">{agentRun === "running" ? "Выполняет агент" : "Запуск агента в очереди"}</span>}
             {queued && <span role="status">В очереди</span>}
+            {isSelected && sourceWritable && !sqlFormat.disabled && sqlCommand && (
+              <IconButton
+                label="Форматировать SQL в тройных кавычках (⌥⌘L / Ctrl+Alt+L)"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={sqlCommand.run}
+              >
+                <TextAlignLeft size={15} />
+              </IconButton>
+            )}
             {queued ? (
               <IconButton label={"Отменить запуск ячейки " + (index + 1)}
                 onClick={() => void actions.current.workspace.cancelQueuedCell(index)}>
@@ -341,6 +332,8 @@ const NotebookCellRow = memo(function NotebookCellRow({
         <PythonCellEditor
           value={source}
           sqlSource={sqlSource}
+          sqlFormat={sqlFormat}
+          onSqlCommandChange={setSqlCommand}
           label={"Исходный текст ячейки " + (index + 1)}
           readOnly={!sourceWritable}
           onChange={(value) => actions.current.workspace.editCell(index, value)}
@@ -359,14 +352,11 @@ const NotebookCellRow = memo(function NotebookCellRow({
         />
       ) : (
         <NotebookTextarea
-          aria-label={"Исходный текст ячейки " + (index + 1)}
-          spellCheck={false}
+          label={"Исходный текст ячейки " + (index + 1)}
+          location={markdown && markdownLocation.onOpenWiki ? markdownLocation : undefined}
           readOnly={!sourceWritable}
-          rows={2}
           value={source}
-          onChange={(event) =>
-            actions.current.workspace.editCell(index, event.target.value)
-          }
+          onEdit={value => actions.current.workspace.editCell(index, value)}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing || event.defaultPrevented)
               return;
@@ -409,10 +399,12 @@ function NotebookCells({
   onHelp,
   focusOnOpen,
   onOpenNotebook,
+  onOpenWiki,
   searchNavigation,
   onSearchHandled,
 }: NotebookCellsProps) {
   const notebook = workspace.document!;
+  const { settings: sqlFormat } = useSqlFormatPreferences(sqlSource?.connection.engine ?? "clickhouse");
   const cells = notebook.content.cells;
   const cellIds = useMemo(() => {
     const seen = new Set<string>(), repeated = new Set<string>();
@@ -457,11 +449,18 @@ function NotebookCells({
     [],
   );
   const connectionId = workspace.connection!.id;
+  const wikiHandler = useRef(onOpenWiki);
+  wikiHandler.current = onOpenWiki;
+  const openWiki = useCallback((target: string, append?: boolean) => {
+    wikiHandler.current?.(target, append);
+  }, []);
+  const wikiEnabled = !!onOpenWiki;
   const markdownLocation = useMemo(() => ({
     path: notebook.path,
     connectionId,
     onOpen: openLinkedNotebook,
-  }), [notebook.path, connectionId, openLinkedNotebook]);
+    onOpenWiki: wikiEnabled ? openWiki : undefined,
+  }), [notebook.path, connectionId, openLinkedNotebook, wikiEnabled, openWiki]);
   const writable =
     !workspace.busy && !workspace.agentWork && notebook.writable !== false;
 
@@ -876,6 +875,7 @@ function NotebookCells({
             key={keys[index]}
             cell={cell}
             sqlSource={sqlSource}
+            sqlFormat={sqlFormat}
             index={index}
             cellId={cellIds[index]}
             isSelected={isSelected}

@@ -4,6 +4,7 @@ import { act, createElement, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { URI } from "monaco-editor/base/common/uri.js";
+import { Selection } from "monaco-editor/editor/common/core/selection.js";
 import ProjectTextEditor from "../src/client/components/ProjectTextEditor";
 import { findSearchMatch } from "../src/shared/workspace-search";
 
@@ -13,6 +14,7 @@ const harness = vi.hoisted(() => ({
   focus: vi.fn(),
   addAction: vi.fn(),
   disposeAction: vi.fn(),
+  editorOverrides: vi.fn(),
   modelPaths: [] as string[],
 }));
 
@@ -21,12 +23,15 @@ const harness = vi.hoisted(() => ({
 vi.mock("monaco-editor/editor/editor.api.js", async () => {
   const { URI } = await import("monaco-editor/base/common/uri.js");
   const { Range } = await import("monaco-editor/editor/common/core/range.js");
+  const { Selection } = await import("monaco-editor/editor/common/core/selection.js");
   return {
     Uri: URI,
     Range,
+    Selection,
+    SelectionDirection: { LTR: 0, RTL: 1 },
     editor: { setModelLanguage() {} },
-    KeyMod: { CtrlCmd: 1 },
-    KeyCode: { KeyS: 2 },
+    KeyMod: { CtrlCmd: 1, Alt: 4 },
+    KeyCode: { KeyS: 2, KeyL: 8 },
   };
 });
 vi.mock("@monaco-editor/react", async () => {
@@ -67,6 +72,7 @@ vi.mock("@monaco-editor/react", async () => {
           getPosition: () => ({ lineNumber: 1, column: 1 }),
           onDidChangeCursorPosition: () => ({ dispose() {} }),
           onDidChangeModel: () => ({ dispose() {} }),
+          ...harness.editorOverrides(),
         });
         return () => disposed?.();
       }, []);
@@ -134,6 +140,63 @@ afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
   vi.unstubAllGlobals();
+});
+
+it("formats SQL as one Monaco edit in a Python draft and cancels a stale selection", async () => {
+  const content = 'rows = db.sql("""select id from sales""")  # keep';
+  const modelPath = "miracle-query://qa/report.py";
+  let value = content;
+  const model = {
+    uri: URI.parse(modelPath),
+    getValue: () => value,
+    getVersionId: () => 1,
+    getOffsetAt: ({ column }: { column: number }) => column - 1,
+    getPositionAt: (offset: number) => {
+      const lines = value.slice(0, offset).split("\n");
+      return { lineNumber: lines.length, column: lines.at(-1)!.length + 1 };
+    },
+  };
+  const column = content.indexOf("sales") + 1;
+  let selection = new Selection(1, column, 1, column);
+  const pushUndoStop = vi.fn();
+  const executeEdits = vi.fn((_id, [edit], after) => {
+    value = value.slice(0, edit.range.startColumn - 1) + edit.text +
+      value.slice(edit.range.endColumn - 1);
+    [selection] = after();
+    return true;
+  });
+  harness.editorOverrides.mockReturnValueOnce({
+    getModel: () => model,
+    getSelection: () => selection,
+    getSelections: () => [selection],
+    executeEdits,
+    pushUndoStop,
+    revealPositionInCenterIfOutsideViewport: vi.fn(),
+  });
+  const props: ComponentProps<typeof ProjectTextEditor> = {
+    workspaceId: "qa", modelPath,
+    file: { id: "draft", path: "report.py", name: "report.py", content,
+      savedContent: content, revision: "v1", size: content.length, updatedAt: "now" },
+    saving: false, onChange: vi.fn(), onSave: vi.fn(),
+    sqlFormatting: { engine: "duckdb", onNotify: vi.fn() },
+  };
+  await act(async () => root.render(createElement(ProjectTextEditor, props)));
+  const [action] = harness.addAction.mock.calls.find(([a]) => a.id === "miracle.formatPythonSql")!;
+  expect(action.keybindings).toEqual([1 | 4 | 8]);
+  const stale = action.run();
+  selection = new Selection(1, column + 1, 1, column + 1);
+  await stale;
+  expect(executeEdits).not.toHaveBeenCalled();
+  await action.run();
+  expect(executeEdits).toHaveBeenCalledOnce();
+  expect(pushUndoStop).toHaveBeenCalledTimes(2);
+  expect(value).toBe('rows = db.sql("""SELECT id\nFROM sales""")  # keep');
+  expect(selection.positionLineNumber).toBe(2);
+  expect(props.sqlFormatting!.onNotify).not.toHaveBeenCalled();
+  expect(props.onSave).not.toHaveBeenCalled();
+  await act(async () => root.render(createElement(ProjectTextEditor, { ...props, readOnly: true })));
+  expect(container.querySelector<HTMLButtonElement>('[aria-label^="Форматировать SQL"]')?.disabled).toBe(true);
+  expect(harness.disposeAction).toHaveBeenCalled();
 });
 
 it("selects a linked line in the open draft and reports a line that no longer exists", async () => {

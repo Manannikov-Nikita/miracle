@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import Connections from "../src/client/components/Connections";
+import type { NotebookWorkspace } from "../src/client/jupyter/useJupyterNotebook";
 import {
   certificatePresent,
   clickhouseFormError,
@@ -240,20 +241,151 @@ describe("connection form", () => {
   });
   it("shows the fixed engine while editing and only offers engine choices for a new connection", async () => {
     expect(document.querySelector(".engine-picker")).toBeNull();
+    expect(document.querySelector(".connection-create-dialog")).toBeNull();
     expect(document.querySelector(".connection-engine")?.textContent).toContain(
       "ClickHouse",
     );
     await act(async () => button("Назад").click());
+    expect(document.querySelector(".engine-picker")).toBeNull();
+    expect(document.querySelector(".connection-create-dialog")).toBeNull();
     expect(
       document.querySelector('[aria-label="Проверить Warehouse"]'),
     ).not.toBeNull();
     await act(async () => button("Новое подключение").click());
     const choices = [...document.querySelectorAll(".engine-option")];
-    expect(choices).toHaveLength(2);
+    expect(choices.map((choice) => choice.textContent?.trim())).toEqual([
+      "ClickHouse", "Trino", "JDBC",
+    ]);
     expect(choices[0].getAttribute("aria-pressed")).toBe("true");
     await act(async () => (choices[1] as HTMLButtonElement).click());
     expect(choices[1].getAttribute("aria-pressed")).toBe("true");
     expect(choices[0].getAttribute("aria-pressed")).toBe("false");
+  });
+  it("keeps the creation dialog and sidebar while switching between SQL and Jupyter forms", async () => {
+    await act(async () => root.render(createElement(Connections, {
+      open: true, onClose: vi.fn(), connections: [saved],
+      jupyter: {} as NotebookWorkspace,
+      onChanged: vi.fn(), onNotify: vi.fn(),
+    })));
+    await act(async () => button("Назад").click());
+    await act(async () => button("Новое подключение").click());
+    const dialog = document.querySelector(".connection-create-dialog")!;
+    const picker = dialog.querySelector('[role="group"][aria-label="Тип подключения"]')!;
+    const heading = dialog.querySelector(".modal-title")!;
+    for (const [engine, field] of [
+      ["Trino", "Вход через браузер"],
+      ["JDBC", "Класс драйвера"],
+      ["Jupyter", "URL сервера Jupyter"],
+      ["ClickHouse", "База данных"],
+    ]) {
+      const option = button(engine);
+      await act(async () => option.click());
+      expect(document.querySelector(".connection-create-dialog")).toBe(dialog);
+      expect(dialog.querySelector(".modal-title")).toBe(heading);
+      expect(heading.textContent).toBe("Новое подключение");
+      expect([...picker.querySelectorAll('[aria-pressed="true"]')]).toEqual([option]);
+      const forms = dialog.querySelectorAll("form.connection-form");
+      expect(forms).toHaveLength(1);
+      expect(forms[0].textContent).toContain(field);
+      const actions = forms[0].querySelector(".connection-form-actions")!;
+      expect(actions.contains(button("Назад"))).toBe(true);
+      expect(actions.contains(button("Сохранить"))).toBe(true);
+      expect(actions.textContent?.includes("Проверить")).toBe(engine !== "Jupyter");
+    }
+  });
+  async function newJdbc() {
+    await act(async () => button("Назад").click());
+    await act(async () => button("Новое подключение").click());
+    await act(async () => button("JDBC").click());
+    await input('input[placeholder^="Например, Analytics"]', "Reports");
+    await input('[aria-label="JDBC URL"]', "jdbc:postgresql://localhost/reports");
+  }
+  async function uploadJars(...files: File[]) {
+    const picker = document.querySelector<HTMLInputElement>('input[accept=".jar"]')!;
+    expect(picker.multiple).toBe(true);
+    await act(async () => {
+      Object.defineProperty(picker, "files", { configurable: true, value: files });
+      picker.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  }
+  it("uses the uploaded JDBC driver and dependencies for both testing and saving", async () => {
+    await newJdbc();
+    expect(document.querySelector('input[type="url"]')).toBeNull();
+    await act(async () => button("Проверить").click());
+    expect(document.body.textContent).toContain("Выберите JAR-файл");
+    await uploadJars(new File(["wrong"], "driver.txt"));
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const jars = [
+      { name: "driver.jar", sha256: "a".repeat(64) },
+      { name: "dependency.jar", sha256: "b".repeat(64) },
+    ];
+    const files = jars.map(({ name, sha256 }) => {
+      fetchMock.mockResolvedValueOnce(Response.json({ sha256 }));
+      return new File(["jar bytes"], name);
+    });
+    await uploadJars(...files);
+    for (const [index, file] of files.entries()) {
+      const [path, options] = fetchMock.mock.calls[index];
+      expect(path).toBe("/api/jdbc/drivers");
+      expect(options.body).toBe(file);
+      expect(options.headers.get("Content-Type")).toBe("application/octet-stream");
+    }
+    await act(async () => button("Проверить").click());
+    expect(body().jdbc).toEqual({ jars });
+    expect(body().username).toBe("");
+    await input('input[type="password"]', "private");
+    await input('[aria-label="Класс драйвера"]', "org.postgresql.Driver");
+    expect(document.querySelector<HTMLInputElement>('input[type="password"]')!.value).toBe("");
+    await click('[aria-label="Убрать dependency.jar"]');
+    await act(async () => button("Сохранить").click());
+    expect(fetchMock.mock.calls.at(-1)![0]).toBe("/api/connections");
+    expect(body()).toMatchObject({
+      engine: "jdbc",
+      url: "jdbc:postgresql://localhost/reports",
+      jdbc: { jars: [jars[0]], driverClass: "org.postgresql.Driver" },
+    });
+    expect(body()).not.toHaveProperty("password");
+  });
+  it("requires a fresh password choice after changing a saved JDBC driver", async () => {
+    await act(async () => button("Назад").click());
+    const connection: Connection = {
+      id: "pg", name: "Postgres", engine: "jdbc", hasPassword: true,
+      url: "jdbc:postgresql://localhost/db", username: "reader",
+      jdbc: { jars: [{ name: "pg.jar", sha256: "a".repeat(64) }] },
+    };
+    await act(async () => root.render(createElement(Connections, {
+      open: true, onClose: vi.fn(), connections: [connection],
+      onChanged: vi.fn(), onNotify: vi.fn(),
+    })));
+    await click('[aria-label="Настроить Postgres"]');
+    expect(document.body.textContent).toContain("pg.jar");
+    await act(async () => button("Проверить").click());
+    expect(body().jdbc).toEqual(connection.jdbc);
+    expect(body()).not.toHaveProperty("password");
+    await input('[aria-label="Класс драйвера"]', "org.postgresql.Driver");
+    await act(async () => button("Проверить").click());
+    await act(async () => button("Сохранить").click());
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await click('input[name="withoutPassword"]');
+    await act(async () => button("Сохранить").click());
+    expect(fetchMock.mock.calls.at(-1)![0]).toBe("/api/connections/pg");
+    expect(body().password).toBe("");
+  });
+  it("discards a late JDBC upload after leaving the form", async () => {
+    await newJdbc();
+    let finish!: (response: Response) => void;
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => {
+      finish = resolve;
+    }));
+    await uploadJars(new File(["jar"], "late.jar"));
+    expect(button("Проверить").disabled).toBe(true);
+    expect(button("Сохранить").disabled).toBe(true);
+    await act(async () => button("Назад").click());
+    await click('[aria-label="Настроить Warehouse"]');
+    await act(async () => finish(Response.json({ sha256: "c".repeat(64) })));
+    await act(async () => button("Проверить").click());
+    expect(body()).not.toHaveProperty("jdbc");
   });
   it("locks the tested draft and back navigation until its request completes", async () => {
     let finish!: (response: Response) => void;

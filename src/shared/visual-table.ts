@@ -21,6 +21,8 @@ export interface VisualTableColumn {
 export interface VisualTableRow {
   id: string;
   values: Record<string, VisualTableScalar>;
+  /** Place a saved manual row before this zero-based SQL row. Omit to append. */
+  beforeSourceIndex?: number;
   /** Preview only. The saved row schema intentionally excludes this value. */
   formulaValue?: VisualTableScalar;
 }
@@ -224,7 +226,18 @@ export const visualTableSpecSchema: z.ZodType<VisualTableSpec> = z
       .min(1)
       .max(VISUAL_TABLE_LIMITS.columns),
     rows: z
-      .array(z.object({ id, values: z.record(id, scalar) }).strict())
+      .array(
+        z.strictObject({
+          id,
+          values: z.record(id, scalar),
+          beforeSourceIndex: z
+            .number()
+            .int()
+            .nonnegative()
+            .lt(VISUAL_TABLE_LIMITS.sourceRows)
+            .optional(),
+        }),
+      )
       .max(VISUAL_TABLE_LIMITS.manualRows)
       .optional(),
     edits: z
@@ -299,12 +312,15 @@ export const visualTableSpecSchema: z.ZodType<VisualTableSpec> = z
       fail(
         "Идентификатор добавленной строки не должен совпадать с пространством строк снимка SQL.",
       );
-    for (const row of table.rows ?? [])
+    for (const row of table.rows ?? []) {
+      if (row.beforeSourceIndex !== undefined && !table.sourceResultSetId)
+        fail("Позицию относительно снимка можно указать только в таблице SQL.");
       for (const [columnId, value] of Object.entries(row.values)) {
         const column = columns.get(columnId);
         if (!column || !accepts(column, value))
           fail("Неверный столбец или тип значения в строке.");
       }
+    }
     const edits = new Set<string>();
     for (const edit of table.edits) {
       const column = columns.get(edit.columnId),
@@ -440,6 +456,73 @@ export function createResultVisualTable(result: ResultSet): VisualTableSpec {
     edits: [],
   });
 }
+
+/** Stable sort preserves the authored order of rows sharing a gap. */
+export function orderedManualRows(table: VisualTableSpec) {
+  const rows = [...(table.rows ?? [])];
+  if (table.sourceResultSetId)
+    rows.sort(
+      (a, b) =>
+        (a.beforeSourceIndex ?? VISUAL_TABLE_LIMITS.sourceRows) -
+        (b.beforeSourceIndex ?? VISUAL_TABLE_LIMITS.sourceRows),
+    );
+  return rows;
+}
+
+/** Both the input count and the returned index refer to the unfiltered,
+ * unsorted table, including manual rows. Snapshot rows keep their original IDs. */
+export function insertVisualTableRow(
+  table: VisualTableSpec,
+  id: string,
+  sourceRowCount: number,
+  anchor?: { rowId: string; side: "before" | "after" },
+): { table: VisualTableSpec; index: number } {
+  const rows = orderedManualRows(table);
+  const snapshotCount = sourceRowCount - rows.length;
+  if (
+    !Number.isSafeInteger(snapshotCount) ||
+    snapshotCount < 0 ||
+    snapshotCount > VISUAL_TABLE_LIMITS.sourceRows ||
+    (!table.sourceResultSetId && snapshotCount !== 0) ||
+    rows.some(
+      ({ beforeSourceIndex }) =>
+        beforeSourceIndex !== undefined && beforeSourceIndex >= snapshotCount,
+    )
+  )
+    throw new Error("Обновите таблицу перед вставкой строки.");
+
+  let gap = snapshotCount;
+  let position = rows.length;
+  if (anchor) {
+    const after = anchor.side === "after";
+    if (isSnapshotRow(table, anchor.rowId)) {
+      const sourceIndex = Number(
+        anchor.rowId.slice(table.sourceResultSetId!.length + 1),
+      );
+      if (sourceIndex >= snapshotCount) throw new Error("Строка не найдена.");
+      gap = sourceIndex + Number(after);
+      // Insert against the chosen SQL neighbour, even if its gap is occupied.
+      position = 0;
+      while ((rows[position]?.beforeSourceIndex ?? snapshotCount) <= sourceIndex)
+        position++;
+    } else {
+      const index = rows.findIndex((row) => row.id === anchor.rowId);
+      if (index < 0) throw new Error("Строка не найдена.");
+      gap = rows[index].beforeSourceIndex ?? snapshotCount;
+      position = index + Number(after);
+    }
+  }
+  rows.splice(position, 0, {
+    id,
+    values: {},
+    ...(gap < snapshotCount && { beforeSourceIndex: gap }),
+  });
+  return {
+    table: visualTableSpecSchema.parse({ ...table, rows }),
+    index: gap + position,
+  };
+}
+
 /** Rebind saved expressions together, so even a swap of two names is atomic.
  * The interactive editor offers the original names while editing a draft.
  * Expressions added programmatically are written for the resulting schema. */

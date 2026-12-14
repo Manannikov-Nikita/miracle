@@ -21,6 +21,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   basename,
   dirname,
+  extname,
   isAbsolute,
   join,
   relative,
@@ -144,15 +145,18 @@ export function validateProjectFiles(
   });
 }
 
+const byFileName = new Intl.Collator("en", { numeric: true });
+
 export async function searchProjectFiles(
   context: FileContext,
   query: string,
-  limits: { maxEntries?: number } = {},
-): Promise<{ files: string[]; truncated: boolean }> {
+  limits: { maxEntries?: number; explorer?: boolean } = {},
+): Promise<{ files: string[]; folders?: string[]; truncated: boolean }> {
   const { root, allowed } = scope(context);
   const needle = query.normalize("NFC").toLocaleLowerCase();
   const queue = [{ path: root, relative: "", depth: 0 }];
   const files: string[] = [];
+  const folders: string[] = [];
   const maxEntries = limits.maxEntries ?? 10000;
   let visited = 0,
     truncated = false;
@@ -197,7 +201,21 @@ export async function searchProjectFiles(
         const path = join(directory.path, entry.name);
         if (!allowed(path)) continue;
         if (entry.isDirectory()) {
-          if (excludedDirectories.has(entry.name)) continue;
+          if (excludedDirectories.has(entry.name.toLowerCase()) ||
+              entry.name.toLowerCase() === ".codegraph") continue;
+          if (limits.explorer && needle && rel.normalize("NFC").toLocaleLowerCase().includes(needle)) {
+            try {
+              explorerPath(context, rel, true);
+            } catch {
+              continue;
+            }
+            folders.push(rel);
+            folders.sort(compare);
+            if (folders.length > 40) {
+              folders.pop();
+              truncated = true;
+            }
+          }
           if (directory.depth >= 64) {
             truncated = true;
             continue;
@@ -207,7 +225,8 @@ export async function searchProjectFiles(
           if (!rel.normalize("NFC").toLocaleLowerCase().includes(needle))
             continue;
           try {
-            validateProjectFiles(context, [rel]);
+            if (limits.explorer) explorerPath(context, rel);
+            else validateProjectFiles(context, [rel]);
           } catch {
             continue;
           }
@@ -223,7 +242,7 @@ export async function searchProjectFiles(
       truncated = true;
     }
   }
-  return { files, truncated };
+  return { files, truncated, ...(folders.length ? { folders } : {}) };
 }
 
 function fileError(error: unknown): never {
@@ -441,6 +460,7 @@ export async function listProjectTree(
         Number(b.kind === "directory" && b.path === pinned) -
           Number(a.kind === "directory" && a.path === pinned) ||
         Number(b.kind === "directory") - Number(a.kind === "directory") ||
+        byFileName.compare(a.name, b.name) ||
         (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
     );
     return result;
@@ -985,6 +1005,9 @@ export function deleteProjectEntry(
   try {
     const { path } = input;
     const { info } = inspectMutationEntry(context, path);
+    // Never turn a confirmed single-file deletion into a recursive one.
+    const kind = info.isDirectory() ? "directory" : "file";
+    if (input.expectedKind && input.expectedKind !== kind) throw entryChanged();
     beforeWrite?.(path, info.isDirectory());
     const entries = inspectMutationTree(context, path, info);
     // Remove only preflighted entries, children first. A late addition makes
@@ -996,6 +1019,64 @@ export function deleteProjectEntry(
       else unlinkSync(current.absolute);
     }
     return { path };
+  } catch (error) {
+    return mutationFileError(error);
+  }
+}
+
+/** Create exclusively. Only remove our own partial file if writing fails. */
+function writeNewFile(absolute: string, content: string, mode = 0o666) {
+  const fd = openSync(
+    absolute,
+    constants.O_WRONLY |
+      constants.O_CREAT |
+      constants.O_EXCL |
+      constants.O_NOFOLLOW,
+    mode,
+  );
+  try {
+    if (content) writeFileSync(fd, content);
+    fsyncSync(fd);
+  } catch (error) {
+    try {
+      if (sameEntry(lstatSync(absolute), fstatSync(fd))) unlinkSync(absolute);
+    } catch {}
+    throw error;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function copyProjectFile(
+  context: FileContext,
+  input: CreateProjectFile & { path: string },
+  beforeWrite?: (source: ProjectTextFile, destination: string) => void,
+): { path: string; name: string } {
+  try {
+    const sourcePath = projectFileWorkPath(context, input.path);
+    const { path, absolute } = createEntryPath(context, input);
+    if (projectDocumentFileKind(sourcePath) || projectDocumentFileKind(path))
+      throw problem(
+        400,
+        "Доски и презентации нельзя копировать как текстовые файлы",
+        "INVALID_PROJECT_DOCUMENT",
+      );
+    if (extname(sourcePath).toLowerCase() !== extname(path).toLowerCase())
+      throw problem(
+        400,
+        "Сохраните расширение исходного файла",
+        "INVALID_FILE_NAME",
+      );
+    if (lstatSync(absolute, { throwIfNoEntry: false })) throw alreadyExists();
+    const parent = lstatSync(dirname(absolute));
+    const source = readProjectFile(context, sourcePath);
+    beforeWrite?.(source, path);
+    const directory = explorerPath(context, input.directory, true);
+    if (!sameEntry(parent, lstatSync(directory)))
+      throw entryChanged();
+    // The copy has its own identity and cannot grant others access to private text.
+    writeNewFile(absolute, source.content, 0o600);
+    return { path, name: input.name };
   } catch (error) {
     return mutationFileError(error);
   }
@@ -1013,26 +1094,16 @@ export function createProjectFile(
     beforeWrite?.(path);
     const kind = projectDocumentFileKind(path);
     const grid = kind === "presentation" ? defaultPresentationGrid?.() : undefined;
-    // Exclusive creation keeps an existing file, directory or link untouched.
-    const fd = openSync(
+    const document =
+      kind === "presentation"
+        ? emptyPresentationDocument(grid)
+        : kind === "board"
+          ? { schemaVersion: 1, nodes: [], edges: [] }
+          : null;
+    writeNewFile(
       absolute,
-      constants.O_WRONLY |
-        constants.O_CREAT |
-        constants.O_EXCL |
-        constants.O_NOFOLLOW,
-      0o666,
+      document ? JSON.stringify(document, null, 2) + "\n" : "",
     );
-    try {
-      if (kind) {
-        const document = kind === "presentation"
-          ? emptyPresentationDocument(grid)
-          : { schemaVersion: 1, nodes: [], edges: [] };
-        writeFileSync(fd, JSON.stringify(document, null, 2) + "\n");
-      }
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
     return readProjectFile(context, path, bind);
   } catch (error) {
     return mutationFileError(error);

@@ -5,6 +5,7 @@ type ConnectionType = Engine | "jupyter";
 export const connectionTypeNames: Record<ConnectionType, string> = {
   clickhouse: "ClickHouse",
   trino: "Trino",
+  jdbc: "JDBC",
   duckdb: "DuckDB",
   jupyter: "Jupyter",
 };

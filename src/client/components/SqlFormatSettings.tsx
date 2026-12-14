@@ -1,5 +1,9 @@
-import { ArrowCounterClockwise } from "@phosphor-icons/react";
-import { useId, useMemo, useState } from "react";
+import {
+  ArrowCounterClockwise,
+  MagnifyingGlass,
+  X,
+} from "@phosphor-icons/react";
+import { useId, useMemo, useRef, useState } from "react";
 import type { Engine } from "../../shared/types";
 import AgentSqlPreview from "../agents/AgentSqlPreview";
 import { formatSql } from "../sql-files";
@@ -15,37 +19,54 @@ import {
 import { Select } from "./Select";
 import "./sql-format-settings.css";
 
-const example = `with sales_data as (
-  select region, price * qty + tax as amount FROM sales
-  where day = {{date}} and qty > 0
-)
-select region as area, sum(amount) as total from sales_data GROUP BY region;
-SELECT ROUND(12.345, 2);`;
+import {
+  formatFields,
+  formatSections,
+  type FormatSection,
+} from "./sql-format-fields";
 
 const scopes = [
   { engine: undefined, label: "Общие" },
   { engine: "clickhouse", label: "ClickHouse" },
   { engine: "trino", label: "Trino" },
   { engine: "duckdb", label: "DuckDB" },
+  { engine: "jdbc", label: "JDBC" },
 ] as const;
 
-const labels: Record<FormatKey, string> = {
-  indent: "Отступ",
-  keywordCase: "Ключевые слова",
-  functionCase: "Регистр функций",
-  maxLineLength: "Длина строки",
-  cteParentheses: "Открывающая скобка CTE",
-  cteBody: "Текст после скобки CTE",
-  logicalOperatorNewline: "Положение AND и OR",
-  linesBetweenQueries: "Между запросами",
-  alignAliases: "Выравнивать AS в SELECT",
-};
+const fixedCase = new Set<FormatKey>([
+  "functionCase",
+  "identifierCase",
+  "dataTypeCase",
+]);
+
+function searchGroups(text: string) {
+  const terms = text.trim().toLowerCase().split(/\s+/);
+  const seen = new Set<FormatKey>();
+  return formatSections.flatMap((section) =>
+    section.groups.flatMap(([title, keys]) => {
+      const matches = keys.filter((key) => {
+        if (seen.has(key)) return false;
+        const label = [title, section.label, formatFields[key][0]]
+          .join(" ")
+          .toLowerCase();
+        if (!terms.every((term) => label.includes(term))) return false;
+        seen.add(key);
+        return true;
+      });
+      return matches.length
+        ? [{ title: title || section.label, keys: matches, section }]
+        : [];
+    }),
+  );
+}
 
 function LineWidth({
+  disabled,
   id,
   value,
   onChange,
 }: {
+  disabled: boolean;
   id: string;
   value: number;
   onChange: (value: number) => void;
@@ -56,6 +77,7 @@ function LineWidth({
       <input
         id={id}
         type="number"
+        disabled={disabled}
         placeholder="Авто"
         min={MIN_SQL_WIDTH}
         max={MAX_SQL_WIDTH}
@@ -83,10 +105,34 @@ export default function SqlFormatSettings() {
   const [engine, setEngine] = useState<Engine>();
   const { settings, overrides } = useSqlFormatPreferences(engine);
   const [failed, setFailed] = useState(false);
-  const preview = useMemo(
-    () => formatSql(example, engine ?? "trino", settings),
-    [engine, settings],
-  );
+  const [sectionLabel, setSectionLabel] = useState(formatSections[0].label);
+  const section =
+    formatSections.find((item) => item.label === sectionLabel) ??
+    formatSections[0];
+  const [search, setSearch] = useState("");
+  const searchInput = useRef<HTMLInputElement>(null);
+  const [activeField, setActiveField] = useState<FormatKey>();
+  const filtering = search.trim().length > 0;
+  const groups = filtering
+    ? searchGroups(search)
+    : section.groups.map(([title, keys]) => ({ title, keys, section }));
+  const current =
+    (activeField &&
+      groups.find((g) => g.keys.includes(activeField))?.section) ||
+    groups[0]?.section ||
+    section;
+  const preview = useMemo(() => {
+    try {
+      return formatSql(current.example, engine ?? "trino", settings);
+    } catch {
+      return null;
+    }
+  }, [engine, settings, current]);
+  function showSection(next: FormatSection) {
+    setSectionLabel(next.label);
+    setSearch("");
+    setActiveField(undefined);
+  }
   const save = (changes: Partial<SqlFormatPreferences> | null) =>
     setFailed(!saveSqlFormatPreferences(engine, changes));
   const isDefault = engine
@@ -102,7 +148,7 @@ export default function SqlFormatSettings() {
         type="button"
         className="sql-format-inherit"
         title="Вернуть общее значение"
-        aria-label={"Вернуть общее значение: " + labels[key]}
+        aria-label={"Вернуть общее значение: " + formatFields[key][0]}
         onClick={() => save({ [key]: undefined })}
       >
         <ArrowCounterClockwise size={13} aria-hidden />
@@ -111,35 +157,68 @@ export default function SqlFormatSettings() {
     );
   }
 
-  function fieldLabel(key: FormatKey) {
+  function field(key: FormatKey) {
+    const [label, choices] = formatFields[key];
+    const value = settings[key];
+    const fixed = engine === "clickhouse" && fixedCase.has(key);
+    const disabled =
+      fixed ||
+      (settings.disabled && key !== "disabled") ||
+      (key === "caseIndentWhen" && !settings.caseWrapWhen) ||
+      (key === "caseAlignThen" &&
+        (!settings.caseWrapWhen || settings.caseWrapThen)) ||
+      (key === "caseAlignElse" &&
+        !settings.caseAlignThen &&
+        !settings.caseWrapThen);
+    const onFocus = () => {
+      if (filtering) setActiveField(key);
+    };
+    if (typeof value === "boolean")
+      return (
+        <div key={key} className="sql-format-label" onFocus={onFocus}>
+          <label className="sql-format-align">
+            <input
+              type="checkbox"
+              checked={value}
+              disabled={disabled}
+              onChange={(event) => save({ [key]: event.target.checked })}
+            />
+            {label}
+          </label>
+          {resetField(key)}
+        </div>
+      );
     return (
-      <div className="sql-format-label">
-        <label htmlFor={id + key}>{labels[key]}</label>
-        {resetField(key)}
-      </div>
-    );
-  }
-
-  function choice<
-    K extends Exclude<FormatKey, "alignAliases" | "maxLineLength">,
-  >(key: K, options: [SqlFormatPreferences[K], string][]) {
-    const fixed = engine === "clickhouse" && key === "functionCase";
-    return (
-      <div className="sql-format-choice">
-        {fieldLabel(key)}
-        <Select
-          id={id + key}
-          disabled={fixed}
-          value={fixed ? "preserve" : String(settings[key])}
-          options={options.map(([value, label]) => ({
-            value: String(value),
-            label,
-          }))}
-          onValueChange={(next) => {
-            const option = options.find(([value]) => String(value) === next);
-            if (option) save({ [key]: option[0] });
-          }}
-        />
+      <div className="sql-format-choice" key={key} onFocus={onFocus}>
+        <div className="sql-format-label">
+          <label htmlFor={id + key}>{label}</label>
+          {resetField(key)}
+        </div>
+        {key === "maxLineLength" ? (
+          <LineWidth
+            key={engine ?? "general"}
+            id={id + key}
+            disabled={disabled}
+            value={settings.maxLineLength}
+            onChange={(maxLineLength) => save({ maxLineLength })}
+          />
+        ) : (
+          choices && (
+            <Select
+              id={id + key}
+              disabled={disabled}
+              value={fixed ? "preserve" : String(value)}
+              options={choices.map(([v, label]) => ({
+                value: String(v),
+                label,
+              }))}
+              onValueChange={(next) => {
+                const found = choices.find(([v]) => String(v) === next);
+                if (found) save({ [key]: found[0] });
+              }}
+            />
+          )
+        )}
       </div>
     );
   }
@@ -190,76 +269,105 @@ export default function SqlFormatSettings() {
           Не удалось сохранить настройки форматирования в браузере.
         </p>
       )}
+      <div
+        role="group"
+        aria-label="Правила форматирования"
+        className="sql-format-sections"
+      >
+        {formatSections.map((item) => (
+          <button
+            type="button"
+            key={item.label}
+            aria-pressed={!filtering && item === section}
+            onClick={() => showSection(item)}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
       <div className="sql-format-layout">
-        <div className="sql-format-controls">
-          {choice("indent", [
-            [2, "2 пробела"],
-            [4, "4 пробела"],
-            [8, "8 пробелов"],
-            ["tab", "Табуляция"],
-          ])}
-          {choice("keywordCase", [
-            ["upper", "SELECT, FROM"],
-            ["lower", "select, from"],
-            ["preserve", "Как в запросе"],
-          ])}
-          {choice("functionCase", [
-            ["upper", "SUM(), COUNT()"],
-            ["lower", "sum(), count()"],
-            ["preserve", "Как в запросе"],
-          ])}
-          <div className="sql-format-choice">
-            {fieldLabel("maxLineLength")}
-            <LineWidth
-              key={engine ?? "general"}
-              id={id + "maxLineLength"}
-              value={settings.maxLineLength}
-              onChange={(maxLineLength) => save({ maxLineLength })}
-            />
-          </div>
-          {choice("cteParentheses", [
-            ["sameLine", "После AS"],
-            ["newLine", "С новой строки"],
-          ])}
-          {choice("cteBody", [
-            ["fit", "В той же строке, если помещается"],
-            ["newLine", "Всегда с новой строки"],
-          ])}
-          {choice("logicalOperatorNewline", [
-            ["before", "В начале строки"],
-            ["after", "В конце строки"],
-          ])}
-          {choice("linesBetweenQueries", [
-            [0, "Без пустых строк"],
-            [1, "1 пустая строка"],
-            [2, "2 пустые строки"],
-            [3, "3 пустые строки"],
-          ])}
-          <div className="sql-format-label">
-            <label className="sql-format-align">
-              <input
-                type="checkbox"
-                checked={settings.alignAliases}
-                onChange={(event) =>
-                  save({ alignAliases: event.target.checked })
+        <div className="sql-format-sidebar">
+          <div className="sql-format-filter">
+            <MagnifyingGlass size={15} aria-hidden />
+            <input
+              ref={searchInput}
+              data-escape-scope={search ? true : undefined}
+              aria-label="Поиск правил форматирования"
+              placeholder="Найти настройку"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setActiveField(undefined);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && search) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setSearch("");
                 }
-              />
-              {labels.alignAliases}
-            </label>
-            {resetField("alignAliases")}
+              }}
+            />
+            {search && (
+              <button
+                type="button"
+                aria-label="Очистить поиск настроек"
+                onClick={() => {
+                  setSearch("");
+                  searchInput.current?.focus();
+                }}
+              >
+                <X size={14} />
+              </button>
+            )}
+          </div>
+          <div
+            className="sql-format-controls"
+            key={filtering ? search : section.label}
+          >
+            {groups.map(({ title, keys }) => (
+              <div key={keys[0]} className="sql-format-group">
+                {title && <h4>{title}</h4>}
+                {keys.map(field)}
+              </div>
+            ))}
+            {!groups.length && (
+              <p className="color-settings-note" role="status">
+                Таких настроек нет
+              </p>
+            )}
           </div>
         </div>
-        <section className="sql-format-preview" aria-label="Предпросмотр SQL">
+        <section
+          className="sql-format-preview"
+          aria-label="Предпросмотр SQL"
+          style={{ tabSize: settings.tabSize }}
+        >
           <div className="sql-format-preview-heading">
             <span>Предпросмотр</span>
             <span>⌥⌘L / Ctrl+Alt+L</span>
           </div>
-          <AgentSqlPreview sql={preview} />
-          {engine === "clickhouse" && (
+          {preview === null ? (
+            <p className="color-settings-note" role="alert">
+              Не удалось отформатировать пример
+            </p>
+          ) : (
+            <AgentSqlPreview
+              key={current.label}
+              sql={preview}
+              highlightChanges
+            />
+          )}
+          {settings.disabled && (
             <p className="color-settings-note">
-              ClickHouse сохраняет регистр имён функций.
+              Форматирование отключено. Показываем исходный SQL.
             </p>
           )}
+          {engine === "clickhouse" &&
+            groups.some((g) => g.keys.some((k) => fixedCase.has(k))) && (
+              <p className="color-settings-note">
+                ClickHouse сохраняет регистр имён, функций и типов данных.
+              </p>
+            )}
         </section>
       </div>
     </div>

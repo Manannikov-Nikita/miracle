@@ -57,7 +57,10 @@ import { isFileBackedQuery, type EditorTab } from "../agents/editor-sync";
 import { loadEditorDocuments } from "../agents/useEditorSync";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
 import { useDateAlias } from "../date-alias-preference";
-import { useSqlFormatPreferences } from "../sql-format-preferences";
+import {
+  AUTO_SQL_RULER_COLUMN,
+  useSqlFormatPreferences,
+} from "../sql-format-preferences";
 import { DEFAULT_DATE_ALIAS, hasDatePlaceholder, resolveSqlDateAlias } from "../../shared/date-batch";
 import DateBatchDialog from "./DateBatchDialog";
 import SqlDocumentFind from "./SqlDocumentFind";
@@ -72,8 +75,10 @@ import { EmptyState, ErrorBox, IconButton, Modal, Spinner } from "./UI";
 import ResultTable from "./ResultTable";
 import ResultCanvasActions from "./ResultCanvasActions";
 import { Select } from "./Select";
-import { ConnectionIcon } from "./ConnectionIcon";
+import { ConnectionIcon, connectionTypeNames } from "./ConnectionIcon";
 import { formatSql, sqlFileName } from "../sql-files";
+import { sqlCommentShortcut, toggleSqlComment } from "../sql-comments";
+import { useSqlCommentStyle } from "../sql-editor-preferences";
 import { sqlStatementAt } from "../sql-statements";
 import SqlRelationColors from "./SqlRelationColors";
 import { attachSqlDiagnostics } from "../sql-diagnostics-controller";
@@ -636,6 +641,7 @@ function SqlColumn({
     if (connection?.id)
       p.metadata.activate(connection.id, {
         database: active.database ?? connection.database,
+        engine: connection.engine,
         catalog: active.catalog ?? connection.catalog,
         schema: active.schema ?? connection.schema,
       });
@@ -684,6 +690,7 @@ function SqlColumn({
             catalog: tab.catalog ?? selectedConnection?.catalog,
             schema: tab.schema ?? selectedConnection?.schema,
             engine: selectedConnection?.engine,
+            url: selectedConnection?.url,
           };
           const sql = model.getValue();
           const modelVersion = model.getVersionId();
@@ -816,7 +823,20 @@ function SqlColumn({
   }, [active.id, active.sql, connection?.engine]);
   const preferredAlias = useDateAlias();
   const formatEngine = connection?.engine ?? "clickhouse";
+  const commentStyle = useSqlCommentStyle();
   const { settings: formatPreferences } = useSqlFormatPreferences(formatEngine);
+  useEffect(() => {
+    if (!mountedSqlEditor) return;
+    // Monaco's global editor settings are shared across panes. Apply the
+    // active dialect's indentation to its own model, including restored tabs.
+    const { indent, tabSize } = formatPreferences;
+    const applyIndent = () => mountedSqlEditor.getModel()?.updateOptions?.({
+      tabSize, indentSize: indent === "tab" ? "tabSize" : indent, insertSpaces: indent !== "tab",
+    });
+    applyIndent();
+    const subscription = mountedSqlEditor.onDidChangeModel?.(applyIndent);
+    return () => subscription?.dispose();
+  }, [mountedSqlEditor, formatPreferences.indent, formatPreferences.tabSize]);
   const dateAlias = resolveSqlDateAlias(executionSql, connection?.engine, preferredAlias, active.dateRange?.alias);
   const dateMode = hasDatePlaceholder(executionSql, connection?.engine, dateAlias);
 
@@ -902,6 +922,7 @@ function SqlColumn({
   function formatActive() {
     if (
       !visible ||
+      formatPreferences.disabled ||
       activeTextFileRef.current ||
       !activeRef.current.id ||
       workForId(activeRef.current.id)
@@ -1235,6 +1256,18 @@ function SqlColumn({
       onPointerDownCapture={() => p.columns?.onFocus(column)}
       aria-label="Редактор проекта"
       onKeyDownCapture={(event) => {
+        const style = sqlCommentShortcut(event.nativeEvent, commentStyle);
+        if (
+          style && visible && !activeTextFile && mountedSqlEditor?.hasTextFocus() &&
+          !event.defaultPrevented && !event.getModifierState("AltGraph")
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          const monaco = loadedMonaco();
+          if (monaco && !event.repeat && !activeWork && !readOnlyFiles.has(active.id))
+            toggleSqlComment(mountedSqlEditor, monaco, style, formatEngine);
+          return;
+        }
         if (
           !activeTextFile &&
           mountedSqlEditor &&
@@ -1362,6 +1395,11 @@ function SqlColumn({
           workspaceId={p.workspaceId}
           modelPath={modelPath(activeTextFile.id)}
           file={activeTextFile}
+          wikiLinks={p.fileWikiLinks?.(activeTextFile.path, column)}
+          sqlFormatting={visible && !activeWork ? {
+            engine: p.connections.find((item) => item.id === p.activeConnectionId)?.engine,
+            onNotify: p.onNotify,
+          } : undefined}
           markdownSnapshots={markdownSnapshots.current}
           onInsertionCaret={position => shared.markdownCarets.current.set(activeTextFile.id, position)}
           resultReveal={shared.resultReveal?.id === activeTextFile.id ? shared.resultReveal : undefined}
@@ -1503,7 +1541,7 @@ function SqlColumn({
                       </DropdownMenu.Item>
                     )}
                     <DropdownMenu.Item
-                      disabled={Boolean(activeWork)}
+                      disabled={Boolean(activeWork) || formatPreferences.disabled}
                       onSelect={() => {
                         restoreEditorFocus.current = true;
                         formatActive();
@@ -1639,7 +1677,7 @@ function SqlColumn({
                       renderValidationDecorations: "on",
                       automaticLayout: true,
                       wordWrap: "off",
-                      tabSize: 4,
+                      rulers: [formatPreferences.maxLineLength || AUTO_SQL_RULER_COLUMN],
                       ariaLabel: "Редактор SQL",
                       quickSuggestions: true,
                       suggestFontSize: completionFontSize,
@@ -1660,13 +1698,7 @@ function SqlColumn({
                 />
                 <div className="editor-status">
                   <span>
-                    {!connection
-                      ? "SQL"
-                      : connection.id === LOCAL_DUCKDB_ID
-                        ? "DuckDB SQL"
-                        : connection.engine === "trino"
-                          ? "Trino SQL"
-                          : "ClickHouse SQL"}
+                    {connection ? `${connectionTypeNames[connection.engine]} SQL` : "SQL"}
                   </span>
                   <span>
                     Стр {cursor.lineNumber}, стлб {cursor.column}
@@ -1817,7 +1849,7 @@ function SqlColumn({
                 )}
                 {runError && (
                   <div className="query-error">
-                    <ErrorBox context="query">{runError}</ErrorBox>
+                    <ErrorBox context="query" engine={connection?.engine}>{runError}</ErrorBox>
                   </div>
                 )}
                 {result && activeRun && result.id !== activeRun.resultSetId && (
@@ -1836,7 +1868,7 @@ function SqlColumn({
                   <EmptyState
                     icon={<Database size={27} />}
                     title="Подключите первый источник"
-                    description="Добавьте ClickHouse или Trino, чтобы выполнить свой первый SQL-запрос."
+                    description="Добавьте подключение ClickHouse, Trino или JDBC, чтобы выполнить SQL-запрос."
                     action={
                       <button
                         className="button primary"
@@ -1954,7 +1986,7 @@ function SqlColumn({
       >
         {connection && (
           <>
-            {connection.engine === "trino" ? (
+            {connection.engine === "trino" || connection.engine === "jdbc" ? (
               <>
                 <label>
                   Каталог

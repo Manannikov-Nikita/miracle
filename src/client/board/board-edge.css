@@ -23,6 +23,7 @@
 .board-workspace .react-flow button.board-edge-label {
   cursor: grab;
   touch-action: none;
+  user-select: none;
 }
 .board-workspace .react-flow button.board-edge-endpoint,
 button.board-edge-endpoint {
@@ -82,30 +83,43 @@ button.board-edge-endpoint-snapping {
 }
 .board-workspace .react-flow .board-edge-label {
   z-index: 7;
+  display: block;
+  /* The label layer only spans the viewport, while left is in board units.
+     Auto width would collapse to one glyph beyond the layer's right edge. */
+  width: max-content;
+  max-width: 320px;
   min-height: 0;
-  max-width: 360px;
-  transform: translate(-50%, -50%);
-  padding: 3px 6px;
-  border: 0;
-  border-radius: 3px;
-  background: var(--board-bg);
+  padding: 4px 10px;
+  border: 1px solid var(--board-border);
+  border-radius: 7px;
+  background: var(--board-surface);
   color: var(--board-text);
-  font-size: 12px;
-  line-height: 1.4;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  text-wrap: pretty;
   text-align: center;
 }
-.board-workspace .react-flow .board-edge-label:hover {
+.board-workspace .react-flow button.board-edge-label:is(:hover, :focus-visible, [data-selected]) {
+  border-color: var(--board-accent);
   background: var(--board-raised);
+}
+.board-workspace .react-flow button.board-edge-label[data-dragging] {
+  z-index: 10;
+  cursor: grabbing;
+  box-shadow: 0 3px 12px #0003;
 }
 .board-workspace input.board-edge-input {
   z-index: 9;
   min-height: 32px;
   padding: 5px 8px;
-  border: 1px solid var(--board-border);
+  border: 1px solid var(--board-accent);
+  border-radius: 7px;
   background: var(--board-surface);
-  font-size: 13px;
+  color: var(--board-text);
+  font-size: 14px;
   line-height: 20px;
   text-align: center;
 }
@@ -115,6 +129,7 @@ button.board-edge-endpoint-snapping {
 }
 .board-edge-toolbar {
   width: 100%;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -122,10 +137,10 @@ button.board-edge-endpoint-snapping {
   gap: 4px;
   padding: 4px;
   border: 1px solid var(--board-border);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--board-surface);
   color: var(--board-text);
-  box-shadow: 0 5px 18px #0003;
+  box-shadow: 0 2px 6px #0002, 0 8px 22px #0002;
 }
 .board-workspace .react-flow .board-edge-toolbar button {
   flex: none;
@@ -135,10 +150,16 @@ button.board-edge-endpoint-snapping {
   padding: 0;
   border: 0;
   background: transparent;
-  border-radius: 4px;
+  border-radius: 6px;
 }
-.board-workspace .react-flow .board-edge-toolbar button:is(:hover, [data-state="open"]) {
+.board-workspace .react-flow .board-edge-toolbar button:is(:hover, [data-state="open"], :focus-visible) {
   background: var(--board-hover);
+}
+.board-edge-toolbar .miracle-color-chip {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--board-text) 24%, transparent);
 }
 .board-edge-toolbar-separator {
   width: 1px;
@@ -190,11 +211,4 @@ button.board-edge-endpoint-snapping {
   display: inline-flex;
   margin-left: auto;
   color: var(--accent);
-}
-.board-edge-color {
-  display: block;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  border: 1px solid var(--border);
 }

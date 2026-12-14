@@ -6,6 +6,7 @@ import {
   ArrowClockwise,
   CaretRight,
   Columns,
+  Copy,
   DotsThree,
   DownloadSimple,
   File,
@@ -14,13 +15,17 @@ import {
   Notebook,
   PencilSimple,
   Plugs,
-  Trash,
   Plus,
+  PlusSquare,
+  Trash,
 } from "@phosphor-icons/react";
 import type { NotebookDirectoryListing } from "./notebook-search";
 import type { RemoteFileMount, RemoteFileSearchStatus } from "../components/ProjectFileTree";
 import type { JupyterEntry, JupyterFileTarget, JupyterNotebookRename } from "../../shared/jupyter";
+import { normalizeSearchText } from "../../shared/workspace-search";
 import { api, type ApiRequestError } from "../api";
+import { writeClipboardText } from "../clipboard-text";
+import SearchHighlight from "../components/SearchHighlight";
 import { IconButton, Modal, Spinner } from "../components/UI";
 import { connectionPath, type NotebookWorkspace } from "./useJupyterNotebook";
 import { fileOpenEvents } from "../file-open-events";
@@ -35,8 +40,36 @@ interface DirectoryListing {
 
 export type JupyterDirectoryCache = Map<string, DirectoryListing>;
 
+const byName = new Intl.Collator(undefined, { numeric: true });
+
 function compareEntries(a: JupyterEntry, b: JupyterEntry) {
-  return Number(b.type === "directory") - Number(a.type === "directory") || a.name.localeCompare(b.name);
+  return Number(b.type === "directory") - Number(a.type === "directory")
+    || byName.compare(a.name, b.name) || byName.compare(a.path, b.path);
+}
+
+function parentPath(path: string) {
+  return path.slice(0, Math.max(0, path.lastIndexOf("/")));
+}
+
+// Only traverse listings reachable from the current root. Searching doesn't
+// open remote folders, and expanding a hit shouldn't duplicate its children.
+function searchLoadedEntries(
+  cache: JupyterDirectoryCache,
+  root: string,
+  query: string,
+  expanded: ReadonlySet<string>,
+) {
+  const found: JupyterEntry[] = [];
+  const directories = new Set([root]);
+  for (const path of directories) {
+    for (const entry of cache.get(path)?.entries ?? []) {
+      const matches = normalizeSearchText(entry.path).includes(query);
+      if (matches) found.push(entry);
+      if (entry.type === "directory" && !(matches && expanded.has(entry.path)))
+        directories.add(entry.path);
+    }
+  }
+  return found.sort(compareEntries);
 }
 
 function renamedEntries(entries: JupyterEntry[], change: JupyterNotebookRename) {
@@ -51,7 +84,7 @@ function renamedEntries(entries: JupyterEntry[], change: JupyterNotebookRename) 
 
 export function applyJupyterDirectoryRename(cache: JupyterDirectoryCache, change: JupyterNotebookRename) {
   if (change.path === change.previousPath) return;
-  const parent = change.previousPath.slice(0, Math.max(0, change.previousPath.lastIndexOf("/")));
+  const parent = parentPath(change.previousPath);
   const listing = cache.get(parent);
   if (!listing) return;
   if (listing.entries) listing.entries = renamedEntries(listing.entries, change);
@@ -75,6 +108,8 @@ interface DirectoryProps {
   level?: number;
   directoryPath?: string;
   mount?: RemoteFileMount;
+  reveal?: { path: string; sequence: number };
+  onNotify?: (message: string, tone?: "error" | "success" | "info") => void;
   listingCache?: JupyterDirectoryCache;
   workspace: NotebookWorkspace;
   onConnect: () => void;
@@ -100,6 +135,11 @@ export function JupyterDirectory(props: DirectoryProps) {
     [props.listingCache, workspaceId, id],
   );
   const [treeRevision, setTreeRevision] = useState(0);
+  const [selectedPath, selectPath] = useState("");
+  const revealProgress = useMemo(
+    () => new Set<string>(),
+    [workspaceId, id, directoryPath, props.reveal?.sequence],
+  );
   const [directoryRevisions, setDirectoryRevisions] = useState(
     () => new Map<string, number>(),
   );
@@ -135,6 +175,9 @@ export function JupyterDirectory(props: DirectoryProps) {
     <DirectoryBranch
       key={JSON.stringify([workspaceId, id, directoryPath])}
       {...props}
+      selectedPath={selectedPath}
+      selectPath={selectPath}
+      revealProgress={revealProgress}
       listingCache={listings}
       reportListing={reportListing}
       refresh={refresh}
@@ -148,6 +191,9 @@ function DirectoryBranch(
     listingCache: JupyterDirectoryCache;
     reportListing: (path: string, entries?: JupyterEntry[]) => void;
     nested?: boolean;
+    selectedPath: string;
+    selectPath: (path: string) => void;
+    revealProgress: Set<string>;
     refresh: (directory?: string) => void;
     revisionFor: (path: string) => number;
   },
@@ -173,18 +219,46 @@ function DirectoryBranch(
     listingCache,
     nested,
     mount,
+    reveal,
+    onNotify,
+    selectedPath,
+    selectPath,
+    revealProgress,
   } = props;
+  const integrated = !!mount || !!onSearchStatus;
+  const search = filter.trim();
   const [expandedFolders, setExpandedFolders] = useState<ReadonlySet<string>>(
     () => listingCache.get(path)?.expanded ?? new Set(),
   );
+  const [searchExpansion, setSearchExpansion] = useState<{
+    query: string;
+    folders: ReadonlySet<string>;
+  }>();
+  const expanded = search
+    ? searchExpansion?.query === search ? searchExpansion.folders : new Set<string>()
+    : expandedFolders;
   const [entries, setEntries] = useState(() => listingCache.get(path)?.entries);
   const section = useRef<HTMLElement>(null);
   const pendingFocus = useRef<string | null>(null);
-  function focusNotebookRow(target: string) {
+  const restoreMenuFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (nested || !integrated) return;
+    const tree = section.current?.closest('[role="tree"]');
+    if (!tree) return;
+    function selectRow(event: Event) {
+      if (!(event.target instanceof HTMLElement)) return;
+      if (event.target === tree || event.target.matches('[role="treeitem"]'))
+        selectPath(event.target.dataset.remotePath ?? "");
+    }
+    tree.addEventListener("focusin", selectRow);
+    return () => tree.removeEventListener("focusin", selectRow);
+  }, [nested, integrated, selectPath]);
+  function focusNotebookRow(target: string, scroll = false) {
     const row = Array.from(section.current?.querySelectorAll<HTMLButtonElement>(
-      'button[role="treeitem"]',
-    ) ?? []).find((item) => item.title === target);
+      "button[data-remote-path]",
+    ) ?? []).find((item) => item.dataset.remotePath === target);
     row?.focus({ preventScroll: true });
+    if (scroll) row?.scrollIntoView?.({ block: "nearest" });
     return !!row;
   }
   function restoreRenameFocus(target: string) {
@@ -282,9 +356,9 @@ function DirectoryBranch(
     };
   }, [id, path, revision, workspace.revision, reportListing, listingCache]);
 
-  const search = filter.trim();
-  const query = search.toLowerCase();
-  const shown = entries?.filter((entry) => entry.name.toLowerCase().includes(query)) ?? [];
+  const shown = search
+    ? searchLoadedEntries(listingCache, path, normalizeSearchText(search), expanded)
+    : entries ?? [];
   const searchStatus = !id ? "disconnected" : status !== "ready" ? status
     : shown.length ? "matches" : "empty";
   useLayoutEffect(() => {
@@ -303,9 +377,15 @@ function DirectoryBranch(
           expectedLastModified: deleteEntry.last_modified,
         });
       await api(url, { method: "DELETE" });
+      const parent = parentPath(target.path);
+      const listing = listingCache.get(parent);
+      if (listing?.entries) {
+        listing.entries = listing.entries.filter((entry) => entry.path !== target.path);
+        if (parent === path) setEntries(listing.entries);
+      }
       setDeleteEntry(undefined);
       props.onDeleted?.(target);
-      refresh(path);
+      refresh(parent);
     } catch (reason) {
       setDeleteError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -315,19 +395,62 @@ function DirectoryBranch(
   async function createNotebook(directory: string) {
     if (onCreateNotebook) await onCreateNotebook(directory);
     else if (await workspace.createNotebook(directory)) onOpened();
+    if (directory !== path) expandFolder(directory, true);
     refresh(directory);
   }
   function expandFolder(child: string, open: boolean) {
     const listing = listingCache.get(path);
-    const next = new Set(listing?.expanded ?? expandedFolders);
+    const next = new Set(search ? expanded : listing?.expanded ?? expandedFolders);
     if (open) next.add(child);
     else next.delete(child);
+    if (search) {
+      setSearchExpansion({ query: search, folders: next });
+      return;
+    }
     if (listing) listing.expanded = next;
     setExpandedFolders(next);
   }
+  // Follow one component of the path per listing. Reopening or refreshing a
+  // branch after a reveal must not move focus back to the file.
+  const retriedReveal = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!reveal || search || status !== "ready" || !id) return;
+    const prefix = path ? path + "/" : "";
+    if (!reveal.path.startsWith(prefix)) return;
+    if (revealProgress.has(path)) return;
+    const end = reveal.path.indexOf("/", prefix.length);
+    const child = end < 0 ? reveal.path : reveal.path.slice(0, end);
+    const entry = entries?.find((item) => item.path === child);
+    if (!entry || (end >= 0 && entry.type !== "directory")) {
+      // The active tab may refer to a file added after the last listing.
+      if (retriedReveal.current !== reveal.sequence) {
+        retriedReveal.current = reveal.sequence;
+        setStatus("loading");
+        refresh(path);
+        return;
+      }
+      revealProgress.add(path);
+      onNotify?.("Не удалось найти файл в каталоге Jupyter.", "error");
+      return;
+    }
+    if (entry.type === "notebook" && busy) return;
+    revealProgress.add(path);
+    if (end < 0) {
+      selectPath(entry.path);
+      focusNotebookRow(entry.path, true);
+    } else if (!expanded.has(entry.path)) expandFolder(entry.path, true);
+  });
+  async function copyPath(value: string) {
+    try {
+      await writeClipboardText(value);
+      onNotify?.("Путь скопирован", "success");
+    } catch {
+      onNotify?.("Не удалось скопировать путь", "error");
+    }
+  }
   async function openEntry(entry: JupyterEntry, append = false) {
     if (entry.type === "directory")
-      expandFolder(entry.path, !expandedFolders.has(entry.path));
+      expandFolder(entry.path, !expanded.has(entry.path));
     else if (entry.type === "file" && id)
       await onOpenFile({ connectionId: id, path: entry.path }, append);
     else if (onOpenNotebook) await onOpenNotebook(entry.path, append);
@@ -416,6 +539,11 @@ function DirectoryBranch(
         : <div className="jupyter-directory-actions">{actions}</div>)}
       {connection && (
         <>
+          {search && !nested && !!shown.length && (
+            <p className="jupyter-tree-note project-search-scope">
+              Jupyter · загруженные папки
+            </p>
+          )}
           {firstLoad && nested && !search && (
             <span
               className="project-folder-loading jupyter-folder-loading"
@@ -448,6 +576,9 @@ function DirectoryBranch(
           {shown.map((entry) => {
             const directory = entry.type === "directory";
             const notebook = entry.type === "notebook";
+            const selected = integrated || selectedPath
+              ? entry.path === selectedPath
+              : notebook && entry.path === workspace.document?.path;
             const canRename = notebook && !!onRenameNotebook && entry.writable !== false && !busy;
             const Icon = directory ? Folder : notebook ? Notebook : File;
             const target = { connectionId: connection.id, path: entry.path };
@@ -466,15 +597,19 @@ function DirectoryBranch(
                         type="button"
                         title={entry.path}
                         role="treeitem"
+                        data-remote-path={entry.path}
+                        tabIndex={integrated ? -1 : undefined}
                         aria-level={level}
                         aria-expanded={
                           directory
-                            ? expandedFolders.has(entry.path)
+                            ? expanded.has(entry.path)
                             : undefined
                         }
-                        aria-selected={
-                          notebook && entry.path === workspace.document?.path
-                        }
+                        aria-selected={selected}
+                        onContextMenu={(event) => {
+                          restoreMenuFocus.current = false;
+                          event.currentTarget.focus({ preventScroll: true });
+                        }}
                         style={{
                           paddingLeft:
                             12 + (level - 1) * 14 + (directory ? 0 : 18),
@@ -488,14 +623,19 @@ function DirectoryBranch(
                             });
                         }}
                         className={
-                          "project-file-row" +
-                          (notebook && entry.path === workspace.document?.path
-                            ? " selected"
-                            : "")
+                          "project-file-row" + (directory ? " project-folder-row" : "") +
+                          (selected ? " selected" : "")
                         }
                         disabled={notebook && !!busy}
                         aria-keyshortcuts={canRename ? "F2" : undefined}
                         onKeyDownCapture={(event) => {
+                          if ((event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey &&
+                              (event.code === "KeyC" || event.key.toLowerCase() === "c")) {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            if (!event.repeat) void copyPath(entry.path);
+                            return;
+                          }
                           if (event.key === "F2" && canRename && !event.repeat) {
                             event.preventDefault();
                             event.stopPropagation();
@@ -511,18 +651,30 @@ function DirectoryBranch(
                         {directory && (
                           <CaretRight
                             size={12}
-                            style={{
-                              transform: expandedFolders.has(entry.path)
-                                ? "rotate(90deg)"
-                                : undefined,
-                            }}
+                            className={expanded.has(entry.path) ? "expanded" : ""}
                           />
                         )}
                         <Icon
                           size={15}
                           data-document-kind={notebook ? "notebook" : undefined}
                         />
-                        <span className="project-file-name">{entry.name}</span>
+                        <span className="project-file-name">
+                          {search ? (
+                            <>
+                              <SearchHighlight
+                                text={entry.name}
+                                query={search}
+                                searchText={entry.path}
+                                textOffset={entry.path.length - entry.name.length}
+                              />
+                              {entry.path.includes("/") && (
+                                <small>
+                                  <SearchHighlight text={parentPath(entry.path)} query={search} searchText={entry.path} />
+                                </small>
+                              )}
+                            </>
+                          ) : entry.name}
+                        </span>
                       </button>
                     </ContextMenu.Trigger>
                     <ContextMenu.Portal>
@@ -530,7 +682,11 @@ function DirectoryBranch(
                         aria-label={`Действия с ${entry.name}`}
                         className="dropdown-menu project-context-menu"
                         collisionPadding={8}
-                        onCloseAutoFocus={(event) => event.preventDefault()}
+                        onEscapeKeyDown={() => { restoreMenuFocus.current = true; }}
+                        onCloseAutoFocus={(event) => {
+                          event.preventDefault();
+                          if (restoreMenuFocus.current) focusNotebookRow(entry.path);
+                        }}
                       >
                         <ContextMenu.Label className="project-menu-label">
                           {entry.name}
@@ -543,13 +699,24 @@ function DirectoryBranch(
                           ) : (
                             <PencilSimple size={16} />
                           )}
-                          {directory ? "Открыть" : "Редактировать"}
+                          {directory ? (expanded.has(entry.path) ? "Свернуть" : "Открыть") : "Редактировать"}
                         </ContextMenu.Item>
+                        {!directory && (!notebook || onOpenNotebook) && (
+                          <ContextMenu.Item onSelect={() => void openEntry(entry, true)}>
+                            <PlusSquare size={16} /> Открыть в новой вкладке
+                          </ContextMenu.Item>
+                        )}
                         {openBeside && (
                           <ContextMenu.Item onSelect={openBeside}>
                             <Columns size={16} /> Открыть в соседней колонке
                           </ContextMenu.Item>
                         )}
+                        <ContextMenu.Item onSelect={() => {
+                          restoreMenuFocus.current = true;
+                          void copyPath(entry.path);
+                        }}>
+                          <Copy size={16} /> Копировать путь
+                        </ContextMenu.Item>
                         {notebook && onRenameNotebook && (
                           <ContextMenu.Item
                             disabled={!canRename}
@@ -605,11 +772,13 @@ function DirectoryBranch(
                     </ContextMenu.Portal>
                   </ContextMenu.Root>
                 </div>
-                {directory && expandedFolders.has(entry.path) && (
+                {directory && expanded.has(entry.path) && (
                   <div role="group">
                     <DirectoryBranch
                       {...props}
                       nested
+                      filter=""
+                      reveal={search ? undefined : reveal}
                       directoryPath={entry.path}
                       level={level + 1}
                     />

@@ -1,4 +1,5 @@
 import { axisMagnitude, numericAxis } from "./numeric-axis";
+import { xLabelLayout } from "./x-axis-labels";
 import type { ChartPlotProps } from "./plot-types";
 import { formatAxisNumber, resolvedChartFormat } from "../chart-number";
 import { pointAppearance, hasChartLabels } from "./point-appearance";
@@ -45,7 +46,11 @@ export function scatterGeometry(
 ) {
   const showX = spec.showXAxis !== false,
     showY = spec.showYAxis !== false;
-  const left = showY ? Math.min(70, width * 0.25) : 8;
+  const xLabels = xLabelLayout(spec, width, height);
+  const left = Math.max(
+    showY ? Math.min(70, width * 0.25) : 8,
+    xLabels.leftInset,
+  );
   const right = Math.max(left + 1, width - (showX ? 19 : 8));
   const manual = [spec.axisSettings?.left, spec.axisSettings?.x].some(
     (cfg) =>
@@ -55,7 +60,10 @@ export function scatterGeometry(
   );
   const top =
     (manual ? 14 : 0) + (hasChartLabels(series, spec.showLabels) ? 21 : 10);
-  const bottom = Math.max(top + 1, height - (showX ? 32 : 10));
+  const bottom = Math.max(
+    top + 1,
+    height - (showX ? 32 : 10) - xLabels.extraHeight,
+  );
   let xmin = 0,
     xmax = 0,
     ymin = 0,
@@ -200,5 +208,6 @@ export function scatterGeometry(
     bottom,
     showX,
     showY,
+    xLabels,
   };
 }

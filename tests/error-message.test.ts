@@ -13,10 +13,31 @@ describe("user-facing error descriptions", () => {
     code?: string;
     details?: string;
     context?: ErrorContext;
-    engine?: "clickhouse" | "trino";
+    engine?: "clickhouse" | "trino" | "jdbc";
     title: string;
     hint: RegExp;
   }[] = [
+    {
+      name: "JDBC connection exception",
+      message: "Ошибка соединения JDBC (SQLState 08001), код 0.",
+      engine: "jdbc",
+      title: "Нет соединения с базой данных по JDBC.",
+      hint: /JDBC URL.*TLS/,
+    },
+    {
+      name: "Java certificate trust",
+      message: "PKIX path building failed",
+      engine: "jdbc",
+      title: "Не удалось проверить сертификат сервера.",
+      hint: /TLS.*Java/,
+    },
+    {
+      name: "JDBC authentication exception",
+      message: "Ошибка авторизации JDBC (SQLState 28P01), код 0.",
+      code: "JDBC_ERROR",
+      title: "Сервер не принял имя пользователя или пароль.",
+      hint: /имя пользователя.*пароль/,
+    },
     {
       name: "DNS",
       message: "Не удалось подключиться",

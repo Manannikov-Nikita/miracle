@@ -384,7 +384,7 @@
   border: 0.23cqw solid #ffffff12;
 }
 .wc-composer {
-  inset: auto 5cqw 4cqw;
+  inset: auto 5cqw 3.4cqw;
   padding: 2.5cqw 3.2cqw;
   background: #37393c;
   border-radius: 4cqw;
@@ -393,20 +393,26 @@
   inset: auto 0 calc(100% + 1.7cqw);
   padding: 1.3cqw;
   border-radius: 2.5cqw;
-  color: #a1a6ae;
+  color: #bcc0c7;
   box-shadow: 0 1.8cqw 5cqw #0003;
   font-size: 2.8cqw;
+  line-height: 1.3;
 }
 .wc-picker > div {
   display: flex;
   align-items: center;
   gap: 1.6cqw;
-  padding: 0.8cqw 1.8cqw;
+  padding: 0.7cqw 1.8cqw;
 }
 .wc-picker > div:nth-child(3) {
-  background: #34373b;
+  background: #41444a;
   border-radius: 1.2cqw;
   color: var(--text);
+}
+.wc-picker small {
+  margin-left: auto;
+  color: #c8cbd1;
+  font-size: 0.93em;
 }
 .wc-picker kbd {
   padding: 0.1cqw 0.9cqw;
@@ -415,9 +421,27 @@
   border-radius: 0.9cqw;
   font: inherit;
 }
-.wc-file {
+.wc-tab-mention {
+  position: absolute;
+}
+.wc-mention .wc-typing {
+  color: var(--accent);
+}
+.wc-composer .agent-context-chips {
   position: absolute;
   top: 2.4cqw;
+}
+.wc-mention .agent-context-chips {
+  display: flex;
+  gap: 1.4cqw;
+}
+.wc-mention .agent-context-chip:first-child > svg,
+.wc-picker-all > div:nth-child(3) svg {
+  color: var(--accent);
+}
+.wc-mention .agent-context-chip:last-child > svg,
+.wc-picker > div:last-child svg {
+  color: #aacafa;
 }
 .wc-mention .agent-context-chip {
   display: inline-flex;
@@ -425,14 +449,14 @@
   gap: 1.4cqw;
   background: #202225;
   padding: 1.2cqw 1.55cqw;
-  color: #bcc0c7;
+  color: var(--text);
   border: 0.23cqw solid #ffffff1a;
   border-radius: 1.75cqw;
   font-size: 2.95cqw;
 }
 .wc-draft {
   white-space: nowrap;
-  padding: 0.5cqw 0 3.8cqw;
+  padding: 0.5cqw 0 2.1cqw;
 }
 .wc-controls {
   display: flex;

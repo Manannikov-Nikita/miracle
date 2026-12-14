@@ -30,7 +30,8 @@ import {
 import {
   Warning,
   Code,
-  FileMd,
+  Copy,
+  DotsSix,
   Notebook,
   SlidersHorizontal,
   Trash,
@@ -46,6 +47,7 @@ import {
 } from "../../shared/board-card-heading";
 import BoardCardMenu from "./BoardCardMenu";
 import { preserveTableTextMenu } from "./board-table-menu";
+import { deferTableColumnFit } from "./board-table-column-sizing";
 import { measureBoardTableContent, measureBoardTableFit } from "./table-content-size";
 import ResultView, { BoardVisualTable, Chart } from "./ResultView";
 import { BoardChartFillContext, BoardChartOverviewContext } from "./board-chart-overview";
@@ -54,12 +56,14 @@ import { useCanvasCardViewport } from "./useCanvasCardViewport";
 import { agentWorkColor } from "../../shared/agent-work";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
 import MarkdownEditor from "./MarkdownEditor";
+import BoardMarkdownEditor from "./BoardMarkdownEditor";
+import { fontFamilies } from "./text-fonts";
 import StickyNoteEditor from "./StickyNoteEditor";
 import ShapeContent from "./ShapeContent";
 import TextBlockContent from "./TextBlockContent";
 import { boardHandleOptions } from "./connection-sides";
 import { BoardEndpointDrag } from "./BoardEndpointDrag";
-import type { ResizeSize } from "./resize-snapping";
+import { TABLE_RESIZE_MAXIMUM, type ResizeSize } from "./resize-snapping";
 import { presentationColors } from "./presentation-colors";
 import SlideTableFrame from "./SlideTableFrame";
 import { presentationTableStyle } from "./presentation-table-style";
@@ -273,7 +277,16 @@ function ArtifactNode({
   const cardHeading = !presentation && hasBoardCardHeading(data);
   const tableCard = !presentation && tableNode;
   const pendingTableFit = useRef<AbortController | null>(null);
-  const tableCorner = useRef<HTMLElement | null>(null);
+  const tableResize = useRef<{
+    article: HTMLElement;
+    corner: boolean;
+    scrolling: boolean;
+    finish: () => void;
+  } | null>(null);
+  useLayoutEffect(() => () => {
+    tableResize.current?.finish();
+    tableResize.current = null;
+  }, [actions.boardId, id, selected, tableCard]);
   useLayoutEffect(() => () => {
     pendingTableFit.current?.abort();
   }, [actions.boardId, id, selected, data, editable]);
@@ -281,6 +294,12 @@ function ArtifactNode({
     tableCard && !data.title.trim() && !data.subtitle?.trim();
   const nodeLabel = boardCardLabel(data);
   const editorCard = !presentation && (data.kind === "note" || data.kind === "markdown");
+  const markdownCard = !presentation && data.kind === "markdown";
+  const markdownStyle = markdownCard ? data.textStyle : undefined;
+  const markdownFill = markdownStyle?.background;
+  const markdownInk = markdownFill && markdownFill !== "transparent"
+    ? chartSurfaceColors(markdownFill)
+    : undefined;
   const surface = canvasChart ? "chart" : tableCard ? "table" : editorCard ? "editor" : undefined;
   const cardViewport = useCanvasCardViewport(
     content,
@@ -301,10 +320,11 @@ function ArtifactNode({
   const previousAnchorGeometry = useRef(anchorGeometry);
   useLayoutEffect(() => {
     // Shape rotation moves the anchors inside XYFlow's unrotated wrapper.
-    if (previousAnchorGeometry.current !== anchorGeometry)
+    // XYFlow already observes the unrotated table's bounds on resize.
+    if (!tableNode && previousAnchorGeometry.current !== anchorGeometry)
       updateNodeInternals(id);
     previousAnchorGeometry.current = anchorGeometry;
-  }, [id, anchorGeometry, updateNodeInternals]);
+  }, [id, anchorGeometry, updateNodeInternals, tableNode]);
   useLayoutEffect(() => {
     const element = content.current;
     if (!presentation || !element || slideTableActive) return;
@@ -341,8 +361,16 @@ function ArtifactNode({
       if (!control) return;
       const article = content.current?.parentElement;
       pendingTableFit.current?.abort();
-      tableCorner.current = tableNode && article && control.classList.contains("handle")
-        ? article
+      tableResize.current?.finish();
+      const size = tableNode && article ? measureBoardTableContent(article) : undefined;
+      tableResize.current = tableNode && article
+        ? {
+            article,
+            corner: control.classList.contains("handle"),
+            // A page taller than the largest card will keep its scrollbar.
+            scrolling: !!size && size.height > TABLE_RESIZE_MAXIMUM,
+            finish: deferTableColumnFit(article),
+          }
         : null;
       actions.resizeStart(
         id,
@@ -353,23 +381,28 @@ function ArtifactNode({
           bottom: control.classList.contains("bottom"),
         },
         raw,
-        tableNode && article ? measureBoardTableContent(article) : undefined,
+        size,
       );
     },
     [id, tableNode, actions.resizeStart],
   );
   const resize = useCallback<OnResize>(
     (_, raw) => {
-      const article = tableCorner.current;
-      actions.resize(id, raw, true, article ? measureBoardTableContent(article, raw.width, raw.height) : undefined);
+      const table = tableResize.current;
+      actions.resize(id, raw, true, table?.corner && !table.scrolling
+        ? measureBoardTableContent(table.article, raw.width, raw.height)
+        : undefined);
     },
     [id, actions.resize],
   );
   const resizeEnd = useCallback<OnResizeEnd>(
     (_, raw) => {
-      const article = tableCorner.current;
-      tableCorner.current = null;
-      actions.resize(id, raw, false, article ? measureBoardTableContent(article, raw.width, raw.height) : undefined);
+      const table = tableResize.current;
+      tableResize.current = null;
+      table?.finish();
+      actions.resize(id, raw, false, table?.corner
+        ? measureBoardTableContent(table.article, raw.width, raw.height)
+        : undefined);
     },
     [id, actions.resize],
   );
@@ -422,6 +455,22 @@ function ArtifactNode({
         {
           "--board-resize-unit": `${1 / zoom}px`,
           "--agent-work-color": workColor,
+          ...(markdownCard && {
+            backgroundColor: markdownFill,
+            "--markdown-font": fontFamilies[markdownStyle?.fontFamily ?? "sans"],
+            "--markdown-size": `${markdownStyle?.fontSize ?? 15}px`,
+            "--markdown-inset": `${markdownStyle?.padding ?? 18}px`,
+            "--markdown-align": markdownStyle?.textAlign,
+            "--markdown-color": markdownStyle?.textColor,
+          }),
+          ...(markdownInk && {
+            "--board-text": markdownInk.text,
+            "--board-muted": markdownInk.muted,
+            "--board-raised": markdownInk.raised,
+            "--board-hover": markdownInk.raised,
+            "--board-border": markdownInk.grid,
+            "--board-accent": markdownInk.accent,
+          }),
           ...(chartInk && {
             backgroundColor: chartFill,
             borderRadius: chartSurface?.radius ?? 8,
@@ -614,26 +663,38 @@ function ArtifactNode({
       {!presentation && !freeform && !cardHeading && (
         <header className="board-node-header">
           <AgentWorkIndicator work={work} compact={!work?.worker} />
-          {data.kind !== "note" && (
-            <>
-              <span className="board-node-kind" aria-hidden="true">
-                {data.kind === "notebook-output" ? (
-                  <Notebook size={16} />
-                ) : (
-                  <FileMd size={16} />
-                )}
-              </span>
-              <strong title={data.title}>{data.title}</strong>
-            </>
+          {data.kind === "notebook-output" && (
+            <span className="board-node-kind" aria-hidden="true">
+              <Notebook size={16} />
+            </span>
+          )}
+          {markdownCard && editable && (
+            <DotsSix className="board-markdown-grip" size={20} aria-hidden="true" />
+          )}
+          {data.kind !== "note" && (!markdownCard || (data.title.trim() && data.title !== "Markdown")) && (
+            <strong title={data.title}>{data.title}</strong>
           )}
           <span className="board-node-toolbar nodrag nopan">
             {data.kind !== "note" && (
               <button
                 title="Свойства блока"
-                aria-label={`Свойства: ${data.title}`}
+                aria-label={`Свойства: ${nodeLabel}`}
                 onClick={() => actions.inspect(id)}
               >
                 <SlidersHorizontal size={16} aria-hidden="true" />
+              </button>
+            )}
+            {markdownCard && editable && actions.duplicate && (
+              <button
+                type="button"
+                title="Дублировать блок"
+                aria-label="Дублировать блок"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  actions.duplicate?.(id);
+                }}
+              >
+                <Copy size={16} aria-hidden="true" />
               </button>
             )}
             {data.source && (
@@ -839,7 +900,19 @@ function ArtifactNode({
             onHistory={actions.textHistory}
           />
         )}
-        {data.kind === "markdown" && (
+        {markdownCard && (
+          <BoardMarkdownEditor
+            key={`${actions.boardId}:${id}`}
+            id={id}
+            selected={!!selected}
+            allowObjectLinks
+            value={data.text ?? ""}
+            deferEditor={!cardViewport.mount}
+            readOnly={!inlineEditable}
+            onChange={(text) => actions.update(id, { text })}
+          />
+        )}
+        {presentation && data.kind === "markdown" && (
           <MarkdownEditor
             key={`${actions.boardId}:${id}`}
             allowObjectLinks={actions.inspectPresentationCharts ? "only" : true}

@@ -32,6 +32,10 @@ DROP INDEX IF EXISTS agent_one_active_turn;
 CREATE UNIQUE INDEX agent_one_active_turn ON agent_turns(chat_id) WHERE status IN ('running','waiting');
 PRAGMA user_version=12;
 `;
+export const workspace13Schema = `
+ALTER TABLE connections ADD COLUMN jdbc_options_encrypted TEXT;
+PRAGMA user_version=13;
+`;
 export const projectSchema = `
 CREATE TABLE editor_documents(id TEXT PRIMARY KEY,document TEXT NOT NULL CHECK(json_valid(document)),revision INTEGER NOT NULL DEFAULT 1,updated_at TEXT NOT NULL);
 CREATE TABLE project_events(id INTEGER PRIMARY KEY AUTOINCREMENT,type TEXT NOT NULL,entity_id TEXT,payload TEXT NOT NULL CHECK(json_valid(payload)));
@@ -50,4 +54,5 @@ ${boardImagesSchema}
 ${projectDocumentSchema}
 ${workspace11Schema}
 ${workspace12Schema}
+${workspace13Schema}
 `;

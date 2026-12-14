@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import { sqlStatementAt } from "../src/client/sql-statements";
 
 describe("sqlStatementAt", () => {
+  it("keeps semicolons inside dollar-quoted JDBC strings", () => {
+    const first = "SELECT $test$a;b$test$;";
+    expect(sqlStatementAt(first + "\nSELECT 2", 16, "jdbc")).toBe(first);
+  });
   it("selects the statement containing the caret, including its delimiter", () => {
     const sql = "SELECT 1;\nSELECT 2;";
     expect(sqlStatementAt(sql, 0, "clickhouse")).toBe("SELECT 1;");

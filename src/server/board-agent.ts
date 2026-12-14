@@ -653,6 +653,8 @@ function compactEdge(edge: BoardEdge) {
     id: edge.id,
     slideId: edge.slideId,
     title: edge.label ? truncated(edge.label, 100) : undefined,
+    labelPosition: edge.labelPosition,
+    labelOffset: edge.labelOffset,
     // Free endpoints have exact coordinates. Attached endpoints identify a
     // handle, whose rendered coordinates are resolved by the browser.
     source: edge.sourcePoint

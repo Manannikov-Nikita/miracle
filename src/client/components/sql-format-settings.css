@@ -1,7 +1,14 @@
+.color-settings-section:has(> .sql-format-settings) {
+  grid-template-rows: minmax(0, 1fr);
+  scrollbar-gutter: auto;
+}
+
 .sql-format-settings {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 16px;
   min-width: 0;
+  min-height: 0;
 }
 
 .sql-format-heading {
@@ -39,18 +46,121 @@
   font-weight: 600;
 }
 
+.sql-format-sections {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  column-gap: 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.sql-format-sections button {
+  padding: 3px 1px 9px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.sql-format-sections button:hover {
+  color: var(--text);
+}
+
+.sql-format-sections button[aria-pressed="true"] {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+
 .sql-format-layout {
+  flex: 1;
+  min-height: 0;
   display: grid;
   grid-template-columns: minmax(255px, 2fr) minmax(0, 3fr);
+  grid-auto-rows: minmax(0, 1fr);
   gap: clamp(20px, 2.5vw, 32px);
 }
 
+.sql-format-sidebar {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 14px;
+  min-width: 0;
+}
+
+.sql-format-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  color: var(--text-quiet);
+  background: var(--bg);
+}
+
+.sql-format-filter:focus-within {
+  border-color: var(--accent);
+}
+
+.sql-format-filter input {
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  padding: 0;
+  height: 36px;
+  font-size: 13px;
+  border: 0;
+  background: transparent;
+}
+
+/* Keep the focus indicator on the whole field regardless of CSS load order. */
+.sql-format-filter:focus-within > input:focus-visible {
+  box-shadow: none;
+}
+
+.sql-format-filter button {
+  display: flex;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  padding: 4px;
+}
+
 .sql-format-controls,
+.sql-format-group,
 .sql-format-choice {
   display: grid;
   align-content: start;
   gap: 11px;
   min-width: 0;
+}
+
+.sql-format-group + .sql-format-group {
+  border-top: 1px solid var(--border);
+  padding-top: 13px;
+  margin-top: 4px;
+}
+
+.sql-format-group h4 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.sql-format-label:has(input:disabled) label {
+  color: var(--text-quiet);
+  cursor: default;
+}
+
+.sql-format-controls {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  /* Keep focus rings and the scrollbar outside the fields. */
+  padding: 3px 10px 3px 3px;
+  margin: -3px -10px -3px -3px;
 }
 
 .sql-format-choice {
@@ -116,6 +226,7 @@
 }
 
 .sql-format-align {
+  display: flex;
   flex-direction: row;
   align-items: center;
   gap: 7px;
@@ -123,6 +234,7 @@
 }
 
 .sql-format-align input {
+  flex: none;
   width: 14px;
   height: 14px;
   margin: 0;
@@ -131,10 +243,11 @@
 }
 
 .sql-format-preview {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
+  max-height: 100%;
   align-self: start;
-  position: sticky;
-  top: 0;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--bg);
@@ -158,17 +271,20 @@
 }
 
 .sql-format-preview .agent-sql-preview {
+  display: flex;
+  flex-direction: column;
   margin: 0;
   background: transparent;
 }
 
 .sql-format-preview .agent-sql-preview pre {
   padding: 16px 18px;
-  max-height: clamp(250px, calc(100dvh - 300px), 510px);
+  max-height: none;
+  overscroll-behavior: contain;
   white-space: pre;
   font-size: 13px;
   line-height: 21px;
-  tab-size: 4;
+  tab-size: inherit;
 }
 
 .sql-format-preview .color-settings-note {
@@ -180,7 +296,8 @@
   .sql-format-settings {
     gap: 12px;
   }
-  .sql-format-controls {
+  .sql-format-controls,
+  .sql-format-group {
     gap: 9px;
   }
   .sql-format-choice .select-trigger,
@@ -197,9 +314,6 @@
   .sql-format-layout {
     grid-template-columns: minmax(0, 1fr);
     gap: 16px;
-  }
-  .sql-format-preview {
-    position: static;
   }
 }
 

@@ -43,10 +43,28 @@ const details = [
     0.69,
   ],
   [
+    "notebook-sql",
+    "SQL в Jupyter",
+    "Подсветка и форматирование SQL работают прямо в строках Python с тройными кавычками.",
+    0.62,
+  ],
+  [
+    "wiki",
+    "Wiki-ссылки",
+    "Наберите [[ в Markdown-файле или ячейке ноутбука и выберите файл из подсказок.",
+    0.43,
+  ],
+  [
+    "md-results",
+    "Графики и таблицы в .md",
+    "Вставьте результат SQL в Markdown и переключайтесь между таблицей и графиком.",
+    0.71,
+  ],
+  [
     "mention",
-    "Файлы через @",
-    "Упомяните CSV в чате и попросите агента посчитать двухкомнатные квартиры.",
-    0.31,
+    "Файлы и объекты через @",
+    "Введите @ в чате, чтобы дать агенту ссылку на файл, открытый запрос или ноутбук.",
+    0.48,
   ],
   [
     "chart",
@@ -123,8 +141,15 @@ export default function Features() {
   // Once its cards are laid out, keep the requested section below the header.
   useLayoutEffect(() => {
     const id = location.hash.slice(1);
+    const target = document.getElementById(id);
+    if (target?.classList.contains("changelog-section")) {
+      const release = target.closest("details");
+      if (release) release.open = true;
+      target.scrollIntoView({ block: "start" });
+      return;
+    }
     if (["tour", "agents", "features", "changelog", "install"].includes(id)) {
-      document.getElementById(id)?.scrollIntoView({ block: "start" });
+      target?.scrollIntoView({ block: "start" });
     }
   }, []);
   useLayoutEffect(() => setPaused(reduce), [reduce]);

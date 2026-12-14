@@ -17,6 +17,7 @@ export {
 import type { SyntaxNode, Tree } from "@lezer/common";
 import { defaultUrlTransform } from "react-markdown";
 import { markdownMathRanges, type MarkdownMathRange } from "../markdown-math";
+import type { MarkdownWikiLink } from "../markdown-wiki";
 import { highlightMarkdownCode, markdownHighlightLimits } from "../markdown-code-highlight";
 import {
   markdownFrontmatterEnd,
@@ -43,6 +44,7 @@ export type PreviewPart = {
   text?: string;
   href?: string;
   objectLink?: string;
+  wikiTarget?: string;
   display?: boolean;
   block?: boolean;
 };
@@ -108,6 +110,7 @@ export function planMarkdownPreview(
   tree: Tree = parseMarkdownPreview(source),
   allowResults = false,
   allowObjectLinks = false,
+  wikiLinks: readonly MarkdownWikiLink[] = [],
 ): PreviewPart[] {
   const doc = Text.of(source.split("\n"));
   const parts: PreviewPart[] = [];
@@ -355,17 +358,17 @@ export function planMarkdownPreview(
       visit(child);
   };
   visit(tree.topNode);
-  // Lezer does not parse math: discard its Markdown decorations inside formulas,
-  // including on active lines, so TeX underscores/backticks remain exact source.
-  const result = parts.filter((part) => {
+  // Keep formula and file names literal, including underscores and backticks.
+  // Both lists come from Markdown parsers in document order.
+  function outside(part: PreviewPart, ranges: readonly { from: number; to: number }[]) {
     let low = 0,
-      high = math.length;
+      high = ranges.length;
     while (low < high) {
       const middle = (low + high) >>> 1;
-      if (math[middle].to <= part.from) low = middle + 1;
+      if (ranges[middle].to <= part.from) low = middle + 1;
       else high = middle;
     }
-    const range = math[low];
+    const range = ranges[low];
     if (
       range &&
       (part.kind === "mark" || part.kind === "link") &&
@@ -377,9 +380,13 @@ export function planMarkdownPreview(
       !range ||
       (part.to === part.from ? range.from > part.from : range.from >= part.to)
     );
-  });
+  }
+  // The table widget renders links itself. On the active line the table
+  // exposes its Markdown source, where modifier-click still opens a file.
+  const inlineLinks = wikiLinks.filter(link => !link.inTable || activeNode(link));
+  const result = parts.filter(part => outside(part, math!) && outside(part, inlineLinks));
   for (const range of math) {
-    if (activeNode(range)) continue;
+    if (activeNode(range) || !outside({ kind: "math", ...range }, inlineLinks)) continue;
     result.push({
       kind: "math",
       ...range,
@@ -387,6 +394,20 @@ export function planMarkdownPreview(
         range.display &&
         doc.lineAt(range.from).from === range.from &&
         doc.lineAt(range.to).to === range.to,
+    });
+  }
+  for (const { from, to, target, labelFrom, labelTo } of inlineLinks) {
+    const active = activeNode({ from, to });
+    if (!active) {
+      result.push({ kind: "hide", from, to: labelFrom });
+      result.push({ kind: "hide", from: labelTo, to });
+    }
+    result.push({
+      kind: "link",
+      from: active ? from : labelFrom,
+      to: active ? to : labelTo,
+      wikiTarget: target,
+      className: active ? "md-wiki-source" : "md-wiki-link",
     });
   }
   return result.sort((a, b) => a.from - b.from || a.to - b.to);

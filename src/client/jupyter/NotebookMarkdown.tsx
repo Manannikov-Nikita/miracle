@@ -4,6 +4,7 @@ import { BOARD_IMAGE_MIME_TYPES } from "../../shared/board-images";
 import { api } from "../api";
 import { fileOpenEvents } from "../file-open-events";
 import { markdownRehypePlugins, markdownRemarkPlugins } from "../markdown-math";
+import { remarkWikiLinks } from "../markdown-wiki";
 import { NotebookTable } from "./NotebookTable";
 import { connectionPath } from "./useJupyterNotebook";
 import "katex/dist/katex.min.css";
@@ -80,7 +81,10 @@ export interface NotebookMarkdownLocation {
   path: string;
   connectionId: string;
   onOpen: (path: string, append?: boolean) => void;
+  onOpenWiki?: (target: string, append?: boolean) => void;
 }
+
+const notebookRemarkPlugins = [...markdownRemarkPlugins, remarkWikiLinks];
 
 export const NotebookMarkdown = memo(function NotebookMarkdown({
   source,
@@ -88,6 +92,7 @@ export const NotebookMarkdown = memo(function NotebookMarkdown({
   path = "",
   connectionId,
   onOpen,
+  onOpenWiki,
 }: {
   source: string;
   attachments?: unknown;
@@ -96,7 +101,7 @@ export const NotebookMarkdown = memo(function NotebookMarkdown({
     <div className="jupyter-markdown">
       {source.trim() ? (
         <Markdown
-          remarkPlugins={markdownRemarkPlugins}
+          remarkPlugins={onOpenWiki ? notebookRemarkPlugins : markdownRemarkPlugins}
           rehypePlugins={markdownRehypePlugins}
           skipHtml
           urlTransform={(url, key) =>
@@ -106,6 +111,17 @@ export const NotebookMarkdown = memo(function NotebookMarkdown({
           }
           components={{
             table: NotebookTable,
+            button: ({ title, children }) =>
+              onOpenWiki && title ? (
+                <button
+                  type="button"
+                  className="jupyter-markdown-link"
+                  title={title}
+                  {...fileOpenEvents((append) => onOpenWiki(title, append))}
+                >
+                  {children}
+                </button>
+              ) : <span>{children}</span>,
             img: ({ src, alt = "" }) => {
               if (typeof src !== "string") return <span>{alt}</span>;
               if (src.startsWith("attachment:")) {

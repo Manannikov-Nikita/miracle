@@ -1412,6 +1412,45 @@ describe("presentation workspace routing", () => {
     });
   }
 
+  it("toggles only the active slide grid with G across keyboard layouts", async () => {
+    const workspace = host.querySelector<HTMLElement>(".presentation-workspace")!;
+    const press = async (target: HTMLElement, options: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent("keydown", {
+        key: "g", code: "KeyG", bubbles: true, cancelable: true, ...options,
+      });
+      await act(async () => { target.dispatchEvent(event); });
+      return event.defaultPrevented;
+    };
+    const overlay = () => workspace.querySelector(".presentation-grid-overlay");
+    const save = () => act(async () => { await vi.advanceTimersByTimeAsync(1200); });
+    expect(await press(workspace)).toBe(false);
+    expect(await press(host.querySelector<HTMLElement>('[aria-label="Аналитическая доска"]')!)).toBe(false);
+    await render("presentation");
+    const field = document.createElement("textarea");
+    workspace.append(field);
+    expect(await press(field)).toBe(false);
+    for (const modifier of ["ctrlKey", "metaKey", "altKey", "shiftKey", "isComposing"])
+      expect(await press(workspace, { [modifier]: true })).toBe(false);
+    expect(overlay()).toBeNull();
+
+    expect(await press(workspace, { key: "п" })).toBe(true);
+    await press(workspace, { repeat: true });
+    expect(overlay()).not.toBeNull();
+    await save();
+    const first = { ...DEFAULT_PRESENTATION_GRID, visible: true, snap: false };
+    expect(deck.document.slides!.map((s) => s.grid)).toEqual([first, undefined]);
+    await press(workspace);
+    expect(overlay()).toBeNull();
+    await press(workspace, { key: "m", code: "KeyM", ctrlKey: true });
+    await press(workspace);
+    await save();
+    expect(deck.document.slides!.map((s) => s.grid)).toEqual([
+      { ...first, visible: false },
+      undefined,
+      { ...DEFAULT_PRESENTATION_GRID, columns: 5, marginX: 120, visible: true },
+    ]);
+  });
+
   it("saves visibility and snap independently and keeps the final drag preview", async () => {
     await render("presentation");
     const trigger = host.querySelector<HTMLButtonElement>('[aria-label="Сетка слайда"]')!;

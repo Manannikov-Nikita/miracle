@@ -1,55 +1,3 @@
-.modal.color-settings {
-  display: grid;
-  grid-template-columns: clamp(110px, 22%, 220px) minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr);
-  width: min(1080px, calc(100vw - clamp(24px, 4vw, 56px)));
-  height: min(800px, calc(100dvh - clamp(24px, 5dvh, 48px)));
-  max-height: none;
-  padding: 0;
-  overflow: hidden;
-}
-
-.color-settings .modal-heading {
-  grid-column: 1 / -1;
-  align-items: center;
-  margin: 0;
-  border-bottom: 1px solid var(--border);
-  padding: 12px 16px 12px var(--modal-padding);
-}
-
-.color-settings .modal-title {
-  margin: 0;
-}
-
-.settings-tabs {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-height: 0;
-  padding: 16px 10px;
-  overflow-y: auto;
-  border-right: 1px solid var(--border);
-}
-
-.settings-tabs button {
-  background: transparent;
-  border: 0;
-  border-radius: 6px;
-  color: var(--muted);
-  font-size: 13px;
-  text-align: left;
-  padding: 10px 12px;
-}
-
-.settings-tabs button:hover {
-  background: var(--surface-raised);
-}
-
-.settings-tabs button[aria-selected="true"] {
-  color: var(--accent);
-  background: var(--surface-raised);
-}
-
 .color-settings-section[hidden] {
   display: none;
 }
@@ -67,6 +15,7 @@
 .autosave-setting .select-trigger { width: 168px; max-width: 100%; }
 .autosave-setting [role="alert"] { flex-basis: 100%; }
 
+.sql-comment-setting,
 .sql-relation-color-setting {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -74,10 +23,29 @@
   gap: 6px 20px;
 }
 
+.sql-comment-setting label,
 .sql-relation-color-setting label {
   cursor: pointer;
   font-size: 14px;
   font-weight: 600;
+}
+
+.sql-comment-setting {
+  padding-bottom: 20px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+.sql-comment-setting .select-trigger {
+  min-width: 215px;
+  font-size: 13px;
+}
+.sql-comment-setting p {
+  grid-column: 1 / -1;
+  margin: 0;
+  line-height: 1.65;
+}
+.sql-comment-setting kbd {
+  color: var(--text);
 }
 
 .sql-relation-color-setting input {
@@ -98,12 +66,6 @@
   padding: var(--modal-padding);
   gap: 16px;
   min-width: 0;
-}
-
-@media (min-width: 960px) {
-  .modal.color-settings {
-    --modal-padding: 28px;
-  }
 }
 
 .color-settings-heading {
@@ -353,20 +315,6 @@
 }
 
 @media (max-width: 520px) {
-  .modal.color-settings {
-    --modal-padding: 12px;
-    grid-template-columns: 102px minmax(0, 1fr);
-  }
-
-  .settings-tabs {
-    padding-inline: 5px;
-  }
-
-  .settings-tabs button {
-    padding-inline: 6px;
-    overflow-wrap: anywhere;
-  }
-
   .color-settings-heading {
     flex-wrap: wrap;
     gap: 4px;

@@ -647,6 +647,13 @@ describe("chart appearance controls", () => {
     await render({ ...initial, series: "group" }, false, source);
     await openRules();
     await click("Добавить правило");
+    expect(current.markRules?.[0].style).toEqual({});
+    await change("Подпись значения · Правило 1", "true");
+    expect(current.markRules?.[0].style).toEqual({ showLabel: true });
+    expect(control("Цвет · Правило 1").textContent).toBe("Без изменений");
+    expect(control("Цвет обводки · Правило 1").textContent).toBe(
+      "Без изменений",
+    );
     await change("Серия для правила", '["value","group","North"]');
     await change("Поле условия", "column");
     await change("Столбец условия", "verified");
@@ -678,7 +685,7 @@ describe("chart appearance controls", () => {
     await change("Поле условия", "x");
     await change("С чем сравнить", "Jan");
     await change("Узор · Правило 1", "dots");
-    await click("Добавить последнее значение");
+    await click("Выделить последний период");
     expect(current.markRules?.[1]).toMatchObject({
       when: { field: "position", op: "last" },
       style: {
@@ -729,7 +736,7 @@ describe("chart appearance controls", () => {
     await openRules();
     expect(control<HTMLButtonElement>("Добавить правило").disabled).toBe(true);
     expect(
-      control<HTMLButtonElement>("Добавить последнее значение").disabled,
+      control<HTMLButtonElement>("Выделить последний период").disabled,
     ).toBe(true);
     await click("Редактировать · Правило 1");
     const fields = [...control<HTMLSelectElement>("Поле условия").options].map(

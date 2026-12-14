@@ -24,6 +24,7 @@ export type BoardEdgeGeometryPatch = Partial<
     | "sourceHandle"
     | "targetHandle"
     | "labelPosition"
+    | "labelOffset"
     | "bend"
   >
 > & { appearance?: Pick<BoardEdgeAppearance, "path"> };
@@ -245,36 +246,39 @@ export function pointAlongPath(
   }
 }
 
+// Sample once per drag. Calling SVG geometry methods hundreds of times per
+// pointer event is particularly expensive on long, rounded connectors.
+export function sampleEdgePath(path: PathMeasurement | null | undefined): EdgePoint[] {
+  if (!path || typeof path.getTotalLength !== "function") return [];
+  const length = path.getTotalLength();
+  if (!Number.isFinite(length) || length <= 0) return [];
+  const steps = Math.min(512, Math.max(32, Math.ceil(length / 6)));
+  return Array.from({ length: steps + 1 }, (_, index) =>
+    path.getPointAtLength(length * index / steps),
+  );
+}
+
 export function closestPathPosition(
-  path: PathMeasurement | null | undefined,
+  path: PathMeasurement | EdgePoint[] | null | undefined,
   point: EdgePoint,
 ): number | undefined {
-  if (!path || typeof path.getTotalLength !== "function") return;
-  const length = path.getTotalLength();
-  if (!Number.isFinite(length) || length <= 0) return;
-  const distance = (at: number) => {
-    const candidate = path.getPointAtLength(at);
-    return (point.x - candidate.x) ** 2 + (point.y - candidate.y) ** 2;
-  };
-  const samples = Math.min(256, Math.max(32, Math.ceil(length / 8)));
+  const samples = Array.isArray(path) ? path : sampleEdgePath(path);
+  if (samples.length < 2) return;
   let best = 0;
   let bestDistance = Infinity;
-  for (let index = 0; index <= samples; index++) {
-    const at = (length * index) / samples;
-    const candidateDistance = distance(at);
+  for (let index = 1; index < samples.length; index++) {
+    const a = samples[index - 1], b = samples[index];
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const squared = dx * dx + dy * dy;
+    const fraction = squared
+      ? clampFraction(((point.x - a.x) * dx + (point.y - a.y) * dy) / squared)
+      : 0;
+    const candidateDistance =
+      (a.x + fraction * dx - point.x) ** 2 + (a.y + fraction * dy - point.y) ** 2;
     if (candidateDistance < bestDistance) {
-      best = at;
+      best = (index - 1 + fraction) / (samples.length - 1);
       bestDistance = candidateDistance;
     }
   }
-  let low = Math.max(0, best - length / samples);
-  let high = Math.min(length, best + length / samples);
-  for (let index = 0; index < 18; index++) {
-    const a = low + (high - low) / 3;
-    const b = high - (high - low) / 3;
-    if (distance(a) < distance(b)) high = b;
-    else low = a;
-  }
-  const fraction = (low + high) / 2 / length;
-  return Math.round(clampFraction(fraction) * 10000) / 10000;
+  return Math.round(best * 10000) / 10000;
 }

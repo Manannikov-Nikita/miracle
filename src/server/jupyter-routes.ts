@@ -10,6 +10,22 @@ const notebookPath = pathInput.refine(
   (path) => path.endsWith(".ipynb"),
   "Выберите файл .ipynb.",
 );
+const searchQuery = z.discriminatedUnion("filesOnly", [
+  z.object({
+    filesOnly: z.literal("1"),
+    q: z.string().trim().max(200).default(""),
+    path: pathInput.default(""),
+    excludePath: filePath.optional(),
+    namesOnly: z.undefined().optional(),
+  }),
+  z.object({
+    filesOnly: z.undefined().optional(),
+    q: z.string().trim().min(1).max(200),
+    path: pathInput.default(""),
+    excludePath: notebookPath.optional(),
+    namesOnly: z.literal("1").optional(),
+  }),
+]);
 export function registerJupyterRoutes(
   app: FastifyInstance,
   need: (req: FastifyRequest) => void,
@@ -90,14 +106,7 @@ export function registerJupyterRoutes(
   });
   app.get(base + "/search", async (req, reply) => {
     const { id } = params(req);
-    const { q, path, excludePath, namesOnly } = z
-      .object({
-        q: z.string().trim().min(1).max(200),
-        path: pathInput.default(""),
-        excludePath: notebookPath.optional(),
-        namesOnly: z.literal("1").optional(),
-      })
-      .parse(req.query);
+    const { q, path, excludePath, namesOnly, filesOnly } = searchQuery.parse(req.query);
     const controller = new AbortController();
     const cancel = () => controller.abort();
     reply.raw.once("close", cancel);
@@ -108,7 +117,7 @@ export function registerJupyterRoutes(
         path,
         excludePath,
         controller.signal,
-        namesOnly === "1",
+        filesOnly ? "files" : namesOnly ? "names" : "content",
       );
     } finally {
       reply.raw.off("close", cancel);

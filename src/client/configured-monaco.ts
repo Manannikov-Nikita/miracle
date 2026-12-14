@@ -8,6 +8,7 @@ import { conf as sqlConfiguration, language as sqlLanguage } from "monaco-editor
 import "monaco-editor/languages/definitions/sql/register.js";
 import "monaco-editor/editor/contrib/suggest/browser/suggestController.js";
 import "monaco-editor/editor/contrib/snippet/browser/snippetController2.js";
+import "monaco-editor/features/linesOperations/register.js";
 import "monaco-editor/features/wordOperations/register.js";
 import "monaco-editor/features/hover/register.js";
 import EditorWorker from "monaco-editor/editor/editor.worker.js?worker";
@@ -16,6 +17,12 @@ import EditorWorker from "monaco-editor/editor/editor.worker.js?worker";
   getWorker: () => new EditorWorker(),
 };
 loader.config({ monaco });
+// Override Monaco's macOS delete-to-start binding only in the editor itself.
+const deleteLineBinding = monaco.editor.addKeybindingRule({
+  keybinding: monaco.KeyMod.CtrlCmd | monaco.KeyCode.Backspace,
+  command: "editor.action.deleteLines",
+  when: "isMac && editorTextFocus && !editorReadonly && !isComposing",
+});
 // Use Miracle's string and operator colors for formulas. Monaco's built-in
 // .sql rules hard-code red strings and magenta functions on both backgrounds.
 monaco.languages.register({ id: "miracle-formula" });
@@ -67,6 +74,7 @@ monaco.editor.defineTheme("miracle-dark", {
     "editorWidget.border": "#45484e",
     ...completionColors,
     "editorIndentGuide.background1": "#303338",
+    "editorRuler.foreground": "#eeeff012",
   },
 });
 
@@ -104,6 +112,7 @@ function applyEditorAppearance() {
         "editorHoverWidget.background": color("--menu-bg"),
         "editorHoverWidget.border": color("--menu-border"),
         "editorIndentGuide.background1": color("--border-subtle"),
+        "editorRuler.foreground": color("--text") + "12",
         ...Object.fromEntries(
           Object.entries(completionColorRoles).map(([key, token]) => [key, color(token)]),
         ),
@@ -129,6 +138,7 @@ function measureCodeFont() {
 measureCodeFont();
 const stopFonts = subscribeFonts(measureCodeFont);
 if (import.meta.hot) import.meta.hot.dispose(() => {
+  deleteLineBinding.dispose();
   stopAppearance();
   stopFonts();
 });

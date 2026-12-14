@@ -508,7 +508,7 @@ export default function ChartMarkRules({
           onClick={() =>
             add({
               when: { field: "value", op: "lt", value: 0 },
-              style: { color: "#ef9292" },
+              style: {},
             })
           }
         >
@@ -516,6 +516,7 @@ export default function ChartMarkRules({
         </button>
         <button
           type="button"
+          title="Подписать последнее значение каждой серии без смены цвета"
           disabled={disabled || rules.length >= CHART_MARK_RULE_LIMIT}
           onClick={() =>
             add({
@@ -528,11 +529,12 @@ export default function ChartMarkRules({
         </button>
         <button
           type="button"
-          aria-label="Добавить последнее значение"
+          aria-label="Выделить последний период"
+          title="Выделить последнее значение серым цветом и штриховкой"
           disabled={disabled || rules.length >= CHART_MARK_RULE_LIMIT}
           onClick={() => add(unfinishedPeriodRule)}
         >
-          Последнее значение
+          Выделить последний период
         </button>
       </div>
     </div>

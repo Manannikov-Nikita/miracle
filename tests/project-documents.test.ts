@@ -321,7 +321,7 @@ it("materializes legacy boards after upgrade, restores missing document files an
     [id, "Legacy", board],
   );
   app.miracle.db.sqlite.exec(
-    "DROP TABLE markdown_result_refs; DROP TABLE connection_metadata_pages; DROP TABLE project_documents; PRAGMA user_version=8",
+    "ALTER TABLE connections DROP COLUMN jdbc_options_encrypted; DROP TABLE markdown_result_refs; DROP TABLE connection_metadata_pages; DROP TABLE project_documents; PRAGMA user_version=8",
   );
   await app.close();
   await open();

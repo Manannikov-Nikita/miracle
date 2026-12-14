@@ -1,5 +1,9 @@
 import type { GridApi, IRowNode } from "ag-grid-community";
-import { preferredColumnWidth } from "./board-table-column-sizing";
+import {
+  hasAutomaticWidth,
+  minimumColumnWidth,
+  preferredColumnWidth,
+} from "./board-table-column-sizing";
 
 export const boardTableGridDimensions = { headerHeight: 36, rowHeight: 30 } as const;
 
@@ -119,10 +123,17 @@ function verticalInsets(cell: HTMLElement) {
 }
 
 /** Leave headings, pinned totals and scrollbars at their measured heights. */
-function stretchGridRows(grid: HTMLElement, api: GridApi, fill: boolean) {
+function stretchGridRows(grid: HTMLElement, api: GridApi, fill: boolean, wasStretched: boolean) {
   const viewport = grid.querySelector<HTMLElement>(".ag-grid-viewport");
   const count = api.getDisplayedRowCount();
-  if (!viewport || !count) return;
+  if (!viewport || !count) return wasStretched;
+  // The last row includes virtualized and wrapped rows above it. A scrolling
+  // page cannot need extra height, unless we first have to undo a prior fill.
+  if (!wasStretched) {
+    const last = api.getDisplayedRowAtIndex(count - 1);
+    if (last?.rowTop != null && last.rowHeight != null &&
+        last.rowTop + last.rowHeight >= viewport.clientHeight) return false;
+  }
   const sizes = api.getSizesForCurrentTheme();
   const available = fill
     ? viewport.clientHeight -
@@ -133,7 +144,7 @@ function stretchGridRows(grid: HTMLElement, api: GridApi, fill: boolean) {
   let naturalHeight = 0;
   for (let i = 0; i < count; i++) {
     const row = api.getDisplayedRowAtIndex(i);
-    if (!row) return;
+    if (!row) return wasStretched;
     rows.push(row);
     naturalHeight += naturalRowHeight(row, sizes.rowHeight);
   }
@@ -151,6 +162,7 @@ function stretchGridRows(grid: HTMLElement, api: GridApi, fill: boolean) {
     changed = true;
   });
   if (changed) api.onRowHeightChanged();
+  return space > 0;
 }
 
 export function registerBoardTableGrid<T>(host: HTMLElement, api: GridApi<T>) {
@@ -159,14 +171,13 @@ export function registerBoardTableGrid<T>(host: HTMLElement, api: GridApi<T>) {
   const parts = Array.from(host.querySelectorAll<HTMLElement>(
     ".ag-grid-scrolling-container, .ag-grid-pinned-top-rows, .ag-grid-pinned-bottom-rows",
   ));
-  let wasFilled = false;
+  let stretched = false;
   const stopObserving = observeBoardTableHeight(
     host,
     parts,
     article => measureBoardTableContent(article)?.height,
     (_, fill) => {
-      if (fill || wasFilled) stretchGridRows(host, api, fill);
-      wasFilled = fill;
+      if (fill || stretched) stretched = stretchGridRows(host, api, fill, stretched);
     },
   );
   return () => {
@@ -267,8 +278,8 @@ export function measureBoardTableContent(
   let defaultWidth = 0;
   for (const column of columns) {
     const actualWidth = column.getActualWidth();
-    if (column.getFlex() && !column.isPinned()) {
-      const minimum = column.getMinWidth();
+    if (hasAutomaticWidth(column) && !column.isPinned()) {
+      const minimum = minimumColumnWidth(column);
       const preferred = preferredColumnWidth(column);
       defaultWidth += column.getColDef().width ?? minimum;
       minimumWidth += minimum;

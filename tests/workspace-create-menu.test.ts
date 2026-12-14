@@ -417,9 +417,9 @@ it("shows numbered tab selection and closing in workspace shortcut help", async 
 });
 
 const emptyActions = [
-  { kind: "sql", label: "Создать SQL-запрос", name: "query_1.sql" },
-  { kind: "board", label: "Создать доску", name: "Новая доска" },
-  { kind: "presentation", label: "Создать презентацию", name: "Новая презентация" },
+  { kind: "sql", label: "Создать SQL-запрос", caption: "SQL-файл", name: "query_1.sql" },
+  { kind: "board", label: "Создать доску", caption: "Доска", name: "Новая доска" },
+  { kind: "presentation", label: "Создать презентацию", caption: "Презентация", name: "Новая презентация" },
 ] as const;
 it.each(["saved secondary editor", "new project"] as const)(
   "restores the %s after the editor list arrives",
@@ -502,11 +502,13 @@ it.each(emptyActions)(
     }
 
     const empty = host.querySelector<HTMLElement>(".workbench-empty")!;
-    expect(empty.querySelectorAll("button")).toHaveLength(emptyActions.length + 1);
-    named(empty, "button", "Открыть терминал");
+    expect(empty.querySelector('[role="combobox"][aria-label="Поиск по проекту"]')?.getAttribute("aria-expanded")).toBe("false");
+    const tiles = empty.querySelector<HTMLElement>('[role="group"][aria-label="Создать документ"]')!;
+    expect(tiles.querySelectorAll("button")).toHaveLength(emptyActions.length + 1);
+    expect(named(empty, "button", "Открыть терминал").textContent?.trim()).toBe("Терминал");
     for (const action of emptyActions) {
       const button = named(empty, "button", action.label);
-      expect(button.textContent?.trim()).toBe(action.label);
+      expect(button.textContent?.trim()).toBe(action.caption);
       expect(button.closest('[hidden],[inert],:disabled,[aria-disabled="true"]')).toBeNull();
       expect(button.tabIndex).toBeGreaterThanOrEqual(0);
     }

@@ -13,6 +13,8 @@ import {
 } from "../src/client/sql-format-preferences";
 import { SAVED_COLORS_STORAGE_KEY } from "../src/client/colors/saved-colors";
 import {
+  SQL_COMMENT_STYLE_STORAGE_KEY,
+  saveSqlCommentStyle,
   SQL_RELATION_COLORS_STORAGE_KEY,
   useSqlRelationColors,
 } from "../src/client/sql-editor-preferences";
@@ -321,22 +323,24 @@ describe("saved color settings", () => {
     await click("Форматирование SQL");
     const preview = () => element("Предпросмотр SQL").querySelector("code")!.textContent;
     const original = preview();
-    expect(original).toContain("SELECT\n    region      AS area,");
-    expect(original).toContain("{{date}}");
+    expect(original).toContain("SELECT region      AS area,");
+    expect(original).toContain("FROM sales_data\nGROUP BY region;");
+    expect(original).toContain("WHERE day = {{date}}");
     const toggle = document.querySelector<HTMLInputElement>(".sql-format-align input")!;
     await act(async () => toggle.click());
-    expect(preview()).toContain("    region AS area,");
+    expect(preview()).toContain("SELECT region AS area,");
     expect(JSON.parse(localStorage.getItem(SQL_FORMAT_STORAGE_KEY)!)).toMatchObject({ alignAliases: false });
     await click("Закрыть");
     await click("Открыть настройки");
-    expect(preview()).toContain("    region AS area,");
+    expect(preview()).toContain("SELECT region AS area,");
     await act(async () => {
       localStorage.setItem(SQL_FORMAT_STORAGE_KEY, JSON.stringify({
         keywordCase: "lower", indent: 2, linesBetweenQueries: -1,
       }));
       window.dispatchEvent(new StorageEvent("storage", { key: SQL_FORMAT_STORAGE_KEY }));
     });
-    expect(preview()).toContain("select\n  region      as area,");
+    expect(preview()).toContain("select region      as area,");
+    expect(preview()).toContain("\n  sales_data as (select region,");
     expect(preview()).toContain(";\n\n\nselect");
     await click("Сбросить");
     expect(preview()).toBe(original);
@@ -344,7 +348,7 @@ describe("saved color settings", () => {
     expect(localStorage.getItem(SQL_RELATION_COLORS_STORAGE_KEY)).toBe("false");
   });
   it("inherits shared SQL settings live while keeping edited fields local to one dialect", async () => {
-    localStorage.setItem(SQL_FORMAT_STORAGE_KEY, JSON.stringify({ indent: 2, keywordCase: "lower" }));
+    localStorage.setItem(SQL_FORMAT_STORAGE_KEY, JSON.stringify({ indent: 2, keywordCase: "lower", clauseBody: "newLine" }));
     await render();
     await click("Форматирование SQL");
     const preview = () => element("Предпросмотр SQL").querySelector("code")!.textContent;
@@ -363,16 +367,16 @@ describe("saved color settings", () => {
       localStorage.setItem(SQL_FORMAT_STORAGE_KEY, JSON.stringify({ indent: 4, keywordCase: "upper" }));
       window.dispatchEvent(new StorageEvent("storage", { key: SQL_FORMAT_STORAGE_KEY }));
     });
-    expect(preview()).toContain("SELECT\n    region AS area,");
+    expect(preview()).toContain("SELECT region AS area,");
     await click("Закрыть");
     await click("Открыть настройки");
     await click("Trino");
-    expect(preview()).toContain("SELECT\n    region AS area,");
+    expect(preview()).toContain("SELECT region AS area,");
     await click("DuckDB");
-    expect(preview()).toContain("SELECT\n    region      AS area,");
+    expect(preview()).toContain("SELECT region      AS area,");
   });
   it("resets one SQL override or an entire dialect without changing other dialects", async () => {
-    localStorage.setItem(SQL_FORMAT_STORAGE_KEY, JSON.stringify({ indent: 2 }));
+    localStorage.setItem(SQL_FORMAT_STORAGE_KEY, JSON.stringify({ indent: 2, clauseBody: "newLine" }));
     localStorage.setItem(sqlFormatStorageKey("clickhouse"), JSON.stringify({ keywordCase: "lower" }));
     await render();
     await click("Форматирование SQL");
@@ -380,9 +384,11 @@ describe("saved color settings", () => {
     const preview = () => element("Предпросмотр SQL").querySelector("code")!.textContent;
     const key = sqlFormatStorageKey("trino");
     await act(async () => {
-      localStorage.setItem(key, JSON.stringify({ indent: 8, alignAliases: false, linesBetweenQueries: -1 }));
+      localStorage.setItem(key, JSON.stringify({ indent: 8, alignAliases: false, linesBetweenQueries: -1, clauseBody: "fit" }));
       window.dispatchEvent(new StorageEvent("storage", { key }));
     });
+    expect(preview()).toContain("SELECT region AS area,");
+    await click("Вернуть общее значение: После SELECT, FROM, WHERE и GROUP BY");
     expect(preview()).toContain("SELECT\n        region AS area,");
     expect(preview()).toContain(";\n\n\nSELECT");
     await click("Вернуть общее значение: Отступ");
@@ -393,6 +399,45 @@ describe("saved color settings", () => {
     expect(preview()).toContain("select\n  region      as area,");
     await click("Общие");
     expect(preview()).toContain("SELECT\n  region      AS area,");
+  });
+  it("keeps SQL settings search focused after clearing with Escape or the clear button", async () => {
+    await render();
+    await click("Форматирование SQL");
+    const field = await input("Поиск правил форматирования", "join");
+    await act(async () => {
+      field.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "Escape", bubbles: true, cancelable: true,
+      }));
+    });
+    expect(field.value).toBe("");
+    expect(document.activeElement).toBe(field);
+    expect(field.hasAttribute("data-escape-scope")).toBe(false);
+    await input("Поиск правил форматирования", "case");
+    await act(async () => button("Очистить поиск настроек").focus());
+    await click("Очистить поиск настроек");
+    expect(field.value).toBe("");
+    expect(document.activeElement).toBe(field);
+  });
+  it("searches across SQL sections and previews the selected dialect's rule", async () => {
+    await render();
+    await click("Форматирование SQL");
+    await click("DuckDB");
+    await input("Поиск правил форматирования", "case then");
+    const preview = () => element("Предпросмотр SQL").querySelector("code")!.textContent!;
+    const checkbox = [...document.querySelectorAll<HTMLLabelElement>(".sql-format-align")]
+      .find(label => label.textContent?.trim() === "Выравнивать THEN")!.querySelector("input")!;
+    expect(preview()).toContain("WHEN qty = 1 THEN");
+    await act(async () => checkbox.click());
+    const lines = preview().split("\n").filter(line => line.includes("THEN"));
+    expect(lines).toHaveLength(2);
+    expect(lines[0].indexOf("THEN")).toBe(lines[1].indexOf("THEN"));
+    expect(JSON.parse(localStorage.getItem(sqlFormatStorageKey("duckdb"))!)).toEqual({caseAlignThen:true});
+    await click("Вернуть общее значение: Выравнивать THEN");
+    expect(preview()).toContain("WHEN qty = 1 THEN");
+    await click("JOIN и CTE");
+    expect(element<HTMLInputElement>("Поиск правил форматирования").value).toBe("");
+    expect(preview()).toContain("LEFT JOIN");
+    expect(localStorage.getItem(sqlFormatStorageKey("duckdb"))).toBeNull();
   });
   it("inherits CTE style and allows automatic wrapping to override a shared margin", async () => {
     localStorage.setItem(SQL_FORMAT_STORAGE_KEY, JSON.stringify({
@@ -417,6 +462,20 @@ describe("saved color settings", () => {
     expect(preview()).toContain("price * qty + tax AS amount");
     await click("Вернуть общее значение: Длина строки");
     expect(preview()).toMatch(/price \* qty \+ tax\n +AS amount/);
+  });
+  it("defaults to SQL block comments and follows the editor preference across windows", async () => {
+    await render();
+    await click("SQL-редактор");
+    const comment = () => document.querySelector('[id$="-sql-comment"]')!.textContent;
+    expect(comment()).toContain("Многострочный");
+    await act(async () => { saveSqlCommentStyle("line"); });
+    expect(comment()).toContain("Построчный");
+    expect(localStorage.getItem(SQL_COMMENT_STYLE_STORAGE_KEY)).toBe("line");
+    await act(async () => {
+      localStorage.removeItem(SQL_COMMENT_STYLE_STORAGE_KEY);
+      window.dispatchEvent(new StorageEvent("storage", { key: SQL_COMMENT_STYLE_STORAGE_KEY }));
+    });
+    expect(comment()).toContain("Многострочный");
   });
   it("enables SQL relation colors by default and preserves explicit choices", async () => {
     await render();

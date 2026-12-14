@@ -55,18 +55,21 @@ function ChartDemo() {
 
 const screenshots = [
   {
+    area: "notebooks",
     title: "Подсветка и подсказки SQL в Jupyter",
     src: notebook,
     width: 1483,
     height: 955,
   },
   {
+    area: "markdown",
     title: "Редактор графиков и таблиц в Markdown",
     src: markdown,
     width: 1200,
     height: 780,
   },
   {
+    area: "storage",
     title: "Размер файлов проекта и снимков SQL",
     src: storage,
     width: 1080,
@@ -74,73 +77,81 @@ const screenshots = [
   },
 ];
 
-function Screenshots() {
-  const [selected, select] = useState<(typeof screenshots)[number]>();
+type Screen = (typeof screenshots)[number];
+
+function Screenshot({ screen }: { screen: Screen }) {
+  const [expanded, setExpanded] = useState(false);
   return (
-    <div className="release-screens">
-      {screenshots.map((screen) => (
-        <button
-          key={screen.src}
-          type="button"
-          aria-haspopup="dialog"
-          aria-label={"Увеличить · " + screen.title}
-          onClick={() => select(screen)}
-        >
-          <img
-            width={screen.width}
-            height={screen.height}
-            src={screen.src}
-            alt=""
-            loading="lazy"
-          />
-          <span>
-            {screen.title} <ArrowsOut aria-hidden="true" />
-          </span>
-        </button>
-      ))}
-      {selected && (
-        <Viewer title={selected.title} close={() => select(undefined)}>
+    <>
+      <button
+        className="release-screen"
+        type="button"
+        aria-haspopup="dialog"
+        aria-label={"Увеличить · " + screen.title}
+        onClick={() => setExpanded(true)}
+      >
+        <img
+          width={screen.width}
+          height={screen.height}
+          src={screen.src}
+          alt=""
+          loading="lazy"
+        />
+        <span>
+          {screen.title} <ArrowsOut aria-hidden="true" />
+        </span>
+      </button>
+      {expanded && (
+        <Viewer title={screen.title} close={() => setExpanded(false)}>
           <img
             className="release-preview"
-            src={selected.src}
-            alt={selected.title}
+            src={screen.src}
+            alt={screen.title}
           />
         </Viewer>
       )}
-    </div>
+    </>
   );
 }
 
 export function Changelog() {
-  const [gallery, setGallery] = useState<HTMLDivElement>();
+  const [gallery, setGallery] = useState<
+    { screen: Screen; section: Element }[]
+  >([]);
   const [charts, setCharts] = useState<HTMLDivElement>();
   const mountNotes = useCallback((host: HTMLDivElement | null) => {
     if (!host) return;
     const entries = notes.cloneNode(true) as DocumentFragment;
     // Keep each demo with its release without resetting open details on interaction.
-    function demoSlot(version: string) {
-      const body = entries
-        .getElementById("changelog-" + version)
-        ?.querySelector(".changelog-body");
-      if (!body) return;
+    const board = entries
+      .getElementById("changelog-0.24.0")
+      ?.querySelector('[data-area="boards"] .changelog-copy');
+    if (board) {
       const slot = document.createElement("div");
-      body.prepend(slot);
-      return slot;
+      board.insertBefore(slot, board.querySelector(":scope > h4"));
+      setCharts(slot);
     }
-    setCharts(demoSlot("0.24.0"));
-    setGallery(demoSlot("0.23.0"));
+    const release = entries.getElementById("changelog-0.23.0");
+    setGallery(
+      screenshots.flatMap((screen) => {
+        const section = release?.querySelector(`[data-area="${screen.area}"]`);
+        return section ? [{ screen, section }] : [];
+      }),
+    );
     host.replaceChildren(entries);
   }, []);
   return (
     <section
-      className="changelog-section wrap"
+      className="changelog wrap"
       id="changelog"
       aria-labelledby="changelog-title"
     >
       <h2 id="changelog-title">Что нового</h2>
       <div className="changelog-list" ref={mountNotes} />
       {charts && createPortal(<ChartDemo />, charts)}
-      {gallery && createPortal(<Screenshots />, gallery)}
+      {gallery.map(({ screen, section }) =>
+        createPortal(<Screenshot screen={screen} />, section, screen.area),
+      )}
     </section>
   );
 }

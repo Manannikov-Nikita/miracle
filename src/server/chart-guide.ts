@@ -196,6 +196,12 @@ export const chartGuide = {
       "Boolean, default true. Hide/show physical X axis name, ticks and labels independently of grid, including on horizontal bars.",
     showYAxis:
       "Boolean, default true. Hide/show physical Y axis name, ticks and labels independently of grid.",
+    categoryDateFormat:
+      "Format category dates on X (Y for horizontal bars). Accepts calendar dates, timestamps in UTC and YYYY-MM. Preserves grouping, order and tooltip values.",
+    xLabelAngle:
+      "Rotate X tick labels counterclockwise in degrees. Try 45 or 90 for dense dates.",
+    xLabelStep:
+      "Show every Nth X label. Omit for automatic spacing or use 1 to keep all labels. Does not change the data or grid.",
     showGrid:
       "Boolean, default true. Controls auxiliary grid lines on numeric axes; false hides them while leaving visible axes intact.",
     showLabels:

@@ -81,7 +81,8 @@ it.each([10, 11])(
     if (version === 10) {
       const historical = new DatabaseSync(join(sourceData, "miracle.sqlite"));
       try {
-        historical.exec(`DROP TRIGGER IF EXISTS clear_connection_metadata;
+        historical.exec(`ALTER TABLE connections DROP COLUMN jdbc_options_encrypted;
+        DROP TRIGGER IF EXISTS clear_connection_metadata;
         DROP TABLE connection_metadata_pages;
         DROP TABLE markdown_result_refs;
         PRAGMA user_version=10;`);

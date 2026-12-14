@@ -18,8 +18,11 @@ import {
   CaretLeft,
   CaretRight,
   Code,
+  DotsThree,
+  EyeSlash,
   Funnel,
   Copy,
+  PencilSimple,
   Plus,
   Trash,
   SlidersHorizontal,
@@ -30,6 +33,7 @@ import {
   VISUAL_TABLE_VALUE_UNSUPPORTED,
   VISUAL_TABLE_LIMITS,
   canEditVisualTableCell,
+  insertVisualTableRow,
   isVisualTableSourceCell,
   rebindVisualTableColumns,
   renameVisualTableColumn,
@@ -43,12 +47,18 @@ import {
 } from "../../shared/visual-table";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import BoardTableSurface from "./BoardTableSurface";
-import { useBoardTableMenu, type BoardTableMenuItem } from "./board-table-menu";
+import {
+  useBoardTableMenu,
+  type BoardColumnMenu,
+  type BoardTableMenuItem,
+} from "./board-table-menu";
+import { columnRemovalHint, lastVisibleColumn } from "./sql-table-column-candidate";
 import SqlTableColumnEditor, {
   type SqlTableColumnDraft,
 } from "./SqlTableColumnEditor";
 import SqlTableFormulaPopover from "./SqlTableFormulaPopover";
 import SqlTableColumnTypeMenu from "./SqlTableColumnTypeMenu";
+import SqlTableGridFrame, { type InsertPosition } from "./SqlTableGridFrame";
 import { columnTypes, nextColumnName } from "./sql-column-types";
 import { evaluateVisualTable } from "../api";
 import { SqlTableHeader, type SqlTableHeaderOptions } from "./SqlTableHeader";
@@ -71,7 +81,7 @@ import { useSlideTable, useSlideTableMeasure } from "./slide-table-context";
 import { writeClipboardText } from "../clipboard-text";
 import { visualTableMarkdown } from "./visual-table-markdown";
 import { registerBoardTableGrid } from "./table-content-size";
-import { observeTableColumnWidths } from "./board-table-column-sizing";
+import { observeTableColumnWidths, syncColumnWidth } from "./board-table-column-sizing";
 import {
   tableAppearanceProps,
   tableHeaderHeight,
@@ -82,6 +92,7 @@ import "./sql-table.css";
 type Props = {
   spec: VisualTableSpec;
   layout?: TableSpec;
+  onHideColumn?: (id: string) => void;
   editable?: boolean;
   presentationBackground?: string;
   onChange?: (spec: VisualTableSpec) => void;
@@ -94,10 +105,13 @@ type HistoryEntry = { before: VisualTableSpec; after: VisualTableSpec };
 type ColumnEditorTarget = {
   id: string | null;
   anchor?: HTMLButtonElement;
+  insertAt?: InsertPosition;
   sourceColumn?: VisualTableColumn;
   pickType?: boolean;
 };
 const columnEditorOpened = "miracle:column-editor-opened";
+const draftKey = (id: string | null | undefined, source = false) =>
+  JSON.stringify([id, source]);
 const equals = (a: unknown, b: unknown) =>
   JSON.stringify(a) === JSON.stringify(b);
 const filterOps = {
@@ -199,10 +213,10 @@ export default function SqlTableView(props: Props) {
     editable && formulaReferences?.editor === columnEditor
       ? formulaReferences?.ids
       : undefined;
-  const columnDraftKey = JSON.stringify([
+  const columnDraftKey = draftKey(
     editingColumn,
     Boolean(columnEditor?.sourceColumn),
-  ]);
+  );
   const columnDrafts = useRef(new Map<string, SqlTableColumnDraft>());
   const columnEditorOwner = useRef({});
   const formulaTrigger = useRef<HTMLElement | null>(
@@ -312,7 +326,7 @@ export default function SqlTableView(props: Props) {
     );
   }, []);
   const openColumnEditor = useCallback(
-    (id: string | null, anchor?: HTMLButtonElement) => {
+    (id: string | null, anchor?: HTMLButtonElement, insertAt?: InsertPosition) => {
       const current = latest.current;
       if (!current.editable) return;
       if (anchor && current.columnEditor?.anchor === anchor) {
@@ -341,6 +355,7 @@ export default function SqlTableView(props: Props) {
       setColumnEditor({
         id,
         anchor,
+        insertAt,
         sourceColumn,
         pickType: Boolean(anchor && !sourceColumn && !column?.formula),
       });
@@ -614,7 +629,7 @@ export default function SqlTableView(props: Props) {
             latest.current.columnEditor?.id !== column.id &&
             Boolean(latest.current.referencedColumns?.has(column.id)),
         },
-        tooltipValueGetter: ({ data, node, value }) => {
+        tooltipValueGetter: ({ data, node }) => {
           if (!data || node?.rowPinned) return;
           const edit = override(data.id);
           if (edit?.formula)
@@ -622,14 +637,6 @@ export default function SqlTableView(props: Props) {
               ? "Значение введено вручную. Выберите «Вернуть формулу» для этой ячейки."
               : "Значение введено вручную вместо результата формулы.";
           if (edit) return "Локальная правка таблицы";
-          // A wrapped slide cell already shows its text. A second copy
-          // under the pointer lingers over the slide when selection moves.
-          if (
-            latest.current.presentationBackground &&
-            latest.current.layout?.wrap
-          )
-            return;
-          return String(value ?? "");
         },
       };
     });
@@ -774,13 +781,7 @@ export default function SqlTableView(props: Props) {
         const width = latest.current.spec.columns.find(
           (item) => item.id === id,
         )?.width;
-        if (
-          width !== undefined &&
-          (column.getFlex() || width !== column.getActualWidth())
-        )
-          api.applyColumnState({ state: [{ colId: id, width, flex: null }] });
-        else if (width === undefined && !column.getFlex())
-          api.applyColumnState({ state: [{ colId: id, flex: 1 }] });
+        syncColumnWidth(api, column, width);
       }
       // Selecting a slide table changes permissions, not data or flex
       // weights. Only checkbox renderers cache their disabled state.
@@ -859,7 +860,7 @@ export default function SqlTableView(props: Props) {
         );
         pendingRow.current = undefined;
         if (column) {
-          grid.current?.ensureIndexVisible(index, "bottom");
+          grid.current?.ensureIndexVisible(index);
           grid.current?.setFocusedCell(index, column.id);
           grid.current?.startEditingCell({
             rowIndex: index,
@@ -972,10 +973,15 @@ export default function SqlTableView(props: Props) {
   };
   const saveColumn = (column: VisualTableColumn) => {
     const saved = change((current) => {
-      const existing = current.columns.find((c) => c.id === column.id);
-      const columns = existing
-        ? current.columns.map((item) => (item.id === column.id ? column : item))
-        : [...current.columns, column];
+      const columns = [...current.columns];
+      const existing = columns.findIndex((c) => c.id === column.id);
+      const target = columnEditor?.insertAt;
+      if (existing >= 0) columns[existing] = column;
+      else if (target) {
+        const index = columns.findIndex((c) => c.id === target.id);
+        if (index < 0) throw new Error("Соседний столбец удалён.");
+        columns.splice(index + Number(target.side === "after"), 0, column);
+      } else columns.push(column);
       focusColumn.current = column.id;
       return {
         ...current,
@@ -999,43 +1005,61 @@ export default function SqlTableView(props: Props) {
     }
   };
   const removeColumn = (columnId: string) => {
-    const removed = change((current) => ({
-      ...current,
-      columns: current.columns.filter((c) => c.id !== columnId),
-      rows: current.rows?.map((row) => ({
-        ...row,
-        values: Object.fromEntries(
-          Object.entries(row.values).filter(([id]) => id !== columnId),
+    grid.current?.stopEditing();
+    const removed = change((current) => {
+      const reason = columnRemovalHint(current.columns, columnId, latest.current.layout);
+      if (reason) throw new Error(reason);
+      return {
+        ...current,
+        columns: current.columns.filter((c) => c.id !== columnId),
+        rows: current.rows?.map((row) => ({
+          ...row,
+          values: Object.fromEntries(
+            Object.entries(row.values).filter(([id]) => id !== columnId),
+          ),
+        })),
+        edits: current.edits.filter((edit) => edit.columnId !== columnId),
+        filters: current.filters?.filter(
+          (filter) => filter.columnId !== columnId,
         ),
-      })),
-      edits: current.edits.filter((edit) => edit.columnId !== columnId),
-      filters: current.filters?.filter(
-        (filter) => filter.columnId !== columnId,
-      ),
-      sort: current.sort?.columnId === columnId ? undefined : current.sort,
-    }));
+        sort: current.sort?.columnId === columnId ? undefined : current.sort,
+      };
+    });
     if (removed) {
-      columnDrafts.current.delete(columnDraftKey);
-      setColumnEditor(undefined);
+      columnDrafts.current.delete(draftKey(columnId));
+      if (latest.current.columnEditor?.id === columnId) {
+        formulaTrigger.current = null;
+        setColumnEditor(undefined);
+      }
     }
     return removed;
   };
-  const addRow = () => {
+  const addRow = (position?: InsertPosition) => {
     if (!evaluation.data || evaluation.busy || evaluation.stale) return;
+    grid.current?.stopEditing();
     const id = crypto.randomUUID();
     const resetView = Boolean(spec.filters?.length || spec.sort);
+    const { sourceRowCount, rows } = evaluation.data;
+    // Both sides of a divider must identify the same neighbour when clearing
+    // a filter or sort separates the two rows in the original order.
+    const previous = resetView && position?.side === "before"
+      ? rows[rows.findIndex((row) => row.id === position.id) - 1]
+      : undefined;
+    const anchor = previous
+      ? { rowId: previous.id, side: "after" as const }
+      : position && { rowId: position.id, side: position.side };
+    let index = sourceRowCount;
     pendingRow.current = id;
-    const added = change((current) => ({
-      ...current,
-      rows: [...(current.rows ?? []), { id, values: {} }],
-      filters: undefined,
-      sort: undefined,
-    }));
+    const added = change((current) => {
+      const inserted = insertVisualTableRow(current, id, sourceRowCount, anchor);
+      index = inserted.index;
+      return { ...inserted.table, filters: undefined, sort: undefined };
+    });
     if (!added) {
       pendingRow.current = undefined;
       return;
     }
-    setOffset(Math.floor(evaluation.data.sourceRowCount / 500) * 500);
+    setOffset(Math.floor(index / 500) * 500);
     setRowNotice(
       resetView
         ? "Фильтры и сортировка сняты, чтобы показать новую строку. Отмена восстановит их."
@@ -1104,7 +1128,7 @@ export default function SqlTableView(props: Props) {
     equals(spec, future.current.at(-1)?.before);
   const canAddColumn = spec.columns.length < VISUAL_TABLE_LIMITS.columns;
   const canAddRow =
-    (spec.rows?.length ?? 0) < 1000 &&
+    (spec.rows?.length ?? 0) < VISUAL_TABLE_LIMITS.manualRows &&
     !!evaluation.data &&
     !evaluation.busy &&
     !evaluation.stale;
@@ -1172,68 +1196,102 @@ export default function SqlTableView(props: Props) {
       setCopying(false);
     }
   }
+  const columnMenu = (id: string): BoardColumnMenu | undefined => {
+    const column = spec.columns.find((item) => item.id === id);
+    if (!column || !editable || expanded || presentationBackground) return;
+    const items: BoardTableMenuItem[] = [
+      {
+        label: "Переименовать",
+        icon: PencilSimple,
+        onSelect: () => headers.current.get(id)?.startRename(),
+      },
+      {
+        label: "Настройки столбца",
+        icon: SlidersHorizontal,
+        onSelect: () => inspectColumn(id),
+      },
+    ];
+    const lastVisible = lastVisibleColumn(spec.columns, id, layout);
+    if (props.onHideColumn)
+      items.push({
+        label: "Скрыть столбец",
+        icon: EyeSlash,
+        disabled: lastVisible,
+        onSelect: () => {
+          grid.current?.stopEditing();
+          const current = latest.current;
+          if (current.editable && !lastVisibleColumn(current.spec.columns, id, current.layout))
+            current.onHideColumn?.(id);
+        },
+      });
+    const hint = lastVisible
+      ? "Оставьте хотя бы один видимый столбец."
+      : !column.sourceColumnId
+        ? columnRemovalHint(spec.columns, id, layout)
+        : undefined;
+    if (!column.sourceColumnId)
+      items.push({
+        label: "Удалить столбец",
+        icon: Trash,
+        danger: true,
+        disabled: !!hint,
+        onSelect: () => removeColumn(id),
+      });
+    return { name: column.name, items, hint };
+  };
   const menuItems: BoardTableMenuItem[] = [];
   if ((!presentationBackground || editable) && !expanded) {
-    menuItems.push(
-      { label: "Развернуть таблицу", onSelect: expand },
-      {
-        label: "Скопировать таблицу в Markdown",
-        disabled: copyDisabled,
-        onSelect: copyMarkdown,
-      },
-    );
+    menuItems.push({ label: "Развернуть таблицу", icon: ArrowsOut, onSelect: expand });
     if (editable) {
       if (canRestoreFormula)
-        menuItems.push({ label: "Вернуть формулу", onSelect: restoreFormula });
-      menuItems.push(
-        { label: "Добавить строку", onSelect: addRow, disabled: !canAddRow },
-        {
-          label: "Добавить столбец",
-          onSelect: openNewColumnMenu,
-          disabled: !canAddColumn,
-        },
-        {
-          label: "Настройки столбцов",
-          children: spec.columns.map((column) => ({
-            label: column.name,
-            onSelect: () => inspectColumn(column.id),
-          })),
-        },
-        {
-          label: "Удалить выбранную строку",
-          onSelect: removeRow,
-          disabled: !canRemoveRow,
-        },
-        {
-          label: "Фильтры таблицы",
-          onSelect: props.onInspectSettings
-            ? () => {
-                setColumnEditor(undefined);
-                claimColumnEditor();
-                props.onInspectSettings!("data");
-              }
-            : toggleFilters,
-          checked: props.onInspectSettings ? undefined : showFilters,
-        },
-        {
+        menuItems.push({ label: "Вернуть формулу", icon: ArrowCounterClockwise, onSelect: restoreFormula });
+      if (canRemoveRow)
+        menuItems.push({ label: "Удалить выбранную строку", icon: Trash, onSelect: removeRow });
+      menuItems.push({
+        label: "Фильтры таблицы",
+        icon: Funnel,
+        onSelect: props.onInspectSettings
+          ? () => {
+              setColumnEditor(undefined);
+              claimColumnEditor();
+              props.onInspectSettings!("data");
+            }
+          : toggleFilters,
+        checked: props.onInspectSettings ? undefined : showFilters,
+      });
+      if (canUndo)
+        menuItems.push({
           label: "Отменить изменение таблицы",
+          icon: ArrowCounterClockwise,
           onSelect: () => travel(true),
-          disabled: !canUndo,
-        },
-        {
+        });
+      if (canRedo)
+        menuItems.push({
           label: "Повторить изменение таблицы",
+          icon: ArrowClockwise,
           onSelect: () => travel(false),
-          disabled: !canRedo,
-        },
-      );
+        });
     }
     menuItems.push({
-      label: "Показать SQL таблицы",
-      onSelect: toggleSql,
-      checked: showSql,
+      label: "Ещё",
+      icon: DotsThree,
+      children: [
+        {
+          label: "Скопировать таблицу в Markdown",
+          icon: Copy,
+          disabled: copyDisabled,
+          onSelect: copyMarkdown,
+        },
+        {
+          label: "Показать SQL таблицы",
+          icon: Code,
+          onSelect: toggleSql,
+          checked: showSql,
+        },
+      ],
     });
   }
-  const boardCard = useBoardTableMenu(menuItems);
+  const boardCard = useBoardTableMenu(menuItems, columnMenu);
   const inlineControls = !boardCard || expanded;
   const hasPages = (evaluation.data?.totalRowCount ?? 0) > 500;
   const draggableHeader = boardCard && !expanded && editable;
@@ -1344,7 +1402,7 @@ export default function SqlTableView(props: Props) {
       aria-haspopup={
         columnEditor?.id === null && !columnEditor.pickType ? "dialog" : "menu"
       }
-      aria-expanded={columnEditor?.id === null}
+      aria-expanded={columnEditor?.id === null && !columnEditor.insertAt}
     >
       <Plus aria-hidden="true" />
     </button>
@@ -1595,33 +1653,43 @@ export default function SqlTableView(props: Props) {
           } as CSSProperties
         }
       >
-        <div
-          className="sql-table-grid"
-          ref={bindGridHost}
-          onDoubleClickCapture={(event) =>
-            rememberTextCellClick(event.nativeEvent)
+        <SqlTableGridFrame
+          onInsertRow={editable && canAddRow ? addRow : undefined}
+          onInsertColumn={
+            editable && canAddColumn
+              ? (position, button) => openColumnEditor(null, button, position)
+              : undefined
           }
-          onClick={(event) => {
-            // AG Grid handles Space and undo on the cell, not the nested input.
-            const target = event.target;
-            if (
-              target instanceof HTMLInputElement &&
-              target.matches('.ag-checkbox-cell input[type="checkbox"]')
-            )
-              target
-                .closest<HTMLElement>(".ag-cell")
-                ?.focus({ preventScroll: true });
-          }}
-          aria-label="Редактируемая таблица"
-          aria-busy={evaluation.busy}
-          data-board-table-size-pending={
-            !evaluation.data ||
-            evaluation.busy ||
-            evaluation.stale ||
-            Boolean(evaluation.error) ||
-            undefined
-          }
-        />
+          columnMenuOpen={Boolean(columnEditor?.insertAt)}
+        >
+          <div
+            className="sql-table-grid"
+            ref={bindGridHost}
+            onDoubleClickCapture={(event) =>
+              rememberTextCellClick(event.nativeEvent)
+            }
+            onClick={(event) => {
+              // AG Grid handles Space and undo on the cell, not the nested input.
+              const target = event.target;
+              if (
+                target instanceof HTMLInputElement &&
+                target.matches('.ag-checkbox-cell input[type="checkbox"]')
+              )
+                target
+                  .closest<HTMLElement>(".ag-cell")
+                  ?.focus({ preventScroll: true });
+            }}
+            aria-label="Редактируемая таблица"
+            aria-busy={evaluation.busy}
+            data-board-table-size-pending={
+              !evaluation.data ||
+              evaluation.busy ||
+              evaluation.stale ||
+              Boolean(evaluation.error) ||
+              undefined
+            }
+          />
+        </SqlTableGridFrame>
         {!expanded && addColumnButton}
       </div>
       {!expanded && addRowButton}

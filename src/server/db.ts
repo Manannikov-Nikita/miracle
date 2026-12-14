@@ -9,11 +9,12 @@ import {
   projectSchema,
   workspace11Schema,
   workspace12Schema,
+  workspace13Schema,
   projectDocumentSchema,
   agentModelSettingsMigration,
 } from "./project-schema.js";
 const timestamp = "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))";
-export const WORKSPACE_SCHEMA_VERSION = 12;
+export const WORKSPACE_SCHEMA_VERSION = 13;
 // Schema 9 shipped exclusively in 0.12.0-beta.1 with an incompatible layout.
 export const isSupportedWorkspaceSchema = (version: number) =>
   Number.isInteger(version) &&
@@ -123,6 +124,8 @@ export class Database {
   }
 }
 export function validateDocumentSchema(db: Database, version = WORKSPACE_SCHEMA_VERSION) {
+  if (version >= 13)
+    db.sqlite.prepare("SELECT jdbc_options_encrypted FROM connections LIMIT 0");
   if (version >= 11) {
     db.sqlite.prepare("SELECT path,result_set_id FROM markdown_result_refs LIMIT 0");
     db.sqlite.prepare("SELECT connection_id,page_key,saved_at,payload FROM connection_metadata_pages LIMIT 0");
@@ -143,11 +146,12 @@ export function migrate(db: Database, initialize?: () => void) {
   if (version > WORKSPACE_SCHEMA_VERSION)
     throw new Error("Workspace schema is newer than this version of Miracle");
   if (version === WORKSPACE_SCHEMA_VERSION) return validateDocumentSchema(db);
-  if (version === 10 || version === 11) {
+  if (version >= 10) {
     validateDocumentSchema(db, version);
     db.transaction(() => {
       if (version === 10) db.sqlite.exec(workspace11Schema);
-      db.sqlite.exec(workspace12Schema);
+      if (version < 12) db.sqlite.exec(workspace12Schema);
+      db.sqlite.exec(workspace13Schema);
     });
     return;
   }
@@ -161,7 +165,7 @@ export function migrate(db: Database, initialize?: () => void) {
       if (version < 6) db.sqlite.exec(agentQueryRunsSchema);
       if (version < 7) db.sqlite.exec(agentModelSettingsMigration);
       db.sqlite.exec(
-        `${boardImagesSchema} ${projectDocumentSchema} ${workspace11Schema} ${workspace12Schema}`,
+        `${boardImagesSchema} ${projectDocumentSchema} ${workspace11Schema} ${workspace12Schema} ${workspace13Schema}`,
       );
     });
     return;

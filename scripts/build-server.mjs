@@ -18,3 +18,7 @@ for (const name of [".zshenv", "bashrc"]) {
     resolve(root, "dist/server/server/terminal-shell", name),
   );
 }
+await cp(
+  resolve(root, "src/server/jdbc/MiracleJdbc.java"),
+  resolve(root, "dist/server/server/jdbc/MiracleJdbc.java"),
+);

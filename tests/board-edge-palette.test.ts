@@ -42,90 +42,83 @@ describe("compact arrow color palette", () => {
   }
   const trigger = () =>
     host.querySelector<HTMLButtonElement>('button[aria-label="Цвет линии"]')!;
-  const swatch = (name: string) =>
-    document.querySelector<HTMLElement>(
-      `[role="menuitemradio"][aria-label="${name}"]`,
+  function button(label: string) {
+    const buttons = document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button');
+    return [...buttons].find(item =>
+      (item.getAttribute("aria-label") ?? item.textContent?.trim()) === label,
     )!;
+  }
   async function key(element: HTMLElement, value: string) {
-    await act(async () =>
+    await act(async () => {
       element.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: value,
-          bubbles: true,
-          cancelable: true,
-        }),
-      ),
-    );
+        new KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true }),
+      );
+    });
+    await settle();
+  }
+  async function settle() {
     // Radix returns focus after its portal unmounts.
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    await act(async () => new Promise(resolve => setTimeout(resolve, 0)));
   }
   async function open() {
-    await act(async () => trigger().focus());
-    await key(trigger(), "ArrowDown");
-    return document.querySelector<HTMLElement>('[role="menu"]')!;
+    await act(async () => trigger().click());
+    return document.querySelector<HTMLElement>('[role="dialog"]')!;
   }
-  async function choose(name: string) {
-    await act(async () => swatch(name).click());
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  async function choose(label: string) {
+    await act(async () => button(label).click());
+    await settle();
   }
 
-  it("shows only swatches while preserving accessible color names and selection", async () => {
+  it("uses a compact theme chip and offers the shared picker without an extra close action", async () => {
     await render();
-    const menu = await open();
-    expect(menu.textContent?.trim()).toBe("");
-    expect(menu.getAttribute("aria-label")).toBe("Цвет линии");
-    const names = [...menu.querySelectorAll('[role="menuitemradio"]')].map(
-      (item) => item.getAttribute("aria-label"),
-    );
-    expect(names).toEqual([
-      "По умолчанию",
-      "Зелёный",
-      "Синий",
-      "Жёлтый",
-      "Красный",
-      "Фиолетовый",
-    ]);
-    expect(swatch("По умолчанию").getAttribute("aria-checked")).toBe("true");
-    expect(swatch("Синий").title).toBe("Синий");
+    expect(host.querySelector('[aria-label="Закрыть свойства стрелки"]')).toBeNull();
+    expect(trigger().querySelector(".miracle-color-chip")).not.toBeNull();
+    expect(trigger().getAttribute("aria-description")).toBe("По умолчанию");
+    const dialog = await open();
+    expect(dialog.querySelector('[aria-label="Палитра цветов"]')).not.toBeNull();
+    expect(dialog.querySelector('[aria-label="Без заливки"]')).toBeNull();
+    expect(button("По умолчанию").getAttribute("aria-pressed")).toBe("true");
+    await choose("Применить");
     expect(changes).toEqual([]);
   });
 
-  it("changes and resets color once, without saving repeat selection", async () => {
+  it("stages palette and custom colors in a single undo step and restores the theme", async () => {
     await render();
-    await open();
-    await choose("По умолчанию");
+    const dialog = await open();
+    await choose("Базовый цвет #3B82F6");
+    expect(button("Базовый цвет #3B82F6").getAttribute("aria-pressed")).toBe("true");
+    expect(button("По умолчанию").getAttribute("aria-pressed")).toBe("false");
+    await choose("Свой цвет");
+    const hex = dialog.querySelector<HTMLInputElement>('[aria-label="HEX"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(hex, "5C4E9A");
+      hex.dispatchEvent(new Event("input", { bubbles: true }));
+    });
     expect(changes).toEqual([]);
-    await open();
-    await choose("Синий");
-    expect(changes).toEqual([{ color: "#91b5ff" }]);
-    expect(document.querySelector('[role="menu"]')).toBeNull();
+    await choose("Применить");
+    expect(changes).toEqual([{ color: "#5c4e9a" }]);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(document.activeElement).toBe(trigger());
     await open();
-    expect(swatch("Синий").getAttribute("aria-checked")).toBe("true");
-    await choose("Синий");
+    await choose("Применить");
     expect(changes).toHaveLength(1);
     await open();
     await choose("По умолчанию");
-    expect(changes).toEqual([{ color: "#91b5ff" }, { color: undefined }]);
+    expect(changes).toEqual([{ color: "#5c4e9a" }, { color: undefined }]);
     await open();
-    expect(swatch("По умолчанию").getAttribute("aria-checked")).toBe("true");
+    expect(button("По умолчанию").getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("supports horizontal keyboard navigation and closes only the palette with Escape", async () => {
+  it("dismisses a draft first and then the toolbar on a second Escape", async () => {
     await render();
     await open();
-    await act(async () => swatch("По умолчанию").focus());
-    await key(swatch("По умолчанию"), "ArrowRight");
-    expect(document.activeElement).toBe(swatch("Зелёный"));
-    await key(swatch("Зелёный"), "ArrowRight");
-    expect(document.activeElement).toBe(swatch("Синий"));
-    await key(swatch("Синий"), "Enter");
-    expect(changes).toEqual([{ color: "#91b5ff" }]);
-    await open();
-    await key(document.activeElement as HTMLElement, "Escape");
-    expect(document.querySelector('[role="menu"]')).toBeNull();
+    await choose("Базовый цвет #3B82F6");
+    await key(button("Применить"), "Escape");
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(document.activeElement).toBe(trigger());
     expect(closeToolbar).not.toHaveBeenCalled();
-    expect(changes).toHaveLength(1);
+    expect(changes).toEqual([]);
+    await key(trigger(), "Escape");
+    expect(closeToolbar).toHaveBeenCalledTimes(1);
   });
 });
