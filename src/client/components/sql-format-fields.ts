@@ -110,7 +110,7 @@ export const formatFields: Fields = {
   ],
   logicalOperatorNewline: ["Положение AND и OR", [comma[2], comma[1]]],
   linesBetweenQueries: ["Между запросами", lines],
-  alignAliases: ["Выравнивать AS в SELECT"],
+  alignAliases: ["Выравнивать псевдонимы в SELECT"],
   collapseShort: [
     "Короткие запросы в одну строку",
     [

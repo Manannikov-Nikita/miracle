@@ -129,7 +129,9 @@ export function formatPythonSql(
   const to = fragment.to - suffix.length;
   const before = source.slice(from, to);
   const line = source.slice(source.lastIndexOf("\n", from - 1) + 1, from);
-  const indent = line.match(/^[\t ]*/)![0];
+  // When SELECT starts on the opening line, its column also includes the
+  // Python expression and quotes. Keep tabs at their original tab stops.
+  const indent = line.replace(/[^\t ]/g, " ");
   const eol = source.includes("\r\n") ? "\r\n" : "\n";
   const formatted = formatSql(sql.trim(), engine, preferences);
   const quote = source[fragment.to];

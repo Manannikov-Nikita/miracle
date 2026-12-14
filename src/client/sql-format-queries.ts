@@ -3,7 +3,7 @@ import {
   sqlQueryScopes,
   sqlScopeClauses,
   sqlScopeListItems,
-  sqlProjection,
+  sqlProjectionAlias,
   type SqlContextToken as Token,
 } from "./sql-completion-context";
 import {
@@ -66,13 +66,12 @@ const word = (token?: Token) =>
 const prefix = (sql: string, offset: number) =>
   sql.slice(sql.lastIndexOf("\n", offset - 1) + 1, offset);
 
-// Restrict AS insertion to definite aliases following a simple reference,
-// calculation or function call. Never interpret the tail of a type or time
-// expression, a parameter, or a modifier such as DISTINCT as an alias.
-function addAliases(sql: string, engine: Engine, o: Options) {
-  const { tokens, clean } = tokenizeFormatSql(sql, engine);
-  const edits: SqlEdit[] = [];
+// Keep SELECT scopes, modifiers and implicit alias checks identical for
+// alignment and AS insertion. Only insertion changes the SQL token stream.
+export function* selectAliases(sql: string, engine: Engine) {
+  const { tokens } = tokenizeFormatSql(sql, engine);
   for (const scope of sqlQueryScopes(tokens, sql.length)) {
+    const aliases: { alias: Token; as?: Token; canAddAs?: boolean }[] = [];
     const end = sqlScopeClauses(tokens, scope)[1]?.start ?? scope.end;
     let start = tokens[scope.index].end;
     const modifier = word(tokens[scope.index + 1]);
@@ -85,41 +84,52 @@ function addAliases(sql: string, engine: Engine, o: Options) {
       scope.depth,
       true,
     )) {
-      const alias = item.at(-1),
-        previous = item.at(-2);
+      const suffix = sqlProjectionAlias(item, scope.depth);
+      if (!suffix) continue;
+      if (suffix.as) {
+        if (item.length >= 3) aliases.push(suffix);
+        continue;
+      }
+      const { alias } = suffix;
+      const previous = item.at(-2)!;
+      // Avoid interval units, multiword types and named windows.
       if (
-        !alias ||
-        !previous ||
-        word(previous) === "AS" ||
         item.some((t) => t.depth === scope.depth && word(t) === "INTERVAL") ||
-        !sqlProjection(item, clean, scope.depth)?.alias
-      )
-        continue;
-      if (
-        previous.text !== ")" &&
-        previous.kind !== "number" &&
-        !(
-          previous.kind === "word" &&
-          (item.length === 2 || item.at(-3)?.text === ".")
-        )
-      )
-        continue;
-      if (
-        /^(?:INTERVAL|DATE|TIME|TIMESTAMP|CURRENT|COLLATE|AT|DISTINCT|ALL|NULLS|ZONE|OVER|FILTER|WITHIN|IGNORE|RESPECT|EXCLUDE|REPLACE|COLUMNS|WINDOW)$/.test(
+        (word(previous) === "DOUBLE" && word(alias) === "PRECISION") ||
+        (/^(?:BIT|CHAR|CHARACTER)$/.test(word(previous)) &&
+          word(alias) === "VARYING") ||
+        (word(previous) === "TIME" && word(alias) === "ZONE") ||
+        /^(?:INTERVAL|CURRENT|COLLATE|AT|DISTINCT|ALL|NULLS|OVER|FILTER|WITHIN|IGNORE|RESPECT|EXCLUDE|REPLACE|COLUMNS|WINDOW|DIV|MOD|XOR|TO)$/.test(
           word(previous),
-        )
-      )
-        continue;
-      if (
-        /^(?:SECOND|MINUTE|HOUR|DAY|MONTH|YEAR|WEEK|QUARTER|ASC|DESC|NULLS|OVER|FILTER|COLLATE|EXCLUDE|REPLACE|ONLY|RANGE|ROWS|PRECEDING|FOLLOWING)$/.test(
+        ) ||
+        /^(?:ASC|DESC|NULLS|OVER|FILTER|COLLATE|EXCLUDE|REPLACE|ONLY|RANGE|ROWS|PRECEDING|FOLLOWING)$/.test(
           word(alias),
         )
       )
         continue;
-      if (!/^[ \t]+$/.test(sql.slice(previous.end, alias.start))) continue;
-      const lower =
-        o.keywordCase === "lower" ||
-        (o.keywordCase === "preserve" && tokens[scope.index].text === "select");
+      // Pad complex expressions too, but keep AS insertion conservative.
+      const canAddAs =
+        (previous.text === ")" ||
+          previous.kind === "number" ||
+          (previous.kind === "word" &&
+            (item.length === 2 || item.at(-3)?.text === "."))) &&
+        !/^(?:DATE|TIME|TIMESTAMP|ZONE)$/.test(word(previous)) &&
+        !/^(?:SECOND|MINUTE|HOUR|DAY|MONTH|YEAR|WEEK|QUARTER)$/.test(word(alias)) &&
+        /^[ \t]+$/.test(sql.slice(previous.end, alias.start));
+      aliases.push({ alias, canAddAs });
+    }
+    yield { select: tokens[scope.index], aliases };
+  }
+}
+
+function addAliases(sql: string, engine: Engine, o: Options) {
+  const edits: SqlEdit[] = [];
+  for (const { select, aliases } of selectAliases(sql, engine)) {
+    const lower =
+      o.keywordCase === "lower" ||
+      (o.keywordCase === "preserve" && select.text === "select");
+    for (const { alias, canAddAs } of aliases) {
+      if (!canAddAs) continue;
       edits.push({
         start: alias.start,
         end: alias.start,

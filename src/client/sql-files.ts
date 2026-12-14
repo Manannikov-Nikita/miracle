@@ -8,11 +8,15 @@ import {
 } from "sql-formatter";
 import { DATE_ALIAS_PATTERN } from "../shared/date-batch";
 import type { Engine } from "../shared/types";
-import { sqlSelectAliasOffsets } from "./sql-completion-context";
 import { layoutCteClosings, layoutSqlLines } from "./sql-format-layout";
 import { formatSqlExpressions } from "./sql-format-expressions";
 import { formatSqlJoins } from "./sql-format-joins";
-import { prepareSqlQueries, wrapQueryLists } from "./sql-format-queries";
+import {
+  prepareSqlQueries,
+  selectAliases,
+  wrapQueryLists,
+} from "./sql-format-queries";
+import { applySqlEdits, type SqlEdit } from "./sql-format-tokens";
 import { formatSqlStatements } from "./sql-format-statements";
 import { finishSqlLayout } from "./sql-format-wrapping";
 import { displayWidth } from "./sql-format-width";
@@ -169,18 +173,24 @@ function alignSelectAliases(
   margin: number,
   tabSize: number,
 ) {
-  const edits: { start: number; end: number; spaces: string }[] = [];
-  for (const offsets of sqlSelectAliasOffsets(formatted, engine)) {
-    const columns = offsets.flatMap((end) => {
+  const edits: SqlEdit[] = [];
+  for (const { aliases } of selectAliases(formatted, engine)) {
+    if (aliases.length < 2) continue;
+    const columns = aliases.flatMap(({ alias, as }) => {
+      // Pad before AS when present, but align the names in mixed lists.
+      const end = (as ?? alias).start;
+      const marker = formatted.slice(end, alias.start);
+      if (marker.includes("\n")) return [];
       const lineStart = formatted.lastIndexOf("\n", end - 1) + 1;
       const prefix = formatted.slice(lineStart, end).trimEnd();
-      // Leave standalone AS lines at the formatter's indentation.
+      // Leave aliases on their own lines at the formatter's indentation.
       return prefix
         ? [
             {
               start: lineStart + prefix.length,
               end,
-              width: displayWidth(prefix, tabSize),
+              width: displayWidth(prefix, tabSize) + marker.length,
+              nameStart: alias.start,
             },
           ]
         : [];
@@ -200,28 +210,17 @@ function alignSelectAliases(
     // Avoid adding alignment padding that would force an alias onto a new line.
     if (
       margin &&
-      columns.some(({ end }) => {
-        const newline = formatted.indexOf("\n", end);
-        return (
-          column + (newline < 0 ? formatted.length : newline) - end > margin
-        );
+      columns.some(({ nameStart }) => {
+        const newline = formatted.indexOf("\n", nameStart);
+        const tail = formatted.slice(nameStart, newline < 0 ? undefined : newline);
+        return displayWidth(" ".repeat(column) + tail, tabSize) > margin;
       })
     )
       continue;
     for (const { start, end, width } of columns)
-      edits.push({ start, end, spaces: " ".repeat(column - width) });
+      edits.push({ start, end, text: " ".repeat(column - width) });
   }
-  // Compose once from original offsets, also for large projection lists.
-  const parts: string[] = [];
-  let cursor = 0;
-  for (const { start, end, spaces } of edits.sort(
-    (a, b) => a.start - b.start,
-  )) {
-    parts.push(formatted.slice(cursor, start), spaces);
-    cursor = end;
-  }
-  parts.push(formatted.slice(cursor));
-  return parts.join("");
+  return applySqlEdits(formatted, edits);
 }
 export function sqlFileName(name: string): string {
   const clean = name.trim().replace(/[\\/\u0000-\u001f]/g, "_") || "query";
