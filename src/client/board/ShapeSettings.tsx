@@ -9,7 +9,7 @@ import {
 } from "@phosphor-icons/react";
 import { resolveShape, type ShapeSpec } from "../../shared/shapes";
 import { Select } from "../components/Select";
-import type { TextStyleSpec } from "../../shared/text-style";
+import type { resolveTextStyle, TextStyleSpec } from "../../shared/text-style";
 import ColorPicker from "../colors/ColorPicker";
 import { textFontOptions } from "./text-fonts";
 import { useBoardFont } from "../font-preferences";
@@ -17,7 +17,7 @@ import "./shape-settings.css";
 
 const validColor = (value: string) => /^#[0-9a-f]{6}$/i.test(value);
 
-function ColorField({
+export function ColorField({
   label,
   value,
   disabled,
@@ -148,6 +148,32 @@ export function NumberField({
   );
 }
 
+export function SurfacePaddingField({
+  value,
+  disabled,
+  icon,
+  onChange,
+}: {
+  value: number;
+  disabled: boolean;
+  icon?: ReactNode;
+  onChange: (padding: number) => void;
+}) {
+  return (
+    <NumberField
+      label="Отступ подложки"
+      ariaLabel="Отступ, пикс."
+      icon={icon}
+      inlineUnit="px"
+      min={0}
+      max={64}
+      value={value}
+      disabled={disabled}
+      onChange={(padding) => onChange(Math.round(padding))}
+    />
+  );
+}
+
 function Toggle({
   label,
   active,
@@ -180,7 +206,7 @@ export function TextSettings({
   disabled,
   update,
 }: {
-  value: Required<TextStyleSpec>;
+  value: ReturnType<typeof resolveTextStyle>;
   disabled: boolean;
   update: (patch: TextStyleSpec) => void;
 }) {

@@ -248,8 +248,6 @@ aside.sql-column-editor .sql-column-references button:hover {
   background: color-mix(in srgb, var(--danger) 10%, transparent);
   border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
   border-radius: 5px;
-  max-height: 120px;
-  overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-size: 12px;
@@ -583,7 +581,6 @@ aside.sql-column-inline-editor .sql-column-fields :is(input, .select-trigger) {
   cursor: default;
 }
 .sql-column-inline-editor .sql-column-error {
-  max-height: 72px;
   padding: 6px 8px;
 }
 .sql-column-inline-editor .sql-column-footer {
@@ -597,6 +594,9 @@ aside.sql-column-inline-editor .sql-column-fields :is(input, .select-trigger) {
 }
 .sql-column-inline-editor .sql-column-footer > .sql-formula-preview {
   flex: 1 1 11rem;
+}
+.sql-column-inline-editor .sql-column-footer > .sql-formula-preview:has(.is-error) {
+  flex-basis: 100%;
 }
 .sql-column-inline-editor .sql-column-actions {
   gap: 4px;

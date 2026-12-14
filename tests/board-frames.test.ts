@@ -4,6 +4,7 @@ import {
 } from "../src/shared/board-frames";
 import { toBoardFlow } from "../src/client/board/edge-flow";
 import { createToolNode } from "../src/client/board/canvas-tools";
+import { updateFrameNode } from "../src/client/board/frame-tools";
 import { protectBoardChanges } from "../src/client/board/agent-work";
 
 import { mergeBoardDocuments } from "../src/shared/board-merge";
@@ -184,6 +185,31 @@ describe("board frame membership", () => {
 });
 
 describe("frame geometry", () => {
+  it("fits padding around a free group without rearranging members or shifting a nested child twice", () => {
+    const root = frame("outer", ["inner", "b"]);
+    const before = [
+      root,
+      { ...frame("inner", ["a"]), position: { x: 30, y: 40 } },
+      note("a", 45, 50),
+      note("b", 170, 120),
+      note("outside", 320, 10),
+    ];
+    const next = structuredClone(root);
+    next.data.frame!.padding = 24;
+    const fitted = reconcileFrameNodes(before, updateFrameNode(before, next));
+    expect(fitted[0]).toMatchObject({ width: 268, height: 168 });
+    expect(fitted[1].position).toEqual({ x: 44, y: 54 });
+    expect(fitted[2].position).toEqual({ x: 59, y: 64 });
+    expect(fitted[3].position).toEqual({ x: 184, y: 134 });
+    expect(fitted[4]).toBe(before[4]);
+    expect(reconcileFrameNodes(before, fitted)).toBe(fitted);
+    const reset = structuredClone(fitted[0]);
+    reset.data.frame!.padding = 0;
+    const flush = reconcileFrameNodes(fitted, updateFrameNode(fitted, reset));
+    expect(flush[0]).toMatchObject({ width: 220, height: 120 });
+    expect(flush[1].position).toEqual(root.position);
+  });
+
   it("places row and column children in the declared order and fits the background", () => {
     for (const [mode, second, size] of [
       ["row", { x: 115, y: 40 }, [185, 60]],

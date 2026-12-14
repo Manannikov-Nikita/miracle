@@ -4,7 +4,8 @@ import { textStyleSchema } from "./text-style.js";
 
 const field = z.string().min(1).max(10000);
 const color = z.enum(["green", "yellow", "red", "blue", "purple"]);
-const hexColor = z.string().regex(/^#[0-9a-f]{6}$/i);
+// JSON Schema patterns omit RegExp flags, so spell out both cases for MCP.
+const hexColor = z.string().regex(/^#[0-9a-fA-F]{6}$/);
 const fontSize = z
   .number()
   .min(tableFontSize.min)
@@ -105,7 +106,10 @@ const column = z.object({
   prefix: z.string().max(100).optional(),
   suffix: z.string().max(100).optional(),
   nullText: z.string().max(200).optional(),
-  display: z.enum(["auto", "color-text", "color-background", "bar"]).optional(),
+  display: z
+    .enum(["auto", "color-text", "color-background", "color-scale", "bar"])
+    .optional(),
+  colorScale: z.strictObject({ min: hexColor, max: hexColor }).optional(),
   thresholds: z
     .array(z.object({ value: numeric, color }))
     .max(12)

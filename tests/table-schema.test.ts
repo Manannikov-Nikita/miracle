@@ -21,6 +21,8 @@ const valid = {
       format: "currency",
       currency: "RUB",
       decimals: 2,
+      display: "color-scale",
+      colorScale: { min: "#BEEFFF", max: "#ea9292" },
       thresholds: [{ value: "9007199254740993", color: "green" }],
       mappings: [{ value: null, text: "Нет данных" }],
       summary: "sum",
@@ -118,6 +120,11 @@ describe("saved table settings contract", () => {
     { ...valid, columns: { "0": { decimals: -1 } } },
     { ...valid, columns: { "0": { format: "execute" } } },
     { ...valid, columns: { "0": { width: 1000000 } } },
+    { ...valid, columns: { "0": { colorScale: { min: "#111111" } } } },
+    {
+      ...valid,
+      columns: { "0": { colorScale: { min: "url(x)", max: "#112233" } } },
+    },
     {
       ...valid,
       columns: { "0": { thresholds: [{ value: "bad", color: "red" }] } },

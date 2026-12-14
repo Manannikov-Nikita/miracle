@@ -23,10 +23,15 @@ type Props = {
   page?: VisualTableResult;
 };
 type Draft = Pick<Props, "spec" | "column">;
+type Sample = {
+  id: string;
+  value: VisualTableScalar;
+  formulaValue?: VisualTableScalar;
+};
 type Preview = {
   draft: Draft;
   count: number;
-  values: ReadonlyMap<number, VisualTableScalar>;
+  values: ReadonlyMap<number, Sample>;
 };
 const sampleSize = 20;
 const debounceMs = 250;
@@ -60,6 +65,12 @@ export default function SqlTableFormulaPreview({
   const active = Boolean(formula && !blocked);
   const existing = spec.columns.find((item) => item.id === column.id);
   const savedFormula = existing?.formula?.trim();
+  const overrides = useMemo(() => {
+    const values = new Map<string, VisualTableScalar>();
+    for (const edit of spec.edits)
+      if (edit.columnId === column.id) values.set(edit.rowId, edit.value);
+    return values;
+  }, [spec.edits, column.id]);
   const reusablePage =
     active &&
     existing?.name === column.name &&
@@ -73,9 +84,17 @@ export default function SqlTableFormulaPreview({
   const row = Math.max(0, Math.min(selectedRow, (count ?? Infinity) - 1));
   const offset = Math.floor(row / sampleSize) * sampleSize;
   const pageRow = reusablePage?.rows[row - reusablePage.offset];
-  const value = preview?.values.has(row)
-    ? preview.values.get(row)
-    : pageRow?.values[column.id];
+  // Keep the grid's filters, sort and manual edits intact. The server projects
+  // the pre-override expression alongside the final row, under the same ID.
+  const sample = preview?.values.get(row);
+  const rowId = sample?.id ?? pageRow?.id;
+  const manualValue = rowId === undefined ? undefined : overrides.get(rowId);
+  const overridden = manualValue !== undefined;
+  const value = overridden
+    ? sample?.formulaValue
+    : sample
+      ? sample.value
+      : pageRow?.values[column.id];
   const currentFailure =
     active && failure?.draft === draft && failure.offset === offset
       ? failure
@@ -85,7 +104,7 @@ export default function SqlTableFormulaPreview({
       ? undefined
       : currentFailure?.message;
   const needsRequest =
-    active && value === undefined && count !== 0 && !currentFailure;
+    active && !sample && value === undefined && count !== 0 && !currentFailure;
   const delay = count === undefined ? debounceMs : 0;
 
   useEffect(() => {
@@ -101,19 +120,25 @@ export default function SqlTableFormulaPreview({
         prepared.current = { draft, table };
         phase = "evaluate";
         const result = await evaluateVisualTable(
-          { table, offset, limit: sampleSize },
+          {
+            table,
+            offset,
+            limit: sampleSize,
+            ...(overrides.size > 0 && { previewColumnId: draft.column.id }),
+          },
           controller.signal,
         );
         if (controller.signal.aborted) return;
-        const pageValues = result.rows.map(
-          (item) => item.values[draft.column.id] ?? null,
-        );
         setLast((previous) => {
           const values = new Map(
             previous?.draft === draft ? previous.values : undefined,
           );
-          pageValues.forEach((value, index) => {
-            values.set(result.offset + index, value);
+          result.rows.forEach((item, index) => {
+            values.set(result.offset + index, {
+              id: item.id,
+              value: item.values[draft.column.id] ?? null,
+              formulaValue: item.formulaValue,
+            });
           });
           return { draft, count: result.totalRowCount, values };
         });
@@ -131,27 +156,45 @@ export default function SqlTableFormulaPreview({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [delay, draft, needsRequest, offset]);
+  }, [delay, draft, needsRequest, offset, overrides.size]);
 
+  const format = (input: VisualTableScalar) =>
+    input === "" ? '""' : formatSqlTableCell(input, column.type);
   const display =
-    value === undefined
-      ? needsRequest
-        ? "…"
-        : "—"
-      : value === ""
-        ? '""'
-        : formatSqlTableCell(value, column.type);
-  const status = error || (count === 0 ? "Нет строк" : undefined);
+    value === undefined ? (needsRequest ? "…" : "—") : format(value);
+  const status =
+    error ||
+    (count === 0
+      ? "Нет строк"
+      : overridden && sample && value === undefined
+        ? "Результат формулы недоступен"
+        : undefined);
+  const manualDisplay = overridden
+    ? `Вручную · ${manualValue === null ? "пусто" : format(manualValue)}`
+    : undefined;
+  const keepEdits = active && !savedFormula && overrides.size > 0;
 
   return (
     <div className="sql-formula-preview">
-      <output
-        className={`sql-formula-preview-value${error ? " is-error" : ""}`}
-        aria-label="Результат формулы"
-        title={status ?? (value === undefined ? undefined : display)}
-      >
-        {status ?? `= ${display}`}
-      </output>
+      <div className="sql-formula-preview-values">
+        <output
+          className={`sql-formula-preview-value${error ? " is-error" : ""}`}
+          aria-label="Результат формулы"
+          title={status ?? (value === undefined ? undefined : display)}
+        >
+          {status ?? (overridden ? `По формуле · ${display}` : `= ${display}`)}
+        </output>
+        {manualDisplay && (
+          <span className="sql-formula-manual-value" title={manualDisplay}>
+            {manualDisplay}
+          </span>
+        )}
+        {keepEdits && (
+          <span className="sql-formula-manual-count">
+            Ручные правки сохранятся ({overrides.size.toLocaleString("ru-RU")})
+          </span>
+        )}
+      </div>
       {count !== undefined && count > 0 && (
         <div className="sql-formula-preview-navigation">
           <span className="sql-formula-preview-position" aria-live="polite">

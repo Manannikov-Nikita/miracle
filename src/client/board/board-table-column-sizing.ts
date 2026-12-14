@@ -31,11 +31,17 @@ function measurePage<T>(host: HTMLElement, api: GridApi<T>) {
   const total = api.getPinnedBottomRow(0);
   const columns = automatic.map((column) => {
     const definition = column.getColDef();
+    const header = definition.headerComponentParams;
     const value = (rowNode: IRowNode<T>) =>
       api.getCellValue({ rowNode, colKey: column, useFormatter: true }) ?? "";
     return {
       name: definition.headerName ?? "",
-      sorted: Boolean(definition.headerComponentParams?.direction),
+      controlsWidth:
+        header?.reserveActions || (header?.editable && header.openAction)
+          ? 48
+          : header?.sortable
+            ? 24
+            : 0,
       *values() {
         for (const row of rows) yield value(row);
       },

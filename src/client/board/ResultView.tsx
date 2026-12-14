@@ -56,6 +56,7 @@ import {
 import { useChartTableData } from "./useChartTableData";
 import { createTableSpec, snapshotTableSpec } from "./tableModel";
 import BoardVisualTable from "./BoardVisualTable";
+import { useSlideTable } from "./slide-table-context";
 export { BoardVisualTable };
 
 const plural = new Intl.PluralRules("ru-RU");
@@ -1024,10 +1025,13 @@ export default function ResultView({
     result ?? undefined,
     Boolean(presentationBackground),
   );
-  const canEditGrid = Boolean(onVisualTableChange);
+  // Keep the same renderer for SQL snapshots throughout slide editing.
+  // Actual write access still comes only from the selected card's callbacks.
+  const slideEditor = useSlideTable()?.editor;
+  const useGridInPresentation = Boolean(slideEditor || onVisualTableChange);
   const gridSpec = useMemo(() => {
     if (view !== "table" || result?.id !== id) return;
-    if (presentationBackground && !canEditGrid) return savedGrid;
+    if (presentationBackground && !useGridInPresentation) return savedGrid;
     if (!savedGrid && unsupportedSource === id) return;
     return resolveBoardSqlTable(result, savedGrid, table, visibleColumns);
   }, [
@@ -1039,7 +1043,7 @@ export default function ResultView({
     table,
     visibleColumns,
     unsupportedSource,
-    canEditGrid,
+    useGridInPresentation,
   ]);
   useEffect(() => setShowCustomTable(false), [id, view, boardId, nodeId]);
   useEffect(() => {
@@ -1133,7 +1137,7 @@ export default function ResultView({
       presentationBackground={presentationBackground}
       allowReaderSort={!presentationBackground}
       onSourceCapability={
-        (!presentationBackground || onVisualTableChange) && !savedGrid
+        (!presentationBackground || useGridInPresentation) && !savedGrid
           ? reportSourceCapability
           : undefined
       }

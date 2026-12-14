@@ -1219,9 +1219,6 @@
     flex: 1 1 150px;
     justify-content: flex-end;
   }
-  .agent-composer-model:has(.agent-stop) {
-    flex-basis: 186px;
-  }
 }
 @container agent-pane (max-width: 210px) {
   .agent-composer-model {

@@ -27,7 +27,7 @@ import { PythonCellEditor } from "./PythonCellEditor";
 import type { NotebookSqlSource } from "./notebook-sql";
 import { sourceText, type NotebookWorkspace } from "./useJupyterNotebook";
 import type { JupyterCell } from "../../shared/jupyter";
-import { notebookCellId } from "../../shared/notebook-cells";
+import { clearCellOutput, notebookCellId } from "../../shared/notebook-cells";
 import {
   cellCommand,
   commandKey,
@@ -809,6 +809,23 @@ function NotebookCells({
   }
 
   const queuedCells = useMemo(() => new Set(workspace.queuedCells), [workspace.queuedCells]);
+  const agentRuns = useMemo(() => {
+    if (!workspace.agentRuns?.length) return [];
+    const statuses = new Map<string, CellRowProps["agentRun"]>();
+    for (const { cellId, status } of workspace.agentRuns) {
+      if (cellId && statuses.get(cellId) !== "running") statuses.set(cellId, status);
+    }
+    return cellIds.map(id => id ? statuses.get(id) : undefined);
+  }, [workspace.agentRuns, cellIds]);
+  // Keep the saved notebook intact until the kernel replies. The scroll anchor
+  // must see the same disappearing and reappearing outputs as the cell rows.
+  const visibleCells = useMemo(() => {
+    if (workspace.runningCell === null && !agentRuns.length) return cells;
+    return cells.map((cell, index) =>
+      cell.outputs?.length && (workspace.runningCell === index || agentRuns[index] === "running")
+        ? clearCellOutput(cell) : cell,
+    );
+  }, [cells, workspace.runningCell, agentRuns]);
   const executing = workspace.busy === "execute" || workspace.busy === "runAll";
   const runDisabled = (!!workspace.busy && !executing) || !workspace.kernelName;
   const editingMarkdown = focusRequest
@@ -849,11 +866,10 @@ function NotebookCells({
           setEditing(false);
       }}
     >
-      {cells.map((cell, index) => {
+      {visibleCells.map((cell, index) => {
         const isSelected = index === selected;
         const queued = queuedCells.has(index), running = workspace.runningCell === index;
-        const agentJobs = workspace.agentRuns?.filter(job => job.cellId && job.cellId === cellIds[index]);
-        const agentRun = agentJobs?.some(job => job.status === "running") ? "running" : agentJobs?.[0]?.status;
+        const agentRun = agentRuns[index];
         const cellWork = workspace.cellWorkAt(index);
         return (
           <NotebookCellRow
@@ -895,7 +911,7 @@ function NotebookCells({
       )}
       <NotebookScrollAnchor
         viewport={group}
-        cells={cells}
+        cells={visibleCells}
         cellKeys={keys}
         revealingOutput={preserveRunView}
       />

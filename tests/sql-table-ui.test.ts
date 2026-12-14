@@ -104,6 +104,22 @@ it("copies every evaluated row in table order and with grid formatting", async (
     limit: 2000,
   });
 });
+it("skips layout-only resizes while still tracking changes to a column named width", async () => {
+  evaluate.mockResolvedValue(response("12"));
+  const render = (width: number, value: number) => {
+    const table = spec();
+    table.columns[0] = { id: "width", name: "Ширина", type: "number", width };
+    table.rows![0].values = { width: value };
+    return act(async () => root.render(createElement(Harness, { table })));
+  };
+  await render(150, 12);
+  await render(240, 12);
+  expect(evaluate).toHaveBeenCalledOnce();
+  expect(output.stale).toBe(false);
+  await render(240, 13);
+  expect(evaluate).toHaveBeenCalledTimes(2);
+  expect(evaluate.mock.lastCall?.[0].table.rows[0].values.width).toBe(13);
+});
 it("does not replace newer query data when an aborted older request resolves", async () => {
   const older = deferred<VisualTableResult>(),
     newer = deferred<VisualTableResult>();

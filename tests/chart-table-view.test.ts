@@ -440,6 +440,62 @@ it("plots all evaluated rows and offers the same edited fields in chart settings
   expect(api).not.toHaveBeenCalled();
 });
 
+it.each([false, true])(
+  "loads a chart from one compact table snapshot or falls back to paging (oversized: %s)",
+  async (oversized) => {
+    const client =
+      await vi.importActual<typeof import("../src/client/api")>(
+        "../src/client/api",
+      );
+    vi.mocked(evaluateVisualTable).mockImplementation(
+      client.evaluateVisualTable,
+    );
+    const grid = createResultVisualTable(result);
+    const requests: { snapshot?: boolean; offset?: number }[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      const request = JSON.parse(String(init.body));
+      requests.push(request);
+      if (request.snapshot)
+        return oversized
+          ? Response.json(
+              { code: "VISUAL_TABLE_SNAPSHOT_TOO_LARGE" },
+              { status: 422 },
+            )
+          : Response.json({ rows });
+      const { offset } = request;
+      const [city, jan, feb] = rows[offset];
+      return Response.json({
+        rows: [{ id: String(offset), values: { city, jan, feb } }],
+        offset,
+        totalRowCount: rows.length,
+      });
+    });
+    const plot = (visualTable: VisualTableSpec) =>
+      act(async () =>
+        root.render(
+          createElement(ResultView, {
+            id: result.id,
+            view: "chart",
+            chart,
+            visualTable,
+          }),
+        ),
+      );
+    await plot(grid);
+    expect(pointValues()).toEqual([20, 10, 30]);
+    expect(requests[0]).toEqual({ table: grid, snapshot: true });
+    expect(requests.slice(1).map((page) => page.offset)).toEqual(
+      oversized ? [0, 1, 2] : [],
+    );
+    await plot({
+      ...grid,
+      columns: grid.columns.map((column) => ({ ...column, width: 200 })),
+    });
+    expect(pointValues()).toEqual([20, 10, 30]);
+    expect(requests).toHaveLength(oversized ? 4 : 1);
+  },
+);
+
 it("edits an original SQL cell from a reshaped table and restores the projection over that edit", async ({
   onTestFinished,
 }) => {
@@ -711,6 +767,8 @@ it.each([undefined, "#ffffff"])("opens an unsaved SQL snapshot in the editable g
   );
   expect(save).not.toHaveBeenCalled();
   expect(capability).toHaveBeenCalledWith(result.id, true);
+  expect(host.querySelector('[data-column-name="jan"]')?.tagName).toBe("BUTTON");
+  expect(host.querySelector('[data-column-formula="jan"]')).not.toBeNull();
   const grid = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
   await act(async () => grid.setFocusedCell(0, "jan"));
   const paste = new Event("paste", { bubbles: true, cancelable: true });
@@ -783,7 +841,7 @@ it("reads an incompatible source as a snapshot and keeps errors on a saved grid 
   });
   await vi.waitFor(() => expect(evaluateVisualTable).toHaveBeenCalled());
   expect(
-    host.querySelector('[aria-label^="Редактировать столбец"]'),
+    host.querySelector('[aria-label^="Переименовать столбец"]'),
   ).toBeNull();
   const pendingGrid = getGridApi(
     host.querySelector<HTMLElement>(".ag-root-wrapper")!,

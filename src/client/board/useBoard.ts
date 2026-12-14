@@ -33,6 +33,7 @@ import {
 import type { AgentEntityWork } from "../../shared/agent-work";
 import { currentAgentWork } from "../agents/useAgentWork";
 import { readBoardViewport, saveBoardViewport } from "./viewport";
+import { fitTextBlock } from "./text-block-layout";
 // Validation rebuilds objects in schema order. Key insertion order is not a document edit.
 function contentKey(value: unknown) {
   return JSON.stringify(value, (_key, part) =>
@@ -552,7 +553,7 @@ export function useBoard(
     (
       document: BoardDocument,
       record = true,
-      options?: { deferDraft?: boolean },
+      options?: { deferDraft?: boolean; editedTextId?: string },
     ) => {
       const old = current.current;
       if (!old || saveBlockRef.current === "missing") return;
@@ -583,9 +584,37 @@ export function useBoard(
       const key = canvasKey(document);
       if (key === canvasKey(old.document)) return;
       if (record) {
-        history.current.push({ before: old.document, after: document });
+        const entry = { before: old.document, after: document };
+        history.current.push(entry);
         if (history.current.length > 60) history.current.shift();
         future.current = [];
+        // A newly selected face can still be loading when we measure the
+        // edit. Correct that same undo entry only while it is still current.
+        const textId = options?.editedTextId;
+        const fonts = globalThis.document?.fonts;
+        if (textId && fonts?.status === "loading") {
+          void fonts.ready.then(() => {
+            const active = current.current;
+            if (
+              !mounted.current ||
+              saveBlockRef.current ||
+              active?.id !== old.id ||
+              history.current.at(-1) !== entry ||
+              // A save acknowledgement replaces the document object.
+              (active.document !== document && canvasKey(active.document) !== key) ||
+              !canEditNode(textId)
+            ) return;
+            const node = active.document.nodes.find((item) => item.id === textId);
+            if (!node) return;
+            const fitted = fitTextBlock(node);
+            if (fitted === node) return;
+            change({
+              ...active.document,
+              nodes: active.document.nodes.map((item) => item === node ? fitted : item),
+            }, false);
+            entry.after = current.current!.document;
+          });
+        }
       }
       const next = { ...old, document };
       assign(next);
@@ -610,7 +639,7 @@ export function useBoard(
         );
       setState("Изменения…");
     },
-    [assign, workspaceId, notify, cancelDraft, flushDraft, persistDraft, locks],
+    [assign, workspaceId, notify, cancelDraft, flushDraft, persistDraft, locks, canEditNode],
   );
   const receive = useCallback(
     (value: Board, acknowledged?: BoardDocument, authoritative = false) => {

@@ -3,11 +3,11 @@ import { canvasTextEditEvent } from "./canvas-text-edit";
 import { getBoardFrame } from "../../shared/board-frames";
 import ImageContent from "./ImageContent";
 import {
-  createContext,
   memo,
   useCallback,
   useContext,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   Suspense,
@@ -24,7 +24,6 @@ import {
   type OnResizeStart,
   type OnResize,
   type OnResizeEnd,
-  type ResizeParams,
   type NodeProps,
   type Node,
 } from "@xyflow/react";
@@ -36,11 +35,8 @@ import {
   SlidersHorizontal,
   Trash,
 } from "@phosphor-icons/react";
-import type {
-  BoardArtifactEdit,
-  BoardNodeData,
-  ResultSet,
-} from "../../shared/types";
+import type { BoardNodeData } from "../../shared/types";
+import { BoardActions } from "./board-actions";
 import {
   BOARD_CARD_HEADING_SIZES,
   boardCardLabel,
@@ -55,7 +51,7 @@ import ResultView, { BoardVisualTable, Chart } from "./ResultView";
 import { BoardChartFillContext, BoardChartOverviewContext } from "./board-chart-overview";
 import { chartSurfaceColors } from "./chart-surface";
 import { useCanvasCardViewport } from "./useCanvasCardViewport";
-import { agentWorkColor, type AgentEntityWork } from "../../shared/agent-work";
+import { agentWorkColor } from "../../shared/agent-work";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
 import MarkdownEditor from "./MarkdownEditor";
 import StickyNoteEditor from "./StickyNoteEditor";
@@ -63,13 +59,11 @@ import ShapeContent from "./ShapeContent";
 import TextBlockContent from "./TextBlockContent";
 import { boardHandleOptions } from "./connection-sides";
 import { BoardEndpointDrag } from "./BoardEndpointDrag";
-import type { ResizeSides, ResizeSize } from "./resize-snapping";
+import type { ResizeSize } from "./resize-snapping";
 import { presentationColors } from "./presentation-colors";
 import SlideTableFrame from "./SlideTableFrame";
-import type { SlideTablePage } from "./slide-table-layout";
-import ShapeTransformControls, {
-  type ShapeTransformPatch,
-} from "./ShapeTransformControls";
+import { presentationTableStyle } from "./presentation-table-style";
+import ShapeTransformControls from "./ShapeTransformControls";
 import { normalizeRotation } from "./shape-rotation";
 import LineTransformControls from "./LineTransformControls";
 const handlePositions = {
@@ -86,58 +80,7 @@ export type ArtifactFlowNode = Node<
 > & {
   slideId?: string;
 };
-export const BoardActions = createContext<{
-  boardId: string;
-  editable: boolean;
-  presentation?: boolean;
-  inspectPresentationCharts?: boolean;
-  slideBackground?: string;
-  slideGradientEnd?: string;
-  frameSurfaces?: ReadonlyMap<string, string>;
-  reportChartStatus?: boolean;
-  canEditNode?: (id: string) => boolean;
-  canRemoveNode?: (id: string) => boolean;
-  nodeWork?: (id: string) => AgentEntityWork | undefined;
-  update: (id: string, patch: BoardArtifactEdit) => void;
-  textHistory?: (redo: boolean) => void;
-  remove: (id: string) => void;
-  duplicate?: (id: string) => void;
-  discuss?: (id: string) => void;
-  openSource: (id: string) => void;
-  inspect: (id: string, focusHeading?: boolean) => void;
-  inspectTableSettings?: (
-    id: string,
-    section: "columns" | "data",
-    columnId?: string,
-  ) => void;
-  convertNotebookTable?: (id: string) => void;
-  switchView?: (id: string, view: "chart" | "table") => void;
-  canSwitchView?: (data: BoardNodeData) => boolean;
-  metadata: (result: ResultSet) => void;
-  sourceCapability?: (id: string, supported: boolean) => void;
-  resizeStart: (
-    id: string,
-    sides: ResizeSides,
-    raw: ResizeParams,
-    tableSize?: ResizeSize,
-  ) => void;
-  resize: (id: string, raw: ResizeParams, moved: boolean, tableSize?: ResizeSize) => void;
-  fitTableHeight?: (id: string, height: number) => void;
-  splitTable?: (id: string, pages: SlideTablePage[]) => void;
-  shapeTransformStart?: (id: string) => boolean;
-  shapeTransform?: (id: string, patch: ShapeTransformPatch) => void;
-  shapeTransformEnd?: (id: string, cancelled: boolean) => void;
-}>({
-  boardId: "",
-  editable: false,
-  update: () => {},
-  remove: () => {},
-  openSource: () => {},
-  inspect: () => {},
-  metadata: () => {},
-  resizeStart: () => {},
-  resize: () => {},
-});
+export { BoardActions };
 const selectZoom = (state: ReactFlowState) => state.transform[2];
 const selectConnectionSource = (state: ReactFlowState) =>
   state.connection?.fromHandle?.nodeId;
@@ -244,6 +187,13 @@ function ArtifactNode({
     ? actions.frameSurfaces?.get(id) ?? actions.slideBackground ?? "#ffffff"
     : undefined;
   const colors = slideSurface ? presentationColors(slideSurface) : undefined;
+  const tableGradient = actions.frameSurfaces?.has(id) ? undefined : actions.slideGradientEnd;
+  const tableStyle = useMemo(
+    () => tableNode && slideSurface
+      ? presentationTableStyle(data.table?.appearance, data.slideTable?.surface, slideSurface, tableGradient)
+      : undefined,
+    [tableNode, slideSurface, data.table?.appearance, data.slideTable?.surface, tableGradient],
+  );
   const work = actions.nodeWork?.(id);
   const workColor = work?.worker
     ? agentWorkColor(work.worker.color)
@@ -711,6 +661,10 @@ function ArtifactNode({
       <div
         ref={content}
         data-slide-table={slideTableActive || undefined}
+        style={tableStyle?.padding ? {
+          padding: tableStyle.padding,
+          backgroundColor: tableStyle.fill,
+        } : undefined}
         data-editable-text={canEditText || undefined}
         data-text-editing={textEditingActive || undefined}
         onDoubleClick={data.kind === "note" ? undefined : editTextOnDoubleClick}
@@ -912,15 +866,14 @@ function ArtifactNode({
   ) : (
     article
   );
-  if (!presentation || !tableNode) return card;
+  if (!tableStyle) return card;
   return (
     <SlideTableFrame
       data={data}
       zoom={zoom}
       height={rectangle.height}
       top={rectangle.y}
-      background={slideSurface!}
-      gradientEnd={actions.frameSurfaces?.has(id) ? undefined : actions.slideGradientEnd}
+      style={tableStyle}
       selected={!!selected && editable}
       editor={editable}
       playback={!!actions.inspectPresentationCharts}

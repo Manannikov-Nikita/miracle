@@ -23,8 +23,15 @@ export function fitTableColumnWidths(
       room -= add;
     });
   };
-  if (room > 0 && wrapped) distribute(wrapped);
-  if (room > 0) distribute(preferred);
+  // Slide columns can share the space equally when all captions and values
+  // fit. Fixed widths have already been excluded by the caller.
+  const fitsEvenly = wrapped && preferred.every(
+    (width) => Math.ceil(width) * preferred.length <= available,
+  );
+  if (!fitsEvenly) {
+    if (room > 0 && wrapped) distribute(wrapped);
+    if (room > 0) distribute(preferred);
+  }
   if (room > 0) distribute(widths.map(() => max));
   return widths;
 }
@@ -32,6 +39,7 @@ export function fitTableColumnWidths(
 type ColumnContent = {
   name: string;
   sorted?: boolean;
+  controlsWidth?: number;
   values: () => Iterable<string>;
   summary?: string;
 };
@@ -98,8 +106,8 @@ export function measureTableColumns(
   const wrapped = host.closest(".presentation-artifact")
     ? ([] as number[])
     : undefined;
-  const widths = columns.map(({ name, sorted }) => {
-    const padding = inset + (sorted ? (grid ? 24 : 17) : 0);
+  const widths = columns.map(({ name, sorted, controlsWidth }) => {
+    const padding = inset + (controlsWidth ?? (sorted ? (grid ? 24 : 17) : 0));
     const full = ctx.measureText(name).width;
     wrapped?.push(wrappedTitle(ctx, name, full) + padding);
     return full + padding;

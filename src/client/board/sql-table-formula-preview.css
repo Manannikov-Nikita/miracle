@@ -11,15 +11,47 @@
   border: 1px solid var(--board-border, var(--border));
   border-radius: 6px;
 }
-.sql-formula-preview-value {
+.sql-formula-preview-values {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
+}
+.sql-formula-preview-value,
+.sql-formula-manual-value {
   min-width: 0;
   overflow: hidden;
   font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: pre;
 }
+.sql-formula-manual-value,
+.sql-formula-manual-count {
+  color: var(--board-muted, var(--muted));
+  line-height: 1.4;
+  font-size: 11px;
+}
+.sql-formula-manual-value::before {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  margin-right: 5px;
+  vertical-align: middle;
+  background: var(--warning, #d4b579);
+}
+.sql-column-inline-editor .sql-column-footer > .sql-formula-preview:has(.sql-formula-manual-value, .sql-formula-manual-count) {
+  flex-basis: 100%;
+}
 .sql-formula-preview-value.is-error {
   color: var(--board-danger, var(--danger));
+  padding-block: 4px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: visible;
+  line-height: 1.45;
 }
 .sql-formula-preview-navigation {
   display: flex;

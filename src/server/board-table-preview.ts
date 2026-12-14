@@ -31,6 +31,7 @@ import { problem } from "./project-store.js";
 import type { EvaluateVisualTableInput } from "./visual-table.js";
 
 interface PreviewInput {
+  validateAll?: boolean;
   id: string;
   nodeId: string;
   revision: number;
@@ -100,6 +101,7 @@ async function visualRows(
     const page = await evaluateVisualTable({
       table,
       source,
+      validateAll: args.validateAll && rows.length === 0,
       offset: reshape ? rows.length : args.offset,
       limit: reshape ? limits.maxPageSize : args.limit,
     });

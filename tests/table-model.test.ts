@@ -5,6 +5,8 @@ import {
   createTableSpec,
   formatTableCell,
   tableBarPercent,
+  tableScaleTint,
+  tableGridCellStyle,
   tableSourceSchema,
 } from "../src/client/board/tableModel";
 
@@ -411,5 +413,43 @@ describe("table presentation", () => {
     expect(tableBarPercent("9999999999999999", range)).toBe(100);
     expect(tableBarPercent(null, range)).toBe(0);
     expect(tableBarPercent("3", { min: "3", max: "3" })).toBe(100);
+  });
+  it("scales both ends of a numeric range, leaving equal, absent and midpoint values neutral", () => {
+    const options = {
+      display: "color-scale" as const,
+      colorScale: { min: "#00ffcc", max: "#dd3311" },
+    };
+    const range = { min: "9007199254740992", max: "9007199254740996" };
+    const tint = (value: Cell) => tableScaleTint(value, options, range);
+    expect(tint(range.min)).toEqual({ color: "#00ffcc", amount: 0.4 });
+    expect(tint("9007199254740993")).toEqual({ color: "#00ffcc", amount: 0.2 });
+    expect(tint("9007199254740994")).toBeUndefined();
+    expect(tint("9007199254740995")).toEqual({ color: "#dd3311", amount: 0.2 });
+    expect(tint(range.max)).toEqual({ color: "#dd3311", amount: 0.4 });
+    expect(tint(null)).toBeUndefined();
+    expect(tint("unknown")).toBeUndefined();
+    expect(tableScaleTint(3, options, { min: "3", max: "3" })).toBeUndefined();
+    expect(
+      tableGridCellStyle(range.max, columns[2], options, true, range)
+        .backgroundColor,
+    ).toContain("#dd3311 40%");
+    expect(
+      tableGridCellStyle(range.min, columns[2], options, true).backgroundColor,
+    ).toBe("");
+  });
+  it("uses the full supported decimal exponent range for both scales and bars", () => {
+    const data = buildTable(
+      columns,
+      [
+        ["A", "k", "-9e1000"],
+        ["B", "k", "9e1000"],
+      ],
+      spec(),
+    );
+    expect(tableBarPercent("4.5e1000", data.ranges.v)).toBe(75);
+    expect(
+      tableScaleTint("-4.5e1000", { display: "color-scale" }, data.ranges.v)
+        ?.amount,
+    ).toBe(0.2);
   });
 });

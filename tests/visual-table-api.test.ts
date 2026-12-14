@@ -107,6 +107,37 @@ it("evaluates manual edits and computes totals across pages without saving", asy
   expect(result.sql).toContain("SELECT");
   expect((await request("GET", "/api/boards")).json()).toHaveLength(0);
 });
+it("returns the formula alongside an override and exports only effective cells", async () => {
+  const candidate = {
+    ...table,
+    edits: [...table.edits, { rowId: first, columnId: "amount", value: 17 }],
+  };
+  const url = "/api/visual-table/evaluate";
+  const preview = await request("POST", url, {
+    table: candidate,
+    previewColumnId: "amount",
+    validateAll: true,
+    limit: 1,
+  });
+  expect(preview.statusCode, preview.body).toBe(200);
+  const row = preview.json().rows[0];
+  expect(Number(row.values.amount)).toBe(17);
+  expect(Number(row.formulaValue)).toBe(5000);
+  const result = await request("POST", url, {
+    table: candidate,
+    snapshot: true,
+  });
+  expect(result.statusCode, result.body).toBe(200);
+  expect(Object.keys(result.json())).toEqual(["rows"]);
+  const { rows } = result.json();
+  expect(rows).toHaveLength(2);
+  expect(rows[0]).toHaveLength(4);
+  expect(rows.map((values: unknown[]) => Number(values[3]))).toEqual([
+    17, 36000,
+  ]);
+  const mixed = await request("POST", url, { table, snapshot: true, limit: 1 });
+  expect(mixed.statusCode).toBe(422);
+});
 it("explains an invalid column width without returning schema diagnostics", async () => {
   const response = await request("POST", "/api/visual-table/evaluate", {
     table: {

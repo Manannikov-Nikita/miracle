@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Cell, ResultSet, TableSpec } from "../../shared/types";
-import type { VisualTableSpec } from "../../shared/visual-table";
+import {
+  visualTableCalculationKey,
+  type VisualTableSpec,
+} from "../../shared/visual-table";
 import { chartTableData } from "./chartTableModel";
 import {
   acquireTableSnapshot,
@@ -27,7 +30,7 @@ export function useChartTableData(
       : mode;
   const needsRows = source !== "metadata";
   const visualKey = useMemo(
-    () => visualTable && JSON.stringify(visualTable),
+    () => visualTable && visualTableCalculationKey(visualTable),
     [visualTable],
   );
   const resultId = visualTable ? undefined : result?.id;

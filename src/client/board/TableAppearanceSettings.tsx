@@ -12,7 +12,7 @@ import {
 import ColorPicker from "../colors/ColorPicker";
 import { Select } from "../components/Select";
 import InspectorSection from "./InspectorSection";
-import { NumberField } from "./ShapeSettings";
+import { NumberField, SurfacePaddingField } from "./ShapeSettings";
 import { textFontOptions } from "./text-fonts";
 import {
   presentationTableStyle,
@@ -118,6 +118,18 @@ export function TableSurfaceSettings({
           )}
         </div>
       </div>
+      {surface?.mode !== "transparent" && (
+        <div className="table-setting-field">
+          <span>Отступ подложки</span>
+          <SurfacePaddingField
+            value={surface?.padding ?? 0}
+            disabled={disabled}
+            onChange={(padding) =>
+              change({ mode: "auto", ...surface, padding })
+            }
+          />
+        </div>
+      )}
       {lowContrast && (
         <p className="table-setting-warning" role="status">
           {surface?.mode === "transparent" && gradientEnd

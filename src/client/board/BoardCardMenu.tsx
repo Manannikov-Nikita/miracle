@@ -13,7 +13,7 @@ import {
 } from "@phosphor-icons/react";
 import { hasBoardCardHeading, isBoardTableCard } from "../../shared/board-card-heading";
 import type { BoardNodeData } from "../../shared/types";
-import type { BoardActions } from "./ArtifactNode";
+import type { BoardActions } from "./board-actions";
 import {
   BoardTableMenuCommands,
   BoardTableMenuContext,

@@ -1,5 +1,9 @@
 import { useLayoutEffect, useRef } from "react";
-import { Function as FunctionIcon } from "@phosphor-icons/react";
+import {
+  Function as FunctionIcon,
+  Hash,
+  MagnifyingGlass,
+} from "@phosphor-icons/react";
 import { columnTypes } from "./sql-column-types";
 import {
   formatVisualFormulaColumnReference,
@@ -7,6 +11,7 @@ import {
 } from "../../shared/visual-table-formula";
 import type {
   SqlFormulaFunctionSuggestion,
+  SqlFormulaOperatorSuggestion,
   SqlFormulaSuggestion,
 } from "./sql-formula-suggestions";
 import "./sql-table-formula-suggestions.css";
@@ -15,7 +20,7 @@ type Props = {
   listId: string;
   items: readonly SqlFormulaSuggestion[];
   activeIndex: number;
-  call?: SqlFormulaFunctionSuggestion;
+  call?: SqlFormulaFunctionSuggestion | SqlFormulaOperatorSuggestion;
   onActivate: (index: number) => void;
   onAccept: (index: number) => void;
 };
@@ -62,7 +67,13 @@ export default function SqlTableFormulaSuggestions({
           {items.map((item, index) => {
             const selected = index === activeIndex;
             const Icon =
-              item.kind === "function" ? FunctionIcon : columnTypes[item.columnType].icon;
+              item.kind === "column"
+                ? columnTypes[item.columnType].icon
+                : item.kind === "operator"
+                  ? MagnifyingGlass
+                  : item.kind === "literal"
+                    ? Hash
+                    : FunctionIcon;
             return (
               <li
                 key={`${item.kind}-${item.id}`}
@@ -84,10 +95,16 @@ export default function SqlTableFormulaSuggestions({
                   size={16}
                   aria-hidden="true"
                 />
-                <span className="sql-formula-suggestion-label" title={item.label}>
+                <span
+                  className="sql-formula-suggestion-label"
+                  title={item.label}
+                >
                   {item.label}
                   {item.kind === "function" && (
-                    <span className="sql-formula-suggestion-call" aria-hidden="true">
+                    <span
+                      className="sql-formula-suggestion-call"
+                      aria-hidden="true"
+                    >
                       ()
                     </span>
                   )}
@@ -104,7 +121,7 @@ export default function SqlTableFormulaSuggestions({
           id={`${listId}-detail`}
           className="sql-formula-suggestion-detail"
         >
-          {detail.kind === "function" ? (
+          {detail.kind !== "column" ? (
             <>
               <code className="sql-formula-suggestion-signature">
                 {detail.signature}
@@ -117,7 +134,9 @@ export default function SqlTableFormulaSuggestions({
                 </dd>
                 {detail.inputs && (
                   <>
-                    <dt>Аргументы</dt>
+                    <dt>
+                      {detail.kind === "operator" ? "Условие" : "Аргументы"}
+                    </dt>
                     <dd>{detail.inputs}</dd>
                   </>
                 )}
@@ -130,13 +149,17 @@ export default function SqlTableFormulaSuggestions({
               <dl>
                 <dt>Ссылка</dt>
                 <dd>
-                  <code>{formatVisualFormulaColumnReference(detail.label)}</code>
+                  <code>
+                    {formatVisualFormulaColumnReference(detail.label)}
+                  </code>
                 </dd>
                 {detail.formula && (
                   <>
                     <dt>Формула столбца</dt>
                     <dd>
-                      <code>{normalizeVisualFormulaQuotes(detail.formula)}</code>
+                      <code>
+                        {normalizeVisualFormulaQuotes(detail.formula)}
+                      </code>
                     </dd>
                   </>
                 )}

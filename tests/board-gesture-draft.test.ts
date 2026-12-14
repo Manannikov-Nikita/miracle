@@ -190,6 +190,73 @@ describe("gesture draft persistence", () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
+  it.each(["edit", "save", "pending save", "undo", "newer edit"] as const)(
+    "applies a delayed font measurement only to the same edit after %s",
+    async (action) => {
+      let loaded!: () => void;
+      const ready = new Promise<void>((resolve) => {
+        loaded = resolve;
+      });
+      const original = Object.getOwnPropertyDescriptor(document, "fonts");
+      Object.defineProperty(document, "fonts", {
+        configurable: true,
+        value: { status: "loading", ready },
+      });
+      const measure = vi.spyOn(Element.prototype, "getBoundingClientRect")
+        .mockReturnValue(new DOMRect(0, 0, 220, 60));
+      try {
+        const next = initialDocument();
+        next.nodes[0].data = {
+          kind: "text", title: "", text: "Заголовок",
+          textStyle: { fontFamily: "display", sizing: "auto" },
+        };
+        next.nodes[0].width = 180;
+        await act(async () => store.change(next, true, { editedTextId: "note" }));
+        expect(store.board!.document.nodes[0].width).toBe(180);
+        let saving: Promise<void> | undefined;
+        if (action === "pending save") {
+          holdSave = true;
+          await act(async () => { saving = store.save(); });
+        }
+        if (action === "save") await act(async () => store.save());
+        if (action === "undo") await act(async () => store.undo());
+        if (action === "newer edit") {
+          await act(async () => store.change({
+            ...next,
+            nodes: [{ ...next.nodes[0], width: 420 }],
+          }));
+        }
+        await act(async () => {
+          loaded();
+          await ready;
+        });
+        if (action === "pending save") {
+          await act(async () => {
+            finishSave!();
+            await saving;
+          });
+        }
+        if (action === "undo") {
+          expect(store.board!.document.nodes).toEqual(initialDocument().nodes);
+          return;
+        }
+        if (action === "newer edit") {
+          expect(store.board!.document.nodes[0].width).toBe(420);
+          return;
+        }
+        expect(store.board!.document.nodes[0]).toMatchObject({ width: 220, height: 60 });
+        await act(async () => store.undo());
+        expect(store.board!.document.nodes).toEqual(initialDocument().nodes);
+        expect(store.canUndo).toBe(false);
+        await act(async () => store.redo());
+        expect(store.board!.document.nodes[0]).toMatchObject({ width: 220, height: 60 });
+      } finally {
+        measure.mockRestore();
+        if (original) Object.defineProperty(document, "fonts", original);
+        else Reflect.deleteProperty(document, "fonts");
+      }
+    },
+  );
   it("keeps a burst in memory, then backs up only its newest position", async () => {
     await move(10);
     await move(20);

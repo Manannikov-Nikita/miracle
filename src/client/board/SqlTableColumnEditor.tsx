@@ -42,8 +42,11 @@ import { prepareSqlTableColumnCandidate } from "./sql-table-column-candidate";
 import SqlTableFormulaPreview from "./SqlTableFormulaPreview";
 import SqlTableFormulaSuggestions from "./SqlTableFormulaSuggestions";
 import {
+  expressionType,
+  formulaCallEdit,
   getSqlFormulaSuggestionEdit,
   getSqlFormulaSuggestions,
+  wouldNestAggregate,
 } from "./sql-formula-suggestions";
 import "./sql-table-column-editor.css";
 
@@ -102,20 +105,30 @@ function FormulaActionMenu({
   title,
   trigger,
   iconOnly = false,
+  onOpen,
   groups,
 }: {
   label: string;
   title: string;
   trigger: ReactNode;
   iconOnly?: boolean;
+  onOpen?: () => void;
   groups: {
     label?: string;
-    actions: { id: string; label: string; apply: () => boolean }[];
+    actions: {
+      id: string;
+      label: string;
+      disabled?: boolean;
+      apply: () => boolean;
+    }[];
   }[];
 }) {
   const actionFocusedEditor = useRef(false);
   return (
-    <DropdownMenu.Root modal={false}>
+    <DropdownMenu.Root
+      modal={false}
+      onOpenChange={(open) => open && onOpen?.()}
+    >
       <DropdownMenu.Trigger
         aria-label={label}
         title={title}
@@ -151,7 +164,12 @@ function FormulaActionMenu({
                 <DropdownMenu.Item
                   key={action.id}
                   className="menu-item"
-                  title={action.label}
+                  disabled={action.disabled}
+                  title={
+                    action.disabled
+                      ? "Нельзя вкладывать агрегатные функции друг в друга"
+                      : action.label
+                  }
                   onSelect={() => {
                     actionFocusedEditor.current = action.apply();
                   }}
@@ -211,6 +229,7 @@ export default function SqlTableColumnEditor({
   const [error, setError] = useState<string>();
   const [saving, setSaving] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [aggregateBlocked, setAggregateBlocked] = useState(false);
   const request = useRef<AbortController | undefined>(undefined);
   const closed = useRef(false);
   const editor = useRef<Parameters<OnMount>[0] | null>(null);
@@ -241,8 +260,9 @@ export default function SqlTableColumnEditor({
     completion?.index ?? 0,
     Math.max(0, optionCount - 1),
   );
-  const suggestionsOpen =
-    optionCount > 0 || Boolean(suggestions?.enclosingFunction);
+  const suggestionHelp =
+    suggestions?.patternHelp ?? suggestions?.enclosingFunction;
+  const suggestionsOpen = optionCount > 0 || Boolean(suggestionHelp);
   useLayoutEffect(() => {
     if (!suggestionsOpen) return;
     const input = expression.current?.querySelector(
@@ -456,6 +476,23 @@ export default function SqlTableColumnEditor({
   const activateSuggestion = (index: number) => {
     setCompletion((current) => current && { ...current, index });
   };
+  const placeCursor = (cursor: number, selectTo?: number) => {
+    const instance = editor.current;
+    const model = instance?.getModel();
+    if (!instance || !model) return;
+    const start = model.getPositionAt(cursor);
+    if (selectTo === undefined) instance.setPosition(start);
+    else {
+      const end = model.getPositionAt(selectTo);
+      instance.setSelection({
+        startLineNumber: start.lineNumber,
+        startColumn: start.column,
+        endLineNumber: end.lineNumber,
+        endColumn: end.column,
+      });
+    }
+    instance.focus();
+  };
   const acceptSuggestion = (index: number) => {
     const item = suggestions?.items[index];
     const instance = editor.current;
@@ -473,6 +510,7 @@ export default function SqlTableColumnEditor({
       model.getValue(),
       model.getOffsetAt(selections[0].getPosition()),
       item,
+      type,
     );
     if (!edit) return;
     const start = model.getPositionAt(edit.start);
@@ -492,9 +530,12 @@ export default function SqlTableColumnEditor({
     instance.pushUndoStop();
     dismissSuggestions();
     if (!applied) return;
-    instance.setPosition(model.getPositionAt(edit.cursor));
-    instance.focus();
-    if (item.kind === "function") openSuggestions();
+    placeCursor(edit.cursor, edit.selectTo);
+    if (
+      edit.selectTo === undefined &&
+      (item.kind === "function" || item.kind === "operator")
+    )
+      openSuggestions();
   };
   const handleSuggestionKey = (event: KeyboardEvent<HTMLDivElement>) => {
     if (
@@ -548,6 +589,7 @@ export default function SqlTableColumnEditor({
         await evaluateVisualTable(
           {
             table: candidate,
+            validateAll: true,
             offset: 0,
             limit: 1,
           },
@@ -621,8 +663,7 @@ export default function SqlTableColumnEditor({
     instance.focus();
     return true;
   };
-  const applyFunction = (name: string) => {
-    invalidate();
+  const functionTarget = () => {
     const instance = editor.current;
     const model = instance?.getModel();
     const selection = instance?.getSelection();
@@ -630,22 +671,34 @@ export default function SqlTableColumnEditor({
       selection && !selection.isEmpty()
         ? selection
         : model?.getFullModelRange();
+    const start =
+      model && range ? model.getOffsetAt(range.getStartPosition()) : 0;
+    const selected = model && range ? model.getValueInRange(range) : formula;
+    const argument =
+      start === 0 ? selected.trimStart().replace(/^=/, "") : selected;
+    return { instance, model, range, start, selected, argument };
+  };
+  const applyFunction = (name: string) => {
+    invalidate();
+    const { instance, model, range, start, argument } = functionTarget();
+    const edit = formulaCallEdit(
+      name,
+      argument,
+      type,
+      expressionType(argument, spec.columns),
+    );
     if (!instance || !model || !range) {
-      setFormula((value) => `${name}(${value.trim().replace(/^=/, "")})`);
+      setFormula(edit.text);
       return false;
     }
-    let argument = model.getValueInRange(range);
-    if (model.getOffsetAt(range.getStartPosition()) === 0)
-      argument = argument.trimStart().replace(/^=/, "");
-    const text = `${name}(${argument})`;
-    const cursor =
-      model.getOffsetAt(range.getStartPosition()) + text.length - 1;
     instance.pushUndoStop();
-    instance.executeEdits("apply-table-function", [{ range, text }]);
+    instance.executeEdits("apply-table-function", [{ range, text: edit.text }]);
     instance.pushUndoStop();
-    instance.setPosition(model.getPositionAt(cursor));
     dismissSuggestions();
-    instance.focus();
+    placeCursor(
+      start + edit.cursor,
+      edit.selectTo === undefined ? undefined : start + edit.selectTo,
+    );
     return true;
   };
   const mountEditor: OnMount = (instance, monaco) => {
@@ -792,6 +845,12 @@ export default function SqlTableColumnEditor({
     <FormulaActionMenu
       label="Выбрать функцию"
       title="Применить функцию к выделению или ко всему выражению"
+      onOpen={() => {
+        const { start, selected } = functionTarget();
+        setAggregateBlocked(
+          wouldNestAggregate(formula, start, start + selected.length),
+        );
+      }}
       trigger={
         anchored ? <span aria-hidden="true">ƒ</span> : (
           <>
@@ -808,7 +867,13 @@ export default function SqlTableColumnEditor({
         label,
         actions: Array.from(functions, (value) => {
           const name = value.toUpperCase();
-          return { id: value, label: name, apply: () => applyFunction(name) };
+          return {
+            id: value,
+            label: name,
+            disabled:
+              aggregateBlocked && visualTableAggregateFunctions.has(value),
+            apply: () => applyFunction(name),
+          };
         }),
       }))}
     />
@@ -852,7 +917,7 @@ export default function SqlTableColumnEditor({
       listId={suggestionListId}
       items={suggestions.items}
       activeIndex={activeIndex}
-      call={suggestions.enclosingFunction}
+      call={suggestionHelp}
       onActivate={activateSuggestion}
       onAccept={acceptSuggestion}
     />
@@ -977,7 +1042,9 @@ export default function SqlTableColumnEditor({
             >
               {anchored && functionMenu}
               <Editor
-                language={inspector || creatingFormula ? "miracle-formula" : "sql"}
+                language={
+                  inspector || creatingFormula ? "miracle-formula" : "sql"
+                }
                 value={formula}
                 onChange={(value, event) => {
                   if (!source) {
@@ -1010,7 +1077,9 @@ export default function SqlTableColumnEditor({
                     : inspector
                       ? { top: 12, bottom: 12 }
                       : { top: 16, bottom: 16 },
-                  ...(inspector && { bracketPairColorization: { enabled: false } }),
+                  ...(inspector && {
+                    bracketPairColorization: { enabled: false },
+                  }),
                   tabSize: 2,
                   stickyScroll: { enabled: false },
                   ...(compact && {
@@ -1098,7 +1167,7 @@ export default function SqlTableColumnEditor({
             <p className="sql-column-hint">
               {source
                 ? "Значения можно изменить в ячейках таблицы. Для формулы добавьте вычисляемый столбец."
-                : 'Например: "Количество" * "Цена". Доступны арифметика, сравнения, IF, COALESCE, SUM и AVG.'}
+                : "Для названий столбцов используйте двойные кавычки, для текста — одинарные. Нажмите ƒ, чтобы выбрать функцию."}
               {!source && (
                 <span>
                   {formula.length.toLocaleString("ru-RU")} /{" "}

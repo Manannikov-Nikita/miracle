@@ -152,7 +152,34 @@ function cells() {
   return [...host.querySelectorAll<HTMLElement>("article.jupyter-cell")];
 }
 
+function output(index: number) {
+  return cells()[index].querySelector(".notebook-output-content")?.textContent;
+}
+
+it("keeps output while editing and queued, then clears only the executing cell until its new result", async () => {
+  await act(async () => { await workspace.runAllCells(); });
+  await focusEditor(0);
+  await act(async () => editor(0).dispatch({ changes: { from: 5, insert: " edited" } }));
+  expect(output(0)).toBe("alpha");
+  expect(output(1)).toBe("beta");
+
+  const pending = Promise.withResolvers<void>();
+  executionGate = pending.promise;
+  let run!: Promise<boolean>;
+  await act(async () => { run = workspace.runAllCells(); });
+  expect(workspace.runningCell).toBe(0);
+  expect(workspace.queuedCells).toEqual([1]);
+  expect(output(0)).toBeUndefined();
+  expect(output(1)).toBe("beta");
+  expect(saves.at(-1)?.cells[0].outputs).toMatchObject([{ text: "alpha" }]);
+  await act(async () => { pending.resolve(); await run; });
+  expect(output(0)).toBe("alpha edited");
+  expect(output(1)).toBe("beta");
+  expect(workspace.dirty).toBe(false);
+});
+
 it("illuminates only the executing agent cell and keeps the selected cell", async () => {
+  await act(async () => { await workspace.runAllCells(); });
   const selected = host.querySelector('.jupyter-cell[data-selected="true"]');
   await act(async () =>
     root.render(
@@ -166,11 +193,36 @@ it("illuminates only the executing agent cell and keeps the selected cell", asyn
   );
   expect(cells()[0].matches(".agent-work-active")).toBe(false);
   expect(cells()[1].matches(".agent-work-active")).toBe(true);
+  expect(output(0)).toBe("alpha");
+  expect(output(1)).toBeUndefined();
   expect(host.querySelector('.jupyter-cell[data-selected="true"]')).toBe(
     selected,
   );
   await act(async () => root.render(createElement(Pane)));
   expect(host.querySelector(".jupyter-cell.agent-work-active")).toBeNull();
+});
+
+it("preserves the visible editor when an agent rerun clears the output above it", async () => {
+  await act(async () => { await workspace.runCell(0); });
+  await focusEditor(1);
+  const viewport = host.querySelector<HTMLElement>(".jupyter-cells")!;
+  viewport.scrollTop = 1000;
+  const paneBounds = vi.spyOn(viewport, "getBoundingClientRect")
+    .mockReturnValue(new DOMRect(0, 0, 400, 500));
+  const next = editor(1).contentDOM;
+  const editorBounds = vi.spyOn(next, "getBoundingClientRect")
+    .mockImplementation(() => new DOMRect(0, 200 + (output(0) ? 1000 : 0) - viewport.scrollTop, 400, 40));
+  try {
+    await act(async () => root.render(createElement(Pane, {
+      agentRuns: [{ cellId: "alpha", status: "running" }],
+    })));
+    expect(output(0)).toBeUndefined();
+    expect(document.activeElement).toBe(next);
+    expect(next.getBoundingClientRect().top).toBe(200);
+  } finally {
+    editorBounds.mockRestore();
+    paneBounds.mockRestore();
+  }
 });
 
 function toolbarButton(label: string) {

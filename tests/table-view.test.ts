@@ -414,6 +414,30 @@ describe("table snapshot rendering", () => {
     expect(container.textContent).toContain("Не удалось скопировать");
   });
 
+  it.each([false, true])("renames a snapshot column in place preserving its id and format (boardGrid=%s)", async (boardGrid) => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    const result = resultSet();
+    const rows: Cell[][] = [["A", "1"]];
+    const spec = { ...createTableSpec(result.columns), columns: { value: { prefix: "$" } } };
+    const onChange = vi.fn();
+    await act(async () => {
+      if (boardGrid) await import("../src/client/board/SnapshotTableGrid");
+      root.render(createElement(TableView, { boardGrid, result, initialRows: rows, spec, onChange }));
+    });
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Переименовать столбец Значение"]')!.click());
+    const input = container.querySelector<HTMLSpanElement>(".table-column-rename")!;
+    expect(document.activeElement).toBe(input);
+    await act(async () => {
+      input.textContent = "Цена";
+      input.blur();
+    });
+    expect(onChange).toHaveBeenCalledOnce();
+    expect(onChange).toHaveBeenCalledWith({
+      ...spec,
+      columns: { value: { prefix: "$", label: "Цена" } },
+    });
+  });
+
   it("persists editable header sorting so another view can use the same order", async () => {
     const result = resultSet();
     const rows: Cell[][] = [
@@ -435,7 +459,7 @@ describe("table snapshot rendering", () => {
         }),
       );
     await act(async () => mount());
-    await sortBy("Название");
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Сортировка: Название"]')!.click());
     expect(saved.sort).toEqual({ column: "name", direction: "asc" });
     expect(names()).toEqual(["A", "B"]);
     await act(async () => root.render(null));

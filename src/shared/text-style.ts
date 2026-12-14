@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const textStyleSchema = z
+const typographySchema = z
   .object({
     textColor: z
       .string()
@@ -28,11 +28,17 @@ export const textStyleSchema = z
   })
   .strict();
 
+export const textStyleSchema = typographySchema.extend({
+  background: z.string().regex(/^(?:#[0-9a-fA-F]{6}|transparent)$/).optional(),
+  padding: z.number().int().min(0).max(64).optional(),
+  sizing: z.enum(["auto", "height", "fixed"]).optional(),
+});
+
 export type TextStyleSpec = z.infer<typeof textStyleSchema>;
 
 export const BOARD_TEXT_LIMIT = 200000;
 
-const inlineTextStyle = textStyleSchema
+const inlineTextStyle = typographySchema
   .omit({ textAlign: true, verticalAlign: true })
   .extend({ strikethrough: z.boolean().optional() });
 
@@ -52,7 +58,7 @@ export type TextStyleRun = z.infer<typeof textStyleRunSchema>;
 
 export function resolveTextStyle(
   style?: TextStyleSpec,
-): Required<TextStyleSpec> {
+): Required<z.infer<typeof typographySchema>> {
   return {
     textColor: style?.textColor ?? "#172033",
     fontSize: style?.fontSize ?? 32,

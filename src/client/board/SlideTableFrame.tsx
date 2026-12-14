@@ -1,8 +1,5 @@
 import {
-  createContext,
   useCallback,
-  useContext,
-  useLayoutEffect,
   useMemo,
   useState,
   type ReactNode,
@@ -17,26 +14,22 @@ import {
   TextAa,
   Warning,
 } from "@phosphor-icons/react";
-import type {
-  BoardArtifactEdit,
-  BoardNodeData,
-  TableSpec,
-} from "../../shared/types";
+import type { BoardArtifactEdit, BoardNodeData } from "../../shared/types";
 import { PRESENTATION_HEIGHT } from "../../shared/presentation";
-import { tableRowHeight } from "./table-appearance";
-import { slideGridMetrics } from "./table-content-size";
-import { presentationTableStyle } from "./presentation-table-style";
+import {
+  SlideTableContext,
+  type SlideTableContextValue,
+  type SlideTableReport,
+} from "./slide-table-context";
 import {
   slideTableLayout,
   slideTableFontFit,
   slideTableFooter,
   type SlideTablePage,
-  type SlideTableMetrics,
 } from "./slide-table-layout";
 import "./slide-table.css";
 
-type Report = SlideTableMetrics & { total: number; sourceSchema: string };
-function sameReport(a?: Report, b?: Report) {
+function sameReport(a?: SlideTableReport, b?: SlideTableReport) {
   if (!a || !b) return a === b;
   return (
     a.total === b.total &&
@@ -50,77 +43,6 @@ function sameReport(a?: Report, b?: Report) {
       Array.from(a.heights).every((height, i) => height === b.heights?.[i]))
   );
 }
-type SlideTableContextValue = {
-  style: ReturnType<typeof presentationTableStyle>;
-  start: number;
-  limit?: number;
-  maxHeight?: number;
-  report: (metrics: Report | undefined) => void;
-};
-const Context = createContext<SlideTableContextValue | null>(null);
-export const useSlideTable = () => useContext(Context);
-
-export function useSlideTableMeasure(
-  host: HTMLElement | null,
-  total: number | undefined,
-  layout: TableSpec | undefined,
-) {
-  const report = useSlideTable()?.report;
-  const row = tableRowHeight(layout);
-  const wrap = Boolean(layout?.wrap);
-  const sourceSchema = layout?.sourceSchema ?? "";
-  useLayoutEffect(() => {
-    if (!report || !host || total === undefined) return;
-    const grid = host.classList.contains("sql-table-grid");
-    const table = host.querySelector("table");
-    const measure = () => {
-      if (!host.clientWidth) return;
-      const truncated = Array.from(
-        host.querySelectorAll<HTMLElement>(
-          ".sql-table-column-name, .table-header-sort > span",
-        ),
-      ).some(
-        (title) =>
-          title.clientHeight && title.scrollHeight > title.clientHeight + 1,
-      );
-      if (grid) {
-        const metrics = slideGridMetrics(host, row, wrap);
-        if (metrics)
-          report({
-            ...metrics,
-            total,
-            sourceSchema,
-            tooWide: metrics.tooWide || truncated,
-          });
-      } else if (table) {
-        const heights: number[] | undefined = wrap ? [] : undefined;
-        if (heights)
-          for (const tr of table.querySelectorAll<HTMLTableRowElement>(
-            ".table-view-row",
-          ))
-            heights[Number(tr.dataset.index)] = tr.offsetHeight;
-        report({
-          total,
-          sourceSchema,
-          heights,
-          header: table.tHead?.offsetHeight ?? 0,
-          summary: table.tFoot?.offsetHeight ?? 0,
-          row,
-          tooWide: truncated || table.offsetWidth > host.clientWidth + 1,
-        });
-      }
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(host);
-    for (const part of host.querySelectorAll(
-      "table,thead,tfoot,.sql-table-column-title,.table-header-sort,.ag-header,.ag-grid-pinned-bottom-rows,.ag-grid-scrolling-container",
-    ))
-      observer.observe(part);
-    return () => observer.disconnect();
-  }, [host, report, row, total, wrap, sourceSchema]);
-  useLayoutEffect(() => () => report?.(undefined), [report]);
-}
 
 type FrameProps = {
   children: ReactNode;
@@ -128,8 +50,7 @@ type FrameProps = {
   zoom: number;
   height: number;
   top: number;
-  background: string;
-  gradientEnd?: string;
+  style: SlideTableContextValue["style"];
   selected: boolean;
   editor: boolean;
   playback: boolean;
@@ -142,8 +63,7 @@ export default function SlideTableFrame(props: FrameProps) {
   const {
     data,
     height,
-    background,
-    gradientEnd,
+    style,
     editor,
     playback,
     selected,
@@ -155,27 +75,17 @@ export default function SlideTableFrame(props: FrameProps) {
   const first = range?.offset ?? 0;
   const [history, setHistory] = useState<number[]>([]);
   const start = playback ? (history.at(-1) ?? first) : first;
-  const [info, setInfo] = useState<Report>();
-  const report = useCallback((next?: Report) => {
+  const [info, setInfo] = useState<SlideTableReport>();
+  const report = useCallback((next?: SlideTableReport) => {
     setInfo((prev) => (sameReport(prev, next) ? prev : next));
   }, []);
-  const style = useMemo(
-    () =>
-      presentationTableStyle(
-        data.table?.appearance,
-        range?.surface,
-        background,
-        gradientEnd,
-      ),
-    [data.table?.appearance, range?.surface, background, gradientEnd],
-  );
   const page = info && slideTableLayout(height, info, info.total, range, start);
   const maxHeight = !selected && page?.overflow ? page.pageHeight : undefined;
   const limit =
     range?.limit === undefined ? undefined : range.limit - (start - first);
   const context = useMemo(
-    () => ({ start, limit, style, maxHeight, report }),
-    [start, limit, style, maxHeight, report],
+    () => ({ start, limit, style, maxHeight, report, editor }),
+    [start, limit, style, maxHeight, report, editor],
   );
   const [input, setInput] = useState("");
   const [open, setOpen] = useState(false);
@@ -185,7 +95,7 @@ export default function SlideTableFrame(props: FrameProps) {
     info &&
     page?.overflow &&
     slideTableFontFit(
-      height,
+      page.innerHeight,
       info,
       page.count,
       data.table?.appearance,
@@ -202,7 +112,7 @@ export default function SlideTableFrame(props: FrameProps) {
     setOpen(false);
   };
   return (
-    <Context.Provider value={context}>
+    <SlideTableContext.Provider value={context}>
       {props.children}
       {editor && info && page && (selected || warning || open) && (
         <Menu.Root
@@ -344,8 +254,9 @@ export default function SlideTableFrame(props: FrameProps) {
         <div
           className="slide-table-page"
           style={{
-            top: page.pageHeight,
-            height: Math.min(height, slideTableFooter),
+            top: style.padding + page.pageHeight,
+            insetInline: style.padding,
+            height: Math.min(page.innerHeight, slideTableFooter),
             color: style.appearance.headerColor,
             background: style.appearance.headerBackground,
           }}
@@ -378,6 +289,6 @@ export default function SlideTableFrame(props: FrameProps) {
           )}
         </div>
       )}
-    </Context.Provider>
+    </SlideTableContext.Provider>
   );
 }

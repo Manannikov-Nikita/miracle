@@ -1,5 +1,5 @@
 import {
-  renameVisualTableColumn,
+  rebindVisualTableColumns,
   visualTableSpecSchema,
   type VisualTableColumn,
   type VisualTableSpec,
@@ -7,7 +7,6 @@ import {
 import {
   normalizeVisualFormulaQuotes,
   parseVisualTableFormula,
-  renameVisualFormulaReferences,
 } from "../../shared/visual-table-formula";
 
 /** Prepare the same immutable table for live preview and save validation. */
@@ -17,25 +16,21 @@ export function prepareSqlTableColumnCandidate(
 ): VisualTableSpec {
   const { id, name } = draft;
   const existing = spec.columns.find((item) => item.id === id);
-  const renamed = existing ? renameVisualTableColumn(spec, id, name) : spec;
-  const draftFormula = normalizeVisualFormulaQuotes(draft.formula?.trim() ?? "");
-  const formula = existing?.sourceColumnId
-    ? renamed.columns.find((item) => item.id === id)?.formula
-    : existing
-      ? renameVisualFormulaReferences(draftFormula, spec.columns, id, name) ||
-        undefined
-      : draftFormula || undefined;
   const column: VisualTableColumn = {
     ...existing,
     ...draft,
+    name: name.trim(),
     type: existing?.sourceColumnId ? existing.type : draft.type,
-    formula,
+    formula: existing?.sourceColumnId
+      ? existing.formula
+      : normalizeVisualFormulaQuotes(draft.formula?.trim() ?? "") || undefined,
   };
+  const columns = existing
+    ? spec.columns.map((item) => (item.id === id ? column : item))
+    : [...spec.columns, column];
   const candidate = visualTableSpecSchema.parse({
-    ...renamed,
-    columns: existing
-      ? renamed.columns.map((item) => (item.id === id ? column : item))
-      : [...renamed.columns, column],
+    ...spec,
+    columns: rebindVisualTableColumns(spec.columns, columns, id),
   });
   for (const item of candidate.columns) {
     if (item.formula?.trim())

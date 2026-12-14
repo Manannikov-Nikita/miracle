@@ -105,7 +105,7 @@ it("downloads accessible offline table cells only after the lazy table and its d
             slideTable: {
               offset: 3,
               limit: 1,
-              surface: { mode: "solid", color: "#172033" },
+              surface: { mode: "solid", color: "#172033", padding: 12 },
             },
             visualTable: { version: 1, columns, rows: [], edits: [] },
           },
@@ -173,6 +173,7 @@ it("downloads accessible offline table cells only after the lazy table and its d
     expect(offline.body.textContent).not.toContain("Мультиметр");
     const table = cell!.closest<HTMLElement>(".board-sql-table")!;
     expect(table.style.getPropertyValue("--table-surface")).toBe("#172033");
+    expect(table.closest<HTMLElement>(".board-node-body")?.style.padding).toBe("12px");
     expect(table.style.getPropertyValue("--table-row-font-size")).toBe("20px");
     expect(table.style.getPropertyValue("--table-header-font-size")).toBe(
       "22px",

@@ -33,6 +33,7 @@ function Harness({
   onInspectSettings,
   card = false,
   allowReaderSort = false,
+  presentationBackground,
 }: {
   editable?: boolean;
   onKeyDown?: () => void;
@@ -41,6 +42,7 @@ function Harness({
   onInspectSettings?: (section: "columns" | "data", columnId?: string) => void;
   card?: boolean;
   allowReaderSort?: boolean;
+  presentationBackground?: string;
 }) {
   const [table, setTable] = useState(
     () => initialSpec ?? createEmptyVisualTable(),
@@ -53,6 +55,7 @@ function Harness({
     onInspectSettings,
     editable,
     allowReaderSort,
+    presentationBackground,
     onChange: setTable,
   });
   return createElement(
@@ -123,6 +126,10 @@ const button = (label: string) =>
   Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(
     (b) => b.getAttribute("aria-label") === label || b.title === label,
   )!;
+const inspectColumn = (trigger: HTMLElement) =>
+  trigger.dispatchEvent(
+    new MouseEvent("click", { bubbles: true, altKey: true }),
+  );
 async function openCardMenu(target = host.querySelector("article")!) {
   await act(async () => {
     target.dispatchEvent(
@@ -287,7 +294,182 @@ it("keeps a calculated total in a compact manual table without a row-count bar",
   expect(grid.getPinnedBottomRow(0)?.data?.values[column.id]).toBe("12");
   expect(host.querySelector(".sql-table-footer")).toBeNull();
 });
-it("opens the same inspector from headers and filters and reserves the formula editor for expressions", async () => {
+it("renames a column in place, rewrites formulas and preserves the grid without opening settings", async () => {
+  const inspect = vi.fn();
+  await act(async () =>
+    root.render(
+      createElement(Harness, {
+        card: true,
+        initialSpec: sqlSpec(),
+        onInspectSettings: inspect,
+      }),
+    ),
+  );
+  const wrapper = host.querySelector(".ag-root-wrapper");
+  const rename = async (label: string, value: string, key?: string) => {
+    await act(async () => button(`Переименовать столбец ${label}`).click());
+    const input = host.querySelector<HTMLSpanElement>(".table-column-rename")!;
+    expect(document.activeElement).toBe(input);
+    expect(input.textContent).toBe(label);
+    expect(input.closest("button")).toBe(button(`Переименовать столбец ${label}`));
+    expect(input.getAttribute("contenteditable")).toBe("plaintext-only");
+    expect(document.getSelection()?.isCollapsed).toBe(true);
+    expect(host.querySelector(".sql-table-column-title input")).toBeNull();
+    await act(async () => {
+      input.textContent = value;
+      if (key)
+        input.dispatchEvent(
+          new KeyboardEvent("keydown", { key, bubbles: true }),
+        );
+      else input.blur();
+    });
+    expect(input.hasAttribute("contenteditable")).toBe(false);
+    expect(input.textContent).toBe(key === "Escape" || !value.trim() ? label : value.trim());
+  };
+  await rename("Цена", "Отмена", "Escape");
+  await rename("Цена", "  ", "Enter");
+  await rename("Цена", "  Стоимость  ", "Enter");
+  expect(current.columns[0].name).toBe("Стоимость");
+  expect(current.columns[1].formula).toContain("Стоимость");
+  await rename("Итог", "Сумма");
+  expect(current.columns[1].name).toBe("Сумма");
+  expect(inspect).not.toHaveBeenCalled();
+  expect(host.querySelector(".sql-column-editor")).toBeNull();
+  expect(host.querySelector(".ag-root-wrapper")).toBe(wrapper);
+  expect(current.sort).toBeUndefined();
+  await openCardMenu();
+  await act(async () => menuItem("Отменить изменение таблицы")!.click());
+  expect(current.columns[1].name).toBe("Итог");
+});
+it("keeps the click position and the caption draft when header alignment changes", async () => {
+  const key = vi.fn();
+  const render = (layout?: TableSpec) => root.render(
+    createElement(Harness, { initialSpec: sqlSpec(), onKeyDown: key, layout }),
+  );
+  await act(async () => render());
+  const title = button("Переименовать столбец Цена");
+  const caption = title.querySelector("span")!;
+  const hit = vi.fn(() => ({ offsetNode: caption.firstChild, offset: 2 }));
+  const original = Object.getOwnPropertyDescriptor(document, "caretPositionFromPoint");
+  Object.defineProperty(document, "caretPositionFromPoint", { configurable: true, value: hit });
+  try {
+    await act(async () => {
+      title.dispatchEvent(new MouseEvent("click", {
+        bubbles: true, detail: 1, clientX: 28, clientY: 10,
+      }));
+    });
+  } finally {
+    if (original) Object.defineProperty(document, "caretPositionFromPoint", original);
+    else Reflect.deleteProperty(document, "caretPositionFromPoint");
+  }
+  expect(hit).toHaveBeenCalledWith(28, 10);
+  expect(document.getSelection()?.focusOffset).toBe(2);
+  expect(document.getSelection()?.isCollapsed).toBe(true);
+  await act(async () => {
+    caption.textContent = "Цена\nза штуку";
+    caption.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    caption.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "Enter", isComposing: true, bubbles: true,
+    }));
+    render({ version: 1, sourceSchema: "", appearance: { headerAlign: "center" } });
+  });
+  expect(key).not.toHaveBeenCalled();
+  expect(current.columns[0].name).toBe("Цена");
+  expect(caption.closest(".is-center-aligned")).not.toBeNull();
+  expect(document.activeElement).toBe(caption);
+  expect(caption.textContent).toBe("Цена за штуку");
+  await act(async () => {
+    caption.textContent = "я".repeat(205);
+    caption.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    expect(caption.textContent).toHaveLength(200);
+    caption.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  expect(document.activeElement).toBe(title);
+  expect(caption.textContent).toBe("Цена");
+});
+it("restores rename, type and sort controls when a read-only table becomes editable", async () => {
+  const render = (editable: boolean) =>
+    act(async () =>
+      root.render(
+        createElement(Harness, { card: true, editable, allowReaderSort: true }),
+      ),
+    );
+  await render(false);
+  const grid = host.querySelector(".ag-root-wrapper");
+  const name = current.columns[0].name;
+  expect(host.querySelector(".sql-table-column-name")?.tagName).toBe("SPAN");
+  expect(host.querySelector(".sql-table-column-formula")).toBeNull();
+  await render(true);
+  expect(host.querySelector(".ag-root-wrapper")).toBe(grid);
+  expect(host.querySelector(".sql-table-column-name")?.tagName).toBe("BUTTON");
+  expect(button(`Тип столбца ${name}`)).toBeDefined();
+  expect(button(`Сортировка: ${name}`)).toBeDefined();
+  await act(async () => button(`Переименовать столбец ${name}`).click());
+  const input = host.querySelector<HTMLSpanElement>(".table-column-rename")!;
+  await act(async () => {
+    input.textContent = "Переименован";
+    input.blur();
+  });
+  expect(current.columns[0].name).toBe("Переименован");
+  await render(false);
+  expect(host.querySelector(".sql-table-column-name")?.tagName).toBe("SPAN");
+  expect(host.querySelector(".sql-table-column-formula")).toBeNull();
+});
+it("keeps slide column weights and cell nodes intact when selecting and deselecting a table", async () => {
+  const initialSpec = createEmptyVisualTable();
+  const [text, flag] = initialSpec.columns;
+  flag.type = "boolean";
+  initialSpec.rows![0].values[text.id] = "Длинная подпись в несколько строк";
+  const render = (editable: boolean) =>
+    act(async () =>
+      root.render(
+        createElement(Harness, {
+          initialSpec,
+          card: true,
+          editable,
+          presentationBackground: "#ffffff",
+          layout: { version: 1, sourceSchema: "slide", wrap: true },
+        }),
+      ),
+    );
+  await render(false);
+  const grid = host.querySelector<HTMLElement>(".ag-root-wrapper")!;
+  const api = getGridApi(grid)!;
+  const defs = api.getGridOption("columnDefs");
+  const cell = grid.querySelector(
+    `.ag-row[row-index="0"] [col-id="${text.id}"]`,
+  )!;
+  const header = grid.querySelector(
+    `.ag-header-cell[col-id="${text.id}"] .sql-table-column-title`,
+  )!;
+  const renders = evaluate.mock.calls.length;
+  // Simulate the unequal weights produced by the content measurement pass.
+  await act(async () => {
+    api.applyColumnState({ state: [{ colId: text.id, flex: 3 }] });
+  });
+  for (const editable of [true, false, true]) {
+    await render(editable);
+    expect(api.getGridOption("columnDefs")).toBe(defs);
+    expect(api.getColumn(text.id)?.getFlex()).toBe(3);
+    expect(cell.isConnected).toBe(true);
+    expect(header.isConnected).toBe(true);
+    expect(header.querySelectorAll(".sql-table-column-action")).toHaveLength(2);
+    expect(header.querySelectorAll("button")).toHaveLength(editable ? 3 : 0);
+    expect(header.querySelectorAll('[aria-hidden="true"]')).toHaveLength(
+      editable ? 0 : 2,
+    );
+    expect(Boolean(button(`Переименовать столбец ${text.name}`))).toBe(
+      editable,
+    );
+    expect(Boolean(button(`Тип столбца ${text.name}`))).toBe(editable);
+    expect(Boolean(button(`Сортировка: ${text.name}`))).toBe(editable);
+    expect(
+      grid.querySelector<HTMLInputElement>('input[type="checkbox"]')?.disabled,
+    ).toBe(!editable);
+    expect(evaluate.mock.calls).toHaveLength(renders);
+  }
+});
+it("opens the same inspector from Alt-click and filters and reserves the formula editor for expressions", async () => {
   const inspect = vi.fn();
   await act(async () =>
     root.render(
@@ -295,7 +477,9 @@ it("opens the same inspector from headers and filters and reserves the formula e
     ),
   );
   const first = current.columns[0];
-  await act(async () => button(`Редактировать столбец ${first.name}`).click());
+  await act(async () =>
+    inspectColumn(button(`Переименовать столбец ${first.name}`)),
+  );
   expect(inspect).toHaveBeenCalledWith("columns", first.id);
   expect(host.querySelector(".sql-column-editor")).toBeNull();
   await openCardMenu();
@@ -342,6 +526,48 @@ it("deletes the manual row under the pointer and protects SQL source rows", asyn
     expect(
       menuItem("Удалить выбранную строку")?.getAttribute("aria-disabled"),
     ).toBe("true"),
+  );
+});
+it("restores only the formula cell under the pointer and supports undo", async () => {
+  const initialSpec = createEmptyVisualTable();
+  const [label, subtotal] = initialSpec.columns;
+  subtotal.formula = "10 + 5";
+  const [first, second] = initialSpec.rows!;
+  const edits = [
+    { rowId: first.id, columnId: label.id, value: "Позиция" },
+    { rowId: first.id, columnId: subtotal.id, value: "11" },
+    { rowId: second.id, columnId: subtotal.id, value: null },
+  ];
+  initialSpec.edits = edits;
+  await act(async () =>
+    root.render(createElement(Harness, { card: true, initialSpec })),
+  );
+  const cell = (index: number, id: string) =>
+    host.querySelector<HTMLElement>(
+      `.ag-row[row-index="${index}"] [col-id="${id}"]`,
+    )!;
+  expect(cell(0, label.id).classList.contains("sql-table-overridden")).toBe(
+    false,
+  );
+  expect(cell(1, subtotal.id).classList.contains("sql-table-overridden")).toBe(
+    true,
+  );
+  const api = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
+  await act(async () => api.setFocusedCell(0, subtotal.id));
+  await openCardMenu(cell(1, subtotal.id));
+  await vi.waitFor(() => expect(menuItem("Вернуть формулу")).toBeDefined());
+  await act(async () => menuItem("Вернуть формулу")!.click());
+  expect(current.edits).toEqual(edits.slice(0, 2));
+  expect(current.columns[1].formula).toBe(subtotal.formula);
+  expect(cell(1, subtotal.id).classList.contains("sql-table-overridden")).toBe(
+    false,
+  );
+  await openCardMenu(cell(1, subtotal.id));
+  await vi.waitFor(() => expect(menuItem("Вернуть формулу")).toBeUndefined());
+  await act(async () => menuItem("Отменить изменение таблицы")!.click());
+  expect(current.edits).toEqual(edits);
+  expect(cell(1, subtotal.id).classList.contains("sql-table-overridden")).toBe(
+    true,
   );
 });
 it("adds a manual row and keeps table undo and redo scoped to that definition", async () => {
@@ -437,6 +663,76 @@ it("leaves empty text and number cells blank and respects a configured placehold
   expect(first((await addEmptyColumn("Число")).id)).toBe("");
 });
 
+it("edits multiline text inside the cell and restores its height on Escape", async () => {
+  let measure!: () => void;
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private readonly callback: () => void) {}
+      observe(target: Element) {
+        if (target.classList.contains("sql-table-cell-editor"))
+          measure = this.callback;
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const initialSpec = createEmptyVisualTable();
+  const { id, name } = initialSpec.columns[0];
+  initialSpec.rows![0].values[id] = "Строка";
+  await act(async () => root.render(createElement(Harness, { initialSpec })));
+  const api = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
+  const row = api.getDisplayedRowAtIndex(0)!;
+  const originalHeight = row.rowHeight!;
+  const cell = host.querySelector<HTMLElement>(
+    `.ag-row[row-index="0"] [col-id="${id}"]`,
+  )!;
+  await act(async () => api.startEditingCell({ rowIndex: 0, colKey: id }));
+  const editor = cell.querySelector<HTMLElement>(".sql-table-cell-editor")!;
+  const input = editor.querySelector("textarea")!;
+  expect(input.getAttribute("aria-label")).toBe(name);
+  expect(input.value).toBe("Строка");
+  expect(document.activeElement).toBe(input);
+  const draft = "Строка\nДругая строка\n";
+  await act(async () => {
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        shiftKey: true,
+        bubbles: true,
+      }),
+    );
+    enterFormula(input, draft);
+    Object.defineProperty(editor, "offsetHeight", {
+      value: originalHeight * 3,
+    });
+    measure();
+  });
+  expect(editor.dataset.text).toBe(draft);
+  expect(row.rowHeight).toBeGreaterThan(originalHeight);
+  expect(current.edits).toHaveLength(0);
+  await act(async () => {
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    // AG Grid defers cancellation until after keyboard event dispatch.
+    await vi.waitFor(() => expect(editor.isConnected).toBe(false));
+  });
+  expect(row.rowHeight).toBe(originalHeight);
+  expect(current.edits).toHaveLength(0);
+  await act(async () => api.startEditingCell({ rowIndex: 0, colKey: id }));
+  await act(async () => {
+    enterFormula(cell.querySelector("textarea")!, draft);
+    api.stopEditing();
+  });
+  expect(current.edits).toEqual([
+    { rowId: initialSpec.rows![0].id, columnId: id, value: draft },
+  ]);
+});
 it("toggles an empty checkbox with one click and can undo the edit separately", async () => {
   await act(async () => root.render(createElement(Harness)));
   const { id } = await addEmptyColumn("Да / нет");
@@ -781,7 +1077,7 @@ it("sorts a read-only SQL grid for the viewer without changing the board", async
     direction: "asc",
   });
   expect(current.sort).toBeUndefined();
-  expect(button(`Редактировать столбец ${column.name}`)).toBeUndefined();
+  expect(button(`Переименовать столбец ${column.name}`)).toBeUndefined();
 });
 it("does not let a cell-level keyboard event bubble to the board", async () => {
   const key = vi.fn();
@@ -808,7 +1104,9 @@ it("opens the clicked column in a local sidebar without recreating the grid and 
   await act(async () => root.render(createElement(Harness)));
   const grid = host.querySelector(".ag-root-wrapper");
   const [first, second] = current.columns;
-  await act(async () => button(`Редактировать столбец ${first.name}`).click());
+  await act(async () =>
+    inspectColumn(button(`Переименовать столбец ${first.name}`)),
+  );
   const sidebar = host.querySelector('[aria-label="Редактор столбца"]')!;
   expect(sidebar).not.toBeNull();
   expect(sidebar.closest(".react-flow__viewport")).toBeNull();
@@ -825,12 +1123,16 @@ it("opens the clicked column in a local sidebar without recreating the grid and 
     )!.set!.call(name, "Черновик названия");
     name.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  await act(async () => button(`Редактировать столбец ${second.name}`).click());
+  await act(async () =>
+    inspectColumn(button(`Переименовать столбец ${second.name}`)),
+  );
   expect(
     host.querySelector<HTMLInputElement>('[aria-label="Название столбца"]')!
       .value,
   ).toBe(second.name);
-  await act(async () => button(`Редактировать столбец ${first.name}`).click());
+  await act(async () =>
+    inspectColumn(button(`Переименовать столбец ${first.name}`)),
+  );
   expect(
     host.querySelector<HTMLInputElement>('[aria-label="Название столбца"]')!
       .value,
@@ -845,7 +1147,9 @@ it("sorts without opening a sidebar and Escape closes only the column editor", a
   expect(current.sort?.columnId).toBe(first.id);
   expect(host.querySelector('[aria-label="Редактор столбца"]')).toBeNull();
   await act(async () => button("Развернуть таблицу").click());
-  await act(async () => button(`Редактировать столбец ${first.name}`).click());
+  await act(async () =>
+    inspectColumn(button(`Переименовать столбец ${first.name}`)),
+  );
   const sidebar = host.querySelector('[aria-label="Редактор столбца"]')!;
   expect(sidebar.closest(".board-table-surface-expanded")).not.toBeNull();
   await act(async () =>
@@ -880,9 +1184,9 @@ it("keeps one column editor per board and preserves drafts when switching tables
   );
   const grids = host.querySelectorAll(".board-sql-table");
   const openFirst = (index: number) =>
-    grids[index]
-      .querySelector<HTMLButtonElement>("[data-column-name]")!
-      .click();
+    inspectColumn(
+      grids[index].querySelector<HTMLButtonElement>("[data-column-name]")!,
+    );
   await act(async () => openFirst(0));
   const name = host.querySelector<HTMLInputElement>(
     '[aria-label="Название столбца"]',
@@ -951,7 +1255,9 @@ it("keeps column editors in separate board panes independent", async () => {
   );
   for (const board of host.querySelectorAll(".board-workspace")) {
     await act(async () =>
-      board.querySelector<HTMLButtonElement>("[data-column-name]")!.click(),
+      inspectColumn(
+        board.querySelector<HTMLButtonElement>("[data-column-name]")!,
+      ),
     );
   }
   expect(host.querySelectorAll('[aria-label="Редактор столбца"]')).toHaveLength(
@@ -1449,6 +1755,11 @@ it("keeps layout settings and in-place editing on the same grid across cell and 
     host.querySelector('.ag-row[row-index="0"] [col-id="price"]')?.textContent,
   ).toBe("10 ₽");
   expect(evaluate.mock.lastCall?.[0].rangeColumns).toEqual(["price"]);
+  await render({
+    ...layout,
+    columns: { price: { display: "bar" }, total: { display: "color-scale" } },
+  });
+  expect(evaluate.mock.lastCall?.[0].rangeColumns).toEqual(["price", "total"]);
   await act(async () => api.setFocusedCell(0, "price"));
   const paste = new Event("paste", { bubbles: true, cancelable: true });
   Object.defineProperty(paste, "clipboardData", {

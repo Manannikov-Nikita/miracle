@@ -14,7 +14,10 @@ import {
 } from "@phosphor-icons/react";
 import { columnTypes } from "./sql-column-types";
 import { isVisualTableDecimalInput } from "./sql-table-model";
-import type { VisualTableSpec } from "../../shared/visual-table";
+import {
+  visualTableBoolean,
+  type VisualTableSpec,
+} from "../../shared/visual-table";
 import type { Column, ResultSet } from "../../shared/types";
 import type {
   TableColor,
@@ -23,8 +26,12 @@ import type {
   TableFormat,
   TableSpec,
 } from "../../shared/tableTypes";
-import { tableColumnWidths } from "../../shared/tableTypes";
+import {
+  defaultTableColorScale,
+  tableColumnWidths,
+} from "../../shared/tableTypes";
 import { decimal, formatTableCell, tableReshapeIds } from "./tableModel";
+import ColorPicker from "../colors/ColorPicker";
 import { Select } from "../components/Select";
 import { isNumericColumn } from "./model";
 import { TableMappingColor, TableMappingSource } from "./TableMappingControls";
@@ -83,6 +90,7 @@ const displays: Option[] = [
   { value: "auto", label: "Обычный текст" },
   { value: "color-text", label: "Цвет текста" },
   { value: "color-background", label: "Цвет фона" },
+  { value: "color-scale", label: "Цветовая шкала" },
   { value: "bar", label: "Полоса значения" },
 ];
 const plural = new Intl.PluralRules("ru");
@@ -348,14 +356,58 @@ function FormatSettings({
   );
 }
 
+function ColorScaleSettings({
+  scale,
+  disabled,
+  change,
+}: {
+  scale: NonNullable<TableColumnOptions["colorScale"]>;
+  disabled: boolean;
+  change: (scale: NonNullable<TableColumnOptions["colorScale"]>) => void;
+}) {
+  return (
+    <>
+      <div
+        className="table-scale-preview"
+        aria-hidden="true"
+        style={{
+          background: `linear-gradient(to right, ${scale.min}, transparent, ${scale.max})`,
+        }}
+      />
+      {(["min", "max"] as const).map((end) => (
+        <div className="table-appearance-color" key={end}>
+          <span>{end === "min" ? "Минимум" : "Максимум"}</span>
+          <span className="table-appearance-value">
+            {scale[end].toUpperCase()}
+          </span>
+          <ColorPicker
+            label={end === "min" ? "Цвет минимума" : "Цвет максимума"}
+            value={scale[end]}
+            compact
+            disabled={disabled}
+            confirmation={{ label: "Применить" }}
+            onChange={(color) => change({ ...scale, [end]: color })}
+          />
+        </div>
+      ))}
+      <p className="table-setting-help">
+        Чем ближе значение к минимуму или максимуму столбца после фильтрации,
+        тем ярче фон. Середина диапазона остаётся без заливки.
+      </p>
+    </>
+  );
+}
+
 function ConditionalSettings({
   options,
   set,
   disabled,
+  numeric,
 }: {
   options: TableColumnOptions;
   set: (patch: Partial<TableColumnOptions>) => void;
   disabled: boolean;
+  numeric: boolean;
 }) {
   const thresholds = options.thresholds ?? [];
   const display = displays.find(
@@ -382,7 +434,7 @@ function ConditionalSettings({
       <InspectorSection
         name="Условное оформление"
         value={
-          thresholds.length
+          thresholds.length && options.display !== "color-scale"
             ? ruleCount(thresholds.length)
             : (display?.label ?? "Нет")
         }
@@ -395,68 +447,86 @@ function ConditionalSettings({
           change={(display) =>
             set({ display: display as TableColumnOptions["display"] })
           }
-          options={displays}
+          options={
+            numeric
+              ? displays
+              : displays.filter((item) => item.value !== "color-scale")
+          }
         />
-        <p className="table-setting-help">
-          {!options.display || options.display === "auto"
-            ? "Выберите цвет текста, фона или полосу, чтобы увидеть цвета порогов."
-            : "Порог действует от указанного значения включительно."}
-        </p>
-        {thresholds.map((threshold, index) => (
-          <div className="table-threshold" key={index}>
-            <Draft
-              label={`Порог ${index + 1} · от`}
-              caption="От"
-              value={threshold.value}
-              allowEmpty={false}
-              numeric
-              disabled={disabled}
-              change={(value) =>
-                set({
-                  thresholds: thresholds.map((t, i) =>
-                    i === index ? { ...t, value } : t,
-                  ),
-                })
-              }
-            />
-            <Choice
-              label={`Цвет порога ${index + 1}`}
-              caption=""
-              value={threshold.color}
-              options={colors}
-              disabled={disabled}
-              change={(color) =>
-                set({
-                  thresholds: thresholds.map((t, i) =>
-                    i === index ? { ...t, color: color as TableColor } : t,
-                  ),
-                })
-              }
-            />
+        {options.display === "color-scale" ? (
+          <ColorScaleSettings
+            scale={options.colorScale ?? defaultTableColorScale}
+            disabled={disabled}
+            change={(colorScale) => set({ colorScale })}
+          />
+        ) : (
+          <>
+            <p className="table-setting-help">
+              {!options.display || options.display === "auto"
+                ? "Выберите цвет текста, фона или полосу, чтобы увидеть цвета порогов."
+                : "Порог действует от указанного значения включительно."}
+            </p>
+            {thresholds.map((threshold, index) => (
+              <div className="table-threshold" key={index}>
+                <Draft
+                  label={`Порог ${index + 1} · от`}
+                  caption="От"
+                  value={threshold.value}
+                  allowEmpty={false}
+                  numeric
+                  disabled={disabled}
+                  change={(value) =>
+                    set({
+                      thresholds: thresholds.map((t, i) =>
+                        i === index ? { ...t, value } : t,
+                      ),
+                    })
+                  }
+                />
+                <Choice
+                  label={`Цвет порога ${index + 1}`}
+                  caption=""
+                  value={threshold.color}
+                  options={colors}
+                  disabled={disabled}
+                  change={(color) =>
+                    set({
+                      thresholds: thresholds.map((t, i) =>
+                        i === index ? { ...t, color: color as TableColor } : t,
+                      ),
+                    })
+                  }
+                />
+                <button
+                  type="button"
+                  className="table-setting-remove"
+                  disabled={disabled}
+                  aria-label={`Удалить порог ${index + 1}`}
+                  title={`Удалить порог ${index + 1}`}
+                  onClick={() =>
+                    set({
+                      thresholds: thresholds.filter((_, i) => i !== index),
+                    })
+                  }
+                >
+                  <Trash size={16} aria-hidden="true" />
+                </button>
+              </div>
+            ))}
             <button
+              className="table-setting-add"
               type="button"
-              className="table-setting-remove"
-              disabled={disabled}
-              aria-label={`Удалить порог ${index + 1}`}
-              title={`Удалить порог ${index + 1}`}
+              disabled={disabled || thresholds.length >= 12}
               onClick={() =>
-                set({ thresholds: thresholds.filter((_, i) => i !== index) })
+                set({
+                  thresholds: [...thresholds, { value: "0", color: "green" }],
+                })
               }
             >
-              <Trash size={16} aria-hidden="true" />
+              <Plus size={16} aria-hidden="true" /> Порог
             </button>
-          </div>
-        ))}
-        <button
-          className="table-setting-add"
-          type="button"
-          disabled={disabled || thresholds.length >= 12}
-          onClick={() =>
-            set({ thresholds: [...thresholds, { value: "0", color: "green" }] })
-          }
-        >
-          <Plus size={16} aria-hidden="true" /> Порог
-        </button>
+          </>
+        )}
       </InspectorSection>
       <InspectorSection
         name="Подстановка значений"
@@ -736,6 +806,7 @@ function ColumnSettings({
             options={options}
             set={change}
             disabled={disabled}
+            numeric={isNumericColumn(column)}
           />
         </div>
         <button
@@ -790,11 +861,8 @@ function DataSettings({
         const next = { ...filter, ...patch };
         if (operandType(next) === "number" && !validNumber(next.value ?? ""))
           next.value = "0";
-        if (
-          operandType(next) === "boolean" &&
-          !["true", "false"].includes(next.value ?? "")
-        )
-          next.value = "true";
+        if (operandType(next) === "boolean")
+          next.value = String(visualTableBoolean(next.value) ?? true);
         return next;
       }),
     });

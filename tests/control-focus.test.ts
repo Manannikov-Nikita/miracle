@@ -63,6 +63,20 @@ it("keeps the font selector quiet when focused and when its menu opens", () => {
   ).toBe(false);
 });
 
+it("shows a single focus fill on the text size field including its unit", () => {
+  document.body.innerHTML = `
+    <div class="board-text-format">
+      <label class="board-text-format-size">
+        <input type="number" value="32"><span>px</span>
+      </label>
+    </div>`;
+  const input = document.querySelector("input")!;
+  input.focus();
+  expect(getComputedStyle(input.parentElement!).boxShadow).toBe("var(--control-focus)");
+  expect(getComputedStyle(input).boxShadow).toBe("none");
+  expect(getComputedStyle(input).borderRadius).toMatch(/^0(px)?$/);
+});
+
 it("keeps the composer border steady while typing and switching tools", () => {
   document.body.innerHTML = `
     <div class="agent-panel">

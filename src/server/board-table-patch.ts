@@ -22,6 +22,7 @@ import type {
 } from "../shared/types.js";
 import {
   canEditVisualTableCell,
+  rebindVisualTableColumns,
   visualTableSpecSchema,
   VISUAL_TABLE_LIMITS as limits,
   type VisualTableSpec,
@@ -54,6 +55,7 @@ const columnEdit = options.strict().extend({
   align: options.shape.align.nullable(),
   decimals: options.shape.decimals.nullable(),
   nullText: options.shape.nullText.nullable(),
+  colorScale: options.shape.colorScale.nullable(),
   type: columnType.optional(),
   formula: formula.nullish(),
 });
@@ -64,15 +66,11 @@ const tablePatch = z.strictObject({
   mutationId: z.uuid(),
   appearance: layout.appearance
     .nullable()
-    .describe(
-      "Merge provided appearance fields. null resets all table appearance.",
-    ),
+    .describe("Merge. null resets."),
   tableFillHeight: z.boolean().optional(),
   slideTable: slideTableSchema
     .nullish()
-    .describe(
-      "Replace slide-only surface and row range after sorting. null resets both.",
-    ),
+    .describe("Slide only. Replace. null resets."),
   density: layout.density,
   wrap: layout.wrap,
   frozenColumns: layout.frozenColumns,
@@ -87,13 +85,13 @@ const tablePatch = z.strictObject({
     .max(limits.columns)
     .optional()
     .describe(
-      "Merge by column id. Only manual or computed columns accept type and formula. Use null to clear formula, width, align, decimals or nullText.",
+      "Merge by id. type/formula only for non-source columns. null clears.",
     ),
   newColumns: z
     .array(
       z.strictObject({
         id: key,
-        name: key,
+        name: z.string().trim().min(1).max(200),
         type: columnType,
         formula: formula.optional(),
         width: width.optional(),
@@ -101,8 +99,7 @@ const tablePatch = z.strictObject({
     )
     .min(1)
     .max(limits.columns)
-    .optional()
-    .describe("Add empty columns or supply a formula returning their type."),
+    .optional(),
   appendRows: z
     .array(z.strictObject({ id: key, values: z.record(key, scalar) }))
     .min(1)
@@ -118,9 +115,7 @@ const tablePatch = z.strictObject({
     .min(1)
     .max(500)
     .optional()
-    .describe(
-      "Local overrides. For SQL use resultSetId:originalZeroBasedIndex. reset restores the calculated or original value.",
-    ),
+    .describe("Overrides. SQL rowId = resultSetId:originalZeroBasedIndex."),
 });
 type Patch = z.infer<typeof tablePatch>;
 export const tablePatchInputSchema = toolInputSchema(tablePatch);
@@ -131,10 +126,10 @@ function updateGrid(grid: VisualTableSpec, args: Patch) {
   const updates = new Map<string, z.infer<typeof columnEdit>>();
   for (const edit of args.columns ?? [])
     updates.set(edit.id, { ...updates.get(edit.id), ...edit });
-  const columns: VisualTableSpec["columns"] = [
+  const columns = rebindVisualTableColumns(grid.columns, [
     ...grid.columns,
     ...(args.newColumns ?? []),
-  ];
+  ]);
   const next: VisualTableSpec = {
     ...grid,
     columns: columns.map((column) => {
@@ -326,6 +321,7 @@ export async function patchBoardTable(
         nodeId,
         revision: baseRevision,
         slide,
+        validateAll: true,
         format: "rows",
         offset: 0,
         limit: 1,

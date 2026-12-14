@@ -73,7 +73,12 @@ describe("native agent adapters", () => {
       mcp: { url: "http://127.0.0.1/mcp", token: "secret" }, onEvent: () => {},
     });
     const trace = () => readFileSync(f.trace, "utf8").trim().split("\n").map(line => JSON.parse(line));
-    await vi.waitFor(() => expect(trace().some(row => row.nativePollReturned)).toBe(true));
+    // The local provider must start and complete two protocol turns before
+    // the PTY is waiting. A cold subprocess can take over a second in CI.
+    await vi.waitFor(
+      () => expect(trace().some(row => row.nativePollReturned)).toBe(true),
+      { timeout: 5000 },
+    );
     if (action === "cancel") {
       const completed = expect(process.completion).rejects.toMatchObject({ code: "AGENT_CANCELLED" });
       await process.cancel();

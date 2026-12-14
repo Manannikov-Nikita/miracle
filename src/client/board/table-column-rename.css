@@ -1,0 +1,28 @@
+button:is(.sql-table-column-name, .table-header-sort):focus-visible {
+  box-shadow: none;
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+/* Keep the caption in flow and scroll excess lines to the caret. */
+.board-sql-table .sql-table-column-name:has(> .table-column-rename) {
+  -webkit-line-clamp: unset;
+  color: var(--table-header-color, var(--sql-table-text));
+}
+:is(.board-sql-table, .table-view) button > span.table-column-rename {
+  display: block;
+  min-width: 1px;
+  min-height: 1lh;
+  max-height: calc(var(--header-lines, 3) * 1lh);
+  -webkit-line-clamp: unset;
+  text-overflow: clip;
+  overflow: auto;
+  scrollbar-width: none;
+  outline: none;
+  box-shadow: none;
+  caret-color: currentColor;
+  user-select: text;
+  cursor: text;
+}
+.table-column-rename[aria-invalid="true"] {
+  text-decoration: underline wavy var(--danger, #d94b4b);
+}

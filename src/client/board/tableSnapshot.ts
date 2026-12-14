@@ -2,6 +2,7 @@ import { api, evaluateVisualTable } from "../api";
 import type { Cell } from "../../shared/types";
 import {
   VISUAL_TABLE_LIMITS,
+  visualTableCalculationKey,
   type VisualTableSpec,
 } from "../../shared/visual-table";
 
@@ -97,7 +98,7 @@ export function acquireTableSnapshot(
 }
 
 export function acquireVisualTableSnapshot(table: VisualTableSpec) {
-  return acquireRows(JSON.stringify(table), async (signal) => {
+  return acquireRows(visualTableCalculationKey(table), async (signal) => {
     const rows: Cell[][] = [];
     let total: number;
     do {
@@ -106,9 +107,11 @@ export function acquireVisualTableSnapshot(table: VisualTableSpec) {
           table,
           offset: rows.length,
           limit: VISUAL_TABLE_LIMITS.maxPageSize,
+          preferSnapshot: !rows.length,
         },
         signal,
       );
+      if (!("totalRowCount" in page)) return page;
       total = page.totalRowCount;
       if (
         page.offset !== rows.length ||

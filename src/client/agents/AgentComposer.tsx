@@ -201,6 +201,26 @@ export default function AgentComposer({
   const canSubmit = commands?.local
     ? Boolean(commands.exact && !commands.exact.unavailable)
     : canSend;
+  // An in-flight steer still owns its draft until the server acknowledges it.
+  const showStop =
+    stopping ||
+    (steering && !commands?.local && (state.busy || (!hasContent && !imagesLoading)));
+  const action = showStop
+    ? {
+        label: stopping ? "Останавливаем задачу" : "Остановить",
+        title: stopping ? "Останавливаем задачу…" : "Остановить задачу",
+      }
+    : commands?.local
+      ? {
+          label: "Выполнить команду",
+          title: commands.exact?.unavailable ?? "Выполнить команду",
+        }
+      : steering
+        ? {
+            label: "Направить агента",
+            title: "Уточнить задачу без остановки · ⌘ / Ctrl + Enter",
+          }
+        : { label: "Отправить сообщение", title: "Отправить · ⌘ / Ctrl + Enter" };
   const submit = () => {
     if (!canSubmit) return;
     if (commands?.exact) runCommand(commands.exact);
@@ -503,45 +523,22 @@ export default function AgentComposer({
               </Menu.Portal>
             </Menu.Root>
             <div className="agent-composer-submit">
-              {(steering || stopping) && (
-                <button
-                  type="button"
-                  className="agent-stop agent-composer-control"
-                  aria-label={stopping ? "Останавливаем задачу" : "Остановить"}
-                  aria-busy={stopping || undefined}
-                  title={
-                    stopping ? "Останавливаем задачу…" : "Остановить задачу"
-                  }
-                  disabled={stopping || state.interactionBusy}
-                  onClick={stop}
-                >
-                  {stopping ? (
-                    <CircleNotch className="spin" size={16} />
-                  ) : (
-                    <Stop size={16} weight="fill" />
-                  )}
-                </button>
-              )}
               <button
-                type="submit"
-                className="agent-send agent-composer-control"
-                aria-label={
-                  commands?.local
-                    ? "Выполнить команду"
-                    : steering
-                      ? "Направить агента"
-                      : "Отправить сообщение"
-                }
-                title={
-                  commands?.local
-                    ? (commands.exact?.unavailable ?? "Выполнить команду")
-                    : steering
-                      ? "Уточнить задачу без остановки · ⌘ / Ctrl + Enter"
-                      : "Отправить · ⌘ / Ctrl + Enter"
-                }
-                disabled={!canSubmit}
+                type={showStop ? "button" : "submit"}
+                className={`agent-composer-control ${showStop ? "agent-stop" : "agent-send"}`}
+                aria-label={action.label}
+                title={action.title}
+                aria-busy={stopping || undefined}
+                disabled={showStop ? stopping || state.interactionBusy : !canSubmit}
+                onClick={showStop ? stop : undefined}
               >
-                <ArrowUp size={18} />
+                {stopping ? (
+                  <CircleNotch className="spin" size={16} />
+                ) : showStop ? (
+                  <Stop size={16} weight="fill" />
+                ) : (
+                  <ArrowUp size={18} />
+                )}
               </button>
             </div>
           </div>

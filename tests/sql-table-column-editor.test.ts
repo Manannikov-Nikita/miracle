@@ -113,10 +113,13 @@ async function chooseValue(label: string, name: string) {
   await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
 }
 
-it("completes a function and its column argument with the keyboard", async () => {
+async function mountFormulaInput() {
   const close = vi.fn();
   const spec = table();
-  spec.columns.push({ id: "price", name: "Цена", type: "number" });
+  spec.columns.push(
+    { id: "price", name: "Цена", type: "number" },
+    { id: "brand", name: "BMW", type: "text" },
+  );
   await act(async () =>
     root.render(
       createElement(SqlTableColumnEditor, {
@@ -164,6 +167,13 @@ it("completes a function and its column argument with the keyboard", async () =>
     },
     setPosition: ({ column }: { column: number }) =>
       expression.setSelectionRange(column - 1, column - 1),
+    setSelection: ({
+      startColumn,
+      endColumn,
+    }: {
+      startColumn: number;
+      endColumn: number;
+    }) => expression.setSelectionRange(startColumn - 1, endColumn - 1),
     focus: () => expression.focus(),
     pushUndoStop() {},
     addAction: () => ({ dispose() {} }),
@@ -196,7 +206,12 @@ it("completes a function and its column argument with the keyboard", async () =>
   };
   const list = () => host.querySelector('[role="listbox"]');
   const activeOption = () => list()?.querySelector('[aria-selected="true"]');
+  return { close, expression, type, key, list, activeOption };
+}
 
+it("completes a function and its column argument with the keyboard", async () => {
+  const { close, expression, type, key, list, activeOption } =
+    await mountFormulaInput();
   expect(list()).toBeNull();
   await type("SU", 2);
   expect(activeOption()?.textContent ?? "").toContain("SUM");
@@ -225,6 +240,56 @@ it("completes a function and its column argument with the keyboard", async () =>
   expect(await key("Tab")).toBe(false);
   await key("Escape");
   expect(close).toHaveBeenCalledOnce();
+});
+
+it("accepts ILIKE inside IF and describes the active pattern without capturing Tab", async () => {
+  const { expression, type, key, list, activeOption } =
+    await mountFormulaInput();
+  await act(async () => button("Текст").click());
+  expression.focus();
+  await type("if", 2);
+  expect(await key("Enter")).toBe(true);
+  expect(expression.value).toBe("IF(TRUE, 'Есть', 'Нет')");
+  expect(
+    expression.value.slice(expression.selectionStart, expression.selectionEnd),
+  ).toBe("TRUE");
+  const start = 'IF("BMW" il';
+  await type(`${start}, 'yes', 'no')`, start.length);
+  expect(activeOption()?.textContent).toContain("ILIKE");
+  expect(await key("Tab")).toBe(true);
+  expect(expression.value).toBe(`IF("BMW" ILIKE '%%', 'yes', 'no')`);
+  expect(expression.selectionStart).toBe(`IF("BMW" ILIKE '%`.length);
+  expect(list()).toBeNull();
+  const detail = document.getElementById(
+    expression.getAttribute("aria-describedby")!,
+  );
+  expect(detail?.textContent).toContain("без учёта регистра");
+  expect(detail?.textContent).toContain("%дом");
+  expect(await key("Tab")).toBe(false);
+  expect(await key("Escape")).toBe(true);
+  expect(expression.hasAttribute("aria-describedby")).toBe(false);
+});
+
+it("blocks aggregate menu items around an aggregate but leaves scalar functions available", async () => {
+  await act(async () =>
+    root.render(
+      createElement(SqlTableColumnEditor, {
+        spec: table(),
+        anchored: true,
+        onSave: vi.fn(),
+        onClose: vi.fn(),
+      }),
+    ),
+  );
+  await fill("SQL-выражение столбца", 'SUM("Количество")');
+  const menu = await openMenu(actionTrigger("Выбрать функцию"), "menu");
+  for (const name of ["SUM", "AVG", "MIN", "MAX", "COUNT"]) {
+    const item = menuItem(menu, "menuitem", name);
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+    expect(item.title).toContain("Нельзя вкладывать");
+  }
+  await act(async () => menuItem(menu, "menuitem", "ABS").click());
+  expect(field("SQL-выражение столбца").value).toBe('ABS(SUM("Количество"))');
 });
 
 it("requires a valid expression and saves only after its table evaluates", async () => {
@@ -429,7 +494,7 @@ it("returns to the selected expression after inserting a reference from the menu
   expect(document.activeElement).toBe(expression);
 });
 
-it("keeps the draft when DuckDB rejects the expression and lets it be corrected", async () => {
+it("keeps the draft after both local argument errors and DuckDB errors until corrected", async () => {
   const save = vi.fn();
   evaluate.mockRejectedValueOnce(new Error("Неверный тип результата"));
   await act(async () =>
@@ -445,11 +510,21 @@ it("keeps the draft when DuckDB rejects the expression and lets it be corrected"
   await act(async () => button("Добавить столбец").click());
   expect(save).not.toHaveBeenCalled();
   expect(field("SQL-выражение столбца").value).toBe('lower("Количество")');
+  expect(evaluate).not.toHaveBeenCalled();
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+    "LOWER ожидает текст в аргументе №1. Столбец «Количество» имеет тип «Число»",
+  );
+  await fill("SQL-выражение столбца", "lower('Москва')");
+  await act(async () => button("Добавить столбец").click());
+  expect(evaluate).toHaveBeenCalledOnce();
+  expect(save).not.toHaveBeenCalled();
+  expect(field("SQL-выражение столбца").value).toBe("lower('Москва')");
   expect(document.querySelector('[role="alert"]')?.textContent).toContain(
     "Неверный тип результата",
   );
   await fill("SQL-выражение столбца", '"Количество" + 1');
   await act(async () => button("Добавить столбец").click());
+  expect(evaluate).toHaveBeenCalledTimes(2);
   expect(save).toHaveBeenCalledOnce();
 });
 

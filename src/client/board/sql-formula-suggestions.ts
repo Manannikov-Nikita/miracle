@@ -1,270 +1,72 @@
 import type { VisualTableColumn } from "../../shared/visual-table";
 import {
+  inferVisualFormulaType,
+  visualFormulaCatalog,
+  visualFormulaOperators as operators,
+  type VisualFormulaDefinition,
+  type VisualFormulaOperator,
+} from "../../shared/visual-formula-catalog";
+import {
   formatVisualFormulaColumnReference,
-  visualTableAggregateFunctions,
-  visualTableScalarFunctions,
+  parseVisualTableFormula,
+  scanVisualFormula,
+  type VisualFormulaToken as Token,
 } from "../../shared/visual-table-formula";
 
-export type SqlFormulaFunctionSuggestion = {
+type Help = Pick<
+  VisualFormulaDefinition,
+  "signature" | "description" | "example" | "inputs"
+>;
+type ValueType = VisualTableColumn["type"];
+
+export type SqlFormulaFunctionSuggestion = Help & {
   kind: "function";
   id: string;
   label: string;
-  signature: string;
-  description: string;
-  example: string;
-  inputs?: string;
   aggregate: boolean;
 };
 
+export type SqlFormulaOperatorSuggestion =
+  | VisualFormulaOperator
+  | (Help & { kind: "literal"; id: string; label: string });
+
 export type SqlFormulaSuggestion =
   | SqlFormulaFunctionSuggestion
+  | SqlFormulaOperatorSuggestion
   | {
       kind: "column";
       id: string;
       label: string;
-      columnType: VisualTableColumn["type"];
+      columnType: ValueType;
       formula?: string;
     };
 
-type FunctionHelp = Pick<
-  SqlFormulaFunctionSuggestion,
-  "signature" | "description" | "example" | "inputs"
->;
+const functions: SqlFormulaFunctionSuggestion[] = [...visualFormulaCatalog].map(
+  ([id, { signature, description, example, inputs, aggregate }]) => ({
+    kind: "function",
+    id,
+    label: id.toUpperCase(),
+    aggregate: Boolean(aggregate),
+    signature,
+    description,
+    example,
+    inputs,
+  }),
+);
 
-const functionHelp: Record<string, FunctionHelp> = {
-  abs: {
-    signature: "ABS(число)",
-    description: "Возвращает абсолютное значение числа.",
-    example: "ABS(-42)",
-    inputs: "Одно число или числовое выражение.",
-  },
-  round: {
-    signature: "ROUND(число [, знаки])",
-    description: "Округляет число. По умолчанию округляет до целого.",
-    example: "ROUND(12.345, 2)",
-    inputs:
-      "Число и, при необходимости, целое от −38 до 38. Отрицательная точность округляет десятки, сотни и далее.",
-  },
-  ceil: {
-    signature: "CEIL(число)",
-    description: "Округляет число вверх до целого.",
-    example: "CEIL(4.2)",
-    inputs: "Одно число или числовое выражение.",
-  },
-  floor: {
-    signature: "FLOOR(число)",
-    description: "Округляет число вниз до целого.",
-    example: "FLOOR(4.8)",
-    inputs: "Одно число или числовое выражение.",
-  },
-  sqrt: {
-    signature: "SQRT(число)",
-    description: "Вычисляет квадратный корень.",
-    example: "SQRT(81)",
-    inputs: "Одно неотрицательное число.",
-  },
-  power: {
-    signature: "POWER(основание, степень)",
-    description: "Возводит число в заданную степень.",
-    example: "POWER(2, 3)",
-    inputs: "Два числовых выражения для основания и показателя степени.",
-  },
-  coalesce: {
-    signature: "COALESCE(значение, запасное [, …])",
-    description: "Возвращает первое значение, отличное от NULL.",
-    example: "COALESCE(NULL, 0)",
-    inputs:
-      "Проверяемое значение и одно или несколько запасных значений совместимого типа.",
-  },
-  nullif: {
-    signature: "NULLIF(значение, образец)",
-    description: "Заменяет первое значение на NULL, если оно равно второму.",
-    example: "NULLIF(0, 0)",
-    inputs: "Два сравнимых значения.",
-  },
-  lower: {
-    signature: "LOWER(текст)",
-    description: "Переводит текст в нижний регистр.",
-    example: "LOWER('МОСКВА')",
-    inputs: "Одно текстовое выражение.",
-  },
-  upper: {
-    signature: "UPPER(текст)",
-    description: "Переводит текст в верхний регистр.",
-    example: "UPPER('Москва')",
-    inputs: "Одно текстовое выражение.",
-  },
-  length: {
-    signature: "LENGTH(текст)",
-    description: "Считает символы в тексте.",
-    example: "LENGTH('Москва')",
-    inputs: "Одно текстовое выражение.",
-  },
-  trim: {
-    signature: "TRIM(текст [, символы])",
-    description: "Убирает пробелы или заданные символы с обоих краёв текста.",
-    example: "TRIM('  Москва  ')",
-    inputs: "Текст и необязательная строка с удаляемыми символами.",
-  },
-  concat: {
-    signature: "CONCAT(значение [, …])",
-    description: "Соединяет значения в текст и пропускает NULL.",
-    example: "CONCAT('Москва', ', Россия')",
-    inputs: "Одно или несколько значений в порядке соединения.",
-  },
-  if: {
-    signature: "IF(условие, если_да, если_нет)",
-    description:
-      "Выбирает результат в зависимости от условия в текущей строке.",
-    example: "IF(10 > 0, 'Есть', 'Нет')",
-    inputs: "Логическое условие и два результата совместимого типа.",
-  },
-  greatest: {
-    signature: "GREATEST(значение, значение [, …])",
-    description:
-      "Возвращает наибольшее из переданных значений в текущей строке.",
-    example: "GREATEST(3, 5, 1)",
-    inputs: "Сравнимые значения совместимого типа.",
-  },
-  least: {
-    signature: "LEAST(значение, значение [, …])",
-    description:
-      "Возвращает наименьшее из переданных значений в текущей строке.",
-    example: "LEAST(3, 5, 1)",
-    inputs: "Сравнимые значения совместимого типа.",
-  },
-  sum: {
-    signature: "SUM(число)",
-    description:
-      "Суммирует значения по всем строкам таблицы и возвращает одну и ту же сумму в каждой строке.",
-    example: "SUM(100)",
-    inputs:
-      "Один числовой столбец или одно числовое выражение. NULL пропускается.",
-  },
-  avg: {
-    signature: "AVG(число)",
-    description: "Вычисляет одно среднее значение по всем строкам таблицы.",
-    example: "AVG(100)",
-    inputs:
-      "Один числовой столбец или одно числовое выражение. NULL пропускается.",
-  },
-  min: {
-    signature: "MIN(значение)",
-    description: "Находит одно минимальное значение по всем строкам таблицы.",
-    example: "MIN(100)",
-    inputs:
-      "Один столбец или одно выражение со сравнимыми значениями. NULL пропускается.",
-  },
-  max: {
-    signature: "MAX(значение)",
-    description: "Находит одно максимальное значение по всем строкам таблицы.",
-    example: "MAX(100)",
-    inputs:
-      "Один столбец или одно выражение со сравнимыми значениями. NULL пропускается.",
-  },
-  count: {
-    signature: "COUNT(значение) / COUNT(*)",
-    description:
-      "Считает строки во всей таблице. С аргументом учитывает строки, где значение отличается от NULL.",
-    example: "COUNT(*)",
-    inputs: "Один столбец, выражение или * для подсчёта всех строк.",
-  },
-};
-
-const functions = [
-  ...visualTableScalarFunctions,
-  ...visualTableAggregateFunctions,
-].flatMap((id): SqlFormulaFunctionSuggestion[] => {
-  const help = functionHelp[id];
-  if (!help) return [];
-  return [
-    {
-      kind: "function",
-      id,
-      label: id.toUpperCase(),
-      aggregate: visualTableAggregateFunctions.has(id),
-      ...help,
-    },
-  ];
-});
 const functionsById = new Map(functions.map((item) => [item.id, item]));
-
-const preferredColumnTypes: Partial<Record<string, VisualTableColumn["type"]>> =
-  {
-    sum: "number",
-    avg: "number",
-    abs: "number",
-    round: "number",
-    ceil: "number",
-    floor: "number",
-    sqrt: "number",
-    power: "number",
-    lower: "text",
-    upper: "text",
-    trim: "text",
-    length: "text",
-  };
-
-type Token = {
-  kind: "name" | "number" | "reference" | "string" | "symbol";
-  text: string;
-  start: number;
-  end: number;
-  quote?: string;
-  closed?: boolean;
-};
-
-// Match the formula grammar but keep an open quoted token so it can be completed.
-function scanFormula(formula: string): Token[] {
-  const tokens: Token[] = [];
-  for (let start = 0; start < formula.length;) {
-    const char = formula[start];
-    if (/\s/u.test(char)) {
-      start++;
-      continue;
-    }
-    if (char === "[" || char === '"' || char === "'") {
-      const quote = char === "[" ? "]" : char;
-      let end = start + 1;
-      let closed = false;
-      while (end < formula.length) {
-        if (formula[end++] !== quote) continue;
-        if (formula[end] === quote) {
-          end++;
-          continue;
-        }
-        closed = true;
-        break;
-      }
-      tokens.push({
-        kind: char === "'" ? "string" : "reference",
-        text: formula.slice(start, end),
-        start,
-        end,
-        quote,
-        closed,
-      });
-      start = end;
-      continue;
-    }
-    const remaining = formula.slice(start);
-    const number = /^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/.exec(
-      remaining,
-    )?.[0];
-    const name = /^[\p{L}_][\p{L}\p{N}_]*/u.exec(remaining)?.[0];
-    const text =
-      number ?? name ?? /^(?:<=|>=|!=|<>)/.exec(remaining)?.[0] ?? char;
-    const end = start + text.length;
-    tokens.push({
-      kind: number ? "number" : name ? "name" : "symbol",
-      text,
-      start,
-      end,
-    });
-    start = end;
-  }
-  return tokens;
-}
+const round = functionsById.get("round")!;
+const precisions = ["0", "1", "2", "3", "-1", "-2"].map(
+  (label): SqlFormulaOperatorSuggestion => ({
+    kind: "literal",
+    id: "precision-" + label,
+    label,
+    signature: `ROUND(число, ${label})`,
+    description: round.description,
+    example: `ROUND(123.456, ${label})`,
+    inputs: round.inputs,
+  }),
+);
 
 const literalNames = new Set(["null", "true", "false"]);
 const expressionPredecessors = new Set([
@@ -282,6 +84,14 @@ const expressionPredecessors = new Set([
   ">",
   "<=",
   ">=",
+  "||",
+  "AND",
+  "OR",
+  "NOT",
+  "BETWEEN",
+  "WHEN",
+  "THEN",
+  "ELSE",
 ]);
 
 type CompletionRange = {
@@ -290,48 +100,239 @@ type CompletionRange = {
   prefix: string;
   quoted?: true;
   openParen?: Token;
+  emptyCallEnd?: number;
+  operator?: { left: string; hasRight: boolean };
+  precision?: boolean;
 };
 
 type CompletionContext = {
   enclosingFunction?: SqlFormulaFunctionSuggestion;
+  patternHelp?: SqlFormulaOperatorSuggestion;
+  argument?: number;
   insideAggregate: boolean;
   range?: CompletionRange;
 };
 
+function word(token?: Token) {
+  return token?.kind === "name" ? token.text.toUpperCase() : undefined;
+}
+
+function precedingOperator(tokens: Token[], index: number) {
+  const name = word(tokens[index - 1]);
+  if (!name) return;
+  const previous = word(tokens[index - 2]);
+  return (
+    operators.find((item) => item.label === `${previous} ${name}`) ??
+    operators.find((item) => item.label === name)
+  );
+}
+
+function followedByOperator(token?: Token) {
+  const name = word(token);
+  return (
+    name &&
+    operators.some((item) => !item.prefix && item.label.split(" ")[0] === name)
+  );
+}
+
+type Frame = {
+  fn?: SqlFormulaFunctionSuggestion;
+  argument: number;
+  start: number;
+};
+
+function enterGroup(tokens: Token[], index: number): Frame {
+  const previous = tokens[index - 1];
+  return {
+    fn:
+      previous?.kind === "name"
+        ? functionsById.get(previous.text.toLowerCase())
+        : undefined,
+    argument: 0,
+    start: tokens[index].end,
+  };
+}
+
+// Only split top-level conditions. The AND in BETWEEN belongs to its bounds.
+function operandStart(tokens: Token[], start: number, endIndex: number) {
+  let groups = 0;
+  let between = false;
+  let cases = 0;
+  let current = start;
+  for (let i = 0; i < endIndex; i++) {
+    const token = tokens[i];
+    if (token.start < start) continue;
+    if (token.text === "(") groups++;
+    if (token.text === ")") groups--;
+    if (groups) continue;
+    const keyword = word(token);
+    if (keyword === "CASE") cases++;
+    if (keyword === "END") cases--;
+    if (keyword === "BETWEEN") between = true;
+    if (keyword === "AND" && between) {
+      between = false;
+      continue;
+    }
+    if (keyword && ["WHEN", "THEN", "ELSE", "OR", "AND"].includes(keyword)) {
+      current = token.end;
+      if (!cases) start = current;
+    }
+  }
+  return cases ? current : start;
+}
+
+/** A window call must not contain or be wrapped by another window call. */
+export function wouldNestAggregate(
+  formula: string,
+  start: number,
+  end: number,
+) {
+  const tokens = scanVisualFormula(formula);
+  const stack: Frame[] = [];
+  for (let i = 0; i < tokens.length && tokens[i].start < end; i++) {
+    const token = tokens[i];
+    if (token.start >= start && stack.some((frame) => frame.fn?.aggregate))
+      return true;
+    if (token.text === "(") {
+      const frame = enterGroup(tokens, i);
+      if (frame.fn?.aggregate && token.start >= start) return true;
+      stack.push(frame);
+    } else if (token.text === ")") stack.pop();
+  }
+  return false;
+}
+
 function completionContext(formula: string, cursor: number): CompletionContext {
   if (cursor < 0 || cursor > formula.length) return { insideAggregate: false };
-  const tokens = scanFormula(formula);
-  const stack: (SqlFormulaFunctionSuggestion | undefined)[] = [];
+  const tokens = scanVisualFormula(formula);
+  const stack: Frame[] = [];
   let index = 0;
+  let caseDepth = 0;
   while (tokens[index]?.end <= cursor) {
     const token = tokens[index];
     if (
       token.end === cursor &&
-      (token.kind === "name" || (token.kind === "reference" && !token.closed))
+      (token.kind === "name" || token.closed === false)
     )
       break;
-    if (token.kind === "symbol" && token.text === "(") {
-      const previous = tokens[index - 1];
-      stack.push(
-        previous?.kind === "name"
-          ? functionsById.get(previous.text.toLowerCase())
-          : undefined,
-      );
-    } else if (token.kind === "symbol" && token.text === ")") stack.pop();
+    if (word(token) === "CASE" && word(tokens[index + 1]) === "WHEN")
+      caseDepth++;
+    else if (caseDepth && word(token) === "END") caseDepth--;
+    else if (token.text === "(") stack.push(enterGroup(tokens, index));
+    else if (token.text === ")") stack.pop();
+    else if (token.text === "," && stack.length) {
+      const current = stack[stack.length - 1];
+      current.argument++;
+      current.start = token.end;
+    }
     index++;
   }
 
+  const call = stack.filter((frame) => frame.fn).at(-1);
   const context = {
-    enclosingFunction: stack.filter((item) => item).at(-1),
-    insideAggregate: stack.some((item) => item?.aggregate),
+    enclosingFunction: call?.fn,
+    argument: call?.argument,
+    insideAggregate: stack.some((frame) => frame.fn?.aggregate),
   };
   const token = tokens[index];
   const previous = tokens[index - 1];
   const active = token?.start < cursor ? token : undefined;
   const following = tokens[index + (active ? 1 : 0)];
+  const beforeCaseSeparator =
+    caseDepth > 0 &&
+    ["WHEN", "THEN", "ELSE", "END"].includes(word(following) ?? "");
+  if (call?.fn) {
+    const definition = visualFormulaCatalog.get(call.fn.id)!;
+    if (call.argument >= definition.maxArgs) return context;
+    if (
+      call.fn.id === "count" &&
+      previous?.text === "*" &&
+      tokens[index - 2]?.end === call.start
+    )
+      return context;
+    if (definition.argumentTypes?.[call.argument] === "precision") {
+      const prefix = formula.slice(call.start, cursor).trimStart();
+      if (!/^[+-]?\d*$/.test(prefix) || (following && following.text !== ")"))
+        return context;
+      return {
+        ...context,
+        range: {
+          start: cursor - prefix.length,
+          end: active?.end ?? cursor,
+          prefix: prefix.replace(/^\+/, ""),
+          precision: true,
+        },
+      };
+    }
+  }
+
+  const operator = precedingOperator(tokens, index);
+  if (operator?.label.endsWith("LIKE") && (!active || active.kind === "string"))
+    return { ...context, patternHelp: operator };
+  if (word(previous) === "CASE" && (!active || active.kind === "name"))
+    return {
+      ...context,
+      range: {
+        start: previous.start,
+        end: active?.end ?? cursor,
+        prefix: formula.slice(previous.start, cursor).replace(/\s+/g, " "),
+      },
+    };
+
+  // Include unfinished multi-word operators in the replacement range.
+  let opIndex = index;
+  if (word(previous) === "NOT" || word(previous) === "IS") {
+    opIndex--;
+    if (word(tokens[opIndex - 1]) === "IS") opIndex--;
+  }
+  const left = tokens[opIndex - 1];
+  const start = active?.start ?? cursor;
+  const opStart = opIndex === index ? start : tokens[opIndex].start;
+  const hasRight = Boolean(
+    following &&
+    !beforeCaseSeparator &&
+    following.text !== ")" &&
+    following.text !== ",",
+  );
+  if (
+    left &&
+    left.end < opStart &&
+    (left.kind === "reference" ||
+      left.kind === "string" ||
+      (left.kind === "name" &&
+        !expressionPredecessors.has(word(left)!) &&
+        !operator?.suffix) ||
+      left.text === ")" ||
+      left.kind === "number") &&
+    (!active || active.kind === "name") &&
+    !followedByOperator(following) &&
+    (!hasRight || following.kind !== "symbol" || following.text === "(")
+  ) {
+    const leftStart = operandStart(tokens, stack.at(-1)?.start ?? 0, opIndex);
+    const operand = formula.slice(leftStart, left.end);
+    if (
+      left.kind === "number" &&
+      !active &&
+      operand.trim().replace(/^=/, "").trim() === left.text
+    )
+      return context;
+    return {
+      ...context,
+      range: {
+        start: opStart,
+        end: active?.end ?? cursor,
+        prefix: formula.slice(opStart, cursor).replace(/\s+/g, " "),
+        operator: {
+          left: operand,
+          hasRight,
+        },
+      },
+    };
+  }
   if (
     previous &&
-    (previous.kind !== "symbol" || !expressionPredecessors.has(previous.text))
+    !operator &&
+    !expressionPredecessors.has(word(previous) ?? previous.text)
   )
     return context;
   if (active && active.kind !== "name" && active.kind !== "reference")
@@ -345,8 +346,22 @@ function completionContext(formula: string, cursor: number): CompletionContext {
     following.text === "("
       ? following
       : undefined;
+  if (openParen && !context.insideAggregate) {
+    let depth = 1;
+    for (let i = index + 2; i < tokens.length && depth; i++) {
+      if (tokens[i].text === ")") depth--;
+      if (tokens[i].text !== "(") continue;
+      if (enterGroup(tokens, i).fn?.aggregate) {
+        context.insideAggregate = true;
+        break;
+      }
+      depth++;
+    }
+  }
   if (
     following &&
+    !beforeCaseSeparator &&
+    !followedByOperator(following) &&
     !openParen &&
     (following.kind !== "symbol" ||
       !(following.text === ")" || expressionPredecessors.has(following.text)) ||
@@ -365,12 +380,15 @@ function completionContext(formula: string, cursor: number): CompletionContext {
       quoted: true,
     };
   } else {
-    const start = active?.start ?? cursor;
     range = {
       start,
       end: active?.end ?? cursor,
       prefix: formula.slice(start, cursor),
       openParen,
+      emptyCallEnd:
+        openParen && tokens[index + 2]?.text === ")"
+          ? tokens[index + 2].end
+          : undefined,
     };
   }
   return { ...context, range };
@@ -383,9 +401,26 @@ function matches(
 ) {
   const prefix = range.prefix.toLocaleLowerCase();
   const label = item.label.toLocaleLowerCase();
+  if (item.kind === "literal")
+    return Boolean(range.precision) && label.startsWith(prefix);
+  if (item.kind === "operator") {
+    if (item.prefix)
+      return (
+        !range.operator &&
+        !range.quoted &&
+        !range.openParen &&
+        !range.precision &&
+        prefix.length > 0 &&
+        label.startsWith(prefix)
+      );
+    if (range.operator?.hasRight && !item.suffix) return false;
+    return Boolean(range.operator) && label.startsWith(prefix);
+  }
+  if (range.operator || range.precision) return false;
   if (item.kind === "column") return !range.openParen && label.includes(prefix);
   return (
     !range.quoted &&
+    item.kind === "function" &&
     !(insideAggregate && item.aggregate) &&
     label.startsWith(prefix)
   );
@@ -400,16 +435,23 @@ export function getSqlFormulaSuggestions(
 ): {
   items: SqlFormulaSuggestion[];
   enclosingFunction?: SqlFormulaFunctionSuggestion;
+  patternHelp?: SqlFormulaOperatorSuggestion;
 } {
-  const { range, enclosingFunction, insideAggregate } = completionContext(
-    formula,
-    cursor,
-  );
+  const { range, enclosingFunction, insideAggregate, patternHelp, argument } =
+    completionContext(formula, cursor);
   const available = columns.filter((column) => column.id !== currentColumnId);
   const numericColumn = available.find((column) => column.type === "number");
+  const textColumn = available.find((column) => column.type === "text");
+  const booleanColumn = available.find((column) => column.type === "boolean");
   const exampleFor = (item: SqlFormulaFunctionSuggestion) => {
+    if (item.id === "if" && textColumn)
+      return {
+        ...item,
+        example: `IF(${formatVisualFormulaColumnReference(textColumn.name)} ILIKE '%слово%', 'Есть', 'Нет')`,
+      };
     const column =
       numericColumn ??
+      (item.id === "sum" ? booleanColumn : undefined) ??
       (["min", "max", "count"].includes(item.id) ? available[0] : undefined);
     if (!item.aggregate || !column) return item;
     return {
@@ -418,12 +460,37 @@ export function getSqlFormulaSuggestions(
     };
   };
   const help = enclosingFunction && exampleFor(enclosingFunction);
-  if (!range) return { items: [], enclosingFunction: help };
+  if (!range) return { items: [], enclosingFunction: help, patternHelp };
+  if (range.precision)
+    return {
+      items: precisions.filter((item) => matches(item, range, insideAggregate)),
+      enclosingFunction: help,
+    };
+  if (range.operator) {
+    const { left } = range.operator;
+    const type = expressionType(left, available);
+    const items = operators.filter((item) => {
+      if (!type || !matches(item, range, insideAggregate)) return false;
+      if (item.label.endsWith("LIKE") || item.label === "||")
+        return type === "text";
+      if (item.label === "AND" || item.label === "OR")
+        return type === "boolean";
+      return type !== "boolean" || item.label.startsWith("IS ");
+    });
+    return { items, enclosingFunction: help };
+  }
 
-  const preferredType = help && preferredColumnTypes[help.id];
+  const expected =
+    help && visualFormulaCatalog.get(help.id)?.argumentTypes?.[argument ?? 0];
+  const preferredType =
+    expected === "integer" || expected === "numberOrBoolean"
+      ? "number"
+      : expected;
   if (preferredType) {
     const matchesType = (column: VisualTableColumn) =>
-      Number(column.type === preferredType);
+      column.type === preferredType
+        ? 2
+        : Number(expected === "numberOrBoolean" && column.type === "boolean");
     available.sort((a, b) => matchesType(b) - matchesType(a));
   }
 
@@ -439,6 +506,7 @@ export function getSqlFormulaSuggestions(
     help && !range.prefix
       ? [...columnItems, ...functionItems]
       : [...functionItems, ...columnItems];
+  if (range.prefix) candidates.push(...operators.filter((item) => item.prefix));
   const prefix = range.prefix.toLocaleLowerCase();
   const items = candidates.filter((item) =>
     matches(item, range, insideAggregate),
@@ -446,9 +514,66 @@ export function getSqlFormulaSuggestions(
   if (prefix) {
     const startsWith = (item: SqlFormulaSuggestion) =>
       item.label.toLocaleLowerCase().startsWith(prefix);
-    items.sort((a, b) => Number(startsWith(b)) - Number(startsWith(a)));
+    items.sort(
+      (a, b) =>
+        Number(startsWith(b)) - Number(startsWith(a)) ||
+        (a.kind === "function" && b.kind === "function"
+          ? a.label.length - b.label.length
+          : 0),
+    );
   }
   return { items, enclosingFunction: help };
+}
+
+export function expressionType(
+  expression: string,
+  columns: readonly VisualTableColumn[],
+) {
+  try {
+    return inferVisualFormulaType(
+      parseVisualTableFormula(expression, [...columns]),
+      columns,
+    );
+  } catch {
+    // Incomplete left operands must not offer operations for an inferred type.
+    return undefined;
+  }
+}
+
+function resultExamples(type: ValueType) {
+  if (type === "text") return ["'Есть'", "'Нет'"];
+  if (type === "boolean") return ["TRUE", "FALSE"];
+  return ["1", "0"];
+}
+
+export function formulaCallEdit(
+  name: string,
+  argument: string,
+  resultType: ValueType,
+  inputType?: ValueType,
+) {
+  const definition = visualFormulaCatalog.get(name.toLowerCase())!;
+  const args = [...(definition.template ?? [])];
+  if (name === "IF") {
+    args.splice(1, 2, ...resultExamples(resultType));
+    if (argument && inputType === "text") {
+      const prefix = `IF(${argument} ILIKE '%`;
+      return {
+        text: `${prefix}слово%', ${args[1]}, ${args[2]})`,
+        cursor: prefix.length,
+        selectTo: prefix.length + "слово".length,
+      };
+    }
+  } else if (name === "NULLIF" && inputType) {
+    args[1] =
+      inputType === "text" ? "''" : inputType === "boolean" ? "FALSE" : "0";
+  }
+  if (argument) args[0] = argument;
+  const text = `${name}(${args.join(", ")})`;
+  const selected = argument ? 1 : 0;
+  if (!args[selected]) return { text, cursor: text.length - 1 };
+  const cursor = name.length + 1 + (argument ? argument.length + 2 : 0);
+  return { text, cursor, selectTo: cursor + args[selected].length };
 }
 
 /** Return the one formula edit plus the post-edit caret offset, all in UTF-16 code units. */
@@ -456,15 +581,55 @@ export function getSqlFormulaSuggestionEdit(
   formula: string,
   cursor: number,
   item: SqlFormulaSuggestion,
-) {
+  resultType: ValueType = "number",
+):
+  | {
+      start: number;
+      end: number;
+      text: string;
+      cursor: number;
+      selectTo?: number;
+    }
+  | undefined {
   const { range, insideAggregate } = completionContext(formula, cursor);
   if (!range || !matches(item, range, insideAggregate)) return;
   const { start, end, openParen } = range;
+  if (item.kind === "literal") {
+    return { start, end, text: item.label, cursor: start + item.label.length };
+  }
+  if (item.kind === "operator") {
+    if (item.prefix) {
+      const [yes, no] = resultExamples(resultType);
+      const text =
+        item.id === "case"
+          ? `CASE WHEN TRUE THEN ${yes} ELSE ${no} END`
+          : "NOT (TRUE)";
+      const offset = start + text.indexOf("TRUE");
+      return { start, end, text, cursor: offset, selectTo: offset + 4 };
+    }
+    if (range.operator?.hasRight) {
+      const gap = formula.slice(end).search(/\S/);
+      const text = item.label + (gap ? "" : " ");
+      const quote = formula[end + gap] === "'" ? 1 : 0;
+      return { start, end, text, cursor: start + text.length + gap + quote };
+    }
+    const text = item.label + (item.suffix ?? "");
+    const offset = item.label.endsWith("LIKE")
+      ? text.length - 2
+      : item.label.endsWith("IN")
+        ? text.length - 1
+        : item.label.endsWith("BETWEEN")
+          ? item.label.length + 1
+          : text.length;
+    return { start, end, text, cursor: start + offset };
+  }
   if (item.kind === "column") {
     const text = formatVisualFormulaColumnReference(item.label);
     return { start, end, text, cursor: start + text.length };
   }
-  if (openParen) {
+  const fillEmptyCall =
+    range.emptyCallEnd && visualFormulaCatalog.get(item.id)?.template;
+  if (openParen && !fillEmptyCall) {
     const text = item.label;
     return {
       start,
@@ -473,10 +638,12 @@ export function getSqlFormulaSuggestionEdit(
       cursor: openParen.end + text.length - (end - start),
     };
   }
+  const edit = formulaCallEdit(item.label, "", resultType);
   return {
     start,
-    end,
-    text: `${item.label}()`,
-    cursor: start + item.label.length + 1,
+    end: range.emptyCallEnd ?? end,
+    text: edit.text,
+    cursor: start + edit.cursor,
+    ...(edit.selectTo !== undefined && { selectTo: start + edit.selectTo }),
   };
 }

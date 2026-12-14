@@ -373,6 +373,63 @@ it.each([
   },
 );
 
+it("exports a slide slice using a full-column scale on its own surface", async () => {
+  const columns = [{ id: "n", name: "Значение", type: "Int32" }];
+  const id = "scale-slice";
+  vi.stubGlobal("fetch", async (path: string) =>
+    Response.json(path.endsWith("/table")
+      ? { rows: [[0], [25], [50], [75], [100]] }
+      : { id, columns }),
+  );
+  const table = node(id, {
+    kind: "result",
+    title: "Таблица",
+    view: "table",
+    resultSetId: id,
+    slideTable: {
+      offset: 1,
+      limit: 3,
+      surface: { mode: "solid", color: "#ffffff", padding: 10 },
+    },
+    table: {
+      ...createTableSpec(columns),
+      appearance: { striped: false },
+      columns: { n: { display: "color-scale", colorScale: { min: "#ff0000", max: "#0000ff" } } },
+    },
+  });
+  const deck = await buildPresentationPowerPoint({
+    ...board,
+    document: {
+      ...board.document,
+      slides: [{ ...board.document.slides![0], background: "#000000" }],
+      nodes: [table],
+    },
+  });
+  const zip = await JSZip.loadAsync(await deck.write({ outputType: "nodebuffer" }));
+  const slide = await zip.file("ppt/slides/slide1.xml")!.async("string");
+  const dom = new JSDOM(slide, { contentType: "text/xml" });
+  try {
+    expect(slide).toContain('name="Фон таблицы"');
+    const frame = dom.window.document.getElementsByTagNameNS("*", "graphicFrame")[0];
+    const transform = frame.getElementsByTagNameNS("*", "xfrm")[0];
+    const position = transform.getElementsByTagNameNS("*", "off")[0];
+    const size = transform.getElementsByTagNameNS("*", "ext")[0];
+    const emuPerPixel = 7620;
+    expect(Number(position.getAttribute("x"))).toBe(130 * emuPerPixel);
+    expect(Number(position.getAttribute("y"))).toBe(250 * emuPerPixel);
+    expect(Number(size.getAttribute("cx"))).toBe(340 * emuPerPixel);
+    const rows = [...dom.window.document.getElementsByTagNameNS("*", "tr")].slice(1);
+    expect(rows.map((row) => row.textContent?.trim())).toEqual(["25", "50", "75"]);
+    expect(rows.map((row) => {
+      const cell = row.getElementsByTagNameNS("*", "tcPr")[0];
+      const fill = [...cell.children].find((item) => item.localName === "solidFill");
+      return fill?.firstElementChild?.getAttribute("val");
+    })).toEqual(["FFCCCC", "FFFFFF", "CCCCFF"]);
+  } finally {
+    dom.window.close();
+  }
+});
+
 it("keeps inline style overrides and empty lines in one editable text box", async () => {
   const browser = new JSDOM();
   vi.stubGlobal("window", browser.window);
@@ -393,6 +450,8 @@ it("keeps inline style overrides and empty lines in one editable text box", asyn
           title: "Текст",
           text: "До Цвет\nАкцент!\n\nФинал\n",
           textStyle: {
+            background: "#FEDCBA",
+            padding: 12,
             textColor: "#223344",
             fontSize: 40,
             fontFamily: "serif",
@@ -443,6 +502,10 @@ it("keeps inline style overrides and empty lines in one editable text box", asyn
       "txBody",
     );
     expect(boxes).toHaveLength(1);
+    expect(boxes[0].parentElement!.querySelector('spPr solidFill srgbClr')?.getAttribute("val")).toBe("FEDCBA");
+    const body = boxes[0].getElementsByTagNameNS(drawing, "bodyPr")[0];
+    for (const side of ["lIns", "tIns", "rIns", "bIns"])
+      expect(body.getAttribute(side)).toBe("91440");
     const paragraphs = Array.from(boxes[0].getElementsByTagNameNS(drawing, "p"));
     const runsByParagraph = paragraphs.map((paragraph) => {
       const paragraphProperties = paragraph.getElementsByTagNameNS(

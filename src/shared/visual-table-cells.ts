@@ -1,5 +1,5 @@
 import { Decimal } from "decimal.js";
-import { isVisualTableNumeric } from "./visual-table.js";
+import { isVisualTableNumeric, visualTableBoolean } from "./visual-table.js";
 import type { TableColumnOptions } from "./tableTypes.js";
 import { formatTableCell } from "./tableModel.js";
 import type { VisualTableColumn, VisualTableScalar } from "./visual-table.js";
@@ -27,10 +27,10 @@ export function parseSqlTableCell(
   const value = text.trim();
   if (!value) return null;
   if (type === "boolean") {
-    if (["true", "да", "1"].includes(value.toLowerCase())) return true;
-    if (["false", "нет", "0"].includes(value.toLowerCase())) return false;
+    const parsed = visualTableBoolean(value);
+    if (parsed !== undefined) return parsed;
     throw new Error(
-      "Введите true / false, да / нет или оставьте ячейку пустой.",
+      "Введите 0 / 1, true / false, да / нет или оставьте ячейку пустой.",
     );
   }
   const normalized = value.replace(",", ".");
