@@ -18,6 +18,7 @@ export interface ProjectTreeEntry {
   name: string;
   kind: "directory" | "file";
   size?: number;
+  updatedAt?: string;
   document?: ProjectDocumentRef;
   folderKinds?: ProjectFolderKind[];
   /** A managed file or configured project document directory lives below this entry. */

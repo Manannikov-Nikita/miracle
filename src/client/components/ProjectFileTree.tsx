@@ -1,3 +1,4 @@
+import { ModifiedTime, ProjectSortContext, ProjectSortHeader, sortEntries, useProjectSort } from "./ProjectFileSort";
 import {
   useCallback,
   useEffect,
@@ -182,6 +183,7 @@ export default function ProjectFileTree({
   onResultsReady?: () => void;
   actionsTarget?: HTMLElement | null;
 }) {
+  const sorting = useProjectSort();
   const workLocks = useAgentWorkLocks();
   const treeRef = useRef<HTMLDivElement>(null);
   const menuTrigger = useRef<HTMLElement | null>(null);
@@ -1825,6 +1827,7 @@ export default function ProjectFileTree({
               <span className="project-file-origin">Проект</span>
             )}
           <AgentWorkIndicator compact work={work} />
+          {!fullPath && <ModifiedTime value={entry.updatedAt} />}
           {opening === path && (
             <span className="project-file-loading" aria-hidden="true">
               …
@@ -1842,7 +1845,8 @@ export default function ProjectFileTree({
       remoteConnected &&
       (jupyterMount || (!!notebookFolder && within(path, notebookFolder)));
     const showLocal = !connectedNotebookBranch || sharedNotebookFolder;
-    const entries = state?.tree?.entries;
+    const raw = state?.tree?.entries;
+    const entries = raw && sortEntries(raw, sorting.sort, item => item.updatedAt);
     const localEntries = connectedNotebookBranch
       ? entries?.filter((entry) =>
           sharedNotebookFolder
@@ -1980,6 +1984,7 @@ export default function ProjectFileTree({
                   {connectedNotebookBranch && (
                     <span className="project-file-origin">Проект</span>
                   )}
+                  <ModifiedTime value={entry.updatedAt} />
                   {expanded.has(entry.path) &&
                     directories[entry.path]?.loading &&
                     !directories[entry.path]?.tree && (
@@ -2100,6 +2105,7 @@ export default function ProjectFileTree({
         : actionsTarget === undefined && (
             <div className="project-tree-actions">{actions}</div>
           )}
+      {!search && <ProjectSortHeader {...sorting} />}
       {(clipboard || multiple.size > 1) && (
         <div className="project-selection-bar" role="status">
           <span title={clipboard?.entries.map((item) => item.path).join("\n")}>
@@ -2297,7 +2303,9 @@ export default function ProjectFileTree({
               )}
             </>
           ) : (
-            directory("", 1)
+            <ProjectSortContext.Provider value={sorting.sort}>
+              {directory("", 1)}
+            </ProjectSortContext.Provider>
           )}
           {draggedFile?.includes("/") && (
             <p className="project-root-drop-hint">

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ModifiedTime, ProjectSortContext, sortEntries } from "../components/ProjectFileSort";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
@@ -356,9 +357,10 @@ function DirectoryBranch(
     };
   }, [id, path, revision, workspace.revision, reportListing, listingCache]);
 
+  const sort = useContext(ProjectSortContext);
   const shown = search
     ? searchLoadedEntries(listingCache, path, normalizeSearchText(search), expanded)
-    : entries ?? [];
+    : sortEntries(entries ?? [], sort, item => item.last_modified);
   const searchStatus = !id ? "disconnected" : status !== "ready" ? status
     : shown.length ? "matches" : "empty";
   useLayoutEffect(() => {
@@ -675,6 +677,7 @@ function DirectoryBranch(
                             </>
                           ) : entry.name}
                         </span>
+                        {!search && <ModifiedTime value={entry.last_modified} />}
                       </button>
                     </ContextMenu.Trigger>
                     <ContextMenu.Portal>
