@@ -384,12 +384,18 @@ describe("project file tree", () => {
     const toggle = async (index: number) => {
       await act(async () => container.querySelectorAll<HTMLButtonElement>(".project-sort button")[index].click());
     };
+    const arrow = () => container.querySelector(".project-sort svg")!.innerHTML;
+    const up = arrow();
     expect(order()).toEqual(["docs", "README.md", "settings.json"]);
     await toggle(0);
+    const down = arrow();
+    expect(down).not.toBe(up);
     expect(order()).toEqual(["settings.json", "README.md", "docs"]);
     await toggle(1);
+    expect(arrow()).toBe(up);
     expect(order()).toEqual(["README.md", "docs", "settings.json"]);
     await toggle(1);
+    expect(arrow()).toBe(down);
     expect(order()).toEqual(["settings.json", "docs", "README.md"]);
     expect(item("docs").getAttribute("aria-expanded")).toBe("true");
     expect(vi.mocked(api)).toHaveBeenCalledTimes(2);

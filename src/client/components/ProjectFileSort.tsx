@@ -41,13 +41,16 @@ export function ProjectSortHeader({
   sort,
   toggle,
 }: ReturnType<typeof useProjectSort>) {
-  const Arrow = sort.descending ? ArrowDown : ArrowUp;
+  const pointsUp = sort.column === "modified" ? sort.descending : !sort.descending;
+  const Arrow = pointsUp ? ArrowUp : ArrowDown;
   return (
     <div className="project-sort" role="group" aria-label="Сортировка файлов">
       {(["name", "modified"] as const).map((column) => {
         const active = sort.column === column;
         const label = column === "name" ? "Имя" : "Изменено";
-        const direction = sort.descending ? "по убыванию" : "по возрастанию";
+        const direction = column === "modified"
+          ? (sort.descending ? "сначала новые" : "сначала старые")
+          : (sort.descending ? "по убыванию" : "по возрастанию");
         return (
           <button
             key={column}
