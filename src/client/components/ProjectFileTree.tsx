@@ -1,4 +1,4 @@
-import { ModifiedTime, ProjectSortContext, ProjectSortHeader, sortEntries, useProjectSort } from "./ProjectFileSort";
+import { fileRowLabel, ModifiedTime, ProjectSortContext, ProjectSortHeader, sortEntries, useProjectSort } from "./ProjectFileSort";
 import {
   useCallback,
   useEffect,
@@ -1746,6 +1746,7 @@ export default function ProjectFileTree({
           type="button"
           role="treeitem"
           aria-level={level}
+          {...(!fullPath && fileRowLabel(name, entry.updatedAt))}
           aria-expanded={folder ? false : undefined}
           {...(folder ? dropTarget(path) : {})}
           {...rowProps(path)}
@@ -1901,6 +1902,7 @@ export default function ProjectFileTree({
                   type="button"
                   role="treeitem"
                   aria-level={level}
+                  {...fileRowLabel(entry.name, entry.updatedAt)}
                   aria-expanded={expanded.has(entry.path)}
                   aria-busy={
                     expanded.has(entry.path) &&

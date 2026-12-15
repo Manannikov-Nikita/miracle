@@ -1,4 +1,4 @@
-import { ModifiedTime, ProjectSortContext, sortEntries } from "../components/ProjectFileSort";
+import { fileRowLabel, ModifiedTime, ProjectSortContext, sortEntries } from "../components/ProjectFileSort";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import * as ContextMenu from "@radix-ui/react-context-menu";
@@ -599,6 +599,7 @@ function DirectoryBranch(
                         type="button"
                         title={entry.path}
                         role="treeitem"
+                        {...(!search && fileRowLabel(entry.name, entry.last_modified))}
                         data-remote-path={entry.path}
                         tabIndex={integrated ? -1 : undefined}
                         aria-level={level}

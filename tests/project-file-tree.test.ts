@@ -385,6 +385,9 @@ describe("project file tree", () => {
       await act(async () => container.querySelectorAll<HTMLButtonElement>(".project-sort button")[index].click());
     };
     const arrow = () => container.querySelector(".project-sort svg")!.innerHTML;
+    expect(item("docs").getAttribute("aria-label")).toBe("docs");
+    expect(item("README.md").getAttribute("aria-label")).toBe("README.md");
+    expect(item("README.md").getAttribute("aria-description")).toMatch(/^Изменено /);
     const up = arrow();
     expect(order()).toEqual(["docs", "README.md", "settings.json"]);
     await toggle(0);

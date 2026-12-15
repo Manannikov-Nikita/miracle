@@ -41,16 +41,22 @@ export function ProjectSortHeader({
   sort,
   toggle,
 }: ReturnType<typeof useProjectSort>) {
-  const pointsUp = sort.column === "modified" ? sort.descending : !sort.descending;
+  const pointsUp =
+    sort.column === "modified" ? sort.descending : !sort.descending;
   const Arrow = pointsUp ? ArrowUp : ArrowDown;
   return (
     <div className="project-sort" role="group" aria-label="Сортировка файлов">
       {(["name", "modified"] as const).map((column) => {
         const active = sort.column === column;
         const label = column === "name" ? "Имя" : "Изменено";
-        const direction = column === "modified"
-          ? (sort.descending ? "сначала новые" : "сначала старые")
-          : (sort.descending ? "по убыванию" : "по возрастанию");
+        const direction =
+          column === "modified"
+            ? sort.descending
+              ? "сначала новые"
+              : "сначала старые"
+            : sort.descending
+              ? "по убыванию"
+              : "по возрастанию";
         return (
           <button
             key={column}
@@ -97,6 +103,21 @@ export function sortEntries<T extends { name: string }>(
 
 const date = new Intl.DateTimeFormat("ru", { dateStyle: "short" });
 const time = new Intl.DateTimeFormat("ru", { timeStyle: "short" });
+const timestamp = new Intl.DateTimeFormat("ru", {
+  dateStyle: "short",
+  timeStyle: "medium",
+});
+
+export function fileRowLabel(name: string, value?: string) {
+  const stamp = new Date(value ?? "");
+  return {
+    "aria-label": name,
+    "aria-description": isNaN(stamp.getTime())
+      ? undefined
+      : "Изменено " + timestamp.format(stamp),
+  };
+}
+
 export function ModifiedTime({ value }: { value?: string }) {
   const stamp = new Date(value ?? "");
   if (isNaN(stamp.getTime()))
@@ -106,7 +127,7 @@ export function ModifiedTime({ value }: { value?: string }) {
     <time
       className="project-modified"
       dateTime={value}
-      title={stamp.toLocaleString("ru")}
+      title={timestamp.format(stamp)}
     >
       {(today ? time : date).format(stamp)}
     </time>
