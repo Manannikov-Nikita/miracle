@@ -220,6 +220,24 @@ describe("canvas destination routing", () => {
     expect(writes).toEqual(["deck-a/slide-a@120,80"]);
   });
 
+  it("uses only the visible thumbnail's slide and leaves placement to the deck", async () => {
+    const { registry, handle, writes } = setup();
+    registry.register("presentation", {
+      ...handle, active: () => true, visible: () => false,
+      thumbnailSlideAt: () => "hidden",
+    });
+    expect(registry.hasVisiblePresentation()).toBe(false);
+    registry.register("presentation", {
+      ...handle,
+      destination: () => ({ kind: "presentation", boardId: "other", slideId: "current" }),
+      thumbnailSlideAt: point => point.x === 50 ? "chosen" : undefined,
+    }, "other");
+    expect(registry.hasVisiblePresentation()).toBe(true);
+    expect(await registry.drop(fragment, { x: 50, y: 80 })).toBe(true);
+    expect(await registry.drop(fragment, { x: 70, y: 80 })).toBe(false);
+    expect(writes).toEqual(["other/chosen@undefined,undefined"]);
+  });
+
   it("stale cleanup cannot unregister a newer canvas instance", () => {
     const { registry, handle } = setup();
     const release = registry.register("presentation", handle);

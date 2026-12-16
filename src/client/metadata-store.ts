@@ -644,6 +644,15 @@ export function createMetadataStore(
         },
       );
     },
+    isTableMissing(id: string, table: SchemaTable) {
+      const scope = entryFor(id).scopes.get(metadataSchemaKey(table));
+      return !!scope?.complete && !scope.error && !scope.tables.has(table.name);
+    },
+    hasLoadedColumns(id: string, table: SchemaTable) {
+      return entryFor(id)
+        .scopes.get(metadataSchemaKey(table))
+        ?.loadedColumns.has(table.name) ?? false;
+    },
     getColumnError(id: string, table: SchemaTable) {
       return entryFor(id)
         .scopes.get(metadataSchemaKey(table))

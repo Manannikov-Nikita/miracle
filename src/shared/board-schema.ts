@@ -341,6 +341,7 @@ export const boardDocumentSchema = z
         z.object({
           id: identifier,
           slideId: identifier.optional(),
+          groupId: identifier.optional(),
           type: z.literal("artifact"),
           position: z.object({ x: finite, y: finite }),
           width: z.number().positive().max(10000).optional(),

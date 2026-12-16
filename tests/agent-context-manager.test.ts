@@ -11,6 +11,7 @@ import {
   AgentManager,
   type AgentToolServices,
 } from "../src/server/agents/manager";
+import { SubagentStarts } from "../src/server/agents/subagent-start";
 import { startAgentTurn } from "../src/server/agents/adapter";
 import {
   latestContextSnapshot,
@@ -958,4 +959,70 @@ it("waits for the initial cell receipt when the provider exits during its MCP ca
   await vi.waitFor(() => expect(startAgentTurn).toHaveBeenCalledTimes(2));
   finish();
   await active.completion;
+});
+
+it("compacts only a saved native thread and never builds an ordinary prompt", async () => {
+  const empty = chat();
+  expect(() => manager.start(empty.id, { content: "/compact", clientRequestId: randomUUID() })).toThrow(/сессии CLI/);
+  const existing = chat("native");
+  const { turn, options } = await begin(existing.id, "/compact");
+  expect(options).toMatchObject({ compact: true, resumeSessionId: "native", prompt: "/compact" });
+  await expect(manager.steer(turn.id, { content: "later", clientRequestId: randomUUID() })).rejects.toThrow(/завершения/);
+  options.onEvent({type:"context-compacted"});
+  const completion = manager.active!.completion;
+  finish();
+  await completion;
+  expect(store.turn(turn.id).status).toBe("completed");
+});
+
+it("times out a silent worker, revokes its rights and starts the next queued assignment", async () => {
+  const root = chat("saved");
+  await begin(root.id);
+  const active = manager.active!;
+  const board = manager.operations.createBoard({
+    name: "test",
+    document: {schemaVersion: 1, nodes: [{ id: "n", type: "artifact", position: {x: 0, y: 0}, data: {kind: "note", title: "title", text: "note"} }], edges: []},
+  });
+  const task = { id: board.id, nodeIds:["n"], name:"worker", task:"edit" };
+  const cancel = vi.fn();
+  vi.mocked(startAgentTurn).mockImplementation(() => {
+    const { promise, resolve } = Promise.withResolvers<{}>();
+    return { completion: promise, cancel: async () => {cancel(); resolve({});}, respond: () => {} };
+  });
+  vi.useFakeTimers();
+  try {
+    const first = manager.startBoardTask(active, { ...task, mutationId: randomUUID() });
+    const next = manager.startBoardTask(active, { ...task, mutationId: randomUUID() });
+    expect(next.status).toBe("queued");
+    await vi.advanceTimersByTimeAsync(60_001);
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(await manager.boardTaskStatus(active, { taskId:first.id })).toMatchObject({ status: "failed", summary: expect.stringContaining("60 секунд") });
+    expect(await manager.boardTaskStatus(active, {taskId:next.id})).toMatchObject({status: "running"});
+    vi.mocked(startAgentTurn).mock.calls.at(-1)![0].onReady!();
+    await vi.advanceTimersByTimeAsync(60_001);
+    expect(cancel).toHaveBeenCalledOnce();
+    await manager.cancelBoardTask(active, {taskId:next.id});
+  } finally { vi.useRealTimers(); }
+});
+
+it("bounds native launches without timing out running agents or permission dialogs", async () => {
+  vi.useFakeTimers();
+  try {
+    let waiting = true;
+    const timeout = vi.fn();
+    const starts = new SubagentStarts(timeout, () => !waiting);
+    starts.begin("pending");
+    starts.begin("running");
+    starts.end("running");
+    vi.advanceTimersByTime(60_000);
+    expect(timeout).not.toHaveBeenCalled();
+    waiting = false;
+    vi.advanceTimersByTime(50_000);
+    starts.begin("pending");
+    vi.advanceTimersByTime(10_000);
+    expect(timeout.mock.calls).toEqual([["pending"]]);
+    starts.begin("cancelled");
+    starts.close();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
 });

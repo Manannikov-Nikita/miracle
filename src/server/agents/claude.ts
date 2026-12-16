@@ -1,3 +1,4 @@
+import { SubagentStarts } from "./subagent-start.js";
 import { NativeBackgroundJobs } from "./background-work.js";
 import type { AgentAdapterOptions, AgentProcess } from "./adapter.js";
 import { randomUUID } from "node:crypto";
@@ -165,11 +166,19 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
     string,
     { resolve: () => void; reject: (error: Error) => void }
   >();
+  let compacted = false;
+  let compactTimer: ReturnType<typeof setTimeout> | undefined;
+  const starts = new SubagentStarts(() => {
+    finish(agentError("Саб-агент не запустился за 60 секунд. Повторите задачу.", "AGENT_SUBAGENT_TIMEOUT"));
+  }, options.canContinue);
   let finish!: (error?: Error) => void;
   const completion = new Promise<{ sessionId?: string }>((resolve, reject) => {
     finish = (error) => {
       if (settled) return;
       settled = true;
+      clearTimeout(compactTimer);
+      starts.close();
+      if (options.compact && !compacted && !error) error = agentError("Claude не подтвердил сжатие контекста");
       clearTimeout(contextTimeout);
       clearTimeout(liveContextTimer);
       const ended =
@@ -295,6 +304,7 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
         if (!liveContextTimer) scheduleLiveContextSummary();
       }
       ready();
+      options.onReady?.();
     }
     if (
       !isChild &&
@@ -362,8 +372,10 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
             : {}),
         };
         subagents.set(subagent.id, subagent);
-        if (message.tool_use_id)
+        if (message.tool_use_id) {
+          starts.end(message.tool_use_id);
           taskTools.set(message.tool_use_id, subagent.id);
+        }
         emit({ type: "subagent", subagent });
       } else if (
         previous &&
@@ -393,11 +405,13 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
       }
     }
     // Child messages are observable activity only. They never belong to the root transcript.
+    if (message.parent_tool_use_id) starts.end(message.parent_tool_use_id);
     if (isChild) return;
     if (message.type === "system" && message.subtype === "compact_boundary") {
       contextUsage = undefined;
       rootRequest = undefined;
       scheduleLiveContextSummary();
+      compacted = true;
       emit({ type: "context-compacted" });
     }
     const streamEvent =
@@ -493,6 +507,7 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
         const tool = tools.get(block.tool_use_id);
         if (block.type === "tool_result" && tool && !tool.completed) {
           tool.completed = true;
+          starts.end(block.tool_use_id);
           if (tool.name === "Bash") {
             const result = message.tool_use_result;
             const task = shellTasks.get(result?.backgroundTaskId);
@@ -588,6 +603,8 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
           !tools.has(block.id)
         ) {
           const name = block.name.slice(0, 512);
+          if ((name === "Agent" || name === "Task") && !taskTools.has(block.id))
+            starts.begin(block.id);
           if (name === "TaskOutput") {
             const task = shellTasks.get(block.input?.task_id);
             if (task) task.polled = true;
@@ -766,7 +783,9 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
       session_id: sessionId || options.resumeSessionId || "",
     });
   }
-  sendUser(options.prompt, options.images, initialInputId);
+  if (options.compact)
+    compactTimer = setTimeout(() => finish(agentError("Истекло время сжатия контекста Claude")), 180_000);
+  sendUser(options.compact ? "/compact" : options.prompt, options.images, initialInputId);
   return {
     completion,
     async steer(input) {

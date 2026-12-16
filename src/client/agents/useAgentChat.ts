@@ -569,7 +569,7 @@ export function useAgentChat(initialChatId?: string) {
       const turnId = retry ? retry.turnId : activeTurn?.id;
       const context =
         retry?.context ||
-        (await project?.prepare(references)) ||
+        (content === "/compact" ? {} : await project?.prepare(references)) ||
         structuredClone(references);
       let chatId = retry?.chatId || selectedChat;
       if (!chatId) {

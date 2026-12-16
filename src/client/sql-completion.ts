@@ -408,18 +408,50 @@ function referencedTablesFromRelations(
   ];
 }
 
-function resolveRelationTables(
+export function resolveRelationTables(
   relations: SqlRelation[],
   tables: SchemaTable[],
   context: Context,
   resolve: ReturnType<typeof sqlRelationResolver>,
+  // Suggestions can use partial metadata. Negative diagnostics require a
+  // single unambiguous source with its last page of columns loaded.
+  complete?: (table: SchemaTable) => boolean,
 ) {
   const cache = new Map<SqlRelation, SchemaTable[]>();
+  // Diagnostics cover the entire document. Scan large catalogs once even
+  // when a script contains many independent queries and repeated JOINs.
+  const candidates = new Map<string, SchemaTable[]>();
+  if (complete) {
+    for (const { path, output } of relations)
+      if (!output && path.length) candidates.set(normalize(path.at(-1)!), []);
+    if (candidates.size)
+      for (const table of tables)
+        candidates.get(normalize(table.name))?.push(table);
+  }
   function load(relation: SqlRelation): SchemaTable[] {
     const cached = cache.get(relation);
     if (cached) return cached;
     if (!relation.output) {
-      const physical = tablesForPath(relation.path, tables, context);
+      const byName = candidates.get(normalize(relation.path.at(-1) ?? ""));
+      let physical = tablesForPath(relation.path, byName ?? tables, context);
+      if (complete) {
+        const [table] = physical;
+        const schema = context.engine === "clickhouse"
+          ? context.database || context.schema
+          : context.schema || context.database;
+        if (
+          physical.length !== 1 ||
+          !table.columns?.length ||
+          !complete(table) ||
+          (relation.path.length === 1 && schema &&
+            (context.engine === "clickhouse"
+              ? table.schema !== schema
+              : normalize(table.schema) !== normalize(schema))) ||
+          (context.engine === "clickhouse" &&
+            !relation.path.every((part, i) =>
+              part === tableParts(table, context).at(i - relation.path.length)))
+        ) physical = [];
+      }
       cache.set(relation, physical);
       return physical;
     }
@@ -427,14 +459,17 @@ function resolveRelationTables(
     const columns = new Map(names.map((name) => [name, { name, type: "" }]));
     // Publish before expanding stars so a cyclic reference cannot recurse.
     cache.set(relation, []);
+    if (complete && relation.output.incomplete) return [];
     if (scope) {
       for (const qualifier of stars) {
         const sources = qualifier.length
           ? [resolve([scope], qualifier)]
           : relations.filter((source) => source.scope === scope);
+        if (complete && !sources.length) return [];
         for (const source of sources) {
-          if (!source) continue;
-          for (const table of load(source))
+          const inputs = source ? load(source) : [];
+          if (complete && !inputs[0]?.columns?.length) return [];
+          for (const table of inputs)
             for (const column of table.columns ?? [])
               columns.set(column.name, column);
         }

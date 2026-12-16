@@ -81,6 +81,12 @@ button.board-edge-endpoint-snapping {
 .board-workspace .react-flow button.board-edge-endpoint:active {
   cursor: grabbing;
 }
+/* Retain the hit area for reconnecting an attached end, without obscuring
+   the arrowhead when the edge is selected or the pointer is still on it. */
+.board-workspace button.board-edge-endpoint[data-attached]:not(:focus-visible),
+.board-workspace .react-flow__handle[data-attached]:not(.valid) {
+  opacity: 0;
+}
 .board-workspace .react-flow .board-edge-label {
   z-index: 7;
   display: block;

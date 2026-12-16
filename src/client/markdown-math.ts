@@ -81,8 +81,20 @@ const rehypeMath: Plugin<[], HtmlRoot> = () => (tree) => {
   });
 };
 
+// GFM rows are single source lines. Recognize only a bare break tag in a
+// cell, leaving arbitrary HTML, escaped text and inline code untouched.
+const remarkTableBreaks: Plugin<[], MarkdownRoot> = () => (tree) => {
+  visit(tree, "tableCell", (cell) => {
+    visit(cell, "html", (node, index, parent) => {
+      if (parent && index !== undefined && /^<br\s*\/?>$/i.test(node.value))
+        parent.children[index] = { type: "break", position: node.position };
+    });
+  });
+};
+
 export const markdownRemarkPlugins: PluggableList = [
   remarkGfm,
+  remarkTableBreaks,
   remarkMath,
   remarkDisplayMath,
 ];

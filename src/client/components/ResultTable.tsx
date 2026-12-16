@@ -1,13 +1,24 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import {
   flexRender,
   getCoreRowModel,
   useReactTable,
   type ColumnDef,
+  type SortingState,
 } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
+  ArrowDown,
+  ArrowsDownUp,
+  ArrowUp,
   CaretLeft,
   CaretRight,
   Copy,
@@ -15,7 +26,11 @@ import {
   Table,
 } from "@phosphor-icons/react";
 import type { Cell, ResultSet } from "../../shared/types";
-import { api, getResultRows } from "../api";
+import type { TableFormat, TableSpec } from "../../shared/tableTypes";
+import { formatTableCell } from "../../shared/tableModel";
+import { isNumericColumn, isDateColumn } from "../../shared/column-types";
+import { ResultTableFormat } from "./ResultTableFormat";
+import { api, getResultRows, resultSortQuery } from "../api";
 import { describeError } from "../error-message";
 import { ErrorBox, IconButton, Spinner } from "./UI";
 import { tableToMarkdown } from "../../shared/markdown-table";
@@ -25,6 +40,8 @@ export function cellText(value: Cell | undefined): string {
   if (typeof value === "object") return JSON.stringify(value);
   return String(value);
 }
+const originalOrder: SortingState = [];
+
 function ResultTable({
   result,
   actionsTarget,
@@ -37,90 +54,178 @@ function ResultTable({
   const [page, setPage] = useState<{
     resultId: string;
     offset: number;
+    sorting: SortingState;
     rows: Cell[][];
   }>();
-  const [requestedOffset, setOffset] = useState(0);
+  const [view, setView] = useState({
+    resultId: result.id,
+    offset: 0,
+    sorting: originalOrder,
+  });
+  const sorting = view.resultId === result.id ? view.sorting : originalOrder;
+  const sort = useMemo<TableSpec["sort"]>(() => {
+    const [order] = sorting;
+    return (
+      order && { column: order.id, direction: order.desc ? "desc" : "asc" }
+    );
+  }, [sorting]);
   const limit = 500;
   const offset = Math.min(
-    requestedOffset,
+    view.resultId === result.id ? view.offset : 0,
     Math.max(0, Math.ceil(result.rowCount / limit) - 1) * limit,
   );
-  useEffect(() => setOffset(offset), [offset]);
-  // Keep rows during refreshes of this page, never under another page's label.
+  useEffect(() => {
+    if (view.resultId !== result.id || view.offset !== offset)
+      setView({ resultId: result.id, offset, sorting });
+  }, [view, result.id, offset, sorting]);
+  // Never show or copy the previous order while another page is loading.
   const rows =
-    page?.resultId === result.id && page.offset === offset ? page.rows : [];
+    page?.resultId === result.id &&
+    page.offset === offset &&
+    page.sorting === sorting
+      ? page.rows
+      : [];
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
   const [copyingMarkdown, setCopyingMarkdown] = useState(false);
+  const [numberFormat, setNumberFormat] = useState<TableFormat>("compact");
+  const [overrides, setOverrides] = useState(new Map<string, TableFormat>());
+  const [compact, setCompact] = useState(true);
+  const rowHeight = compact ? 24 : 30;
   const parent = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    setOffset(0);
-    setPage(undefined);
-  }, [result.id]);
-  useEffect(() => {
-    let valid = true;
+    const controller = new AbortController();
+    const { signal } = controller;
     setBusy(true);
     setError("");
-    getResultRows(result.id, offset, limit)
-      .then((r) => {
-        if (valid) setPage({ resultId: result.id, offset, rows: r.rows });
+    getResultRows(result.id, offset, limit, { sort, signal })
+      .then(({ rows }) => {
+        if (!signal.aborted)
+          setPage({ resultId: result.id, offset, sorting, rows });
       })
       .catch((e) => {
-        if (valid) setError(describeError(e).details);
+        if (!signal.aborted) setError(describeError(e).details);
       })
       .finally(() => {
-        if (valid) setBusy(false);
+        if (!signal.aborted) setBusy(false);
       });
-    return () => {
-      valid = false;
-    };
-  }, [result.id, result.rowCount, result.byteCount, offset, reload]);
+    return () => controller.abort();
+  }, [
+    result.id,
+    result.rowCount,
+    result.byteCount,
+    offset,
+    sort,
+    sorting,
+    reload,
+  ]);
   const columns = useMemo<ColumnDef<Cell[]>[]>(
     () =>
-      result.columns.map((col, index) => ({
-        id: col.id,
-        accessorFn: (r) => r[index],
-        header: () => (
-          <>
-            <span>{col.name}</span>
-            <small>{col.type}</small>
-          </>
-        ),
-        cell: (c) => (
-          <span
-            className={
-              c.getValue() === null
-                ? "null-value"
-                : typeof c.getValue() === "number" ||
-                    /Int|Decimal|Float|Double|Real|Numeric|bigint|integer|double|decimal/i.test(
-                      col.type,
-                    )
-                  ? "numeric-value"
-                  : ""
-            }
-          >
-            {cellText(c.getValue() as Cell)}
-          </span>
-        ),
-        size: Math.min(270, Math.max(140, col.name.length * 9 + 35)),
-        minSize: 80,
-        maxSize: 800,
-      })),
-    [result.columns],
+      result.columns.map((col, index) => {
+        const numeric = isNumericColumn(col);
+        const date = isDateColumn(col);
+        const format =
+          overrides.get(col.id) ?? (numeric ? numberFormat : "auto");
+        return {
+          id: col.id,
+          accessorFn: (r) => r[index],
+          header: ({ column }) => {
+            const direction = column.getIsSorted();
+            const Arrow =
+              direction === "asc"
+                ? ArrowUp
+                : direction === "desc"
+                  ? ArrowDown
+                  : ArrowsDownUp;
+            const action =
+              direction === "desc"
+                ? "Вернуть исходный порядок"
+                : direction === "asc"
+                  ? "Сортировать по убыванию"
+                  : "Сортировать по возрастанию";
+            return (
+              <>
+                <button
+                  type="button"
+                  className="result-column-sort"
+                  aria-label={`${action} · ${col.name}`}
+                  title={`${col.name} (${col.type}) · ${action}`}
+                  onClick={column.getToggleSortingHandler()}
+                >
+                  <span>{col.name}</span>
+                  <Arrow size={13} weight="bold" aria-hidden="true" />
+                  <small>{col.type}</small>
+                </button>
+                {(numeric || date) && (
+                  <ResultTableFormat
+                    target={{ column: col.name, date }}
+                    format={format}
+                    onChange={(value) =>
+                      setOverrides((previous) =>
+                        new Map(previous).set(col.id, value),
+                      )
+                    }
+                  />
+                )}
+              </>
+            );
+          },
+          cell: (c) => {
+            const value = c.getValue() as Cell;
+            return (
+              <span
+                className={
+                  value === null
+                    ? "null-value"
+                    : typeof value === "number" || numeric
+                      ? "numeric-value"
+                      : ""
+                }
+              >
+                {format === "auto" || value == null
+                  ? cellText(value)
+                  : formatTableCell(value, col, { format }).text}
+              </span>
+            );
+          },
+          size: Math.min(
+            270,
+            Math.max(140, col.name.length * 9 + (numeric || date ? 68 : 48)),
+          ),
+          minSize: 80,
+          maxSize: 800,
+        };
+      }),
+    [result.columns, numberFormat, overrides],
   );
   const table = useReactTable({
     data: rows,
     columns,
     getCoreRowModel: getCoreRowModel(),
     columnResizeMode: "onChange",
+    manualSorting: true,
+    enableMultiSort: false,
+    sortDescFirst: false,
+    state: { sorting },
+    onSortingChange: (update) => {
+      const next = typeof update === "function" ? update(sorting) : update;
+      setView({ resultId: result.id, offset: 0, sorting: next });
+      if (parent.current) parent.current.scrollTop = 0;
+    },
   });
   const virtual = useVirtualizer({
     count: rows.length,
     getScrollElement: () => parent.current,
-    estimateSize: () => 30,
+    estimateSize: () => rowHeight,
     overscan: 10,
   });
+  const previousHeight = useRef(rowHeight);
+  useLayoutEffect(() => {
+    if (previousHeight.current === rowHeight) return;
+    previousHeight.current = rowHeight;
+    virtual.measure();
+  }, [rowHeight, virtual]);
   const virtualRows = virtual.getVirtualItems();
   const paddingTop = virtualRows[0]?.start ?? 0;
   const paddingBottom = virtualRows.length
@@ -150,8 +255,9 @@ function ResultTable({
     try {
       // Date-batch results grow under the same ID; never put a partial SQL
       // result into the board's immutable snapshot cache.
+      const order = sort ? "?" + resultSortQuery(sort) : "";
       const snapshot = api<{ rows: Cell[][] }>(
-        `/api/result-sets/${encodeURIComponent(result.id)}/table`,
+        `/api/result-sets/${encodeURIComponent(result.id)}/table${order}`,
         { signal: controller.signal },
       );
       await writeClipboardText(
@@ -194,7 +300,7 @@ function ResultTable({
             label="Предыдущая страница"
             disabled={offset === 0 || busy}
             onClick={() => {
-              setOffset(offset - limit);
+              setView({ resultId: result.id, offset: offset - limit, sorting });
               parent.current?.scrollTo(0, 0);
             }}
           >
@@ -207,7 +313,7 @@ function ResultTable({
             label="Следующая страница"
             disabled={offset + limit >= result.rowCount || busy}
             onClick={() => {
-              setOffset(offset + limit);
+              setView({ resultId: result.id, offset: offset + limit, sorting });
               parent.current?.scrollTo(0, 0);
             }}
           >
@@ -215,6 +321,23 @@ function ResultTable({
           </IconButton>
         </span>
       )}
+      <ResultTableFormat
+        target={{
+          compact,
+          setCompact,
+          hasNumbers: result.columns.some(isNumericColumn),
+        }}
+        format={numberFormat}
+        onChange={(value) => {
+          setNumberFormat(value);
+          setOverrides((previous) => {
+            const next = new Map(previous);
+            for (const column of result.columns)
+              if (isNumericColumn(column)) next.delete(column.id);
+            return next;
+          });
+        }}
+      />
       <IconButton
         label="Скопировать текущую страницу"
         disabled={!rows.length}
@@ -249,7 +372,7 @@ function ResultTable({
       )}
       <div className="result-table-scroll" ref={parent} aria-busy={busy}>
         <table
-          className="result-table"
+          className={`result-table${compact ? " is-compact" : ""}`}
           style={{ width: table.getTotalSize() + 48 }}
         >
           <thead>
@@ -258,7 +381,18 @@ function ResultTable({
                 #
               </th>
               {table.getHeaderGroups()[0].headers.map((h) => (
-                <th key={h.id} style={{ width: h.getSize() }}>
+                <th
+                  key={h.id}
+                  scope="col"
+                  style={{ width: h.getSize() }}
+                  aria-sort={
+                    h.column.getIsSorted() === "asc"
+                      ? "ascending"
+                      : h.column.getIsSorted() === "desc"
+                        ? "descending"
+                        : undefined
+                  }
+                >
                   {flexRender(h.column.columnDef.header, h.getContext())}
                   <div
                     role="separator"

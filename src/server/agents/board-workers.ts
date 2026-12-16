@@ -1,3 +1,4 @@
+import { subagentStartTimeout } from "./subagent-start.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
@@ -89,6 +90,7 @@ interface Task {
   resolve: () => void;
   calls: Set<Promise<unknown>>;
   stop?: Promise<void>;
+  startTimer?: ReturnType<typeof setTimeout>;
 }
 
 const pending = (task: Task) =>
@@ -109,6 +111,7 @@ export class BoardWorkers {
     private readonly launch: (
       active: ActiveAgent,
       instruction: string,
+      onReady: () => void,
     ) => AgentProcess,
     private readonly revoke: (active: ActiveAgent) => void,
     private readonly boardProposalsOnly: boolean,
@@ -283,6 +286,9 @@ export class BoardWorkers {
     };
     this.tasks.set(scope.id, task);
     this.requests.set(parsed.mutationId, task);
+    task.startTimer = setTimeout(() => {
+      void this.stopTask(task, "failed", "Истекло время ожидания запуска исполнителя в очереди");
+    }, workerTimeout);
     this.notify(task, "queued");
     this.pump();
     return this.result(task);
@@ -402,7 +408,11 @@ export class BoardWorkers {
             () => this.store.work.begin(task.targets),
           );
         this.notify(task, "running");
-        active.process = this.launch(active, task.instruction);
+        clearTimeout(task.startTimer);
+        task.startTimer = setTimeout(() => {
+          void this.stopTask(task, "failed", "Исполнитель не запустился за 60 секунд");
+        }, subagentStartTimeout);
+        active.process = this.launch(active, task.instruction, () => clearTimeout(task.startTimer));
       } catch (error) {
         const code = (error as { code?: string }).code;
         if (code === "ENTITY_AGENT_LOCKED") continue;
@@ -458,6 +468,7 @@ export class BoardWorkers {
       this.settle(task, outcome, summary);
       return task.completion;
     }
+    clearTimeout(task.startTimer);
     this.notify(task, "stopping");
     task.stop = Promise.resolve().then(async () => {
       this.revoke(task.active);
@@ -473,6 +484,7 @@ export class BoardWorkers {
   }
 
   private settle(task: Task, outcome: Outcome, summary: string) {
+    clearTimeout(task.startTimer);
     task.active.token = "";
     this.store.work.releaseOwner(task.scope.id);
     this.notify(task, outcome, summary.slice(0, summaryLimit) || undefined);

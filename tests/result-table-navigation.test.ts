@@ -29,6 +29,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
   Reflect.deleteProperty(HTMLElement.prototype, "scrollTo");
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 async function render(rowCount: number, id = "result") {
@@ -55,6 +56,41 @@ it("omits pagination for a single page while retaining copy", async () => {
   expect(button("Предыдущая страница")).toBeNull();
   expect(button("Следующая страница")).toBeNull();
   expect(button("Скопировать текущую страницу")).not.toBeNull();
+});
+it("formats displayed SQL values and density without modifying source values or refetching", async () => {
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(300);
+  vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(800);
+  vi.mocked(getResultRows).mockResolvedValueOnce({
+    rows: [["34100"], [null]],
+  } as Awaited<ReturnType<typeof getResultRows>>);
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+  await render(2);
+  const choose = async (label: string, value: string) => {
+    await act(async () => button(label)!.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+    ));
+    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')]
+      .find((el) => el.textContent === value);
+    await act(async () => item!.click());
+  };
+  const value = () => host.querySelector("tbody .numeric-value")!;
+  expect(host.querySelector(".result-table.is-compact")).not.toBeNull();
+  expect(value().textContent).toBe("34.1k");
+  expect(value().parentElement?.title).toBe("34100");
+  expect(host.querySelector(".null-value")?.textContent).toBe("NULL");
+  await act(async () => button("Скопировать текущую страницу")!.click());
+  expect(writeText).toHaveBeenCalledWith("n\n34100\n");
+  await choose("Формат столбца «n»", "Исходное значение");
+  expect(value().textContent).toBe("34100");
+  await choose("Формат таблицы", "Число · 34,100");
+  expect(value().textContent).toBe("34,100");
+  await choose("Формат таблицы", "Обычная");
+  expect(host.querySelector(".result-table.is-compact")).toBeNull();
+  expect(getResultRows).toHaveBeenCalledOnce();
 });
 it("keeps a populated table idle during unrelated SQL editor updates", async () => {
   const columnType = vi.fn(() => "Int64");
@@ -122,10 +158,10 @@ it("navigates multi-page results and recovers when the snapshot shrinks", async 
   await render(501);
   expect(button("Предыдущая страница")?.disabled).toBe(true);
   await act(async () => button("Следующая страница")!.click());
-  expect(getResultRows).toHaveBeenLastCalledWith("result", 500, 500);
+  expect(getResultRows).toHaveBeenLastCalledWith("result", 500, 500, expect.objectContaining({ sort: undefined }));
   expect(button("Предыдущая страница")?.disabled).toBe(false);
   await render(1);
-  expect(getResultRows).toHaveBeenLastCalledWith("result", 0, 500);
+  expect(getResultRows).toHaveBeenLastCalledWith("result", 0, 500, expect.objectContaining({ sort: undefined }));
   expect(button("Следующая страница")).toBeNull();
   expect(host.textContent).not.toContain("501–1");
 });
@@ -146,6 +182,6 @@ it("keeps full loading diagnostics behind a click and retries only the result pa
       .find((b) => b.textContent === "Повторить загрузку")!
       .click(),
   );
-  expect(getResultRows).toHaveBeenLastCalledWith("result", 0, 500);
+  expect(getResultRows).toHaveBeenLastCalledWith("result", 0, 500, expect.objectContaining({ sort: undefined }));
   expect(host.querySelector("details")).toBeNull();
 });

@@ -29,6 +29,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useId,
   useMemo,
   useRef,
@@ -154,6 +155,8 @@ import {
 } from "./alignment";
 import { AlignmentGuides } from "./AlignmentGuides";
 import { AlignmentToolbar } from "./AlignmentToolbar";
+import { GroupResize } from "./GroupResize";
+import { assignGroup, groupDragChanges, groupSelectionIds } from "./board-groups";
 import {
   limitTableResize,
   snapResizedNode,
@@ -340,14 +343,16 @@ function Workspace({
     () => !presentation && !!board && isLargeChartBoard(board.document.nodes),
     [presentation, board?.document.nodes],
   );
+  const [groupPreview, setGroupPreview] = useState<BoardDocument | null>(null);
+  const displayedDocument = groupPreview ?? board?.document;
   const visibleContent = useMemo(
     () =>
-      board
+      displayedDocument
         ? slideId
-          ? presentationSlideContent(board.document, slideId)
-          : board.document
+          ? presentationSlideContent(displayedDocument, slideId)
+          : displayedDocument
         : null,
-    [board?.document, slideId],
+    [displayedDocument, slideId],
   );
   const [previewNodes, setPreviewNodes] = useState<BoardNode[] | null>(null);
   const imageUploadPending = useRef(false);
@@ -512,8 +517,13 @@ function Workspace({
     store.missing,
   ]);
   const selectNodes = (ids: ReadonlySet<string>) => {
-    selectionRef.current = ids;
-    setSelectedIds(ids);
+    const nodes = store.current.current?.document.nodes.filter(
+      node => node.slideId === slideRef.current,
+    ) ?? [];
+    const selection = groupSelectionIds(nodes, ids);
+    selectionRef.current = selection;
+    setSelectedIds(selection);
+    if (selection.size > 1) setInspecting(false);
   };
   const selectEdge = (id: string) => {
     setSelectedEdge(id);
@@ -1107,10 +1117,10 @@ function Workspace({
   }, [cameraId, fitSlide]);
   useEffect(() => {
     const available = new Set(visibleContent?.nodes.map((node) => node.id));
-    const ids = new Set(
+    const ids = groupSelectionIds(visibleContent?.nodes ?? [], new Set(
       [...selectionRef.current].filter((id) => available.has(id)),
-    );
-    if (ids.size !== selectionRef.current.size) {
+    ));
+    if (ids.size !== selectionRef.current.size || [...ids].some(id => !selectionRef.current.has(id))) {
       selectNodes(ids);
       setSelected((primary) =>
         primary && ids.has(primary) ? primary : ([...ids].at(-1) ?? null),
@@ -1821,6 +1831,14 @@ function Workspace({
     insertResult: (result, destination, actionId) =>
       insertCanvasResult(result, destination, undefined, actionId),
     insertFragment: insertCanvasFragment,
+    presentationSlides: () => store.current.current?.document.slides,
+    thumbnailSlideAt: ({ x, y }) => {
+      const item = document.elementFromPoint?.(x, y)
+        ?.closest<HTMLElement>(".presentation-slide-item[data-slide-id]");
+      if (!item || !workspaceRef.current?.contains(item)) return;
+      const id = item.dataset.slideId;
+      return store.current.current?.document.slides?.find(slide => slide.id === id)?.id;
+    },
     containsPoint: ({ x, y }) => {
       const bounds = visibleCanvasBounds();
       return (
@@ -1860,6 +1878,9 @@ function Workspace({
             registryHandle.current!.insertFragment(...args),
           containsPoint: (point) =>
             registryHandle.current!.containsPoint(point),
+          presentationSlides: () => registryHandle.current!.presentationSlides?.(),
+          thumbnailSlideAt: (point) =>
+            registryHandle.current!.thumbnailSlideAt?.(point),
           screenToCanvas: (point) =>
             registryHandle.current!.screenToCanvas(point),
         },
@@ -2260,10 +2281,14 @@ function Workspace({
     );
     if (selectionChanges.length) {
       const ids = new Set(selectionRef.current);
+      const deselected = new Set<string>();
       for (const item of selectionChanges) {
-        if (item.type === "select" && item.selected) ids.add(item.id);
-        else if ("id" in item) ids.delete(item.id);
+        if (item.type === "select" && !item.selected) deselected.add(item.id);
+        else if (item.type === "remove") ids.delete(item.id);
       }
+      for (const id of groupSelectionIds(slideNodes, deselected)) ids.delete(id);
+      for (const item of selectionChanges)
+        if (item.type === "select" && item.selected) ids.add(item.id);
       selectNodes(ids);
       setSelected((primary) =>
         primary && ids.has(primary) ? primary : ([...ids].at(-1) ?? null),
@@ -2279,20 +2304,21 @@ function Workspace({
         store.canEditNode(c.id),
     );
     if (!meaningful.length) return;
+    if (!resizing.current)
+      meaningful = groupDragChanges(slideNodes, meaningful, store.canEditNode);
+    if (!meaningful.length) return;
     const positions = meaningful.flatMap((item) =>
       item.type === "position" && item.dragging !== undefined ? [item] : [],
     );
     const draggingAcross = positions.some((item) => item.dragging);
-    const presentationTarget = registry?.getCanvas("presentation");
     if (
       !presentation &&
-      presentationTarget &&
       draggingAcross &&
       !transferDrag.current &&
       !gesture.current &&
       !altPressed.current &&
       !resizing.current &&
-      presentationTarget.visible?.() !== false
+      registry?.hasVisiblePresentation()
     )
       transferDrag.current = {
         boardId: current.id,
@@ -2311,21 +2337,18 @@ function Workspace({
     if (transfer?.boardId === current.id && positions.length) {
       const finished = positions.some((item) => item.dragging === false);
       const point = pointer.current;
-      const transferDrop =
-        finished && registry && presentationTarget?.containsPoint(point);
       const outOfPane =
         finished && !registryHandle.current?.containsPoint(point);
       if (finished) {
         transferDrag.current = null;
         setPreviewNodes(null);
         setGuides([]);
-        if (transfer.cancelled || transferDrop || outOfPane)
+        if (transfer.cancelled || outOfPane)
           restoreDragViewport(transfer.viewport);
       }
       if (transfer.cancelled) return;
-      const ids = new Set(positions.map((item) => item.id));
-      if (transferDrop) {
-        const fragment = createBoardFragment(current, workspaceId, ids);
+      if (outOfPane && registry) {
+        const fragment = createBoardFragment(current, workspaceId, transfer.ids);
         if (fragment)
           void registry
             .drop(fragment, point)
@@ -2393,9 +2416,10 @@ function Workspace({
         new Set(dragging),
       );
       const ids = new Map([...members].map((id) => [id, crypto.randomUUID()]));
+      const groupIds = new Map<string, string>();
       const copies = current.document.nodes
         .filter((node) => ids.has(node.id))
-        .map((node) => copyFrameNode(node, ids));
+        .map((node) => copyFrameNode(node, ids, groupIds));
       const edges = current.document.edges
         .filter(
           (edge) =>
@@ -2615,6 +2639,34 @@ function Workspace({
       setCopyDragging(false);
     }
     if (completed && resizeChanges) resizing.current = null;
+  };
+  const multipleSelection = selectedIds.size > 1;
+  const selection = multipleSelection
+    ? visibleContent?.nodes.filter(node => selectedIds.has(node.id)) ?? []
+    : [];
+  const canUngroup = selection.some(node => node.groupId);
+  const canGroup = !canUngroup || selection.some(node => node.groupId !== selection[0].groupId);
+  const selectionLocked = !!store.conflict || selection.some(node => !store.canEditNode(node.id));
+  const resizeIds = multipleSelection
+    ? frameSelectionIds(visibleContent?.nodes ?? [], selectedIds)
+    : new Set<string>();
+  const resizeMembers = multipleSelection
+    ? visibleContent?.nodes.filter(node => resizeIds.has(node.id)) ?? []
+    : [];
+  const canResize = editable && !selectionLocked && resizeMembers.length > 1 &&
+    resizeMembers.every(node => store.canEditNode(node.id)) &&
+    !visibleContent?.edges.some(edge => edge.source && edge.target &&
+      resizeIds.has(edge.source) && resizeIds.has(edge.target) && !store.canEditEdge(edge.id));
+  const setGrouped = (group: boolean) => {
+    const current = store.current.current;
+    if (!editable || !current || current.document !== board?.document ||
+        selection.length < 2 || selectionLocked || gesture.current || groupPreview ||
+        !(group ? canGroup : canUngroup)) return;
+    change({
+      ...current.document,
+      nodes: assignGroup(current.document.nodes, selectedIds, group ? crypto.randomUUID() : undefined),
+    });
+    workspaceRef.current?.focus({ preventScroll: true });
   };
   const alignSelection = (action: AlignmentAction) => {
     const current = store.current.current;
@@ -2866,6 +2918,7 @@ function Workspace({
     () => ({
       boardId: board?.id ?? "",
       editable,
+      multipleSelection,
       presentation,
       slideBackground: slide?.background,
       slideGradientEnd: slide?.backgroundGradient?.endColor,
@@ -2907,6 +2960,7 @@ function Workspace({
       board?.id,
       workIndex,
       editable,
+      multipleSelection,
       presentation,
       slide?.background,
       slide?.backgroundGradient?.endColor,
@@ -2940,6 +2994,103 @@ function Workspace({
           ".board-artifact-markdown .md-preview-link[data-miracle-object]",
         )
       : null;
+  // The column heading and the mounted canvas are DOM siblings. After
+  // switching tabs, the browser sends clipboard events to the tab button.
+  const canvasClipboard = useEffectEvent((event: ClipboardEvent) => {
+    const { target, clipboardData } = event;
+    const workspace = workspaceRef.current;
+    const current = store.current.current;
+    if (
+      event.defaultPrevented || !clipboardData || !active || !workspace ||
+      !current || show || dialog || !(target instanceof Element) ||
+      workspace.closest("[hidden],[inert]") || nativeBoardClipboardTarget(target)
+    ) return;
+    if (!workspace.contains(target)) {
+      const pane = workspace.closest(".pane-host");
+      if (!pane || pane !== target.closest(".pane-host") ||
+          !target.closest(".column-heading")) return;
+    }
+    if (event.type === "copy") {
+      try {
+        if (
+          copyBoardSelection(
+            clipboardData,
+            current,
+            workspaceId,
+            selectionRef.current,
+            slideId,
+          )
+        )
+          event.preventDefault();
+      } catch (error) {
+        notify((error as Error).message, "error");
+      }
+      return;
+    }
+    if (!editable || store.loading || store.conflict || gesture.current || transferDrag.current)
+      return;
+    const fragment = readBoardClipboard(clipboardData);
+    if (!fragment) {
+      const files = clipboardImageFiles(clipboardData);
+      if (files.length) {
+        event.preventDefault();
+        void addImages(files);
+      }
+      return;
+    }
+    event.preventDefault();
+    if (fragment.workspaceId !== workspaceId) {
+      notify("Нельзя вставить блоки из другого проекта.", "error");
+      return;
+    }
+    const canvas = workspaceRef.current
+      ?.querySelector(".board-canvas")
+      ?.getBoundingClientRect();
+    if (!canvas) return;
+    const center = slideId
+      ? { x: PRESENTATION_WIDTH / 2, y: PRESENTATION_HEIGHT / 2 }
+      : flow.screenToFlowPosition({
+          x: canvas.left + canvas.width / 2,
+          y: canvas.top + canvas.height / 2,
+        });
+    const previous = lastPaste.current;
+    const index =
+      previous?.copyId === fragment.copyId &&
+      previous.boardId === current.id &&
+      previous.slideId === slideId
+        ? previous.nextIndex
+        : 0;
+    try {
+      const pasted = pasteBoardFragment(fragment, current, center, index, {
+        slideId,
+      });
+      change(pasted.document);
+      selectNodes(pasted.ids);
+      setSelected([...pasted.ids][0] ?? null);
+      setSelectedEdge(null);
+      setInspecting(false);
+      lastPaste.current = {
+        copyId: fragment.copyId,
+        boardId: current.id,
+        slideId,
+        nextIndex: pasted.nextIndex,
+      };
+      workspaceRef.current?.focus({ preventScroll: true });
+    } catch (error) {
+      notify((error as Error).message, "error");
+    }
+  });
+  useEffect(() => {
+    if (!active) return;
+    const owner = workspaceRef.current?.ownerDocument;
+    if (!owner) return;
+    owner.addEventListener("copy", canvasClipboard);
+    owner.addEventListener("paste", canvasClipboard);
+    return () => {
+      owner.removeEventListener("copy", canvasClipboard);
+      owner.removeEventListener("paste", canvasClipboard);
+    };
+  }, [active]);
   const followSource = (event: React.SyntheticEvent) => {
     const url = sourceLink(event.target)?.dataset.miracleObject;
     const target = url && parseAgentObjectLink(url);
@@ -3020,95 +3171,6 @@ function Workspace({
         if (!workspaceRef.current?.contains(event.relatedTarget as Node | null))
           setLocalFocus(false);
       }}
-      onCopy={(event) => {
-        const current = store.current.current;
-        if (
-          event.defaultPrevented ||
-          !active ||
-          !current ||
-          nativeBoardClipboardTarget(event.target)
-        )
-          return;
-        try {
-          if (
-            copyBoardSelection(
-              event.clipboardData,
-              current,
-              workspaceId,
-              selectionRef.current,
-              slideId,
-            )
-          )
-            event.preventDefault();
-        } catch (error) {
-          notify((error as Error).message, "error");
-        }
-      }}
-      onPaste={(event) => {
-        const current = store.current.current;
-        if (
-          event.defaultPrevented ||
-          !active ||
-          !current ||
-          !editable ||
-          store.loading ||
-          store.conflict ||
-          gesture.current ||
-          transferDrag.current ||
-          nativeBoardClipboardTarget(event.target)
-        )
-          return;
-        const fragment = readBoardClipboard(event.clipboardData);
-        if (!fragment) {
-          const files = clipboardImageFiles(event.clipboardData);
-          if (files.length) {
-            event.preventDefault();
-            void addImages(files);
-          }
-          return;
-        }
-        event.preventDefault();
-        if (fragment.workspaceId !== workspaceId) {
-          notify("Нельзя вставить блоки из другого проекта.", "error");
-          return;
-        }
-        const canvas = workspaceRef.current
-          ?.querySelector(".board-canvas")
-          ?.getBoundingClientRect();
-        if (!canvas) return;
-        const center = slideId
-          ? { x: PRESENTATION_WIDTH / 2, y: PRESENTATION_HEIGHT / 2 }
-          : flow.screenToFlowPosition({
-              x: canvas.left + canvas.width / 2,
-              y: canvas.top + canvas.height / 2,
-            });
-        const previous = lastPaste.current;
-        const index =
-          previous?.copyId === fragment.copyId &&
-          previous.boardId === current.id &&
-          previous.slideId === slideId
-            ? previous.nextIndex
-            : 0;
-        try {
-          const pasted = pasteBoardFragment(fragment, current, center, index, {
-            slideId,
-          });
-          change(pasted.document);
-          selectNodes(pasted.ids);
-          setSelected([...pasted.ids][0] ?? null);
-          setSelectedEdge(null);
-          setInspecting(false);
-          lastPaste.current = {
-            copyId: fragment.copyId,
-            boardId: current.id,
-            slideId,
-            nextIndex: pasted.nextIndex,
-          };
-          workspaceRef.current?.focus({ preventScroll: true });
-        } catch (error) {
-          notify((error as Error).message, "error");
-        }
-      }}
       onKeyDown={(e) => {
         const target = e.target as HTMLElement;
         if (
@@ -3186,6 +3248,13 @@ function Workspace({
           return;
         }
         if (target.closest(".board-sql-table")) return;
+        if (multipleSelection && editable && !show && !dialog && !store.loading &&
+            (e.ctrlKey || e.metaKey) && !e.altKey &&
+            (e.code === "KeyG" || /^[gп]$/i.test(e.key))) {
+          e.preventDefault();
+          if (!e.repeat) setGrouped(!e.shiftKey);
+          return;
+        }
         if (
           presentation &&
           slide &&
@@ -3684,6 +3753,12 @@ function Workspace({
                       return;
                     }
                     workspaceRef.current?.focus({ preventScroll: true });
+                    if (selectionRef.current.size > 1 &&
+                        selectionRef.current.has(node.id) &&
+                        visibleContent?.nodes.some(item => item.id === node.id && item.groupId)) {
+                      setInspecting(false);
+                      return;
+                    }
                     if (presentation) {
                       setTableTarget(undefined);
                       setSelected(node.id);
@@ -3786,6 +3861,24 @@ function Workspace({
                   </ViewportPortal>
                 )}
                 {guides.length > 0 && <AlignmentGuides guides={guides} />}
+                {active && canResize && !previewNodes && (
+                  <GroupResize
+                    key={JSON.stringify([...selectedIds])}
+                    source={board.document}
+                    members={resizeMembers}
+                    preview={setGroupPreview}
+                    commit={next => {
+                      if (store.current.current?.document !== board.document ||
+                          gesture.current || conflictRef.current) return;
+                      try {
+                        validateCanvasInsertion(next);
+                        change(next);
+                      } catch (error) {
+                        notify((error as Error).message, "error");
+                      }
+                    }}
+                  />
+                )}
                 <Background
                   variant={BackgroundVariant.Dots}
                   gap={24}
@@ -4021,6 +4114,16 @@ function Workspace({
             <AlignmentToolbar
               count={selectedIds.size}
               onAlign={alignSelection}
+              onGroup={setGrouped}
+              onTransfer={!presentation && registry ? () => {
+                const current = store.current.current;
+                if (!current || current.id !== board?.id) return;
+                const fragment = createBoardFragment(current, workspaceId, selectionRef.current);
+                if (fragment) registry.transfer(fragment);
+              } : undefined}
+              canGroup={canGroup}
+              canUngroup={canUngroup}
+              locked={selectionLocked}
             />
           )}
           {selectedNode && canInspectSelected && inspecting && board && (

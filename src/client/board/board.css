@@ -1742,3 +1742,31 @@
   pointer-events: auto;
   cursor: help;
 }
+
+.board-group-bounds {
+  position: absolute;
+  pointer-events: none;
+  z-index: 4;
+  outline: 1px solid var(--board-accent);
+}
+.board-workspace .react-flow button.board-group-grip {
+  position: absolute;
+  pointer-events: all;
+  touch-action: none;
+  transform: translate(-50%, -50%);
+  width: 11px;
+  height: 11px;
+  min-height: 0;
+  padding: 0;
+  border-radius: 2px;
+  border: 1.5px solid var(--board-accent);
+  background: var(--board-surface);
+}
+.board-group-grip::after {
+  content: "";
+  position: absolute;
+  inset: -5px;
+}
+.board-workspace .react-flow button.board-group-grip:is(:hover, :focus-visible) {
+  background: var(--board-accent);
+}

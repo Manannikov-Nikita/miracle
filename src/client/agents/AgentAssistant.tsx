@@ -244,8 +244,8 @@ export default function AgentAssistant({
     }
     state.close();
   };
-  const send = async () => {
-    const content = draft.trim();
+  const send = async (command?: "/compact") => {
+    const content = command ?? draft.trim();
     const images = [...imageDraft.images];
     if (
       (!content && !images.length) ||
@@ -254,6 +254,19 @@ export default function AgentAssistant({
       (state.active && state.active.chatId !== state.selected)
     )
       return;
+    if (command) {
+      const previous = requestIds.current.get(draftKey);
+      const id = previous?.content === command ? previous.id : crypto.randomUUID();
+      requestIds.current.set(draftKey, { id, content: command });
+      try {
+        await state.send(command, selectedProfile, id);
+        requestIds.current.delete(draftKey);
+        setDrafts(items => items[draftKey] === draft ? { ...items, [draftKey]: "" } : items);
+      } catch {
+        // The chat displays the error and retains the unsent draft.
+      }
+      return;
+    }
     const current = project?.context() || targetContext;
     const filePaths = [...(files[draftKey] || [])];
     const attachedNotebooks = notebooks[draftKey] || [];

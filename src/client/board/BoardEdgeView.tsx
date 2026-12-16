@@ -465,7 +465,7 @@ export default function BoardEdgeView(props: EdgeProps<BoardFlowEdge>) {
               transform: `translate(-50%, -100%) scale(${1 / zoom})`,
             }}
           >
-            <AgentWorkIndicator work={data.work} />
+            <AgentWorkIndicator work={data.work} compact />
           </div>
         )}
         <EdgeCaption
@@ -511,6 +511,7 @@ export default function BoardEdgeView(props: EdgeProps<BoardFlowEdge>) {
           (["source", "target"] as const).map((end) => (
             <button
               key={end}
+              data-attached={(!!data.edge[end] && gestures.preview?.kind !== end) || undefined}
               type="button"
               className={`board-edge-endpoint nodrag nopan nowheel nokey${gestures.preview?.snap && gestures.preview.kind === end ? " board-edge-endpoint-snapping" : ""}`}
               aria-label={end === "source" ? "Начало стрелки" : "Конец стрелки"}

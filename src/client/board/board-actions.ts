@@ -11,6 +11,7 @@ import type { ShapeTransformPatch } from "./ShapeTransformControls";
 export const BoardActions = createContext<{
   boardId: string;
   editable: boolean;
+  multipleSelection?: boolean;
   presentation?: boolean;
   inspectPresentationCharts?: boolean;
   slideBackground?: string;

@@ -90,15 +90,15 @@ it("distinguishes single metrics on opposite axes with and without a breakdown",
     legend: true,
   };
   await render(measures, composed);
-  await expectNames(["Левая ось", "Правая ось"]);
+  await expectNames(["Значение", "Доля"]);
   await render(measures, { ...composed, series: "group" });
-  const sides = ["Север · B2B · слева", "Север · B2B · справа"];
+  const sides = ["Значение · Север · B2B", "Доля · Север · B2B"];
   await expectNames(sides);
   await toggle(sides[1]);
   await expectNames(sides, [sides[0]]);
 });
 
-it("keeps metric names only on the axis with multiple metrics", async () => {
+it("keeps each metric name when the axes have different numbers of metrics", async () => {
   await render(measures, {
     ...spec,
     kind: "composed",
@@ -109,7 +109,7 @@ it("keeps metric names only on the axis with multiple metrics", async () => {
   await expectNames([
     "Значение · Север · B2B",
     "План · год · Север · B2B",
-    "Север · B2B",
+    "Доля · Север · B2B",
   ]);
 });
 

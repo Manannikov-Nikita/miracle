@@ -329,6 +329,44 @@ describe("user-facing error descriptions", () => {
   });
 
   it.each([
+    [47, "Unknown identifier 'ENOTFOUND'", /столбец/],
+    [16, "No such column", /столбец/],
+    [62, "Syntax error near 'ENOTFOUND'", /синтаксисе/],
+    [60, "Unknown table", /Таблица/],
+    [46, "Unknown function", /Функция/],
+  ] as const)("distinguishes ClickHouse code %s from an HTTP endpoint 404", (code, body, title) => {
+    const connection = {
+      engine: "clickhouse" as const,
+      name: "Warehouse",
+      url: "https://ch.test",
+      username: "reader",
+      password: "secret-token",
+    };
+    const text = `Code: ${code}. DB::Exception: ${body} secret-token`;
+    const error = connectionHttpError(connection, 404, text);
+    expect(error.code).toBe("ENGINE_QUERY_ERROR");
+    const compactRows = "[]\n[]\n" + JSON.stringify([text]);
+    const compactError = connectionHttpError(connection, 404, compactRows);
+    expect(compactError.code).toBe("ENGINE_QUERY_ERROR");
+    expect(queryErrorText(compactError, connection)).not.toContain("Адрес ClickHouse не найден");
+    const stored = queryErrorText(error, connection);
+    expect(stored).not.toContain("secret-token");
+    expect(stored).not.toContain("Адрес ClickHouse не найден");
+    for (const input of [
+      error,
+      stored,
+      queryErrorText(compactError, connection),
+      `Адрес ClickHouse не найден.\n\nClickHouse HTTP 404: ${compactRows}`,
+      `Адрес ClickHouse не найден.\n\nClickHouse HTTP 404: ${text}`,
+    ]) {
+      const description = describeError(input, { context: "query" });
+      expect(description.title).toMatch(title);
+      expect(description.details).toContain(body);
+    }
+    expect(connectionHttpError(connection, 404, "Not Found").code).toBe("CONNECTION_ENDPOINT");
+  });
+
+  it.each([
     [
       62,
       "Syntax error: failed at position 8 (ECONNREFUSED): ECONNREFUSED. Expected token. (SYNTAX_ERROR)",

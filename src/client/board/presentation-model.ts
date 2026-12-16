@@ -83,11 +83,12 @@ export function copyPresentationSlide(
   const ids = new Map(
     content.nodes.map((node) => [node.id, crypto.randomUUID()]),
   );
+  const groupIds = new Map<string, string>();
   return {
     slide,
     ids,
     nodes: content.nodes.map((node) => ({
-      ...copyFrameNode(node, ids),
+      ...copyFrameNode(node, ids, groupIds),
       slideId: slide.id,
     })),
     edges: content.edges.map((edge) => ({

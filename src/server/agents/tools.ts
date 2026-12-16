@@ -521,7 +521,7 @@ export const miracleTools = [
   {
     ...tool(
       "board_patch",
-      "Atomic at baseRevision. Slides need slideId. Use read_board_items(dataFields) before edits. Null clears points/handles. See chart_guide, table_guide, custom_chart_guide, presentation_guide.",
+      "Atomic at baseRevision. Slides: slideId. First read_board_items(dataFields). Null clears points/handles. Guides: {chart,table,custom_chart,presentation}_guide.",
       {},
       [],
       "destructive",

@@ -1,5 +1,6 @@
 import type { EngineConnection } from "./connectors.js";
 import type { ZodError } from "zod";
+import { clickhouseExceptionCode, clickhouseQueryDiagnostic } from "../shared/clickhouse-diagnostics.js";
 
 export const CONNECTION_ERROR_MAX_BYTES = 1024 * 1024;
 export const CONNECTION_ERROR_TOO_LARGE =
@@ -225,8 +226,15 @@ export function connectionHttpError(
   const details = `${engine} HTTP ${status}${text ? ": " + redactConnectionText(text, connection) : ""}`;
   const clickhouseCode =
     connection.engine === "clickhouse"
-      ? /^\s*Code:\s*(\d+)\./.exec(text)?.[1]
+      ? clickhouseExceptionCode(text) ?? /^\s*Code:\s*(\d+)\./.exec(text)?.[1]
       : undefined;
+  const diagnostic = clickhouseQueryDiagnostic(clickhouseCode);
+  if (diagnostic)
+    return new ConnectionDiagnosticError(
+      diagnostic.title,
+      "ENGINE_QUERY_ERROR",
+      details,
+    );
   if (clickhouseCode === "81")
     return new ConnectionDiagnosticError(
       "База данных ClickHouse не найдена. Проверьте поле «База данных» в настройках подключения.",
@@ -243,6 +251,12 @@ export function connectionHttpError(
     return new ConnectionDiagnosticError(
       `Сервер ${engine} запретил доступ. Проверьте права пользователя и правила доступа на сервере или прокси.`,
       "CONNECTION_ACCESS",
+      details,
+    );
+  if (status === 404 && clickhouseCode)
+    return new ConnectionDiagnosticError(
+      "ClickHouse вернул ошибку при выполнении запроса.",
+      "ENGINE_QUERY_ERROR",
       details,
     );
   if (status === 404)

@@ -71,7 +71,7 @@ export function decimal(value: Cell | undefined): Decimal | null {
   if (result.isZero() && /[1-9]/.test(mantissa)) return null;
   return result;
 }
-function rawText(value: Cell): string {
+export function rawText(value: Cell): string {
   return value === null
     ? ""
     : typeof value === "object"

@@ -298,6 +298,13 @@ describe("inline board edge editing", () => {
     expect(
       document.querySelector(".board-edge-agent-indicator")?.textContent,
     ).toContain("Связи");
+    expect(document.querySelector(".board-edge-agent-indicator .agent-work-indicator.compact"))
+      .not.toBeNull();
+    expect(document.querySelector(".board-edge-agent-indicator .agent-work-name")).toBeNull();
+  });
+  it("keeps attached endpoints keyboard-accessible without painting over the arrow", async () => {
+    await render();
+    expect(document.querySelectorAll("button.board-edge-endpoint[data-attached]")).toHaveLength(2);
   });
   it("changes visible line styling and arrowheads from the floating menus", async () => {
     await render();

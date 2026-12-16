@@ -29,6 +29,7 @@ const trinoAggregates = new Set([
   ),
 ]);
 const trinoWindows = new Set([...commonWindows, "cume_dist"]);
+const duckdbAggregates = new Set([...trinoAggregates, "median"]);
 const trinoSpecialForms = [
   "CAST",
   "coalesce",
@@ -52,7 +53,11 @@ const trinoOffline: SqlFunction[] = [
 ];
 
 export const standardAggregates = (engine?: Engine) =>
-  engine === "jdbc" ? commonAggregates : trinoAggregates;
+  engine === "jdbc"
+    ? commonAggregates
+    : engine === "duckdb"
+      ? duckdbAggregates
+      : trinoAggregates;
 
 export function standardNonScalarFunction(
   name: string,

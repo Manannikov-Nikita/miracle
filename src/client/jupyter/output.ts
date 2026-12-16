@@ -3,6 +3,7 @@ import type { StoredNotebookOutput } from "../../shared/notebook-output";
 import {
   notebookImageInput,
   notebookSnapshotNodes,
+  staticNotebookOutput,
   validateNotebookImages,
   type DisplayOutput,
 } from "../../shared/notebook-snapshot";
@@ -55,7 +56,7 @@ export async function saveDroppedOutput(
       const image = await upload(notebookImageInput(item, outputs.length));
       outputs.push({ type: "image", image });
     } else {
-      outputs.push(item);
+      outputs.push(staticNotebookOutput(item));
     }
   }
   return notebookSnapshotNodes(crypto.randomUUID(), title, outputs, position);

@@ -12,6 +12,7 @@ import { isAbsolute, join } from "node:path";
 import { installRoot } from "./config.js";
 
 interface Instance {
+  id?: string;
   projectRoot: string;
   dataDir: string;
   url: string;
@@ -62,13 +63,17 @@ export function devInstanceRegistration() {
   };
 }
 
-async function probe(
-  path: string,
-  dev: boolean,
-): Promise<Instance | undefined> {
+async function probe(path: string, dev: boolean, expectedId?: string) {
   try {
     const state = JSON.parse(await readFile(path, "utf8"));
     const { projectRoot, dataDir, port } = state;
+    const id: string | undefined =
+      !dev &&
+      typeof state.instanceId === "string" &&
+      /^[a-f0-9]{32}$/.test(state.instanceId)
+        ? state.instanceId
+        : undefined;
+    if (expectedId && expectedId !== id) return;
     const key = dev ? state.key : state.token;
     if (
       typeof projectRoot !== "string" ||
@@ -114,13 +119,16 @@ async function probe(
       req.on("error", () => done(false));
       req.end();
     });
-    if (live)
-      return {
+    if (live) {
+      const instance: Instance = {
+        ...(id && { id }),
         projectRoot,
         dataDir,
         url: url.origin,
         port: Number(url.port || (url.protocol === "https:" ? 443 : 80)),
       };
+      return { instance, key: key as string };
+    }
   } catch {
     // Ignore individual malformed, replaced or concurrently removed entries.
     // Discovery is read-only, even for an unresponsive or outdated server.
@@ -143,11 +151,19 @@ export async function runningInstances(root: string) {
       const results = await Promise.all(
         files.slice(i, i + 8).map((file) => probe(join(dir, file.name), dev)),
       );
-      for (const instance of results)
-        if (instance) instances.set(instance.dataDir, instance);
+      for (const result of results)
+        if (result) instances.set(result.instance.dataDir, result.instance);
     }
   }
   return [...instances.values()].sort(
     (a, b) => a.projectRoot.localeCompare(b.projectRoot) || a.port - b.port,
   );
+}
+
+/** Authenticate the exact registration again before sending its private token. */
+export async function verifiedStopTarget(path: string, id: string) {
+  const live = await probe(path, false, id);
+  if (!live)
+    throw new Error("Instance is no longer running. Run miracle list.");
+  return { ...live.instance, token: live.key };
 }

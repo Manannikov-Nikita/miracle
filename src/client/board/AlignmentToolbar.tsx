@@ -7,6 +7,9 @@ import {
   AlignBottom,
   Columns,
   Rows,
+  BoundingBox,
+  PresentationChart,
+  SquaresFour,
 } from "@phosphor-icons/react";
 import type { AlignmentAction } from "./alignment";
 
@@ -44,15 +47,25 @@ const commands = [
 export function AlignmentToolbar({
   count,
   onAlign,
+  canGroup,
+  canUngroup,
+  locked,
+  onGroup,
+  onTransfer,
 }: {
   count: number;
   onAlign: (action: AlignmentAction) => void;
+  canGroup: boolean;
+  canUngroup: boolean;
+  locked: boolean;
+  onGroup: (group: boolean) => void;
+  onTransfer?: () => void;
 }) {
   return (
     <div
       className="board-alignment-toolbar nodrag nopan"
       role="toolbar"
-      aria-label="Выровнять выбранные блоки"
+      aria-label="Действия с выбранными блоками"
       onKeyDown={(event) => {
         if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key))
           return;
@@ -79,21 +92,56 @@ export function AlignmentToolbar({
       <span className="board-selection-count" aria-live="polite">
         Выбрано: {count}
       </span>
-      {commands.map(({ action, label, Icon }, index) => (
+      {canGroup && (
         <button
-          key={action}
           type="button"
-          aria-label={label}
-          title={label}
-          className={
-            index === 3 || index === 6 ? "board-alignment-separated" : undefined
-          }
-          disabled={index >= 6 && count < 3}
-          onClick={() => onAlign(action)}
+          aria-label="Сгруппировать"
+          title="Сгруппировать (Ctrl/⌘ + G)"
+          onClick={() => onGroup(true)}
+          disabled={locked}
         >
-          <Icon size={18} aria-hidden="true" />
+          <BoundingBox size={18} aria-hidden="true" />
         </button>
-      ))}
+      )}
+      {canUngroup && (
+        <button
+          type="button"
+          aria-label="Разгруппировать"
+          title="Разгруппировать (Ctrl/⌘ + Shift + G)"
+          onClick={() => onGroup(false)}
+          disabled={locked}
+        >
+          <SquaresFour size={18} aria-hidden="true" />
+        </button>
+      )}
+      {onTransfer && (
+        <button
+          type="button"
+          aria-label="Добавить в презентацию"
+          title="Добавить в презентацию"
+          onClick={onTransfer}
+        >
+          <PresentationChart size={18} aria-hidden="true" />
+        </button>
+      )}
+      {!canUngroup &&
+        commands.map(({ action, label, Icon }, index) => (
+          <button
+            key={action}
+            type="button"
+            aria-label={label}
+            title={label}
+            className={
+              index === 3 || index === 6
+                ? "board-alignment-separated"
+                : undefined
+            }
+            disabled={index >= 6 && count < 3}
+            onClick={() => onAlign(action)}
+          >
+            <Icon size={18} aria-hidden="true" />
+          </button>
+        ))}
     </div>
   );
 }

@@ -45,7 +45,7 @@ export function attachSqlDiagnostics(
     clear(model, state);
     validations.delete(model);
   };
-  const refresh = () => {
+  const schedule = (metadataOnly: boolean) => {
     if (disposed) return;
     const target = editor.getModel();
     if (target !== model) {
@@ -63,16 +63,20 @@ export function attachSqlDiagnostics(
       if (state.views.size > 1) return;
       validations.set(target, state);
     }
-    clear(target, state);
+    // Background schema pages must neither erase visible markers nor keep
+    // postponing validation while the metadata cache is being populated.
+    if (metadataOnly && state.timer !== undefined) return;
+    if (!metadataOnly) clear(target, state);
     clearTimeout(state.timer);
     state.timer = setTimeout(() => {
+      state.timer = undefined;
       if (target.isDisposed()) return;
       const current = state.views.has(view)
         ? view
         : state.views.values().next().value;
       if (!current || current.editor.getModel() !== target) return;
       const diagnostics = validateSql(target.getValue(), current.getOptions());
-      if (!diagnostics.length) return;
+      if (!diagnostics.length) return clear(target, state);
       state.hasMarkers = true;
       api.editor.setModelMarkers(
         target,
@@ -96,6 +100,7 @@ export function attachSqlDiagnostics(
       );
     }, 350);
   };
+  const refresh = () => schedule(false);
   const dispose = () => {
     if (disposed) return;
     disposed = true;
@@ -108,5 +113,5 @@ export function attachSqlDiagnostics(
     editor.onDidDispose(dispose),
   ];
   refresh();
-  return { refresh, dispose };
+  return { refresh, metadataChanged: () => schedule(true), dispose };
 }

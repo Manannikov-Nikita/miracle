@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { validateSql } from "../src/client/sql-diagnostics";
+import { createMetadataStore } from "../src/client/metadata-store";
 
 const ch = { engine: "clickhouse" as const };
 const trino = { engine: "trino" as const };
@@ -307,5 +308,116 @@ describe("SQL prevalidation", () => {
     "SELECT INTERVAL '1' DAY AS first, INTERVAL '2' DAY AS second",
   ])("preserves valid Trino scalar syntax: %s", (sql) => {
     expect(validateSql(sql, trino)).toEqual([]);
+  });
+});
+
+describe("SQL column diagnostics", () => {
+  const columns = (...names: string[]) =>
+    names.map((name) => ({ name, type: "Int32" }));
+  const tables = [
+    { schema: "demo", name: "sales", columns: columns("id", "amount", "city") },
+    { schema: "demo", name: "customers", columns: columns("id", "country") },
+    { schema: "archive", name: "sales", columns: columns("id", "legacy") },
+    { schema: "demo", name: "pending" },
+  ];
+  const options = { ...ch, tables, database: "demo" };
+  const missing = (sql: string) => issueText(sql, "unknown-column", options);
+  const monthly =
+    "SELECT month, count(*) AS deals, sum(sale_rubs), round(median(sale_rub / area_m2)) AS rub_per_m2\nFROM apartments GROUP BY month ORDER BY month;";
+  it.each(["duckdb", "clickhouse"] as const)(
+    "checks a bare aggregate argument in 01-monthly.sql on %s",
+    (engine) => {
+      const schema = engine === "duckdb" ? "main" : "demo";
+      const source = {
+        engine,
+        ...(engine === "duckdb" ? { schema } : { database: schema }),
+        tables: [
+          { schema, name: "apartments", columns: columns("month", "sale_rub", "area_m2") },
+        ],
+      };
+      for (const sql of [monthly, monthly.replace("rubs),", "rubs)")]) {
+        expect(validateSql(sql, source)).toEqual([
+          expect.objectContaining({
+            code: "unknown-column",
+            severity: "error",
+            start: sql.indexOf("sale_rubs"),
+            end: sql.indexOf("sale_rubs") + "sale_rubs".length,
+          }),
+        ]);
+      }
+      expect(validateSql(monthly.replace("sale_rubs", "sale_rub"), source)).toEqual([]);
+      expect(validateSql(monthly, { ...source, hasLoadedColumns: () => false })).toEqual([]);
+    },
+  );
+  it("distinguishes a missing ClickHouse table from an incomplete schema or unknown column", async () => {
+    const store = createMetadataStore(async <T>(path: string) =>
+      (path.includes("cursor=")
+        ? { items: [{ schema: "demo", name: "events" }] }
+        : { items: [{ schema: "demo", name: "sales" }], nextCursor: "page2" }) as T,
+    );
+    const source = {
+      ...ch,
+      database: "demo",
+      tables: [
+        { schema: "archive", name: "apartments", columns: columns("archived") },
+      ],
+      isTableMissing: (table: { name: string; schema: string }) =>
+        store.isTableMissing("ch", table),
+    };
+    expect(validateSql(monthly, source)).toEqual([]);
+    await store.loadTables("ch", { schema: "demo" });
+    expect(validateSql(monthly, source)).toEqual([]);
+    await store.loadMoreTables("ch", { schema: "demo" });
+    for (const sql of [monthly, monthly.replace("FROM ", "FROM demo.")]) {
+      expect(validateSql(sql, source)).toEqual([
+        expect.objectContaining({
+          code: "unknown-table",
+          message: expect.stringContaining("demo"),
+          start: sql.indexOf("apartments"),
+          end: sql.indexOf("apartments") + "apartments".length,
+        }),
+      ]);
+    }
+    expect(validateSql("SELECT * FROM events", source)).toEqual([]);
+    expect(validateSql("SELECT * FROM numbers(42)", source)).toEqual([]);
+    expect(validateSql("WITH q AS (SELECT 1 AS x) SELECT x FROM q", source)).toEqual([]);
+    expect(validateSql("SELECT * FROM unknown_schema.sales", source)).toEqual([]);
+    store.dispose();
+  });
+  it("checks qualified, quoted and bare references in projection, aggregates, filters and sorting", () => {
+    expect(missing(
+      '-- 😀\nSELECT s."Город", sum(ammount) AS total FROM sales AS s WHERE missed > 1 GROUP BY s.city HAVING total > 2 ORDER BY s.typo DESC',
+    )).toEqual(['"Город"', "ammount", "missed", "typo"]);
+    expect(missing("SELECT abc AS abc FROM sales")).toEqual(["abc"]);
+  });
+  it("resolves joins and validates only unambiguous fully loaded scopes", () => {
+    expect(missing(
+      "SELECT country, s.country, c.amount FROM sales s JOIN customers c ON s.id = c.wrong WHERE typo = 1",
+    )).toEqual(["country", "amount", "wrong", "typo"]);
+    expect(missing(
+      "SELECT missing, s.missing, p.unknown FROM sales s JOIN pending p ON s.id = p.id",
+    )).toEqual(["missing"]);
+    expect(missing("SELECT missing FROM no_metadata")).toEqual([]);
+    expect(missing("SELECT missing FROM numbers(42)")).toEqual([]);
+    expect(validateSql("SELECT missing FROM sales", {
+      ...options, hasLoadedColumns: () => false,
+    })).toEqual([]);
+    expect(validateSql("SELECT missing FROM sales", {
+      ...options, database: "unloaded",
+    })).toEqual([]);
+  });
+  it("understands explicit schema, aliases, derived columns and CTE stars", () => {
+    expect(missing("SELECT legacy, amount FROM archive.sales")).toEqual(["amount"]);
+    expect(missing("WITH q AS (SELECT * FROM sales) SELECT amount, nope FROM q")).toEqual(["nope"]);
+    expect(missing("WITH 2 AS k SELECT amount * k AS total FROM sales ORDER BY total")).toEqual([]);
+    expect(missing("SELECT a.x, a.xx FROM (SELECT id AS x FROM sales) a")).toEqual(["xx"]);
+    expect(missing("SELECT id FROM sales WHERE EXISTS (SELECT id FROM customers WHERE city = 1)")).toEqual([]);
+    expect(missing("SELECT x FROM (SELECT *, 1 AS n FROM pending) a")).toEqual([]);
+    expect(missing("SELECT *, 'abc', s.*, cast(id AS String) FROM sales s")).toEqual([]);
+  });
+  it("respects case-sensitive ClickHouse names but allows folded Trino identifiers", () => {
+    const sql = "SELECT CITY FROM sales";
+    expect(missing(sql)).toEqual(["CITY"]);
+    expect(validateSql(sql, { ...trino, schema: "demo", tables })).toEqual([]);
   });
 });

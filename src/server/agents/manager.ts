@@ -215,6 +215,7 @@ export interface ActiveAgent {
   turn: AgentTurn;
   readonly rootMessageId: string;
   readonly worker?: BoardWorkerScope;
+  compacting?: boolean;
   confirmedEdits?: number;
   token: string;
   process?: AgentProcess;
@@ -453,6 +454,8 @@ export class AgentManager {
     const b = agentInputSchema.parse(input);
     const turn = this.store.turn(turnId);
     const active = this.sessions.get(turn.chatId)?.root;
+    if (b.content === "/compact" || active?.compacting)
+      throw problem(409, "Дождитесь завершения задачи", "AGENT_BUSY");
     const prepared = prepareAgentImages(b.images, turn.chatId);
     const images = prepared.map((image) => image.attachment);
     const identity = JSON.stringify({
@@ -670,6 +673,16 @@ export class AgentManager {
         "Настройте или подтвердите команду агента на этом компьютере",
         "AGENT_PROFILE_UNTRUSTED",
       );
+    const compacting = b.content === "/compact";
+    if (compacting) {
+      if (images.length) throw problem(400, "Команда /compact не принимает изображения");
+      const session = this.store.db.query(
+        "SELECT native_session_id FROM agent_chats WHERE id=?1 AND native_session_reset=0",
+        [chatId],
+      ).rows[0];
+      if (!session?.native_session_id)
+        throw problem(409, "В этом чате ещё нет активной сессии CLI для сжатия", "AGENT_SESSION_UNAVAILABLE");
+    }
     const editor = this.validateContext(b);
     const id = randomUUID();
     const messageId = this.store.atomic(() => {
@@ -701,6 +714,7 @@ export class AgentManager {
     const active: ActiveAgent = {
       turn: this.store.turn(id),
       rootMessageId: messageId,
+      compacting,
       token: randomBytes(32).toString("base64url"),
       completion: Promise.resolve(),
       cancelled: false,
@@ -715,8 +729,9 @@ export class AgentManager {
     const workers = new BoardWorkers(
       this.store,
       active,
-      (worker, task) =>
+      (worker, task, onReady) =>
         this.launchWorker(worker, task, {
+          onReady,
           provider: profile.provider,
           command: profile.command,
           modelSettings: chat.modelSettings,
@@ -1104,8 +1119,11 @@ export class AgentManager {
       event.type === "context-invalidated"
     ) {
       active.contextDelivered = true;
-      if (event.type === "context-compacted")
+      if (event.type === "context-compacted") {
         active.contextAccounting = this.startAccounting(active);
+        if (active.compacting)
+          this.store.message(active.turn.chatId, active.turn.id, "system", "Контекст сжат. История чата сохранена.");
+      }
       active.lastContextUsage = undefined;
       this.store.clearContextUsage(active.turn.chatId);
       this.saveAccounting(active);
@@ -1164,7 +1182,7 @@ export class AgentManager {
     task: string,
     settings: Pick<
       AgentAdapterOptions,
-      "provider" | "command" | "modelSettings"
+      "provider" | "command" | "modelSettings" | "onReady"
     >,
   ) {
     const worker = active.worker!;
@@ -1276,7 +1294,7 @@ export class AgentManager {
         const currentLaunch = ++launchId;
         active.lastContextUsage = undefined;
         if (!resumeSessionId) this.store.clearContextUsage(active.turn.chatId);
-        const prompt = this.prompt(
+        const prompt = active.compacting ? undefined : this.prompt(
           active,
           continuation ?? content,
           active.rootMessageId,
@@ -1298,13 +1316,14 @@ export class AgentManager {
         );
         // Keep the previous native context if launch fails before delivering this input.
         this.saveAccounting(active);
-        active.contextAccounting.addPrompt(prompt.parts);
+        if (prompt) active.contextAccounting.addPrompt(prompt.parts);
         active.process = startAgentTurn({
           provider,
           command,
           modelSettings,
           cwd: this.store.context.projectRoot,
-          prompt: prompt.text,
+          compact: active.compacting,
+          prompt: prompt?.text ?? "/compact",
           images: continuation && resumeSessionId ? [] : this.imagesForTurn(active, fallback),
           resumeSessionId,
           canContinue: () => this.isActive(active) && !active.questions.size && !active.approvals.size,
@@ -1324,7 +1343,7 @@ export class AgentManager {
                 this.store.clearContextUsage(active.turn.chatId);
                 active.lastContextUsage = undefined;
                 active.contextAccounting = this.startAccounting(active);
-                active.contextAccounting.addPrompt(prompt.parts);
+                if (prompt) active.contextAccounting.addPrompt(prompt.parts);
               }
               active.contextSessionKey = sessionKey;
             }
@@ -1349,6 +1368,7 @@ export class AgentManager {
       } catch (error) {
         if (
           native &&
+          !active.compacting &&
           !active.cancelled &&
           ["AGENT_SESSION_UNAVAILABLE", "AGENT_SESSION_TOO_LARGE"].includes(
             (error as { code?: string }).code || "",

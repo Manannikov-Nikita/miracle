@@ -1,4 +1,11 @@
-import type { Engine, SqlFunctionCatalog } from "../shared/types";
+import type { Engine, SchemaTable, SqlFunctionCatalog } from "../shared/types";
+import { resolveRelationTables } from "./sql-completion";
+import {
+  sqlRelations,
+  sqlRelationScopes,
+  sqlRelationResolver,
+  type SqlRelation,
+} from "./sql-relations";
 import { standardAggregates } from "./sql-functions";
 import { isClickhouseAggregateFunction } from "./clickhouse-completion";
 import {
@@ -8,6 +15,7 @@ import {
   sqlScopeListItems,
   sqlProjection,
   type SqlContextToken as Token,
+  type SqlQueryScope,
 } from "./sql-completion-context";
 
 export type SqlDiagnostic = {
@@ -20,6 +28,12 @@ export type SqlDiagnostic = {
 export type SqlValidationOptions = {
   engine?: Engine;
   functions?: SqlFunctionCatalog;
+  tables?: SchemaTable[];
+  database?: string;
+  catalog?: string;
+  schema?: string;
+  isTableMissing?: (table: SchemaTable) => boolean;
+  hasLoadedColumns?: (table: SchemaTable) => boolean;
 };
 
 const keywords = new Set(
@@ -207,7 +221,12 @@ function stripOuterParentheses(tokens: Token[]) {
   return tokens;
 }
 
-type Reference = { parts: string[]; start: number; end: number };
+type Reference = {
+  parts: string[];
+  start: number;
+  nameStart: number;
+  end: number;
+};
 type Inspection = {
   refs: Reference[];
   aggregates: Token[];
@@ -330,7 +349,12 @@ function inspectExpression(
       }
       // PostgreSQL-style casts and type parameters are deliberately not inferred.
       if (tokens[index - 1]?.text === ":") result.uncertain = true;
-      result.refs.push({ parts, start: token.start, end: last.end });
+      result.refs.push({
+        parts,
+        start: token.start,
+        nameStart: last.start,
+        end: last.end,
+      });
       index++;
     }
   };
@@ -344,6 +368,78 @@ const sameReference = (left: Reference, right: Reference) =>
   (left.parts.length === 1 ||
     right.parts.length === 1 ||
     JSON.stringify(left.parts) === JSON.stringify(right.parts));
+
+// A qualified name can be checked even if another JOIN source is still loading.
+// For a bare name every visible source must be known, including outer queries.
+function sourceChecker(
+  structure: Parameters<typeof sqlRelations>[0],
+  options: SqlValidationOptions,
+) {
+  if (!options.tables) return;
+  const relations = sqlRelations(structure, options.engine);
+  if (!relations.length || relations.length > 200) return;
+  const resolve = sqlRelationResolver(relations, options.engine);
+  const load = resolveRelationTables(
+    relations,
+    options.tables,
+    options,
+    resolve,
+    options.hasLoadedColumns ?? (() => true),
+  );
+  const known = new Map<SqlRelation, Set<string> | undefined>();
+  const missing = (relation: SqlRelation, name: string) => {
+    if (!known.has(relation)) {
+      const columns = load(relation)[0]?.columns;
+      known.set(
+        relation,
+        columns?.length
+          ? new Set(
+              columns.map((column) =>
+                options.engine === "clickhouse"
+                  ? column.name
+                  : column.name.toLowerCase(),
+              ),
+            )
+          : undefined,
+      );
+    }
+    return known.get(relation)?.has(name) === false;
+  };
+  return (
+    scope: SqlQueryScope,
+    reportMissingTable: (table: SchemaTable, token: Token) => void,
+  ) => {
+    const visible = sqlRelationScopes(structure.scopes, scope.start);
+    const sources = relations.filter((relation) =>
+      visible.includes(relation.scope),
+    );
+    if (!sources.length) return;
+    // ClickHouse binds a bare table name in the selected database. When it
+    // doesn't exist there, point to FROM/JOIN rather than guessing its columns
+    // from a same-named table in another database or connection.
+    if (options.engine === "clickhouse" && options.isTableMissing) {
+      for (const source of sources) {
+        if (source.scope !== scope || source.output || source.path.length > 2)
+          continue;
+        const schema =
+          source.path.at(-2) ?? (options.database || options.schema);
+        const name = source.path.at(-1);
+        if (schema && name && options.isTableMissing({ schema, name }))
+          reportMissingTable({ schema, name }, source.names.at(-1)!);
+      }
+    }
+    return (ref: Reference) => {
+      const name = ref.parts.at(-1)!;
+      if (options.engine === "clickhouse" && name.startsWith("_")) return false;
+      if (options.engine === "duckdb" && name === "rowid") return false;
+      if (ref.parts.length > 1) {
+        const source = resolve(visible, ref.parts.slice(0, -1));
+        return source && missing(source, name);
+      }
+      return sources.every((source) => missing(source, name));
+    };
+  };
+}
 
 /** Local, conservative preflight hints. This is not a server parser or permission to execute SQL. */
 export function validateSql(
@@ -361,6 +457,7 @@ export function validateSql(
     return [];
   const scopes = sqlQueryScopes(tokens, sql.length);
   if (scopes.length > 100) return [];
+  const checkSources = sourceChecker({ tokens, clean, scopes }, options);
   const diagnostics: SqlDiagnostic[] = [];
   const add = (
     code: string,
@@ -517,6 +614,90 @@ export function validateSql(
           "error",
         );
     }
+    // Scalar WITH bindings can be constants, lambdas or aggregates. Do not
+    // mistake their names for input fields until we resolve those definitions.
+    const externalAliases = new Set<string>();
+    if (options.engine === "clickhouse") {
+      let withStart = -1;
+      for (let i = scope.index - 1; i >= 0; i--) {
+        if (tokens[i].depth < scope.depth || tokens[i].text === ";") break;
+        if (tokens[i].depth !== scope.depth) continue;
+        if (isWord(tokens[i], "SELECT")) break;
+        if (isWord(tokens[i], "WITH")) {
+          withStart = i;
+          break;
+        }
+      }
+      if (withStart >= 0) {
+        for (let i = withStart + 1; i < scope.index - 1; i++) {
+          if (
+            tokens[i].depth === scope.depth &&
+            isWord(tokens[i], "AS") &&
+            isName(tokens[i + 1])
+          )
+            externalAliases.add(nameKey(tokens[i + 1].text, options));
+        }
+      }
+    }
+    const missing = checkSources?.(scope, (table, token) => {
+      add(
+        "unknown-table",
+        `Таблица «${table.name}» не найдена в базе ClickHouse «${table.schema}». Проверьте подключение и имя таблицы или обновите метаданные.`,
+        token,
+        "error",
+      );
+    });
+    if (
+      missing &&
+      !scopeTokens.some(
+        (token, i) =>
+          isWord(token, "ARRAY") && isWord(scopeTokens[i + 1], "JOIN"),
+      )
+    ) {
+      const check = (expression: Token[], owner?: Projection) => {
+        if (expression.some((token) => ["{", "}", "$"].includes(token.text)))
+          return;
+        const inspection = inspectExpression(expression, options, [], true);
+        if (inspection.uncertain) return;
+        for (const ref of inspection.refs) {
+          const name = ref.parts[0];
+          if (
+            ref.parts.length === 1 &&
+            (externalAliases.has(name) ||
+              (aliases.has(name) && aliases.get(name) !== owner))
+          )
+            continue;
+          if (!missing(ref)) continue;
+          add(
+            "unknown-column",
+            `Столбец «${sql.slice(ref.nameStart, ref.end)}» не найден в метаданных таблиц запроса. Проверьте имя и алиас или обновите метаданные.`,
+            { start: ref.nameStart, end: ref.end },
+            "error",
+          );
+        }
+      };
+      for (const projection of projections)
+        check(projection.tokens, projection);
+      for (const [i, clause] of clauses.entries()) {
+        if (
+          !clause.name ||
+          !["where", "on", "groupBy", "having", "orderBy"].includes(clause.name)
+        )
+          continue;
+        for (const item of itemsFor(i)) {
+          // JOIN modifiers belong to the following source, not its preceding ON.
+          if (clause.name === "on" && clauses[i + 1]?.name === "join")
+            while (
+              item.at(-1)?.kind === "word" &&
+              /^(left|right|full|outer|inner|global|any|all|asof|cross)$/i.test(
+                item.at(-1)!.text,
+              )
+            )
+              item.pop();
+          check(item);
+        }
+      }
+    }
     const groupIndex = clauses.findIndex((clause) => clause.name === "groupBy");
     let groups = groupIndex < 0 ? [] : itemsFor(groupIndex);
     if (
@@ -550,31 +731,6 @@ export function validateSql(
       (projection) => projection.inspection.aggregates.length,
     );
     if (groupIndex < 0 && !hasAggregate) continue;
-    // Scalar WITH bindings can be constants, lambdas or aggregates. Do not
-    // mistake their names for input fields until we resolve those definitions.
-    const externalAliases = new Set<string>();
-    if (options.engine === "clickhouse") {
-      let withStart = -1;
-      for (let i = scope.index - 1; i >= 0; i--) {
-        if (tokens[i].depth < scope.depth || tokens[i].text === ";") break;
-        if (tokens[i].depth !== scope.depth) continue;
-        if (isWord(tokens[i], "SELECT")) break;
-        if (isWord(tokens[i], "WITH")) {
-          withStart = i;
-          break;
-        }
-      }
-      if (withStart >= 0) {
-        for (let i = withStart + 1; i < scope.index - 1; i++) {
-          if (
-            tokens[i].depth === scope.depth &&
-            isWord(tokens[i], "AS") &&
-            isName(tokens[i + 1])
-          )
-            externalAliases.add(nameKey(tokens[i + 1].text, options));
-        }
-      }
-    }
     const aliasCoverage = new Map<Projection, boolean>();
     const coveredReference = (
       ref: Reference,

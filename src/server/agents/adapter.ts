@@ -41,6 +41,8 @@ export interface AgentAdapterOptions {
   command: string;
   cwd: string;
   prompt: string;
+  compact?: boolean;
+  onReady?: () => void;
   images?: AgentProviderImage[];
   resumeSessionId?: string;
   resumedClaudeContext?: { model: string; contextWindow?: number };

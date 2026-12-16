@@ -342,6 +342,8 @@ beforeEach(async () => {
       async <T>(path: string) =>
         (path.endsWith("/functions")
           ? { functions: [], aggregateCombinators: [] }
+          : path.includes("/columns?schema=demo&table=sales")
+            ? { items: [{ table: "sales", name: "amount", type: "Int32", position: 1 }] }
           : { items: [] }) as T,
     ),
     onConnectionChange: vi.fn(),
@@ -575,6 +577,55 @@ it("prevalidates typed SQL without running it and clears diagnostics after corre
   await act(async () => vi.advanceTimersByTimeAsync(350));
   expect(harness.markers).toEqual([]);
   expect(visibleSql()).toBe(corrected);
+});
+
+it("rechecks an existing buffer after column metadata loads without executing it", async () => {
+  const invalid = "SELECT s.amunt FROM demo.sales s";
+  await act(async () => harness.type(invalid));
+  await act(async () => vi.advanceTimersByTimeAsync(25));
+  expect(harness.markers).toEqual([]);
+  await act(async () => props.metadata.loadColumns("c", { schema: "demo", name: "sales" }));
+  await act(async () => vi.advanceTimersByTimeAsync(350));
+  expect(harness.markers).toEqual([
+    expect.objectContaining({
+      message: expect.stringContaining("amunt"),
+      startColumn: 10,
+      endColumn: 15,
+    }),
+  ]);
+  expect(visibleSql()).toBe(invalid);
+  await act(async () => harness.type("SELECT s.amount FROM demo.sales s"));
+  await act(async () => vi.advanceTimersByTimeAsync(350));
+  expect(harness.markers).toEqual([]);
+  expect(vi.mocked(fetch).mock.calls.some(([path]) => String(path).includes("/query-runs"))).toBe(false);
+});
+
+it("uses the active database when checking the unqualified source in 01-monthly.sql", async () => {
+  const sql =
+    "SELECT month, count(*) AS deals, sum(sale_rubs), round(median(sale_rub / area_m2)) AS rub_per_m2\nFROM apartments GROUP BY month ORDER BY month;";
+  await act(async () => {
+    await props.metadata.loadTables("c", { schema: "demo" });
+    root.render(
+      createElement(
+        ProjectSyncContext.Provider,
+        { value: project },
+        createElement(SqlWorkspace, {
+          ...props,
+          connections: [{ ...props.connections[0], database: "demo" }],
+        }),
+      ),
+    );
+  });
+  await act(async () => harness.type(sql));
+  await act(async () => vi.advanceTimersByTimeAsync(350));
+  expect(harness.markers).toEqual([
+    expect.objectContaining({
+      message: expect.stringMatching(/apartments.*demo/),
+      startLineNumber: 2,
+      startColumn: 6,
+      endColumn: 16,
+    }),
+  ]);
 });
 
 it("refreshes diagnostics after remote agent edits while the editor stays read-only", async () => {

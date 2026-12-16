@@ -114,6 +114,17 @@ const options = () => [
   ...host.querySelectorAll<HTMLButtonElement>('[role="option"]'),
 ];
 
+it("runs /compact from a partial command and blocks it while the agent is busy", async () => {
+  await render();
+  await input("/comp");
+  await key("Enter");
+  expect(send).toHaveBeenCalledWith("/compact");
+  await act(async () => root.render(createElement(Harness, { state: { ...chat, busy: true } })));
+  await input("/compact");
+  await key("Enter");
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
 it("filters / commands, autocompletes with Tab and routes them locally", async () => {
   await render();
   await input("/");

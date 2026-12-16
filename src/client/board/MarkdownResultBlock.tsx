@@ -148,6 +148,7 @@ export default function MarkdownResultBlock({
               />
             ) : (
               <TableView
+                boardGrid
                 result={result}
                 initialRows={page.rows}
                 spec={block.table}
@@ -257,6 +258,7 @@ function ResultEditor({
               />
             ) : (
               <TableView
+                boardGrid
                 result={result}
                 initialRows={page.rows}
                 spec={draft.table}

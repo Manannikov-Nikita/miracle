@@ -43,6 +43,11 @@ beforeAll(async () => {
       res.end(
         "Code: 81. DB::Exception: Database fixture_database does not exist. (UNKNOWN_DATABASE)",
       );
+    } else if (req.url?.startsWith("/column")) {
+      res.writeHead(404);
+      res.end(
+        `[]\n[]\n["Code: 47. DB::Exception: Unknown identifier 'wrong_column'. (UNKNOWN_IDENTIFIER) ${password}"]`,
+      );
     } else if (req.url?.startsWith("/large")) {
       res.writeHead(401);
       res.end("x".repeat(1024 * 1024 - 10) + password + "y".repeat(200));
@@ -147,6 +152,23 @@ it("distinguishes a missing ClickHouse database from a missing HTTP endpoint", a
   expect(response.json().error).toMatch(/баз[ауы] данных/i);
   expect(response.json().details).toContain("Code: 81");
   expect(response.json().details).toContain("fixture_database");
+});
+
+it("reports unknown ClickHouse identifiers on HTTP 404 and preserves safe details", async () => {
+  const response = await request("POST", "/api/connections/test", {
+    name: "ClickHouse",
+    engine: "clickhouse",
+    url: `${base}/column`,
+    username: "reader",
+    password,
+  });
+  expect(response.statusCode).toBe(400);
+  expect(response.json()).toMatchObject({
+    code: "ENGINE_QUERY_ERROR",
+    error: expect.stringContaining("столбец"),
+    details: expect.stringContaining("wrong_column"),
+  });
+  expect(response.body).not.toContain(password);
 });
 
 it("uses ClickHouse's authentication code even when its HTTP status is 403", async () => {

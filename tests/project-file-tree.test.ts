@@ -2,6 +2,7 @@
 import { act, createElement, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { sortEntries } from "../src/client/components/ProjectFileSort";
 import ProjectFileTree from "../src/client/components/ProjectFileTree";
 import { catalogDragType, readCatalogDrag } from "../src/client/catalog-drag";
 import { LOCAL_DUCKDB_ID, localTableSql } from "../src/shared/local-duckdb";
@@ -354,6 +355,58 @@ describe("project file tree", () => {
     container.remove();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it("uses natural names for equal times and keeps invalid dates last", () => {
+    const entries = [
+      { name: "Файл10", value: "2026-01-01T03:00:00+03:00" },
+      { name: "А", value: "invalid" },
+      { name: "Файл2", value: "2026-01-01T00:00:00Z" },
+    ];
+    for (const descending of [true, false]) {
+      const sorted = sortEntries(entries, { column: "modified", descending }, item => item.value);
+      expect(sorted.map(item => item.name)).toEqual(["Файл2", "Файл10", "А"]);
+    }
+    expect(entries[0].name).toBe("Файл10");
+  });
+
+  it("sorts files and folders together, preserving expansion and the saved direction", async () => {
+    localStorage.setItem("miracle.showModifiedTime", "true");
+    const entries = rootTree.entries.map((entry, i) => ({
+      ...entry, updatedAt: ["2026-01-02", "2026-01-03", "2026-01-01"][i],
+    }));
+    vi.mocked(api).mockResolvedValueOnce({ ...rootTree, entries });
+    await render();
+    await click("docs");
+    const order = () => Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button[data-project-path][aria-level="1"]'),
+      row => row.title,
+    );
+    const toggle = async (index: number) => {
+      await act(async () => container.querySelectorAll<HTMLButtonElement>(".project-sort button")[index].click());
+    };
+    const arrow = () => container.querySelector(".project-sort svg")!.innerHTML;
+    expect(item("docs").getAttribute("aria-label")).toBe("docs");
+    expect(item("README.md").getAttribute("aria-label")).toBe("README.md");
+    expect(item("README.md").getAttribute("aria-description")).toMatch(/^Изменено /);
+    const up = arrow();
+    expect(order()).toEqual(["docs", "README.md", "settings.json"]);
+    await toggle(0);
+    const down = arrow();
+    expect(down).not.toBe(up);
+    expect(order()).toEqual(["settings.json", "README.md", "docs"]);
+    await toggle(1);
+    expect(arrow()).toBe(up);
+    expect(order()).toEqual(["README.md", "docs", "settings.json"]);
+    await toggle(1);
+    expect(arrow()).toBe(down);
+    expect(order()).toEqual(["settings.json", "docs", "README.md"]);
+    expect(item("docs").getAttribute("aria-expanded")).toBe("true");
+    expect(vi.mocked(api)).toHaveBeenCalledTimes(2);
+    await act(async () => root.render(null));
+    vi.mocked(api).mockResolvedValueOnce({ ...rootTree, entries });
+    await render();
+    expect(order()).toEqual(["settings.json", "docs", "README.md"]);
   });
 
   it("loads folders lazily, preserves expansion, and opens the selected file", async () => {

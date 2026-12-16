@@ -4,6 +4,7 @@ import {
   mkdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
   realpathSync,
@@ -271,7 +272,13 @@ it("includes the Jupyter mount in truncated listings and tolerates a disappeared
       maxEntries: 1,
       pinnedDirectory: mount + "/lab",
     });
-  expect((await read()).entries.map((entry) => entry.path)).toEqual([mount]);
+  expect((await read()).entries).toMatchObject([
+    {
+      path: mount,
+      kind: "directory",
+      updatedAt: statSync(join(project, mount)).mtime.toISOString(),
+    },
+  ]);
   rmSync(join(project, mount), { recursive: true });
   expect(await read()).toMatchObject({ truncated: true });
   symlinkSync(dataDir, join(project, mount));

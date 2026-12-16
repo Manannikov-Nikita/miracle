@@ -43,6 +43,7 @@ interface RelationOutput {
   scope?: Scope;
   columns: string[];
   stars: string[][];
+  incomplete?: boolean;
 }
 
 function queryOutput(
@@ -94,6 +95,7 @@ function queryOutput(
       ? nameOf(projection.alias)
       : projection?.reference?.name;
     if (name) output.columns.push(name);
+    else output.incomplete = true;
   }
   return output;
 }

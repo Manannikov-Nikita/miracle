@@ -67,7 +67,8 @@ it("creates folders in the selected parent and never replaces existing entries",
     name: "Заметки",
   });
   expect((await files.listProjectTree(context(), "docs")).entries).toEqual([
-    { path: "docs/Заметки", name: "Заметки", kind: "directory" },
+    { path: "docs/Заметки", name: "Заметки", kind: "directory",
+      updatedAt: statSync(join(project, "docs/Заметки")).mtime.toISOString() },
   ]);
   file("existing.txt", "keep");
   for (const name of ["docs", "existing.txt"])
@@ -652,7 +653,8 @@ it("lists one level with directories first and keeps internal and generated tree
   expect(await files.listProjectTree(context(), "sql")).toEqual({
     path: "sql",
     entries: [
-      { path: "sql/Отчёт.sql", name: "Отчёт.sql", kind: "file", size: 10 },
+      { path: "sql/Отчёт.sql", name: "Отчёт.sql", kind: "file", size: 10,
+        updatedAt: statSync(join(project, "sql/Отчёт.sql")).mtime.toISOString() },
     ],
     truncated: false,
   });

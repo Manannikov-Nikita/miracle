@@ -10,6 +10,7 @@ import {
   acceptCompletion,
 } from "@codemirror/autocomplete";
 import { undo } from "@codemirror/commands";
+import { forceParsing } from "@codemirror/language";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import {
   PythonCellEditor,
@@ -451,6 +452,9 @@ it.each([
   "indents Enter at %s and places the caret on the continuation line",
   async (source, expected) => {
     const editor = await openAt(source);
+    // CodeMirror can defer the initial parse on a busy runner. Indentation
+    // depends on the Python syntax tree, including any closing bracket.
+    expect(forceParsing(editor, editor.state.doc.length, 1000)).toBe(true);
     expect(key(editor, "Enter").defaultPrevented).toBe(true);
     expect(editor.state.doc.toString()).toBe(expected.replace("|", ""));
     expect(editor.state.selection.main.head).toBe(expected.indexOf("|"));
