@@ -474,8 +474,8 @@ it("shows the Jupyter root directly in the notebook folder and opens nested file
   const remoteEntries: Record<string, JupyterEntry[]> = {
     "": [
       { path: "notebooks", name: "notebooks", type: "directory" },
-      { path: "data", name: "data", type: "directory" },
-      { path: "README.md", name: "README.md", type: "file" },
+      { path: "data", name: "data", type: "directory", last_modified: "2026-01-01" },
+      { path: "README.md", name: "README.md", type: "file", last_modified: "2026-01-02" },
     ],
     notebooks: [{ path: "notebooks/apartments.ipynb", name: "apartments.ipynb", type: "notebook" }],
     data: [{ path: "data/2026", name: "2026", type: "directory" }],
@@ -533,6 +533,19 @@ it("shows the Jupyter root directly in the notebook folder and opens nested file
   expect(container.textContent).not.toContain("miracle-stand-local");
   expect(container.textContent).not.toContain("Корень Jupyter");
   expect(container.querySelector(`[title="${localNotebook}"]`)).toBeNull();
+
+  const remoteOrder = () => Array.from(
+    container.querySelectorAll<HTMLButtonElement>("button[data-remote-path]"),
+    button => button.dataset.remotePath,
+  );
+  const [byName, byDate] = container.querySelectorAll<HTMLButtonElement>(".project-sort button");
+  await click(byDate);
+  expect(remoteOrder()).toEqual(["README.md", "data", "notebooks"]);
+  await click(byDate);
+  expect(remoteOrder()).toEqual(["data", "README.md", "notebooks"]);
+  await click(byName);
+  expect(remoteOrder()).toEqual(["data", "notebooks", "README.md"]);
+  expect(listed).toEqual([""]);
 
   const actions = container.querySelector('button[aria-label="Действия Jupyter"]')!;
   await act(async () => actions.dispatchEvent(new KeyboardEvent("keydown", {

@@ -442,3 +442,41 @@
 .project-delete-explanation p {
   margin: 0 0 8px;
 }
+
+.project-sort {
+  display: flex;
+  flex: none;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+.project-sort button {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 550;
+}
+.project-sort button:first-child {
+  flex: 1;
+}
+.project-sort button:last-child {
+  width: 82px;
+  justify-content: flex-end;
+}
+.project-sort button:hover,
+.project-sort button[aria-pressed="true"] {
+  color: var(--text);
+}
+.project-modified {
+  margin-left: auto;
+  flex: none;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-quiet);
+}
+.project-notebook-folder:has(> .project-notebook-actions:not(:empty))
+  > .project-folder-row .project-modified {
+  display: none;
+}
