@@ -576,6 +576,8 @@ function SqlColumn({
     schema: active.schema ?? connection?.schema,
     functions: validationCatalog.current,
     tables: connection ? p.metadata.getTables(connection.id) : undefined,
+    isTableMissing: (table: SchemaTable) =>
+      !!connection && p.metadata.isTableMissing(connection.id, table),
     hasLoadedColumns: (table: SchemaTable) =>
       !!connection && p.metadata.hasLoadedColumns(connection.id, table),
   });

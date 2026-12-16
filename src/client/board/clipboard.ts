@@ -108,7 +108,8 @@ export function readBoardClipboard(
   clipboard: ClipboardData,
 ): BoardFragment | null {
   const custom = clipboard.getData(BOARD_CLIPBOARD_MIME);
-  const text = custom ? "" : clipboard.getData("text/plain");
+  // System clipboards can normalize the leading line break to CRLF.
+  const text = custom ? "" : clipboard.getData("text/plain").replace("\r\n", "\n");
   const raw =
     custom ||
     (text.startsWith(TEXT_PREFIX) ? text.slice(TEXT_PREFIX.length) : "");

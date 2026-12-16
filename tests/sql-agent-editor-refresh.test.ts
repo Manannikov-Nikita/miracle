@@ -600,6 +600,34 @@ it("rechecks an existing buffer after column metadata loads without executing it
   expect(vi.mocked(fetch).mock.calls.some(([path]) => String(path).includes("/query-runs"))).toBe(false);
 });
 
+it("uses the active database when checking the unqualified source in 01-monthly.sql", async () => {
+  const sql =
+    "SELECT month, count(*) AS deals, sum(sale_rubs), round(median(sale_rub / area_m2)) AS rub_per_m2\nFROM apartments GROUP BY month ORDER BY month;";
+  await act(async () => {
+    await props.metadata.loadTables("c", { schema: "demo" });
+    root.render(
+      createElement(
+        ProjectSyncContext.Provider,
+        { value: project },
+        createElement(SqlWorkspace, {
+          ...props,
+          connections: [{ ...props.connections[0], database: "demo" }],
+        }),
+      ),
+    );
+  });
+  await act(async () => harness.type(sql));
+  await act(async () => vi.advanceTimersByTimeAsync(350));
+  expect(harness.markers).toEqual([
+    expect.objectContaining({
+      message: expect.stringMatching(/apartments.*demo/),
+      startLineNumber: 2,
+      startColumn: 6,
+      endColumn: 16,
+    }),
+  ]);
+});
+
 it("refreshes diagnostics after remote agent edits while the editor stays read-only", async () => {
   await claim();
   await receive("SELECT city, sum(amount) FROM sales;", 2);

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { validateSql } from "../src/client/sql-diagnostics";
+import { createMetadataStore } from "../src/client/metadata-store";
 
 const ch = { engine: "clickhouse" as const };
 const trino = { engine: "trino" as const };
@@ -321,6 +322,68 @@ describe("SQL column diagnostics", () => {
   ];
   const options = { ...ch, tables, database: "demo" };
   const missing = (sql: string) => issueText(sql, "unknown-column", options);
+  const monthly =
+    "SELECT month, count(*) AS deals, sum(sale_rubs), round(median(sale_rub / area_m2)) AS rub_per_m2\nFROM apartments GROUP BY month ORDER BY month;";
+  it.each(["duckdb", "clickhouse"] as const)(
+    "checks a bare aggregate argument in 01-monthly.sql on %s",
+    (engine) => {
+      const schema = engine === "duckdb" ? "main" : "demo";
+      const source = {
+        engine,
+        ...(engine === "duckdb" ? { schema } : { database: schema }),
+        tables: [
+          { schema, name: "apartments", columns: columns("month", "sale_rub", "area_m2") },
+        ],
+      };
+      for (const sql of [monthly, monthly.replace("rubs),", "rubs)")]) {
+        expect(validateSql(sql, source)).toEqual([
+          expect.objectContaining({
+            code: "unknown-column",
+            severity: "error",
+            start: sql.indexOf("sale_rubs"),
+            end: sql.indexOf("sale_rubs") + "sale_rubs".length,
+          }),
+        ]);
+      }
+      expect(validateSql(monthly.replace("sale_rubs", "sale_rub"), source)).toEqual([]);
+      expect(validateSql(monthly, { ...source, hasLoadedColumns: () => false })).toEqual([]);
+    },
+  );
+  it("distinguishes a missing ClickHouse table from an incomplete schema or unknown column", async () => {
+    const store = createMetadataStore(async <T>(path: string) =>
+      (path.includes("cursor=")
+        ? { items: [{ schema: "demo", name: "events" }] }
+        : { items: [{ schema: "demo", name: "sales" }], nextCursor: "page2" }) as T,
+    );
+    const source = {
+      ...ch,
+      database: "demo",
+      tables: [
+        { schema: "archive", name: "apartments", columns: columns("archived") },
+      ],
+      isTableMissing: (table: { name: string; schema: string }) =>
+        store.isTableMissing("ch", table),
+    };
+    expect(validateSql(monthly, source)).toEqual([]);
+    await store.loadTables("ch", { schema: "demo" });
+    expect(validateSql(monthly, source)).toEqual([]);
+    await store.loadMoreTables("ch", { schema: "demo" });
+    for (const sql of [monthly, monthly.replace("FROM ", "FROM demo.")]) {
+      expect(validateSql(sql, source)).toEqual([
+        expect.objectContaining({
+          code: "unknown-table",
+          message: expect.stringContaining("demo"),
+          start: sql.indexOf("apartments"),
+          end: sql.indexOf("apartments") + "apartments".length,
+        }),
+      ]);
+    }
+    expect(validateSql("SELECT * FROM events", source)).toEqual([]);
+    expect(validateSql("SELECT * FROM numbers(42)", source)).toEqual([]);
+    expect(validateSql("WITH q AS (SELECT 1 AS x) SELECT x FROM q", source)).toEqual([]);
+    expect(validateSql("SELECT * FROM unknown_schema.sales", source)).toEqual([]);
+    store.dispose();
+  });
   it("checks qualified, quoted and bare references in projection, aggregates, filters and sorting", () => {
     expect(missing(
       '-- 😀\nSELECT s."Город", sum(ammount) AS total FROM sales AS s WHERE missed > 1 GROUP BY s.city HAVING total > 2 ORDER BY s.typo DESC',

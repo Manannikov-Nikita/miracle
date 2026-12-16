@@ -364,7 +364,9 @@ describe("board clipboard", () => {
   it("survives a board switch/remount via plain-text clipboard fallback and centers the whole group in the visible viewport", async () => {
     await open();
     const data = await copied();
-    const fallback = clipboard({ "text/plain": data.getData("text/plain") });
+    const fallback = clipboard({
+      "text/plain": data.getData("text/plain").replace("\n", "\r\n"),
+    });
     await open("second");
     await event("paste", fallback);
     expect(nodes()).toHaveLength(2);

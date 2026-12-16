@@ -436,13 +436,17 @@ export function resolveRelationTables(
       let physical = tablesForPath(relation.path, byName ?? tables, context);
       if (complete) {
         const [table] = physical;
-        const schema = context.schema || context.database;
+        const schema = context.engine === "clickhouse"
+          ? context.database || context.schema
+          : context.schema || context.database;
         if (
           physical.length !== 1 ||
           !table.columns?.length ||
           !complete(table) ||
           (relation.path.length === 1 && schema &&
-            normalize(table.schema) !== normalize(schema)) ||
+            (context.engine === "clickhouse"
+              ? table.schema !== schema
+              : normalize(table.schema) !== normalize(schema))) ||
           (context.engine === "clickhouse" &&
             !relation.path.every((part, i) =>
               part === tableParts(table, context).at(i - relation.path.length)))

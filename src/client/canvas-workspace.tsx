@@ -64,6 +64,8 @@ export interface CanvasHandle {
     actionId?: string,
   ): Promise<void>;
   containsPoint(point: Point): boolean;
+  presentationSlides?(): Board["document"]["slides"];
+  thumbnailSlideAt?(point: Point): string | undefined;
   screenToCanvas(point: Point): Point;
 }
 
@@ -277,30 +279,41 @@ export class CanvasWorkspace {
   transfer(fragment: BoardFragment) {
     this.callbacks.onTransfer(structuredClone(fragment));
   }
+  private visiblePresentations() {
+    return [...this.canvases.values()].filter(
+      ({ kind, handle }) => kind === "presentation" && handle.visible?.() !== false,
+    );
+  }
+  hasVisiblePresentation() {
+    return this.visiblePresentations().length > 0;
+  }
   async drop(fragment: BoardFragment, point: Point): Promise<boolean> {
-    const target = [...this.canvases.values()].find(
-      ({ kind, handle }) =>
-        kind === "presentation" &&
-        handle.visible?.() !== false &&
-        handle.containsPoint(point),
-    );
-    if (!target) return false;
-    const { handle } = target;
-    if (handle.ready?.() === false)
-      throw new Error("Презентация ещё загружается.");
-    const destination = structuredClone(handle.destination());
-    const position = handle.screenToCanvas(point);
-    await this.attempt(
-      JSON.stringify(["fragment", fragment.copyId, destination, position]),
-      (actionId) =>
-        handle.insertFragment(
-          structuredClone(fragment),
-          destination,
-          position,
-          actionId,
-        ),
-    );
-    return true;
+    for (const { handle } of this.visiblePresentations()) {
+      const slideId = handle.thumbnailSlideAt?.(point);
+      if (!slideId && !handle.containsPoint(point)) continue;
+      if (handle.ready?.() === false)
+        throw new Error("Презентация ещё загружается.");
+      const destination = structuredClone(handle.destination());
+      if (slideId) {
+        if (!destination) throw new Error("Слайд для вставки удалён.");
+        destination.slideId = slideId;
+      }
+      // Coordinates in a thumbnail don't belong to the editor's viewport.
+      // Omitting the position centers the entire fragment on the chosen slide.
+      const position = slideId ? undefined : handle.screenToCanvas(point);
+      await this.attempt(
+        JSON.stringify(["fragment", fragment.copyId, destination, position]),
+        (actionId) =>
+          handle.insertFragment(
+            structuredClone(fragment),
+            destination,
+            position,
+            actionId,
+          ),
+      );
+      return true;
+    }
+    return false;
   }
   async insertTransfer(
     fragment: BoardFragment,
@@ -439,7 +452,7 @@ function TransferPicker({
 }) {
   const [decks, setDecks] = useState<BoardSummary[]>([]);
   const [deckId, setDeckId] = useState("");
-  const [deck, setDeck] = useState<Board | null>(null);
+  const [slides, setSlides] = useState<Board["document"]["slides"]>();
   const [slideId, setSlideId] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -473,23 +486,22 @@ function TransferPicker({
   }, [registry, workspaceId, refresh]);
   useEffect(() => {
     let live = true;
-    setDeck(null);
+    setSlides(undefined);
     setSlideId("");
-    if (deckId)
+    if (!deckId) return;
+    // Open slides may be newer than the file when autosave is delayed or off.
+    const handle = registry.getCanvas("presentation", deckId);
+    const current = handle?.destination();
+    const open = current?.boardId === deckId ? handle?.presentationSlides?.() : undefined;
+    const showSlides = (items: Board["document"]["slides"]) => {
+      if (!live) return;
+      setSlides(items);
+      setSlideId(items?.find(slide => slide.id === current?.slideId)?.id ?? items?.[0]?.id ?? "");
+    };
+    if (open) showSlides(open);
+    else
       api<Board>(`/api/boards/${encodeURIComponent(deckId)}`)
-        .then((value) => {
-          if (!live) return;
-          setDeck(value);
-          const current = registry.getCanvas("presentation")?.destination();
-          setSlideId(
-            current?.boardId === value.id &&
-              value.document.slides?.some(
-                (slide) => slide.id === current.slideId,
-              )
-              ? current.slideId!
-              : value.document.slides?.[0]?.id || "",
-          );
-        })
+        .then(value => showSlides(value.document.slides))
         .catch((failure) => {
           if (live) setError(failure);
         });
@@ -527,13 +539,13 @@ function TransferPicker({
     }
   }
   async function insert() {
-    if (!deck || !slideId || busy) return;
+    if (!slides || !slideId || busy) return;
     setBusy(true);
     setError(undefined);
     try {
       await registry.insertTransfer(fragment, {
         kind: "presentation",
-        boardId: deck.id,
+        boardId: deckId,
         slideId,
       });
       onNotify("Блоки добавлены в презентацию", "success");
@@ -595,10 +607,10 @@ function TransferPicker({
                 Слайд
                 <select
                   value={slideId}
-                  disabled={busy || !deck}
+                  disabled={busy || !slides}
                   onChange={(event) => setSlideId(event.target.value)}
                 >
-                  {deck?.document.slides?.map((slide, index) => (
+                  {slides?.map((slide, index) => (
                     <option key={slide.id} value={slide.id}>
                       {index + 1}. {slide.title}
                     </option>
@@ -632,7 +644,7 @@ function TransferPicker({
             </button>
             <button
               className="button primary"
-              disabled={busy || !deck || !slideId}
+              disabled={busy || !slides || !slideId}
               onClick={() => void insert()}
             >
               {busy ? "Добавляем…" : "Добавить блоки"}

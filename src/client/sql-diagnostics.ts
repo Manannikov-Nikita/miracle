@@ -32,6 +32,7 @@ export type SqlValidationOptions = {
   database?: string;
   catalog?: string;
   schema?: string;
+  isTableMissing?: (table: SchemaTable) => boolean;
   hasLoadedColumns?: (table: SchemaTable) => boolean;
 };
 
@@ -370,7 +371,7 @@ const sameReference = (left: Reference, right: Reference) =>
 
 // A qualified name can be checked even if another JOIN source is still loading.
 // For a bare name every visible source must be known, including outer queries.
-function missingColumnChecker(
+function sourceChecker(
   structure: Parameters<typeof sqlRelations>[0],
   options: SqlValidationOptions,
 ) {
@@ -404,12 +405,29 @@ function missingColumnChecker(
     }
     return known.get(relation)?.has(name) === false;
   };
-  return (scope: SqlQueryScope) => {
+  return (
+    scope: SqlQueryScope,
+    reportMissingTable: (table: SchemaTable, token: Token) => void,
+  ) => {
     const visible = sqlRelationScopes(structure.scopes, scope.start);
     const sources = relations.filter((relation) =>
       visible.includes(relation.scope),
     );
     if (!sources.length) return;
+    // ClickHouse binds a bare table name in the selected database. When it
+    // doesn't exist there, point to FROM/JOIN rather than guessing its columns
+    // from a same-named table in another database or connection.
+    if (options.engine === "clickhouse" && options.isTableMissing) {
+      for (const source of sources) {
+        if (source.scope !== scope || source.output || source.path.length > 2)
+          continue;
+        const schema =
+          source.path.at(-2) ?? (options.database || options.schema);
+        const name = source.path.at(-1);
+        if (schema && name && options.isTableMissing({ schema, name }))
+          reportMissingTable({ schema, name }, source.names.at(-1)!);
+      }
+    }
     return (ref: Reference) => {
       const name = ref.parts.at(-1)!;
       if (options.engine === "clickhouse" && name.startsWith("_")) return false;
@@ -439,10 +457,7 @@ export function validateSql(
     return [];
   const scopes = sqlQueryScopes(tokens, sql.length);
   if (scopes.length > 100) return [];
-  const missingColumn = missingColumnChecker(
-    { tokens, clean, scopes },
-    options,
-  );
+  const checkSources = sourceChecker({ tokens, clean, scopes }, options);
   const diagnostics: SqlDiagnostic[] = [];
   const add = (
     code: string,
@@ -624,7 +639,14 @@ export function validateSql(
         }
       }
     }
-    const missing = missingColumn?.(scope);
+    const missing = checkSources?.(scope, (table, token) => {
+      add(
+        "unknown-table",
+        `Таблица «${table.name}» не найдена в базе ClickHouse «${table.schema}». Проверьте подключение и имя таблицы или обновите метаданные.`,
+        token,
+        "error",
+      );
+    });
     if (
       missing &&
       !scopeTokens.some(

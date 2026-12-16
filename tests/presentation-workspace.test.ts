@@ -1996,4 +1996,138 @@ describe("presentation workspace routing", () => {
     expect(deck.document.nodes).toHaveLength(2);
     expect(writes).toEqual(["/api/boards/deck"]);
   });
+
+  async function selectBoardGroup() {
+    board.document.nodes[0].groupId = "pair";
+    board.document.nodes.push({
+      ...note("peer"), groupId: "pair", position: { x: 600, y: 0 },
+    });
+    board.document.edges.push({ id: "arrow", source: "source", target: "peer" });
+    const before = structuredClone(board.document);
+    await act(async () => root.render(null));
+    await render("board");
+    await act(async () => flow.board.onNodesChange!([
+      { type: "select", id: "source", selected: true },
+    ]));
+    return before;
+  }
+
+  it("offers the current unsaved slide as the group destination", async () => {
+    await selectBoardGroup();
+    await render("presentation");
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Добавить слайд"]')!.click());
+    await render("board");
+    expect(deck.document.slides).toHaveLength(2);
+    await act(async () => boardTool("Добавить в презентацию").click());
+    const slide = document.querySelectorAll<HTMLSelectElement>(".canvas-transfer-fields select")[1];
+    expect(slide.options).toHaveLength(3);
+    expect(slide.selectedIndex).toBe(2);
+    expect(writes).toEqual([]);
+    await act(async () =>
+      document.querySelector<HTMLButtonElement>(".canvas-transfer-fields .primary")!.click());
+    expect(deck.document.slides).toHaveLength(3);
+    expect(deck.document.nodes.slice(2).map(node => node.slideId)).toEqual([
+      slide.value, slide.value,
+    ]);
+  });
+
+  it("adds the whole group to a chosen slide from the selection toolbar", async () => {
+    const before = await selectBoardGroup();
+    await act(async () => boardTool("Добавить в презентацию").click());
+    const slide = document.querySelectorAll<HTMLSelectElement>(".canvas-transfer-fields select")[1];
+    await act(async () => {
+      slide.value = "second";
+      slide.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () =>
+      document.querySelector<HTMLButtonElement>(".canvas-transfer-fields .primary")!.click());
+    const [first, second] = deck.document.nodes.slice(2);
+    expect(first.slideId).toBe("second");
+    expect(first.groupId).toBeTruthy();
+    expect(first.groupId).not.toBe("pair");
+    expect(second.groupId).toBe(first.groupId);
+    expect(deck.document.edges).toMatchObject([
+      { slideId: "second", source: first.id, target: second.id },
+    ]);
+    expect(board.document).toEqual(before);
+    expect(writes).toEqual(["/api/boards/deck"]);
+  });
+
+  it("pastes a copied group from the active presentation tab but ignores other columns", async () => {
+    const before = await selectBoardGroup();
+    const data = new Map<string, string>();
+    const clipboardData = {
+      setData: (type: string, value: string) => data.set(type, value),
+      getData: (type: string) => data.get(type) ?? "",
+    };
+    async function send(target: Element, type: string) {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", { value: clipboardData });
+      await act(async () => target.dispatchEvent(event));
+      return event.defaultPrevented;
+    }
+    expect(await send(host.querySelector(".board-workspace")!, "copy")).toBe(true);
+    await render("presentation");
+    host.className = "pane-host";
+    const heading = host.appendChild(document.createElement("div"));
+    heading.className = "column-heading";
+    heading.innerHTML = '<div class="workspace-tabs"><button role="tab" aria-selected="true">Deck</button></div>';
+    const other = host.appendChild(document.createElement("div"));
+    other.className = "pane-host";
+    other.append(heading.cloneNode(true));
+    expect(await send(other.querySelector("button")!, "paste")).toBe(false);
+    expect(await send(heading.querySelector("button")!, "paste")).toBe(true);
+    await act(async () => project.prepare());
+    const [first, second] = deck.document.nodes.slice(2);
+    expect(first.slideId).toBe("first");
+    expect(second.groupId).toBe(first.groupId);
+    expect(first.groupId).not.toBe("pair");
+    expect(deck.document.edges).toMatchObject([
+      { slideId: "first", source: first.id, target: second.id },
+    ]);
+    expect(board.document).toEqual(before);
+    expect(writes).toEqual(["/api/boards/deck"]);
+  });
+
+  it("copies a group to a different slide's thumbnail at slide center without moving the board", async () => {
+    const before = await selectBoardGroup();
+    const [source, target] = host.querySelectorAll(".board-canvas");
+    vi.spyOn(source, "getBoundingClientRect").mockReturnValue(rect(0, 400));
+    vi.spyOn(target, "getBoundingClientRect").mockReturnValue(rect(500, 1000));
+    const thumb = host.querySelector('[data-slide-id="second"] .presentation-thumbnail-slot')!;
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(thumb);
+    await act(async () => moveSource(450, 160, true));
+    await act(async () => moveSource(450, 160, false));
+    expect(writes).toEqual(["/api/boards/deck"]);
+    expect(board.document).toEqual(before);
+    expect(flow.board.nodes![0].position).toEqual({ x: 0, y: 0 });
+    const [first, second] = deck.document.nodes.slice(2);
+    expect(first).toMatchObject({ slideId: "second", position: { x: 300, y: 350 } });
+    expect(second).toMatchObject({ slideId: "second", position: { x: 900, y: 350 } });
+    expect(first.groupId).toBeTruthy();
+    expect(first.groupId).not.toBe("pair");
+    expect(second.groupId).toBe(first.groupId);
+    expect(deck.document.edges).toMatchObject([
+      { slideId: "second", source: first.id, target: second.id },
+    ]);
+  });
+
+  it("routes an across-pane drag to the presentation at release, not the preferred deck", async () => {
+    const insertFragment = vi.fn(async () => {});
+    registry.register("presentation", {
+      ...registry.getCanvas("presentation")!,
+      active: () => true,
+      visible: () => true,
+      containsPoint: () => false,
+      insertFragment,
+    }, "preferred");
+    await act(async () => moveSource(750, 200, true));
+    await act(async () => moveSource(750, 200, false));
+    expect(insertFragment).not.toHaveBeenCalled();
+    expect(writes).toEqual(["/api/boards/deck"]);
+    expect(board.document.nodes[0].position).toEqual({ x: 0, y: 0 });
+    expect(deck.document.nodes.at(-1)).toMatchObject({
+      slideId: "first", position: { x: 50, y: 100 },
+    });
+  });
 });

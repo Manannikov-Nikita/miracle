@@ -8,6 +8,7 @@ import {
   Columns,
   Rows,
   BoundingBox,
+  PresentationChart,
   SquaresFour,
 } from "@phosphor-icons/react";
 import type { AlignmentAction } from "./alignment";
@@ -50,6 +51,7 @@ export function AlignmentToolbar({
   canUngroup,
   locked,
   onGroup,
+  onTransfer,
 }: {
   count: number;
   onAlign: (action: AlignmentAction) => void;
@@ -57,6 +59,7 @@ export function AlignmentToolbar({
   canUngroup: boolean;
   locked: boolean;
   onGroup: (group: boolean) => void;
+  onTransfer?: () => void;
 }) {
   return (
     <div
@@ -109,6 +112,16 @@ export function AlignmentToolbar({
           disabled={locked}
         >
           <SquaresFour size={18} aria-hidden="true" />
+        </button>
+      )}
+      {onTransfer && (
+        <button
+          type="button"
+          aria-label="Добавить в презентацию"
+          title="Добавить в презентацию"
+          onClick={onTransfer}
+        >
+          <PresentationChart size={18} aria-hidden="true" />
         </button>
       )}
       {!canUngroup &&
