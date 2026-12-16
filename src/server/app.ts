@@ -69,6 +69,8 @@ import {
 } from "./trinoOptions.js";
 import { assertProjectGitIdle } from "./project-git.js";
 import { SnapshotTables, snapshotPartial } from "./snapshot-tables.js";
+import { createSortedResultPage } from "./sorted-result-page.js";
+import { sortResultRows } from "../shared/result-sort.js";
 import { exportQueryFile } from "./query-export.js";
 import { getQueryExportSettings } from "./query-export-settings.js";
 import { assertReadOnly } from "./sql.js";
@@ -1561,6 +1563,25 @@ export async function buildApp(
         .flatMap((c) => c.rows)
         .slice(offset % 500, (offset % 500) + limit);
     }
+    const sortedResultPage = createSortedResultPage(rows);
+    const sortQuery = z.object({
+      sort: z.string().min(1).max(10000).optional(),
+      direction: z.enum(["asc", "desc"]).optional(),
+    });
+    const pageQuery = sortQuery.extend({
+      offset: z.coerce.number().int().nonnegative().max(100000000).default(0),
+      limit: z.coerce.number().int().min(1).max(5000).default(500),
+    });
+    function resultSort(result: ResultSet, query: z.infer<typeof sortQuery>) {
+      const { sort, direction } = query;
+      if (sort === undefined && direction === undefined) return;
+      if (sort === undefined || direction === undefined)
+        throw err(400, "Укажите столбец и направление сортировки вместе.");
+      const index = result.columns.findIndex((column) => column.id === sort);
+      if (index < 0)
+        throw err(400, "Столбец сортировки не найден в результате.");
+      return { index, direction };
+    }
     app.get("/api/result-sets/:id", async (req) => {
       need(req);
       return getResult(uuid(req));
@@ -1568,21 +1589,20 @@ export async function buildApp(
     app.get("/api/result-sets/:id/rows", async (req) => {
       need(req);
       const id = uuid(req);
-      const q = z
-        .object({
-          offset: z.coerce
-            .number()
-            .int()
-            .nonnegative()
-            .max(100000000)
-            .default(0),
-          limit: z.coerce.number().int().min(1).max(5000).default(500),
-        })
-        .parse(req.query);
-      const result = await getResult(id);
+      const q = pageQuery.parse(req.query);
+      const result = getResult(id);
+      const sort = resultSort(result, q);
       return {
         result,
-        rows: await rows(id, q.offset, q.limit),
+        rows: sort
+          ? await sortedResultPage(
+              result,
+              q.offset,
+              q.limit,
+              sort.index,
+              sort.direction,
+            )
+          : await rows(id, q.offset, q.limit),
         offset: q.offset,
         total: result.rowCount,
       };
@@ -1640,7 +1660,8 @@ export async function buildApp(
     app.get("/api/result-sets/:id/table", async (req) => {
       need(req);
       const id = uuid(req);
-      const result = await getResult(id);
+      const result = getResult(id);
+      const sort = resultSort(result, sortQuery.parse(req.query));
       if (
         result.rowCount > 50000 ||
         result.byteCount > 20 * 1024 * 1024 ||
@@ -1656,7 +1677,17 @@ export async function buildApp(
           422,
           "Снимок неполный. Повторите исходный SQL перед преобразованием таблицы.",
         );
-      return { result, rows: data };
+      return {
+        result,
+        rows: sort
+          ? sortResultRows(
+              data,
+              result.columns[sort.index],
+              sort.index,
+              sort.direction,
+            )
+          : data,
+      };
     });
     let pendingVisualTableEvaluations = 0;
     app.post("/api/visual-table/evaluate", async (req, reply) => {

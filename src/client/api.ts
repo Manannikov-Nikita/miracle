@@ -1,3 +1,4 @@
+import type { TableSpec } from "../shared/tableTypes";
 import type { QueryRun, ResultPage } from "../shared/types";
 let csrf = "";
 export function setCsrfToken(token: string) {
@@ -265,9 +266,19 @@ export async function evaluateVisualTable(
     supportsPreview ? { ...input, previewColumnId, validateAll } : input,
   );
 }
-export function getResultRows(id: string, offset = 0, limit = 500) {
+export function resultSortQuery(sort: NonNullable<TableSpec["sort"]>) {
+  return new URLSearchParams({ sort: sort.column, direction: sort.direction }).toString();
+}
+export function getResultRows(
+  id: string,
+  offset = 0,
+  limit = 500,
+  { sort, signal }: { sort?: TableSpec["sort"]; signal?: AbortSignal } = {},
+) {
+  const order = sort ? "&" + resultSortQuery(sort) : "";
   return api<ResultPage>(
-    `/api/result-sets/${encodeURIComponent(id)}/rows?offset=${offset}&limit=${limit}`,
+    `/api/result-sets/${encodeURIComponent(id)}/rows?offset=${offset}&limit=${limit}${order}`,
+    { signal },
   );
 }
 export async function waitForRun(

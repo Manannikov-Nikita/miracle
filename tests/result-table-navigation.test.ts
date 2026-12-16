@@ -158,10 +158,10 @@ it("navigates multi-page results and recovers when the snapshot shrinks", async 
   await render(501);
   expect(button("Предыдущая страница")?.disabled).toBe(true);
   await act(async () => button("Следующая страница")!.click());
-  expect(getResultRows).toHaveBeenLastCalledWith("result", 500, 500);
+  expect(getResultRows).toHaveBeenLastCalledWith("result", 500, 500, expect.objectContaining({ sort: undefined }));
   expect(button("Предыдущая страница")?.disabled).toBe(false);
   await render(1);
-  expect(getResultRows).toHaveBeenLastCalledWith("result", 0, 500);
+  expect(getResultRows).toHaveBeenLastCalledWith("result", 0, 500, expect.objectContaining({ sort: undefined }));
   expect(button("Следующая страница")).toBeNull();
   expect(host.textContent).not.toContain("501–1");
 });
@@ -182,6 +182,6 @@ it("keeps full loading diagnostics behind a click and retries only the result pa
       .find((b) => b.textContent === "Повторить загрузку")!
       .click(),
   );
-  expect(getResultRows).toHaveBeenLastCalledWith("result", 0, 500);
+  expect(getResultRows).toHaveBeenLastCalledWith("result", 0, 500, expect.objectContaining({ sort: undefined }));
   expect(host.querySelector("details")).toBeNull();
 });

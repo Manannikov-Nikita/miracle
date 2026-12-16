@@ -12,9 +12,13 @@ import {
   getCoreRowModel,
   useReactTable,
   type ColumnDef,
+  type SortingState,
 } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
+  ArrowDown,
+  ArrowsDownUp,
+  ArrowUp,
   CaretLeft,
   CaretRight,
   Copy,
@@ -22,11 +26,11 @@ import {
   Table,
 } from "@phosphor-icons/react";
 import type { Cell, ResultSet } from "../../shared/types";
-import type { TableFormat } from "../../shared/tableTypes";
+import type { TableFormat, TableSpec } from "../../shared/tableTypes";
 import { formatTableCell } from "../../shared/tableModel";
 import { isNumericColumn, isDateColumn } from "../../shared/column-types";
 import { ResultTableFormat } from "./ResultTableFormat";
-import { api, getResultRows } from "../api";
+import { api, getResultRows, resultSortQuery } from "../api";
 import { describeError } from "../error-message";
 import { ErrorBox, IconButton, Spinner } from "./UI";
 import { tableToMarkdown } from "../../shared/markdown-table";
@@ -36,6 +40,8 @@ export function cellText(value: Cell | undefined): string {
   if (typeof value === "object") return JSON.stringify(value);
   return String(value);
 }
+const originalOrder: SortingState = [];
+
 function ResultTable({
   result,
   actionsTarget,
@@ -48,18 +54,37 @@ function ResultTable({
   const [page, setPage] = useState<{
     resultId: string;
     offset: number;
+    sorting: SortingState;
     rows: Cell[][];
   }>();
-  const [requestedOffset, setOffset] = useState(0);
+  const [view, setView] = useState({
+    resultId: result.id,
+    offset: 0,
+    sorting: originalOrder,
+  });
+  const sorting = view.resultId === result.id ? view.sorting : originalOrder;
+  const sort = useMemo<TableSpec["sort"]>(() => {
+    const [order] = sorting;
+    return (
+      order && { column: order.id, direction: order.desc ? "desc" : "asc" }
+    );
+  }, [sorting]);
   const limit = 500;
   const offset = Math.min(
-    requestedOffset,
+    view.resultId === result.id ? view.offset : 0,
     Math.max(0, Math.ceil(result.rowCount / limit) - 1) * limit,
   );
-  useEffect(() => setOffset(offset), [offset]);
-  // Keep rows during refreshes of this page, never under another page's label.
+  useEffect(() => {
+    if (view.resultId !== result.id || view.offset !== offset)
+      setView({ resultId: result.id, offset, sorting });
+  }, [view, result.id, offset, sorting]);
+  // Never show or copy the previous order while another page is loading.
   const rows =
-    page?.resultId === result.id && page.offset === offset ? page.rows : [];
+    page?.resultId === result.id &&
+    page.offset === offset &&
+    page.sorting === sorting
+      ? page.rows
+      : [];
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
@@ -70,27 +95,31 @@ function ResultTable({
   const rowHeight = compact ? 24 : 30;
   const parent = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    setOffset(0);
-    setPage(undefined);
-  }, [result.id]);
-  useEffect(() => {
-    let valid = true;
+    const controller = new AbortController();
+    const { signal } = controller;
     setBusy(true);
     setError("");
-    getResultRows(result.id, offset, limit)
-      .then((r) => {
-        if (valid) setPage({ resultId: result.id, offset, rows: r.rows });
+    getResultRows(result.id, offset, limit, { sort, signal })
+      .then(({ rows }) => {
+        if (!signal.aborted)
+          setPage({ resultId: result.id, offset, sorting, rows });
       })
       .catch((e) => {
-        if (valid) setError(describeError(e).details);
+        if (!signal.aborted) setError(describeError(e).details);
       })
       .finally(() => {
-        if (valid) setBusy(false);
+        if (!signal.aborted) setBusy(false);
       });
-    return () => {
-      valid = false;
-    };
-  }, [result.id, result.rowCount, result.byteCount, offset, reload]);
+    return () => controller.abort();
+  }, [
+    result.id,
+    result.rowCount,
+    result.byteCount,
+    offset,
+    sort,
+    sorting,
+    reload,
+  ]);
   const columns = useMemo<ColumnDef<Cell[]>[]>(
     () =>
       result.columns.map((col, index) => {
@@ -101,23 +130,47 @@ function ResultTable({
         return {
           id: col.id,
           accessorFn: (r) => r[index],
-          header: () => (
-            <>
-              <span title={col.name}>{col.name}</span>
-              <small title={col.type}>{col.type}</small>
-              {(numeric || date) && (
-                <ResultTableFormat
-                  target={{ column: col.name, date }}
-                  format={format}
-                  onChange={(value) =>
-                    setOverrides((previous) =>
-                      new Map(previous).set(col.id, value),
-                    )
-                  }
-                />
-              )}
-            </>
-          ),
+          header: ({ column }) => {
+            const direction = column.getIsSorted();
+            const Arrow =
+              direction === "asc"
+                ? ArrowUp
+                : direction === "desc"
+                  ? ArrowDown
+                  : ArrowsDownUp;
+            const action =
+              direction === "desc"
+                ? "Вернуть исходный порядок"
+                : direction === "asc"
+                  ? "Сортировать по убыванию"
+                  : "Сортировать по возрастанию";
+            return (
+              <>
+                <button
+                  type="button"
+                  className="result-column-sort"
+                  aria-label={`${action} · ${col.name}`}
+                  title={`${col.name} (${col.type}) · ${action}`}
+                  onClick={column.getToggleSortingHandler()}
+                >
+                  <span>{col.name}</span>
+                  <Arrow size={13} weight="bold" aria-hidden="true" />
+                  <small>{col.type}</small>
+                </button>
+                {(numeric || date) && (
+                  <ResultTableFormat
+                    target={{ column: col.name, date }}
+                    format={format}
+                    onChange={(value) =>
+                      setOverrides((previous) =>
+                        new Map(previous).set(col.id, value),
+                      )
+                    }
+                  />
+                )}
+              </>
+            );
+          },
           cell: (c) => {
             const value = c.getValue() as Cell;
             return (
@@ -136,7 +189,10 @@ function ResultTable({
               </span>
             );
           },
-          size: Math.min(270, Math.max(140, col.name.length * 9 + 52)),
+          size: Math.min(
+            270,
+            Math.max(140, col.name.length * 9 + (numeric || date ? 68 : 48)),
+          ),
           minSize: 80,
           maxSize: 800,
         };
@@ -148,6 +204,15 @@ function ResultTable({
     columns,
     getCoreRowModel: getCoreRowModel(),
     columnResizeMode: "onChange",
+    manualSorting: true,
+    enableMultiSort: false,
+    sortDescFirst: false,
+    state: { sorting },
+    onSortingChange: (update) => {
+      const next = typeof update === "function" ? update(sorting) : update;
+      setView({ resultId: result.id, offset: 0, sorting: next });
+      if (parent.current) parent.current.scrollTop = 0;
+    },
   });
   const virtual = useVirtualizer({
     count: rows.length,
@@ -190,8 +255,9 @@ function ResultTable({
     try {
       // Date-batch results grow under the same ID; never put a partial SQL
       // result into the board's immutable snapshot cache.
+      const order = sort ? "?" + resultSortQuery(sort) : "";
       const snapshot = api<{ rows: Cell[][] }>(
-        `/api/result-sets/${encodeURIComponent(result.id)}/table`,
+        `/api/result-sets/${encodeURIComponent(result.id)}/table${order}`,
         { signal: controller.signal },
       );
       await writeClipboardText(
@@ -234,7 +300,7 @@ function ResultTable({
             label="Предыдущая страница"
             disabled={offset === 0 || busy}
             onClick={() => {
-              setOffset(offset - limit);
+              setView({ resultId: result.id, offset: offset - limit, sorting });
               parent.current?.scrollTo(0, 0);
             }}
           >
@@ -247,7 +313,7 @@ function ResultTable({
             label="Следующая страница"
             disabled={offset + limit >= result.rowCount || busy}
             onClick={() => {
-              setOffset(offset + limit);
+              setView({ resultId: result.id, offset: offset + limit, sorting });
               parent.current?.scrollTo(0, 0);
             }}
           >
@@ -315,7 +381,18 @@ function ResultTable({
                 #
               </th>
               {table.getHeaderGroups()[0].headers.map((h) => (
-                <th key={h.id} style={{ width: h.getSize() }}>
+                <th
+                  key={h.id}
+                  scope="col"
+                  style={{ width: h.getSize() }}
+                  aria-sort={
+                    h.column.getIsSorted() === "asc"
+                      ? "ascending"
+                      : h.column.getIsSorted() === "desc"
+                        ? "descending"
+                        : undefined
+                  }
+                >
                   {flexRender(h.column.columnDef.header, h.getContext())}
                   <div
                     role="separator"
