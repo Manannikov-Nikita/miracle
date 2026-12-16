@@ -1,11 +1,40 @@
-import { createContext, useState } from "react";
+import { createContext, useState, useSyncExternalStore } from "react";
 import { ArrowDown, ArrowUp } from "@phosphor-icons/react";
 
 type Column = "name" | "modified";
 type Sort = { column: Column; descending: boolean };
 const initial: Sort = { column: "name", descending: false };
 const key = "miracle.projectFileSort";
-export const ProjectSortContext = createContext(initial);
+export const ProjectSortContext = createContext<Sort | undefined>(undefined);
+
+const showKey = "miracle.showModifiedTime";
+function subscribe(listener: () => void) {
+  window.addEventListener(showKey, listener);
+  window.addEventListener("storage", listener);
+  return () => {
+    window.removeEventListener(showKey, listener);
+    window.removeEventListener("storage", listener);
+  };
+}
+function readVisibility() {
+  try {
+    return localStorage.getItem(showKey) === "true";
+  } catch {
+    return false;
+  }
+}
+export function useModifiedTime() {
+  return useSyncExternalStore(subscribe, readVisibility, () => false);
+}
+export function saveModifiedTime(show: boolean) {
+  try {
+    localStorage.setItem(showKey, String(show));
+    window.dispatchEvent(new Event(showKey));
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function readSort(): Sort {
   try {

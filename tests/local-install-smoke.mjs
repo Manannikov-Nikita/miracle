@@ -82,8 +82,8 @@ async function list(...args) {
   assert.deepEqual(await readdir(outside), []);
   return stdout;
 }
-const listed = ({ projectRoot, dataDir, url, port }) => ({
-  projectRoot, dataDir, url, port,
+const listed = ({ id, projectRoot, dataDir, url, port }) => ({
+  id, projectRoot, dataDir, url, port,
 });
 
 try {

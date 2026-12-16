@@ -1,7 +1,7 @@
 import { colorScheme, useAppearance } from "../appearance";
 import { frameChildSurfaces } from "../../shared/board-frames";
 import { memo, useId, useMemo } from "react";
-import { ReactFlow, ReactFlowProvider } from "@xyflow/react";
+import { ConnectionMode, ReactFlow, ReactFlowProvider } from "@xyflow/react";
 import type { BoardDocument, PresentationSlide } from "../../shared/types";
 import ArtifactNode from "./ArtifactNode";
 import { BoardActions } from "./board-actions";
@@ -93,6 +93,8 @@ function PresentationScene({
           edges={scene.edges}
           nodeTypes={staticNodeTypes}
           edgeTypes={staticEdgeTypes}
+          // Both ends use source handles, including the anchors for free arrows.
+          connectionMode={ConnectionMode.Loose}
           nodesDraggable={false}
           nodesConnectable={false}
           nodesFocusable={false}

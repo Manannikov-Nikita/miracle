@@ -10,6 +10,7 @@ import {
 import { getNodeVisualBounds } from "../../shared/board-geometry";
 import { unionBounds } from "../../shared/board-layout";
 import { validateCanvasInsertion } from "./presentation-model";
+import { groupSelectionIds } from "./board-groups";
 import type { Board } from "../../shared/types";
 
 export const BOARD_CLIPBOARD_MIME = "application/x-miracle-board+json";
@@ -45,7 +46,8 @@ export function createBoardFragment(
   selected: ReadonlySet<string>,
   slideId?: string,
 ): BoardFragment | null {
-  const members = frameSelectionIds(board.document.nodes, selected);
+  const canvas = board.document.nodes.filter(node => node.slideId === slideId);
+  const members = frameSelectionIds(canvas, groupSelectionIds(canvas, selected));
   const nodes = board.document.nodes
     .filter((node) => node.slideId === slideId && members.has(node.id))
     .map(({ slideId: _, ...node }) => node);
@@ -264,8 +266,9 @@ export function pasteBoardFragment(
   const ids = new Map(
     source.nodes.map((node) => [node.id, crypto.randomUUID()]),
   );
+  const groupIds = new Map<string, string>();
   const nodes = scaled.map((node) => ({
-    ...copyFrameNode(node, ids, scale),
+    ...copyFrameNode(node, ids, groupIds, scale),
     slideId,
     position: {
       x: origin.x + node.position.x,

@@ -135,6 +135,10 @@
   border: 0;
 }
 
+.appearance-settings + .appearance-settings {
+  margin-top: 24px;
+}
+
 .appearance-settings legend {
   margin-bottom: 14px;
   padding: 0;

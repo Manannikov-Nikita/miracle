@@ -17,7 +17,23 @@ export type InlineImage = {
   mimeType: BoardImage["mimeType"];
   dataUrl: string;
 };
-export type DisplayOutput = StoredNotebookOutput | InlineImage;
+export type NotebookHtmlNode = string | {
+  tag: string;
+  children: NotebookHtmlNode[];
+  value?: number;
+  max?: number;
+  open?: boolean;
+  href?: string;
+};
+type HtmlOutput = { type: "html"; nodes: NotebookHtmlNode[]; text: string };
+export type DisplayOutput = StoredNotebookOutput | InlineImage | HtmlOutput;
+
+// Board snapshots have a stable text/table schema. Keep notebook-only
+// controls in the notebook and preserve their readable text on the board.
+export function staticNotebookOutput(item: StoredNotebookOutput | HtmlOutput): StoredNotebookOutput {
+  return item.type === "html" ? { type: "text", text: item.text } : item;
+}
+
 type TableOutput = Extract<DisplayOutput, { type: "table" }>;
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -33,14 +49,14 @@ type HtmlElement = DefaultTreeAdapterTypes.Element;
 type HtmlParent = DefaultTreeAdapterTypes.ParentNode;
 
 // parse5 builds an inert syntax tree on both the server and client. Only the
-// text and cell geometry survive conversion. No notebook markup is mounted.
+// text, known static elements and typed values survive conversion.
 function* descendants(root: HtmlParent) {
   const stack = [...root.childNodes].reverse();
   while (stack.length) {
     const node = stack.pop()!;
     if (
       "tagName" in node &&
-      ["script", "style", "template"].includes(node.tagName)
+      hiddenTags.has(node.tagName)
     )
       continue;
     yield node;
@@ -61,6 +77,7 @@ function textContent(root: HtmlElement) {
   const parts: string[] = [];
   for (const node of descendants(root)) {
     if ("value" in node) parts.push(node.value);
+    else if ("tagName" in node && node.tagName === "br") parts.push("\n");
   }
   return parts.join("").trim();
 }
@@ -73,50 +90,139 @@ function span(cell: HtmlElement, name: string, maximum: number) {
   return value > 1 ? Math.min(value, maximum) : undefined;
 }
 
-function pandasTable(html: string): TableOutput | null {
-  const tree = parseFragment(html);
-  for (const table of descendants(tree)) {
-    if (!("tagName" in table) || table.tagName !== "table") continue;
-    const sections = elements(table);
-    const rows = sections
-      .flatMap((node) =>
-        ["thead", "tbody", "tfoot"].includes(node.tagName)
-          ? elements(node)
-          : [node],
-      )
-      .filter((node) => node.tagName === "tr")
-      .map((row) =>
-        elements(row)
-          .filter((cell) => cell.tagName === "th" || cell.tagName === "td")
-          .map((cell) => ({
-            text: textContent(cell),
-            ...(cell.tagName === "th" && { heading: true as const }),
-            colSpan: span(cell, "colspan", 1000),
-            rowSpan: span(cell, "rowspan", 65534),
-          })),
-      );
-    const caption = sections.find((node) => node.tagName === "caption");
-    const siblings = table.parentNode ? elements(table.parentNode) : [];
-    const footer = siblings[siblings.indexOf(table) + 1];
-    const label = caption
-      ? textContent(caption)
-      : footer?.tagName === "p"
-        ? textContent(footer)
-        : "";
-    const header = sections.find((node) => node.tagName === "thead");
-    return {
-      type: "table",
-      rows,
-      ...(header && {
-        headerRowCount: elements(header).filter((node) => node.tagName === "tr")
-          .length,
-      }),
-      ...(label && { caption: label }),
-    };
-  }
-  return null;
+function htmlTable(table: HtmlElement, footer?: HtmlElement): TableOutput {
+  const sections = elements(table);
+  const rows = sections
+    .flatMap((node) =>
+      ["thead", "tbody", "tfoot"].includes(node.tagName)
+        ? elements(node)
+        : [node],
+    )
+    .filter((node) => node.tagName === "tr")
+    .map((row) =>
+      elements(row)
+        .filter((cell) => cell.tagName === "th" || cell.tagName === "td")
+        .map((cell) => ({
+          text: textContent(cell),
+          ...(cell.tagName === "th" && { heading: true as const }),
+          colSpan: span(cell, "colspan", 1000),
+          rowSpan: span(cell, "rowspan", 65534),
+        })),
+    );
+  const caption = sections.find((node) => node.tagName === "caption");
+
+  const label = caption
+    ? textContent(caption)
+    : footer?.tagName === "p"
+      ? textContent(footer)
+      : "";
+  const header = sections.find((node) => node.tagName === "thead");
+  return {
+    type: "table",
+    rows,
+    ...(header && {
+      headerRowCount: elements(header).filter((node) => node.tagName === "tr")
+        .length,
+    }),
+    ...(label && { caption: label }),
+  };
 }
-function displayBundle(data: Record<string, unknown>): DisplayOutput {
+
+// Unknown wrappers are transparent. No kernel event handlers, CSS or
+// resource loads enter the page. Spark UI links require an explicit click.
+const hiddenTags = new Set([
+  "script", "style", "template", "iframe", "object", "svg", "math", "noscript", "title",
+]);
+const staticTags = new Set([
+  "div", "p", "span", "b", "strong", "em", "i", "s", "u", "mark", "small",
+  "sub", "sup", "del", "kbd", "code", "pre", "blockquote", "br", "hr",
+  "ul", "ol", "li", "dl", "dt", "dd", "h1", "h2", "h3", "h4", "h5", "h6",
+  "details", "summary", "progress", "a",
+]);
+
+function sparkLink(node: HtmlElement) {
+  const raw = node.attrs.find(attr => attr.name === "href")?.value;
+  if (!raw || !/^https?:\/\//i.test(raw) || !URL.canParse(raw)) return;
+  const url = new URL(raw);
+  if (!url.username && !url.password) return url.href;
+}
+
+function htmlOutputs(html: string): DisplayOutput[] {
+  const outputs: DisplayOutput[] = [];
+  let nodes: NotebookHtmlNode[] = [];
+  let text = "";
+  let hasProgress = false;
+  function flush() {
+    if (text.trim() || hasProgress)
+      outputs.push({ type: "html", nodes, text: text.trim() });
+    nodes = [];
+    text = "";
+    hasProgress = false;
+  }
+  function visit(parent: HtmlParent, target: NotebookHtmlNode[], depth: number) {
+    for (let i = 0; i < parent.childNodes.length; i++) {
+      const node = parent.childNodes[i];
+      if ("value" in node) {
+        target.push(node.value);
+        text += node.value;
+        continue;
+      }
+      if (!("tagName" in node) || hiddenTags.has(node.tagName)) continue;
+      const tag = node.tagName;
+      if (tag === "table") {
+        flush();
+        // Pandas puts its dimensions in the paragraph following the table.
+        let j = i + 1;
+        while (j < parent.childNodes.length) {
+          const sibling = parent.childNodes[j];
+          if (!("value" in sibling) || sibling.value.trim()) break;
+          j++;
+        }
+        const next = parent.childNodes[j];
+        const footer = next && "tagName" in next && next.tagName === "p" &&
+          /^\d+ rows?\s*[×x]\s*\d+ columns?$/i.test(textContent(next))
+          ? next : undefined;
+        if (footer) i = j;
+        outputs.push(htmlTable(node, footer));
+        target = nodes;
+        continue;
+      }
+      if (depth >= 64) {
+        const value = textContent(node);
+        target.push(value);
+        text += value;
+        continue;
+      }
+      const children: NotebookHtmlNode[] = [];
+      const before = nodes;
+      if (staticTags.has(tag)) {
+        const part: Exclude<NotebookHtmlNode, string> = { tag, children };
+        if (tag === "a") {
+          part.href = sparkLink(node);
+        } else if (tag === "progress") {
+          hasProgress = true;
+          for (const { name, value } of node.attrs) {
+            if ((name === "value" || name === "max") && Number.isFinite(Number(value)))
+              part[name] = Number(value);
+          }
+          if (part.value !== undefined) text += part.value + "/" + (part.max ?? 1);
+        } else if (tag === "details") {
+          part.open = node.attrs.some(attr => attr.name === "open");
+        }
+        target.push(part);
+        visit(node, children, depth + 1);
+        if (["div", "p", "br", "pre", "li", "summary", "progress"].includes(tag))
+          text += "\n";
+      } else visit(node, target, depth + 1);
+      if (before !== nodes) target = nodes;
+    }
+  }
+  visit(parseFragment(html), nodes, 0);
+  flush();
+  return outputs;
+}
+
+function displayBundle(data: Record<string, unknown>): DisplayOutput | DisplayOutput[] {
   const plotly = plotlyFigureSchema.safeParse(
     data["application/vnd.plotly.v1+json"],
   );
@@ -136,8 +242,8 @@ function displayBundle(data: Record<string, unknown>): DisplayOutput {
   if (resource) return resource;
   const html = multiline(data["text/html"]);
   if (html) {
-    const table = pandasTable(html);
-    if (table) return table;
+    const items = htmlOutputs(html);
+    if (items.length) return items;
   }
   const markdown = multiline(data["text/markdown"]);
   if (markdown) return { type: "markdown", text: markdown };
@@ -151,7 +257,7 @@ function displayBundle(data: Record<string, unknown>): DisplayOutput {
   return { type: "text", text: "Формат вывода не поддерживается." };
 }
 export function normalizeOutputs(outputs: readonly unknown[]): DisplayOutput[] {
-  return outputs.flatMap((out): DisplayOutput[] => {
+  return outputs.flatMap((out): DisplayOutput | DisplayOutput[] => {
     if (!record(out)) return [];
     if (out.output_type === "stream")
       return [
@@ -181,7 +287,7 @@ export function normalizeOutputs(outputs: readonly unknown[]): DisplayOutput[] {
         out.output_type === "display_data") &&
       record(out.data)
     )
-      return [displayBundle(out.data)];
+      return displayBundle(out.data);
     return [];
   });
 }

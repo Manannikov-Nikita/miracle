@@ -371,6 +371,7 @@ describe("project file tree", () => {
   });
 
   it("sorts files and folders together, preserving expansion and the saved direction", async () => {
+    localStorage.setItem("miracle.showModifiedTime", "true");
     const entries = rootTree.entries.map((entry, i) => ({
       ...entry, updatedAt: ["2026-01-02", "2026-01-03", "2026-01-01"][i],
     }));

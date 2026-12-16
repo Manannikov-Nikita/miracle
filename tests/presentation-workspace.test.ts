@@ -306,6 +306,51 @@ describe("presentation workspace routing", () => {
   const pointerClick = (target: HTMLElement) =>
     target.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
 
+  it.each(["board", "presentation"] as const)(
+    "groups blocks, resizes in one undo step and ungroups in %s",
+    async kind => {
+      const isSlide = kind === "presentation";
+      const target = isSlide ? deck : board;
+      const first = target.document.nodes[0];
+      target.document.nodes.push({
+        ...note("peer", first.slideId), position: { x: 600, y: 0 },
+      });
+      await act(async () => root.render(null));
+      await render(kind);
+      const current = () => isSlide ? flow.deck : flow.board;
+      const panel = host.querySelector<HTMLElement>(isSlide
+        ? ".presentation-workspace"
+        : ".board-workspace:not(.presentation-workspace)")!;
+      const select = (...ids: string[]) => act(async () =>
+        current().onNodesChange!(ids.map(id => ({ type: "select", id, selected: true }))));
+      await select(first.id, "peer");
+      await act(async () => panel.querySelector<HTMLButtonElement>('[aria-label="Сгруппировать"]')!.click());
+      await act(async () => project.prepare());
+      expect(target.document.nodes[0].groupId).toBeTruthy();
+      expect(target.document.nodes.at(-1)?.groupId).toBe(target.document.nodes[0].groupId);
+      await act(async () => current().onNodesChange!([{ type: "select", id: "peer", selected: false }]));
+      expect(current().nodes!.some(node => node.selected)).toBe(false);
+      await select(first.id);
+      expect(current().nodes!.filter(node => node.selected)).toHaveLength(2);
+      const grip = panel.querySelector<HTMLElement>('[aria-label="Изменить размер выделения справа снизу"]')!;
+      grip.setPointerCapture = vi.fn();
+      await act(async () => pointer(grip, "pointerdown", 1000, 200));
+      await act(async () => pointer(grip, "pointermove", 500, 100));
+      expect(current().nodes![0].width).toBe(200);
+      await act(async () => pointer(grip, "pointerup", 500, 100));
+      expect(current().nodes![1].position.x).toBe(300);
+      expect(current().nodes![1].height).toBe(100);
+      await act(async () => applyHistory(panel));
+      expect(current().nodes![0].width).toBe(400);
+      expect(current().nodes![1].position.x).toBe(600);
+      await act(async () => panel.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "П", code: "KeyG", metaKey: true, shiftKey: true, bubbles: true,
+      })));
+      await act(async () => project.prepare());
+      expect(target.document.nodes.some(node => node.groupId)).toBe(false);
+    },
+  );
+
   it.each([
     {
       label: "Добавить текст",

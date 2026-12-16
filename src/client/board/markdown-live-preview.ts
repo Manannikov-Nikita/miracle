@@ -111,6 +111,7 @@ export function planMarkdownPreview(
   allowResults = false,
   allowObjectLinks = false,
   wikiLinks: readonly MarkdownWikiLink[] = [],
+  selections?: readonly { from: number; to: number }[],
 ): PreviewPart[] {
   const doc = Text.of(source.split("\n"));
   const parts: PreviewPart[] = [];
@@ -160,6 +161,16 @@ export function planMarkdownPreview(
     for (let n = first; n <= last; n++) if (active.has(n)) return true;
     return false;
   };
+  // Punctuation belongs to the whole inline span. Both ends have to be
+  // reachable with the arrow keys, even when the preview hides the delimiters.
+  const activeInline = (node: { from: number; to: number }) =>
+    selections
+      ? selections.some(({ from, to }) =>
+          from === to
+            ? from >= node.from && from <= node.to
+            : from < node.to && to > node.from,
+        )
+      : activeNode(node);
   const line = (position: number, className: string) =>
     parts.push({
       kind: "line",
@@ -241,10 +252,9 @@ export function planMarkdownPreview(
       if (node.parent?.name.startsWith("Setext"))
         line(node.from, "md-preview-hidden-line");
     } else if (
-      !isActive &&
       ["StrongEmphasis", "Emphasis", "InlineCode", "Strikethrough"].includes(
         name,
-      )
+      ) && !activeInline(node)
     ) {
       const className = {
         StrongEmphasis: "md-preview-strong",
@@ -254,8 +264,8 @@ export function planMarkdownPreview(
       }[name];
       parts.push({ kind: "mark", from: node.from, to: node.to, className });
     } else if (
-      !isActive &&
-      ["EmphasisMark", "CodeMark", "StrikethroughMark"].includes(name)
+      ["EmphasisMark", "CodeMark", "StrikethroughMark"].includes(name) &&
+      !activeInline(node.parent ?? node)
     ) {
       hide(node.from, node.to);
     } else if (!isActive && name === "ListMark") {
@@ -282,7 +292,7 @@ export function planMarkdownPreview(
     } else if (!isActive && name === "HorizontalRule") {
       parts.push({ kind: "rule", from: node.from, to: node.to });
       return;
-    } else if (!isActive && name === "URL") {
+    } else if (name === "URL" && !activeInline(node)) {
       const raw = source.slice(node.from, node.to);
       parts.push({
         kind: "link",
@@ -295,9 +305,9 @@ export function planMarkdownPreview(
       });
       return;
     } else if (
-      !isActive &&
-      (name === "Link" || name === "Autolink" || name === "Image")
+      name === "Link" || name === "Autolink" || name === "Image"
     ) {
+      if (activeInline(node)) return;
       const url = node.getChild("URL");
       const label = node.getChild("LinkLabel");
       const rawURL = url
@@ -386,7 +396,8 @@ export function planMarkdownPreview(
   const inlineLinks = wikiLinks.filter(link => !link.inTable || activeNode(link));
   const result = parts.filter(part => outside(part, math!) && outside(part, inlineLinks));
   for (const range of math) {
-    if (activeNode(range) || !outside({ kind: "math", ...range }, inlineLinks)) continue;
+    if ((range.display ? activeNode(range) : activeInline(range)) ||
+        !outside({ kind: "math", ...range }, inlineLinks)) continue;
     result.push({
       kind: "math",
       ...range,
@@ -396,8 +407,8 @@ export function planMarkdownPreview(
         doc.lineAt(range.to).to === range.to,
     });
   }
-  for (const { from, to, target, labelFrom, labelTo } of inlineLinks) {
-    const active = activeNode({ from, to });
+  for (const { from, to, target, labelFrom, labelTo, inTable } of inlineLinks) {
+    const active = inTable || activeInline({ from, to });
     if (!active) {
       result.push({ kind: "hide", from, to: labelFrom });
       result.push({ kind: "hide", from: labelTo, to });

@@ -157,6 +157,9 @@
 .board-markdown-editor .md-preview-table {
   padding: 7px 0;
   overflow-x: auto;
+  white-space: normal;
+  overflow-wrap: normal;
+  word-break: normal;
 }
 .board-markdown-editor .md-preview-table table {
   width: 100%;
@@ -169,7 +172,14 @@
   padding: 7px 10px;
   text-align: left;
 }
+.board-markdown-editor .md-preview-table td {
+  overflow-wrap: anywhere;
+}
+.board-markdown-editor .md-preview-table :is(th, td):first-child {
+  min-width: 12ch;
+}
 .board-markdown-editor .md-preview-table th {
+  white-space: nowrap;
   font-weight: 650;
   background: var(--board-raised, #303338);
 }

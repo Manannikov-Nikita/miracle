@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { attachSqlDiagnostics } from "../src/client/sql-diagnostics-controller";
+import type { SchemaTable } from "../src/shared/types";
 
 function fixture(sql = "SELECT city, sum(amount) FROM sales") {
   const makeModel = (value: string) => ({
@@ -34,8 +35,10 @@ function fixture(sql = "SELECT city, sum(amount) FROM sales") {
     MarkerSeverity: { Error: 8, Warning: 4 },
   };
   let engine: "trino" | "clickhouse" = "trino";
+  let tables: SchemaTable[] | undefined;
   const controller = attachSqlDiagnostics(editor as any, api as any, () => ({
     engine,
+    tables,
   }));
   return {
     controller,
@@ -57,6 +60,10 @@ function fixture(sql = "SELECT city, sum(amount) FROM sales") {
       engine = value;
       controller.refresh();
     },
+    publishTables(value: SchemaTable[]) {
+      tables = value;
+      controller.metadataChanged();
+    },
     disposeEditor() {
       listeners.get("dispose")?.();
     },
@@ -65,6 +72,27 @@ function fixture(sql = "SELECT city, sum(amount) FROM sales") {
 afterEach(() => vi.useRealTimers());
 
 describe("SQL diagnostics Monaco lifecycle", () => {
+  it("adds and clears stale column markers while background metadata pages arrive", () => {
+    vi.useFakeTimers();
+    const f = fixture("SELECT price FROM sales");
+    const sales = { name: "sales", schema: "demo" };
+    vi.advanceTimersByTime(350);
+    expect(f.markers).not.toHaveBeenCalled();
+    const initial = [{ name: "id", type: "Int32" }];
+    f.publishTables([{ ...sales, columns: initial }]);
+    vi.advanceTimersByTime(250);
+    f.publishTables([{ ...sales, columns: initial }]);
+    vi.advanceTimersByTime(100);
+    expect(f.markers.mock.lastCall![2]).toEqual([
+      expect.objectContaining({ startColumn: 8, endColumn: 13, severity: 8 }),
+    ]);
+    f.publishTables([{ ...sales, columns: [...initial, { name: "price", type: "Int32" }] }]);
+    expect(f.markers).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(350);
+    expect(f.markers.mock.lastCall![2]).toEqual([]);
+    f.controller.dispose();
+  });
+
   it("debounces typing and publishes only the current text with precise markers", () => {
     vi.useFakeTimers();
     const f = fixture();

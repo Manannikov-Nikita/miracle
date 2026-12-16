@@ -2,6 +2,7 @@
 import { act, createElement, useState, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { saveModifiedTime } from "../src/client/components/ProjectFileSort";
 import ProjectFileTree from "../src/client/components/ProjectFileTree";
 import { applyJupyterDirectoryRename, JupyterDirectory, type JupyterDirectoryCache } from "../src/client/jupyter/JupyterDirectory";
 import { JupyterNotebookRenameDialog } from "../src/client/jupyter/JupyterNotebookRenameDialog";
@@ -534,6 +535,9 @@ it("shows the Jupyter root directly in the notebook folder and opens nested file
   expect(container.textContent).not.toContain("Корень Jupyter");
   expect(container.querySelector(`[title="${localNotebook}"]`)).toBeNull();
 
+  expect(container.querySelector(".project-sort, .project-modified")).toBeNull();
+  await act(async () => { saveModifiedTime(true); });
+  expect(container.querySelectorAll("time.project-modified")).toHaveLength(2);
   const remoteOrder = () => Array.from(
     container.querySelectorAll<HTMLButtonElement>("button[data-remote-path]"),
     button => button.dataset.remotePath,
@@ -545,6 +549,8 @@ it("shows the Jupyter root directly in the notebook folder and opens nested file
   expect(remoteOrder()).toEqual(["data", "README.md", "notebooks"]);
   await click(byName);
   expect(remoteOrder()).toEqual(["data", "notebooks", "README.md"]);
+  await act(async () => { saveModifiedTime(false); });
+  expect(container.querySelector(".project-sort, .project-modified")).toBeNull();
   expect(listed).toEqual([""]);
 
   const actions = container.querySelector('button[aria-label="Действия Jupyter"]')!;

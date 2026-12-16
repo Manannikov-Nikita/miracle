@@ -5,6 +5,8 @@ import {
 } from "../src/client/board/agent-work";
 import type { AgentEntityWork } from "../src/shared/agent-work";
 import type { Board, BoardNode } from "../src/shared/types";
+import { resizeGroup, groupDragChanges } from "../src/client/board/board-groups";
+import { boardDocumentSchema } from "../src/shared/board-schema";
 import {
   createBoardFragment,
   pasteBoardFragment,
@@ -133,11 +135,12 @@ describe("presentation canvas documents", () => {
   });
   it("copies a slide fragment through the clipboard with fresh identities and bounded placement", () => {
     const source = deck();
+    source.document.nodes[0].groupId = source.document.nodes[1].groupId = "pair";
     const snapshot = structuredClone(source);
     const copied = createBoardFragment(
       source,
       "project",
-      new Set(["a", "b"]),
+      new Set(["a"]),
       "slide-a",
     )!;
     const values = new Map<string, string>();
@@ -157,6 +160,9 @@ describe("presentation canvas documents", () => {
       pasted.ids.has(node.id),
     );
     expect(nodes.map((node) => node.slideId)).toEqual(["slide-b", "slide-b"]);
+    expect(nodes[0].groupId).toBeTruthy();
+    expect(nodes[0].groupId).toBe(nodes[1].groupId);
+    expect(nodes[0].groupId).not.toBe("pair");
     expect(
       nodes.every(
         (node) =>
@@ -176,8 +182,12 @@ describe("presentation canvas documents", () => {
 
   it("duplicates slide metadata and its free and attached arrows at the original coordinates", () => {
     const source = deck().document;
+    source.nodes[0].groupId = source.nodes[1].groupId = "pair";
     const result = duplicatePresentationSlide(source, "slide-a");
     const copy = presentationSlideContent(result.document, result.slide.id);
+    expect(copy.nodes[0].groupId).toBeTruthy();
+    expect(copy.nodes[0].groupId).toBe(copy.nodes[1].groupId);
+    expect(copy.nodes[0].groupId).not.toBe("pair");
     expect(result.document.slides?.map((slide) => slide.id)).toEqual([
       "slide-a",
       result.slide.id,
@@ -191,6 +201,43 @@ describe("presentation canvas documents", () => {
       { source: copy.nodes[0].id, target: copy.nodes[1].id },
       { sourcePoint: { x: 10, y: 10 }, targetPoint: { x: 20, y: 20 } },
     ]);
+  });
+
+  it("scales typography, rotated shapes and internal arrow offsets about a common corner", () => {
+    const source = deck().document;
+    source.nodes[0].data = {
+      kind: "text", title: "Text", text: "hello",
+      textStyle: { fontSize: 40, padding: 10 },
+      textRuns: [{ start: 0, end: 3, fontSize: 24 }],
+    };
+    source.nodes[1].data = {
+      kind: "shape", title: "Ellipse",
+      shape: { type: "ellipse", rotation: 40, strokeWidth: 4 },
+    };
+    source.edges[0].bend = { x: 50, y: -40 };
+    source.edges[0].labelOffset = { x: 20, y: 30 };
+    const next = resizeGroup(source, new Set(["a", "b"]), { x: 0, y: 50 }, .5);
+    expect(boardDocumentSchema.safeParse(next).success).toBe(true);
+    expect(next.nodes[0].data).toMatchObject({
+      textStyle: { fontSize: 20, padding: 5 }, textRuns: [{ fontSize: 12 }],
+    });
+    expect(next.nodes[1]).toMatchObject({
+      position: { x: 1500, y: 50 }, width: 200, height: 100,
+      data: { shape: { rotation: 40, strokeWidth: 2 } },
+    });
+    expect(next.edges[0]).toMatchObject({
+      bend: { x: 25, y: -20 }, labelOffset: { x: 10, y: 15 },
+    });
+    expect(next.edges[1]).toBe(source.edges[1]);
+    expect(next.nodes[2]).toBe(source.nodes[2]);
+  });
+
+  it("does not split a group on drag while a member is claimed", () => {
+    const source = deck().document;
+    source.nodes[0].groupId = source.nodes[1].groupId = "pair";
+    expect(groupDragChanges(source.nodes, [
+      { type: "position", id: "a", position: { x: 40, y: 30 }, dragging: true },
+    ], id => id !== "b")).toEqual([]);
   });
 
   it("removes exactly one slide and prevents deleting the final slide", () => {

@@ -139,7 +139,8 @@ it("runs two canonical cwd projects independently and reuses symlink aliases wit
   expect(second.code, second.out).toBe(0);
   const b = JSON.parse((await f.run(f.projectB, ["status", "--json"])).out);
   expect(b.port).not.toBe(a.port);
-  const projects = [a, b].map(({ projectRoot, dataDir, url, port }) => ({
+  const projects = [a, b].map(({ id, projectRoot, dataDir, url, port }) => ({
+    id,
     projectRoot,
     dataDir,
     url,
@@ -149,7 +150,7 @@ it("runs two canonical cwd projects independently and reuses symlink aliases wit
   expect(listing.code, listing.out).toBe(0);
   expect(JSON.parse(listing.out)).toEqual(projects);
   expect((await f.run(f.root, ["ls"])).out).toBe(
-    `${a.url}  ${f.projectA}\n${b.url}  ${f.projectB}\n`,
+    `${a.id}  ${a.url}  ${f.projectA}\n${b.id}  ${b.url}  ${f.projectB}\n`,
   );
   expect(
     JSON.parse(
@@ -167,7 +168,19 @@ it("runs two canonical cwd projects independently and reuses symlink aliases wit
   for (const state of states)
     expect(statSync(join(f.install, "run", state)).mode & 0o777).toBe(0o600);
   expect(readdirSync(join(f.install, "logs"))).toHaveLength(2);
-  await f.run(f.projectA, ["stop"]);
+  expect(a.id).toMatch(/^[a-f0-9]{32}$/);
+  expect(
+    (await f.run(f.root, ["stop", "--id", a.id, "--project-dir", f.projectB]))
+      .code,
+  ).not.toBe(0);
+  expect(
+    (
+      await f.run(f.root, ["stop", "--id", a.id.slice(0, 10)], {
+        PORT: "invalid",
+      })
+    ).code,
+  ).toBe(0);
+  expect((await f.run(f.root, ["stop", a.id])).code).not.toBe(0);
   expect(JSON.parse((await f.run(f.root, ["list", "--json"])).out)).toEqual([
     projects[1],
   ]);
@@ -202,6 +215,15 @@ it("treats data-dir only as storage and rejects another project claiming the sam
   expect((await f.run(f.projectA, ["start", "--data-dir", alias])).code).toBe(
     0,
   );
+  const moved = join(f.root, "moved");
+  const { renameSync } = await import("node:fs");
+  renameSync(f.projectA, moved);
+  try {
+    expect((await f.run(f.root, ["stop", status.id])).code).toBe(0);
+    expect(existsSync(f.projectA)).toBe(false);
+  } finally {
+    renameSync(moved, f.projectA);
+  }
 }, 30000);
 it("backs up and restores only the selected stopped project", async () => {
   const f = fixture();

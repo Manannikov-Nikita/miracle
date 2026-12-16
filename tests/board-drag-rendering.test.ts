@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import type { ReactFlowProps } from "@xyflow/react";
 import type { Board } from "../src/shared/types";
 import BoardWorkspace from "../src/client/board/BoardWorkspace";
+import PresentationScene from "../src/client/board/PresentationScene";
 import { WorkspaceCanvasTab } from "../src/client/components/WorkspaceFileTab";
 import {
   ProjectSync,
@@ -260,6 +261,41 @@ it("edits a sticky note on double-click and returns to display mode on blur or E
   expect(document.activeElement).toBe(workspace);
 });
 
+it("renders attached and free arrows in the read-only slide scene", async () => {
+  vi.stubGlobal("DOMMatrixReadOnly", class { m22 = 1; });
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(360);
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(260);
+  const slide = { id: "s", title: "Slide", background: "#ffffff" };
+  await act(async () => root.render(createElement(PresentationScene, {
+    boardId: board.id, slide,
+    document: {
+      schemaVersion: 1, kind: "presentation", slides: [slide],
+      nodes: board.document.nodes.map(node => ({ ...node, slideId: slide.id })),
+      edges: [
+        { id: "attached", slideId: slide.id, source: "moving", target: "stationary" },
+        { id: "free", slideId: slide.id, sourcePoint: { x: 15, y: 30 }, targetPoint: { x: 100, y: 90 } },
+      ],
+    },
+  })));
+  await act(async () => measureNodes.forEach(measure => measure()));
+  expect(host.querySelectorAll(".react-flow__edge-path[marker-end]")).toHaveLength(2);
+});
+
+it("moves all group members even when the drag starts with no selection", async () => {
+  board.document.nodes.forEach(node => { node.groupId = "pair"; });
+  await open(false);
+  const surface = host.querySelector<HTMLElement>(
+    '.react-flow__node[data-id="moving"] .board-node-body',
+  )!;
+  await dragFrom(surface);
+  const [moving, stationary] = probe.flow.nodes!;
+  expect(moving.position.x).toBeGreaterThan(0);
+  expect(stationary.position.x - moving.position.x).toBe(600);
+  expect(moving.selected && stationary.selected).toBe(true);
+  expect(host.querySelectorAll(".board-group-grip")).toHaveLength(4);
+  expect(host.querySelector(".board-resize-handle")).toBeNull();
+});
+
 it("offers targets only during an arrow drag and clears them after drop or Escape", async () => {
   const existing = {
     id: "attached",
@@ -312,6 +348,7 @@ it("offers targets only during an arrow drag and clears them after drop or Escap
     const originalPath = path();
     expect(originalPath).toBeTruthy();
     expect(source.dataset.connectionRole).toBe("source");
+    expect(source.dataset.attached).toBe("true");
     expect(target.dataset.connectionRole).toBeUndefined();
     expect(host.querySelectorAll('[data-connection-role="source"]')).toHaveLength(
       4,

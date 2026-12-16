@@ -569,11 +569,29 @@ function SqlColumn({
   const activeLanguageRef = useRef(activeLanguage);
   activeLanguageRef.current = activeLanguage;
   const validationCatalog = useRef<SqlFunctionCatalog | undefined>(undefined);
-  const validationEngine = useRef(connection?.engine);
-  validationEngine.current = connection?.engine;
+  const getValidationOptions = () => ({
+    engine: connection?.engine,
+    database: active.database ?? connection?.database,
+    catalog: active.catalog ?? connection?.catalog,
+    schema: active.schema ?? connection?.schema,
+    functions: validationCatalog.current,
+    tables: connection ? p.metadata.getTables(connection.id) : undefined,
+    hasLoadedColumns: (table: SchemaTable) =>
+      !!connection && p.metadata.hasLoadedColumns(connection.id, table),
+  });
+  const validationOptions = useRef(getValidationOptions);
+  validationOptions.current = getValidationOptions;
   useEffect(() => {
     sqlDiagnostics.current?.refresh();
-  }, [active.id, connection?.id, connection?.engine]);
+    if (connection)
+      return p.metadata.subscribe(connection.id, () => {
+        sqlDiagnostics.current?.metadataChanged();
+      });
+  }, [
+    active.id, active.database, active.catalog, active.schema, connection?.id,
+    connection?.engine, connection?.database, connection?.catalog, connection?.schema,
+    p.metadata,
+  ]);
 
   contexts.current[column] = () => {
     if (!visible || !active.id || activeFile) return {};
@@ -1023,10 +1041,9 @@ function SqlColumn({
     updateModelLanguage();
     applyActiveSql.current();
     sqlDiagnostics.current?.dispose();
-    sqlDiagnostics.current = attachSqlDiagnostics(editor, monaco, () => ({
-      engine: validationEngine.current,
-      functions: validationCatalog.current,
-    }));
+    sqlDiagnostics.current = attachSqlDiagnostics(editor, monaco, () =>
+      validationOptions.current(),
+    );
     const executeAction = editor.addAction({
       id: "miracle.runSql",
       label: "Выполнить SQL",

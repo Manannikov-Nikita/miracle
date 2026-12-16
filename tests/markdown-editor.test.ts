@@ -179,6 +179,47 @@ describe("shared Markdown editor", () => {
     expect(view().contentDOM.textContent).toContain("$x^2$");
   });
 
+  it("reveals only the inline syntax under the cursor on the same line", async () => {
+    const value = "# a **bold** and *italic* or `code` and $x$";
+    await render({ value });
+    const editor = view();
+    await act(async () => editor.focus());
+    await act(async () => editor.dispatch({ selection: { anchor: value.indexOf("bold") } }));
+    expect(editor.contentDOM.textContent).toContain("# a **bold** and italic or code");
+    expect(container.querySelector(".katex")).not.toBeNull();
+    await act(async () => editor.dispatch({ selection: { anchor: value.indexOf("italic") } }));
+    expect(editor.contentDOM.textContent).toContain("# a bold and *italic* or code");
+    expect(container.querySelector(".md-preview-strong")?.textContent).toBe("bold");
+    await act(async () => editor.dispatch({ selection: {
+      anchor: value.indexOf("bold"), head: value.indexOf("italic") + 2,
+    } }));
+    expect(editor.contentDOM.textContent).toContain("**bold** and *italic* or code");
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("inserts safe line breaks with Shift-Enter inside a GFM table cell", async () => {
+    const value = "| Заголовок | Статус |\n| --- | --- |\n| верхниз | ок |";
+    await render({ value });
+    const editor = view();
+    await act(async () => {
+      container.querySelector("td")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    });
+    expect(editor.state.selection.main.head).toBe(value.indexOf("верх"));
+    await act(async () => editor.dispatch({ selection: { anchor: value.indexOf("низ") } }));
+    await act(async () => {
+      editor.contentDOM.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "Enter", code: "Enter", shiftKey: true, bubbles: true, cancelable: true,
+      }));
+    });
+    expect(editor.state.doc.toString()).toBe(value.replace("верхниз", "верх<br>низ"));
+    await act(async () => editor.contentDOM.blur());
+    expect(container.querySelectorAll("td br")).toHaveLength(1);
+    await render({ value: value.replace("верхниз", "а<BR />б<br/>в `<br>` &lt;br&gt; <br onclick=bad()>") });
+    expect(container.querySelectorAll("td br")).toHaveLength(2);
+    expect(container.querySelector("td code")?.textContent).toBe("<br>");
+    expect(container.querySelector("[onclick]")).toBeNull();
+  });
+
   it("uses the file label and latest save callback without recreating the editor", async () => {
     const first = vi.fn(),
       latest = vi.fn();

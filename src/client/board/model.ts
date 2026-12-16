@@ -26,7 +26,6 @@ import {
   chartSeriesColorKey,
   HISTOGRAM_BIN_LIMIT,
   CHART_POINT_LIMIT,
-  metricAxis,
   supportsChartStacking,
 } from "../../shared/chart-appearance";
 
@@ -297,22 +296,14 @@ function histogramSeries(
 // Count configured metrics once, before splitting rows into groups or hiding
 // series in the legend. Keep the full name for the inspector and axis labels.
 function seriesNames(spec: ChartSpec) {
-  const counts = { left: 0, right: 0 };
-  for (const id of new Set(spec.y)) counts[metricAxis(spec, id)]++;
+  const multipleMetrics = new Set(spec.y).size > 1;
   return (metric: Column, group: string) => {
-    const side = metricAxis(spec, metric.id);
     const name = group ? `${metric.name} · ${group}` : metric.name;
-    if (counts[side] > 1) return { name };
-    if (!spec.series) {
-      const axis = side === "left" ? "Левая ось" : "Правая ось";
-      return { name, caption: counts.left && counts.right ? axis : "" };
-    }
+    // The Y-axis titles use the metric names. Keep them in the legend
+    // whenever the user needs to distinguish metrics, including across axes.
+    if (multipleMetrics) return { name };
     const label = group.trim() ? group : "Без значения";
-    if (counts.left === 1 && counts.right === 1) {
-      const suffix = side === "left" ? "слева" : "справа";
-      return { name, caption: `${label} · ${suffix}` };
-    }
-    return { name, caption: label };
+    return { name, caption: spec.series ? label : "" };
   };
 }
 

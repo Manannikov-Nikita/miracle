@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { createHttpTransport } from "./http-transport.js";
 import { installRoot, resolveDataDir, resolvePort } from "./config.js";
-import { runningInstances } from "./runtime-instances.js";
+import { runningInstances, verifiedStopTarget } from "./runtime-instances.js";
 
 const controlTransport = createHttpTransport();
 
@@ -43,7 +43,7 @@ interface State {
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 type ControlState = "running" | "stopped" | "unknown";
 async function control(
-  state: State,
+  state: Pick<State, "token" | "port">,
   action: "status" | "stop",
 ): Promise<ControlState> {
   try {
@@ -164,6 +164,47 @@ const displayPath = (path: string) =>
     /\p{Cc}/gu,
     (ch) => `\\x${ch.charCodeAt(0).toString(16).padStart(2, "0")}`,
   );
+function registryFile(root: string, dataDir: string) {
+  return join(
+    root,
+    "run",
+    createHash("sha256").update(dataDir).digest("hex") + ".json",
+  );
+}
+
+async function stopInstance(
+  state: Pick<State, "token" | "port" | "dataDir">,
+  stateFile: string,
+) {
+  if ((await control(state, "stop")) !== "running")
+    throw new Error(
+      "Could not authenticate graceful stop. No process was killed.",
+    );
+  let uncertainAttempts = 0;
+  for (let i = 0; i < 200; i++) {
+    const current = await control(state, "status");
+    if (current === "unknown") {
+      uncertainAttempts++;
+      if (uncertainAttempts >= 3)
+        throw new Error(
+          "Cannot verify graceful shutdown. Runtime state retained; no process was killed.",
+        );
+    } else uncertainAttempts = 0;
+    if (current === "stopped" && (await storageStopped(state.dataDir))) {
+      const registered = await readFile(stateFile, "utf8").catch(
+        () => undefined,
+      );
+      if (registered && JSON.parse(registered).token === state.token)
+        await rm(stateFile, { force: true });
+      return console.log("Miracle stopped.");
+    }
+    await pause(100);
+  }
+  throw new Error(
+    "Timed out waiting for graceful shutdown. No process was killed.",
+  );
+}
+
 let startupLock: string | undefined;
 async function main() {
   const args = process.argv.slice(2);
@@ -184,7 +225,7 @@ Project
   start               Start the workspace in the background
   serve               Run the workspace in the foreground
   status [--json]     Show its status and address
-  stop                Stop the workspace
+  stop [--id ID]      Stop this workspace or an instance from miracle list
   backup DIRECTORY    Back up a stopped workspace
   restore DIRECTORY   Restore a backup into fresh project storage
 
@@ -213,14 +254,39 @@ Project options
       return console.log(
         "No running Miracle instances. Run miracle start in a project directory.",
       );
-    for (const { url, projectRoot, dataDir } of instances) {
+    for (const { id, url, projectRoot, dataDir } of instances) {
       const storage =
         dataDir === join(projectRoot, ".miracle")
           ? ""
           : `  (data: ${displayPath(dataDir)})`;
-      console.log(`${url}  ${displayPath(projectRoot)}${storage}`);
+      console.log(
+        `${id ?? "—"}  ${url}  ${displayPath(projectRoot)}${storage}`,
+      );
     }
     return;
+  }
+  if (
+    command === "stop" &&
+    (args.includes("--id") || (args[0] && !args[0].startsWith("-")))
+  ) {
+    const id =
+      args[0] === "--id" && args.length === 2
+        ? args[1]
+        : args.length === 1
+          ? args[0]
+          : "";
+    if (!/^[a-f0-9]{8,32}$/.test(id))
+      throw new Error("Usage: miracle stop --id ID");
+    const root = installRoot();
+    const matches = (await runningInstances(root)).filter((item) =>
+      item.id?.startsWith(id),
+    );
+    if (matches.length !== 1)
+      throw new Error("Unknown or ambiguous instance ID. Run miracle list.");
+    const instance = matches[0];
+    const file = registryFile(root, instance.dataDir);
+    const target = await verifiedStopTarget(file, instance.id!);
+    return stopInstance(target, file);
   }
   if (command === "update") {
     const { updateInstallation } = await import("./update.js");
@@ -273,11 +339,7 @@ Project options
   await assertProjectStorage(root, projectRoot, dataDir);
   const explicitPort = portArgument || process.env.PORT;
   const configuredPort = explicitPort ? resolvePort({ PORT: explicitPort }) : 0;
-  const stateFile = join(
-    root,
-    "run",
-    createHash("sha256").update(dataDir).digest("hex") + ".json",
-  );
+  const stateFile = registryFile(root, dataDir);
   let state: State | undefined;
   try {
     const candidate = JSON.parse(await readFile(stateFile, "utf8")) as State;
@@ -314,6 +376,7 @@ Project options
       projectRoot: state?.projectRoot || projectRoot,
       ...(running
         ? {
+            id: state!.instanceId,
             port: state!.port,
             pid: state!.pid,
             dataDir,
@@ -343,29 +406,7 @@ Project options
       if (state) await rm(stateFile, { force: true });
       return console.log("Miracle is stopped.");
     }
-    if ((await control(state!, "stop")) !== "running")
-      throw new Error(
-        "Could not authenticate graceful stop. No process was killed.",
-      );
-    let uncertainAttempts = 0;
-    for (let i = 0; i < 200; i++) {
-      const current = await control(state!, "status");
-      if (current === "unknown") {
-        uncertainAttempts++;
-        if (uncertainAttempts >= 3)
-          throw new Error(
-            "Cannot verify graceful shutdown. Runtime state retained; no process was killed.",
-          );
-      } else uncertainAttempts = 0;
-      if (current === "stopped" && (await storageStopped(dataDir))) {
-        await rm(stateFile, { force: true });
-        return console.log("Miracle stopped.");
-      }
-      await pause(100);
-    }
-    throw new Error(
-      "Timed out waiting for graceful shutdown. No process was killed.",
-    );
+    return stopInstance(state!, stateFile);
   }
   if (command === "backup" || command === "restore") {
     if (running) throw new Error("Stop Miracle before backup or restore.");

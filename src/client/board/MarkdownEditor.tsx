@@ -219,7 +219,12 @@ class TableWidget extends WidgetType {
     });
     const root = createRoot(dom);
     tableRoots.set(dom, root);
-    const from = this.from;
+    const cellStart = (offset = 0) => {
+      // GFM includes a leading pipe in the cell's source range.
+      if (this.source[offset] === "|") offset++;
+      while (this.source[offset] === " " || this.source[offset] === "\t") offset++;
+      return this.from + offset;
+    };
     root.render(
       <ReactMarkdown
         remarkPlugins={this.wiki ? wikiPlugins : markdownRemarkPlugins}
@@ -240,13 +245,13 @@ class TableWidget extends WidgetType {
           th: ({ node, ...props }) => (
             <th
               {...props}
-              data-md-from={from + (node?.position?.start.offset ?? 0)}
+              data-md-from={cellStart(node?.position?.start.offset)}
             />
           ),
           td: ({ node, ...props }) => (
             <td
               {...props}
-              data-md-from={from + (node?.position?.start.offset ?? 0)}
+              data-md-from={cellStart(node?.position?.start.offset)}
             />
           ),
           a: ({ node: _node, ...props }) =>
@@ -389,6 +394,7 @@ function decorationsFor(
     state.facet(resultEmbeds),
     Boolean(links),
     wiki ? wikiRanges(tree, source) : [],
+    focused && !state.readOnly ? state.selection.ranges : [],
   ).map((part: PreviewPart) => {
     if (part.kind === "line")
       return Decoration.line({ class: part.className }).range(part.from);
@@ -459,6 +465,25 @@ function decorationsFor(
     return Decoration.mark({ class: part.className }).range(part.from, part.to);
   });
   return Decoration.set(ranges, true);
+}
+
+function insertTableBreak(view: EditorView) {
+  const { state } = view;
+  if (state.readOnly) return false;
+  const { tree } = state.field(previewField);
+  for (const { from, to } of state.selection.ranges) {
+    let node = tree.resolveInner(from, 1);
+    if (node.name === "Table" || node.name === "Document")
+      node = tree.resolveInner(from, -1);
+    while (node.parent && node.name !== "TableRow" && node.name !== "TableHeader")
+      node = node.parent;
+    if (node.name !== "TableRow" && node.name !== "TableHeader") return false;
+    if (to > node.to || node.getChildren("TableDelimiter").some(
+      delimiter => delimiter.from < to && delimiter.to > from,
+    )) return false;
+  }
+  view.dispatch(state.replaceSelection("<br>"), { scrollIntoView: true, userEvent: "input" });
+  return true;
 }
 
 const previewField = StateField.define<{
@@ -597,6 +622,7 @@ export default function MarkdownEditor({
         extensions ?? [],
         wikiCompartment.current.of(wikiExtension),
         keymap.of([
+          { key: "Shift-Enter", run: insertTableBreak },
           { mac: "Mod-Backspace", run: deleteLine, preventDefault: true },
           {
             key: "Mod-s",

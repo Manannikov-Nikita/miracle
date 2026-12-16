@@ -1404,6 +1404,28 @@ kbd {
   font-size: 12px;
   margin-top: 3px;
 }
+.result-table th > span,
+.result-table th > small {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.result-table th:has(.result-column-format) {
+  padding-right: 32px;
+}
+.result-table .result-column-format {
+  position: absolute;
+  top: 50%;
+  right: 7px;
+  transform: translateY(-50%);
+  width: 22px;
+  height: 22px;
+  color: var(--text-quiet);
+}
+.result-table.is-compact td {
+  height: 24px;
+  padding-block: 3px;
+}
 .result-table td {
   height: 30px;
   padding: 6px 11px;

@@ -27,6 +27,7 @@ async function runTurn(
     command: `CODEX_HOME=${quote(join(cwd, "codex-home"))} FIXTURE_PROVIDER=${provider} FIXTURE_MESSAGES=${quote(path)} ${quote(globalThis.process.execPath)} ${quote(resolve("tests/fixtures/agents/context-provider.mjs"))}`,
     cwd,
     prompt: "Inspect context",
+    ...("compact" in fixture ? { compact: true, resumeSessionId } : {}),
     ...(resumedClaudeContext ? { resumeSessionId, resumedClaudeContext } : {}),
     mcp: { url: "http://127.0.0.1/mcp", token: "fixture-token" },
     onEvent: (event) => events.push(event),
@@ -71,6 +72,13 @@ const claudeMessage = (
 });
 
 describe("provider context telemetry", () => {
+  it.each(["claude", "codex"] as const)("executes native /compact in a resumed %s session", async provider => {
+    const events = await runTurn(provider, {
+      compact: true,
+      messages: [{ type: "system", subtype: "compact_boundary" }],
+    });
+    expect(events.filter(event => event.type === "context-compacted")).toHaveLength(1);
+  });
   it("forwards compaction only from the active root turn across Codex protocol versions", async () => {
     const params = {
       threadId: "root-session",

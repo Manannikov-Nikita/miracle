@@ -1,4 +1,4 @@
-import { fileRowLabel, ModifiedTime, ProjectSortContext, ProjectSortHeader, sortEntries, useProjectSort } from "./ProjectFileSort";
+import { fileRowLabel, ModifiedTime, ProjectSortContext, ProjectSortHeader, sortEntries, useModifiedTime, useProjectSort } from "./ProjectFileSort";
 import {
   useCallback,
   useEffect,
@@ -184,6 +184,7 @@ export default function ProjectFileTree({
   actionsTarget?: HTMLElement | null;
 }) {
   const sorting = useProjectSort();
+  const showModified = useModifiedTime();
   const workLocks = useAgentWorkLocks();
   const treeRef = useRef<HTMLDivElement>(null);
   const menuTrigger = useRef<HTMLElement | null>(null);
@@ -1746,7 +1747,7 @@ export default function ProjectFileTree({
           type="button"
           role="treeitem"
           aria-level={level}
-          {...(!fullPath && fileRowLabel(name, entry.updatedAt))}
+          {...(showModified && !fullPath && fileRowLabel(name, entry.updatedAt))}
           aria-expanded={folder ? false : undefined}
           {...(folder ? dropTarget(path) : {})}
           {...rowProps(path)}
@@ -1828,7 +1829,7 @@ export default function ProjectFileTree({
               <span className="project-file-origin">Проект</span>
             )}
           <AgentWorkIndicator compact work={work} />
-          {!fullPath && <ModifiedTime value={entry.updatedAt} />}
+          {showModified && !fullPath && <ModifiedTime value={entry.updatedAt} />}
           {opening === path && (
             <span className="project-file-loading" aria-hidden="true">
               …
@@ -1847,7 +1848,7 @@ export default function ProjectFileTree({
       (jupyterMount || (!!notebookFolder && within(path, notebookFolder)));
     const showLocal = !connectedNotebookBranch || sharedNotebookFolder;
     const raw = state?.tree?.entries;
-    const entries = raw && sortEntries(raw, sorting.sort, item => item.updatedAt);
+    const entries = showModified && raw ? sortEntries(raw, sorting.sort, item => item.updatedAt) : raw;
     const localEntries = connectedNotebookBranch
       ? entries?.filter((entry) =>
           sharedNotebookFolder
@@ -1902,7 +1903,7 @@ export default function ProjectFileTree({
                   type="button"
                   role="treeitem"
                   aria-level={level}
-                  {...fileRowLabel(entry.name, entry.updatedAt)}
+                  {...(showModified && fileRowLabel(entry.name, entry.updatedAt))}
                   aria-expanded={expanded.has(entry.path)}
                   aria-busy={
                     expanded.has(entry.path) &&
@@ -1986,7 +1987,7 @@ export default function ProjectFileTree({
                   {connectedNotebookBranch && (
                     <span className="project-file-origin">Проект</span>
                   )}
-                  <ModifiedTime value={entry.updatedAt} />
+                  {showModified && <ModifiedTime value={entry.updatedAt} />}
                   {expanded.has(entry.path) &&
                     directories[entry.path]?.loading &&
                     !directories[entry.path]?.tree && (
@@ -2033,7 +2034,7 @@ export default function ProjectFileTree({
           !connectedNotebookBranch &&
           !state.tree.entries.length &&
           creatingIn !== path && (
-            <p className="project-tree-note">
+            <p className="project-tree-note project-empty-folder" style={{ paddingLeft: 12 + (level - 1) * 14 + (path ? 18 : 0) }}>
               {path ? "Папка пуста" : "В проекте пока нет файлов"}
             </p>
           )}
@@ -2107,7 +2108,7 @@ export default function ProjectFileTree({
         : actionsTarget === undefined && (
             <div className="project-tree-actions">{actions}</div>
           )}
-      {!search && <ProjectSortHeader {...sorting} />}
+      {showModified && !search && <ProjectSortHeader {...sorting} />}
       {(clipboard || multiple.size > 1) && (
         <div className="project-selection-bar" role="status">
           <span title={clipboard?.entries.map((item) => item.path).join("\n")}>
@@ -2305,7 +2306,7 @@ export default function ProjectFileTree({
               )}
             </>
           ) : (
-            <ProjectSortContext.Provider value={sorting.sort}>
+            <ProjectSortContext.Provider value={showModified ? sorting.sort : undefined}>
               {directory("", 1)}
             </ProjectSortContext.Provider>
           )}

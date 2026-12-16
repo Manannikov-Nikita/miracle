@@ -82,10 +82,15 @@ export function frameMembershipError(nodes: BoardNode[]): string | undefined {
 export function copyFrameNode(
   node: BoardNode,
   ids: ReadonlyMap<string, string>,
+  groupIds: Map<string, string>,
   scale = 1,
 ): BoardNode {
   const copy = structuredClone(node);
   copy.id = ids.get(node.id)!;
+  if (node.groupId) {
+    copy.groupId = groupIds.get(node.groupId) ?? crypto.randomUUID();
+    groupIds.set(node.groupId, copy.groupId);
+  }
   const frame = getBoardFrame(copy.data);
   if (frame) {
     frame.childIds = frame.childIds.map((id) => ids.get(id)!);

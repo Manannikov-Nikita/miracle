@@ -83,6 +83,7 @@ export type ArtifactFlowNode = Node<
   "artifact"
 > & {
   slideId?: string;
+  groupId?: string;
 };
 export { BoardActions };
 const selectZoom = (state: ReactFlowState) => state.transform[2];
@@ -254,6 +255,14 @@ function ArtifactNode({
   const shapeType = data.kind === "shape" ? data.shape?.type : undefined;
   const canConnect = editable && shapeType !== "line";
   const connectionSource = useStore(selectConnectionSource);
+  const attachedSides = useStore((state: ReactFlowState) => {
+    if (!selected || !canConnect) return "";
+    const connections = state.connectionLookup?.get(id);
+    if (!connections) return "";
+    return Array.from(connections.values(), (edge) =>
+      edge.source === id ? edge.sourceHandle ?? "right" : edge.targetHandle ?? "left",
+    ).join(",");
+  });
   const { oppositeNode } = useContext(BoardEndpointDrag);
   let connectionRole: "source" | "target" | undefined;
   if (!presentation && canConnect) {
@@ -512,6 +521,7 @@ function ArtifactNode({
         minHeight={tableNode ? 1 : freeform ? 40 : data.kind === "markdown" ? 140 : 180}
         isVisible={
           selected &&
+          !actions.multipleSelection &&
           editable &&
           rotation === 0 &&
           shapeType !== "line" &&
@@ -525,6 +535,7 @@ function ArtifactNode({
         onResizeEnd={resizeEnd}
       />
       {selected &&
+        !actions.multipleSelection &&
         editable &&
         data.kind === "shape" &&
         actions.shapeTransformStart &&
@@ -603,6 +614,7 @@ function ArtifactNode({
                       : undefined
           }
           data-connection-role={connectionRole}
+          data-attached={attachedSides.includes(value) || undefined}
           isConnectable={canConnect}
           isConnectableStart={presentation || connectionRole === "source"}
           title={

@@ -5,6 +5,7 @@ import {
   normalizeOutputs,
   notebookImageInput,
   notebookSnapshotNodes,
+  staticNotebookOutput,
   validateNotebookImages,
 } from "../shared/notebook-snapshot.js";
 import { problem, type ProjectStore } from "./project-store.js";
@@ -68,7 +69,7 @@ export function pinNotebookOutput(
               type: "image",
               image: storeBoardImage(store, notebookImageInput(item, index)),
             }
-          : item,
+          : staticNotebookOutput(item),
       );
       let nodes;
       const source = `${cell.name} · ячейка ${args.cellIndex + 1}`;

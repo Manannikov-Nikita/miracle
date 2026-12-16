@@ -644,6 +644,11 @@ export function createMetadataStore(
         },
       );
     },
+    hasLoadedColumns(id: string, table: SchemaTable) {
+      return entryFor(id)
+        .scopes.get(metadataSchemaKey(table))
+        ?.loadedColumns.has(table.name) ?? false;
+    },
     getColumnError(id: string, table: SchemaTable) {
       return entryFor(id)
         .scopes.get(metadataSchemaKey(table))

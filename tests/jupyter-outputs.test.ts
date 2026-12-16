@@ -187,6 +187,51 @@ it("offers a disclosure for tall output while preserving its content and drag ha
 });
 
 describe("Jupyter output snapshots", () => {
+  it("renders static Spark HTML in order around native tables and keeps the truncation message", async () => {
+    const items = normalizeOutputs([{
+      output_type: "execute_result",
+      data: {
+        "text/html": [
+          '<div><strong>Stage 2</strong> <progress max="10" value="7"></progress>',
+          '<table border="1"><tr><th>city</th></tr><tr><td>Orel<br>Орёл</td></tr></table>',
+          'only showing top 1 row<br><details open><summary>Plan</summary><pre>Scan</pre></details>',
+          '<a href="http://spark.example:4040/">Spark UI</a></div>',
+        ],
+        "text/plain": "fallback",
+      },
+    }]);
+    const output = renderToStaticMarkup(createElement(OutputList, { items, title }));
+    expect(output).not.toContain("fallback");
+    const doc = new DOMParser().parseFromString(output, "text/html");
+    expect(doc.querySelector("strong")?.textContent).toBe("Stage 2");
+    expect(doc.querySelector("progress")?.value).toBe(7);
+    expect(doc.querySelector("progress")?.max).toBe(10);
+    expect(doc.querySelector("details")?.open).toBe(true);
+    expect(doc.querySelector("a")?.href).toBe("http://spark.example:4040/");
+    expect(doc.querySelector("a")?.rel).toBe("noopener noreferrer");
+    expect(doc.querySelector("td")?.textContent).toBe("Orel\nОрёл");
+    expect(doc.body.textContent).toMatch(/Stage 2.*city.*only showing top 1 row.*PlanScan/s);
+    const nodes = await saveDroppedOutput({ title, items }, { x: 0, y: 0 });
+    expect(nodes.map(node => node.data.kind)).toEqual(["notebook-output", "table", "notebook-output"]);
+    expect(nodes[0].data.outputs?.[0]).toEqual({ type: "text", text: "Stage 2 7/10" });
+  });
+  it("keeps scripts, attributes and external loads out of static HTML results", () => {
+    const items = normalizeOutputs([{
+      output_type: "display_data",
+      data: {
+        "text/html": '<b id="id" onclick="bad()">Hello</b><script>bad()</script><style>body{}</style>' +
+          '<img src="//external"><a href="javascript:bad()">label</a><iframe src="//external"></iframe>' +
+          '<svg><script>bad()</script></svg><input autofocus><div style="background:url(//external)">ok</div>',
+      },
+    }, {
+      output_type: "display_data",
+      data: { "text/html": "<script>bad()</script>", "text/plain": "fallback" },
+    }]);
+    const output = renderToStaticMarkup(createElement(OutputList, { items, title }));
+    expect(output).toContain("<b>Hello</b>label<div>ok</div>");
+    expect(output).toContain("fallback");
+    expect(output).not.toMatch(/external|iframe|bad|onclick|<script|<style|<input|<svg|autofocus/);
+  });
   it("renders a Pandas preview, a sandboxed Plotly figure and a matplotlib PNG in cell order", () => {
     const html = renderToStaticMarkup(
       createElement(NotebookOutputs, { title, outputs }),

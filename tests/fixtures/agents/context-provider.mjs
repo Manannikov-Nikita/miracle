@@ -71,6 +71,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       return;
     }
     if (request.type !== "user") process.exit(10);
+    if (fixture.compact && request.message.content !== "/compact") process.exit(11);
     emit({
       type: "system",
       subtype: "init",
@@ -114,7 +115,17 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         thread: { id: sessionId, path: rolloutPath, cwd: process.cwd() },
       },
     });
+  if (request.method === "thread/compact/start") {
+    if (!fixture.compact || request.params.threadId !== sessionId || request.params.input) process.exit(11);
+    const turn = { id: "compact-turn", status: "inProgress" };
+    emit({ method: "turn/started", params: { threadId: sessionId, turn } });
+    emit({ id: request.id, result: {} });
+    emit({ method: "item/completed", params: { threadId: sessionId, turnId: turn.id, item: { type: "contextCompaction" } } });
+    emit({ method: "turn/completed", params: { threadId: sessionId, turn: { ...turn, status: "completed" } } });
+    return;
+  }
   if (request.method === "turn/start") {
+    if (fixture.compact) process.exit(12);
     if (rolloutPath) {
       mkdirSync(dirname(rolloutPath), { recursive: true });
       const header = {

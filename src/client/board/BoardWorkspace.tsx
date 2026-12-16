@@ -154,6 +154,8 @@ import {
 } from "./alignment";
 import { AlignmentGuides } from "./AlignmentGuides";
 import { AlignmentToolbar } from "./AlignmentToolbar";
+import { GroupResize } from "./GroupResize";
+import { assignGroup, groupDragChanges, groupSelectionIds } from "./board-groups";
 import {
   limitTableResize,
   snapResizedNode,
@@ -340,14 +342,16 @@ function Workspace({
     () => !presentation && !!board && isLargeChartBoard(board.document.nodes),
     [presentation, board?.document.nodes],
   );
+  const [groupPreview, setGroupPreview] = useState<BoardDocument | null>(null);
+  const displayedDocument = groupPreview ?? board?.document;
   const visibleContent = useMemo(
     () =>
-      board
+      displayedDocument
         ? slideId
-          ? presentationSlideContent(board.document, slideId)
-          : board.document
+          ? presentationSlideContent(displayedDocument, slideId)
+          : displayedDocument
         : null,
-    [board?.document, slideId],
+    [displayedDocument, slideId],
   );
   const [previewNodes, setPreviewNodes] = useState<BoardNode[] | null>(null);
   const imageUploadPending = useRef(false);
@@ -512,8 +516,13 @@ function Workspace({
     store.missing,
   ]);
   const selectNodes = (ids: ReadonlySet<string>) => {
-    selectionRef.current = ids;
-    setSelectedIds(ids);
+    const nodes = store.current.current?.document.nodes.filter(
+      node => node.slideId === slideRef.current,
+    ) ?? [];
+    const selection = groupSelectionIds(nodes, ids);
+    selectionRef.current = selection;
+    setSelectedIds(selection);
+    if (selection.size > 1) setInspecting(false);
   };
   const selectEdge = (id: string) => {
     setSelectedEdge(id);
@@ -1107,10 +1116,10 @@ function Workspace({
   }, [cameraId, fitSlide]);
   useEffect(() => {
     const available = new Set(visibleContent?.nodes.map((node) => node.id));
-    const ids = new Set(
+    const ids = groupSelectionIds(visibleContent?.nodes ?? [], new Set(
       [...selectionRef.current].filter((id) => available.has(id)),
-    );
-    if (ids.size !== selectionRef.current.size) {
+    ));
+    if (ids.size !== selectionRef.current.size || [...ids].some(id => !selectionRef.current.has(id))) {
       selectNodes(ids);
       setSelected((primary) =>
         primary && ids.has(primary) ? primary : ([...ids].at(-1) ?? null),
@@ -2260,10 +2269,14 @@ function Workspace({
     );
     if (selectionChanges.length) {
       const ids = new Set(selectionRef.current);
+      const deselected = new Set<string>();
       for (const item of selectionChanges) {
-        if (item.type === "select" && item.selected) ids.add(item.id);
-        else if ("id" in item) ids.delete(item.id);
+        if (item.type === "select" && !item.selected) deselected.add(item.id);
+        else if (item.type === "remove") ids.delete(item.id);
       }
+      for (const id of groupSelectionIds(slideNodes, deselected)) ids.delete(id);
+      for (const item of selectionChanges)
+        if (item.type === "select" && item.selected) ids.add(item.id);
       selectNodes(ids);
       setSelected((primary) =>
         primary && ids.has(primary) ? primary : ([...ids].at(-1) ?? null),
@@ -2278,6 +2291,9 @@ function Workspace({
         "id" in c &&
         store.canEditNode(c.id),
     );
+    if (!meaningful.length) return;
+    if (!resizing.current)
+      meaningful = groupDragChanges(slideNodes, meaningful, store.canEditNode);
     if (!meaningful.length) return;
     const positions = meaningful.flatMap((item) =>
       item.type === "position" && item.dragging !== undefined ? [item] : [],
@@ -2393,9 +2409,10 @@ function Workspace({
         new Set(dragging),
       );
       const ids = new Map([...members].map((id) => [id, crypto.randomUUID()]));
+      const groupIds = new Map<string, string>();
       const copies = current.document.nodes
         .filter((node) => ids.has(node.id))
-        .map((node) => copyFrameNode(node, ids));
+        .map((node) => copyFrameNode(node, ids, groupIds));
       const edges = current.document.edges
         .filter(
           (edge) =>
@@ -2615,6 +2632,34 @@ function Workspace({
       setCopyDragging(false);
     }
     if (completed && resizeChanges) resizing.current = null;
+  };
+  const multipleSelection = selectedIds.size > 1;
+  const selection = multipleSelection
+    ? visibleContent?.nodes.filter(node => selectedIds.has(node.id)) ?? []
+    : [];
+  const canUngroup = selection.some(node => node.groupId);
+  const canGroup = !canUngroup || selection.some(node => node.groupId !== selection[0].groupId);
+  const selectionLocked = !!store.conflict || selection.some(node => !store.canEditNode(node.id));
+  const resizeIds = multipleSelection
+    ? frameSelectionIds(visibleContent?.nodes ?? [], selectedIds)
+    : new Set<string>();
+  const resizeMembers = multipleSelection
+    ? visibleContent?.nodes.filter(node => resizeIds.has(node.id)) ?? []
+    : [];
+  const canResize = editable && !selectionLocked && resizeMembers.length > 1 &&
+    resizeMembers.every(node => store.canEditNode(node.id)) &&
+    !visibleContent?.edges.some(edge => edge.source && edge.target &&
+      resizeIds.has(edge.source) && resizeIds.has(edge.target) && !store.canEditEdge(edge.id));
+  const setGrouped = (group: boolean) => {
+    const current = store.current.current;
+    if (!editable || !current || current.document !== board?.document ||
+        selection.length < 2 || selectionLocked || gesture.current || groupPreview ||
+        !(group ? canGroup : canUngroup)) return;
+    change({
+      ...current.document,
+      nodes: assignGroup(current.document.nodes, selectedIds, group ? crypto.randomUUID() : undefined),
+    });
+    workspaceRef.current?.focus({ preventScroll: true });
   };
   const alignSelection = (action: AlignmentAction) => {
     const current = store.current.current;
@@ -2866,6 +2911,7 @@ function Workspace({
     () => ({
       boardId: board?.id ?? "",
       editable,
+      multipleSelection,
       presentation,
       slideBackground: slide?.background,
       slideGradientEnd: slide?.backgroundGradient?.endColor,
@@ -2907,6 +2953,7 @@ function Workspace({
       board?.id,
       workIndex,
       editable,
+      multipleSelection,
       presentation,
       slide?.background,
       slide?.backgroundGradient?.endColor,
@@ -3186,6 +3233,13 @@ function Workspace({
           return;
         }
         if (target.closest(".board-sql-table")) return;
+        if (multipleSelection && editable && !show && !dialog && !store.loading &&
+            (e.ctrlKey || e.metaKey) && !e.altKey &&
+            (e.code === "KeyG" || /^[gп]$/i.test(e.key))) {
+          e.preventDefault();
+          if (!e.repeat) setGrouped(!e.shiftKey);
+          return;
+        }
         if (
           presentation &&
           slide &&
@@ -3684,6 +3738,12 @@ function Workspace({
                       return;
                     }
                     workspaceRef.current?.focus({ preventScroll: true });
+                    if (selectionRef.current.size > 1 &&
+                        selectionRef.current.has(node.id) &&
+                        visibleContent?.nodes.some(item => item.id === node.id && item.groupId)) {
+                      setInspecting(false);
+                      return;
+                    }
                     if (presentation) {
                       setTableTarget(undefined);
                       setSelected(node.id);
@@ -3786,6 +3846,24 @@ function Workspace({
                   </ViewportPortal>
                 )}
                 {guides.length > 0 && <AlignmentGuides guides={guides} />}
+                {active && canResize && !previewNodes && (
+                  <GroupResize
+                    key={JSON.stringify([...selectedIds])}
+                    source={board.document}
+                    members={resizeMembers}
+                    preview={setGroupPreview}
+                    commit={next => {
+                      if (store.current.current?.document !== board.document ||
+                          gesture.current || conflictRef.current) return;
+                      try {
+                        validateCanvasInsertion(next);
+                        change(next);
+                      } catch (error) {
+                        notify((error as Error).message, "error");
+                      }
+                    }}
+                  />
+                )}
                 <Background
                   variant={BackgroundVariant.Dots}
                   gap={24}
@@ -4021,6 +4099,10 @@ function Workspace({
             <AlignmentToolbar
               count={selectedIds.size}
               onAlign={alignSelection}
+              onGroup={setGrouped}
+              canGroup={canGroup}
+              canUngroup={canUngroup}
+              locked={selectionLocked}
             />
           )}
           {selectedNode && canInspectSelected && inspecting && board && (

@@ -53,6 +53,24 @@
 .notebook-output-list > * {
   min-width: 0;
 }
+.notebook-output-html {
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.notebook-output-html :is(p, h1, h2, h3, h4, h5, h6, ul, ol) {
+  margin-block: 0.4em;
+}
+.notebook-output-html summary {
+  cursor: pointer;
+}
+.notebook-output-html a {
+  color: var(--accent);
+}
+.notebook-output-html progress {
+  max-width: 100%;
+  accent-color: var(--accent);
+}
 .notebook-output-list pre {
   margin: 0;
   white-space: pre-wrap;

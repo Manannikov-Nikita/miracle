@@ -480,3 +480,12 @@
   > .project-folder-row .project-modified {
   display: none;
 }
+
+.project-file-tree .project-empty-folder {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  color: var(--text-quiet);
+  font-size: 12px;
+}

@@ -128,6 +128,7 @@ it("keeps a selected pivot metric when reopening a Markdown chart", async () => 
 });
 
 async function markdownEditor(view: "chart" | "table") {
+  await import("../src/client/board/SnapshotTableGrid");
   vi.stubGlobal("ResizeObserver", class {
     observe() {}
     unobserve() {}
@@ -169,21 +170,25 @@ async function markdownEditor(view: "chart" | "table") {
 it("previews both Markdown result modes and applies their settings in a single change", async () => {
   const { open, onChange, block } = await markdownEditor("table");
   const { dialog, click } = await open();
+  const wraps = (element: HTMLElement) =>
+    getGridApi(element.querySelector<HTMLElement>(".ag-root-wrapper")!)!
+      .getColumn("city")!.getColDef().wrapText;
+  await vi.waitFor(() => expect(dialog.querySelector(".ag-root-wrapper")).not.toBeNull());
   expect(dialog.querySelector('[aria-label="Параметры таблицы"]')).not.toBeNull();
   await click("Вид");
   const wrap = [...dialog.querySelectorAll("label")].find(
     label => label.textContent?.includes("Переносить текст"),
   )!.querySelector("input")!;
   await act(async () => wrap.click());
-  expect(dialog.querySelector(".table-view-wrap")).not.toBeNull();
-  expect(host.querySelector(".table-view-wrap")).toBeNull();
+  expect(wraps(dialog)).toBe(true);
+  expect(wraps(host)).toBeFalsy();
   await click("График");
   expect(dialog.querySelector('[aria-label="Параметры графика"]')).not.toBeNull();
   expect(dialog.querySelector(".bk-chart")).not.toBeNull();
   const axis = () => dialog.querySelector<HTMLInputElement>('[aria-label="Показывать ось X"]')!;
   await act(async () => axis().click());
   await click("Таблица");
-  expect(dialog.querySelector(".table-view-wrap")).not.toBeNull();
+  expect(wraps(dialog)).toBe(true);
   await click("График");
   expect(axis().checked).toBe(false);
   expect(onChange).not.toHaveBeenCalled();

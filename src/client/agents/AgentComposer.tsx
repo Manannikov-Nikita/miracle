@@ -41,7 +41,7 @@ export interface ComposerProps {
   onProfileChange: (id: string) => void;
   draft: string;
   onDraftChange: (value: string) => void;
-  onSend: () => Promise<void>;
+  onSend: (command?: "/compact") => Promise<void>;
   onSettings: () => void;
   onNewChat?: (profileId?: string) => void;
   onOpenHistory?: (chatId?: string) => void;
@@ -162,6 +162,20 @@ export default function AgentComposer({
           : undefined,
     },
     { name: "/profile", label: "Выбрать агента", run: () => setProfilesOpen(true), unavailable: waiting },
+    { name: "/resume", label: "Продолжить чат из истории", run: openHistory, unavailable: onOpenHistory ? undefined : waiting },
+    { name: "/clear", label: "Новый чат с пустым контекстом", run: newChat, unavailable: onNewChat ? undefined : waiting },
+    {
+      name: "/compact",
+      label: "Сжать контекст текущего чата",
+      unavailable: !state.selected || !profile?.trusted
+        ? "Сначала начните чат с агентом"
+        : active || state.busy || state.modelSettingsBusy
+          ? "Дождитесь завершения задачи"
+          : images.length || imagesLoading
+            ? "Сначала уберите изображения"
+            : undefined,
+      run: () => void onSend("/compact"),
+    },
     { name: "/context", label: "Использование контекста", run: () => openContext.current?.() },
     { name: "/settings", label: "Настройки агента", run: onSettings },
     { name: "/sql", label: "SQL-запросы чата", run: () => openActivity.current?.("sql") },
@@ -187,7 +201,7 @@ export default function AgentComposer({
   ]);
   const runCommand = (command: AgentCommand) => {
     if (command.unavailable) return;
-    onDraftChange("");
+    if (command.name !== "/compact") onDraftChange("");
     command.run();
   };
   const canSend =

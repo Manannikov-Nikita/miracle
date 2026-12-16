@@ -360,7 +360,7 @@ function DirectoryBranch(
   const sort = useContext(ProjectSortContext);
   const shown = search
     ? searchLoadedEntries(listingCache, path, normalizeSearchText(search), expanded)
-    : sortEntries(entries ?? [], sort, item => item.last_modified);
+    : sort ? sortEntries(entries ?? [], sort, item => item.last_modified) : entries ?? [];
   const searchStatus = !id ? "disconnected" : status !== "ready" ? status
     : shown.length ? "matches" : "empty";
   useLayoutEffect(() => {
@@ -571,7 +571,7 @@ function DirectoryBranch(
             </p>
           )}
           {status === "ready" && !search && entries && !shown.length && (
-            <p className="jupyter-tree-note">
+            <p className="jupyter-tree-note project-empty-folder" style={{ paddingLeft: 12 + (level - 1) * 14 + 18 }}>
               Пустая папка
             </p>
           )}
@@ -599,7 +599,7 @@ function DirectoryBranch(
                         type="button"
                         title={entry.path}
                         role="treeitem"
-                        {...(!search && fileRowLabel(entry.name, entry.last_modified))}
+                        {...(sort && !search && fileRowLabel(entry.name, entry.last_modified))}
                         data-remote-path={entry.path}
                         tabIndex={integrated ? -1 : undefined}
                         aria-level={level}
@@ -678,7 +678,7 @@ function DirectoryBranch(
                             </>
                           ) : entry.name}
                         </span>
-                        {!search && <ModifiedTime value={entry.last_modified} />}
+                        {sort && !search && <ModifiedTime value={entry.last_modified} />}
                       </button>
                     </ContextMenu.Trigger>
                     <ContextMenu.Portal>

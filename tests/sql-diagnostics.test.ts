@@ -309,3 +309,52 @@ describe("SQL prevalidation", () => {
     expect(validateSql(sql, trino)).toEqual([]);
   });
 });
+
+describe("SQL column diagnostics", () => {
+  const columns = (...names: string[]) =>
+    names.map((name) => ({ name, type: "Int32" }));
+  const tables = [
+    { schema: "demo", name: "sales", columns: columns("id", "amount", "city") },
+    { schema: "demo", name: "customers", columns: columns("id", "country") },
+    { schema: "archive", name: "sales", columns: columns("id", "legacy") },
+    { schema: "demo", name: "pending" },
+  ];
+  const options = { ...ch, tables, database: "demo" };
+  const missing = (sql: string) => issueText(sql, "unknown-column", options);
+  it("checks qualified, quoted and bare references in projection, aggregates, filters and sorting", () => {
+    expect(missing(
+      '-- 😀\nSELECT s."Город", sum(ammount) AS total FROM sales AS s WHERE missed > 1 GROUP BY s.city HAVING total > 2 ORDER BY s.typo DESC',
+    )).toEqual(['"Город"', "ammount", "missed", "typo"]);
+    expect(missing("SELECT abc AS abc FROM sales")).toEqual(["abc"]);
+  });
+  it("resolves joins and validates only unambiguous fully loaded scopes", () => {
+    expect(missing(
+      "SELECT country, s.country, c.amount FROM sales s JOIN customers c ON s.id = c.wrong WHERE typo = 1",
+    )).toEqual(["country", "amount", "wrong", "typo"]);
+    expect(missing(
+      "SELECT missing, s.missing, p.unknown FROM sales s JOIN pending p ON s.id = p.id",
+    )).toEqual(["missing"]);
+    expect(missing("SELECT missing FROM no_metadata")).toEqual([]);
+    expect(missing("SELECT missing FROM numbers(42)")).toEqual([]);
+    expect(validateSql("SELECT missing FROM sales", {
+      ...options, hasLoadedColumns: () => false,
+    })).toEqual([]);
+    expect(validateSql("SELECT missing FROM sales", {
+      ...options, database: "unloaded",
+    })).toEqual([]);
+  });
+  it("understands explicit schema, aliases, derived columns and CTE stars", () => {
+    expect(missing("SELECT legacy, amount FROM archive.sales")).toEqual(["amount"]);
+    expect(missing("WITH q AS (SELECT * FROM sales) SELECT amount, nope FROM q")).toEqual(["nope"]);
+    expect(missing("WITH 2 AS k SELECT amount * k AS total FROM sales ORDER BY total")).toEqual([]);
+    expect(missing("SELECT a.x, a.xx FROM (SELECT id AS x FROM sales) a")).toEqual(["xx"]);
+    expect(missing("SELECT id FROM sales WHERE EXISTS (SELECT id FROM customers WHERE city = 1)")).toEqual([]);
+    expect(missing("SELECT x FROM (SELECT *, 1 AS n FROM pending) a")).toEqual([]);
+    expect(missing("SELECT *, 'abc', s.*, cast(id AS String) FROM sales s")).toEqual([]);
+  });
+  it("respects case-sensitive ClickHouse names but allows folded Trino identifiers", () => {
+    const sql = "SELECT CITY FROM sales";
+    expect(missing(sql)).toEqual(["CITY"]);
+    expect(validateSql(sql, { ...trino, schema: "demo", tables })).toEqual([]);
+  });
+});

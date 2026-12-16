@@ -296,6 +296,7 @@ export type BoardArtifactEdit = Partial<BoardArtifactFields> & {
 export interface BoardNode {
   id: string;
   slideId?: string;
+  groupId?: string;
   type: "artifact";
   position: { x: number; y: number };
   data: BoardNodeData;

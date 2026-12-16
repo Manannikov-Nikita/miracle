@@ -1,4 +1,11 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import {
   flexRender,
@@ -15,6 +22,10 @@ import {
   Table,
 } from "@phosphor-icons/react";
 import type { Cell, ResultSet } from "../../shared/types";
+import type { TableFormat } from "../../shared/tableTypes";
+import { formatTableCell } from "../../shared/tableModel";
+import { isNumericColumn, isDateColumn } from "../../shared/column-types";
+import { ResultTableFormat } from "./ResultTableFormat";
 import { api, getResultRows } from "../api";
 import { describeError } from "../error-message";
 import { ErrorBox, IconButton, Spinner } from "./UI";
@@ -53,6 +64,10 @@ function ResultTable({
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
   const [copyingMarkdown, setCopyingMarkdown] = useState(false);
+  const [numberFormat, setNumberFormat] = useState<TableFormat>("compact");
+  const [overrides, setOverrides] = useState(new Map<string, TableFormat>());
+  const [compact, setCompact] = useState(true);
+  const rowHeight = compact ? 24 : 30;
   const parent = useRef<HTMLDivElement>(null);
   useEffect(() => {
     setOffset(0);
@@ -78,36 +93,55 @@ function ResultTable({
   }, [result.id, result.rowCount, result.byteCount, offset, reload]);
   const columns = useMemo<ColumnDef<Cell[]>[]>(
     () =>
-      result.columns.map((col, index) => ({
-        id: col.id,
-        accessorFn: (r) => r[index],
-        header: () => (
-          <>
-            <span>{col.name}</span>
-            <small>{col.type}</small>
-          </>
-        ),
-        cell: (c) => (
-          <span
-            className={
-              c.getValue() === null
-                ? "null-value"
-                : typeof c.getValue() === "number" ||
-                    /Int|Decimal|Float|Double|Real|Numeric|bigint|integer|double|decimal/i.test(
-                      col.type,
+      result.columns.map((col, index) => {
+        const numeric = isNumericColumn(col);
+        const date = isDateColumn(col);
+        const format =
+          overrides.get(col.id) ?? (numeric ? numberFormat : "auto");
+        return {
+          id: col.id,
+          accessorFn: (r) => r[index],
+          header: () => (
+            <>
+              <span title={col.name}>{col.name}</span>
+              <small title={col.type}>{col.type}</small>
+              {(numeric || date) && (
+                <ResultTableFormat
+                  target={{ column: col.name, date }}
+                  format={format}
+                  onChange={(value) =>
+                    setOverrides((previous) =>
+                      new Map(previous).set(col.id, value),
                     )
-                  ? "numeric-value"
-                  : ""
-            }
-          >
-            {cellText(c.getValue() as Cell)}
-          </span>
-        ),
-        size: Math.min(270, Math.max(140, col.name.length * 9 + 35)),
-        minSize: 80,
-        maxSize: 800,
-      })),
-    [result.columns],
+                  }
+                />
+              )}
+            </>
+          ),
+          cell: (c) => {
+            const value = c.getValue() as Cell;
+            return (
+              <span
+                className={
+                  value === null
+                    ? "null-value"
+                    : typeof value === "number" || numeric
+                      ? "numeric-value"
+                      : ""
+                }
+              >
+                {format === "auto" || value == null
+                  ? cellText(value)
+                  : formatTableCell(value, col, { format }).text}
+              </span>
+            );
+          },
+          size: Math.min(270, Math.max(140, col.name.length * 9 + 52)),
+          minSize: 80,
+          maxSize: 800,
+        };
+      }),
+    [result.columns, numberFormat, overrides],
   );
   const table = useReactTable({
     data: rows,
@@ -118,9 +152,15 @@ function ResultTable({
   const virtual = useVirtualizer({
     count: rows.length,
     getScrollElement: () => parent.current,
-    estimateSize: () => 30,
+    estimateSize: () => rowHeight,
     overscan: 10,
   });
+  const previousHeight = useRef(rowHeight);
+  useLayoutEffect(() => {
+    if (previousHeight.current === rowHeight) return;
+    previousHeight.current = rowHeight;
+    virtual.measure();
+  }, [rowHeight, virtual]);
   const virtualRows = virtual.getVirtualItems();
   const paddingTop = virtualRows[0]?.start ?? 0;
   const paddingBottom = virtualRows.length
@@ -215,6 +255,23 @@ function ResultTable({
           </IconButton>
         </span>
       )}
+      <ResultTableFormat
+        target={{
+          compact,
+          setCompact,
+          hasNumbers: result.columns.some(isNumericColumn),
+        }}
+        format={numberFormat}
+        onChange={(value) => {
+          setNumberFormat(value);
+          setOverrides((previous) => {
+            const next = new Map(previous);
+            for (const column of result.columns)
+              if (isNumericColumn(column)) next.delete(column.id);
+            return next;
+          });
+        }}
+      />
       <IconButton
         label="Скопировать текущую страницу"
         disabled={!rows.length}
@@ -249,7 +306,7 @@ function ResultTable({
       )}
       <div className="result-table-scroll" ref={parent} aria-busy={busy}>
         <table
-          className="result-table"
+          className={`result-table${compact ? " is-compact" : ""}`}
           style={{ width: table.getTotalSize() + 48 }}
         >
           <thead>

@@ -1,4 +1,9 @@
 import type { Engine } from "../shared/types";
+import {
+  clickhouseExceptionCode,
+  clickhouseQueryDiagnostic,
+  sqlSyntaxDiagnostic,
+} from "../shared/clickhouse-diagnostics";
 
 export type ErrorContext = "connection" | "query" | "general";
 
@@ -37,11 +42,7 @@ export function describeError(
   const text = details || message;
   const jdbc = options.engine === "jdbc" || code.startsWith("JDBC_");
   const result = (title: string, hint: string) => ({ title, hint, details });
-  const syntaxError = () =>
-    result(
-      "Ошибка в синтаксисе SQL.",
-      "Проверьте указанную в подробностях строку и исправьте SQL с учётом диалекта базы данных.",
-    );
+  const syntaxError = () => ({ ...sqlSyntaxDiagnostic, details });
   const memoryError = () =>
     result(
       "Запрос превысил доступный объём памяти.",
@@ -147,15 +148,14 @@ export function describeError(
 
   // Engine headers are authoritative; the SQL excerpt may itself contain words
   // such as ECONNREFUSED or ENOTFOUND as identifiers or string literals.
-  const clickhouseDiagnostic =
-    /(?:^|\r?\n)(?:ClickHouse HTTP \d+:\s*)?Code:\s*(62|241)\.\s*DB::Exception:/i.exec(
-      text,
-    )?.[1];
+  const clickhouseDiagnostic = clickhouseExceptionCode(text);
+  const queryDiagnostic = clickhouseQueryDiagnostic(clickhouseDiagnostic);
+  if (queryDiagnostic) return { ...queryDiagnostic, details };
   const trinoDiagnostic =
     /(?:^|\r?\n)Trino\r?\n(SYNTAX_ERROR|EXCEEDED_(?:LOCAL|GLOBAL)_MEMORY_LIMIT|MEMORY_LIMIT_EXCEEDED)(?:\r?\n|$)/i
       .exec(text)?.[1]
       ?.toUpperCase();
-  if (clickhouseDiagnostic === "62" || trinoDiagnostic === "SYNTAX_ERROR")
+  if (trinoDiagnostic === "SYNTAX_ERROR")
     return syntaxError();
   if (
     clickhouseDiagnostic === "241" ||

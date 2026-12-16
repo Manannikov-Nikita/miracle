@@ -1,6 +1,7 @@
-import { memo, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createElement, memo, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CaretDown, CaretRight, DotsSixVertical } from "@phosphor-icons/react";
 import { boardImageUrl } from "../../shared/board-images";
+import type { NotebookHtmlNode } from "../../shared/notebook-snapshot";
 import {
   endOutputDrag,
   normalizeOutputs,
@@ -19,6 +20,19 @@ export function isLongNotebookOutput(content: HTMLElement) {
   return content.offsetHeight > 240;
 }
 
+function renderHtmlNode(node: NotebookHtmlNode, key: number): ReactNode {
+  if (typeof node === "string") return node;
+  const { tag, children, max, value, open, href } = node;
+  if (tag === "br" || tag === "hr") return createElement(tag, { key });
+  if (tag === "a")
+    return href ? (
+      <a key={key} href={href} target="_blank" rel="noopener noreferrer">
+        {children.map(renderHtmlNode)}
+      </a>
+    ) : children.map(renderHtmlNode);
+  return createElement(tag, { key, max, value, open }, children.map(renderHtmlNode));
+}
+
 export function OutputList({
   items,
   title,
@@ -34,6 +48,12 @@ export function OutputList({
     <div className="notebook-output-list">
       {items.map((item, index) => {
         switch (item.type) {
+          case "html":
+            return (
+              <div key={index} className="notebook-output-html">
+                {item.nodes.map(renderHtmlNode)}
+              </div>
+            );
           case "markdown":
             return (
               <NotebookMarkdown key={index} source={item.text} {...location} />

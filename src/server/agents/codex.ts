@@ -1,3 +1,4 @@
+import { SubagentStarts } from "./subagent-start.js";
 import { compactJobReferences, NativeBackgroundJobs } from "./background-work.js";
 import type { AgentAdapterOptions, AgentProcess } from "./adapter.js";
 import { buildAgentCommand, childAgentEnvironment } from "./command.js";
@@ -75,6 +76,8 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
   let sessionPath: string | undefined;
   let baseInstructionTokens: number | undefined;
   let usesCompactionItems = false;
+  let compactTimer: ReturnType<typeof setTimeout> | undefined;
+  let compacted = false;
   const background = new NativeBackgroundJobs();
   // A yielded PTY reports completion on its originating turn even when a
   // later turn has polled it. Retain the original item and thread identity.
@@ -111,11 +114,16 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
       method: string;
     }
   >();
+  const starts = new SubagentStarts(() => {
+    finish(agentError("Саб-агент не запустился за 60 секунд. Повторите задачу.", "AGENT_SUBAGENT_TIMEOUT"));
+  }, options.canContinue);
   let finish!: (error?: Error) => void;
   const completion = new Promise<{ sessionId?: string }>((resolve, reject) => {
     finish = (error) => {
       if (settled) return;
       settled = true;
+      clearTimeout(compactTimer);
+      starts.close();
       failReady(
         error || agentError("Задача агента завершена", "AGENT_TURN_ENDED"),
       );
@@ -308,6 +316,15 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
         if (previousTurn) return;
       }
     }
+    // Unlike turn/start, thread/compact/start returns no turn ID. It arrives
+    // with turn/started (possibly before the RPC response).
+    if (options.compact && !turnId && startingTurn) {
+      if (method === "turn/started") turnId = params.turn?.id;
+      else if (method === "thread/compacted" || item?.type === "contextCompaction")
+        turnId = params.turnId;
+      else if (method === "error" && !params.willRetry)
+        return finish(agentError(clean(params.error?.message || "Codex не смог сжать контекст")));
+    }
     if (!turnId) {
       if (startingTurn) earlyNotifications.push({ method, params });
       return;
@@ -323,12 +340,12 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
       params.item?.type === "contextCompaction"
     ) {
       usesCompactionItems = true;
-      if (method === "item/completed") emit({ type: "context-compacted" });
+      if (method === "item/completed") confirmCompaction();
       return;
     }
     if (method === "thread/compacted") {
       // Newer versions can broadcast both the item and its deprecated notification.
-      if (!usesCompactionItems) emit({ type: "context-compacted" });
+      if (!usesCompactionItems) confirmCompaction();
       return;
     }
     if (method === "turn/plan/updated") {
@@ -428,6 +445,10 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
         return;
       }
       if (item.type === "collabAgentToolCall") {
+        if (item.tool === "spawnAgent" && typeof item.id === "string") {
+          if (method === "item/started") starts.begin("spawn:" + item.id);
+          else starts.end("spawn:" + item.id);
+        }
         for (const id of Array.isArray(item.receiverThreadIds)
           ? item.receiverThreadIds
           : []) {
@@ -498,7 +519,14 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
         );
     }
   }
+  function confirmCompaction() {
+    if (options.compact && compacted) return;
+    compacted = true;
+    emit({ type: "context-compacted" });
+  }
   function finishOrContinue() {
+    if (options.compact)
+      return finish(compacted ? undefined : agentError("Codex не подтвердил сжатие контекста"));
     deferredCompletion = undefined;
     if (settled || cancelled || options.boardOnly || questions.size || approvals.size || options.canContinue?.() === false)
       return finish();
@@ -562,10 +590,14 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
     startingTurn = false;
     rootEnded = false;
     ready();
+    options.onReady?.();
     for (const notification of earlyNotifications.splice(0))
       handleNotification(notification.method, notification.params);
   }
   function updateSubagent(subagent: AgentSubagent) {
+    const key = "thread:" + subagent.id;
+    if (subagent.status === "pending") starts.begin(key);
+    else starts.end(key);
     subagents.set(subagent.id, subagent);
     emit({ type: "subagent", subagent });
   }
@@ -633,7 +665,11 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
           : undefined;
       if (!sessionId) throw agentError("Codex did not return a thread ID");
       emit({ type: "session", sessionId });
-      await startTurn(options.prompt, options.images);
+      if (options.compact) {
+        startingTurn = true;
+        compactTimer = setTimeout(() => finish(agentError("Истекло время сжатия контекста Codex")), 180_000);
+        await request("thread/compact/start", { threadId: sessionId });
+      } else await startTurn(options.prompt, options.images);
     } catch (error: any) {
       finish(
         error instanceof Error

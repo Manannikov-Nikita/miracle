@@ -439,6 +439,7 @@ export function copyBoardItems(ops: WorkspaceOperations, input: unknown) {
         id: edge.id,
       })),
     ]);
+    const groupIds = new Map<string, string>();
     const nodes = selected.map((node, index) => {
       if (
         getBoardFrame(node.data)?.childIds.some((child) => !newIds.has(child))
@@ -449,7 +450,7 @@ export function copyBoardItems(ops: WorkspaceOperations, input: unknown) {
           "INCOMPLETE_FRAME",
         );
       const { x, y, width, height } = args.items[index];
-      const copy = copyFrameNode(node, newIds);
+      const copy = copyFrameNode(node, newIds, groupIds);
       const { data } = copy;
       if (
         (node.slideId !== undefined) !== (slideId !== undefined) &&
