@@ -365,7 +365,7 @@ describe("board clipboard", () => {
     await open();
     const data = await copied();
     const fallback = clipboard({
-      "text/plain": data.getData("text/plain").replace("\n", "\r\n"),
+      "text/plain": data.getData("text/plain").replaceAll("\n", "\r\n"),
     });
     await open("second");
     await event("paste", fallback);

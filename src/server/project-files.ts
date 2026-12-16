@@ -267,6 +267,14 @@ export function explorerPath(
   path: string,
   kind: boolean | "entry" = false,
 ) {
+  return inspectExplorerEntry(context, path, kind).absolute;
+}
+
+function inspectExplorerEntry(
+  context: FileContext,
+  path: string,
+  kind: boolean | "entry",
+) {
   if (!(kind === true && path === "") && !validRelativePath(path))
     throw problem(
       400,
@@ -327,7 +335,7 @@ export function explorerPath(
           : "Нужен обычный файл проекта",
       "INVALID_FILE_PATH",
     );
-  return absolute;
+  return { absolute, info };
 }
 
 /** Use filesystem identity spelling for claims; missing files need a valid parent. */
@@ -430,8 +438,7 @@ export async function listProjectTree(
       if (!entry.isFile() && !entry.isDirectory()) continue;
       const child = path ? `${path}/${entry.name}` : entry.name;
       try {
-        const target = explorerPath(context, child, entry.isDirectory());
-        const info = lstatSync(target);
+        const { info } = inspectExplorerEntry(context, child, entry.isDirectory());
         result.entries.push({
           path: child,
           name: entry.name,
@@ -452,9 +459,14 @@ export async function listProjectTree(
       !result.entries.some((entry) => entry.path === pinned)) {
       // The mount may be beyond the scan limit, or disappear during enumeration.
       try {
-        const updatedAt = lstatSync(explorerPath(context, pinned, true)).mtime.toISOString();
+        const { info } = inspectExplorerEntry(context, pinned, true);
         if (result.entries.length >= maxEntries) result.entries.pop();
-        result.entries.push({ kind: "directory", name: pinnedName, path: pinned, updatedAt });
+        result.entries.push({
+          kind: "directory",
+          name: pinnedName,
+          path: pinned,
+          updatedAt: info.mtime.toISOString(),
+        });
       } catch {}
     }
     result.entries.sort(
