@@ -498,7 +498,14 @@ describe("standalone text content", () => {
     const toggle = () => act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Отступы по сторонам"]')!.click());
     await input(field("Отступ"), "12");
     await toggle();
-    expect(field("Отступ справа").value).toBe("12");
+    for (const side of ["слева", "справа", "сверху", "снизу"]) {
+      const control = field(`Отступ ${side}`);
+      const label = control.labels![0];
+      expect(control.value).toBe("12");
+      expect(label.title.toLowerCase()).toContain(side);
+      expect(label.textContent?.trim()).toBe("");
+      expect(label.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    }
     await input(field("Отступ слева"), "23");
     await input(field("Отступ сверху"), "17");
     await input(field("Отступ снизу"), "0");

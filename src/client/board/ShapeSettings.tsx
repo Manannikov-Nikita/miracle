@@ -113,10 +113,10 @@ export function NumberField({
   return (
     <label
       className={inlineUnit ? "board-number-with-unit" : undefined}
-      title={inlineUnit ? label : undefined}
+      title={inlineUnit || icon ? label : undefined}
     >
       {icon}
-      {!inlineUnit && label}
+      {!inlineUnit && !icon && label}
       <input
         type="number"
         aria-label={ariaLabel}
@@ -207,13 +207,20 @@ export function SurfacePaddingField({
       {separate && (
         <div className="board-padding-sides" role="group" aria-label="Отступы, пикс.">
           {([
-            ["left", "Слева"], ["right", "Справа"],
-            ["top", "Сверху"], ["bottom", "Снизу"],
-          ] as const).map(([side, name]) => (
+            ["left", "слева", "M4.5 5v6"],
+            ["right", "справа", "M11.5 5v6"],
+            ["top", "сверху", "M5 4.5h6"],
+            ["bottom", "снизу", "M5 11.5h6"],
+          ] as const).map(([side, name, path]) => (
             <NumberField
               key={side}
-              label={name}
-              ariaLabel={`Отступ ${name.toLowerCase()}, пикс.`}
+              label={`Отступ ${name}, пикс.`}
+              icon={
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
+                  <rect x="1.5" y="1.5" width="13" height="13" rx="2" opacity=".65" />
+                  <path d={path} strokeWidth="2.5" strokeLinecap="round" />
+                </svg>
+              }
               min={0}
               max={max}
               value={sides[side]}

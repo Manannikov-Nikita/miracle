@@ -99,14 +99,30 @@
 .board-padding-sides {
   grid-column: 1 / -1;
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px 12px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
 }
 :is(.board-workspace, .md-result-settings) .board-padding-sides label {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  align-items: center;
-  gap: 4px;
+  position: relative;
+  min-width: 0;
   color: var(--board-muted);
   font-size: 12px;
+}
+.board-padding-sides svg {
+  position: absolute;
+  left: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+:is(.board-workspace, .md-result-settings) .board-padding-sides input[type="number"] {
+  width: 100%;
+  box-sizing: border-box;
+  padding-inline: 25px 6px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  appearance: textfield;
+}
+.board-padding-sides input::-webkit-inner-spin-button {
+  appearance: none;
 }
