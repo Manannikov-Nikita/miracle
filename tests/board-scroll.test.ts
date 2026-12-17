@@ -280,6 +280,22 @@ describe("board trackpad scrolling", () => {
     expect(plot().style.padding).toBe("");
   });
 
+  it("keeps table captions aligned with the first column as the surface padding changes", async () => {
+    const inset = () => host.querySelector<HTMLElement>(".board-card-heading")!.style.getPropertyValue("--table-inset-left");
+    await render({ kind: "table", title: "Catalog" });
+    expect(inset()).toBe("0px");
+    await render({ kind: "result", title: "Catalog", tablePadding: 12 });
+    expect(inset()).toBe("12px");
+    await render({
+      kind: "result", title: "", subtitle: "Units", view: "table",
+      tablePadding: { left: 32, right: 12, top: 18, bottom: 6 },
+    });
+    expect(inset()).toBe("32px");
+    expect(host.querySelector<HTMLElement>(".board-node-body")!.style.padding).toBe("18px 12px 6px 32px");
+    await render({ ...chart, tablePadding: 32 });
+    expect(inset()).toBe("");
+  });
+
   it("renders editable captions in the drag handle of chart and table cards, including legacy SQL tables", async () => {
     for (const variant of [
       { kind: "result", view: "chart" },

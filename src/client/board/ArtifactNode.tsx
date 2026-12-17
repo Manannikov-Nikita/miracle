@@ -666,6 +666,7 @@ function ArtifactNode({
             {
               "--card-title-size": `${data.titleFontSize ?? BOARD_CARD_HEADING_SIZES.title}px`,
               "--card-subtitle-size": `${data.subtitleFontSize ?? BOARD_CARD_HEADING_SIZES.subtitle}px`,
+              "--table-inset-left": tableCard ? `${paddingSides(tablePadding).left}px` : undefined,
             } as CSSProperties
           }
         >

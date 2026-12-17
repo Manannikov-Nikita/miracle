@@ -253,6 +253,7 @@
   max-height: var(--board-table-content-height, none);
 }
 .board-artifact[data-board-table-card] {
+  --board-table-cell-inset: 8px;
   --board-artifact-fill: var(--board-bg);
   background-color: var(--board-artifact-fill);
 }
@@ -369,6 +370,9 @@
   background: transparent;
   border: 0;
   overflow: hidden;
+}
+.board-artifact[data-board-table-card] > .board-card-heading {
+  padding-left: calc(var(--table-inset-left) + var(--board-table-cell-inset));
 }
 .board-artifact[data-chart-fill] > .board-card-heading {
   padding-left: max(16px, var(--chart-inset-left));

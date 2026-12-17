@@ -1,4 +1,5 @@
 .board-sql-table {
+  --sql-table-column-inset: var(--board-table-cell-inset, 8px);
   --sql-table-bg: var(--board-bg, var(--bg, #202225));
   --sql-table-raised: var(--board-raised, var(--surface-raised, #303338));
   --sql-table-text: var(--board-text, var(--text, #eeeff0));
@@ -231,7 +232,7 @@
   box-shadow: 0 -1px var(--sql-table-header-bg);
 }
 .board-sql-table .ag-header-cell {
-  padding-inline: 8px;
+  padding-inline: var(--sql-table-column-inset);
   container: table-caption / inline-size;
 }
 .board-table-draggable-grid .ag-header-cell-resize {
@@ -291,7 +292,7 @@
 }
 .sql-table-column-title {
   position: absolute;
-  inset: 0 8px;
+  inset: 0 var(--sql-table-column-inset);
   container: table-title / size;
   display: flex;
   align-items: center;
