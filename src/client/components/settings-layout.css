@@ -1,6 +1,8 @@
 .modal.settings-layout {
   display: grid;
-  grid-template-columns: clamp(110px, 22%, 220px) minmax(0, 1fr);
+  --tabs-width: clamp(110px, 22%, 220px);
+  --save-height: 66px;
+  grid-template-columns: var(--tabs-width) minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
   width: min(1080px, calc(100vw - clamp(24px, 4vw, 56px)));
   height: min(800px, calc(100dvh - clamp(24px, 5dvh, 48px)));
@@ -60,7 +62,7 @@
 @media (max-width: 520px) {
   .modal.settings-layout {
     --modal-padding: 12px;
-    grid-template-columns: 102px minmax(0, 1fr);
+    --tabs-width: 102px;
   }
 
   .settings-tabs {
@@ -71,4 +73,21 @@
     padding-inline: 6px;
     overflow-wrap: anywhere;
   }
+}
+
+/* Keep the submit control inside its form, outside the panel's scroll area. */
+.settings-layout .color-settings-section:has(.settings-save) {
+  margin-bottom: var(--save-height);
+}
+
+.settings-layout .settings-save {
+  position: absolute;
+  inset: auto 0 0 var(--tabs-width);
+  height: var(--save-height);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-inline: var(--modal-padding);
+  border-top: 1px solid var(--border);
+  background: var(--surface);
 }

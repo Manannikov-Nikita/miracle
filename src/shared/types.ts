@@ -1,5 +1,6 @@
 import type { StoredNotebookOutput } from "./notebook-output.js";
 import type { BoardFrame } from "./board-frames.js";
+import type { BoardPadding } from "./board-padding.js";
 import type { BoardImage } from "./board-images.js";
 import type { ChartMarkStyle, ChartMarkRule } from "./chart-mark-style.js";
 import type { ChartDateFormat } from "./chart-date.js";
@@ -194,7 +195,7 @@ export interface ChartSpec {
   surface?: {
     mode: "transparent" | "auto" | "solid";
     color?: string;
-    padding?: number;
+    padding?: BoardPadding;
     radius?: number;
   };
   kpi?: {
@@ -269,10 +270,13 @@ interface BoardArtifactFields {
   subtitle?: string;
   titleFontSize?: number;
   subtitleFontSize?: number;
+  titleColor?: string;
+  subtitleColor?: string;
   visualTable?: VisualTableSpec;
   visualTableEnabled?: boolean;
   /** A vertical resize distributes spare canvas height across data rows. */
   tableFillHeight?: boolean;
+  tablePadding?: BoardPadding;
   slideTable?: SlideTableSpec;
   image?: BoardImage;
   text?: string;

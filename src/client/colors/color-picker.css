@@ -417,3 +417,17 @@
 .miracle-color-confirmation > .danger {
   margin-right: auto;
 }
+
+.miracle-color-name {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  font-size: 13px;
+}
+.miracle-color-hex {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 30px;
+  font-size: 12px;
+}

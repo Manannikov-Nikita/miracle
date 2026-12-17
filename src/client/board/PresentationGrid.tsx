@@ -163,9 +163,9 @@ export function PresentationGridForm({
           {error}
         </span>
       )}
-      <div className="board-dialog-actions">
+      <div className={onCancel ? "board-dialog-actions" : "settings-save"}>
         {onCancel && <button type="button" onClick={onCancel}>Отмена</button>}
-        <button type="submit" className="button primary board-primary" disabled={disabled}>
+        <button type="submit" className={onCancel ? "button primary board-primary" : "button primary"} disabled={disabled}>
           Сохранить
         </button>
       </div>

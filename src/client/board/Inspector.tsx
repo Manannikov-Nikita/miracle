@@ -1,5 +1,5 @@
 import FrameSettings from "./FrameSettings";
-import { Fragment, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { BoardNode, ChartSpec, ResultSet } from "../../shared/types";
 import { ArrowsOut, Code, X } from "@phosphor-icons/react";
 import ExpandedChartEditor from "./ExpandedChartEditor";
@@ -28,13 +28,18 @@ import type { SlideTableSpec, TableSpec } from "../../shared/tableTypes";
 import { createTableSpec, snapshotTableSpec } from "./tableModel";
 import CustomChartDetails from "./CustomChartDetails";
 import MarkdownBlockSettings from "./MarkdownBlockSettings";
-import ShapeSettings, { NumberField } from "./ShapeSettings";
+import ShapeSettings, { NumberField, SurfacePaddingField } from "./ShapeSettings";
+import ColorPicker from "../colors/ColorPicker";
+import { useAppearance } from "../appearance";
+import { chartSurfaceColors } from "./chart-surface";
 import TextBlockSettings from "./TextBlockSettings";
 
 const cardHeadingFields = [
   {
     text: "title",
     size: "titleFontSize",
+    color: "titleColor",
+    colorLabel: "Цвет заголовка",
     label: "Заголовок",
     sizeLabel: "Размер заголовка, пикс.",
     maxLength: 500,
@@ -42,6 +47,8 @@ const cardHeadingFields = [
   {
     text: "subtitle",
     size: "subtitleFontSize",
+    color: "subtitleColor",
+    colorLabel: "Цвет подзаголовка",
     label: "Подзаголовок",
     sizeLabel: "Размер подзаголовка, пикс.",
     maxLength: BOARD_CARD_SUBTITLE_LIMIT,
@@ -87,6 +94,20 @@ export default function Inspector({
   const firstField = useRef<HTMLInputElement>(null);
   const panel = useRef<HTMLElement>(null);
   const showCardHeadings = !presentation && hasBoardCardHeading(node.data);
+  const theme = useAppearance();
+  const surface = node.data.view === "chart" && node.data.chart?.surface;
+  const headingColors = useMemo(() => {
+    if (surface && surface.mode === "solid") {
+      const ink = chartSurfaceColors(surface.color ?? "#ffffff");
+      return { titleColor: ink.text, subtitleColor: ink.muted };
+    }
+    const styles = showCardHeadings && typeof document !== "undefined"
+      ? getComputedStyle(document.documentElement) : undefined;
+    return {
+      titleColor: styles?.getPropertyValue("--text").trim() || "#eeeff0",
+      subtitleColor: styles?.getPropertyValue("--muted").trim() || "#a9adb1",
+    };
+  }, [theme, showCardHeadings, surface]);
   const markdownBlock = !presentation && node.data.kind === "markdown";
   const [editingTitle, setEditingTitle] = useState<string>();
   const showNameField =
@@ -287,8 +308,31 @@ export default function Inspector({
                     changeHeading({ ...node.data, [field.size]: size })
                   }
                 />
+                <ColorPicker
+                  label={field.colorLabel}
+                  compact
+                  disabled={!editable}
+                  value={node.data[field.color] ?? headingColors[field.color]}
+                  defaultOption={{
+                    label: "Авто",
+                    selected: !node.data[field.color],
+                    onSelect: () => changeHeading({ ...node.data, [field.color]: undefined }),
+                  }}
+                  onChange={(color) => changeHeading({ ...node.data, [field.color]: color })}
+                />
               </Fragment>
             ))}
+          </div>
+        )}
+        {showCardHeadings && tableView && (
+          <div className="text-block-padding" key={node.id + "-table-padding"}>
+            <span>Отступ таблицы</span>
+            <SurfacePaddingField
+              label="Отступ таблицы"
+              value={node.data.tablePadding ?? 0}
+              disabled={!editable}
+              onChange={(tablePadding) => changeHeading({ ...node.data, tablePadding })}
+            />
           </div>
         )}
         {showNameField && (

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
+import * as client from "../src/client/api";
 import { BOARD_IMAGE_MAX_BYTES } from "../src/shared/board-images";
 import { validateCanvasInsertion } from "../src/client/board/presentation-model";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -9,6 +10,7 @@ import { JSDOM } from "jsdom";
 import {
   NotebookOutputs,
   OutputList,
+  useStreamPreview,
 } from "../src/client/jupyter/NotebookOutputs";
 import {
   normalizeOutputs,
@@ -20,6 +22,63 @@ import {
 import { boardDocumentSchema } from "../src/shared/board-schema";
 
 const title = "analysis.ipynb · [3]";
+
+it("updates only the active cell's preview and cancels outstanding reads on completion", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const api = vi.spyOn(client, "api");
+  const latest = Promise.withResolvers<unknown>();
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  function Probe({ url }: { url?: string }) {
+    return useStreamPreview(url)?.text ?? "";
+  }
+  const render = (url?: string) => act(async () => root.render(createElement(Probe, { url })));
+  const poll = () => act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  try {
+    api.mockResolvedValueOnce({ status: "running", preview: { output_type: "stream", name: "stderr", text: "25%" } })
+      .mockReturnValueOnce(latest.promise)
+      .mockRejectedValueOnce(new Error("network"))
+      .mockResolvedValueOnce({ status: "running", preview: { output_type: "stream", name: "stderr", text: "75%" } });
+    await render("job1");
+    expect(api).not.toHaveBeenCalled();
+    await poll();
+    expect(host.textContent).toBe("25%");
+    await poll();
+    await render("job2");
+    expect(api.mock.calls[1][1]?.signal?.aborted).toBe(true);
+    await act(async () => latest.resolve({ status: "running", preview: { text: "stale" } }));
+    await poll();
+    expect(host.textContent).toBe("");
+    await poll();
+    expect(host.textContent).toBe("75%");
+    await render();
+    await poll();
+    expect(api).toHaveBeenCalledTimes(4);
+    expect(host.textContent).toBe("");
+  } finally {
+    await act(async () => root.unmount());
+    api.mockRestore();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("replaces progress updates across stream chunks without swallowing logs, CRLF or errors", () => {
+  const stream = (text: string | string[], name = "stderr") => ({ output_type: "stream", name, text });
+  expect(normalizeOutputs([
+    stream("starting\r"), stream(["\n\r[Stage 0:>   (0 + 1) / 1]", "\r[Stage 2:==>   (10 + 10) / 20]"]),
+    stream("\r[Stage 2:====> (17 + 3) / 20]\r"),
+    stream("done\n", "stdout"), stream("warning\n"),
+  ])).toEqual([
+    { type: "text", error: true, text: "starting\n[Stage 2:====> (17 + 3) / 20]" },
+    { type: "text", text: "done\n" },
+    { type: "text", error: true, text: "warning\n" },
+  ]);
+  expect(normalizeOutputs([stream("10%\r100%\r    \r")])).toEqual([]);
+  expect(normalizeOutputs([stream("[Stage 2:=> (12 + 8) / 20]\n[Stage 2:==> (17 + 3) / 20]\n")]))
+    .toEqual([{ type: "text", error: true, text: "[Stage 2:==> (17 + 3) / 20]\n" }]);
+});
 it("renders an IPython Markdown display in preference to its plain object repr", () => {
   const outputs = [
     {

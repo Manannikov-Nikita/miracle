@@ -119,7 +119,7 @@ export function TableSurfaceSettings({
         </div>
       </div>
       {surface?.mode !== "transparent" && (
-        <div className="table-setting-field">
+        <div className="text-block-padding">
           <span>Отступ подложки</span>
           <SurfacePaddingField
             value={surface?.padding ?? 0}

@@ -607,6 +607,26 @@ describe("board inspector settings integration", () => {
       expect(current.data.subtitleFontSize).toBe(16);
     },
   );
+  it("edits and restores independent heading colors without changing the table layout", async () => {
+    const node = fixture("table");
+    await render(node);
+    const color = (label: string) => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
+    await click(color("Цвет заголовка"));
+    await click(document.querySelector<HTMLButtonElement>(".miracle-color-swatch")!);
+    await click(document.querySelector<HTMLButtonElement>('[aria-label="Закрыть выбор цвета"]')!);
+    expect(current.data.titleColor).toMatch(/^#[a-f0-9]{6}$/i);
+    await click(color("Цвет подзаголовка"));
+    await click(document.querySelectorAll<HTMLButtonElement>(".miracle-color-swatch")[1]);
+    expect(current.data.subtitleColor).toMatch(/^#[a-f0-9]{6}$/i);
+    expect(current.data.subtitleColor).not.toEqual(current.data.titleColor);
+    await click(document.querySelector<HTMLButtonElement>(".miracle-color-no-fill")!);
+    expect(current.data.subtitleColor).toBeUndefined();
+    expect(current.data.titleColor).toBeDefined();
+    await click(color("Отступы по сторонам"));
+    await edit(input("Отступ справа, пикс."), "11");
+    expect(current.data.tablePadding).toEqual({ left: 0, right: 11, top: 0, bottom: 0 });
+    expect(current.data.table).toEqual(node.data.table);
+  });
   it.each(["table", "chart"] as const)(
     "disables heading edits for a locked %s",
     async (view) => {
@@ -615,6 +635,8 @@ describe("board inspector settings integration", () => {
       expect(input("Подзаголовок").readOnly).toBe(true);
       expect(input("Размер заголовка, пикс.").disabled).toBe(true);
       expect(input("Размер подзаголовка, пикс.").disabled).toBe(true);
+      expect(tableAction("Цвет заголовка").disabled).toBe(true);
+      expect(tableAction("Цвет подзаголовка").disabled).toBe(true);
       expect(changes).toEqual([]);
     },
   );

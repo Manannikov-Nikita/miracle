@@ -58,7 +58,6 @@ export default function ProjectFolderSettings() {
     <>
       <div className="color-settings-heading">
         <div>
-          <h3>Папки проекта</h3>
           <p>
             Пути задаются относительно корня проекта. Выбранные папки используются
             для новых документов. Существующие файлы остаются на своих местах.
@@ -88,9 +87,11 @@ export default function ProjectFolderSettings() {
               />
             </label>
           ))}
-          <button type="submit" className="button primary" disabled={saving}>
-            {saving && <Spinner />}Сохранить
-          </button>
+          <div className="settings-save">
+            <button type="submit" className="button primary" disabled={saving}>
+              {saving && <Spinner />}Сохранить
+            </button>
+          </div>
         </form>
       ) : error ? (
         <button className="button" onClick={() => setAttempt((n) => n + 1)}>

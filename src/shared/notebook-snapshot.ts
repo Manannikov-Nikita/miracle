@@ -256,17 +256,43 @@ function displayBundle(data: Record<string, unknown>): DisplayOutput | DisplayOu
     };
   return { type: "text", text: "Формат вывода не поддерживается." };
 }
+
+// IOPub splits writes at arbitrary points, even between CR and LF. Resolve
+// carriage returns only after adjacent chunks from the same stream are joined.
+function streamText(text: string) {
+  if (!text.includes("\r") && !text.includes("[Stage ")) return text;
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const visible: string[] = [];
+  let previousStage: string | undefined;
+  for (const raw of lines) {
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    const value = line.slice(line.lastIndexOf("\r") + 1);
+    // Some kernels convert Spark's progress refreshes to separate lines.
+    const stage = /^\s*\[Stage (\d+):[=> ]*\(\d+ \+ \d+\) \/ \d+\]\s*$/.exec(value)?.[1];
+    if (stage && stage === previousStage) visible.pop();
+    visible.push(value);
+    previousStage = stage;
+  }
+  return visible.join("\n");
+}
+
 export function normalizeOutputs(outputs: readonly unknown[]): DisplayOutput[] {
-  return outputs.flatMap((out): DisplayOutput | DisplayOutput[] => {
-    if (!record(out)) return [];
-    if (out.output_type === "stream")
-      return [
-        {
-          type: "text",
-          text: multiline(out.text),
-          ...(out.name === "stderr" && { error: true }),
-        },
-      ];
+  const result: DisplayOutput[] = [];
+  for (let index = 0; index < outputs.length; index++) {
+    const out = outputs[index];
+    if (!record(out)) continue;
+    if (out.output_type === "stream") {
+      const chunks = [multiline(out.text)];
+      while (index + 1 < outputs.length) {
+        const next = outputs[index + 1];
+        if (!record(next) || next.output_type !== "stream" || next.name !== out.name) break;
+        chunks.push(multiline(next.text));
+        index++;
+      }
+      const text = streamText(chunks.join(""));
+      if (text.trim()) result.push({ type: "text", text, ...(out.name === "stderr" && { error: true }) });
+      continue;
+    }
     if (out.output_type === "error") {
       const traceback = Array.isArray(out.traceback)
         ? out.traceback.filter((s) => typeof s === "string").join("\n")
@@ -274,22 +300,19 @@ export function normalizeOutputs(outputs: readonly unknown[]): DisplayOutput[] {
       const text =
         traceback ||
         [out.ename, out.evalue].filter((s) => typeof s === "string").join(": ");
-      return [
-        {
-          type: "text",
-          text: text.replace(/\u001b\[[0-9;]*m/g, ""),
-          error: true,
-        },
-      ];
+      result.push({ type: "text", text: text.replace(/\u001b\[[0-9;]*m/g, ""), error: true });
+      continue;
     }
     if (
       (out.output_type === "execute_result" ||
         out.output_type === "display_data") &&
       record(out.data)
-    )
-      return displayBundle(out.data);
-    return [];
-  });
+    ) {
+      const bundle = displayBundle(out.data);
+      result.push(...(Array.isArray(bundle) ? bundle : [bundle]));
+    }
+  }
+  return result;
 }
 
 export function validateNotebookImages(items: readonly DisplayOutput[]) {

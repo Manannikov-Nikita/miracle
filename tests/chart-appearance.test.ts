@@ -84,12 +84,19 @@ describe("chart appearance persistence", () => {
       subtitle: "По месяцам",
       titleFontSize: 32,
       subtitleFontSize: 16,
+      titleColor: "#151515",
+      subtitleColor: "#FAeadC",
+      tablePadding: { left: 12, right: 5, top: 10, bottom: 1 },
     });
     expect(boardDocumentSchema.parse(document)).toEqual(document);
     for (const invalid of [
       { titleFontSize: 0 },
       { subtitleFontSize: 145 },
       { subtitleFontSize: "large" },
+      { titleColor: "white" },
+      { subtitleColor: "#aabbccdd" },
+      { tablePadding: { left: 12, right: 5, top: 10 } },
+      { tablePadding: { left: 12, right: 5, top: 10, bottom: 65 } },
       { subtitle: "x".repeat(1001) },
     ]) {
       const copy = structuredClone(document);

@@ -1,4 +1,5 @@
 import { PRESENTATION_MAX_SLIDES } from "../../shared/presentation";
+import { paddingSides } from "../../shared/board-padding";
 import type { SlideTableSpec, TableAppearance } from "../../shared/tableTypes";
 import { tableTextHeight } from "./table-appearance";
 import { slideTableDefaults, slideTablePadding } from "./presentation-table-style";
@@ -26,7 +27,8 @@ export function slideTableLayout(
   const count = Math.max(0, end - offset);
   const remaining = Math.max(0, end - start);
   const fixed = metrics.header + metrics.summary;
-  const insets = 2 * slideTablePadding(range.surface);
+  const { top, bottom } = paddingSides(slideTablePadding(range.surface));
+  const insets = top + bottom;
   const innerHeight = Math.max(0, height - insets);
   function fit(from: number, room: number) {
     let used = 0;

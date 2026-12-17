@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { mapPadding, paddingSchema, paddingSides } from "./board-padding.js";
 import { getNodeVisualBounds, type VisualBounds } from "./board-geometry.js";
 import type { BoardNode, BoardNodeData } from "./types.js";
 
@@ -8,7 +9,7 @@ export const boardFrameSchema = z
     background: z.string().regex(/^#[0-9a-f]{6}$/i),
     cornerRadius: z.number().min(0).max(200).optional(),
     layout: z.enum(["free", "row", "column"]),
-    padding: z.number().min(0).max(FRAME_SPACING_LIMIT),
+    padding: paddingSchema(z.number().min(0).max(FRAME_SPACING_LIMIT)),
     gap: z.number().min(0).max(FRAME_SPACING_LIMIT),
     childIds: z.array(z.string().min(1).max(200)).max(199),
   })
@@ -95,7 +96,7 @@ export function copyFrameNode(
   if (frame) {
     frame.childIds = frame.childIds.map((id) => ids.get(id)!);
     frame.gap *= scale;
-    frame.padding *= scale;
+    frame.padding = mapPadding(frame.padding, (value) => value * scale);
   }
   return copy;
 }
@@ -141,6 +142,7 @@ export function reconcileFrameNodes(
       const members = frame.childIds.map(measure);
       if (frame.layout !== "free" && members.length) {
         const horizontal = frame.layout === "row";
+        const { top, right, bottom, left } = paddingSides(frame.padding);
         const widths = members.map((box) => box.right - box.x);
         const heights = members.map((box) => box.bottom - box.y);
         const sum = (sizes: number[]) =>
@@ -148,11 +150,11 @@ export function reconcileFrameNodes(
           frame.gap * (sizes.length - 1);
         const width = Math.max(
           1,
-          2 * frame.padding + (horizontal ? sum(widths) : Math.max(...widths)),
+          left + right + (horizontal ? sum(widths) : Math.max(...widths)),
         );
         const height = Math.max(
           1,
-          2 * frame.padding +
+          top + bottom +
             (horizontal ? Math.max(...heights) : sum(heights)),
         );
         if (width !== node.width || height !== node.height) {
@@ -177,8 +179,9 @@ export function reconcileFrameNodes(
     const frame = getBoardFrame(node.data);
     if (!frame) return;
     const old = before.get(id)?.position ?? initial;
-    let x = position.x + frame.padding;
-    let y = position.y + frame.padding;
+    const padding = paddingSides(frame.padding);
+    let x = position.x + padding.left;
+    let y = position.y + padding.top;
     for (const childId of frame.childIds) {
       const child = current.get(childId)!;
       const previousChild = before.get(childId)?.position ?? child.position;

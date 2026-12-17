@@ -2,6 +2,7 @@ import type { BoardNode } from "../../shared/types";
 import { SHAPE_OPTIONS, type ShapeKind } from "../../shared/shapes";
 import { createEmptyVisualTable } from "../../shared/visual-table";
 import { BOARD_CARD_HEADING_SIZES } from "../../shared/board-card-heading";
+import { paddingSides } from "../../shared/board-padding";
 import { boardTableGridDimensions } from "./table-content-size";
 import { tableTextHeight } from "./table-appearance";
 import { slideTableDefaults } from "./presentation-table-style";
@@ -42,7 +43,8 @@ export function defaultTableHeight(
   const gap = title && subtitle ? 4 : 0;
   const heading =
     title || subtitle ? Math.max(28, Math.ceil(16 + title + subtitle + gap)) : 0;
-  return grid + 2 + heading;
+  const { top, bottom } = paddingSides(data.tablePadding);
+  return grid + 2 + heading + top + bottom;
 }
 
 /** Shared defaults keep the dragged preview and the inserted block identical. */

@@ -1,5 +1,6 @@
 import { notebookOutputSchema } from "./notebook-output.js";
 import { boardFrameSchema, frameMembershipError } from "./board-frames.js";
+import { surfacePaddingSchema } from "./board-padding.js";
 import { boardImageSchema } from "./board-images.js";
 import {
   chartMarkRulesSchema,
@@ -24,10 +25,7 @@ import {
   textStyleSchema,
 } from "./text-style.js";
 import { isTextRunBoundary } from "./text-runs.js";
-import {
-  BOARD_CARD_HEADING_SIZES,
-  BOARD_CARD_SUBTITLE_LIMIT,
-} from "./board-card-heading.js";
+import { BOARD_CARD_SUBTITLE_LIMIT } from "./board-card-heading.js";
 import {
   CHART_LABEL_ANGLES,
   CHART_LABEL_STEPS,
@@ -64,10 +62,9 @@ export const sourceSchema = z.object({
   schema: z.string().max(200).optional(),
 });
 const identifier = z.string().min(1).max(200);
-export const cardHeadingFontSizeSchema = z
-  .number()
-  .min(BOARD_CARD_HEADING_SIZES.min)
-  .max(BOARD_CARD_HEADING_SIZES.max);
+const dimension = z.number().positive().max(10000);
+const hexColor = textStyleSchema.shape.textColor.unwrap();
+export const cardHeadingFontSizeSchema = textStyleSchema.shape.fontSize.unwrap();
 const finite = z.number().finite().min(-1000000).max(1000000);
 const chartNumberFormat = z.enum([
   "auto",
@@ -97,7 +94,7 @@ export const chartSpecSchema = z.object({
   surface: z.strictObject({
     mode: z.enum(["transparent", "auto", "solid"]),
     color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
-    padding: z.number().int().min(0).max(64).optional(),
+    padding: surfacePaddingSchema.optional(),
     radius: z.number().int().min(0).max(64).optional(),
   }).optional(),
   kpi: z.strictObject({
@@ -196,10 +193,7 @@ export const boardEdgeAppearanceSchema = z
   .object({
     path: z.enum(["smoothstep", "straight", "bezier"]).optional(),
     line: z.enum(["solid", "dashed", "dotted"]).optional(),
-    color: z
-      .string()
-      .regex(/^#[0-9a-f]{6}$/i)
-      .optional(),
+    color: hexColor.optional(),
     width: z.literal([1, 2, 3]).optional(),
     startArrow: z.boolean().optional(),
     endArrow: z.boolean().optional(),
@@ -246,10 +240,10 @@ export const presentationSlideSchema = z
   .object({
     id: identifier,
     title: z.string().trim().min(1).max(200),
-    background: z.string().regex(/^#[0-9a-f]{6}$/i),
+    background: hexColor,
     backgroundGradient: z
       .object({
-        endColor: z.string().regex(/^#[0-9a-f]{6}$/i),
+        endColor: hexColor,
         angle: z.number().int().min(0).max(359).optional(),
       })
       .strict()
@@ -274,6 +268,8 @@ const artifactDataFields = z
     subtitle: z.string().max(BOARD_CARD_SUBTITLE_LIMIT).optional(),
     titleFontSize: cardHeadingFontSizeSchema.optional(),
     subtitleFontSize: cardHeadingFontSizeSchema.optional(),
+    titleColor: hexColor.optional(),
+    subtitleColor: hexColor.optional(),
     image: boardImageSchema.optional(),
     text: z.string().max(BOARD_TEXT_LIMIT).optional(),
     textStyle: textStyleSchema.optional(),
@@ -294,6 +290,7 @@ const artifactDataFields = z
     visibleColumns: z.array(z.string().max(200)).max(2000).optional(),
     table: tableSpecSchema.optional(),
     tableFillHeight: z.boolean().optional(),
+    tablePadding: surfacePaddingSchema.optional(),
     slideTable: slideTableSchema.optional(),
     visualTable: visualTableSpecSchema.optional(),
     visualTableEnabled: z.boolean().optional(),
@@ -344,8 +341,8 @@ export const boardDocumentSchema = z
           groupId: identifier.optional(),
           type: z.literal("artifact"),
           position: z.object({ x: finite, y: finite }),
-          width: z.number().positive().max(10000).optional(),
-          height: z.number().positive().max(10000).optional(),
+          width: dimension.optional(),
+          height: dimension.optional(),
           data: artifactDataSchema.superRefine((data, context) => {
             if (data.textRuns?.length) {
               if (data.kind !== "text")

@@ -20,7 +20,7 @@ import {
   openDirectJupyter,
   type JupyterTunnel,
 } from "./jupyter-ssh.js";
-import { completeRemoteCell, executeRemoteCell, inspectRemoteCell } from "./jupyter-kernel.js";
+import { CellExecution, completeRemoteCell, executeRemoteCell, inspectRemoteCell } from "./jupyter-kernel.js";
 import { BrowserExecutions, type BrowserCellRequest } from "./jupyter-browser-executions.js";
 import { runBrowserNotebookCell } from "./jupyter-agent.js";
 import { recordGuardedNotebookSave } from "./jupyter-cell-revisions.js";
@@ -152,6 +152,7 @@ interface Kernel {
     controller: AbortController;
     sent: boolean;
     browserMutationId?: string;
+    run: CellExecution;
   };
   completion?: AbortController;
   inspection?: AbortController;
@@ -251,7 +252,11 @@ export class JupyterService {
   }
 
   browserExecutionStatus(connectionId: string, id: string, mutationId: string) {
-    return this.kernel(connectionId, id).kernel.browser.status(mutationId);
+    const { kernel } = this.kernel(connectionId, id);
+    const status = kernel.browser.status(mutationId);
+    if (kernel.execution?.browserMutationId !== mutationId) return status;
+    const preview = kernel.execution.run.streamPreview();
+    return preview ? { ...status, preview } : status;
   }
   cancelBrowserExecution(connectionId: string, id: string, mutationId: string) {
     return this.kernel(connectionId, id).kernel.browser.cancel(mutationId);
@@ -916,7 +921,10 @@ export class JupyterService {
     if (signal?.aborted) throw problem(409, "Выполнение отменено.");
     if (kernel.execution)
       throw problem(409, "Дождитесь завершения текущей ячейки.");
-    const execution = { controller: new AbortController(), sent: false, browserMutationId: kernel.browser.currentId() };
+    const execution = {
+      controller: new AbortController(), sent: false,
+      browserMutationId: kernel.browser.currentId(), run: new CellExecution(randomUUID()),
+    };
     const session = kernel.session;
     const lifetime = kernel.lifetime.signal;
     kernel.execution = execution;
@@ -935,6 +943,7 @@ export class JupyterService {
           progress?.("execute_request");
         },
         progress,
+        execution.run,
       ).then(
         (result) => ({ ok: true as const, result }),
         (error: unknown) => ({ ok: false as const, error }),

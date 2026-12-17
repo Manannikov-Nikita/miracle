@@ -388,7 +388,6 @@ export default function StorageSettings() {
     <>
       <div className="color-settings-heading">
         <div>
-          <h3>Хранилище проекта</h3>
           <p>
             Локальные документы и данные Miracle. Удалённые файлы Jupyter и
             папка Git не учитываются.

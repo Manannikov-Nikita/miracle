@@ -4,7 +4,7 @@ import {
 } from "../src/shared/board-frames";
 import { toBoardFlow } from "../src/client/board/edge-flow";
 import { createToolNode } from "../src/client/board/canvas-tools";
-import { updateFrameNode } from "../src/client/board/frame-tools";
+import { updateFrameNode, wrapInFrame } from "../src/client/board/frame-tools";
 import { protectBoardChanges } from "../src/client/board/agent-work";
 
 import { mergeBoardDocuments } from "../src/shared/board-merge";
@@ -185,6 +185,28 @@ describe("board frame membership", () => {
 });
 
 describe("frame geometry", () => {
+  it("wraps the visible table and keeps its viewport available for later rows", () => {
+    const table = createToolNode({ kind: "table" }, { x: 300, y: 200 }, { id: "table" });
+    table.height = 1000;
+    const heights = new Map([[table.id, 106]]);
+    const wrapped = wrapInFrame([table], frame("a", []), new Set([table.id]), heights);
+    expect(wrapped[1].height).toBe(126);
+    expect(wrapped[0].height).toBe(1000);
+    const next = structuredClone(wrapped[1]);
+    next.data.frame!.padding = { top: 4, bottom: 8, left: 3, right: 12 };
+    expect(updateFrameNode(wrapped, next, heights)[1].height).toBe(118);
+  });
+  it.each(["row", "column", "free"] as const)("resolves independent sides for %s frames", (mode) => {
+    const root = frame("outer", ["a"], mode);
+    const before = [root, note("a")];
+    const next = structuredClone(root);
+    next.data.frame!.padding = { top: 20, right: 3, bottom: 1, left: 15 };
+    const fitted = reconcileFrameNodes(before, updateFrameNode(before, next));
+    expect(fitted[0]).toMatchObject({ width: 98, height: 61 });
+    expect(fitted[1].position).toEqual({ x: 35, y: 50 });
+    expect(boardDocumentSchema.parse(doc(...fitted))).toEqual(doc(...fitted));
+    expect(layoutBoardFrames(fitted)).toBe(fitted);
+  });
   it("fits padding around a free group without rearranging members or shifting a nested child twice", () => {
     const root = frame("outer", ["inner", "b"]);
     const before = [

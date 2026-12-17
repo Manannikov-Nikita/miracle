@@ -2,6 +2,48 @@ import { describe, expect, it } from "vitest";
 import { formatPythonSql } from "../src/client/python-sql-format";
 import { formatSql } from "../src/client/sql-files";
 import { clickhouseFunctionSuggestions } from "../src/client/clickhouse-completion";
+import { validateSql } from "../src/client/sql-diagnostics";
+
+describe("ClickHouse GRANULARITY", () => {
+  it("preserves case-sensitive columns, aliases and qualified references", () => {
+    const formatted = formatSql(
+      "select granularity, s.granularity as Granularity from sales s where granularity = 'day' group by granularity, s.granularity order by Granularity",
+      "clickhouse",
+    );
+    expect(formatted).toContain("SELECT granularity,");
+    expect(formatted).toContain("s.granularity AS Granularity");
+    expect(formatted).toContain("WHERE granularity = 'day'");
+    expect(formatted).toContain("GROUP BY granularity");
+    expect(formatted).toMatch(/ORDER BY\s+Granularity$/);
+    expect(formatSql(formatted, "clickhouse")).toBe(formatted);
+    expect(
+      validateSql(formatted, {
+        engine: "clickhouse",
+        tables: [
+          {
+            schema: "demo",
+            name: "sales",
+            columns: [{ name: "granularity", type: "String" }],
+          },
+        ],
+      }),
+    ).toEqual([]);
+  });
+
+  it("keeps the index clause distinct from the indexed column", () => {
+    const formatted = formatSql(
+      "alter table sales add index idx granularity type minmax granularity 4",
+      "clickhouse",
+    );
+    expect(formatted).toContain("idx granularity");
+    expect(formatted).toContain("GRANULARITY 4");
+    expect(
+      formatSql("select granularity from t", "clickhouse", {
+        identifierQuotes: "quote",
+      }),
+    ).toContain('SELECT "granularity"');
+  });
+});
 
 describe("ClickHouse aggregate combinators", () => {
   it.each([

@@ -294,12 +294,16 @@ describe("board trackpad scrolling", () => {
         subtitle: "Five categories",
         titleFontSize: 26,
         subtitleFontSize: 14,
+        titleColor: "#012345",
+        subtitleColor: "#abcdef",
       });
       const header = host.querySelector<HTMLElement>(
         "article .board-node-header",
       )!;
       expect(header.querySelector("h3")?.textContent).toBe("Catalog");
       expect(header.querySelector("p")?.textContent).toBe("Five categories");
+      expect(header.querySelector("h3")?.style.color).toBe("rgb(1, 35, 69)");
+      expect(header.querySelector("p")?.style.color).toBe("rgb(171, 205, 239)");
       expect(header.style.getPropertyValue("--card-title-size")).toBe("26px");
       expect(header.style.getPropertyValue("--card-subtitle-size")).toBe(
         "14px",
@@ -325,6 +329,12 @@ describe("board trackpad scrolling", () => {
       );
     }
     await render({ kind: "markdown", title: "Article" });
+    const markdownInset = () => host.querySelector<HTMLElement>("article")!.style.getPropertyValue("--markdown-inset");
+    expect(markdownInset()).toBe("4px 18px 18px 18px");
+    await render({ kind: "markdown", title: "Article", textStyle: {
+      padding: { left: 6, right: 12, top: 3, bottom: 1 },
+    } });
+    expect(markdownInset()).toBe("3px 12px 1px 6px");
     expect(host.querySelector(".board-card-captions")).toBeNull();
     expect(host.querySelector(".board-node-toolbar button")).not.toBeNull();
   });

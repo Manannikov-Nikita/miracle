@@ -118,7 +118,7 @@ const tablePatch = z.strictObject({
     .describe("Overrides. SQL rowId = resultSetId:originalZeroBasedIndex."),
 });
 type Patch = z.infer<typeof tablePatch>;
-export const tablePatchInputSchema = toolInputSchema(tablePatch);
+export const tablePatchInputSchema = toolInputSchema(tablePatch, { compactEnums: true });
 
 const invalid = (message: string) =>
   problem(422, message, "BOARD_TABLE_INVALID");

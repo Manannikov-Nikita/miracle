@@ -5,6 +5,7 @@ import {
   layoutBoardFrames,
 } from "../../shared/board-frames";
 import { getNodeVisualBounds, type Point } from "../../shared/board-geometry";
+import { mapPadding } from "../../shared/board-padding";
 import { resolveShape } from "../../shared/shapes";
 import { resolveTextStyle } from "../../shared/text-style";
 import type { BoardDocument, BoardNode } from "../../shared/types";
@@ -125,7 +126,7 @@ export function resizeGroup(
         ...data,
         frame: {
           ...frame,
-          padding: Math.min(FRAME_SPACING_LIMIT, frame.padding * scale),
+          padding: mapPadding(frame.padding, value => Math.min(FRAME_SPACING_LIMIT, value * scale)),
           gap: Math.min(FRAME_SPACING_LIMIT, frame.gap * scale),
         },
       };
@@ -138,7 +139,7 @@ export function resizeGroup(
           sizing: "fixed",
           fontSize: font(resolveTextStyle(style).fontSize),
           ...(style?.padding && {
-            padding: Math.min(64, Math.round(style.padding * scale)),
+            padding: mapPadding(style.padding, value => Math.min(64, Math.round(value * scale))),
           }),
         },
         textRuns: data.textRuns?.map((run) =>

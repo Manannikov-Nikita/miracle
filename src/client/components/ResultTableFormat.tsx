@@ -5,9 +5,9 @@ import { IconButton } from "./UI";
 
 type Option = [TableFormat, string];
 const numbers: Option[] = [
-  ["compact", "Компактно · 34.1k"],
-  ["number", "Число · 34,100"],
   ["auto", "Исходное значение"],
+  ["number", "Число · 34,100"],
+  ["compact", "Компактно · 34.1k"],
   ["percent", "Процент · 0,12 → 12%"],
   ["percent100", "Процент · 12 → 12%"],
   ["currency", "Валюта · ₽"],

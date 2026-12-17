@@ -145,6 +145,11 @@ function SavedColorRow({
     if (!nameDirty.current) setName(entry.name);
   }, [entry.name]);
 
+  function editName(value: string) {
+    nameDirty.current = true;
+    setName(value);
+  }
+
   function saveName() {
     if (name.trim() === entry.name) {
       nameDirty.current = false;
@@ -159,6 +164,10 @@ function SavedColorRow({
     <li className="saved-color-row">
       <ColorPicker
         value={entry.color}
+        paletteEditor={{
+          title: "Цвет",
+          name: { value: name, change: editName, save: saveName },
+        }}
         onChange={(color) => update(entry.id, { color })}
         label={`Изменить цвет · ${entry.name}`}
         compact
@@ -169,10 +178,7 @@ function SavedColorRow({
           value={name}
           maxLength={80}
           spellCheck={false}
-          onChange={(event) => {
-            nameDirty.current = true;
-            setName(event.target.value);
-          }}
+          onChange={(event) => editName(event.target.value)}
           onBlur={saveName}
           onKeyDown={(event) => {
             if (event.key === "Enter") {
@@ -364,6 +370,7 @@ export default function SettingsDialog({
         >
           <ColorPicker
             value={newColor}
+            paletteEditor={{ title: "Новый цвет", name: { value: newName, change: setNewName } }}
             onChange={setNewColor}
             label="Новый цвет"
             compact
@@ -460,8 +467,7 @@ export default function SettingsDialog({
             className="color-settings-note"
             id={`${id}-relation-colors-description`}
           >
-            В запросах Trino и ClickHouse каждая таблица и её алиас получают
-            общий цвет из палитры.
+            Таблица и её алиас выделяются одним цветом из отдельной палитры SQL.
           </p>
         </div>
         {saveFailed && (

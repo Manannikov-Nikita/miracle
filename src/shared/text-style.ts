@@ -1,10 +1,11 @@
 import { z } from "zod";
+import { surfacePaddingSchema } from "./board-padding.js";
 
 const typographySchema = z
   .object({
     textColor: z
       .string()
-      .regex(/^#[0-9a-f]{6}$/i)
+      .regex(/^#[0-9a-fA-F]{6}$/)
       .optional(),
     fontSize: z.number().finite().min(8).max(144).optional(),
     fontFamily: z
@@ -30,7 +31,7 @@ const typographySchema = z
 
 export const textStyleSchema = typographySchema.extend({
   background: z.string().regex(/^(?:#[0-9a-fA-F]{6}|transparent)$/).optional(),
-  padding: z.number().int().min(0).max(64).optional(),
+  padding: surfacePaddingSchema.optional(),
   sizing: z.enum(["auto", "height", "fixed"]).optional(),
 });
 

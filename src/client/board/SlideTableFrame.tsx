@@ -16,6 +16,7 @@ import {
 } from "@phosphor-icons/react";
 import type { BoardArtifactEdit, BoardNodeData } from "../../shared/types";
 import { PRESENTATION_HEIGHT } from "../../shared/presentation";
+import { paddingSides } from "../../shared/board-padding";
 import {
   SlideTableContext,
   type SlideTableContextValue,
@@ -72,6 +73,7 @@ export default function SlideTableFrame(props: FrameProps) {
     fit,
   } = props;
   const range = data.slideTable;
+  const padding = paddingSides(style.padding);
   const first = range?.offset ?? 0;
   const [history, setHistory] = useState<number[]>([]);
   const start = playback ? (history.at(-1) ?? first) : first;
@@ -254,8 +256,9 @@ export default function SlideTableFrame(props: FrameProps) {
         <div
           className="slide-table-page"
           style={{
-            top: style.padding + page.pageHeight,
-            insetInline: style.padding,
+            top: padding.top + page.pageHeight,
+            left: padding.left,
+            right: padding.right,
             height: Math.min(page.innerHeight, slideTableFooter),
             color: style.appearance.headerColor,
             background: style.appearance.headerBackground,

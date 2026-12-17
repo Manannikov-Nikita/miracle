@@ -75,7 +75,6 @@ export default function FontSettings() {
     <div className="font-settings">
       <div className="color-settings-heading">
         <div>
-          <h3>Шрифты по умолчанию</h3>
           <p>Выбор сохраняется в этом браузере.</p>
         </div>
         <button

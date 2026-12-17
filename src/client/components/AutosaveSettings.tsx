@@ -29,7 +29,6 @@ export default function AutosaveSettings() {
     <>
       <div className="color-settings-heading">
         <div>
-          <h3>Автосохранение</h3>
           <p>Выберите, как часто записывать изменения в открытых документах. Настройки действуют в этом браузере для текущего адреса Miracle.</p>
         </div>
       </div>

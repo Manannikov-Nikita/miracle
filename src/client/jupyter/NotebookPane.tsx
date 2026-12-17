@@ -17,7 +17,7 @@ import {
   type NotebookSearchNavigation,
 } from "../../shared/workspace-search";
 import { IconButton, Modal, Spinner } from "../components/UI";
-import { isLongNotebookOutput, NotebookOutputs } from "./NotebookOutputs";
+import { isLongNotebookOutput, NotebookOutputs, useStreamPreview } from "./NotebookOutputs";
 import { NotebookKernelToolbar, NotebookSaveStatus } from "./NotebookKernelToolbar";
 import { NotebookScrollAnchor } from "./NotebookScrollAnchor";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
@@ -818,13 +818,16 @@ function NotebookCells({
   }, [workspace.agentRuns, cellIds]);
   // Keep the saved notebook intact until the kernel replies. The scroll anchor
   // must see the same disappearing and reappearing outputs as the cell rows.
+  const preview = useStreamPreview(workspace.runningOutputUrl);
   const visibleCells = useMemo(() => {
     if (workspace.runningCell === null && !agentRuns.length) return cells;
-    return cells.map((cell, index) =>
-      cell.outputs?.length && (workspace.runningCell === index || agentRuns[index] === "running")
-        ? clearCellOutput(cell) : cell,
-    );
-  }, [cells, workspace.runningCell, agentRuns]);
+    return cells.map((cell, index) => {
+      const current = workspace.runningCell === index;
+      if (current && preview) return { ...cell, outputs: [preview] };
+      return cell.outputs?.length && (current || agentRuns[index] === "running")
+        ? clearCellOutput(cell) : cell;
+    });
+  }, [cells, workspace.runningCell, agentRuns, preview]);
   const executing = workspace.busy === "execute" || workspace.busy === "runAll";
   const runDisabled = (!!workspace.busy && !executing) || !workspace.kernelName;
   const editingMarkdown = focusRequest

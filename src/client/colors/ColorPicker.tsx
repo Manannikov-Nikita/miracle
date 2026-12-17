@@ -44,6 +44,10 @@ export type ColorPickerProps = {
     onSelect: () => void;
   };
   paletteId?: string;
+  paletteEditor?: {
+    title: string;
+    name?: { value: string; change: (value: string) => void; save?: () => void };
+  };
   beside?: RefObject<HTMLElement | null>;
   confirmation?: {
     label: string;
@@ -64,6 +68,7 @@ export default function ColorPicker({
   addTrigger = false,
   defaultOption,
   paletteId,
+  paletteEditor,
   beside,
   confirmation,
 }: ColorPickerProps) {
@@ -223,7 +228,7 @@ export default function ColorPicker({
       onOpenChange={(next) => {
         if (next && disabled) return;
         if (next) {
-          setExpanded(false);
+          setExpanded(!!paletteEditor);
           if (confirmation) {
             setPickedCustom(false);
             setHsv(rgbToHsv(hexToRgb(value) ?? { r: 255, g: 255, b: 255 }));
@@ -303,7 +308,7 @@ export default function ColorPicker({
           onPaste={(event) => event.stopPropagation()}
         >
           <div className="miracle-color-heading">
-            <Dialog.Title>{label}</Dialog.Title>
+            <Dialog.Title>{paletteEditor?.title ?? label}</Dialog.Title>
             <Dialog.Close asChild>
               <button
                 type="button"
@@ -328,12 +333,28 @@ export default function ColorPicker({
               {defaultSelected && <Check size={14} aria-hidden="true" />}
             </button>
           )}
-          <ColorSwatches
-            current={transparent || defaultSelected ? null : color}
-            select={choose}
-            saved={palette.colors}
-            paletteId={paletteId}
-          />
+          {paletteEditor?.name && (
+            <input
+              className="miracle-color-name"
+              aria-label="Название цвета"
+              placeholder="Название цвета"
+              maxLength={80}
+              value={paletteEditor.name.value}
+              onChange={(event) => paletteEditor.name?.change(event.target.value)}
+              onBlur={paletteEditor.name.save}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") event.currentTarget.blur();
+              }}
+            />
+          )}
+          {!paletteEditor && (
+            <ColorSwatches
+              current={transparent || defaultSelected ? null : color}
+              select={choose}
+              saved={palette.colors}
+              paletteId={paletteId}
+            />
+          )}
           {allowTransparent && (
             <button
               type="button"
@@ -353,7 +374,7 @@ export default function ColorPicker({
             </button>
           )}
           <div className="miracle-color-custom">
-            <div className="miracle-color-current">
+            {!paletteEditor && <div className="miracle-color-current">
               <button
                 type="button"
                 aria-label="Свой цвет"
@@ -405,7 +426,7 @@ export default function ColorPicker({
                   <Plus size={15} />
                 )}
               </button>
-            </div>
+            </div>}
             <div
               className="miracle-color-more"
               id={id}
@@ -447,6 +468,7 @@ export default function ColorPicker({
                     )}
                   </div>
                   <ColorFields
+                    hexOnly={!!paletteEditor}
                     active={expanded}
                     color={color}
                     hue={hsv.h}

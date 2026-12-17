@@ -79,6 +79,8 @@ it("formats displayed SQL values and density without modifying source values or 
   };
   const value = () => host.querySelector("tbody .numeric-value")!;
   expect(host.querySelector(".result-table.is-compact")).not.toBeNull();
+  expect(value().textContent).toBe("34100");
+  await choose("Формат таблицы", "Компактно · 34.1k");
   expect(value().textContent).toBe("34.1k");
   expect(value().parentElement?.title).toBe("34100");
   expect(host.querySelector(".null-value")?.textContent).toBe("NULL");

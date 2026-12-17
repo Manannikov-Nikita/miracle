@@ -74,3 +74,39 @@
 .shape-settings [aria-invalid="true"] {
   border-color: var(--danger, #dc2626);
 }
+.text-block-padding {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 78px 28px;
+  align-items: center;
+  gap: 6px;
+  color: var(--board-muted);
+  font-size: 12px;
+}
+:is(.board-workspace, .md-result-settings) button.board-padding-toggle {
+  grid-column: 3;
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  width: 28px;
+  min-height: 28px;
+  padding: 0;
+  color: var(--board-muted);
+}
+:is(.board-workspace, .md-result-settings) button.board-padding-toggle[aria-pressed="true"] {
+  background: var(--board-border);
+  color: var(--board-text);
+}
+.board-padding-sides {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+}
+:is(.board-workspace, .md-result-settings) .board-padding-sides label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 4px;
+  color: var(--board-muted);
+  font-size: 12px;
+}

@@ -371,8 +371,9 @@
   overflow: hidden;
 }
 .board-artifact[data-chart-fill] > .board-card-heading {
-  padding-inline: max(16px, var(--chart-inset));
-  padding-top: max(12px, var(--chart-inset));
+  padding-left: max(16px, var(--chart-inset-left));
+  padding-right: max(16px, var(--chart-inset-right));
+  padding-top: max(12px, var(--chart-inset-top));
 }
 .board-artifact[data-chart-fill] > .board-node-body {
   border-bottom-left-radius: inherit;
@@ -581,7 +582,7 @@
   color: var(--markdown-color, var(--board-text));
 }
 .board-artifact-markdown:not(.presentation-artifact) :is(.cm-content, .board-markdown-source) {
-  padding: max(0px, var(--markdown-inset) - 14px) var(--markdown-inset) var(--markdown-inset);
+  padding: var(--markdown-inset);
   caret-color: currentColor;
   text-align: var(--markdown-align, left);
 }
@@ -802,7 +803,8 @@
 }
 .board-card-heading-fields {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 66px;
+  grid-template-columns: minmax(0, 1fr) 66px 28px;
+  align-items: center;
   gap: 8px;
 }
 .board-card-heading-fields > input::placeholder {

@@ -121,7 +121,7 @@ export const tableGuide = {
   },
   appearance: {
     heading:
-      "Set title:'' by default. Optional data.subtitle, titleFontSize and subtitleFontSize (8–144 px). Set tableFillHeight:true to distribute surplus height across rows.",
+      "Set title:'' by default. Optional data.subtitle, titleFontSize and subtitleFontSize (8–144 px), titleColor and subtitleColor (#RRGGBB). For board tables set data.tablePadding to 0–64 px or {top:8,right:12,bottom:8,left:16}. Slide tables support the same values in slideTable.surface.padding. Set tableFillHeight:true to distribute surplus height across rows.",
     controls:
       "Set data.table.appearance. Use header and row prefixes independently for Background/Color (#RRGGBB), FontFamily (sans, serif, mono, humanist, display), FontSize (8–48 px), Align (left, center, right). Explicit column alignment overrides row alignment. To reset omit the field from the copied appearance. Prefer striped:true without a hardcoded alternateBackground for theme-aware banding. Auto ink follows custom fills. verticalLines and horizontalLines are independent. Compare totalColumns to the intended set. For visible tables check inspect_board_view for overflow before claiming visual success.",
     example: {

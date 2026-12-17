@@ -2,6 +2,7 @@ import pptxgen from "pptxgenjs";
 import JSZip from "jszip";
 import { getNodeLineEndpoints } from "../../shared/board-geometry";
 import { frameChildSurfaces } from "../../shared/board-frames";
+import { paddingSides, type BoardPadding } from "../../shared/board-padding";
 import { boardImageUrl } from "../../shared/board-images";
 import {
   CHART_POINT_LIMIT,
@@ -52,7 +53,7 @@ import {
   inheritedAxisStyle,
   resolvedChartFormat,
 } from "./chart-number";
-import { chartSurfaceColors, resolveChartSurface } from "./chart-surface";
+import { chartSurfaceColors, chartSurfacePadding, resolveChartSurface } from "./chart-surface";
 import { edgeAppearance, edgeGeometry } from "./edge-appearance";
 import { documentEdgeGeometry } from "./edge-geometry";
 import { presentationColors } from "./presentation-colors";
@@ -64,6 +65,18 @@ import {
 
 const units = 120; // A 1600px slide maps to PowerPoint's standard 13⅓-inch wide slide.
 const hex = (color: string) => color.replace(/^#/, "");
+function officePadding(node: BoardNode, padding?: BoardPadding) {
+  const { top, right, bottom, left } = paddingSides(padding);
+  // Keep the content rectangle positive even for tiny boxes.
+  const x = Math.max(0, Math.min(1, ((node.width ?? 480) - 1) / Math.max(1, left + right)));
+  const y = Math.max(0, Math.min(1, ((node.height ?? 300) - 1) / Math.max(1, top + bottom)));
+  return { top: top * y, right: right * x, bottom: bottom * y, left: left * x };
+}
+function officeMargins(padding?: BoardPadding): pptxgen.Margin {
+  const { top, right, bottom, left } = paddingSides(padding);
+  // PptxGenJS 4 serializes text box margins as lIns, rIns, bIns, tIns.
+  return [left * 72 / units, right * 72 / units, bottom * 72 / units, top * 72 / units];
+}
 const box = (node: BoardNode) => ({
   x: node.position.x / units,
   y: node.position.y / units,
@@ -585,13 +598,7 @@ async function addDataset(
         ? "clustered"
         : "standard";
     groupings.push(grouping);
-    const padding = Math.max(
-      0,
-      Math.min(
-        (fill ? (spec.surface?.padding ?? 8) : 0) / units,
-        (Math.min(bounds.w, bounds.h) - 1 / units) / 2,
-      ),
-    );
+    const padding = officePadding(node, chartSurfacePadding(spec.surface, fill));
     const radius = (fill ? (spec.surface?.radius ?? 8) : 0) / units;
     if (fill) {
       slide.addShape(radius ? deck.ShapeType.roundRect : deck.ShapeType.rect, {
@@ -604,10 +611,10 @@ async function addDataset(
     }
     slide.addChart(kind, chart, {
       ...bounds,
-      x: bounds.x + padding,
-      y: bounds.y + padding,
-      w: bounds.w - 2 * padding,
-      h: bounds.h - 2 * padding,
+      x: bounds.x + padding.left / units,
+      y: bounds.y + padding.top / units,
+      w: bounds.w - (padding.left + padding.right) / units,
+      h: bounds.h - (padding.top + padding.bottom) / units,
       displayBlanksAs: "gap",
       valAxisMinVal: axis?.min,
       valAxisMaxVal: axis?.max,
@@ -673,13 +680,10 @@ async function addDataset(
     surface,
     frameSurface ? undefined : source.backgroundGradient?.endColor,
   );
-  const padding = Math.min(
-    style.padding,
-    Math.max(0, (Math.min(node.width ?? 480, node.height ?? 300) - 1) / 2),
-  );
-  const inset = padding / units;
-  const tableWidth = bounds.w - 2 * inset;
-  if (padding && style.fill) {
+  const padding = officePadding(node, style.padding);
+  const padded = Object.values(padding).some(value => value > 0);
+  const tableWidth = bounds.w - (padding.left + padding.right) / units;
+  if (padded && style.fill) {
     slide.addShape(deck.ShapeType.rect, {
       ...bounds,
       objectName: "Фон таблицы",
@@ -687,10 +691,10 @@ async function addDataset(
       line: { transparency: 100 },
     });
   }
-  const tableSurface = padding || backing?.mode === "solid"
+  const tableSurface = padded || backing?.mode === "solid"
     ? (style.fill ?? surface)
     : surface;
-  const appearance = padding
+  const appearance = padded
     ? style.appearance
     : data.table?.appearance ?? (backing?.mode === "solid" ? {} : undefined);
   const colors = appearance ? presentationColors(tableSurface) : undefined;
@@ -719,7 +723,7 @@ async function addDataset(
     },
   }));
   // A board table scrolls within its card. Export the rows visible at the initial scroll position.
-  const cardHeight = (node.height ?? 300) - 2 * padding;
+  const cardHeight = (node.height ?? 300) - padding.top - padding.bottom;
   const headerHeight = Math.min(
     cardHeight,
     tableTextHeight(appearance?.headerFontSize, 28),
@@ -764,8 +768,8 @@ async function addDataset(
   const vertical = appearance?.verticalLines === false ? hidden : line;
   slide.addTable([header, ...rows], {
     ...bounds,
-    x: bounds.x + inset,
-    y: bounds.y + inset,
+    x: bounds.x + padding.left / units,
+    y: bounds.y + padding.top / units,
     w: tableWidth,
     h: (headerHeight + rows.length * renderedRowHeight) / units,
     colW: widths.map((w) => (tableWidth * w) / total),
@@ -932,7 +936,7 @@ async function buildPowerPointDeck(board: Board) {
               fill: { color: hex(data.color ?? "#fff2ad") },
             }),
             ...(data.kind === "text" && {
-              margin: ((data.textStyle?.padding ?? 0) * 72) / units,
+              margin: officeMargins(data.textStyle?.padding),
             }),
             ...(data.kind === "text" && data.textStyle?.background &&
               data.textStyle.background !== "transparent" && {

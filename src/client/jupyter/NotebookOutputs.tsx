@@ -1,5 +1,6 @@
-import { createElement, memo, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createElement, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CaretDown, CaretRight, DotsSixVertical } from "@phosphor-icons/react";
+import { api } from "../api";
 import { boardImageUrl } from "../../shared/board-images";
 import type { NotebookHtmlNode } from "../../shared/notebook-snapshot";
 import {
@@ -15,6 +16,43 @@ import {
   type NotebookMarkdownLocation,
 } from "./NotebookMarkdown";
 import "./outputs.css";
+
+type Preview = { output_type: "stream"; name: string; text: string };
+
+// Read only the in-memory tail of the current run. Short cells complete before
+// the first request. Failed previews never interrupt the real execution.
+export function useStreamPreview(url?: string) {
+  const [last, setLast] = useState<{ url: string; output?: Preview }>();
+  useEffect(() => {
+    if (!url) {
+      setLast(undefined);
+      return;
+    }
+    const currentUrl = url;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: ReturnType<typeof setTimeout>;
+    async function read() {
+      try {
+        const { preview, status } = await api<{ preview?: Preview; status: string }>(currentUrl, { signal });
+        if (signal.aborted || (status !== "running" && status !== "queued")) return;
+        setLast((previous) =>
+          previous?.url === currentUrl && previous.output?.text === preview?.text && previous.output?.name === preview?.name
+            ? previous : { url: currentUrl, output: preview },
+        );
+      } catch {
+        if (signal.aborted) return;
+      }
+      timer = setTimeout(read, 500);
+    }
+    timer = setTimeout(read, 500);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [url]);
+  return last?.url === url ? last?.output : undefined;
+}
 
 export function isLongNotebookOutput(content: HTMLElement) {
   return content.offsetHeight > 240;
