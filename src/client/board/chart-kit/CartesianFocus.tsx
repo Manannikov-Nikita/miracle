@@ -1,5 +1,4 @@
 import type { useChartPaint } from "./mark-paint";
-import { truncateTick } from "./cartesian-geometry";
 import { type Geometry, type Sample } from "./cartesian-focus";
 
 function CategoryChip({
@@ -15,14 +14,16 @@ function CategoryChip({
 }) {
   if (!(g.horizontal ? g.showY : g.showX)) return null;
   if (!g.horizontal && g.xLabels.angle) return null;
-  const name = g.categoryTicks[category];
   // Allow a skipped tick to acquire a label without hiding neighbouring categories.
   const limit = Math.max(
     0,
-    Math.min(g.horizontal ? g.axisLeft - 6 : width - 6, 125),
+    Math.min(
+      g.horizontal ? g.axisLeft - 6 : width - 6,
+      Math.max(125, g.dateWidth * (7.4 / 6.4) + 13),
+    ),
   );
   if (limit < 18) return null;
-  const text = truncateTick(name, limit - 12);
+  const text = g.categoryLabel(category, limit - 12);
   const chipWidth = Math.min(limit, Math.max(22, [...text].length * 7.4 + 13));
   const chipHeight = 18;
   const left = g.horizontal

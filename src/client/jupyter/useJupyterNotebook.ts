@@ -1042,6 +1042,8 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     return () => { unsubscribe(); reconnect(); };
   }, [scope, project, connectionId]);
 
+  const runningJob = runningCell === null ? undefined : scope.run?.jobs.get(scope.keys[runningCell]);
+
   function executionUrl(job: CellRun) {
     return base + "/kernels/" + encodeURIComponent(job.kernelId!) + "/executions/" + encodeURIComponent(job.id);
   }
@@ -1472,6 +1474,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     kernelGeneration,
     hasKernel,
     runningCell,
+    runningOutputUrl: runningJob?.kernelId ? executionUrl(runningJob) : undefined,
     queuedCells,
     agentRuns,
     cancelQueuedCell,

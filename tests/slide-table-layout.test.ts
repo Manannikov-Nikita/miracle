@@ -50,6 +50,9 @@ it("reserves both padding edges for pagination, splitting and resizing", () => {
     overflow: false,
     fullHeight: 290,
   });
+  const sides = { top: 15, right: 40, bottom: 5, left: 8 };
+  expect(slideTableLayout(289, metrics, 6, { surface: { mode: "auto", padding: sides } }))
+    .toEqual(slideTableLayout(289, metrics, 6, range));
 });
 
 it("respects the authored range and does not invent rows past a refreshed result", () => {

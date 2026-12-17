@@ -127,7 +127,7 @@ it("ignores late responses and copies raw values and Markdown in the selected or
   requests.mockResolvedValueOnce(response(34100));
   await toggle();
   await act(async () => resolve(response(5)));
-  expect(host.querySelector("tbody .numeric-value")!.textContent).toBe("34.1k");
+  expect(host.querySelector("tbody .numeric-value")!.textContent).toBe("34100");
   await click("Скопировать текущую страницу");
   expect(write).toHaveBeenLastCalledWith("amount\tname\n34100\ttest");
   requests.mockResolvedValueOnce(response(34100));

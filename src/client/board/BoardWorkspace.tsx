@@ -144,7 +144,13 @@ import { createResultNode, emptyDocument, removeNode } from "./model";
 import { useBoard } from "./useBoard";
 import { isLargeChartBoard } from "./board-chart-overview";
 import { readBoardViewport, saveBoardViewport } from "./viewport";
-import { applyBoardNodeChanges, tableHeaderDragSelector } from "./flow-nodes";
+import {
+  applyBoardNodeChanges,
+  tableHeaderDragSelector,
+  updateTableMeasurements,
+  visibleTableHeight,
+  type TableMeasurements,
+} from "./flow-nodes";
 import { getNodeVisualBounds } from "./shape-geometry";
 import { boardHandleSide } from "./connection-sides";
 import {
@@ -344,6 +350,8 @@ function Workspace({
     [presentation, board?.document.nodes],
   );
   const [groupPreview, setGroupPreview] = useState<BoardDocument | null>(null);
+  const [tableMeasurements, setTableMeasurements] = useState<TableMeasurements>();
+  const tableHeights = tableMeasurements?.scope === cameraId ? tableMeasurements?.heights : undefined;
   const displayedDocument = groupPreview ?? board?.document;
   const visibleContent = useMemo(
     () =>
@@ -402,7 +410,11 @@ function Workspace({
             );
             return {
               ...rendered,
-              nodes: rendered.nodes.map((original) => {
+              nodes: rendered.nodes.map((source) => {
+                const height = source.type === "artifact" && visibleTableHeight(source, tableHeights);
+                const original = height
+                  ? { ...source, measured: { ...source.measured, height } }
+                  : source;
                 const displayed =
                   previewNodes && transferDrag.current?.ids.has(original.id)
                     ? { ...original, style: { ...original.style, opacity: 0 } }
@@ -435,6 +447,7 @@ function Workspace({
     [
       board?.document,
       visibleContent,
+      tableHeights,
       previewNodes,
       selectedIds,
       workIndex,
@@ -2192,7 +2205,7 @@ function Workspace({
     if (placeFromCorner) node.position = anchor;
     const nodes =
       kind === "frame" && !point && selectionRef.current.size
-        ? wrapInFrame(current.document.nodes, node, selectionRef.current)
+        ? wrapInFrame(current.document.nodes, node, selectionRef.current, tableHeights)
         : [
             ...current.document.nodes,
             ...placePresentationNodes([node], slide?.grid),
@@ -2274,6 +2287,10 @@ function Workspace({
       (item) =>
         item.type !== "add" && item.type !== "replace" && nodeIds.has(item.id),
     ) as NodeChange<ArtifactFlowNode>[];
+    if (cameraId && changes.some(c => c.type === "dimensions" && c.resizing === undefined))
+      setTableMeasurements(previous =>
+        updateTableMeasurements(previous, cameraId, slideNodes, changes),
+      );
     const selectionChanges = changes.filter(
       (c) =>
         c.type === "select" ||
@@ -2651,7 +2668,10 @@ function Workspace({
     ? frameSelectionIds(visibleContent?.nodes ?? [], selectedIds)
     : new Set<string>();
   const resizeMembers = multipleSelection
-    ? visibleContent?.nodes.filter(node => resizeIds.has(node.id)) ?? []
+    ? visibleContent?.nodes.filter(node => resizeIds.has(node.id)).map(node => {
+        const height = visibleTableHeight(node, tableHeights);
+        return height ? { ...node, height } : node;
+      }) ?? []
     : [];
   const canResize = editable && !selectionLocked && resizeMembers.length > 1 &&
     resizeMembers.every(node => store.canEditNode(node.id)) &&
@@ -4193,7 +4213,7 @@ function Workspace({
                   return;
                 change({
                   ...current.document,
-                  nodes: updateFrameNode(current.document.nodes, fitTextBlock(node)),
+                  nodes: updateFrameNode(current.document.nodes, fitTextBlock(node), tableHeights),
                 }, true, { editedTextId: node.data.kind === "text" ? node.id : undefined });
               }}
               openSource={() => actionContext.openSource(selectedNode.id)}

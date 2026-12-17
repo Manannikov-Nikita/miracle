@@ -86,6 +86,7 @@ it("publishes the same slide range and color constraints through MCP and documen
     { surface: { mode: "transparent" } },
     { surface: { mode: "auto", padding: 0 } },
     { surface: { mode: "solid", padding: 64 } },
+    { surface: { mode: "solid", padding: { left: 64, right: 3, top: 0, bottom: 8 } } },
     { limit: 1_000_000 },
   ]) {
     expect(valid(slideTable)).toBe(true);
@@ -101,6 +102,8 @@ it("publishes the same slide range and color constraints through MCP and documen
     { surface: { mode: "auto", padding: -1 } },
     { surface: { mode: "auto", padding: 1.5 } },
     { surface: { mode: "auto", padding: 65 } },
+    { surface: { mode: "auto", padding: { left: 64, right: 3, top: 0 } } },
+    { surface: { mode: "solid", padding: { left: 64, right: 3, top: 0, bottom: 65 } } },
     { surface: { mode: "solid", radius: 8 } },
   ]) {
     expect(valid(slideTable)).toBe(false);

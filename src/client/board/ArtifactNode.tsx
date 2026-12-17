@@ -1,6 +1,8 @@
 import { OutputList } from "../jupyter/NotebookOutputs";
 import { canvasTextEditEvent } from "./canvas-text-edit";
 import { getBoardFrame } from "../../shared/board-frames";
+import { paddingCss, paddingSides } from "../../shared/board-padding";
+import { markdownInsets } from "./text-block-layout";
 import ImageContent from "./ImageContent";
 import {
   memo,
@@ -283,6 +285,7 @@ function ArtifactNode({
     ? chartSurface.color ?? "#ffffff"
     : chartSurface?.mode === "auto" ? autoFill : undefined;
   const chartInk = chartFill && chartSurfaceColors(chartFill);
+  const chartPadding = paddingSides(chartSurface?.padding ?? 8);
   const cardHeading = !presentation && hasBoardCardHeading(data);
   const tableCard = !presentation && tableNode;
   const pendingTableFit = useRef<AbortController | null>(null);
@@ -305,6 +308,7 @@ function ArtifactNode({
   const editorCard = !presentation && (data.kind === "note" || data.kind === "markdown");
   const markdownCard = !presentation && data.kind === "markdown";
   const markdownStyle = markdownCard ? data.textStyle : undefined;
+  const tablePadding = tableCard ? data.tablePadding : tableStyle?.padding;
   const markdownFill = markdownStyle?.background;
   const markdownInk = markdownFill && markdownFill !== "transparent"
     ? chartSurfaceColors(markdownFill)
@@ -468,7 +472,7 @@ function ArtifactNode({
             backgroundColor: markdownFill,
             "--markdown-font": fontFamilies[markdownStyle?.fontFamily ?? "sans"],
             "--markdown-size": `${markdownStyle?.fontSize ?? 15}px`,
-            "--markdown-inset": `${markdownStyle?.padding ?? 18}px`,
+            "--markdown-inset": paddingCss(markdownInsets(markdownStyle?.padding)),
             "--markdown-align": markdownStyle?.textAlign,
             "--markdown-color": markdownStyle?.textColor,
           }),
@@ -486,7 +490,9 @@ function ArtifactNode({
             "--board-text": chartInk.text,
             "--board-muted": chartInk.muted,
             "--board-raised": chartInk.raised,
-            "--chart-inset": `${chartSurface?.padding ?? 8}px`,
+            "--chart-inset-top": `${chartPadding.top}px`,
+            "--chart-inset-left": `${chartPadding.left}px`,
+            "--chart-inset-right": `${chartPadding.right}px`,
           }),
           ...(frame && {
             backgroundColor: frame.background,
@@ -660,13 +666,14 @@ function ArtifactNode({
             {
               "--card-title-size": `${data.titleFontSize ?? BOARD_CARD_HEADING_SIZES.title}px`,
               "--card-subtitle-size": `${data.subtitleFontSize ?? BOARD_CARD_HEADING_SIZES.subtitle}px`,
+              "--table-inset-left": tableCard ? `${paddingSides(tablePadding).left}px` : undefined,
             } as CSSProperties
           }
         >
           <div className="board-card-captions">
-            {data.title.trim() && <h3 title={data.title}>{data.title}</h3>}
+            {data.title.trim() && <h3 title={data.title} style={{ color: data.titleColor }}>{data.title}</h3>}
             {data.subtitle?.trim() && (
-              <p title={data.subtitle}>{data.subtitle}</p>
+              <p title={data.subtitle} style={{ color: data.subtitleColor }}>{data.subtitle}</p>
             )}
           </div>
           <AgentWorkIndicator work={work} compact={!work?.worker} />
@@ -734,9 +741,9 @@ function ArtifactNode({
       <div
         ref={content}
         data-slide-table={slideTableActive || undefined}
-        style={tableStyle?.padding ? {
-          padding: tableStyle.padding,
-          backgroundColor: tableStyle.fill,
+        style={tablePadding ? {
+          padding: paddingCss(tablePadding),
+          backgroundColor: tableStyle?.fill,
         } : undefined}
         data-editable-text={canEditText || undefined}
         data-text-editing={textEditingActive || undefined}

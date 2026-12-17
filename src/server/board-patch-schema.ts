@@ -5,10 +5,12 @@ import {
 } from "../shared/board-schema.js";
 import { PRESENTATION_MAX_SLIDES } from "../shared/presentation.js";
 import { PRESENTATION_LAYOUTS } from "../shared/presentation-layouts.js";
+import { surfacePaddingSchema } from "../shared/board-padding.js";
 
 const node = boardDocumentSchema.shape.nodes.element.shape;
 const edge = boardDocumentSchema.shape.edges.element.shape;
 const slide = presentationSlideSchema.shape;
+const pointPatch = edge.sourcePoint.nullable();
 
 export const nodePatchSchema = z.strictObject({
   position: z.object({ x: z.number(), y: z.number() }).optional(),
@@ -20,12 +22,12 @@ export const nodePatchSchema = z.strictObject({
 export const edgePatchSchema = z.strictObject({
   label: edge.label,
   labelPosition: edge.labelPosition.nullable(),
-  labelOffset: edge.labelOffset.nullable(),
+  labelOffset: pointPatch,
   appearance: edge.appearance,
   source: edge.source.nullable(),
   target: edge.target.nullable(),
-  sourcePoint: edge.sourcePoint.nullable(),
-  targetPoint: edge.targetPoint.nullable(),
+  sourcePoint: pointPatch,
+  targetPoint: pointPatch,
   sourceHandle: edge.sourceHandle.nullable(),
   targetHandle: edge.targetHandle.nullable(),
   bend: edge.bend
@@ -43,7 +45,8 @@ const artifact = node.data.options[0];
 const settings = z.object({});
 const uuid = z.string();
 const grid = z.object({});
-const slideInput = presentationSlideSchema.extend({ grid: grid.optional() });
+const slideInput = presentationSlideSchema.extend({ grid: grid.optional() }).partial();
+const newSlide = z.unknown();
 const nodeData = artifact.extend({
   kind: z.enum([...artifact.shape.kind.options, "frame", "notebook-output"]),
   frame: z.unknown().optional(),
@@ -58,7 +61,7 @@ const nodeData = artifact.extend({
   resultSetId: uuid.optional(),
 });
 const editableData = nodeData.partial();
-const newNodeData = z.object({});
+const newNodeData = z.unknown();
 const nodeInput = z.object({ ...node, data: newNodeData });
 const nodeUpdate = nodePatchSchema.extend({
   position: node.position.optional(),
@@ -80,12 +83,12 @@ const operations = z.discriminatedUnion("type", [
   operation("update_edge", { id: edge.id, patch: edgePatchSchema }),
   operation("remove_edge", { id: edge.id }),
   operation("add_slide", {
-    slide: slideInput,
+    slide: newSlide,
     layout: z.enum(PRESENTATION_LAYOUTS).optional(),
   }),
   operation("update_slide", {
     id: slide.id,
-    patch: slidePatchSchema.extend({ grid: grid.optional() }),
+    patch: slideInput.and(z.object({ id: z.never().optional() })),
   }),
   operation("remove_slide", { id: slide.id }),
   operation("reorder_slides", {
@@ -114,6 +117,12 @@ const fields = z
   .registry<z.core.JSONSchemaMeta>()
   .add(uuid, { id: "uuid", format: "uuid" })
   .add(node.id, { id: "id" })
+  .add(node.width.unwrap(), { id: "size" })
+  .add(surfacePaddingSchema, { id: "padding" })
+  .add(surfacePaddingSchema.options[0], { id: "px" })
+  .add(nodeData.shape.titleColor.unwrap(), { id: "rgb" })
+  .add(nodeData.shape.titleFontSize.unwrap(), { id: "fontPx" })
+  .add(pointPatch, { id: "offset" })
   .add(edge.sourcePoint.unwrap(), { id: "point" })
   .add(edge.appearance.unwrap(), { id: "appearance" })
   .add(edge.sourceHandle.unwrap(), { id: "handle" })
@@ -121,7 +130,8 @@ const fields = z
     id: "grid",
     description: "presentation_guide: grid",
   })
-  .add(slide.backgroundGradient, { id: "gradient" })
+  .add(slideInput, { id: "slide" })
+  .add(newSlide, { $ref: "#/$defs/slide", required: ["id", "title", "background"] })
   .add(node.position.shape.x, { id: "coord" })
   .add(node.position, { id: "position" })
   .add(nodeData.shape.textStyle.unwrap().shape.fontFamily.unwrap(), {

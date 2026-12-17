@@ -27,7 +27,7 @@ export class CellExecution {
   private executionCount: number | null = null;
   private status?: "ok" | "error";
 
-  constructor(private readonly requestId: string) {}
+  constructor(readonly requestId: string) {}
 
   private clear() {
     this.outputs = [];
@@ -111,6 +111,24 @@ export class CellExecution {
         }
       }
     }
+  }
+
+  // Only inspect the active text stream on demand. Leave the notebook and
+  // project event log untouched until the execution finishes.
+  streamPreview() {
+    const last = this.outputs.at(-1);
+    if (last?.output_type !== "stream") return;
+    let remaining = 4096;
+    const chunks: string[] = [];
+    for (let i = this.outputs.length - 1; i >= 0 && remaining && chunks.length < 128; i--) {
+      const part = this.outputs[i];
+      if (part.output_type !== "stream" || part.name !== last.name || typeof part.text !== "string") break;
+      const text = part.text.slice(-remaining);
+      chunks.push(text);
+      remaining -= text.length;
+    }
+    const text = chunks.reverse().join("");
+    if (text) return { output_type: "stream", name: last.name === "stderr" ? "stderr" : "stdout", text };
   }
 
   result(): JupyterExecution {
@@ -277,9 +295,9 @@ export function executeRemoteCell(
   waitForReady = false,
   onSent?: () => void,
   progress?: (message: string) => void,
+  run = new CellExecution(randomUUID()),
 ) {
-  const id = randomUUID();
-  const run = new CellExecution(id);
+  const id = run.requestId;
   return requestKernel(tunnel, kernelId, session, {
     id,
     type: "execute_request",

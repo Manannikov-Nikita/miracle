@@ -296,6 +296,39 @@ it("moves all group members even when the drag starts with no selection", async 
   expect(host.querySelector(".board-resize-handle")).toBeNull();
 });
 
+it("keeps group bounds on short visible table rows across selection and refresh", async () => {
+  const table = {
+    ...board.document.nodes[0],
+    id: "short-table",
+    height: 900,
+    position: { x: 0, y: 170 },
+    data: { kind: "result" as const, title: "" },
+    groupId: "pair",
+  };
+  board.document.nodes[0].groupId = table.groupId;
+  board.document.nodes.push(table);
+  await open(false);
+  const measure = async (height: number) => {
+    await act(async () => probe.flow.onNodesChange!([{
+      type: "dimensions", id: table.id, dimensions: { width: 360, height },
+    }]));
+  };
+  const bounds = () => host.querySelector<HTMLElement>(".board-group-bounds")!.style.height;
+  await measure(144);
+  await act(async () => probe.flow.onNodesChange!([
+    { type: "select", id: "moving", selected: true },
+  ]));
+  expect(bounds()).toBe("314px");
+  expect(probe.flow.nodes!.find(node => node.id === table.id)).toMatchObject({
+    height: 900, measured: { height: 144 },
+  });
+  await measure(193);
+  expect(bounds()).toBe("363px");
+  await measure(900);
+  expect(bounds()).toBe("1070px");
+  expect(board.revision).toBe(1);
+});
+
 it("offers targets only during an arrow drag and clears them after drop or Escape", async () => {
   const existing = {
     id: "attached",

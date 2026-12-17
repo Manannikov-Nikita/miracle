@@ -12,6 +12,12 @@ export function boardSurface(theme: Appearance) {
   return boardThemes[theme].background;
 }
 
+export function chartSurfacePadding(surface: ChartSpec["surface"], fill?: string) {
+  // Auto may find the canvas readable without painting a background. Keep
+  // explicit insets even then. Transparent mode hides the surface controls.
+  return fill ? (surface?.padding ?? 8) : surface?.mode === "auto" ? surface.padding : undefined;
+}
+
 function rgb(color: string) {
   return [1, 3, 5].map((offset) =>
     parseInt(color.slice(offset, offset + 2), 16),

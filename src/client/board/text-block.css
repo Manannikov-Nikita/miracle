@@ -53,14 +53,6 @@
 .board-text-editing {
   cursor: text;
 }
-.text-block-padding {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 88px;
-  align-items: center;
-  gap: 6px;
-  color: var(--board-muted);
-  font-size: 12px;
-}
 .board-workspace:has(.board-text-editing) .board-inspector {
   display: none;
 }

@@ -43,9 +43,19 @@ const clickhouseDialect: DialectOptions = {
       const processed =
         clickhouse.tokenizerOptions.postProcess?.(tokens) ?? tokens;
       for (const [index, token] of processed.entries()) {
-        if (token.type !== "RESERVED_KEYWORD") continue;
+        // GRANULARITY is a clause in an index definition, but a common
+        // case-sensitive column name in SELECT, GROUP BY and expressions.
+        const granularity =
+          token.type === "RESERVED_CLAUSE" && token.text === "GRANULARITY";
+        if (granularity) {
+          let next = index + 1;
+          while (processed[next]?.type.endsWith("_COMMENT")) next++;
+          const value = processed[next]?.type;
+          if (value === "NUMBER" || value === "CUSTOM_PARAMETER") continue;
+        } else if (token.type !== "RESERVED_KEYWORD") continue;
         const previous = processed[index - 1];
         if (
+          granularity ||
           token.raw.length === 1 ||
           previous?.text === "FROM" ||
           previous?.type === "RESERVED_JOIN"

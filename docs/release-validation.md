@@ -1,5 +1,7 @@
 # Проверка Miracle 0.25.2
 
+[Локальный кандидат 0.25.3](release-validation-0.25.3-candidate.md)
+
 [Miracle 0.25.2](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.25.2) опубликован 16 декабря 2026 года в 22:31 МСК. Тег `v0.25.2` указывает на [коммит dc5f145](https://github.com/Manannikov-Nikita/miracle/commit/dc5f14510c105deb1a46e8a1e0356a2a92fc2eb4). GitHub возвращает этот выпуск по адресу `releases/latest`. Описание совпадает с [заметками выпуска](../.github/release-notes/0.25.2.md).
 
 ## Сборка и тесты

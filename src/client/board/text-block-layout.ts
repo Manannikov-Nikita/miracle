@@ -1,4 +1,5 @@
 import type { CSSProperties } from "react";
+import { paddingCss, paddingSides, type BoardPadding } from "../../shared/board-padding";
 import {
   PRESENTATION_HEIGHT,
   PRESENTATION_WIDTH,
@@ -15,11 +16,19 @@ import { fontFamilies } from "./text-fonts";
 
 type InlineStyle = Omit<TextStyleRun, "start" | "end">;
 
+// Older Markdown cards include the 14px toolbar gap in a shared inset.
+// In independent mode all four values describe the actual editor padding.
+export function markdownInsets(padding: BoardPadding = 18) {
+  if (typeof padding !== "number") return padding;
+  return { ...paddingSides(padding), top: Math.max(0, padding - 14) };
+}
+
 // Keep the inset on the measured text, so slide overflow checks include it.
-export function textInsets(padding = 0) {
+export function textInsets(padding: BoardPadding = 0) {
+  const { top, bottom } = paddingSides(padding);
   return {
-    padding: `${padding}px`,
-    minHeight: `calc(1.25em + ${2 * padding}px)`,
+    padding: paddingCss(padding),
+    minHeight: `calc(1.25em + ${top + bottom}px)`,
   };
 }
 

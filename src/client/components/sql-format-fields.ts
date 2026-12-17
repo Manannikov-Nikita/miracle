@@ -1,6 +1,7 @@
-import type {
-  FormatKey,
-  SqlFormatPreferences as Settings,
+import {
+  SQL_IN_LIST_COUNTS,
+  type FormatKey,
+  type SqlFormatPreferences as Settings,
 } from "../sql-format-preferences";
 
 const place = [
@@ -140,6 +141,15 @@ export const formatFields: Fields = {
   whereBody: ["После WHERE", place],
   havingBody: ["После HAVING", placement],
   whereWrap: ["Перенос условий", wrap],
+  inListWrap: [
+    "Значения в IN",
+    [
+      ["preserve", "Как в запросе или по ширине"],
+      wrap[3],
+      ["chop", "По одному в строке"],
+      ...SQL_IN_LIST_COUNTS.map((n) => [n, `До ${n} в строке`] as const),
+    ],
+  ],
   groupBody: ["После GROUP BY", place],
   groupWrap: ["Перенос полей GROUP BY", wrap],
   groupComma: ["Запятые в GROUP BY", comma],
@@ -296,7 +306,7 @@ export const formatSections: FormatSection[] = [
   {
     label: "Запросы",
     example:
-      "select distinct region, city, sum(price) total, count(*) as n from sales, markets where price > 0 and qty > 1 or city = 'Kazan' group by region, city having sum(price) > 10 order by region asc, total desc limit 10;",
+      "select distinct region, city, sum(price) total, count(*) as n from sales, markets where price > 0 and qty in (1, 2, 3,\n4, 5, 6,\n7, 8, 9) or city = 'Kazan' group by region, city having sum(price) > 10 order by region asc, total desc limit 10;",
     groups: [
       [
         "Общие правила",
@@ -323,7 +333,13 @@ export const formatSections: FormatSection[] = [
       ["FROM", ["fromBody", "fromWrap", "fromComma"]],
       [
         "WHERE и HAVING",
-        ["whereBody", "havingBody", "whereWrap", "logicalOperatorNewline"],
+        [
+          "whereBody",
+          "havingBody",
+          "whereWrap",
+          "inListWrap",
+          "logicalOperatorNewline",
+        ],
       ],
       ["GROUP BY", ["groupBody", "groupWrap", "groupComma"]],
       [

@@ -300,12 +300,9 @@ export default function CartesianPlot(props: ChartPlotProps) {
             { length: Math.ceil(g.categories.length / categoryStride) },
             (_, tick) => {
               const i = tick * categoryStride;
-              const name = g.categoryTicks[i];
               const available = g.horizontal
                 ? g.axisLeft - 18
-                : g.xLabels.angle
-                  ? g.xLabels.maxWidth
-                  : g.slot * categoryStride;
+                : g.xLabels.tickWidth(g.slot * categoryStride);
               return (
                 <text
                   key={i}
@@ -319,7 +316,7 @@ export default function CartesianPlot(props: ChartPlotProps) {
                       }
                     : g.xLabels.position(g.center(i), tickBaseline))}
                 >
-                  {truncateTick(name, available)}
+                  {g.categoryLabel(i, available)}
                   <title>{g.categories[i]}</title>
                 </text>
               );

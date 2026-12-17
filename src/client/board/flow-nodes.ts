@@ -1,10 +1,51 @@
 import { applyNodeChanges, type NodeChange } from "@xyflow/react";
+import { isBoardTableCard } from "../../shared/board-card-heading";
 import type { BoardNode } from "../../shared/types";
 import type { ArtifactFlowNode } from "./ArtifactNode";
 import { getNodeVisualBounds } from "./shape-geometry";
 
 export const tableHeaderDragSelector =
   ".board-table-column-drag, .board-table-draggable-grid .ag-header";
+
+export type TableMeasurements = {
+  scope: string;
+  heights: Map<string, number>;
+};
+
+// Short tables have a CSS max-height based on their rows. XYFlow resets
+// measured sizes when selection or position changes, so keep the smaller
+// painted heights for both selection rectangles, outside the document.
+export function updateTableMeasurements(
+  previous: TableMeasurements | undefined,
+  scope: string,
+  nodes: BoardNode[],
+  changes: NodeChange<ArtifactFlowNode>[],
+) {
+  const current = previous?.scope === scope ? previous.heights : undefined;
+  const tables = new Map(nodes.filter(node => isBoardTableCard(node.data)).map(node => [node.id, node]));
+  const heights = new Map(current);
+  for (const change of changes) {
+    if (change.type !== "dimensions" || change.resizing !== undefined) continue;
+    const height = change.dimensions?.height;
+    const table = tables.get(change.id);
+    if (!table || !height || height <= 0) continue;
+    if (!table.data.tableFillHeight && height < (table.height ?? 300)) heights.set(table.id, height);
+    else heights.delete(table.id);
+  }
+  for (const id of heights.keys()) if (!tables.has(id)) heights.delete(id);
+  if (heights.size === (current?.size ?? 0) &&
+      [...heights].every(([id, value]) => current?.get(id) === value)) return previous;
+  return { scope, heights };
+}
+
+export function visibleTableHeight(
+  node: Pick<BoardNode, "id" | "height" | "data">,
+  heights?: Map<string, number>,
+) {
+  const height = heights?.get(node.id);
+  if (height && height < (node.height ?? 300) &&
+      isBoardTableCard(node.data) && !node.data.tableFillHeight) return height;
+}
 
 // Board nodes are immutable. Retain at most the two selection variants per
 // live node without keeping discarded documents or history entries alive.

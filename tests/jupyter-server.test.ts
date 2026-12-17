@@ -167,18 +167,25 @@ describe("Jupyter execution replies", () => {
         content,
       });
     feed("stream", { name: "stdout", text: "unrelated" }, "iopub", "different");
+    expect(run.streamPreview()).toBeUndefined();
     feed("stream", { name: "stdout", text: "initial" });
+    feed("stream", { name: "stderr", text: "x".repeat(8000) });
+    feed("stream", { name: "stderr", text: "\r50%" });
+    expect(run.streamPreview()).toMatchObject({ name: "stderr", text: "x".repeat(4092) + "\r50%" });
     feed("clear_output", { wait: true });
+    expect(run.streamPreview()?.text.endsWith("50%")).toBe(true);
     feed("display_data", {
       data: { "text/plain": "1" },
       metadata: {},
       transient: { display_id: "d" },
     });
+    expect(run.streamPreview()).toBeUndefined();
     feed("update_display_data", {
       data: { "image/png": "iVBORw==" },
       metadata: {},
       transient: { display_id: "d" },
     });
+    expect(run.streamPreview()).toBeUndefined();
     expect(feed("status", { execution_state: "idle" })).toBe(false);
     expect(
       feed("execute_reply", { execution_count: 3, status: "ok" }, "shell"),

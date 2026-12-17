@@ -1,5 +1,5 @@
 import { axisMagnitude, numericAxis } from "./numeric-axis";
-import { xLabelLayout } from "./x-axis-labels";
+import { categoryTick, dateTickWidth, xLabelLayout } from "./x-axis-labels";
 import { formatChartDate } from "../../../shared/chart-date";
 import { curveBumpX, curveMonotoneX } from "d3-shape";
 import { linePathD, areaClosedD } from "./bklit/line-path";
@@ -213,15 +213,22 @@ export function cartesianGeometry(
     height,
     horizontal ? undefined : categoryTicks,
   );
+  const dateWidth =
+    horizontal && showY ? dateTickWidth(spec, categoryTicks) : 0;
   const axisLeft = showY
-    ? Math.min(horizontal ? 98 : axisWidth("left"), width * 0.26)
+    ? Math.max(
+        Math.min(horizontal ? 98 : axisWidth("left"), width * 0.26),
+        dateWidth ? Math.min(width * 0.48, dateWidth + 18) : 0,
+      )
     : 8;
   const left = Math.max(axisLeft + before, xLabels.leftInset);
   const right = Math.max(
     left + 1,
     width -
-      (showRightY ? Math.min(axisWidth("right"), width * 0.26) : 12) -
-      after,
+      Math.max(
+        (showRightY ? Math.min(axisWidth("right"), width * 0.26) : 12) + after,
+        xLabels.rightInset,
+      ),
   );
   const twoLabels = Boolean(outside && totals.length);
   const horizontalPadding = horizontal && twoLabels ? 12 : 0;
@@ -384,6 +391,9 @@ export function cartesianGeometry(
     barWidth: bars.width,
     categories: categoryNames,
     categoryTicks,
+    dateWidth: dateWidth || xLabels.dateWidth,
+    categoryLabel: (index: number, pixels: number) =>
+      categoryTick(categoryNames[index], categoryTicks[index], spec, pixels),
     xLabels,
   };
 }

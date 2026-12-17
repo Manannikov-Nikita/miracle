@@ -1,4 +1,5 @@
 import type { Cell, Column } from "./types.js";
+import type { BoardPadding } from "./board-padding.js";
 import type { TextStyleSpec } from "./text-style.js";
 
 export const tableFontSize = { min: 8, max: 48, default: 12 } as const;
@@ -70,7 +71,7 @@ export interface SlideTableSpec {
   surface?: {
     mode: "auto" | "transparent" | "solid";
     color?: string;
-    padding?: number;
+    padding?: BoardPadding;
   };
   offset?: number;
   limit?: number;

@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { toolInputSchema } from "./agents/tool-schema.js";
 import { chartSpecSchema } from "../shared/board-schema.js";
 import { DEFAULT_CHART_SIZE } from "../shared/chart-size.js";
 import { BOARD_CARD_HEADING_SIZES } from "../shared/board-card-heading.js";
@@ -16,9 +16,9 @@ import {
 import type { ChartSpec } from "../shared/types.js";
 
 // Use the persistence schema for discovery too; avoid a second list of fields.
-const { $schema: _dialect, ...generatedChartSchema } = z.toJSONSchema(
+const { $schema: _dialect, ...generatedChartSchema } = toolInputSchema(
   chartSpecSchema,
-  { target: "draft-7", io: "input" },
+  { target: "draft-7", compactEnums: true },
 );
 const propertySchema = (key: string) => {
   const property = generatedChartSchema.properties?.[key];
@@ -79,13 +79,13 @@ export const chartInputSchema = {
       ...propertySchema("xLabel"),
       deprecated: true,
       description:
-        "Legacy value retained for compatibility; rendered axis names come from selected columns.",
+        "Legacy. Axis names come from selected columns.",
     },
     yLabel: {
       ...propertySchema("yLabel"),
       deprecated: true,
       description:
-        "Legacy value retained for compatibility; rendered axis names come from selected columns.",
+        "Legacy. Axis names come from selected columns.",
     },
   },
 };
@@ -165,7 +165,7 @@ export const chartGuide = {
   schema: chartInputSchema,
   cardHeading: {
     fields:
-      "Board cards for tables, standard charts and custom charts show data.title and an optional data.subtitle. For new tables use an empty string for data.title unless a title was requested. Set either field to an empty string to clear it. A table with both fields empty starts at its column headings. Set data.titleFontSize and data.subtitleFontSize independently in board pixels. Send heading fields directly in update_node.patch.data.",
+      "Board cards for tables, standard charts and custom charts show data.title and an optional data.subtitle. For new tables use an empty string for data.title unless a title was requested. Set either field to an empty string to clear it. A table with both fields empty starts at its column headings. Set data.titleFontSize and data.subtitleFontSize independently in board pixels. Use titleColor and subtitleColor (#RRGGBB) for explicit colors. Send heading fields directly in update_node.patch.data.",
     fontSizes: BOARD_CARD_HEADING_SIZES,
   },
   workflow:
@@ -217,7 +217,7 @@ export const chartGuide = {
     axisSettings:
       "Use left for metrics even on horizontal bars, right for a second composed scale, x for scatter coordinates or histogram observations and frequency for histogram counts. Set numberFormat, decimals (0–8), unit (suffix) and scale (none, thousand, million, billion). Percent formats ignore scale. For numeric axes min, max and positive step use source units. Set min below max. Bounds clip the view. A step producing over 100 intervals falls back to automatic. Use nonnegative integer frequency bounds, a positive maximum and integer steps. Sparkline and heatmap use left formatting only. See research for examples.",
     surface:
-      "Omission or mode:'transparent' inherits the background. Send {mode:'auto',padding:8,radius:8} to match the editor's new-chart defaults. Auto can apply a light or dark fill on gradients or low contrast without changing series colors. Use mode:'solid' with color:'#RRGGBB' for a fixed fill. padding and radius are 0–64 pixels. Check contrast after conditional styling.",
+      "Omission or mode:'transparent' inherits the background. Send {mode:'auto',padding:8,radius:8} to match the editor's new-chart defaults. Auto can apply a light or dark fill on gradients or low contrast without changing series colors. Use mode:'solid' with color:'#RRGGBB' for a fixed fill. padding and radius are 0–64 pixels. For independent insets use padding:{top:8,right:12,bottom:8,left:16}. Check contrast after conditional styling.",
     kpi: "For sparkline set enabled:true to show the latest value and optional change. comparison is previous (default), first or none. delta is relative (default), absolute or both. Absolute changes of percentages use percentage points. direction is up (default), down or neutral for favorable movement. Supply one value per category and group. Missing or duplicate observations cannot be used for comparison. A zero baseline has no relative change.",
     sort: "none(default: SQL row order), asc or desc by category/X.",
     palette:

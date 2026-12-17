@@ -9,6 +9,7 @@ import {
   type SqlEdit,
 } from "./sql-format-tokens";
 import { displayWidth } from "./sql-format-width";
+import { wrapInLists } from "./sql-format-in";
 import type { SqlContextToken as Token } from "./sql-completion-context";
 
 function collapse(sql: string, engine: Engine, o: Options) {
@@ -270,6 +271,7 @@ export function finishSqlLayout(
     ].includes("before")
   )
     sql = lineLayout(sql, original, engine, o);
+  if (/\bIN\s*\(/i.test(sql)) sql = wrapInLists(sql, original, engine, o);
   return o.alignComments || o.commentAtFirstColumn
     ? comments(sql, engine, o)
     : sql;

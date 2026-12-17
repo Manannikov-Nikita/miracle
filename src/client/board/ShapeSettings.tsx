@@ -3,11 +3,13 @@ import {
   AlignBottom,
   AlignCenterHorizontal,
   AlignTop,
+  FrameCorners,
   TextAlignCenter,
   TextAlignLeft,
   TextAlignRight,
 } from "@phosphor-icons/react";
 import { resolveShape, type ShapeSpec } from "../../shared/shapes";
+import { paddingSides, type BoardPadding } from "../../shared/board-padding";
 import { Select } from "../components/Select";
 import type { resolveTextStyle, TextStyleSpec } from "../../shared/text-style";
 import ColorPicker from "../colors/ColorPicker";
@@ -91,17 +93,19 @@ export function NumberField({
   ariaLabel?: string;
   inlineUnit?: string;
   icon?: ReactNode;
-  value: number;
+  value: number | undefined;
   min: number;
   max: number;
   step?: number;
   disabled: boolean;
   onChange: (value: number) => void;
 }) {
-  const [draft, setDraft] = useState(String(value));
-  useEffect(() => setDraft(String(value)), [value]);
+  const current = value === undefined ? "" : String(value);
+  const [draft, setDraft] = useState(current);
+  useEffect(() => setDraft(current), [current]);
   const number = Number(draft);
   const valid =
+    (value === undefined && draft === "") ||
     draft.trim() !== "" &&
     Number.isFinite(number) &&
     number >= min &&
@@ -109,10 +113,10 @@ export function NumberField({
   return (
     <label
       className={inlineUnit ? "board-number-with-unit" : undefined}
-      title={inlineUnit ? label : undefined}
+      title={inlineUnit || icon ? label : undefined}
     >
       {icon}
-      {!inlineUnit && label}
+      {!inlineUnit && !icon && label}
       <input
         type="number"
         aria-label={ariaLabel}
@@ -121,6 +125,7 @@ export function NumberField({
         max={max}
         step={step}
         value={draft}
+        placeholder={value === undefined ? "—" : undefined}
         disabled={disabled}
         onChange={(event) => {
           const next = event.target.value;
@@ -134,11 +139,11 @@ export function NumberField({
           )
             onChange(number);
         }}
-        onBlur={() => setDraft(String(value))}
+        onBlur={() => setDraft(current)}
         onKeyDown={(event) => {
           if (event.key === "Escape" || event.key === "Enter") {
             event.preventDefault();
-            setDraft(String(value));
+            setDraft(current);
             event.currentTarget.blur();
           }
         }}
@@ -152,25 +157,80 @@ export function SurfacePaddingField({
   value,
   disabled,
   icon,
+  max = 64,
+  label = "Отступ подложки",
+  ariaLabel = "Отступ, пикс.",
+  resolveSides = paddingSides,
   onChange,
 }: {
-  value: number;
+  value: BoardPadding;
   disabled: boolean;
   icon?: ReactNode;
-  onChange: (padding: number) => void;
+  max?: number;
+  label?: string;
+  ariaLabel?: string;
+  resolveSides?: typeof paddingSides;
+  onChange: (padding: BoardPadding) => void;
 }) {
+  const [expanded, setExpanded] = useState<boolean>();
+  const separate = expanded ?? typeof value !== "number";
+  const sides = separate ? resolveSides(value) : paddingSides(value);
+  const mixed = Object.values(sides).some(size => size !== sides.left);
+  // Collapsing unequal sides does not overwrite them. Only an explicit edit
+  // of the shared field replaces all four values.
   return (
-    <NumberField
-      label="Отступ подложки"
-      ariaLabel="Отступ, пикс."
-      icon={icon}
-      inlineUnit="px"
-      min={0}
-      max={64}
-      value={value}
-      disabled={disabled}
-      onChange={(padding) => onChange(Math.round(padding))}
-    />
+    <>
+      {!separate && (
+        <NumberField
+          label={mixed ? "Разные отступы. Введите значение для всех сторон" : label}
+          ariaLabel={ariaLabel}
+          icon={icon}
+          inlineUnit="px"
+          min={0}
+          max={max}
+          value={mixed ? undefined : sides.left}
+          disabled={disabled}
+          onChange={(padding) => onChange(Math.round(padding))}
+        />
+      )}
+      <button
+        type="button"
+        className="board-padding-toggle"
+        aria-label="Отступы по сторонам"
+        aria-pressed={separate}
+        title={separate ? "Общий отступ" : "Отступы по сторонам"}
+        disabled={disabled}
+        onClick={() => setExpanded(!separate)}
+      >
+        <FrameCorners size={16} aria-hidden="true" />
+      </button>
+      {separate && (
+        <div className="board-padding-sides" role="group" aria-label="Отступы, пикс.">
+          {([
+            ["left", "слева", "M4.5 5v6"],
+            ["right", "справа", "M11.5 5v6"],
+            ["top", "сверху", "M5 4.5h6"],
+            ["bottom", "снизу", "M5 11.5h6"],
+          ] as const).map(([side, name, path]) => (
+            <NumberField
+              key={side}
+              label={`Отступ ${name}, пикс.`}
+              icon={
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
+                  <rect x="1.5" y="1.5" width="13" height="13" rx="2" opacity=".65" />
+                  <path d={path} strokeWidth="2.5" strokeLinecap="round" />
+                </svg>
+              }
+              min={0}
+              max={max}
+              value={sides[side]}
+              disabled={disabled}
+              onChange={(size) => onChange({ ...sides, [side]: Math.round(size) })}
+            />
+          ))}
+        </div>
+      )}
+    </>
   );
 }
 

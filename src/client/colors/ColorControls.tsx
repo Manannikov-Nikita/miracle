@@ -98,12 +98,14 @@ function channelValues(mode: ColorMode, color: string, hue: number): string[] {
 }
 
 export function ColorFields({
+  hexOnly,
   active,
   color,
   hue,
   onChange,
   onValidityChange,
 }: {
+  hexOnly?: boolean;
   active: boolean;
   color: string;
   hue: number;
@@ -160,7 +162,11 @@ export function ColorFields({
         : ["Оттенок (H)", "Насыщенность (S)", "Светлота (L)"];
   return (
     <div className="miracle-color-fields">
-      <select
+      {hexOnly ? (
+        <span className="miracle-color-hex">
+          <span className="miracle-color-preview" style={{ backgroundColor: color }} />HEX
+        </span>
+      ) : <select
         aria-label="Формат цвета"
         value={mode}
         onChange={(event) => {
@@ -174,7 +180,7 @@ export function ColorFields({
         <option>HEX</option>
         <option>RGB</option>
         <option>HSL</option>
-      </select>
+      </select>}
       <div
         className={`miracle-color-channels miracle-color-channels-${mode.toLowerCase()}`}
       >
@@ -190,9 +196,9 @@ export function ColorFields({
               autoComplete="off"
               maxLength={mode === "HEX" ? 7 : 12}
               onChange={(event) => {
-                const next = drafts.map((value, i) =>
-                  i === index ? event.target.value : value,
-                );
+                const input = event.target.value;
+                const channel = mode === "HEX" ? input.replace(/^#/, "") : input;
+                const next = drafts.map((value, i) => i === index ? channel : value);
                 setDrafts(next);
                 setInvalid(false);
                 const parsed = parse(next);

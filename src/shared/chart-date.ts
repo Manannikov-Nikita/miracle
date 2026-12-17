@@ -5,33 +5,41 @@ export const CHART_DATE_FORMATS = [
   "DD.MM.YY",
   "DD.MM.YYYY",
   "YYYY-MM-DD",
+  "D",
   "D MMM",
   "D MMM YYYY",
+  "D MMMM",
+  "D MMMM YYYY",
+  "MMM D",
+  "MMMM D",
   "MM.YY",
   "MM.YYYY",
   "YYYY-MM",
   "MMM",
   "MMM YYYY",
+  "MMMM",
+  "MMMM YYYY",
   "YYYY",
   "HH:mm",
   "DD.MM HH:mm",
+  "D MMM HH:mm",
 ] as const;
 export type ChartDateFormat = (typeof CHART_DATE_FORMATS)[number];
 
 const months = [
-  "янв",
-  "фев",
-  "мар",
-  "апр",
-  "май",
-  "июн",
-  "июл",
-  "авг",
-  "сен",
-  "окт",
-  "ноя",
-  "дек",
-];
+  ["янв", "январь", "января"],
+  ["фев", "февраль", "февраля"],
+  ["мар", "март", "марта"],
+  ["апр", "апрель", "апреля"],
+  ["май", "май", "мая"],
+  ["июн", "июнь", "июня"],
+  ["июл", "июль", "июля"],
+  ["авг", "август", "августа"],
+  ["сен", "сентябрь", "сентября"],
+  ["окт", "октябрь", "октября"],
+  ["ноя", "ноябрь", "ноября"],
+  ["дек", "декабрь", "декабря"],
+] as const;
 
 /** Only shorten the displayed caption. Keep the precision of monthly buckets. */
 export function formatChartDate(
@@ -53,7 +61,7 @@ export function formatChartDate(
   const shortDate = monthly
     ? month
     : String(day).padStart(2, "0") + "." + month;
-  const name = months[date.getUTCMonth()];
+  const [name, full, genitive] = months[date.getUTCMonth()];
   const time = text.includes(":") ? date.toISOString().slice(11, 16) : "";
   switch (format) {
     case "DD.MM":
@@ -64,13 +72,26 @@ export function formatChartDate(
       return shortDate + "." + year;
     case "YYYY-MM-DD":
       return monthly ? text : date.toISOString().slice(0, 10);
+    case "D":
+      return monthly ? text : String(day);
     case "D MMM":
+    case "D MMM HH:mm":
     case "D MMM YYYY": {
       const label = monthly
         ? name
         : day + " " + (name === "май" ? "мая" : name);
-      return format === "D MMM" ? label : label + " " + year;
+      if (format === "D MMM YYYY") return label + " " + year;
+      return format === "D MMM HH:mm" && time ? label + " " + time : label;
     }
+    case "D MMMM":
+    case "D MMMM YYYY": {
+      const label = monthly ? full : day + " " + genitive;
+      return format === "D MMMM" ? label : label + " " + year;
+    }
+    case "MMM D":
+      return monthly ? name : name + " " + day;
+    case "MMMM D":
+      return monthly ? full : full + " " + day;
     case "MM.YY":
       return month + "." + year.slice(-2);
     case "MM.YYYY":
@@ -81,6 +102,10 @@ export function formatChartDate(
       return name;
     case "MMM YYYY":
       return name + " " + year;
+    case "MMMM":
+      return full;
+    case "MMMM YYYY":
+      return full + " " + year;
     case "YYYY":
       return year;
     case "HH:mm":

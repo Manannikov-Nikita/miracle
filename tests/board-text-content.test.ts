@@ -492,6 +492,30 @@ describe("standalone text content", () => {
     expect(current.textStyle.background).toBe("transparent");
   });
 
+  it("edits four independent sides without losing values when toggling the shared field", async () => {
+    await render(true);
+    const field = (name: string) => host.querySelector<HTMLInputElement>(`[aria-label="${name}, пикс."]`)!;
+    const toggle = () => act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Отступы по сторонам"]')!.click());
+    await input(field("Отступ"), "12");
+    await toggle();
+    for (const side of ["слева", "справа", "сверху", "снизу"]) {
+      const control = field(`Отступ ${side}`);
+      const label = control.labels![0];
+      expect(control.value).toBe("12");
+      expect(label.title.toLowerCase()).toContain(side);
+      expect(label.textContent?.trim()).toBe("");
+      expect(label.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    }
+    await input(field("Отступ слева"), "23");
+    await input(field("Отступ сверху"), "17");
+    await input(field("Отступ снизу"), "0");
+    await toggle();
+    expect(field("Отступ").value).toBe("");
+    expect(current.textStyle.padding).toEqual({ top: 17, right: 12, bottom: 0, left: 23 });
+    await input(field("Отступ"), "9");
+    expect(current.textStyle.padding).toBe(9);
+  });
+
   it("formats the text without duplicating the canvas editor", async () => {
     await render(true);
     expect(host.querySelector(textEditor)).toBeNull();

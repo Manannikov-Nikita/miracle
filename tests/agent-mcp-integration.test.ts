@@ -1223,14 +1223,23 @@ it("exposes chart appearance and geometry controls through the actual MCP discov
   const patch = patchTool.inputSchema.$defs.operation.oneOf.find(
     (op: any) => op.properties.type.const === "update_node",
   ).properties.patch.properties;
-  expect(patch.width.type).toBe("number");
-  expect(patch.height.type).toBe("number");
+  const fieldSchema = (field: any) => field.$ref
+    ? patchTool.inputSchema.$defs[field.$ref.split("/").at(-1)] : field;
+  expect(fieldSchema(patch.width)).toMatchObject({ type: "number", exclusiveMinimum: 0, maximum: 10000 });
+  expect(fieldSchema(patch.height)).toEqual(fieldSchema(patch.width));
   expect(
     patchTool.inputSchema.$defs.nodeData.properties.chart.description,
   ).toContain("chart_guide");
-  const { textStyle, textRuns } = patchTool.inputSchema.$defs.nodeData.properties;
+  const { textStyle, textRuns, titleColor, subtitleColor, tablePadding } =
+    patchTool.inputSchema.$defs.nodeData.properties;
   expect(textStyle.additionalProperties).toBe(false);
-  expect(textStyle.properties.fontSize.maximum).toBe(144);
+  expect(fieldSchema(textStyle.properties.fontSize)).toMatchObject({ type: "number", minimum: 8, maximum: 144 });
+  expect(fieldSchema(titleColor)).toMatchObject({ type: "string", pattern: "^#[0-9a-fA-F]{6}$" });
+  expect(fieldSchema(subtitleColor)).toEqual(fieldSchema(titleColor));
+  const padding = fieldSchema(textStyle.properties.padding);
+  expect(fieldSchema(tablePadding)).toEqual(padding);
+  expect(fieldSchema(padding.anyOf[0])).toMatchObject({ type: "integer", minimum: 0, maximum: 64 });
+  expect(padding.anyOf[1].required).toEqual(["top", "right", "bottom", "left"]);
   expect(textRuns.items.additionalProperties).toBe(false);
   expect(textRuns.items.required).toEqual(["start", "end"]);
   expect(textRuns.items.properties.bold.type).toBe("boolean");

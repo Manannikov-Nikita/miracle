@@ -273,6 +273,22 @@ describe("saved color settings", () => {
       Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
     }
   });
+  it("keeps explicit saves in the same footer and labels each panel through its tab", async () => {
+    vi.spyOn(client, "api").mockResolvedValue({ query: "q", notebook: "n", board: "b", presentation: "p" });
+    vi.spyOn(gridPreferences, "loadDefaultPresentationGrid").mockResolvedValue(DEFAULT_PRESENTATION_GRID);
+    await render();
+    for (const section of ["Проект", "SQL-редактор", "Презентации", "Автосохранение", "Форматирование SQL"]) {
+      await click(section);
+      const panel = document.querySelector('[role="tabpanel"]:not([hidden])')!;
+      expect(panel.getAttribute("aria-labelledby")).toBe(button(section).id);
+      expect(Array.from(panel.querySelectorAll("h3"), title => title.textContent)).not.toContain(section);
+      if (["Проект", "SQL-редактор", "Презентации"].includes(section)) {
+        const save = button("Сохранить");
+        expect(save.closest(".settings-save")).toBeTruthy();
+        expect(panel.contains(save.form)).toBe(true);
+      }
+    }
+  });
   it("loads the workspace grid before editing and preserves its full draft on a save error", async () => {
     const loading = Promise.withResolvers<typeof DEFAULT_PRESENTATION_GRID>();
     const saving = Promise.withResolvers<typeof DEFAULT_PRESENTATION_GRID>();
@@ -588,8 +604,7 @@ describe("saved color settings", () => {
     expect(swatches().querySelectorAll("button")).toHaveLength(1);
 
     await click(add);
-    await click("Базовый цвет #EF4444");
-    await click("Свой цвет");
+    await input("HEX", "#ef4444");
     await act(async () =>
       element("Насыщенность и яркость").dispatchEvent(
         new KeyboardEvent("keydown", {
@@ -602,16 +617,17 @@ describe("saved color settings", () => {
     expect(swatches().querySelectorAll("button")).toHaveLength(1);
 
     await click(add);
-    expect(
-      document.querySelector('[aria-label="Текущий цвет #EF4444"]'),
-    ).toBeNull();
-    await click("Базовый цвет #F59E0B");
+    expect(element<HTMLInputElement>("HEX").value).toBe("3B82F6");
+    expect(element("Насыщенность и яркость").tabIndex).toBe(0);
+    expect(document.querySelector('[aria-label="Свой цвет"]')).toBeNull();
+    expect(document.querySelector('[aria-label="Палитра цветов"]')).toBeNull();
+    expect(document.querySelector(".miracle-color-heading h2")?.textContent).toBe("Продажи");
+    await input("HEX", "#f59e0b");
     await click("Отмена");
     expect(swatches().querySelectorAll("button")).toHaveLength(1);
 
     await click(add);
-    await click("Базовый цвет #EF4444");
-    await click("Свой цвет");
+    await input("HEX", "#ef4444");
     await act(async () =>
       element("Насыщенность и яркость").dispatchEvent(
         new KeyboardEvent("keydown", {
@@ -621,7 +637,7 @@ describe("saved color settings", () => {
         }),
       ),
     );
-    await click("Базовый цвет #22C55E");
+    await input("HEX", "#22c55e");
     expect(swatches().querySelectorAll("button")).toHaveLength(1);
     await click("Добавить");
     expect(swatches().querySelectorAll("button")).toHaveLength(2);
@@ -637,14 +653,14 @@ describe("saved color settings", () => {
     await click("Создать");
     const add = "Добавить цвет · Продажи";
     await click(add);
-    await click("Базовый цвет #EF4444");
+    await input("HEX", "#ef4444");
     await click("Добавить");
     await click(add);
-    await click("Базовый цвет #22C55E");
+    await input("HEX", "#22c55e");
     await click("Добавить");
 
     await click("Изменить цвет 1 · #EF4444 · Продажи");
-    await click("Базовый цвет #F59E0B");
+    await input("HEX", "#f59e0b");
     await click("Сохранить");
     expect(button("Изменить цвет 2 · #22C55E · Продажи")).toBeTruthy();
 
@@ -682,8 +698,12 @@ describe("saved color settings", () => {
     await act(async () => name.blur());
     expect(saved()[0].name).toBe("Акцент");
     await click("Изменить цвет · Акцент");
-    await click("Свой цвет");
+    expect(element<HTMLInputElement>("Название цвета").value).toBe("Акцент");
+    const title = await input("Название цвета", "Тёмный акцент");
+    await act(async () => title.blur());
+    expect(saved()[0].name).toBe("Тёмный акцент");
     const hex = await input("HEX", "#123abc");
+    expect(hex.value).toBe("123abc");
     await act(async () =>
       hex.dispatchEvent(
         new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),

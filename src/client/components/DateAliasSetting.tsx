@@ -22,7 +22,9 @@ export default function DateAliasSetting() {
       <div>
         <input id={id} value={draft} maxLength={68} spellCheck={false}
           onChange={(event) => { setDraft(event.target.value); setMessage(""); }} />
-        <button type="submit" className="button small">Сохранить</button>
+      </div>
+      <div className="settings-save">
+        <button type="submit" className="button primary">Сохранить</button>
       </div>
       <p className="color-settings-note">Для запуска по диапазону дат используйте <code>{datePlaceholder(alias)}</code>. Алиас сохраняется в этом браузере.</p>
       {message && <p role="status">{message}</p>}

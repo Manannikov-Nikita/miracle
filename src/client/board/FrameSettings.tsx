@@ -9,7 +9,7 @@ import type { BoardNode } from "../../shared/types";
 import { boardCardLabel, hasBoardCardHeading } from "../../shared/board-card-heading";
 import ColorPicker from "../colors/ColorPicker";
 import { Select } from "../components/Select";
-import { NumberField } from "./ShapeSettings";
+import { NumberField, SurfacePaddingField } from "./ShapeSettings";
 
 function memberLabel(node?: BoardNode) {
   return node && hasBoardCardHeading(node.data)
@@ -90,14 +90,18 @@ export default function FrameSettings({
         onChange={(cornerRadius) => change({ ...frame, cornerRadius })}
       />
       {(frame.layout !== "free" || frame.childIds.length > 0) && (
-        <NumberField
-          label="Внутренний отступ, px"
-          value={frame.padding}
-          min={0}
-          max={FRAME_SPACING_LIMIT}
-          disabled={disabled}
-          onChange={(padding) => change({ ...frame, padding })}
-        />
+        <div className="text-block-padding">
+          <span>Внутренний отступ</span>
+          <SurfacePaddingField
+            key={node.id}
+            label="Внутренний отступ"
+            ariaLabel="Внутренний отступ, px"
+            value={frame.padding}
+            max={FRAME_SPACING_LIMIT}
+            disabled={disabled}
+            onChange={(padding) => change({ ...frame, padding })}
+          />
+        </div>
       )}
       {frame.layout !== "free" && (
         <NumberField

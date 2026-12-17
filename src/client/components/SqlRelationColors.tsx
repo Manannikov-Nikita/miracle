@@ -1,13 +1,41 @@
-import { useEffect, useMemo } from "react";
+import { useEffect } from "react";
 import type { editor as Monaco } from "monaco-editor/editor/editor.api.js";
 import type { Engine } from "../../shared/types";
-import { CHART_PALETTES } from "../../shared/chart-appearance";
-import { useAppearance } from "../appearance";
-import { useSavedColors } from "../colors/saved-colors";
+import { colorScheme, useAppearance } from "../appearance";
 import { useSqlRelationColors } from "../sql-editor-preferences";
 import { sqlRelationHighlights } from "../sql-relations";
 
-const defaults = CHART_PALETTES.flatMap((palette) => palette.colors);
+// The same relation keeps its hue across themes and chart palette edits.
+const relationColors = {
+  dark: [
+    "#8CC7F7",
+    "#E6AE78",
+    "#97D7BC",
+    "#C9AFF1",
+    "#F1A7C6",
+    "#80D4DE",
+    "#D9CD81",
+    "#AAAFF8",
+    "#B0D885",
+    "#EBA99C",
+    "#92B9CF",
+    "#E0ACEA",
+  ],
+  light: [
+    "#155C96",
+    "#874614",
+    "#1B6C51",
+    "#714AA0",
+    "#9D3262",
+    "#086775",
+    "#766013",
+    "#4751A3",
+    "#456818",
+    "#A03F32",
+    "#3B607A",
+    "#843D8F",
+  ],
+};
 
 export default function SqlRelationColors({
   editor,
@@ -17,17 +45,7 @@ export default function SqlRelationColors({
   engine?: Engine;
 }) {
   const enabled = useSqlRelationColors();
-  const light = useAppearance() === "material-light";
-  const { colors } = useSavedColors();
-  const palette = useMemo(
-    () => [
-      ...new Set([
-        ...colors.map((entry) => entry.color.toLowerCase()),
-        ...defaults,
-      ]),
-    ],
-    [colors],
-  );
+  const palette = relationColors[colorScheme(useAppearance())];
   useEffect(() => {
     if (!enabled || !editor) return;
     const decorations = editor.createDecorationsCollection();
@@ -75,11 +93,8 @@ export default function SqlRelationColors({
     <style>
       {palette
         .map(
-          (color, index) => {
-            // Light swatches are still recognisable on paper when their hue is preserved.
-            const ink = light ? `oklch(from ${color} min(l, 0.50) c h)` : color;
-            return `.editor-area .view-line .sql-relation-${index}{color:${ink}}`;
-          },
+          (color, index) =>
+            `.editor-area .view-line .sql-relation-${index}{color:${color}}`,
         )
         .join("\n")}
     </style>

@@ -15,6 +15,7 @@ import {
   composedMetricStyle,
 } from "../../shared/chart-appearance";
 import { ErrorBox } from "../components/UI";
+import { paddingCss } from "../../shared/board-padding";
 import ChartSkeleton from "./ChartSkeleton";
 import {
   BoardChartFillContext,
@@ -27,6 +28,7 @@ import { useAppearance } from "../appearance";
 import {
   boardSurface,
   chartSurfaceColors,
+  chartSurfacePadding,
   resolveChartSurface,
 } from "./chart-surface";
 import CartesianPlot from "./chart-kit/CartesianPlot";
@@ -205,6 +207,7 @@ function ChartKitPlot({ overview, ...props }: Props & { overview: boolean }) {
     [entries, spec, presentationBackground, props.gradientEnd, theme],
   );
   const surface = fill ?? presentationBackground;
+  const padding = chartSurfacePadding(spec.surface, fill);
   const setCardFill = useContext(BoardChartFillContext);
   const autoFill = spec.surface?.mode === "auto" ? fill : undefined;
   useLayoutEffect(() => {
@@ -234,7 +237,7 @@ function ChartKitPlot({ overview, ...props }: Props & { overview: boolean }) {
           "--bk-grid": ink?.grid ?? "var(--board-border, #3b3e43)",
           "--bk-surface": surface ?? "var(--board-surface, #27292d)",
           backgroundColor: setCardFill ? undefined : fill,
-          padding: fill ? (spec.surface?.padding ?? 8) : undefined,
+          padding: padding === undefined ? undefined : paddingCss(padding),
           borderRadius:
             fill && !setCardFill ? (spec.surface?.radius ?? 8) : undefined,
         } as CSSProperties

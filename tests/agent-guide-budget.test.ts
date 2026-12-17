@@ -217,6 +217,19 @@ it("advertises only the fields accepted by each board operation", () => {
       patch: { backgroundGradient: null },
     }),
   ).toBe(true);
+  expect(check({ type: "update_slide", id: "intro", patch: { id: "renamed" } })).toBe(false);
+  expect(check({ type: "add_slide", slide: { id: "intro" } })).toBe(false);
+  expect(check({
+    type: "add_slide", slide: { id: "intro", title: "Intro", background: "#ABCDEF" },
+  })).toBe(true);
+  expect(check({
+    type: "update_node", id: "table",
+    patch: { data: { titleColor: "#ABCDEF", tablePadding: { top: 4, bottom: 6, left: 8, right: 0 } } },
+  })).toBe(true);
+  expect(check({
+    type: "update_node", id: "table",
+    patch: { data: { tablePadding: { top: 1, left: 2 } } },
+  })).toBe(false);
   expect(check({ type: "add_node", node: { ...note, type: "note" } })).toBe(
     false,
   );

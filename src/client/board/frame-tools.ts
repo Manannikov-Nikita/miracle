@@ -1,15 +1,25 @@
 import { frameSelectionIds, getBoardFrame } from "../../shared/board-frames";
 import { getNodeVisualBounds } from "../../shared/board-geometry";
+import { paddingSides, type BoardPadding } from "../../shared/board-padding";
 import type { BoardNode } from "../../shared/types";
+import { visibleTableHeight } from "./flow-nodes";
 
-function boundsWithPadding(members: BoardNode[], padding: number) {
-  const bounds = members.map(getNodeVisualBounds);
-  const x = Math.min(...bounds.map((box) => box.x)) - padding;
-  const y = Math.min(...bounds.map((box) => box.y)) - padding;
+function boundsWithPadding(
+  members: BoardNode[],
+  padding: BoardPadding,
+  tableHeights?: Map<string, number>,
+) {
+  const { top, right, bottom, left } = paddingSides(padding);
+  const bounds = members.map(node => {
+    const height = visibleTableHeight(node, tableHeights);
+    return getNodeVisualBounds(height ? { ...node, height } : node);
+  });
+  const x = Math.min(...bounds.map((box) => box.x)) - left;
+  const y = Math.min(...bounds.map((box) => box.y)) - top;
   return {
     position: { x, y },
-    width: Math.max(...bounds.map((box) => box.right)) - x + padding,
-    height: Math.max(...bounds.map((box) => box.bottom)) - y + padding,
+    width: Math.max(...bounds.map((box) => box.right)) - x + right,
+    height: Math.max(...bounds.map((box) => box.bottom)) - y + bottom,
   };
 }
 
@@ -19,6 +29,7 @@ export function wrapInFrame(
   nodes: BoardNode[],
   newFrame: BoardNode,
   selection: ReadonlySet<string>,
+  tableHeights?: Map<string, number>,
 ) {
   const members = nodes.filter(
     (node) => selection.has(node.id) && node.slideId === newFrame.slideId,
@@ -51,7 +62,7 @@ export function wrapInFrame(
     ...grouped,
     {
       ...newFrame,
-      ...boundsWithPadding(roots, spec.padding),
+      ...boundsWithPadding(roots, spec.padding, tableHeights),
       data: {
         ...newFrame.data,
         frame: { ...spec, childIds: roots.map((node) => node.id) },
@@ -61,15 +72,20 @@ export function wrapInFrame(
 }
 
 /** Adding through the inspector brings an outside block into the free frame. */
-export function updateFrameNode(nodes: BoardNode[], next: BoardNode) {
+export function updateFrameNode(nodes: BoardNode[], next: BoardNode, tableHeights?: Map<string, number>) {
   const old = getBoardFrame(nodes.find((node) => node.id === next.id)?.data);
   const frame = getBoardFrame(next.data);
-  if (frame?.layout === "free" && old && old.padding !== frame.padding) {
+  const padding = paddingSides(frame?.padding);
+  const prior = paddingSides(old?.padding);
+  if (frame?.layout === "free" && old && (
+    padding.left !== prior.left || padding.top !== prior.top ||
+    padding.right !== prior.right || padding.bottom !== prior.bottom
+  )) {
     // Fit only on an explicit padding edit. Free frames remain manually resizable.
     const ids = new Set(frame.childIds);
     const members = nodes.filter((node) => ids.has(node.id));
     if (members.length) {
-      const { position, width, height } = boundsWithPadding(members, frame.padding);
+      const { position, width, height } = boundsWithPadding(members, frame.padding, tableHeights);
       const dx = next.position.x - position.x;
       const dy = next.position.y - position.y;
       return nodes.map((node) => {
@@ -101,8 +117,8 @@ export function updateFrameNode(nodes: BoardNode[], next: BoardNode) {
     return {
       ...node,
       position: {
-        x: parent.x + frame.padding + (node.position.x - bounds.x),
-        y: parent.y + frame.padding + (node.position.y - bounds.y),
+        x: parent.x + padding.left + (node.position.x - bounds.x),
+        y: parent.y + padding.top + (node.position.y - bounds.y),
       },
     };
   });

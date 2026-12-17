@@ -89,7 +89,7 @@ function ResultTable({
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
   const [copyingMarkdown, setCopyingMarkdown] = useState(false);
-  const [numberFormat, setNumberFormat] = useState<TableFormat>("compact");
+  const [numberFormat, setNumberFormat] = useState<TableFormat>("auto");
   const [overrides, setOverrides] = useState(new Map<string, TableFormat>());
   const [compact, setCompact] = useState(true);
   const rowHeight = compact ? 24 : 30;

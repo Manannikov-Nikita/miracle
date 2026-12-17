@@ -1,5 +1,5 @@
 import { isPanningPointer } from "./svg-point";
-import { xLabelLayout } from "./x-axis-labels";
+import { categoryTick, xLabelLayout } from "./x-axis-labels";
 import { formatChartDate } from "../../../shared/chart-date";
 // Bklit UI's heatmap rectangle layout and column-wave entrance, adapted for
 // SQL categories and signed metrics. bklit/bklit-ui@76299da (MIT).
@@ -98,7 +98,7 @@ export default function MatrixPlot({
     (xTitle ? 15 : 0) +
     4 +
     xLabels.extraHeight;
-  const gridWidth = Math.max(1, width - left - 5);
+  const gridWidth = Math.max(1, width - left - Math.max(5, xLabels.rightInset));
   const gridHeight = Math.max(1, height - top - bottom);
   const columnSlot = gridWidth / Math.max(1, categories.length);
   const rowSlot = gridHeight / Math.max(1, series.length);
@@ -388,11 +388,11 @@ export default function MatrixPlot({
                     )}
                     className="matrix-tick"
                   >
-                    {shorten(
+                    {categoryTick(
+                      titleFor(col),
                       ticks[col],
-                      xLabels.angle
-                        ? xLabels.maxWidth
-                        : Math.min(90, xStep * xLabelStride - 3),
+                      spec,
+                      xLabels.tickWidth(xStep * xLabelStride),
                     )}
                   </text>
                 ),

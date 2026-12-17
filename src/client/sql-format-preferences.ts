@@ -9,6 +9,7 @@ export const sqlFormatStorageKey = (engine?: Engine) =>
 
 export const MIN_SQL_WIDTH = 20;
 export const MAX_SQL_WIDTH = 500;
+export const SQL_IN_LIST_COUNTS = [2, 3, 4, 5, 6, 8, 10, 12, 15, 20] as const;
 // In automatic mode this is a visual guide only. The formatter still receives zero.
 export const AUTO_SQL_RULER_COLUMN = 100;
 const letterCase = z.enum(["upper", "lower", "preserve"]);
@@ -62,6 +63,12 @@ const schema = z.object({
   whereBody: placement,
   havingBody: placement,
   whereWrap: wrap,
+  inListWrap: z
+    .union([
+      z.enum(["preserve", "wrap", "chop"]),
+      z.literal(SQL_IN_LIST_COUNTS),
+    ])
+    .default("preserve"),
   groupBody: placement,
   groupWrap: wrap,
   groupComma: commas,

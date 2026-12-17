@@ -227,7 +227,6 @@ export default function SqlFormatSettings() {
     <div className="sql-format-settings">
       <div className="color-settings-heading sql-format-heading">
         <div>
-          <h3>Форматирование SQL</h3>
           <p>
             {engine
               ? "Неизменённые параметры берутся из общих настроек."
