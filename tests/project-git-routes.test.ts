@@ -106,6 +106,15 @@ it("authenticates all Git endpoints and leaves the repository unchanged", async 
   expect(git("branch", "--show-current").trim()).toBe("main");
 });
 
+it("keeps markup in Git filenames as data in the status response", async () => {
+  const path = "<report>.sql";
+  writeFileSync(join(repo, path), "select 2");
+  const response = await request("GET", "/api/project/git");
+  expect(response.headers["content-type"]).toMatch(/^application\/json/);
+  expect(response.body).not.toContain("<");
+  expect(response.json().files[0].path).toBe(path);
+});
+
 it("returns fresh Git state and emits an action event after each successful mutation", async () => {
   const initial = (await request("GET", "/api/project/git")).json();
   const created = await request("POST", "/api/project/git/branches", {
@@ -277,10 +286,11 @@ it("excludes mixed ownership, pre-existing files, staged content and sensitive p
   edit(a, "shared.sql", "two");
   edit(a, ".env", "not for git");
   edit(a, "notes.md", "password=fictional");
+  edit(a, "source.md", "postgresql://fixture:example:only@localhost/db");
   edit(a, "own.sql", "good");
   const review = await reviewAgentPullRequest(store, a);
   expect(review.files).toEqual(["own.sql"]);
-  expect(review.excluded).toBe(5);
+  expect(review.excluded).toBe(6);
   const input = { chatId: a, revision: review.revision, message: "changes" };
   const turnId = randomUUID();
   store.work.runAs({ chatId: b, turnId, isActive: () => true }, () =>

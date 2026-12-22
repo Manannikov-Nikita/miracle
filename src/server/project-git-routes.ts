@@ -46,18 +46,21 @@ export function registerProjectGitRoutes(
       if (summaryRead === read) summaryRead = undefined;
     }
   });
-  app.get("/api/project/git", async (req) => {
+  app.get("/api/project/git", async (req, reply) => {
     need(req);
     const read = statusRead ??= git.status();
     try {
       const status = await read;
-      if (status.canMutate && store.activeTurn())
-        return {
-          ...status,
-          canMutate: false,
-          mutationBlockedReason: "Дождитесь завершения работы агента перед операцией Git",
-        };
-      return status;
+      const current = status.canMutate && store.activeTurn()
+        ? {
+            ...status,
+            canMutate: false,
+            mutationBlockedReason: "Дождитесь завершения работы агента перед операцией Git",
+          }
+        : status;
+      // Git paths can contain markup. Keep the original name after JSON decoding.
+      const payload = JSON.stringify(current).replaceAll("<", "\\u003c");
+      return reply.type("application/json; charset=utf-8").send(payload);
     } finally {
       if (statusRead === read) statusRead = undefined;
     }

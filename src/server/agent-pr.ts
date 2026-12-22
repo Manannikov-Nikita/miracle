@@ -16,7 +16,7 @@ const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const privatePath =
   /(?:^|\/)(?:\.miracle|\.git|\.codegraph|\.codex|\.claude|\.gitmodules|\.gitattributes|\.env(?:\..*)?|\.ssh|\.npmrc|\.netrc|id_rsa|id_ed25519|credentials?(?:\..*)?|secrets?(?:\..*)?|.*\.(?:duckdb|sqlite3?|db|pem|key|p12|pfx|parquet|zip|gz|tar)(?:-wal|-shm)?)(?:\/|$)/i;
 const secret =
-  /-----BEGIN [\w ]*PRIVATE KEY-----|\b(?:password|passwd|api[_-]?key|access[_-]?token|client[_-]?secret)["']?\s*[:=]\s*["']?[^\s"']{4,}|(?:https?|postgres(?:ql)?|mysql):\/\/[^/\s]+:[^/\s@]+@|\b(?:gh[pousr]_|github_pat_|sk-(?:proj-)?)[\w-]{16,}|\bAKIA[A-Z0-9]{16}\b|Authorization:\s*(?:Basic|Bearer)\s+\S+/i;
+  /-----BEGIN [\w ]*PRIVATE KEY-----|\b(?:password|passwd|api[_-]?key|access[_-]?token|client[_-]?secret)["']?\s*[:=]\s*["']?[^\s"']{4,}|(?:https?|postgres(?:ql)?|mysql):\/\/[^/\s][^/:\s]*:[^/\s]+@|\b(?:gh[pousr]_|github_pat_|sk-(?:proj-)?)[\w-]{16,}|\bAKIA[A-Z0-9]{16}\b|Authorization:\s*(?:Basic|Bearer)\s+\S+/i;
 const unsafePath = (path: string) =>
   !path ||
   isAbsolute(path) ||
