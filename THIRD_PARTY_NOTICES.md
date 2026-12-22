@@ -7583,7 +7583,7 @@ SOFTWARE.
 
 ---
 
-## semver 7.8.5
+## semver 7.8.6
 
 License: ISC
 Source: git+https://github.com/npm/node-semver.git
