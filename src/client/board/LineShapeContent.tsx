@@ -1,10 +1,4 @@
-import {
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type CSSProperties,
-} from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { resolveShape, type ShapeSpec } from "../../shared/shapes";
 import { getLineGeometry, type Point } from "./shape-geometry";
 import "./LineShapeContent.css";
@@ -15,7 +9,6 @@ const pointsAttribute = (points: Point[]) =>
 export default function LineShapeContent({ shape }: { shape: ShapeSpec }) {
   const spec = resolveShape(shape);
   const content = useRef<HTMLDivElement>(null);
-  const gradientId = useId();
   const [size, setSize] = useState({ width: 260, height: 40 });
   useLayoutEffect(() => {
     const element = content.current;
@@ -46,10 +39,6 @@ export default function LineShapeContent({ shape }: { shape: ShapeSpec }) {
       : spec.strokeStyle === "dotted"
         ? `0 ${spec.strokeWidth * 2.5}`
         : undefined;
-  const workStyle = {
-    "--agent-shape-stroke": `url(#${gradientId})`,
-  } as CSSProperties;
-
   return (
     <div
       ref={content}
@@ -63,25 +52,6 @@ export default function LineShapeContent({ shape }: { shape: ShapeSpec }) {
         aria-hidden="true"
         focusable="false"
       >
-        <defs>
-          <linearGradient
-            id={gradientId}
-            className="board-shape-work-gradient"
-            gradientUnits="userSpaceOnUse"
-            x1="0"
-            y1={size.height / 2}
-            x2={size.width}
-            y2={size.height / 2}
-            style={{
-              transformOrigin: `${size.width / 2}px ${size.height / 2}px`,
-            }}
-          >
-            <stop offset="0%" />
-            <stop offset="50%" />
-            <stop offset="80%" />
-            <stop offset="100%" />
-          </linearGradient>
-        </defs>
         <line
           className="board-line-hit"
           x1={start.x}
@@ -104,7 +74,6 @@ export default function LineShapeContent({ shape }: { shape: ShapeSpec }) {
           strokeLinecap={spec.strokeStyle === "dotted" ? "round" : "butt"}
           vectorEffect="non-scaling-stroke"
           pointerEvents="visiblePainted"
-          style={workStyle}
         />
         {startHead && (
           <polygon
@@ -113,7 +82,6 @@ export default function LineShapeContent({ shape }: { shape: ShapeSpec }) {
             fill={spec.stroke}
             stroke="none"
             pointerEvents="visiblePainted"
-            style={workStyle}
           />
         )}
         {endHead && (
@@ -123,7 +91,6 @@ export default function LineShapeContent({ shape }: { shape: ShapeSpec }) {
             fill={spec.stroke}
             stroke="none"
             pointerEvents="visiblePainted"
-            style={workStyle}
           />
         )}
       </svg>

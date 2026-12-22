@@ -74,9 +74,10 @@ const expandHomePath = (value: string) =>
   value.startsWith("~/") ? join(homedir(), value.slice(2)) : value;
 
 /** Locate the provider argv without interpreting the command through a shell. */
-function agentLaunchPrefix(parsed: ParsedAgentCommand): string[] {
+function agentLaunchPrefix(parsed: ParsedAgentCommand) {
   let i = 0;
   const prefix: string[] = [];
+  const launcherEnv = new Map<string, string | undefined>();
   const unsupported = (program: string): never => {
     throw new Error(
       `Unsupported or incomplete ${program} launcher; use an executable wrapper script that forwards CLI arguments`,
@@ -101,6 +102,10 @@ function agentLaunchPrefix(parsed: ParsedAgentCommand): string[] {
         continue;
       }
       if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(arg)) {
+        const equal = arg.indexOf("=");
+        const name = arg.slice(0, equal);
+        if (name.startsWith("MIRACLE_")) unsupported(program);
+        launcherEnv.set(name, arg.slice(equal + 1));
         prefix.push(arg);
         i++;
         options = false;
@@ -114,6 +119,7 @@ function agentLaunchPrefix(parsed: ParsedAgentCommand): string[] {
           ? arg.slice(arg.indexOf("=") + 1)
           : takeValue(program);
         if (!name || name.startsWith("MIRACLE_")) unsupported(program);
+        launcherEnv.set(name, undefined);
       } else if (arg.startsWith("-")) unsupported(program);
       else break;
     }
@@ -178,7 +184,7 @@ function agentLaunchPrefix(parsed: ParsedAgentCommand): string[] {
       );
     prefix.push(value);
   }
-  return prefix;
+  return { prefixArgs: prefix, launcherEnv };
 }
 
 export function childAgentEnvironment(
@@ -193,6 +199,20 @@ export function childAgentEnvironment(
     ),
   );
 }
+
+/** Reflect env(1) assignments and unsets after spawn, without changing its input. */
+export function effectiveAgentEnvironment(
+  built: ReturnType<typeof buildAgentCommand>,
+  env: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv {
+  const effective = new Map(Object.entries(env));
+  for (const [name, value] of built.launcherEnv) {
+    if (value === undefined) effective.delete(name);
+    else effective.set(name, value);
+  }
+  return Object.fromEntries(effective);
+}
+
 const quoteArg = (value: string) =>
   /^[A-Za-z0-9_./:=@-]+$/.test(value)
     ? value
@@ -219,7 +239,7 @@ export function buildAgentCommand(
     }
   }
   const parsed = parseAgentCommand(command);
-  const prefixArgs = agentLaunchPrefix(parsed);
+  const { prefixArgs, launcherEnv } = agentLaunchPrefix(parsed);
   const args: string[] = [...prefixArgs];
   let i = prefixArgs.length;
   if (provider === "codex") args.push("app-server");
@@ -353,7 +373,9 @@ export function buildAgentCommand(
       const assignment = arg.indexOf("=");
       if (
         assignment >= 0 &&
-        /TOKEN|SECRET|PASSWORD|API.?KEY/i.test(arg.slice(0, assignment))
+        ((index < prefixArgs.length &&
+          launcherEnv.has(arg.slice(0, assignment))) ||
+          /TOKEN|SECRET|PASSWORD|API.?KEY/i.test(arg.slice(0, assignment)))
       )
         return quoteArg(arg.slice(0, assignment) + "=<redacted>");
       if (
@@ -364,5 +386,5 @@ export function buildAgentCommand(
       return quoteArg(arg);
     }),
   ].join(" ");
-  return { ...parsed, prefixArgs, args, preview };
+  return { ...parsed, prefixArgs, launcherEnv, args, preview };
 }

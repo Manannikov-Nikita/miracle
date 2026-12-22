@@ -5,6 +5,7 @@ import { CaretDown, CaretUp, Check } from "@phosphor-icons/react";
 interface SelectOption {
   value: string;
   label: string;
+  group?: string;
   content?: ReactNode;
   icon?: ReactNode;
   fontFamily?: string;
@@ -17,6 +18,7 @@ interface SelectProps {
   defaultValue?: string;
   onValueChange?: (value: string) => void;
   placeholder?: string;
+  autoFocus?: boolean;
   disabled?: boolean;
   required?: boolean;
   name?: string;
@@ -33,6 +35,7 @@ export function Select({
   defaultValue,
   onValueChange,
   placeholder = "Выберите значение",
+  autoFocus,
   disabled = false,
   required,
   name,
@@ -54,10 +57,57 @@ export function Select({
   // Radix reserves the empty string for its placeholder. Prefixing every item
   // also supports an explicit "none" option without colliding with real IDs.
   const encode = (optionValue: string) => `option:${optionValue}`;
+  // Radix also mounts its items in a detached tree while closed. Keep long
+  // font catalogs out of that tree until the user opens the list.
+  const [open, setOpen] = useState(false);
+  const grouped = options.some((option) => option.group);
+  const large = grouped && options.length > 40;
+  const item = (option: SelectOption) => (
+    <SelectPrimitive.Item
+      key={option.value}
+      value={encode(option.value)}
+      disabled={option.disabled}
+      textValue={option.label}
+      style={option.fontFamily ? { fontFamily: option.fontFamily } : undefined}
+      className="select-item menu-item"
+    >
+      <SelectPrimitive.ItemIndicator className="select-indicator">
+        <Check size={13} weight="bold" />
+      </SelectPrimitive.ItemIndicator>
+      {option.icon}
+      <SelectPrimitive.ItemText>
+        {option.content ?? option.label}
+      </SelectPrimitive.ItemText>
+    </SelectPrimitive.Item>
+  );
+  function renderOptions() {
+    if (!grouped) return options.map(item);
+    if (large && !open)
+      return options.filter((o) => o.value === selectedValue).map(item);
+    const groups = new Map<string | undefined, SelectOption[]>();
+    for (const option of options) {
+      const group = groups.get(option.group);
+      if (group) group.push(option);
+      else groups.set(option.group, [option]);
+    }
+    return Array.from(groups, ([label, items]) =>
+      label ? (
+        <SelectPrimitive.Group key={label}>
+          <SelectPrimitive.Label className="select-group-label">
+            {label}
+          </SelectPrimitive.Label>
+          {items.map(item)}
+        </SelectPrimitive.Group>
+      ) : (
+        items.map(item)
+      ),
+    );
+  }
 
   return (
     <>
       <SelectPrimitive.Root
+        onOpenChange={large ? setOpen : undefined}
         value={hasSelection ? encode(selectedValue) : ""}
         onValueChange={(next) => {
           const decoded = next.slice("option:".length);
@@ -69,6 +119,7 @@ export function Select({
       >
         <SelectPrimitive.Trigger
           id={id}
+          autoFocus={autoFocus}
           aria-label={ariaLabel}
           className={`select-trigger ${className}`}
         >
@@ -80,6 +131,7 @@ export function Select({
         <SelectPrimitive.Portal>
           <SelectPrimitive.Content
             className="select-content menu-surface nodrag nopan nowheel nokey"
+            data-grouped={grouped || undefined}
             position="popper"
             side={side}
             align={align}
@@ -92,24 +144,7 @@ export function Select({
               <CaretUp size={13} />
             </SelectPrimitive.ScrollUpButton>
             <SelectPrimitive.Viewport className="select-viewport">
-              {options.map((option) => (
-                <SelectPrimitive.Item
-                  key={option.value}
-                  value={encode(option.value)}
-                  disabled={option.disabled}
-                  textValue={option.label}
-                  style={option.fontFamily ? { fontFamily: option.fontFamily } : undefined}
-                  className="select-item menu-item"
-                >
-                  <SelectPrimitive.ItemIndicator className="select-indicator">
-                    <Check size={13} weight="bold" />
-                  </SelectPrimitive.ItemIndicator>
-                  {option.icon}
-                  <SelectPrimitive.ItemText>
-                    {option.content ?? option.label}
-                  </SelectPrimitive.ItemText>
-                </SelectPrimitive.Item>
-              ))}
+              {renderOptions()}
             </SelectPrimitive.Viewport>
             <SelectPrimitive.ScrollDownButton className="select-scroll-button">
               <CaretDown size={13} />

@@ -411,13 +411,18 @@ async function readNotebook(runtime: JupyterService, connectionId: string, path:
   return doc;
 }
 
+const batchMetadata = z.object({
+  path: z.string(), last_modified: z.string(), writable: z.boolean().optional(),
+  content: z.unknown().optional(),
+});
+
 type AgentCellRun = {
   state: AgentCellExecutionState;
   chatId: string;
   kernelName: string;
   expectedLastModified: string;
   cellIndex?: number;
-  batch?: { admitted: AbortSignal; checkInterrupted: () => void };
+  batch?: { admitted: AbortSignal; checkInterrupted: () => void; document: Notebook };
 };
 
 function executeNotebookCell(
@@ -426,7 +431,22 @@ function executeNotebookCell(
 ) {
   const execute = async (admitted: AbortSignal) => {
     const fileScope = runtime.notebookFileScope(connectionId);
-    let doc = await readNotebook(runtime, connectionId, path, admitted);
+    let doc: Notebook;
+    if (agent?.batch) {
+      // The batch already owns this notebook. Confirm the remote revision
+      // before executing each next cell without downloading every prior output.
+      const metadata = await runtime.getContents(connectionId, path, false);
+      const current = batchMetadata.parse(metadata);
+      ensureActive(admitted);
+      if (current.path !== path || current.last_modified !== agent.expectedLastModified)
+        throw problem(409, "Ноутбук изменён на сервере. Обновите его перед продолжением.", "REVISION_CONFLICT");
+      if (current.writable === false) throw problem(403, "Ноутбук открыт только для чтения.");
+      doc = current.content != null ? notebookModel.parse(metadata)
+        : current.writable === undefined ? await readNotebook(runtime, connectionId, path, admitted)
+        : agent.batch.document;
+    } else {
+      doc = await readNotebook(runtime, connectionId, path, admitted);
+    }
     if (agent) {
       assertRevision(doc, agent.expectedLastModified);
       if (doc.writable === false) throw problem(403, "Ноутбук открыт только для чтения.");
@@ -563,7 +583,7 @@ async function runNotebook(
       runtime.notifyAgentExecution(state);
       const result = await executeNotebookCell(runtime, connectionId, path, cellId, kernel.id, {
         state, chatId, kernelName, expectedLastModified: doc.last_modified, cellIndex,
-        batch: { admitted, checkInterrupted },
+        batch: { admitted, checkInterrupted, document: doc },
       });
       doc = result.doc;
       state.completedCodeCells = (state.completedCodeCells ?? 0) + 1;
@@ -701,6 +721,8 @@ export function createJupyterAgentService(
       const cellId = notebookCellId(getCell(current, position), position, current.last_modified);
       Object.assign(state!, { cellId, cellIndex: position });
       runtime.notifyAgentExecution(state!);
+      // Executing the cell will persist its outputs in the notebook.
+      await runtime.claimNotebook(connectionId, path, undefined, signal);
       const kernel = await runtime.agentKernel(connectionId, chat, action.kernelName, path);
       state!.phase = "waiting";
       const { execution, doc, index } = await executeNotebookCell(runtime, connectionId, path, cellId, kernel.id, {

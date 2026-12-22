@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { Select } from "../components/Select";
 import {
   clamp,
   hexToRgb,
@@ -89,6 +90,11 @@ export function ColorSurface({
   );
 }
 
+const colorModes = ["HEX", "RGB", "HSL"].map((value) => ({
+  value,
+  label: value,
+}));
+
 function channelValues(mode: ColorMode, color: string, hue: number): string[] {
   if (mode === "HEX") return [color.slice(1).toUpperCase()];
   const rgb = hexToRgb(color)!;
@@ -166,21 +172,21 @@ export function ColorFields({
         <span className="miracle-color-hex">
           <span className="miracle-color-preview" style={{ backgroundColor: color }} />HEX
         </span>
-      ) : <select
-        aria-label="Формат цвета"
-        value={mode}
-        onChange={(event) => {
-          const next = event.target.value as ColorMode;
-          lastSent.current = null;
-          setMode(next);
-          setDrafts(channelValues(next, color, hue));
-          setInvalid(false);
-        }}
-      >
-        <option>HEX</option>
-        <option>RGB</option>
-        <option>HSL</option>
-      </select>}
+      ) : (
+        <Select
+          aria-label="Формат цвета"
+          disabled={!active}
+          value={mode}
+          options={colorModes}
+          onValueChange={(value) => {
+            const next = value as ColorMode;
+            lastSent.current = null;
+            setMode(next);
+            setDrafts(channelValues(next, color, hue));
+            setInvalid(false);
+          }}
+        />
+      )}
       <div
         className={`miracle-color-channels miracle-color-channels-${mode.toLowerCase()}`}
       >

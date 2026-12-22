@@ -252,10 +252,95 @@
 .react-flow__node:has(> [data-canvas-table]) {
   max-height: var(--board-table-content-height, none);
 }
+.board-artifact[data-board-surface] {
+  --board-surface: var(--board-card-surface, var(--surface));
+  --board-border: color-mix(in srgb, var(--board-text) 14%, var(--board-surface));
+  --board-raised: color-mix(in srgb, var(--board-text) 6%, var(--board-surface));
+  --board-hover: color-mix(in srgb, var(--board-text) 10%, var(--board-surface));
+}
 .board-artifact[data-board-table-card] {
   --board-table-cell-inset: 8px;
-  --board-artifact-fill: var(--board-bg);
+  --board-artifact-fill: var(--board-surface);
   background-color: var(--board-artifact-fill);
+}
+.board-workspace .board-artifact > button.board-add-linked-chart {
+  touch-action: none;
+  --unit: var(--board-action-unit, 1px);
+  position: absolute;
+  z-index: 3;
+  left: calc(100% + 10 * var(--unit));
+  top: min(50%, 23 * var(--unit));
+  transform: translateY(-50%);
+  width: calc(22 * var(--unit));
+  height: calc(22 * var(--unit));
+  min-height: 0;
+  padding: 0;
+  border: var(--unit) solid var(--board-border);
+  border-radius: 50%;
+  background: var(--board-surface);
+  color: var(--board-accent);
+  opacity: 0;
+  pointer-events: none;
+}
+.board-add-linked-chart > svg {
+  width: calc(14 * var(--unit));
+  height: calc(14 * var(--unit));
+}
+/* Keep the pointer over the card when crossing the resize margin. */
+.board-add-linked-chart::before {
+  content: "";
+  position: absolute;
+  right: 100%;
+  width: calc(12 * var(--unit));
+  inset-block: 0;
+}
+.react-flow__node:not(.dragging)
+  .board-artifact:is(:hover, :focus-within, .board-artifact-selected)
+  > button.board-add-linked-chart:enabled {
+  opacity: 1;
+  pointer-events: auto;
+}
+.board-workspace .board-artifact > button.board-add-linked-chart:is(:hover, :focus-visible) {
+  background: var(--board-accent);
+  border-color: var(--board-accent);
+  color: var(--board-bg);
+}
+.board-linked-chart-placement {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  cursor: copy;
+  user-select: none;
+  touch-action: none;
+}
+.board-linked-chart-anchor {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  will-change: transform;
+}
+.board-linked-chart-preview {
+  position: relative;
+  box-sizing: border-box;
+  background: color-mix(in srgb, var(--board-surface) 92%, transparent);
+  border: 2px dashed var(--board-accent);
+  border-radius: 8px;
+  box-shadow: 0 6px 24px #0002;
+  overflow: hidden;
+}
+.board-linked-chart-heading {
+  margin: 20px;
+  width: 34%;
+  height: 14px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--board-muted) 35%, transparent);
+}
+.board-linked-chart-preview .chart-skeleton-frame {
+  inset: 58px 24px 28px 32px;
+}
+.board-canvas:has(.board-linked-chart-placement) .board-inspector {
+  visibility: hidden;
 }
 .board-artifact[data-board-table-card] .board-table-scroll th,
 .board-artifact[data-board-table-card] .table-cell-frozen {
@@ -267,12 +352,20 @@
 .board-artifact-selected {
   border-color: var(--board-accent);
 }
-.board-artifact.agent-work-active {
-  --board-work-accent: var(--agent-work-color, var(--agent-glow));
+.board-workspace .react-flow__node.dragging {
+  will-change: transform;
 }
-.presentation-artifact.agent-work-active {
-  /* The slide can be light even in a dark workspace, or vice versa. */
+.board-source-related > .board-artifact {
+  outline: calc(1.5 * var(--board-action-unit, 1px)) solid
+    color-mix(in srgb, var(--board-accent) 70%, transparent);
+  outline-offset: calc(2 * var(--board-action-unit, 1px));
+}
+/* Preserve object geometry, even on a slide with a different theme. */
+.board-artifact.agent-work-active {
   --board-work-accent: var(--agent-work-color, var(--board-accent));
+}
+.board-artifact .agent-worker .agent-emblem {
+  fill: var(--board-work-accent);
 }
 .board-node-agent-indicator {
   position: absolute;
@@ -306,36 +399,7 @@
 .board-artifact-shape.agent-work-active
   .board-shape-outline
   > :is(rect, ellipse, polygon) {
-  stroke: var(--agent-shape-stroke);
-}
-.board-shape-work-gradient {
-  transform-origin: 50px 50px;
-}
-.board-artifact-shape.agent-work-active .board-shape-work-gradient {
-  animation: agent-shape-gradient 3.6s linear infinite;
-}
-.board-shape-work-gradient stop {
-  stop-color: color-mix(
-    in srgb,
-    var(--board-work-accent) 25%,
-    var(--board-border)
-  );
-}
-.board-shape-work-gradient stop:nth-child(3) {
-  stop-color: var(--board-work-accent);
-}
-.board-shape-work-gradient stop:last-child {
-  stop-color: color-mix(in srgb, var(--board-work-accent) 65%, white);
-}
-@keyframes agent-shape-gradient {
-  to {
-    transform: rotate(360deg);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .board-artifact-shape.agent-work-active .board-shape-work-gradient {
-    animation: none;
-  }
+  stroke: var(--board-work-accent);
 }
 .board-node-header {
   height: 35px;
@@ -1081,6 +1145,7 @@
 }
 .board-inspector-section-fields {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   min-width: 0;
   padding: 3px 5px 9px;
@@ -1308,6 +1373,96 @@
   border-color: var(--board-border);
   background: var(--board-raised);
   color: var(--board-accent);
+}
+.linked-chart-settings {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.linked-chart-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  grid-auto-columns: 28px;
+  align-items: start;
+  gap: 3px;
+}
+.board-workspace .linked-chart-row > button:not(.select-trigger) {
+  height: 28px;
+  padding: 0;
+  color: var(--board-muted);
+}
+.board-workspace .linked-chart-row > button:not(.select-trigger):enabled:hover {
+  color: var(--board-text);
+}
+.board-workspace .linked-chart-row > button.linked-chart-create,
+.board-workspace .board-inspector-body > button.linked-chart-create {
+  color: var(--board-accent);
+}
+.board-workspace .linked-chart-row:has(details) > button {
+  margin-top: 3px;
+}
+.board-workspace .linked-chart-source.select-trigger {
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 4px;
+  background-color: var(--board-control);
+}
+.linked-chart-source > span:first-child,
+.select-item > span:has(> .linked-chart-option) {
+  min-width: 0;
+  flex: 1;
+}
+.linked-chart-option {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.linked-chart-option > span:first-of-type,
+.linked-chart-row .board-inspector-section-fields button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.linked-chart-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+  padding-left: 4px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.linked-chart-option > svg,
+.linked-chart-count {
+  flex: none;
+  color: var(--muted);
+}
+.select-item[data-highlighted] .linked-chart-option > * {
+  color: inherit;
+}
+.linked-chart-hint {
+  max-width: 310px;
+  overflow-wrap: anywhere;
+  padding: 6px 9px;
+  border-radius: 5px;
+  font-size: 12px;
+}
+.board-inspector-section-fields label.linked-chart-month {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 7px;
+}
+.board-inspector-section-fields label.linked-chart-month input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+}
+.board-workspace .linked-chart-row .board-inspector-section-fields button {
+  justify-content: flex-start;
+  min-width: 0;
 }
 .board-view-tabs {
   display: flex;
@@ -1645,6 +1800,10 @@
   text-overflow: ellipsis;
   font-size: 11px;
   line-height: 1.2;
+}
+.presentation-slide-thumbnail .agent-work-indicator.compact {
+  height: 1em;
+  vertical-align: middle;
 }
 .presentation-slide-thumbnail small {
   color: var(--board-muted);

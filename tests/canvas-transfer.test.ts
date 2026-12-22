@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
+import { chooseSelectOption } from "./helpers/select";
 import {
   CanvasWorkspaceProvider,
   useCanvasWorkspace,
@@ -23,7 +24,10 @@ it("refreshes removed slide choices and returns keyboard focus to the transfer t
   vi.mocked(api).mockImplementation(
     async (path) =>
       (path.includes("?kind=")
-        ? [{ id: "deck", name: "Deck", kind: "presentation" }]
+        ? [
+            { id: "deck", name: "Deck", kind: "presentation" },
+            { id: "other", name: "Other", kind: "presentation" },
+          ]
         : {
             id: "deck",
             document: {
@@ -71,16 +75,21 @@ it("refreshes removed slide choices and returns keyboard focus to the transfer t
     trigger.focus();
     trigger.click();
   });
-  const slideSelect = () =>
-    document.querySelectorAll<HTMLSelectElement>('[role="dialog"] select')[1];
-  expect(slideSelect().value).toBe("first");
+  const field = (label: string) =>
+    document.querySelector<HTMLButtonElement>(
+      `[role="dialog"] [role="combobox"][aria-label="${label}"]`,
+    )!;
+  expect(field("Слайд").textContent).toBe("1. first");
+  await chooseSelectOption(field("Презентация"), "Other");
+  expect(api).toHaveBeenCalledWith("/api/boards/other");
+  expect(field("Презентация").textContent).toBe("Other");
   slide = "replacement";
   const refresh = document.querySelector<HTMLButtonElement>(
     '[aria-label="Обновить презентации и слайды"]',
   );
   expect(refresh).not.toBeNull();
   await act(async () => refresh!.click());
-  expect(slideSelect().value).toBe("replacement");
+  expect(field("Слайд").textContent).toBe("1. replacement");
   await act(async () =>
     [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
       .find((button) => button.textContent === "Отмена")!

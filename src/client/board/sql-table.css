@@ -1,6 +1,6 @@
 .board-sql-table {
   --sql-table-column-inset: var(--board-table-cell-inset, 8px);
-  --sql-table-bg: var(--board-bg, var(--bg, #202225));
+  --sql-table-bg: var(--board-artifact-fill, var(--board-bg, var(--bg, #202225)));
   --sql-table-raised: var(--board-raised, var(--surface-raised, #303338));
   --sql-table-text: var(--board-text, var(--text, #eeeff0));
   --sql-table-muted: var(--board-muted, var(--muted, #a9adb1));
@@ -20,13 +20,12 @@
   background: var(--sql-table-bg);
   font-size: 12px;
 }
-.board-sql-table button,
-.board-sql-table select,
+.board-sql-table button:where(:not(.select-trigger)),
 .board-sql-table input {
   font: inherit;
   color: inherit;
 }
-.board-sql-table button {
+.board-sql-table button:where(:not(.select-trigger)) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -40,15 +39,14 @@
   cursor: pointer;
   white-space: nowrap;
 }
-.board-sql-table button:hover:not(:disabled) {
+.board-sql-table button:where(:not(.select-trigger)):hover:not(:disabled) {
   background: var(--sql-table-raised);
 }
 .board-sql-table button:disabled {
   opacity: 0.4;
   cursor: default;
 }
-.board-sql-table input,
-.board-sql-table select {
+.board-sql-table input {
   min-width: 0;
   max-width: 100%;
   padding: 4px 6px;
@@ -66,11 +64,6 @@
   overflow-x: auto;
   scrollbar-width: thin;
   border-bottom: 1px solid var(--sql-table-border);
-}
-.sql-table-toolbar select {
-  width: 88px;
-  flex-shrink: 0;
-  font-size: 11px;
 }
 .sql-table-divider {
   width: 1px;
@@ -578,14 +571,16 @@
   flex-wrap: wrap;
   gap: 4px;
 }
-.sql-table-filters form select {
-  max-width: 150px;
+.sql-table-filters form .select-trigger {
+  max-width: min(100%, 150px);
+  min-height: 27px;
+  padding: 5px 7px;
 }
 .sql-table-filters form input {
   flex: 1;
   min-width: 80px;
 }
-.sql-table-filters form button {
+.sql-table-filters form button[type="submit"] {
   border-color: var(--sql-table-border);
 }
 .sql-table-filter-list {

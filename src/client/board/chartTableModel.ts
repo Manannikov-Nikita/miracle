@@ -1,6 +1,11 @@
 import type { ChartSpec, Column } from "../../shared/types";
+import { jsonValuesEqual } from "../../shared/json-values";
 import type { TableColor, TableViewData } from "../../shared/tableTypes";
-import { formatTableCell, prepareTableData } from "../../shared/tableModel";
+import {
+  decimal,
+  formatTableCell,
+  prepareTableData,
+} from "../../shared/tableModel";
 import {
   chartNumber,
   chartSeries,
@@ -116,7 +121,58 @@ export function normalizeChartSpec(
   };
 }
 
-export function tableChartSeries(table: TableViewData, spec: ChartSpec) {
+// The plot, its inspector and linked copies can share the same immutable
+// response. Keep only the last configuration per live response, never a
+// history of settings edited in the inspector.
+const lastSeries = new WeakMap<
+  TableViewData,
+  { spec: ChartSpec; series: ReturnType<typeof chartSeries> }
+>();
+
+export function snapshotChartSeries(table: TableViewData, spec: ChartSpec) {
+  if (!spec.analysis) return tableChartSeries(table, spec);
+  const cached = lastSeries.get(table);
+  if (cached && jsonValuesEqual(cached.spec, spec)) return cached.series;
+  const series = tableChartSeries(table, spec);
+  lastSeries.set(table, { spec, series });
+  return series;
+}
+
+export function tableChartSeries(
+  table: TableViewData,
+  spec: ChartSpec,
+): ReturnType<typeof chartSeries> {
+  const indexes = table.indexes;
+  if (indexes) {
+    table = {
+      ...table,
+      indexes: undefined,
+      columns: indexes.map((i) => table.columns[i]),
+    };
+  }
+  if (table.groupCounts && spec.countRows) {
+    let metricId = "chart:count";
+    while (table.columns.some((c) => c.id === metricId)) metricId += ":";
+    const counts = table.groupCounts;
+    return tableChartSeries(
+      {
+        ...table,
+        groupCounts: undefined,
+        columns: [
+          ...table.columns,
+          {
+            id: metricId,
+            name: "Количество строк",
+            type: "UInt64",
+            sourceId: metricId,
+            options: {},
+          },
+        ],
+        rows: table.rows.map((r, i) => [...r, counts[i]]),
+      },
+      { ...spec, countRows: false, y: [metricId] },
+    );
+  }
   const options = new Map(
     table.columns.map((column) => [column.id, column.options]),
   );
@@ -125,38 +181,77 @@ export function tableChartSeries(table: TableViewData, spec: ChartSpec) {
     left: inheritedAxisStyle(spec, "left", table.columns),
     right: inheritedAxisStyle(spec, "right", table.columns),
   };
-  return chartSeries(table.columns, table.rows, spec, (value, column, role) => {
-    const settings = options.get(column.id) ?? {};
-    const axis = role === "scatterX" ? "x" : metricAxis(spec, column.id);
-    const metric = role === "metric" || role === "scatterX";
-    const style = metric ? inherited[axis]?.options : undefined;
-    const display = formatTableCell(value, column, {
-      ...settings,
-      format: settings.format ?? "auto",
-      decimals: style?.decimals ?? settings.decimals,
-    });
-    const mapped = settings.mappings?.some(
-      (mapping) => mapping.value === (value === null ? null : String(value)),
-    );
-    const explicitText =
-      style ||
-      (!hasAxisFormat(spec, axis) &&
-        ((settings.format && settings.format !== "auto") ||
-          settings.prefix ||
-          settings.suffix ||
-          configuredChartFormat(spec, axis) === "auto")) ||
-      mapped;
-    const chartFormat = metric && value !== null && !explicitText;
-    return {
-      text: chartFormat
-        ? formatAxisNumber(chartNumber(value, column)!, spec, axis)
-        : style && value !== null && !mapped
-          ? withAxisUnit(display.text, spec, axis)
-          : display.text,
-      color:
-        display.color && settings.display && settings.display !== "auto"
-          ? tableColors[display.color]
-          : undefined,
-    };
-  });
+  // Decimal averages can have repeating fractions. Round only derived
+  // fractions for the chart's precision, preserving exact data and integers.
+  const method = spec.analysis?.aggregate;
+  const metricIndexes =
+    !spec.countRows &&
+    spec.kind !== "histogram" &&
+    (method === "avg" || method === "median")
+      ? table.columns.flatMap((c, i) => (spec.y.includes(c.id) ? [i] : []))
+      : [];
+  const rows = metricIndexes.length
+    ? table.rows.map((row) => {
+        let display = row;
+        for (const index of metricIndexes) {
+          const number = decimal(row[index]);
+          if (
+            !number ||
+            number.isInteger() ||
+            number.sd() <= 15 ||
+            number.abs().gte("1e15")
+          )
+            continue;
+          if (display === row) display = row.slice();
+          display[index] = number.toSignificantDigits(15).toString();
+        }
+        return display;
+      })
+    : table.rows;
+  return chartSeries(
+    table.columns,
+    rows,
+    spec,
+    (value, column, role, numericValue) => {
+      const settings = options.get(column.id) ?? {};
+      const axis = role === "scatterX" ? "x" : metricAxis(spec, column.id);
+      const metric = role === "metric" || role === "scatterX";
+      const style = metric ? inherited[axis]?.options : undefined;
+      const mapped = settings.mappings?.some(
+        (mapping) => mapping.value === (value === null ? null : String(value)),
+      );
+      const explicitText =
+        style ||
+        (!hasAxisFormat(spec, axis) &&
+          ((settings.format && settings.format !== "auto") ||
+            settings.prefix ||
+            settings.suffix ||
+            configuredChartFormat(spec, axis) === "auto")) ||
+        mapped;
+      const chartFormat = metric && value !== null && !explicitText;
+      const showColor = settings.display && settings.display !== "auto";
+      const formatted = chartFormat
+        ? formatAxisNumber(
+            numericValue ?? chartNumber(value, column)!,
+            spec,
+            axis,
+          )
+        : undefined;
+      if (formatted !== undefined && !showColor) return { text: formatted };
+      const display = formatTableCell(value, column, {
+        ...settings,
+        format: settings.format ?? "auto",
+        decimals: style?.decimals ?? settings.decimals,
+      });
+      return {
+        text:
+          formatted ??
+          (style && value !== null && !mapped
+            ? withAxisUnit(display.text, spec, axis)
+            : display.text),
+        color:
+          display.color && showColor ? tableColors[display.color] : undefined,
+      };
+    },
+  );
 }

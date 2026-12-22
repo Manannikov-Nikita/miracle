@@ -21,7 +21,7 @@ import {
   useAgentWork,
 } from "../agents/useAgentWork";
 import { useProjectSync } from "../agents/ProjectSync";
-import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
+import { AgentWorkIndicator, workStyle } from "../agents/AgentWorkIndicator";
 import type { TextSearchRevealRequest } from "../../shared/workspace-search";
 import { revealMonacoText } from "./text-editor-reveal";
 
@@ -194,7 +194,7 @@ export default function ProjectTextEditor({
         )}
         <IconButton
           label="Сохранить файл (⌘S / Ctrl+S)"
-          disabled={file.deleted || saving || Boolean(work)}
+          disabled={readOnly || file.deleted || saving || Boolean(work)}
           onClick={saveFile}
         >
           {saving ? <Spinner /> : <FloppyDisk size={16} />}
@@ -202,6 +202,7 @@ export default function ProjectTextEditor({
       </div>
       <div
         className={`editor-area project-text-editor${work ? " agent-work-active" : ""}`}
+        style={workStyle(work)}
       >
         {isMarkdown ? (
           <div className="project-markdown-file">

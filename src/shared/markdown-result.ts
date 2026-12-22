@@ -5,6 +5,7 @@ import { tableSpecSchema } from "./table-schema.js";
 export const resultBlockSchema = z
   .object({
     resultSetId: z.uuid(),
+    title: z.string().max(500).optional(),
     view: z.enum(["table", "chart"]),
     chart: chartSpecSchema.optional(),
     table: tableSpecSchema.optional(),
@@ -37,6 +38,14 @@ export function insertMarkdownResult(
   block: MarkdownResult,
   offset = source.length,
 ): string {
+  return insertMarkdownFence(source, formatMarkdownResult(block), offset);
+}
+
+export function insertMarkdownFence(
+  source: string,
+  fence: string,
+  offset = source.length,
+) {
   const at = Math.max(0, Math.min(source.length, offset));
   const before = source.slice(0, at),
     after = source.slice(at);
@@ -47,7 +56,7 @@ export function insertMarkdownResult(
         ? "\n"
         : "\n\n"
       : "") +
-    formatMarkdownResult(block) +
+    fence +
     (after.startsWith("\n\n") ? "" : after.startsWith("\n") ? "\n" : "\n\n") +
     after
   );

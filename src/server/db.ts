@@ -135,6 +135,26 @@ export function validateDocumentSchema(db: Database, version = WORKSPACE_SCHEMA_
     "SELECT id,kind,title,path,previous_path,checksum,raw_text,source_hash,pending FROM project_documents LIMIT 0",
   );
 }
+/** Optional accelerators. Older workspaces need no data rewrite or schema bump. */
+export function ensureAgentIndexes(db: Database) {
+  db.sqlite.exec(`
+    CREATE INDEX IF NOT EXISTS agent_widget_snapshot ON agent_messages(json_extract(details_json,'$.widget.resultSetId'))
+      WHERE role='assistant' AND json_extract(details_json,'$.widget.resultSetId') IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS agent_steer_request ON agent_messages(json_extract(details_json,'$.steer.requestId'))
+      WHERE json_extract(details_json,'$.steer.requestId') IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS agent_sending ON agent_messages(chat_id)
+      WHERE json_extract(details_json,'$.steer.status')='sending';
+    CREATE INDEX IF NOT EXISTS agent_questions ON agent_messages(chat_id)
+      WHERE role='question' AND json_extract(details_json,'$.question.status')='pending';
+    CREATE INDEX IF NOT EXISTS agent_partial_messages ON agent_messages(chat_id)
+      WHERE role='assistant' AND details_json IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS agent_delta_events ON project_events(entity_id,id)
+      WHERE type='agent.delta';
+    CREATE INDEX IF NOT EXISTS agent_message_order ON agent_messages(chat_id);
+    CREATE INDEX IF NOT EXISTS agent_turn_order ON agent_turns(chat_id);
+    CREATE INDEX IF NOT EXISTS agent_message_turn ON agent_messages(turn_id);
+  `);
+}
 export function migrate(db: Database, initialize?: () => void) {
   const version = Number(
     db.sqlite.prepare("PRAGMA user_version").get()!.user_version,
@@ -210,6 +230,9 @@ export function migrate(db: Database, initialize?: () => void) {
 export const snapshotKind = `CASE
   WHEN EXISTS (SELECT 1 FROM board_result_refs WHERE result_set_id = result_sets.id)
     OR EXISTS (SELECT 1 FROM markdown_result_refs WHERE result_set_id = result_sets.id)
+    OR result_sets.id IN (
+      SELECT json_extract(details_json,'$.widget.resultSetId') FROM agent_messages
+      WHERE role='assistant' AND json_extract(details_json,'$.widget.resultSetId') IS NOT NULL)
     THEN 'pinned'
   WHEN result_sets.id IN (SELECT result_set_id FROM query_runs
                           WHERE status IN ('running','cancelling','paused'))

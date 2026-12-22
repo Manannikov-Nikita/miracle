@@ -1,5 +1,7 @@
 import type { TableSpec } from "../shared/tableTypes";
-import type { QueryRun, ResultPage } from "../shared/types";
+import { resultBlockType } from "../shared/result-block";
+import { decodeResultBlock } from "./result-block";
+import type { DateBatchItem, DateBatchProgress, QueryRun, ResultPage } from "../shared/types";
 let csrf = "";
 export function setCsrfToken(token: string) {
   csrf = token;
@@ -26,6 +28,7 @@ export interface LocalSession {
   csrfToken: string;
   instanceId?: string;
   visualTableApi?: number;
+  queryRunSummary?: boolean;
   workspaceBinding?: string;
 }
 export const localInstanceRestarted = "miracle:instance-restarted";
@@ -154,16 +157,32 @@ async function request<T>(
   const version = instanceVersion;
   assertCurrentInstance(version);
   const headers = new Headers(options.headers);
+  const resultRows = (!options.method || options.method === "GET") &&
+    /^\/api\/result-sets\/[^/?]+\/(?:rows|table)(?:\?|$)/.test(path);
+  if (resultRows && !headers.has("Accept"))
+    headers.set("Accept", resultBlockType + ", application/json");
   if (options.body && !(options.body instanceof FormData) && !headers.has("Content-Type"))
     headers.set("Content-Type", "application/json");
   if (!isRead(options.method)) headers.set("X-CSRF-Token", csrf);
   const response = await fetchBound(path, options, headers);
-  const data =
-    response.status === 204
-      ? undefined
-      : await response
-          .json()
-          .catch(() => ({ error: "Сервер вернул некорректный ответ" }));
+  let data;
+  if (
+    resultRows && response.ok &&
+    response.headers?.get?.("content-type")?.split(";", 1)[0] === resultBlockType
+  ) {
+    const body = await response.arrayBuffer();
+    assertCurrentInstance(version);
+    options.signal?.throwIfAborted();
+    try {
+      data = decodeResultBlock(body);
+    } catch {
+      throw new ApiRequestError("Сервер вернул некорректный блок таблицы", 502);
+    }
+  } else if (response.status !== 204) {
+    data = await response
+      .json()
+      .catch(() => ({ error: "Сервер вернул некорректный ответ" }));
+  }
   assertCurrentInstance(version);
   if (!response.ok)
     throw responseError(response, data, `Ошибка ${response.status}`);
@@ -269,17 +288,56 @@ export async function evaluateVisualTable(
 export function resultSortQuery(sort: NonNullable<TableSpec["sort"]>) {
   return new URLSearchParams({ sort: sort.column, direction: sort.direction }).toString();
 }
+const readingMetadata = new Map<string,Promise<ResultPage>>();
 export function getResultRows(
   id: string,
   offset = 0,
   limit = 500,
   { sort, signal }: { sort?: TableSpec["sort"]; signal?: AbortSignal } = {},
 ) {
+  // A metadata-only reader (e.g. a chart) never needs the first page.
+  if (!limit) {
+    const pending = readingMetadata.get(id);
+    if (!signal && pending) return pending;
+    const request = api<ResultPage["result"]>("/api/result-sets/" + encodeURIComponent(id), {signal})
+      .then(result => ({result, rows:[], offset:0, total:result.rowCount}));
+    if (signal) return request;
+    const shared = request.finally(() => readingMetadata.delete(id));
+    readingMetadata.set(id,shared);
+    return shared;
+  }
   const order = sort ? "&" + resultSortQuery(sort) : "";
   return api<ResultPage>(
     `/api/result-sets/${encodeURIComponent(id)}/rows?offset=${offset}&limit=${limit}${order}`,
     { signal },
   );
+}
+type RunProgress = Omit<QueryRun, "source" | "batch"> & {
+  batch?: Omit<DateBatchProgress, "items"> & {
+    item?: DateBatchItem;
+    averageElapsedMs?: number;
+  };
+};
+
+/** Poll only the current date and counters. Keep diagnostics already shown in
+ * the UI, resyncing the whole run on errors, pauses and completion. */
+export async function readEditorRun(
+  id: string, previous: QueryRun | undefined, signal: AbortSignal,
+): Promise<QueryRun> {
+  const url = `/api/query-runs/${encodeURIComponent(id)}`;
+  const full = () => api<QueryRun>(url, { signal });
+  if (!localSession?.queryRunSummary || previous?.id !== id) return full();
+  const { batch, ...progress } = await api<RunProgress>(url + "?summary=1", { signal });
+  if (!batch) return { ...progress, source: previous.source };
+  if (!previous.batch || batch.failed !== previous.batch.failed ||
+      !["running", "cancelling"].includes(progress.status)) return full();
+  const { item, ...counters } = batch;
+  const items = batch.failed
+    ? previous.batch.items.filter(value => value.date !== item?.date &&
+        (value.status === "failed" || value.status === "interrupted"))
+    : [];
+  if (item) items.push(item);
+  return { ...progress, source: previous.source, batch: { ...counters, items } };
 }
 export async function waitForRun(
   id: string,

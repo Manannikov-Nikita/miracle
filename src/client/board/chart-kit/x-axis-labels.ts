@@ -12,7 +12,7 @@ function isChartDate(text: string) {
 }
 
 // Keep in sync with the two SVG font sizes.
-function labelWidth(labels: readonly string[], matrix: boolean) {
+export function labelWidth(labels: readonly string[], matrix: boolean) {
   const length = labels.reduce((max, text) => Math.max(max, text.length), 0);
   return length * (matrix ? 7 : 6.4) + 3;
 }

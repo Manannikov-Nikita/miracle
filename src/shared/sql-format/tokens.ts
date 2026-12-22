@@ -1,8 +1,8 @@
-import type { Engine } from "../shared/types";
+import type { Engine } from "../types.js";
 import {
   tokenizeSqlContext,
   type SqlContextToken as Token,
-} from "./sql-completion-context";
+} from "../sql-completion-context.js";
 
 /** Template names and ClickHouse parameters may contain commas, colons or
  * nested type expressions. Layout passes must never rewrite their contents. */

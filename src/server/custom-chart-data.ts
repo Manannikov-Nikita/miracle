@@ -10,7 +10,14 @@ import { problem } from "./project-store.js";
 export function checkCustomChartMetadata(
   rowCount: number,
   columnCount: number,
+  byteCount = 0,
 ) {
+  if (byteCount > limits.dataBytes)
+    throw problem(
+      422,
+      "Кастомный график допускает не более 5 MiB данных. Агрегируйте данные в SQL",
+      "CUSTOM_CHART_DATA_TOO_LARGE",
+    );
   if (rowCount > limits.rows || rowCount * columnCount > limits.cells)
     throw problem(
       422,

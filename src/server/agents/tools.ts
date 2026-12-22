@@ -1,4 +1,9 @@
+import { renderWidget, widgetInput } from "./widgets.js";
 import { reviewInput } from "./board-workers.js";
+import { readAgentFile, writeAgentFile, listAgentFiles } from "./project-tools.js";
+import { agentSqlFields } from "./sql-format.js";
+import { sqlFormatEngines } from "../../shared/sql-format/preferences.js";
+import { prepareAgentPullRequest } from "../agent-pr.js";
 import { searchTools } from "./tool-search.js";
 import { searchWorkspace } from "../workspace-search.js";
 import { SEARCH_GROUPS } from "../../shared/workspace-search.js";
@@ -24,6 +29,7 @@ import type { AgentManager, ActiveAgent } from "./manager.js";
 import { boardWorkInput, entityWorkInput } from "./entity-work.js";
 import { shapeSpecSchema } from "../../shared/shapes.js";
 import { textStyleRunSchema, textStyleSchema } from "../../shared/text-style.js";
+import { fontGuide } from "../font-guide.js";
 import { miracleToolFailure, miracleToolSummary } from "./tool-activity.js";
 import {
   addBoardImage,
@@ -44,9 +50,11 @@ import {
 } from "../board-agent.js";
 
 const shapeGuide =
-  "Shapes use data {title,kind:'shape',text,shape:{type,...}}. Shape type is rectangle|rounded-rectangle|ellipse|triangle|diamond|hexagon|arrow|line. A line is a standalone visual shape node, not an edge; it has no connection handles. Line fields: lineDirection (horizontal|vertical|diagonal-down|diagonal-up), lineStart/lineEnd (none|arrow). Defaults are horizontal with no arrowheads; set lineEnd:arrow for an arrow. Use width/height to control length and diagonal slope; fill and text are not rendered for lines. Optional shape fields: rotation (0–360 degrees clockwise around the shape center; default 0), fill (#RRGGBB or transparent), stroke/textColor (#RRGGBB), strokeWidth (0-12), strokeStyle (solid|dashed|dotted), opacity (0-1), cornerRadius (0-50 percent of the shorter side for rectangles), fontSize (8-144), fontFamily (sans|serif|mono|humanist|display|caveat|marck|pressStart|rubikPixels), bold/italic/underline (boolean), textAlign (left|center|right), verticalAlign (top|middle|bottom). Shape text is plain text, up to 200000 characters; do not supply SVG or HTML markup as geometry. Use node width/height to resize; interactive shapes have a 40×40 minimum.";
+  "Shapes use data {title,kind:'shape',text,shape:{type,...}}. Shape type is rectangle|rounded-rectangle|ellipse|triangle|diamond|hexagon|arrow|line. A line is a standalone visual shape node, not an edge; it has no connection handles. Line fields: lineDirection (horizontal|vertical|diagonal-down|diagonal-up), lineStart/lineEnd (none|arrow). Defaults are horizontal with no arrowheads; set lineEnd:arrow for an arrow. Use width/height to control length and diagonal slope; fill and text are not rendered for lines. Optional shape fields: rotation (0–360 degrees clockwise around the shape center; default 0), fill (#RRGGBB or transparent), stroke/textColor (#RRGGBB), strokeWidth (0-12), strokeStyle (solid|dashed|dotted), opacity (0-1), cornerRadius (0-50 percent of the shorter side for rectangles), fontSize (8-144), fontFamily, bold/italic/underline (boolean), textAlign (left|center|right), verticalAlign (top|middle|bottom). Shape text is plain text, up to 200000 characters; do not supply SVG or HTML markup as geometry. Use node width/height to resize; interactive shapes have a 40×40 minimum. " +
+  fontGuide;
 const textGuide =
-  "Text blocks use {title,kind:'text',text,textStyle:{...}}. Only text is visible, title is metadata. Text is plain multiline text, up to 200000 characters. Optional textStyle: background (#RRGGBB or transparent), padding (integer 0-64 px), sizing (auto fits both dimensions on interactive edits, height preserves width, fixed preserves both), textColor (#RRGGBB), fontSize (8-144), fontFamily (sans|serif|mono|humanist|display|caveat|marck|pressStart|rubikPixels), bold/italic/underline (boolean), textAlign (left|center|right), verticalAlign (top|middle|bottom). For inline emphasis add data.textRuns, a sorted array of non-overlapping {start,end,textColor?,fontSize?,fontFamily?,bold?,italic?,underline?,strikethrough?} ranges. Offsets count UTF-16 code units and exclude end. Each range needs a style override. Omit a field to inherit the block style, use false to disable a flag and [] to clear all ranges. Use strikethrough only in textRuns. Omit textColor on theme-dependent boards. On fixed slide backgrounds use high contrast.";
+  "Text blocks use {title,kind:'text',text,textStyle:{...}}. Only text is visible, title is metadata. Text is plain multiline text, up to 200000 characters. Optional textStyle: background (#RRGGBB or transparent), padding (integer 0-64 px), sizing (auto fits both dimensions on interactive edits, height preserves width, fixed preserves both), textColor (#RRGGBB), fontSize (8-144), fontFamily, bold/italic/underline (boolean), textAlign (left|center|right), verticalAlign (top|middle|bottom). For inline emphasis add data.textRuns, a sorted array of non-overlapping {start,end,textColor?,fontSize?,fontFamily?,bold?,italic?,underline?,strikethrough?} ranges. Offsets count UTF-16 code units and exclude end. Each range needs a style override. Omit a field to inherit the block style, use false to disable a flag and [] to clear all ranges. Use strikethrough only in textRuns. Omit textColor on theme-dependent boards. On fixed slide backgrounds use high contrast. " +
+  fontGuide;
 
 const boardAuthoringGuide = {
   ...presentationGuide,
@@ -228,6 +236,37 @@ const objectLinkInput = z.strictObject({
     .pipe(z.string().min(1)),
 });
 export const miracleTools = [
+  tool(
+    "list_project_files",
+    "List files and folders in one project directory. Default path is the project root.",
+    { path: string, offset: integer },
+  ),
+  tool(
+    "read_project_file",
+    "Read project text by relative path, paging with nextOffset. Use the returned revision when saving. Missing files have a null revision.",
+    { path: string, ...textPaging },
+    ["path"],
+  ),
+  tool(
+    "write_project_file",
+    "Save project text under an exclusive file lock for this turn. Use a fresh revision or null for a new file. SQL files are autoformatted. Set sqlDialect for standalone .sql files when known. Managed queries use their connection. For boards, presentations and notebooks use their dedicated tools.",
+    {
+      path: string,
+      content: string,
+      sqlDialect: { type: "string", enum: [...sqlFormatEngines] },
+      baseRevision: { type: ["string", "null"] },
+    },
+    ["path", "content", "baseRevision"],
+    "write",
+  ),
+  {
+    ...tool("render_widget", "Show a live SQL chart/table or inline metrics/bars with switchable series in this chat (default). Reuse {messageId} from this chat, {boardId,nodeId} or Markdown {path,index} (zero based). Use destination type markdown to append to .md with its baseRevision (null to create), or board to add a SQL card. Use chart_guide for chart specs. Returns IDs, no rows.", {}, [], "write"),
+    inputSchema: toolInputSchema(widgetInput),
+  },
+  tool(
+    "prepare_pull_request",
+    "Preview this chat's verified file changes for a pull request. Other files are excluded. The user confirms a new branch and any push from Git → PR агента. No Git changes are made here.",
+  ),
   {
     ...tool(
       "get_object_link",
@@ -294,14 +333,14 @@ export const miracleTools = [
   },
   tool(
     "begin_entity_work",
-    "Before reading an entity for editing, claim the exact entities you will work on. Use board-node/board-edge with boardId for blocks and links; board-slide with boardId and the slide id for slide metadata; board for the name and slide list/order. Slide deletion also touches its blocks and links. For a Jupyter cell use kind notebook-cell with connectionId, path, and cellId as id. For notebook structure use kind notebook, connectionId, and path as id. File id is a project-relative path; claim before native file writes. Read fresh content after claiming. Locks remain until end_entity_work or task end.",
+    "Before reading an entity for editing, claim the exact entities you will work on. Use board-node/board-edge with boardId for blocks and links; board-slide with boardId and the slide id for slide metadata; board for the name and slide list/order. Slide deletion also touches its blocks and links. For a Jupyter cell use kind notebook-cell with connectionId, path, and cellId as id. For notebook structure use kind notebook, connectionId, and path as id. File id is a project-relative path; use write_project_file. Read fresh content after claiming. The whole file stays locked until this turn ends.",
     entityWorkProperties,
     ["entities"],
     "write",
   ),
   tool(
     "end_entity_work",
-    "Release the exact entities whose work is complete, including their linked aliases. Other work remains locked.",
+    "Finish a subtask or release specific board items for delegation. The file stays locked for this chat until the turn ends.",
     entityWorkProperties,
     ["entities"],
     "write",
@@ -475,8 +514,14 @@ export const miracleTools = [
     inputSchema: spatialInputSchema,
   },
   {
-    ...tool("delegate_review","Launch an isolated read-only check on one saved result (id=resultSetId), board or notebook. Give the worker a question and numeric expectations to challenge. It sees only this target. Continue your own work and collect the bounded verdict via board_task_status. Shares the two-worker limit.",{},[],"write"),
-    inputSchema:toolInputSchema(reviewInput),
+    ...tool(
+      "delegate_review",
+      "Launch an isolated read-only check on one saved result (id=resultSetId), board or notebook. Give the worker a question and numeric expectations to challenge. It sees only this target. Continue your own work and collect the bounded verdict via board_task_status. Shares the two-worker limit.",
+      {},
+      [],
+      "write",
+    ),
+    inputSchema: toolInputSchema(reviewInput),
   },
   tool(
     "delegate_board_task",
@@ -521,18 +566,55 @@ export const miracleTools = [
   {
     ...tool(
       "board_patch",
-      "Atomic at baseRevision. Slides: slideId. First read_board_items(dataFields). Null clears points/handles. Guides: {chart,table,custom_chart,presentation}_guide.",
+      "Atomic at baseRevision. First read_board_items(dataFields). Null clears points/handles. Bend offsets midpoint.",
       {},
       [],
       "destructive",
     ),
     inputSchema: boardPatchInputSchema,
   },
-  { ...tool("add_board_image","Import a project image into a board or slide by relative path, without embedding its bytes in context.",{},[],"write"),inputSchema:boardImageInputSchema },
-  { ...tool("board_table_patch","Add empty or computed columns. Change types, formulas, cells, formatting, filters and appearance by ID. See table_guide section edit.",{},[],"destructive"),inputSchema:tablePatchInputSchema },
-  { ...tool("copy_board_items","Copy exact cards into another board/slide, preserving SQL snapshots, formulas, links and chart styling without sending content. Read current scenes first. id is the destination.",{},[],"write"),inputSchema:copyBoardItemsInputSchema },
-  { ...tool("preview_board_table","Preview saved table/chart rows after visual formulas, filters and transforms. Inspect column IDs and sourceSchema for data.table. Does not rerun SQL."),inputSchema:tablePreviewInputSchema },
-  tool("table_guide","Native tables, formula references, filtering, headers, rows and formatting. Read one section.",tables.properties),
+  {
+    ...tool(
+      "add_board_image",
+      "Import a project image into a board or slide by relative path, without embedding its bytes in context.",
+      {},
+      [],
+      "write",
+    ),
+    inputSchema: boardImageInputSchema,
+  },
+  {
+    ...tool(
+      "board_table_patch",
+      "Add empty or computed columns. Change types, formulas, cells, formatting, filters and appearance by ID. See table_guide section edit.",
+      {},
+      [],
+      "destructive",
+    ),
+    inputSchema: tablePatchInputSchema,
+  },
+  {
+    ...tool(
+      "copy_board_items",
+      "Copy exact cards into another board/slide, preserving SQL snapshots, formulas, links and chart styling without sending content. Read current scenes first. id is the destination.",
+      {},
+      [],
+      "write",
+    ),
+    inputSchema: copyBoardItemsInputSchema,
+  },
+  {
+    ...tool(
+      "preview_board_table",
+      "Preview saved table/chart rows after visual formulas, filters and transforms. Inspect column IDs and sourceSchema for data.table. Does not rerun SQL.",
+    ),
+    inputSchema: tablePreviewInputSchema,
+  },
+  tool(
+    "table_guide",
+    "Native tables, formula references, filtering, headers, rows and formatting. Read one section.",
+    tables.properties,
+  ),
   tool(
     "presentation_guide",
     "Slide layouts, canvas, grid, typography and board shapes/frames. Read surfaces for backgrounds and chart contrast.",
@@ -576,14 +658,14 @@ const canvasSchemas = new Map([
     "begin_entity_work",
     {
       description:
-        "Claim exact board objects and read fresh content before editing. Release claims with end_entity_work.",
+        "Claim exact board objects and read fresh content before editing. The file stays locked until this turn ends.",
       inputSchema: boardWorkSchema,
     },
   ],
   [
     "end_entity_work",
     {
-      description: "Release finished board objects.",
+      description: "Finish work on objects. The file stays locked until turn end.",
       inputSchema: boardWorkSchema,
     },
   ],
@@ -732,6 +814,25 @@ async function executeMiracleTool(
         .parse(args).response
     : undefined;
   switch (name) {
+    case "list_project_files":
+      result = await listAgentFiles(store, args);
+      break;
+    case "read_project_file": {
+      const file = readAgentFile(store, args);
+      const page = textPage(file.content ?? "", args);
+      result = { ...file, content: page.value, offset: page.offset, nextOffset: page.nextOffset, totalLength: page.totalLength };
+      break;
+    }
+    case "write_project_file":
+      result = writeAgentFile(store, args, active.sqlFormat);
+      break;
+    case "render_widget":
+      result = renderWidget(manager, active, args);
+      break;
+    case "prepare_pull_request":
+      z.strictObject({}).parse(args);
+      result = await prepareAgentPullRequest(store, active.turn.chatId);
+      break;
     case "search_tools": {
       const available = manager.availableTools(active);
       const {
@@ -949,12 +1050,14 @@ async function executeMiracleTool(
       key();
       const { response: _, ...fields } = args;
       if ("queryId" in fields) throw problem(400, "Для существующего запроса используйте read_query или save_query.");
-      result = ops.createQueryEditor(fields);
+      result = ops.createQueryEditor(agentSqlFields(store, fields, active.sqlFormat));
       break;
     }
-    case "edit_editor":
-      result = store.updateEditor(key(), args);
+    case "edit_editor": {
+      const id = key();
+      result = store.updateEditor(id, agentSqlFields(store, args, active.sqlFormat, id));
       break;
+    }
     case "list_queries":
       result = listPage(
         ops.queries().map(({ sql, ...metadata }) => ({
@@ -970,7 +1073,7 @@ async function executeMiracleTool(
     case "save_query":
       z.uuid().parse(args.mutationId);
       result = await ops.saveQuery(
-        args,
+        agentSqlFields(store, args, active.sqlFormat),
         args.id === undefined ? undefined : key(),
       );
       break;

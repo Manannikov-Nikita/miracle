@@ -1,0 +1,96 @@
+/* The traffic lights occupy the left 88px of the first row in a macOS project. */
+:root[data-miracle-macos] {
+  --mac-title-height: 42px;
+  --mac-toolbar-height: 46px;
+  --mac-controls-inset: calc(88px - var(--activity-bar-width));
+}
+[data-miracle-macos] .activity-bar {
+  margin-top: var(--mac-title-height);
+  padding-top: calc((var(--mac-toolbar-height) - 36px) / 2);
+  gap: 4px;
+  border-right: 0;
+}
+[data-miracle-macos] .explorer-panel {
+  padding-top: var(--mac-title-height);
+  background: var(--bg);
+}
+[data-miracle-macos] .explorer {
+  border-right: 0;
+}
+/* Keep the whole 5px resize target, painting only its outer edge. */
+[data-miracle-macos] .explorer-resize {
+  background: transparent;
+  border-right-color: var(--border-subtle);
+}
+[data-miracle-macos] .explorer-resize:is(:hover, :focus-visible, [data-separator="active"]) {
+  border-right: 2px solid var(--accent);
+}
+[data-miracle-macos] .explorer .explorer-toolbar {
+  min-height: var(--mac-toolbar-height);
+  padding-block: 0;
+}
+[data-miracle-macos] .explorer-files .explorer-toolbar {
+  grid-template-rows: var(--mac-toolbar-height) auto;
+  row-gap: 2px;
+  padding-bottom: 5px;
+}
+/* Align the section heading and first connection with the 40px rail rows. */
+[data-miracle-macos] .explorer-body > .explorer-section-label:first-child {
+  padding-block: 5px 16px;
+  line-height: 16px;
+}
+[data-miracle-macos] .column-heading,
+.macos-project-title {
+  height: var(--mac-title-height);
+  border-bottom: 0;
+  box-shadow: inset 0 -1px var(--border-subtle);
+}
+.macos-project-title {
+  position: absolute;
+  inset: 0 1px auto calc(-1 * var(--activity-bar-width));
+  padding-inline: 88px 12px;
+  line-height: var(--mac-title-height);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 550;
+  font-size: 13px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+/* With the sidebar closed, extend the first tab strip behind all three controls. */
+[data-miracle-macos] .workspace-body:has(> .activity-bar + .workbench .column-heading[data-leading])::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto auto 0;
+  width: var(--activity-bar-width);
+  height: var(--mac-title-height);
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface);
+}
+[data-miracle-macos] .workspace-body:has(.column-heading[data-leading][data-active-column="true"])::before {
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+}
+[data-miracle-macos] .workspace-tabs .query-tab {
+  height: 30px;
+}
+[data-miracle-macos] .column-create-document {
+  /* Keep a draggable gap available even with many tabs. */
+  margin-right: 22px;
+}
+[data-miracle-macos] .column-heading > .icon-button:last-child {
+  margin-left: auto;
+}
+[data-miracle-macos] :is(.activity-bar, .explorer-panel-drawer) + .workbench .column-heading[data-leading] {
+  padding-left: var(--mac-controls-inset);
+}
+.macos-empty-titlebar {
+  display: none;
+}
+[data-miracle-macos] .macos-empty-titlebar {
+  display: block;
+  position: absolute;
+  inset: 0 0 auto;
+  height: var(--mac-title-height);
+}

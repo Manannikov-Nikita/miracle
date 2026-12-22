@@ -6,6 +6,7 @@ import ColorPicker from "../src/client/colors/ColorPicker";
 import ChartColors from "../src/client/board/ChartColors";
 import { SAVED_PALETTES_STORAGE_KEY } from "../src/client/colors/saved-palettes";
 import { Modal } from "../src/client/components/UI";
+import { chooseSelectOption } from "./helpers/select";
 
 describe("color picker", () => {
   let host: HTMLDivElement;
@@ -15,6 +16,10 @@ describe("color picker", () => {
 
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+      configurable: true,
+      value: vi.fn(),
+    });
     localStorage.clear();
     window.dispatchEvent(new StorageEvent("storage", { key: null }));
     host = document.createElement("div");
@@ -25,6 +30,7 @@ describe("color picker", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     host.remove();
+    Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -59,9 +65,9 @@ describe("color picker", () => {
   async function click(label: string) {
     await act(async () => element<HTMLButtonElement>(label).click());
   }
-  async function key(label: string, key: string, shiftKey = false) {
+  async function key(target: string | Element, key: string, shiftKey = false) {
     await act(async () =>
-      element(label).dispatchEvent(
+      (typeof target === "string" ? element(target) : target).dispatchEvent(
         new KeyboardEvent("keydown", {
           key,
           shiftKey,
@@ -82,11 +88,7 @@ describe("color picker", () => {
     });
   }
   async function mode(value: string) {
-    await act(async () => {
-      const select = element<HTMLSelectElement>("Формат цвета");
-      select.value = value;
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    await chooseSelectOption(element("Формат цвета"), value);
   }
 
   it("starts with palette and base swatches and reveals custom controls in the same dialog", async () => {
@@ -136,14 +138,25 @@ describe("color picker", () => {
     );
     await render();
     await click("Цвет");
-    const select = element<HTMLSelectElement>("Палитра цветов");
-    expect(select.value).toBe("saved:live");
-    expect(select.textContent).not.toContain("Пустая");
+    const select = element("Палитра цветов");
+    expect(select.textContent).toBe("Моя");
     await click("Моя · #143456");
+    await key("Палитра цветов", "ArrowDown");
+    const menu = document.querySelector('[role="listbox"]')!;
+    expect(menu.textContent).not.toContain("Пустая");
+    expect(
+      [...menu.querySelectorAll(".select-group-label")].map(
+        (el) => el.textContent,
+      ),
+    ).toEqual(["Моя палитра", "Встроенная палитра"]);
+    await key(menu, "Escape");
     await act(async () => {
-      select.value = "default:cool";
-      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
     });
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
+    expect(document.activeElement).toBe(select);
+    await chooseSelectOption(select, "Холодная");
+    expect(select.textContent).toBe("Холодная");
     expect(current).toBe("#143456");
     await click("Холодная · #75B9F2");
     expect(current).toBe("#75b9f2");

@@ -2,11 +2,13 @@ import type {
   ColDef,
   Column,
   ColumnResizedEvent,
+  ColumnState,
   GridApi,
   IRowNode,
 } from "ag-grid-community";
 import { subscribeFonts } from "../font-preferences";
 import {
+  fillTableColumnWidths,
   fitTableColumnWidths,
   measureTableColumns,
 } from "./table-column-widths";
@@ -23,6 +25,9 @@ const measurements = new WeakMap<
 // Only suspend flex while the title needs the space. The marker expires
 // when the grid replaces the definition or a user changes the actual width.
 const heldWidths = new WeakMap<ColDef, number>();
+// Fixed widths remain the authored values. Only their display expands, so
+// re-opening a board, shrinking it or resizing again never compounds rounding.
+const stretched = new WeakMap<ColDef, { basis: number; width: number }>();
 const resizingCards = new WeakMap<HTMLElement, { fit?: () => void }>();
 
 /** Native flex follows the pointer. Rebalance by content once the card settles. */
@@ -55,6 +60,12 @@ export function hasAutomaticWidth(column: Column) {
   );
 }
 
+export function naturalColumnWidth(column: Column) {
+  const actual = column.getActualWidth();
+  const fill = stretched.get(column.getColDef());
+  return fill?.width === actual ? fill.basis : actual;
+}
+
 export function syncColumnWidth<T>(
   api: GridApi<T>,
   column: Column,
@@ -63,9 +74,12 @@ export function syncColumnWidth<T>(
   const colId = column.getColId();
   if (width !== undefined) {
     heldWidths.delete(column.getColDef());
-    if (column.getFlex() || width !== column.getActualWidth())
+    if (column.getFlex() || width !== naturalColumnWidth(column)) {
+      stretched.delete(column.getColDef());
       api.applyColumnState({ state: [{ colId, width, flex: null }] });
+    }
   } else if (!hasAutomaticWidth(column)) {
+    stretched.delete(column.getColDef());
     api.applyColumnState({ state: [{ colId, flex: 1 }] });
   }
 }
@@ -84,7 +98,11 @@ function holdColumnWidths<T>(
   if (state.length) api.applyColumnState({ state });
 }
 
-function measurePage<T>(host: HTMLElement, api: GridApi<T>) {
+function measurePage<T>(
+  host: HTMLElement,
+  api: GridApi<T>,
+  preferredLimit?: number,
+) {
   const automatic = api.getAllDisplayedColumns().filter(hasAutomaticWidth);
   if (!automatic.length) return;
   const rows: IRowNode<T>[] = [];
@@ -111,7 +129,11 @@ function measurePage<T>(host: HTMLElement, api: GridApi<T>) {
       summary: total && value(total),
     };
   });
-  const widths = measureTableColumns(host, columns, automatic[0].getMaxWidth());
+  const widths = measureTableColumns(
+    host,
+    columns,
+    preferredLimit ?? automatic[0].getMaxWidth(),
+  );
   if (!widths) return;
   widths.preferred.forEach((width, index) => {
     const column = automatic[index];
@@ -136,8 +158,51 @@ function measurePage<T>(host: HTMLElement, api: GridApi<T>) {
     );
 }
 
+/** A board resize (including board_spatial and board_patch) changes only the
+ * card. Share spare room between all visible columns, even fixed and frozen
+ * ones. When space runs out, restore fixed sizes and let the usual fit handle
+ * clipping and minimum widths. */
+function fillBoardColumns<T>(api: GridApi<T>, centerWidth: number) {
+  const columns = api.getAllDisplayedColumns();
+  let available = centerWidth;
+  const basis = columns.map((column) => {
+    if (column.isPinned()) available += column.getActualWidth();
+    else if (hasAutomaticWidth(column)) return preferredColumnWidth(column);
+    return naturalColumnWidth(column);
+  });
+  // A wide frozen column can temporarily consume the entire viewport on
+  // shrink. Release the previous expansion before fitting the center.
+  const widths =
+    centerWidth > 0 ? fillTableColumnWidths(available, basis) : undefined;
+  const state: ColumnState[] = [];
+  columns.forEach((column, i) => {
+    const colId = column.getColId();
+    const automatic = hasAutomaticWidth(column);
+    const definition = column.getColDef();
+    if (automatic && !column.isPinned()) {
+      if (widths && column.getFlex() !== widths[i]) {
+        heldWidths.delete(definition);
+        state.push({ colId, flex: widths[i] });
+      }
+      return;
+    }
+    const width = widths?.[i] ?? basis[i];
+    if (column.getActualWidth() === width) return;
+    if (widths) stretched.set(definition, { basis: basis[i], width });
+    else stretched.delete(definition);
+    if (automatic) heldWidths.set(definition, width);
+    state.push({ colId, width, flex: null });
+  });
+  if (state.length) api.applyColumnState({ state });
+  return !!widths;
+}
+
 /** Automatic widths are local to the viewport and never become authored widths. */
-function fitColumns<T>(api: GridApi<T>, resizing: boolean) {
+function fitColumns<T>(api: GridApi<T>, resizing: boolean, boardCard: boolean) {
+  if (boardCard && !resizing) {
+    const { left, right } = api.getHorizontalPixelRange();
+    if (fillBoardColumns(api, right - left)) return;
+  }
   const center = api.getDisplayedCenterColumns();
   const automatic = center.filter(hasAutomaticWidth);
   if (!automatic.length || !measurements.has(automatic[0])) return;
@@ -188,10 +253,13 @@ function fitColumns<T>(api: GridApi<T>, resizing: boolean) {
     api.applyColumnState({ state });
 }
 
-/** Re-measure once per page or font change, never for every pointer move. */
+/** Re-measure once per page or font change, never for every pointer move.
+ * The authored limit bounds text measurement even on a board card where
+ * the rendered width can grow beyond that limit to fill the card. */
 export function observeTableColumnWidths<T>(
   host: HTMLElement,
   api: GridApi<T>,
+  preferredLimit?: number,
 ) {
   const view = host.ownerDocument.defaultView;
   if (!view) return;
@@ -200,11 +268,11 @@ export function observeTableColumnWidths<T>(
     if (api.isDestroyed()) return;
     const pending = card && resizingCards.get(card);
     if (pending) pending.fit = fit;
-    fitColumns(api, !!pending);
+    fitColumns(api, !!pending, !!card);
   };
   const measure = () => {
     if (api.isDestroyed()) return;
-    measurePage(host, api);
+    measurePage(host, api, preferredLimit);
     fit();
   };
   const frame = view.requestAnimationFrame(measure);

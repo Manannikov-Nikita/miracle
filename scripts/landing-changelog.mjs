@@ -146,20 +146,24 @@ export async function injectChangelog(
 ) {
   if (!html.includes(marker))
     throw new Error("Missing landing changelog placeholder");
-  const { version } = JSON.parse(
+  const { version: candidate } = JSON.parse(
     await readFile(join(root, "package.json"), "utf8"),
   );
   const directory = join(root, ".github/release-notes");
+  // The public installer and changelog always refer to a stable version.
+  const beta = /-beta\.[1-9]\d*$/.test(candidate);
+  const ceiling = candidate.split("-")[0];
   const releases = (await readdir(directory, { withFileTypes: true }))
     .filter((entry) => entry.isFile() && /^\d+\.\d+\.\d+\.md$/.test(entry.name))
     .map((entry) => entry.name.slice(0, -3))
     .filter(
       (name) =>
         versions.compare(name, firstRelease) >= 0 &&
-        versions.compare(name, version) <= 0,
+        (beta ? versions.compare(name, ceiling) < 0 : versions.compare(name, ceiling) <= 0),
     )
     .sort((a, b) => versions.compare(b, a));
-  if (releases[0] !== version)
+  const version = beta ? releases[0] : candidate;
+  if (!version || releases[0] !== version)
     throw new Error(
       `Missing release notes: .github/release-notes/${version}.md`,
     );

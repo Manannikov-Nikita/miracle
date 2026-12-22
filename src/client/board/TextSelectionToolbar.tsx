@@ -15,8 +15,7 @@ import {
 import { createPortal } from "react-dom";
 import ColorPicker from "../colors/ColorPicker";
 import { clamp } from "../colors/color-values";
-import { Select } from "../components/Select";
-import { textFontOptions } from "./text-fonts";
+import FontSelect from "../components/FontSelect";
 import type { TextStyleRun } from "../../shared/text-style";
 import {
   textSelectionRange,
@@ -186,16 +185,12 @@ export default function TextSelectionToolbar({
       onCut={stop}
       onPaste={stop}
     >
-      <Select
+      <FontSelect
         className="board-text-format-font"
         aria-label="Шрифт выделенного текста"
-        options={textFontOptions}
         value={fontFamily ?? ""}
         placeholder="Разные"
-        onValueChange={(value) => {
-          const font = textFontOptions.find((option) => option.value === value);
-          if (font) onChange({ fontFamily: font.value });
-        }}
+        onValueChange={(fontFamily) => onChange({ fontFamily })}
       />
       <label className="board-text-format-size">
         <input

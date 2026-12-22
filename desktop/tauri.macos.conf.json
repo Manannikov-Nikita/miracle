@@ -1,0 +1,6 @@
+{
+  "bundle": {
+    "targets": ["app"],
+    "macOS": { "minimumSystemVersion": "13.5" }
+  }
+}

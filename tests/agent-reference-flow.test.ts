@@ -62,7 +62,7 @@ beforeEach(async () => {
     if (path === "/api/agent-state") return { activeTurn: null } as never;
     if (path.startsWith("/api/project/files?"))
       return { files: ["sql/monthly trips.sql"], truncated: false } as never;
-    if (path === "/api/chats/chat/messages") {
+    if (path === "/api/chats/chat/messages" || path === "/api/agent-turns/turn-1/steer") {
       const body = JSON.parse(String(options?.body));
       sent.push(body);
       return {
@@ -420,6 +420,39 @@ it("honors removed context chips while preserving board selection", async () => 
     boardNodes: [],
     filePaths: [],
   });
+  expect(host.querySelector(".agent-composer .agent-context-chips")).toBeNull();
+});
+
+it("keeps the selection on the sent message only, until another cell is selected", async () => {
+  const notebook = { connectionId: "remote", path: "notebooks/apartments.ipynb" };
+  const selectCell = async (index: number, version: string) => {
+    await act(async () => {
+      context = {
+        jupyterNotebook: { ...notebook, cell: { id: `legacy:${index}:${version}`, index } },
+      };
+      project.contextChanged();
+    });
+  };
+  const chips = () => host.querySelector(".agent-composer .agent-context-chips");
+  await selectCell(0, "initial");
+  expect(chips()?.textContent).toContain("Ячейка 1");
+  await type("Объясни расчёт");
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Отправить сообщение"]')!.click());
+  expect(sent[0].context.jupyterNotebook).toEqual(context.jupyterNotebook);
+  expect(host.querySelector(".agent-log .agent-context-chips")?.textContent).toContain("Ячейка 1");
+  expect(chips()).toBeNull();
+  await selectCell(0, "saved");
+  expect(chips()).toBeNull();
+  await type("Кратко");
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Направить агента"]')!.click());
+  expect(sent[1].context.jupyterNotebook).toBeUndefined();
+  await selectCell(1, "saved");
+  expect(chips()?.textContent).toContain(notebook.path);
+  expect(chips()?.textContent).toContain("Ячейка 2");
+  await type("Теперь эту");
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Направить агента"]')!.click());
+  expect(sent[2].context.jupyterNotebook).toEqual(context.jupyterNotebook);
+  expect(chips()).toBeNull();
 });
 
 it("keeps referenced files with their draft when starting a different conversation", async () => {
@@ -467,6 +500,7 @@ it.each([false, true])(
       dismiss ? undefined : notebook,
     );
     expect(sent[0].context.filePaths).not.toContain(notebook.path);
+    expect(host.querySelector(".agent-composer .agent-context-chips")).toBeNull();
   },
 );
 

@@ -51,6 +51,14 @@ const styledShape = {
 };
 
 describe("saved shapes", () => {
+  it.each(["onest", "arialBlack", "local:Альфа (Book)"])(
+    "keeps the shape font %s",
+    (fontFamily) => {
+      const input = shapeDocument({ ...styledShape, fontFamily });
+      expect(boardDocumentSchema.parse(input)).toEqual(input);
+    },
+  );
+
   it("accepts a shape node and preserves its data on JSON roundtrip", () => {
     const input = shapeDocument();
     expect(boardDocumentSchema.safeParse(input).success).toBe(true);
@@ -123,6 +131,7 @@ describe("saved shapes", () => {
     { fontSize: "24" },
     { strokeStyle: "dash" },
     { fontFamily: "Arial" },
+    { fontFamily: "local:Name; color: red" },
     { textAlign: "justify" },
     { verticalAlign: "center" },
     { bold: 1 },

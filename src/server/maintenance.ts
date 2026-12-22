@@ -1,5 +1,6 @@
 import {
   copyFileSync,
+  createReadStream,
   closeSync,
   constants,
   fstatSync,
@@ -27,8 +28,11 @@ import { DatabaseSync } from "node:sqlite";
 import { explorerPath } from "./project-files.js";
 import { loadKey, SecretBox, verifyEncryptionKey } from "./secrets.js";
 const names = ["miracle.sqlite", "encryption.key"] as const;
-const digest = (path: string) =>
-  createHash("sha256").update(readFileSync(path)).digest("hex");
+async function digest(path: string) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest("hex");
+}
 function emptyTarget(path: string) {
   if (
     existsSync(path) &&
@@ -207,7 +211,7 @@ export async function backupWorkspace(
           version: 1,
           schemaVersion,
           files: Object.fromEntries(
-            names.map((name) => [name, digest(join(stage!, name))]),
+            await Promise.all(names.map(async (name) => [name, await digest(join(stage!, name))])),
           ),
         },
         null,
@@ -256,7 +260,7 @@ export async function restoreWorkspace(
       chmodSync(join(stage, name), 0o600);
     }
     for (const name of names)
-      if (digest(join(stage, name)) !== manifest.files?.[name])
+      if ((await digest(join(stage, name))) !== manifest.files?.[name])
         throw new Error(`Backup checksum mismatch: ${name}`);
     db = new Database(stage);
     const schemaVersion = validate(db, stage);

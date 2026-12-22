@@ -17,7 +17,9 @@ type Props = {
   width: number;
   height: number;
   title: string;
-  rows: TooltipRow[];
+  rows:
+    | TooltipRow[]
+    | { length: number; visible: (capacity: number) => TooltipRow[] };
 };
 
 /** Position in the plot's CSS pixels. Board zoom and page scroll transform the plot and its card together. */
@@ -199,8 +201,8 @@ export default function ChartTooltip({
     return () => observer.disconnect();
   }, [measure]);
 
-  let visible = rows;
-  if (rows.length > layout.capacity) {
+  let visible = Array.isArray(rows) ? rows : rows.visible(layout.capacity);
+  if (Array.isArray(rows) && rows.length > layout.capacity) {
     // Keep selected observations in view even when a category contains many series.
     const active = rows.filter((row) => row.active);
     let remaining = layout.capacity - active.length;

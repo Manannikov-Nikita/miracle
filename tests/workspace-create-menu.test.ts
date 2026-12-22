@@ -238,6 +238,16 @@ afterEach(async () => {
 function columns() {
   return [...host.querySelectorAll<HTMLElement>(".pane-host:not([inert])")];
 }
+function expectColumnDestination(active: number, destination = active) {
+  const headers = columns().map((column) => column.querySelector(".column-heading"));
+  expect(headers).toHaveLength(2);
+  expect(host.querySelector(".column-file-destination")).toBeNull();
+  expect([...host.querySelectorAll('[data-active-column="true"]')]).toEqual([headers[active]]);
+  expect([...host.querySelectorAll("[data-file-destination]")]).toEqual([headers[destination]]);
+  const status = (index: number) => headers[index]?.querySelector('[role="tablist"]')?.getAttribute("aria-description");
+  expect(status(active)).toContain("Активная колонка");
+  expect(status(destination)).toContain("Файлы откроются здесь");
+}
 function tabNames(column: number) {
   return [...columns()[column].querySelectorAll('[role="tab"]')].map((tab) =>
     tab.textContent?.trim(),
@@ -408,6 +418,7 @@ it("shows numbered tab selection and closing in workspace shortcut help", async 
   const section = named(dialog(), "summary", "Рабочая область").closest("details")!;
   expect(section.open).toBe(true);
   for (const [action, keys] of [
+    ["Открыть меню «+» в активной колонке", "⌘ / Ctrl + T"],
     ["Выбрать вкладку по номеру в активной колонке", "⌘ / Ctrl + 1–9"],
     ["Закрыть активную вкладку", "⌘ / Ctrl + W"],
   ]) {
@@ -534,6 +545,22 @@ it("closes a chat from its tab and leaves the other documents open", async () =>
   expect(selectedTabName(0)).toBe("исходный.sql");
 });
 
+it("marks the focused chat column as the destination for explorer files", async () => {
+  await choose(1, "Новый чат с агентом");
+  await act(async () => sqlInputIn(0).focus());
+  expectColumnDestination(0);
+  await act(async () => {
+    columns()[1].querySelector(".column-body")!.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true }),
+    );
+  });
+  expectColumnDestination(1);
+  await act(async () => explorer.onOpenFile!(localFile("справа.md"), false));
+  await vi.waitFor(() => expect(selectedTabName(1)).toBe("справа.md"));
+  expect(tabNames(0)).toEqual(["исходный.sql"]);
+  expectColumnDestination(1);
+});
+
 it("keeps terminal sessions in the invoking column across document switches", async () => {
   await choose(1, "Открыть терминал");
   expect(selectedTabName(1)).toBe("Терминал");
@@ -612,15 +639,18 @@ it("keeps the active pane and selected tabs when the other column's launcher rec
   const trigger = named(columns()[1], "button", "Создать документ");
   await act(async () => trigger.focus());
   expectOriginalSelection();
+  expectColumnDestination(0);
   const menu = await openMenu(1, true);
   const field = menu.querySelector<HTMLInputElement>('[role="combobox"]')!;
   expect(document.activeElement).toBe(field);
   expectOriginalSelection();
+  expectColumnDestination(0, 1);
   await click(field);
   expectOriginalSelection();
   await key(field, "Escape");
   expect(document.querySelector(".workspace-launcher")).toBeNull();
   expectOriginalSelection();
+  expectColumnDestination(0);
 });
 
 it("opens a saved content match in the invoking column only after selecting the result", async () => {
@@ -775,6 +805,116 @@ function sqlInputIn(column: number) {
   return input!;
 }
 
+function typeInLauncher(field: HTMLInputElement, text: string) {
+  return act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, text);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+it("opens the plus with Cmd T in the active column and selects actions with arrows without losing focus", async () => {
+  await choose(1, "SQL-файл");
+  const shortcut = await pressTabShortcut(sqlInputIn(1), "е", "KeyT", "metaKey");
+  expect(shortcut.defaultPrevented).toBe(true);
+  const menu = dialog();
+  const input = menu.querySelector<HTMLInputElement>('[role="combobox"]')!;
+  expect(input).toBe(document.activeElement);
+  expectColumnDestination(1);
+  const active = () => menu.querySelector(".workspace-launcher-actions .is-active")?.textContent;
+  expect(active()).toBe("Терминал");
+  await key(input, "ArrowLeft");
+  expect(active()).toBe("Слайды");
+  await key(input, "ArrowRight");
+  await key(input, "ArrowDown");
+  expect(active()).toBe("Чат");
+  await key(input, "ArrowRight");
+  expect(active()).toBe("SQL-файл");
+  expect(document.activeElement).toBe(input);
+  await key(input, "Enter");
+  await vi.waitFor(() => expect(selectedTabName(1)).toBe("query_3.sql"));
+  expect(tabNames(0)).toEqual(["исходный.sql"]);
+});
+
+it("matches typed actions immediately with Ctrl T and cancels the launcher with Escape", async () => {
+  await pressTabShortcut(sqlInputIn(0), "t", "KeyT", "ctrlKey");
+  const field = dialog().querySelector("input")!;
+  await typeInLauncher(field, "доск");
+  expect(dialog().querySelector(".is-active")?.textContent).toBe("Доска");
+  await key(field, "ArrowLeft");
+  expect(dialog().querySelector(".is-active")?.textContent).toBe("Доска");
+  await key(field, "Escape");
+  expect(document.querySelector(".workspace-launcher")).toBeNull();
+  expect(tabNames(0)).toEqual(["исходный.sql"]);
+  await pressTabShortcut(sqlInputIn(0), "t", "KeyT", "ctrlKey");
+  const next = dialog().querySelector("input")!;
+  await typeInLauncher(next, "SQL");
+  await key(next, "Enter");
+  await vi.waitFor(() => expect(selectedTabName(0)).toBe("query_2.sql"));
+});
+
+it("routes the native plus command once and never opens it over another modal", async () => {
+  const nativeCommand = () => act(async () => {
+    expect(window.dispatchEvent(new CustomEvent("miracle:open-launcher", { cancelable: true }))).toBe(false);
+  });
+  await act(async () => sqlInputIn(0).focus());
+  await nativeCommand();
+  const input = dialog().querySelector("input")!;
+  await typeInLauncher(input, "чат");
+  await nativeCommand();
+  expect(input).toBe(document.activeElement);
+  expect(input.value).toBe("чат");
+  await key(input, "Escape");
+  await click(named(host, "button", "Сочетания клавиш"));
+  await nativeCommand();
+  expect(document.querySelector(".workspace-launcher")).toBeNull();
+});
+
+it("keeps the typed plus action selected until arrows switch to a matching file", async () => {
+  const fallback = fetch;
+  vi.stubGlobal("fetch", (url: string, options?: RequestInit) =>
+    url === "/api/search?q=sql" ? Response.json({
+      query: "sql", incomplete: false,
+      groups: [{ type: "files", total: 1, items: [{
+        key: "sql.md", title: "sql.md", group: "files", subtitle: "sql.md",
+        target: { kind: "file", path: "sql.md", revision: "r1" },
+      }] }],
+    }) : fallback(url, options),
+  );
+  await pressTabShortcut(sqlInputIn(0), "t", "KeyT", "metaKey");
+  const input = dialog().querySelector("input")!;
+  await typeInLauncher(input, "sql");
+  await vi.waitFor(() => expect(dialog().querySelector('[role="option"]')).not.toBeNull());
+  expect(dialog().querySelector(".is-active")?.textContent).toBe("SQL-файл");
+  expect(input.hasAttribute("aria-activedescendant")).toBe(false);
+  await key(input, "ArrowDown");
+  const file = dialog().querySelector('[role="option"][aria-selected="true"]')!;
+  expect(file.textContent).toContain("sql.md");
+  expect(input.getAttribute("aria-activedescendant")).toBe(file.id);
+  expect(dialog().querySelectorAll(".is-active")).toHaveLength(1);
+  await key(input, "ArrowUp");
+  expect(dialog().querySelector(".is-active")?.textContent).toBe("SQL-файл");
+  await key(input, "Escape");
+  await vi.waitFor(() => expect(document.activeElement === sqlInputIn(0)).toBe(true));
+});
+
+it("opens the plus with no tabs and creates the first document from the keyboard", async () => {
+  await click(named(host, "button", "Закрыть вкладку " + initialBoard.name));
+  await vi.waitFor(() => expect(columns()).toHaveLength(1));
+  await click(named(host, "button", "Закрыть вкладку исходный.sql"));
+  await vi.waitFor(() => expect(columns()).toHaveLength(0));
+  const start = host.querySelector<HTMLElement>(".workbench-empty input")!;
+  await pressTabShortcut(start, "t", "KeyT", "metaKey");
+  const menu = dialog();
+  expect(menu.dataset.centered).toBe("true");
+  const input = menu.querySelector("input")!;
+  expect(document.activeElement).toBe(input);
+  await typeInLauncher(input, "sql");
+  await key(input, "Enter");
+  await vi.waitFor(() => expect(columns()).toHaveLength(1));
+  expect(created).toEqual(["sql"]);
+  expect(hasVisibleSql(columns()[0])).toBe(true);
+});
+
 it("selects the exact numbered tab in the last active column with Cmd or Ctrl, including the ninth of ten tabs", async () => {
   await choose(1, "SQL-файл");
   for (let n = 1; n <= 8; n++) {
@@ -895,8 +1035,10 @@ it("replaces only the selected document in the last physical column across file 
   await act(async () => {
     columns()[1].querySelector<HTMLButtonElement>('[role="tab"]')!.focus();
   });
+  expectColumnDestination(1);
   await openText("справа.py");
   await vi.waitFor(() => expect(tabNames(1)).toEqual(["справа.py"]));
+  expectColumnDestination(1);
   expect(tabNames(0)).toEqual(["план.md", "Доклад"]);
   await openText("справа.py");
   expect(tabNames(1)).toEqual(["справа.py"]);

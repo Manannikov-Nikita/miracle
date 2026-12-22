@@ -28,6 +28,10 @@
   overflow: hidden;
 }
 
+:root[data-miracle-macos]:not(:has(:fullscreen)) .presentation-show-stage {
+  top: var(--mac-title-height);
+}
+
 .presentation-show-frame {
   position: relative;
   overflow: hidden;

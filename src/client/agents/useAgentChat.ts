@@ -10,15 +10,17 @@ import type {
   AgentModelSettings,
   ProjectContext,
 } from "../../shared/agents";
+import { appendAgentText, type AgentTextDelta } from "../../shared/agents";
 import { api, json } from "../api";
+import { readSqlFormatLayers, type SqlFormatLayers } from "../sql-format-preferences";
 import { useProjectSync, type ProjectSync } from "./ProjectSync";
 import type { AgentContextUpdate } from "../../shared/agent-context";
 import type { WalkthroughAction } from "../../shared/agent-walkthrough";
 type Snapshot<T> = { value: T; cursor?: number };
 type AgentState = { activeTurn: AgentTurn | null; activeTurns?: AgentTurn[] };
-async function readSnapshot<T>(path: string): Promise<Snapshot<T>> {
+async function readSnapshot<T>(path: string, paged = false): Promise<Snapshot<T>> {
   let cursor: number | undefined;
-  const value = await api<T>(path, { onEventCursor: id => { cursor = id; } });
+  const value = await api<T>(path, { ...(paged && { headers: { "X-Miracle-History": "paged" } }), onEventCursor: id => { cursor = id; } });
   return { value, cursor };
 }
 // Restoring tabs and reconnecting the event stream refresh every chat in the
@@ -149,10 +151,13 @@ export function useAgentChat(initialChatId?: string) {
   // just one chat. Preserve that chat without discarding the other results.
   const turnCursors = useRef(new Map<string, number>());
   const pendingTurnChanges = useRef<Set<string> | null>(null);
+  const streamed = useRef<AgentMessage | undefined>(undefined);
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
   const transcriptRead = useRef<{
     id: string;
     turns: Map<string, Snapshot<AgentTurn>>;
     messages: Map<string, Snapshot<AgentMessage>>;
+    deltas: Snapshot<AgentTextDelta>[];
   } | null>(null);
   const approvalChanging = useRef(false);
   const selectedRef = useRef(selected);
@@ -207,6 +212,7 @@ export function useAgentChat(initialChatId?: string) {
       {
         chatId: string;
         turnId?: string;
+        sqlFormat?: SqlFormatLayers;
         context: import("../../shared/agents").AgentTargetContext;
       }
     >(),
@@ -291,17 +297,20 @@ export function useAgentChat(initialChatId?: string) {
       pending.messages.set(incoming.id, { value: previous ? latestMessage(previous.value, incoming) : incoming, cursor });
     }
     if (selectedRef.current !== incoming.chatId) return;
+    if (incoming.role === "assistant") streamed.current = incoming;
     const message = incoming.details?.contextUsage === undefined ? applyContextUpdate(incoming) : incoming;
     setConversation(current => {
       if (current?.chat.id !== message.chatId) return current;
-      const index = current.messages.findIndex(item => item.id === message.id);
+      const index = current.messages.at(-1)?.id === message.id
+        ? current.messages.length - 1
+        : current.messages.findIndex(item => item.id === message.id);
       const messages = current.messages.slice();
       if (index < 0) messages.push(message);
       else messages[index] = latestMessage(messages[index], message);
       return { ...current, messages };
     });
   }, []);
-  const loadConversation = useCallback(async (id: string) => {
+  const loadConversation = useCallback(async function load(id: string): Promise<void> {
     if (id !== selectedRef.current) return;
     if (!id) {
       transcriptRead.current = null;
@@ -309,11 +318,11 @@ export function useAgentChat(initialChatId?: string) {
       setConversation(null);
       return;
     }
-    const read = { id, turns: new Map<string, Snapshot<AgentTurn>>(), messages: new Map<string, Snapshot<AgentMessage>>() };
+    const read = { id, turns: new Map<string, Snapshot<AgentTurn>>(), messages: new Map<string, Snapshot<AgentMessage>>(), deltas: [] as Snapshot<AgentTextDelta>[] };
     transcriptRead.current = read;
     const contextAtRead = contextEpoch.current, metadataEpoch = chatEpoch.current;
     try {
-      const { value, cursor } = await readSnapshot<AgentConversation>(`/api/chats/${encodeURIComponent(id)}`);
+      const { value, cursor } = await readSnapshot<AgentConversation>(`/api/chats/${encodeURIComponent(id)}`, true);
       if (!mounted.current || transcriptRead.current !== read || id !== selectedRef.current) return;
       const knownChat = chatsRef.current.find(item => item.id === id);
       currentTranscript.current = { id, cursor };
@@ -335,6 +344,25 @@ export function useAgentChat(initialChatId?: string) {
           merged.set(message.id, saved ? latestMessage(saved, incoming) : incoming);
         }
         messages = [...merged.values()];
+      }
+      if (read.deltas.length) {
+        const byId = new Map(messages.map((message, index) => [message.id, index]));
+        for (const { value: delta, cursor: eventId } of read.deltas) {
+          if (covered(eventId, cursor)) continue;
+          const index = byId.get(delta.id);
+          const base = index === undefined ? undefined : messages[index];
+          const content = base?.role === "assistant" ? appendAgentText(base.content, delta) : undefined;
+          if (!base || index === undefined || content === undefined) {
+            // Read after the gap. A committed SSE event always precedes its
+            // next HTTP cursor, even when the previous snapshot was in flight.
+            return await load(id);
+          }
+          messages[index] = { ...base, content };
+        }
+      }
+      streamed.current = undefined;
+      for (let index = messages.length - 1; index >= 0; index--) {
+        if (messages[index].role === "assistant") { streamed.current = messages[index]; break; }
       }
       let turns = value.turns;
       if (read.turns.size) {
@@ -361,6 +389,30 @@ export function useAgentChat(initialChatId?: string) {
       if (transcriptRead.current === read) transcriptRead.current = null;
     }
   }, [receiveChat]);
+  const loadEarlier = async () => {
+    if (loadingEarlier || !conversation?.earlierThan) return;
+    const { earlierThan, chat } = conversation;
+    setLoadingEarlier(true);
+    try {
+      const earlier = await api<AgentConversation>(
+        `/api/chats/${encodeURIComponent(chat.id)}?before=${earlierThan}`,
+      );
+      if (!mounted.current || selectedRef.current !== chat.id) return;
+      setConversation(current => {
+        if (current?.chat.id !== chat.id || current.earlierThan !== earlierThan) return current;
+        const seen = new Set(current.messages.map(message => message.id));
+        return {
+          ...current, earlierThan: earlier.earlierThan,
+          turns: [...earlier.turns, ...current.turns],
+          messages: [...earlier.messages.filter(message => !seen.has(message.id)), ...current.messages],
+        };
+      });
+    } catch (error) {
+      if (mounted.current && selectedRef.current === chat.id) setError((error as Error).message);
+    } finally {
+      if (mounted.current) setLoadingEarlier(false);
+    }
+  };
   // Refreshing just the directory won't retry a failed transcript read when
   // the selection is unchanged. Newly listed chats load via the effect below.
   const reconnect = useCallback(async () => {
@@ -387,6 +439,7 @@ export function useAgentChat(initialChatId?: string) {
   }, [refresh]);
   const selectedInHistory = chats.some(chat => chat.id === selected);
   useEffect(() => {
+    streamed.current = undefined;
     setConversation(null);
     if (!selected || selectedInHistory)
       void loadConversation(selected).catch((e) => setConnectionError(e.message));
@@ -445,6 +498,23 @@ export function useAgentChat(initialChatId?: string) {
         setConversation(current => current?.chat.id === turn.chatId
           ? { ...current, turns: replaceTurn(current.turns, turn) } : current);
       }
+      if (event.type === "agent.delta") {
+        const delta = event.data as AgentTextDelta;
+        if (delta.chatId !== selectedRef.current) return;
+        const snapshot = currentTranscript.current;
+        if (snapshot?.id === delta.chatId && covered(event.id, snapshot.cursor)) return;
+        if (!openRef.current) setUnread(true);
+        const read = transcriptRead.current;
+        if (read?.id === delta.chatId) read.deltas.push({ value: delta, cursor: event.id });
+        const base = streamed.current;
+        const content = base?.id === delta.id ? appendAgentText(base.content, delta) : undefined;
+        if (!base || content === undefined) {
+          if (read?.id !== delta.chatId)
+            void loadConversation(delta.chatId).catch(error => setConnectionError(error.message));
+          return;
+        }
+        if (content !== base.content) receiveMessage({ ...base, content }, event.id);
+      }
       if (event.type === "agent.event") {
         const message = event.data as AgentMessage;
         receiveChat({ id: message.chatId, updatedAt: message.createdAt }, event.id);
@@ -465,7 +535,7 @@ export function useAgentChat(initialChatId?: string) {
       unsubscribeReconnect();
       unsubscribe();
     };
-  }, [project, refresh, reconnect, receiveChat, receiveMessage, refreshProfiles]);
+  }, [project, refresh, reconnect, receiveChat, receiveMessage, refreshProfiles, loadConversation]);
   const action = async (fn: () => Promise<void>, interaction = false) => {
     const setPending = interaction ? setInteractionBusy : setBusy;
     setPending(true);
@@ -474,7 +544,9 @@ export function useAgentChat(initialChatId?: string) {
     try {
       await fn();
     } catch (e) {
-      setError((e as Error).message);
+      // The form already shows validation feedback next to its submit button.
+      if ((e as { code?: string })?.code !== "INVALID_QUESTION_ANSWERS")
+        setError((e as Error).message);
       throw e;
     } finally {
       setPending(false);
@@ -567,6 +639,11 @@ export function useAgentChat(initialChatId?: string) {
       if (retry && retry.chatId !== selectedChat)
         throw new Error("Повторите отправку из исходного чата.");
       const turnId = retry ? retry.turnId : activeTurn?.id;
+      // Mutation retries must keep the original formatting, including after a
+      // settings change or a steer during an ongoing turn.
+      const sqlFormat = retry ? retry.sqlFormat : turnId || content === "/compact"
+        ? undefined
+        : readSqlFormatLayers();
       const context =
         retry?.context ||
         (content === "/compact" ? {} : await project?.prepare(references)) ||
@@ -577,14 +654,17 @@ export function useAgentChat(initialChatId?: string) {
         chatId = chat.id;
         onCreated?.(chat.id);
       }
-      sendRequests.current.set(clientRequestId, { chatId, turnId, context });
+      sendRequests.current.set(clientRequestId, { chatId, turnId, context, sqlFormat });
       const turn = await api<AgentTurn>(
         turnId
           ? `/api/agent-turns/${turnId}/steer`
           : `/api/chats/${chatId}/messages`,
         {
           method: "POST",
-          body: json({ content, context, clientRequestId, images }),
+          body: json({
+            content, context, clientRequestId, images,
+            ...(sqlFormat && Object.keys(sqlFormat).length ? { sqlFormat } : {}),
+          }),
         },
       ).catch((error) => {
         // Only a definitive rejection frees the next explicit send to start a
@@ -648,6 +728,8 @@ export function useAgentChat(initialChatId?: string) {
       }
     },
     resolvedApprovals,
+    loadEarlier,
+    loadingEarlier,
     chats,
     projectRoot,
     selected,

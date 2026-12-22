@@ -1,0 +1,241 @@
+import { constants } from "node:fs";
+import { lstat, open, realpath } from "node:fs/promises";
+import { homedir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
+import type { AgentMcpSource, AgentProvider } from "../../shared/agents.js";
+import {
+  buildAgentCommand,
+  childAgentEnvironment,
+  effectiveAgentEnvironment,
+} from "./command.js";
+import { agentError, AgentTransport } from "./transport.js";
+
+const maxBytes = 2 * 1024 * 1024;
+const maxSources = 1024;
+type Command = ReturnType<typeof buildAgentCommand>;
+type Fields = Record<string, unknown>;
+const fields = (value: unknown): Fields =>
+  value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Fields)
+    : {};
+const validName = (name: unknown): name is string =>
+  typeof name === "string" &&
+  /^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,63}$/.test(name) &&
+  !/^(?:miracle|__proto__|constructor|prototype)$/i.test(name);
+
+function transport(value: unknown): AgentMcpSource["type"] {
+  switch (value) {
+    case "http":
+    case "streamable-http":
+    case "streamable_http":
+      return "http";
+    case "stdio":
+    case "sse":
+      return value;
+    default:
+      return "other";
+  }
+}
+
+async function codexSources(
+  built: Command,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  signal: AbortSignal,
+) {
+  // Retain the launcher's arguments and normalized config overrides. Never
+  // pass unrelated app-server flags or start a model to read the inventory.
+  const args = [...built.prefixArgs, "mcp", "list", "--json"];
+  for (let i = built.prefixArgs.length + 1; i < built.args.length; i++) {
+    if (built.args[i] === "-c") args.push("-c", built.args[++i]!);
+  }
+  const cli = new AgentTransport(built.executable, args, cwd, env);
+  let stop!: () => void;
+  const interrupted = new Promise<never>((_, reject) => {
+    stop = () => reject(new Error());
+  });
+  signal.addEventListener("abort", stop, { once: true });
+  let bytes = 0;
+  const chunks: Buffer[] = [];
+  cli.child.stdin.end();
+  cli.child.stderr.resume();
+  cli.child.stdout.on("data", (chunk: Buffer) => {
+    bytes += chunk.length;
+    if (bytes > maxBytes) stop();
+    else chunks.push(chunk);
+  });
+  try {
+    const result = await Promise.race([cli.closed, interrupted]);
+    if (result.code !== 0 || result.error) throw new Error();
+    const rows: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (!Array.isArray(rows)) throw new Error();
+    const sources = new Map<string, AgentMcpSource>();
+    for (const row of rows) {
+      const { name, enabled, transport: config } = fields(row);
+      if (!validName(name)) continue;
+      sources.set(name, {
+        name,
+        enabled: enabled === true,
+        type: transport(fields(config).type),
+      });
+      if (sources.size > maxSources) throw new Error();
+    }
+    return sources;
+  } finally {
+    signal.removeEventListener("abort", stop);
+    await cli.stop().catch(() => {});
+  }
+}
+
+// Read only well-known files under the selected configuration and project
+// directories. Never follow a checked-in symlink or block on a named pipe.
+async function settings(
+  base: string,
+  file: string,
+  signal: AbortSignal,
+): Promise<Fields> {
+  signal.throwIfAborted();
+  if (!isAbsolute(base)) throw new Error();
+  try {
+    if (!(await lstat(base)).isDirectory()) throw new Error();
+    const path = join(await realpath(base), file);
+    const before = await lstat(path);
+    if (!before.isFile() || before.nlink !== 1 || before.size > maxBytes)
+      throw new Error();
+    const handle = await open(
+      path,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    try {
+      const stat = await handle.stat();
+      if (
+        stat.dev !== before.dev ||
+        stat.ino !== before.ino ||
+        !stat.isFile() ||
+        stat.nlink !== 1 ||
+        stat.size !== before.size
+      )
+        throw new Error();
+      const bytes = Buffer.alloc(stat.size + 1);
+      let offset = 0;
+      while (offset < bytes.length) {
+        signal.throwIfAborted();
+        const { bytesRead } = await handle.read(
+          bytes,
+          offset,
+          bytes.length - offset,
+        );
+        if (!bytesRead) break;
+        offset += bytesRead;
+      }
+      if (offset !== stat.size) throw new Error();
+      return fields(JSON.parse(bytes.toString("utf8", 0, offset)));
+    } finally {
+      await handle.close();
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw error;
+  }
+}
+
+const array = (value: unknown): unknown[] =>
+  Array.isArray(value) ? value : [];
+
+async function claudeSources(
+  built: Command,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  signal: AbortSignal,
+) {
+  // "claude mcp list" health-checks external endpoints, including local
+  // executables. This view describes local declarations, not connectivity.
+  const { HOME, CLAUDE_CONFIG_DIR } = effectiveAgentEnvironment(built, env);
+  const home = HOME || homedir();
+  const config = CLAUDE_CONFIG_DIR || join(home, ".claude");
+  const account = CLAUDE_CONFIG_DIR || home;
+  const root = await realpath(cwd);
+  const [global, user, project, shared, local] = await Promise.all([
+    settings(account, ".claude.json", signal),
+    settings(config, "settings.json", signal),
+    settings(root, ".mcp.json", signal),
+    settings(join(root, ".claude"), "settings.json", signal),
+    settings(join(root, ".claude"), "settings.local.json", signal),
+  ]);
+  const projects = fields(global.projects);
+  const current = fields(projects[root] ?? projects[resolve(cwd)]);
+  const sources = new Map<string, AgentMcpSource>();
+  const policies = [user, current, shared, local];
+  const blocked = new Set(
+    policies.flatMap((p) => [
+      ...array(p.disabledMcpServers),
+      ...array(p.deniedMcpServers).map((d) => fields(d).serverName),
+    ]),
+  );
+  const declined = new Set(
+    policies.flatMap((p) => array(p.disabledMcpjsonServers)),
+  );
+  const approved = new Set(
+    [user, current].flatMap((p) => array(p.enabledMcpjsonServers)),
+  );
+  const allowProject = [user, current].some(
+    (p) => p.enableAllProjectMcpServers === true,
+  );
+  // Local overrides project, which overrides user. Never count a project
+  // declaration as its own approval, or change Claude's approval settings.
+  for (const scope of [global, project, current]) {
+    for (const [name, value] of Object.entries(fields(scope.mcpServers))) {
+      if (!validName(name)) continue;
+      const server = fields(value);
+      const type = transport(
+        server.type ??
+          (typeof server.command === "string" ? "stdio" : undefined),
+      );
+      sources.set(name, {
+        name,
+        type,
+        enabled:
+          !blocked.has(name) &&
+          (scope !== project ||
+            (!declined.has(name) && (allowProject || approved.has(name)))) &&
+          server.enabled !== false &&
+          server.disabled !== true &&
+          type !== "other",
+      });
+      if (sources.size > maxSources) throw new Error();
+    }
+  }
+  return sources;
+}
+
+/** Only call after verifying trust for the saved profile and its command. */
+export async function discoverMcpSources(
+  provider: AgentProvider,
+  command: string,
+  cwd: string,
+  signal?: AbortSignal,
+): Promise<AgentMcpSource[]> {
+  const timeout = AbortSignal.timeout(8000);
+  const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  try {
+    deadline.throwIfAborted();
+    const built = buildAgentCommand(provider, command);
+    const env = childAgentEnvironment(process.env, built.env);
+    const discover = provider === "codex" ? codexSources : claudeSources;
+    const sources = await discover(built, cwd, env, deadline);
+    deadline.throwIfAborted();
+    return [...sources.values()].sort((a, b) => a.name.localeCompare(b.name));
+  } catch {
+    // CLI diagnostics, JSON errors and even executable paths can contain secrets.
+    if (signal?.aborted) throw agentError("Запрос отменён", "AGENT_CANCELLED");
+    throw Object.assign(
+      agentError(
+        timeout.aborted
+          ? "Не удалось получить список MCP за 8 секунд."
+          : "Не удалось получить список MCP. Проверьте команду и настройки профиля.",
+        "AGENT_MCP_SOURCES_UNAVAILABLE",
+      ),
+      { statusCode: 400 },
+    );
+  }
+}

@@ -59,3 +59,20 @@
     grid-column: 1 / -1;
   }
 }
+.font-local-access {
+  display: flex;
+  gap: 8px 14px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.font-local-access .button {
+  padding-inline: 10px;
+  color: var(--accent);
+}
+.font-local-access p {
+  margin: 0;
+  flex: 1 1 235px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
+}

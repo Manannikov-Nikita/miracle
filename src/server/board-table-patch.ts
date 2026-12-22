@@ -118,7 +118,18 @@ const tablePatch = z.strictObject({
     .describe("Overrides. SQL rowId = resultSetId:originalZeroBasedIndex."),
 });
 type Patch = z.infer<typeof tablePatch>;
-export const tablePatchInputSchema = toolInputSchema(tablePatch, { compactEnums: true });
+
+// Keep repeated constraints in named definitions so discovery fits in 8 KiB.
+const appearance = layout.appearance.unwrap().shape;
+export const tablePatchInputSchema = toolInputSchema(tablePatch, {
+  compactEnums: true,
+  metadata: z
+    .registry<z.core.JSONSchemaMeta>()
+    .add(appearance.headerFontFamily.unwrap(), { id: "font" })
+    .add(appearance.headerColor.unwrap(), { id: "hex" })
+    .add(key, { id: "key" })
+    .add(scalar, { id: "cell" }),
+});
 
 const invalid = (message: string) =>
   problem(422, message, "BOARD_TABLE_INVALID");

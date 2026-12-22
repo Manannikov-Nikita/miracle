@@ -771,6 +771,7 @@ describe("independent workspace panes on desktop", () => {
     await act(async () => swap!.click());
     await settle();
     expect(readOrder()).toEqual(["board", "sql"]);
+    expect(editor.closest(".pane-host")?.querySelector("[data-file-destination]")).not.toBeNull();
     expect(pane("sql")).toBe(editor);
     expect(pane("board")).toBe(board);
     expect(sqlDraft().value).toBe("select 42");
@@ -841,6 +842,7 @@ describe("independent workspace panes on desktop", () => {
 
   it("hides individual columns and retains mounted editor state across layout presets", async () => {
     await render("board");
+    expect(host.querySelector("[data-active-column]")).toBeNull();
     expectPanes(false, true);
     const sqlContent = pane("sql");
     const boardContent = pane("board");

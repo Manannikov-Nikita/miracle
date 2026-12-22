@@ -6,6 +6,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createToolNode } from "../src/client/board/canvas-tools";
 import TextBlockContent from "../src/client/board/TextBlockContent";
 import ShapeContent from "../src/client/board/ShapeContent";
+import { tableAppearanceProps } from "../src/client/board/table-appearance";
+import { unavailableBoardFonts } from "../src/client/local-fonts";
+import type { BoardNode } from "../src/shared/types";
 import {
   DeferredEditor,
   loadMonaco,
@@ -252,4 +255,178 @@ it("bundles licensed Cyrillic faces for all three code options", () => {
       "SIL Open Font License",
     );
   }
+});
+
+it("offers built-in Onest and named system fonts without requesting an inventory", async () => {
+  vi.stubGlobal("queryLocalFonts", undefined);
+  await openSettings();
+  expect(button("Показать системные шрифты")).toBeUndefined();
+  await key(button("Интерфейс"), "ArrowDown");
+  expect(
+    Array.from(
+      document.querySelectorAll(".select-group-label"),
+      (n) => n.textContent,
+    ),
+  ).toEqual(["Встроенные", "На компьютере"]);
+  const options = [
+    ...document.querySelectorAll<HTMLElement>('[role="option"]'),
+  ];
+  expect(options.map((o) => o.textContent)).toEqual(
+    expect.arrayContaining([
+      "Onest",
+      "Arial",
+      "Arial Black",
+      "Helvetica Neue",
+      "Georgia",
+    ]),
+  );
+  await key(
+    options.find((o) => o.textContent === "Onest")!,
+    "Enter",
+  );
+  await choose("Текст", "Arial Black");
+  await choose("Надписи в фигурах", "Helvetica Neue");
+  await choose("Таблицы", "Arial");
+  expect(
+    document.documentElement.style.getPropertyValue("--font-sans"),
+  ).toContain("Onest Variable");
+  expect(readFonts()).toMatchObject({
+    interface: "onest",
+    text: "arialBlack",
+    shape: "helveticaNeue",
+    table: "arial",
+  });
+  expect(
+    readFileSync("node_modules/@fontsource-variable/onest/wght.css", "utf8"),
+  ).toContain("onest-cyrillic-wght-normal.woff2");
+});
+
+it("deduplicates authorized local families and saves only the chosen name", async () => {
+  const blob = vi.fn();
+  const query = vi.fn().mockResolvedValue([
+    { family: "Test Serif", blob },
+    { family: "Test Serif", blob },
+    { family: "ARIAL", blob },
+    { family: 'Bad"; color:red', blob },
+    ...Array.from({ length: 60 }, (_, i) => ({
+      family: "Семейство " + i,
+      blob,
+    })),
+  ]);
+  vi.stubGlobal("queryLocalFonts", query);
+  await openSettings();
+  expect(query).not.toHaveBeenCalled();
+  await act(async () => button("Показать системные шрифты").click());
+  expect(query).toHaveBeenCalledTimes(1);
+  await key(button("Текст"), "ArrowDown");
+  const options = [
+    ...document.querySelectorAll<HTMLElement>('[role="option"]'),
+  ];
+  expect(options.filter((o) => o.textContent === "Test Serif")).toHaveLength(1);
+  expect(
+    options.filter((o) => o.textContent?.toLowerCase() === "arial"),
+  ).toHaveLength(1);
+  expect(options.some((o) => o.textContent?.includes("color:red"))).toBe(false);
+  await key(
+    options.find((o) => o.textContent === "Test Serif")!,
+    "Enter",
+  );
+  expect(button("Текст").textContent).toContain("Test Serif");
+  await choose("Интерфейс", "Семейство 59");
+  expect(readFonts().text).toBe("local:Test Serif");
+  expect(localStorage.getItem("miracle.fonts")).not.toContain("Семейство 12");
+  expect(blob).not.toHaveBeenCalled();
+  expect(query).toHaveBeenCalledTimes(1);
+  // Revoking permission removes the inventory but retains authored names.
+  query.mockRejectedValue(new DOMException("Denied", "NotAllowedError"));
+  await act(async () => button("Обновить список").click());
+  expect(
+    document.querySelector(".font-local-access [role=status]")?.textContent,
+  ).toContain("не дал доступ");
+  expect(button("Текст").textContent).toContain("Test Serif");
+  expect(readFonts().text).toBe("local:Test Serif");
+});
+
+it("restores local names without enumeration and rejects malformed CSS or a local code font", async () => {
+  const query = vi.fn();
+  vi.stubGlobal("queryLocalFonts", query);
+  stopFonts();
+  localStorage.setItem(
+    "miracle.fonts",
+    JSON.stringify({
+      interface: "local:Пример Sans",
+      text: 'local:Name", cursive',
+      table: "onest",
+      shape: "local:Shape",
+      code: "local:Shape",
+    }),
+  );
+  stopFonts = initializeFonts();
+  expect(readFonts()).toEqual({
+    ...defaultFonts,
+    interface: "local:Пример Sans",
+    table: "onest",
+    shape: "local:Shape",
+  });
+  expect(
+    document.documentElement.style.getPropertyValue("--font-sans"),
+  ).toContain('"Пример Sans"');
+  const { style } = tableAppearanceProps({
+    headerFontFamily: "arialBlack",
+    rowFontFamily: "local:Моя гарнитура",
+  });
+  expect(style).toMatchObject({
+    "--table-header-font-family": expect.stringContaining("Arial Black"),
+    "--table-row-font-family": expect.stringContaining('"Моя гарнитура"'),
+  });
+  expect(query).not.toHaveBeenCalled();
+});
+
+it("warns about a missing family once per document without changing its text or runs", async () => {
+  const load = vi.fn().mockRejectedValue(new DOMException("Missing"));
+  vi.stubGlobal(
+    "FontFace",
+    class {
+      load = load;
+    },
+  );
+  const nodes: BoardNode[] = [
+    {
+      id: "n",
+      type: "artifact",
+      position: { x: 0, y: 0 },
+      data: {
+        kind: "text",
+        title: "",
+        text: "Привет",
+        textStyle: { fontFamily: "onest" },
+        textRuns: [
+          { start: 0, end: 3, fontFamily: "local:Lost Font" },
+          { start: 4, end: 6, fontFamily: "local:Lost Font" },
+        ],
+      },
+    },
+  ];
+  const before = structuredClone(nodes);
+  expect(await unavailableBoardFonts(nodes)).toEqual(["Lost Font"]);
+  expect(nodes).toEqual(before);
+  expect(load).toHaveBeenCalledTimes(1);
+  await act(async () =>
+    root.render(
+      createElement(TextBlockContent, {
+        text: nodes[0].data.text!,
+        textStyle: nodes[0].data.textStyle,
+        textRuns: nodes[0].data.textRuns,
+        editable: false,
+        onChange: vi.fn(),
+      }),
+    ),
+  );
+  expect(
+    host.querySelector<HTMLElement>(".board-text-content")!.style.fontFamily,
+  ).toContain("Onest Variable");
+  expect(
+    host.querySelector<HTMLElement>(".board-text-content span")!.style
+      .fontFamily,
+  ).toContain('"Lost Font", "Inter Variable"');
 });

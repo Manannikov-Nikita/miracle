@@ -1,5 +1,5 @@
 // Published supported installation -> candidate via the actual miracle update CLI.
-// Usage: node tests/upgrade-smoke.mjs CANDIDATE.tar.gz PUBLISHED-0.25.2.tar.gz
+// Usage: node tests/upgrade-smoke.mjs CANDIDATE.tar.gz PUBLISHED-0.25.3.tar.gz [--public]
 // The accepted archive versions below also allow historical upgrade rehearsals.
 // Every archive needs its adjacent .sha256 and rendered install.sh. No live user
 // installation or workspace is read, stopped, or modified by this test.
@@ -21,25 +21,26 @@ import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createNativeFetch } from "./helpers/native-fetch.mjs";
 
-const [candidateArgument, previousArgument, ...extraArguments] =
+const [candidateArgument, previousArgument, mode, ...extraArguments] =
   process.argv.slice(2);
-if (!candidateArgument || !previousArgument || extraArguments.length)
+const online = mode === "--public";
+if (!candidateArgument || !previousArgument || (mode !== undefined && !online) || extraArguments.length)
   throw new Error(
-    "Usage: node tests/upgrade-smoke.mjs candidate.tar.gz previous-0.25.2.tar.gz (also supports 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.13.0, 0.13.1, 0.14.0, 0.15.0, 0.16.0, 0.17.0, 0.17.1, 0.17.2, 0.17.3, 0.18.0, 0.18.1, 0.18.2, 0.18.3, 0.18.4, 0.18.5, 0.19.0, 0.20.0, 0.21.0, 0.21.1, 0.22.0, 0.23.0, 0.24.0, 0.24.1, 0.25.0, and 0.25.1)",
+    "Usage: node tests/upgrade-smoke.mjs candidate.tar.gz previous-0.25.3.tar.gz [--public] (also supports 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.13.0, 0.13.1, 0.14.0, 0.15.0, 0.16.0, 0.17.0, 0.17.1, 0.17.2, 0.17.3, 0.18.0, 0.18.1, 0.18.2, 0.18.3, 0.18.4, 0.18.5, 0.19.0, 0.20.0, 0.21.0, 0.21.1, 0.22.0, 0.23.0, 0.24.0, 0.24.1, 0.25.0, 0.25.1, and 0.25.2)",
   );
 const candidate = resolve(candidateArgument);
 const previousArchive = resolve(previousArgument);
 const target = `${process.platform}-${process.arch}`;
 const oldVersion = new RegExp(
-  `^miracle-(0\\.10\\.0|0\\.11\\.[01]|0\\.12\\.0|0\\.13\\.[01]|0\\.1[456]\\.0|0\\.17\\.[0-3]|0\\.18\\.[0-5]|0\\.19\\.0|0\\.20\\.0|0\\.21\\.[01]|0\\.2[23]\\.0|0\\.24\\.[01]|0\\.25\\.[0-2])-${target}\\.tar\\.gz$`,
+  `^miracle-(0\\.10\\.0|0\\.11\\.[01]|0\\.12\\.0|0\\.13\\.[01]|0\\.1[456]\\.0|0\\.17\\.[0-3]|0\\.18\\.[0-5]|0\\.19\\.0|0\\.20\\.0|0\\.21\\.[01]|0\\.2[23]\\.0|0\\.24\\.[01]|0\\.25\\.[0-3])-${target}\\.tar\\.gz$`,
 ).exec(basename(previousArchive))?.[1];
 assert(
   oldVersion,
-  "Previous release must be 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.13.0, 0.13.1, 0.14.0, 0.15.0, 0.16.0, 0.17.0, 0.17.1, 0.17.2, 0.17.3, 0.18.0, 0.18.1, 0.18.2, 0.18.3, 0.18.4, 0.18.5, 0.19.0, 0.20.0, 0.21.0, 0.21.1, 0.22.0, 0.23.0, 0.24.0, 0.24.1, 0.25.0, 0.25.1, or 0.25.2 for this architecture",
+  "Previous release must be 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.13.0, 0.13.1, 0.14.0, 0.15.0, 0.16.0, 0.17.0, 0.17.1, 0.17.2, 0.17.3, 0.18.0, 0.18.1, 0.18.2, 0.18.3, 0.18.4, 0.18.5, 0.19.0, 0.20.0, 0.21.0, 0.21.1, 0.22.0, 0.23.0, 0.24.0, 0.24.1, 0.25.0, 0.25.1, 0.25.2, or 0.25.3 for this architecture",
 );
-const oldSchema = { "0.10.0": 7, "0.18.2": 10, "0.18.3": 10, "0.18.4": 10, "0.18.5": 10, "0.19.0": 11, "0.20.0": 11, "0.21.0": 11, "0.21.1": 11, "0.22.0": 12, "0.23.0": 12, "0.24.0": 12, "0.24.1": 12, "0.25.0": 13, "0.25.1": 13, "0.25.2": 13 }[oldVersion] ?? 8;
+const oldSchema = { "0.10.0": 7, "0.18.2": 10, "0.18.3": 10, "0.18.4": 10, "0.18.5": 10, "0.19.0": 11, "0.20.0": 11, "0.21.0": 11, "0.21.1": 11, "0.22.0": 12, "0.23.0": 12, "0.24.0": 12, "0.24.1": 12, "0.25.0": 13, "0.25.1": 13, "0.25.2": 13, "0.25.3": 13 }[oldVersion] ?? 8;
 const candidateVersion = new RegExp(
-  `^miracle-(\\d+\\.\\d+\\.\\d+)-${target}\\.tar\\.gz$`,
+  `^miracle-(\\d+\\.\\d+\\.\\d+(?:-beta\\.[1-9]\\d*)?)-${target}\\.tar\\.gz$`,
 ).exec(basename(candidate))?.[1];
 assert(
   candidateVersion,
@@ -50,6 +51,11 @@ assert.notEqual(
   oldVersion,
   "Candidate must advance the previous release",
 );
+const beta = candidateVersion.includes("-beta.");
+const channel = beta ? ["--beta"] : [];
+const pinned = ["update", ...channel, "--to", candidateVersion];
+const releases = "https://api.github.com/repos/Manannikov-Nikita/miracle/releases";
+const channelUrl = beta ? releases + "?per_page=100&page=1" : releases + "/latest";
 for (const archive of [candidate, previousArchive]) {
   const expected = (await readFile(`${archive}.sha256`, "utf8"))
     .trim()
@@ -122,16 +128,25 @@ import { createRequire } from "node:module";
 import { readFileSync, appendFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 // Restrict the preload to the CLI update process, not its installer children.
-if (process.argv.includes("update")) {
+if (process.argv.includes("update") || process.argv.includes("rollback")) {
   const undici = createRequire(process.env.MIRACLE_SMOKE_PACKAGE)("undici");
   const version = process.env.MIRACLE_SMOKE_VERSION;
-  const metadata = "https://api.github.com/repos/Manannikov-Nikita/miracle/releases/";
+  const metadata = "https://api.github.com/repos/Manannikov-Nikita/miracle/releases";
+  const release = { tag_name: "v" + version, draft: false, prerelease: version.includes("-beta.") };
+  const stable = release.prerelease
+    ? { tag_name: "v" + process.env.MIRACLE_SMOKE_PREVIOUS, draft: false, prerelease: false }
+    : release;
   const installer = "https://github.com/Manannikov-Nikita/miracle/releases/download/v" + version + "/install.sh";
   undici.fetch = async (url) => {
+    if (process.env.MIRACLE_SMOKE_OFFLINE) throw new Error("Offline rollback attempted a download");
     appendFileSync(process.env.MIRACLE_SMOKE_REQUESTS, JSON.stringify(url) + "\\n");
     let body;
-    if (url === metadata + "latest" || url === metadata + "tags/v" + version)
-      body = JSON.stringify({ tag_name: "v" + version, draft: false, prerelease: false });
+    if (url === metadata + "/latest")
+      body = JSON.stringify(stable);
+    else if (url === metadata + "/tags/v" + version)
+      body = JSON.stringify(release);
+    else if (url === metadata + "?per_page=100&page=1")
+      body = JSON.stringify([stable, { tag_name: "v999.0.0", draft: true, prerelease: false }, release]);
     else if (url === installer)
       body = readFileSync(join(dirname(process.env.MIRACLE_SMOKE_ARCHIVE), "install.sh"));
     else throw new Error("Unexpected release request: " + url);
@@ -217,6 +232,8 @@ try {
     const env = {
       ...process.env,
       PATH: safePath,
+      HOME: project,
+      MIRACLE_MODIFY_PATH: "no",
       MIRACLE_INSTALL_ROOT: install,
       MIRACLE_BIN_DIR: bin,
     };
@@ -245,7 +262,7 @@ try {
         });
         let stdout = "",
           stderr = "";
-        const timer = setTimeout(() => child.kill("SIGTERM"), 90000);
+        const timer = setTimeout(() => child.kill("SIGTERM"), online ? 240000 : 90000);
         child.stdout.on("data", (part) => (stdout += part));
         child.stderr.on("data", (part) => (stderr += part));
         child.on("error", (error) => {
@@ -523,29 +540,37 @@ try {
       MIRACLE_SMOKE_CURL: curlFixture,
       MIRACLE_SMOKE_REQUESTS: join(project, "release-requests.jsonl"),
       MIRACLE_SMOKE_VERSION: candidateVersion,
+      MIRACLE_SMOKE_PREVIOUS: oldVersion,
       MIRACLE_SMOKE_ARCHIVE: candidate,
       // The updater must discard unrelated manual-install overrides.
       MIRACLE_ARCHIVE: join(project, "unrelated-manual-archive.tar.gz"),
       MIRACLE_CHECKSUM_FILE: join(project, "unrelated-manual-checksum"),
     };
-    const checked = await command(launcher, ["update", "--check"], {
-      extraEnv: updateEnv,
+    const checked = await command(launcher, ["update", ...channel, "--check"], {
+      extraEnv: online ? {} : updateEnv,
     });
-    assert.match(checked.stdout, /is available/);
+    assert(checked.stdout.includes(`Miracle ${candidateVersion} is available`), checked.stdout);
     assert.deepEqual(await protectedState(), protectedBefore);
-    assert.deepEqual(
-      (await readFile(updateEnv.MIRACLE_SMOKE_REQUESTS, "utf8"))
-        .trim()
-        .split("\n")
-        .map(JSON.parse),
-      [
-        "https://api.github.com/repos/Manannikov-Nikita/miracle/releases/latest",
-      ],
-    );
+    if (!online) {
+      assert.equal(JSON.parse(await readFile(updateEnv.MIRACLE_SMOKE_REQUESTS, "utf8")), channelUrl);
+    }
+    if (beta) {
+      // The stable channel must not propose or install a prerelease.
+      const stable = await command(launcher, ["update", "--check"], {
+        extraEnv: online ? {} : updateEnv,
+      });
+      assert.match(stable.stdout, /already up to date/);
+      const refused = await command(launcher, ["update", "--to", candidateVersion], {
+        extraEnv: updateEnv, allowFailure: true,
+      });
+      assert.notEqual(refused.code, 0);
+      assert.match(refused.stderr, /requires --beta/);
+      assert.deepEqual(await protectedState(), protectedBefore);
+    }
     // Failed downloads and rejected artifacts preserve the same process and data.
     const failedDownload = await command(
       launcher,
-      ["update", "--to", candidateVersion],
+      pinned,
       {
         allowFailure: true,
         extraEnv: { ...updateEnv, MIRACLE_SMOKE_DOWNLOAD_FAILURE: "1" },
@@ -556,7 +581,7 @@ try {
     assert.deepEqual(await protectedState(), protectedBefore);
     const rejected = await command(
       launcher,
-      ["update", "--to", candidateVersion],
+      pinned,
       {
         allowFailure: true,
         extraEnv: { ...updateEnv, MIRACLE_SMOKE_BAD_CHECKSUM: "1" },
@@ -568,8 +593,8 @@ try {
 
     const upgraded = await command(
       launcher,
-      ["update", "--to", candidateVersion],
-      { extraEnv: updateEnv },
+      storage === "project" ? ["update", ...channel] : pinned,
+      { extraEnv: online ? {} : updateEnv },
     );
     assert.match(upgraded.stdout, /Updating Miracle/);
     const installation = JSON.parse(
@@ -619,22 +644,22 @@ try {
       MIRACLE_SMOKE_REQUESTS: join(project, "current-release-requests.jsonl"),
     };
     const protectedCurrent = await protectedState();
-    for (const args of [["update", "--check"], ["update"]]) {
+    for (const args of [["update", ...channel, "--check"], ["update", ...channel]]) {
       const unchanged = await command(launcher, args, {
-        extraEnv: currentUpdateEnv,
+        extraEnv: online ? {} : currentUpdateEnv,
       });
       assert.match(unchanged.stdout, /already up to date/);
       assert.deepEqual(await protectedState(), protectedCurrent);
     }
-    assert.deepEqual(
-      (await readFile(currentUpdateEnv.MIRACLE_SMOKE_REQUESTS, "utf8"))
-        .trim()
-        .split("\n")
-        .map(JSON.parse),
-      Array(2).fill(
-        "https://api.github.com/repos/Manannikov-Nikita/miracle/releases/latest",
-      ),
-    );
+    if (!online) {
+      assert.deepEqual(
+        (await readFile(currentUpdateEnv.MIRACLE_SMOKE_REQUESTS, "utf8"))
+          .trim()
+          .split("\n")
+          .map(JSON.parse),
+        Array(2).fill(channelUrl),
+      );
+    }
     assert.equal((await session()).workspaceId, workspaceId);
     async function verifyStored(trusted = true, projectPath = project) {
       const connections = await api("/api/connections");
@@ -785,12 +810,98 @@ try {
       }
       await run("stop", "--project-dir", restored);
     }
+    if (beta && oldVersion === "0.25.3") {
+      // Exercise real rollback with a live project. Reopening must preserve
+      // both the original fixture and the chat added after the upgrade.
+      await run("start", "--port", String(port), ...storageArgs);
+      assert.equal((await session()).workspaceId, workspaceId);
+      await command(launcher, ["rollback"], {
+        extraEnv: { ...currentUpdateEnv, MIRACLE_SMOKE_OFFLINE: "1" },
+      });
+      assert.equal((await run("--version")).stdout.trim(), oldVersion);
+      assert.equal(
+        JSON.parse((await run("status", "--json", ...storageArgs)).stdout).status,
+        "stopped",
+      );
+      await assert.rejects(
+        fetch(`http://127.0.0.1:${port}/api/session`, { signal: AbortSignal.timeout(1000) }),
+      );
+      assert.deepEqual(await readFile(join(data, "encryption.key")), key);
+      assert.equal((await sqliteSnapshot(oldNode)).schema, before.schema);
+      await run("start", "--port", String(port), ...storageArgs);
+      const rolledBack = JSON.parse((await run("status", "--json", ...storageArgs)).stdout);
+      assert.equal(rolledBack.dataDir, data);
+      assert.equal(rolledBack.projectRoot, project);
+      assert.equal((await session()).workspaceId, workspaceId);
+      await verifyStored();
+      const chats = await api("/api/chats");
+      assert.equal(chats.length, 2);
+      assert.deepEqual(
+        chats.find((item) => item.id === configuredChat.id)?.modelSettings,
+        updatedChat.modelSettings,
+      );
+      await run("stop", ...storageArgs);
+      console.log(
+        `PASS rollback ${candidateVersion} -> ${oldVersion} (${storage}): stopped live project, reopened same workspace and verified old data and beta-created chat`,
+      );
+      if (storage === "project") {
+        // A clean beta has no prior version to activate. Test the download
+        // fallback in a separate installation so we keep the first one intact.
+        const fresh = join(root, "чистая beta");
+        const freshRoot = join(fresh, "installation");
+        const freshBin = join(fresh, "bin");
+        const freshProject = join(fresh, "project");
+        await mkdir(freshProject, { recursive: true });
+        const freshEnv = {
+          HOME: fresh, MIRACLE_INSTALL_ROOT: freshRoot, MIRACLE_BIN_DIR: freshBin,
+        };
+        await command("/bin/sh", [join(dirname(candidate), "install.sh"), "--beta"], {
+          extraEnv: { ...freshEnv, MIRACLE_ARCHIVE: candidate },
+        });
+        const freshLauncher = join(freshBin, "miracle");
+        const freshRun = (...args) => command(freshLauncher, args, { extraEnv: freshEnv });
+        const target = ["--project-dir", freshProject];
+        const freshState = async () => JSON.parse((await freshRun("status", "--json", ...target)).stdout);
+        assert.equal((await freshRun("--version")).stdout.trim(), candidateVersion);
+        await assert.rejects(readFile(join(freshRoot, "versions", oldVersion, "package.json")), { code: "ENOENT" });
+        cleanup.push(() => freshRun("stop", ...target));
+        await freshRun("start", "--port", String(port), ...target);
+        const first = await freshState();
+        const identity = (await session()).workspaceId;
+        const freshCode = join(freshRoot, "versions", candidateVersion);
+        const fallbackEnv = {
+          ...currentUpdateEnv, ...freshEnv,
+          MIRACLE_SMOKE_PACKAGE: join(freshCode, "package.json"),
+          MIRACLE_SMOKE_NODE: join(freshCode, "runtime/bin/node"),
+          MIRACLE_SMOKE_VERSION: oldVersion,
+          MIRACLE_SMOKE_ARCHIVE: previousArchive,
+        };
+        const failed = await command(freshLauncher, ["rollback"], {
+          extraEnv: { ...fallbackEnv, MIRACLE_SMOKE_BAD_CHECKSUM: "1" },
+          allowFailure: true,
+        });
+        assert.notEqual(failed.code, 0);
+        assert.match(failed.stderr, /checksum mismatch/i);
+        assert.equal((await freshRun("--version")).stdout.trim(), candidateVersion);
+        assert.equal((await freshState()).pid, first.pid);
+        assert.equal((await session()).workspaceId, identity);
+        await command(freshLauncher, ["rollback"], {
+          extraEnv: online ? freshEnv : fallbackEnv,
+        });
+        assert.equal((await freshRun("--version")).stdout.trim(), oldVersion);
+        assert.equal((await freshState()).status, "stopped");
+        await freshRun("start", "--port", String(port), ...target);
+        assert.equal((await session()).workspaceId, identity);
+        await freshRun("stop", ...target);
+        console.log(`PASS clean beta rollback: rejected bad checksum, then downloaded ${oldVersion} and reopened the same project`);
+      }
+    }
     console.log(
       `PASS ${oldVersion} -> ${candidateVersion} (${storage}): CLI update, schema ${before.schema} -> ${after.schema}, check-only, failed download, checksum rejection, current-version no-op, same PID/data on no-op/failure, preserved secrets/query/board/result/editor/profile/chat/history, model settings, old/new backup restore`,
     );
   }
   console.log(
-    `PASS upgrade matrix: ${target}, ${oldVersion} -> ${candidateVersion} × project/custom storage, bundled Node only`,
+    `PASS upgrade matrix: ${target}, ${oldVersion} -> ${candidateVersion} × project/custom storage, ${online ? "public GitHub" : "local assets"}, bundled Node only`,
   );
 } finally {
   await transport.destroy();

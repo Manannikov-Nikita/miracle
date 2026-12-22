@@ -1,5 +1,4 @@
 import {
-  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -14,7 +13,7 @@ import {
   type ShapeKind,
   type ShapeSpec,
 } from "../../shared/shapes";
-import { fontFamilies } from "./text-fonts";
+import { fontStack } from "./text-fonts";
 import { useBoardFont } from "../font-preferences";
 import "./shapes.css";
 import LineShapeContent from "./LineShapeContent";
@@ -112,7 +111,6 @@ function TextShapeContent({
     : 0;
   const halfStroke = spec.strokeWidth / 2;
   const silhouette = clipPath(spec.type, outerRadius);
-  const workGradientId = useId();
   const [editing, setEditing] = useState(false);
   const editor = useRef<HTMLTextAreaElement>(null);
   const isEditing = editable && (editing || active);
@@ -139,7 +137,7 @@ function TextShapeContent({
   const textStyle: CSSProperties = {
     color: spec.textColor,
     fontSize: spec.fontSize,
-    fontFamily: fontFamilies[spec.fontFamily],
+    fontFamily: fontStack(spec.fontFamily),
     fontWeight: spec.bold ? 700 : 400,
     fontStyle: spec.italic ? "italic" : "normal",
     textDecoration: spec.underline ? "underline" : "none",
@@ -185,23 +183,6 @@ function TextShapeContent({
           height: `calc(100% - ${spec.strokeWidth}px)`,
         }}
       >
-        <defs>
-          <linearGradient
-            id={workGradientId}
-            className="board-shape-work-gradient"
-            gradientUnits="userSpaceOnUse"
-            x1="0%"
-            y1="50%"
-            x2="100%"
-            y2="50%"
-            style={{ transformOrigin: "center" }}
-          >
-            <stop offset="0%" />
-            <stop offset="50%" />
-            <stop offset="80%" />
-            <stop offset="100%" />
-          </linearGradient>
-        </defs>
         <Geometry
           type={spec.type}
           {...(rectangular && {
@@ -211,11 +192,6 @@ function TextShapeContent({
           })}
           fill={spec.fill}
           stroke={spec.stroke}
-          style={
-            {
-              "--agent-shape-stroke": `url(#${workGradientId})`,
-            } as CSSProperties
-          }
           strokeWidth={spec.strokeWidth}
           strokeDasharray={dash}
           strokeLinecap={spec.strokeStyle === "dotted" ? "round" : "butt"}

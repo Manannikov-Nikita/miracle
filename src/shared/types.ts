@@ -191,6 +191,11 @@ export interface CustomChartPalette {
   colors: string[];
 }
 export interface ChartSpec {
+  analysis?: {
+    aggregate?: "avg" | "sum" | "min" | "max" | "median";
+    month?: boolean;
+    filter?: { column: string; value: string };
+  };
   /** Omitted on older documents, which inherit the canvas or slide. */
   surface?: {
     mode: "transparent" | "auto" | "solid";
@@ -232,8 +237,11 @@ export interface ChartSpec {
   legend: boolean;
   legendPosition?: "top" | "bottom" | "left" | "right";
   legendAlign?: "start" | "center" | "end";
+  legendPriority?: boolean;
   showXAxis?: boolean;
   showYAxis?: boolean;
+  /** Reveal long category names before lengthening horizontal bars. */
+  categoryLabelPriority?: boolean;
   /** Format only category ticks. Categories move to Y for horizontal bars. */
   categoryDateFormat?: ChartDateFormat;
   /** Counterclockwise rotation of the physical X tick labels in degrees. */
@@ -266,6 +274,9 @@ export type BoardNodeData = BoardArtifactFields &
     | { kind: ArtifactKind }
   );
 interface BoardArtifactFields {
+  /** One canonical table per family. Links never embed rows or SQL. */
+  linkedTableId?: string;
+  sourceOnly?: boolean;
   title: string;
   subtitle?: string;
   titleFontSize?: number;

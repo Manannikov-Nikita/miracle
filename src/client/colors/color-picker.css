@@ -79,6 +79,10 @@
 .miracle-color-picker > * {
   flex: none;
 }
+/* The select menu is portalled to the body, above the picker dialog. */
+body:has(.miracle-color-picker .select-trigger[data-state="open"]) .select-content {
+  z-index: 1601;
+}
 .miracle-color-heading,
 .miracle-color-current,
 .miracle-color-palette-heading {
@@ -195,16 +199,12 @@
   align-items: start;
   gap: 8px;
 }
-.miracle-color-fields select {
-  appearance: auto;
-  box-sizing: border-box;
+.miracle-color-fields .select-trigger {
   width: 100%;
   min-height: 30px;
-  padding: 4px;
-  border: 1px solid var(--border);
+  gap: 4px;
+  padding: 4px 6px;
   border-radius: 5px;
-  background: var(--surface-raised);
-  color: var(--text);
   font-size: 11px;
 }
 .miracle-color-channels {
@@ -283,18 +283,13 @@
   flex-direction: row;
   min-width: 0;
 }
-.miracle-color-palette-heading select {
-  min-width: 0;
+.miracle-color-palette-heading .select-trigger {
   max-width: 65%;
-  min-height: 23px;
-  background: var(--surface-raised);
-  color: var(--text);
-  border: 1px solid var(--border);
+  min-height: 24px;
+  gap: 4px;
+  padding: 2px 6px;
   border-radius: 5px;
   font-size: 11px;
-  padding: 1px 5px;
-  text-overflow: ellipsis;
-  cursor: pointer;
 }
 .miracle-color-swatches {
   display: grid;

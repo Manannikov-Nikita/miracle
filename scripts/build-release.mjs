@@ -7,12 +7,18 @@ import {
   mkdtemp,
   chmod,
 } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { createReadStream, existsSync } from "node:fs";
 import { resolve, join, basename } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { create as createTar, extract as extractTar } from "tar";
+
+async function fileDigest(path) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest("hex");
+}
 
 const root = resolve(import.meta.dirname, "..");
 if (!["darwin", "linux"].includes(process.platform))
@@ -21,7 +27,7 @@ const [repository, version, outputArgument, targetArgument, runtimeArgument] =
   process.argv.slice(2);
 if (
   !/^[\w.-]+\/[\w.-]+$/.test(repository || "") ||
-  !/^\d+\.\d+\.\d+$/.test(version || "")
+  !/^\d+\.\d+\.\d+(?:-beta\.[1-9]\d*)?$/.test(version || "")
 )
   throw new Error(
     "Usage: node scripts/build-release.mjs owner/repository 1.2.3 [output-directory] [darwin-arm64|linux-arm64|linux-x64] [verified-node-archive]",
@@ -64,9 +70,7 @@ try {
       ],
       { stdio: "inherit" },
     );
-  const sha = createHash("sha256")
-    .update(await readFile(runtimeArchive))
-    .digest("hex");
+  const sha = await fileDigest(runtimeArchive);
   if (sha !== checksums[target])
     throw new Error("Pinned upstream Node checksum mismatch.");
   const unpacked = join(work, "upstream");
@@ -131,9 +135,7 @@ try {
     { file: archive, cwd: work, gzip: true, portable: true, strict: true },
     [name],
   );
-  const digest = createHash("sha256")
-    .update(await readFile(archive))
-    .digest("hex");
+  const digest = await fileDigest(archive);
   await writeFile(`${archive}.sha256`, `${digest}  ${basename(archive)}\n`);
   for (const file of ["install.sh"])
     await writeFile(

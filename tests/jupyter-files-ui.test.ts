@@ -7,7 +7,9 @@ import { expect, it, vi } from "vitest";
 import { saveAutosaveInterval } from "../src/client/autosave-preferences";
 import { api } from "../src/client/api";
 import { useJupyterFileTabs } from "../src/client/jupyter/JupyterFileTabs";
-import { useJupyterNotebook } from "../src/client/jupyter/useJupyterNotebook";
+import { JupyterProjectSync } from "../src/client/jupyter/JupyterProjectSync";
+import { ProjectSync, ProjectSyncContext } from "../src/client/agents/ProjectSync";
+import { useJupyterNotebook, type NotebookWorkspace } from "../src/client/jupyter/useJupyterNotebook";
 
 vi.mock("../src/client/api", () => ({ api: vi.fn() }));
 vi.mock("../src/client/file-highlighting", () => ({
@@ -452,6 +454,62 @@ it("moves an open remote file with its draft intact and keeps it when opening an
     expect(remote.tabs).toEqual([{ ...moved, deleted: true }]);
     expect(editor.value).toBe("unsaved draft");
     expect(vi.mocked(api)).toHaveBeenCalledTimes(2);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+    vi.mocked(api).mockReset();
+  }
+});
+
+it("locks a remote SQL snapshot, refreshes after release and preserves a later draft", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const project = new ProjectSync();
+  const connection = { id: connectionId, fileScope: "test-server", kernels: [] };
+  const path = "reports/snapshot.json";
+  const claim = {
+    target: { kind: "notebook" as const, id: path, connectionId },
+    chatId: "a", chatTitle: "Цены", turnId: "turn", startedAt: "now",
+  };
+  const initial = {
+    path, kind: "text" as const, name: "snapshot.json", content: "base",
+    writable: true, lastModified: "t1", size: 4,
+  };
+  vi.mocked(api).mockReset().mockResolvedValueOnce({ ...initial, content: "new", lastModified: "t2" });
+  let files!: ReturnType<typeof useJupyterFileTabs>;
+  function Workspace() {
+    files = useJupyterFileTabs("qa", connection);
+    return createElement(
+      ProjectSyncContext.Provider, { value: project },
+      createElement(JupyterProjectSync, {
+        workspace: { connection } as NotebookWorkspace,
+        visible: false,
+        onFileWork: files.onFileWork,
+      }),
+      ...files.tabs.map(tab => files.render(tab.id)),
+    );
+  }
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(Workspace)));
+    await act(async () => { files.open({ connectionId, path }, 0, initial); });
+    const editor = host.querySelector("textarea")!;
+    await act(async () => project.receiveWorkSnapshot({ revision: 1, locks: [claim] }));
+    expect(editor.readOnly).toBe(true);
+    expect(files.tabs[0].work?.chatTitle).toBe("Цены");
+    await act(async () => project.receiveWorkSnapshot({ revision: 2, locks: [] }));
+    expect(editor.readOnly).toBe(false);
+    expect(editor.value).toBe("new");
+    await act(async () => {
+      editor.value = "draft";
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => project.receiveWorkSnapshot({ revision: 3, locks: [claim] }));
+    expect(host.querySelector<HTMLButtonElement>('[aria-label^="Сохранить файл"]')?.disabled).toBe(true);
+    await act(async () => project.receiveWorkSnapshot({ revision: 4, locks: [] }));
+    expect(files.tabs[0].dirty).toBe(true);
+    expect(editor.value).toBe("draft");
+    expect(api).toHaveBeenCalledTimes(1);
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

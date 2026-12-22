@@ -131,6 +131,16 @@
   font-size: 12px;
   user-select: none;
 }
+/* Reserve the action slot so owner marks stay aligned on hover. */
+.project-entry > .project-file-row.agent-work-active {
+  padding-right: 32px;
+}
+.project-file-row > .agent-file-lock {
+  margin-left: auto;
+}
+.project-file-row > .agent-file-lock + .project-modified {
+  margin-left: 0;
+}
 .project-file-row:hover {
   background: var(--hover);
   color: var(--text);
@@ -323,9 +333,18 @@
   color: var(--danger);
 }
 .project-menu-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 32ch;
   padding: 7px 10px;
   color: var(--text-quiet);
   font-size: 11px;
+}
+.project-menu-hint > span:last-child {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .project-file-dialog {
   width: min(440px, calc(100vw - 32px));

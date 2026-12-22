@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ArrowRight, GitBranch, TreeStructure } from "@phosphor-icons/react";
+import { ArrowRight, GitBranch } from "@phosphor-icons/react";
 import type { GitStatus } from "../../shared/project-git";
 import type { GitAction } from "./useProjectGit";
 
@@ -71,17 +71,15 @@ export function GitBranches({
               </strong>
               {branch.current ? (
                 <span>Текущая ветка</span>
-              ) : branch.worktreePath ? (
-                <span title={branch.worktreePath}>
-                  Занята в worktree: {branch.worktreePath}
-                </span>
+              ) : branch.occupied ? (
+                <span>Занята в другой папке</span>
               ) : null}
             </div>
             <button
               type="button"
               className="button"
               aria-label={`Переключиться на ${branch.name}`}
-              disabled={blocked || branch.current || !!branch.worktreePath}
+              disabled={blocked || branch.current || branch.occupied}
               onClick={() => void run("switch", { branch: branch.name })}
             >
               <ArrowRight size={16} />
@@ -96,38 +94,6 @@ export function GitBranches({
           текущую ветку.
         </div>
       )}
-    </div>
-  );
-}
-
-export function GitWorktrees({ status }: { status: GitStatus }) {
-  return (
-    <div className="git-worktrees">
-      <p className="muted">
-        Рабочие деревья этого репозитория. Чтобы работать в другом worktree,
-        откройте его папку как проект Miracle.
-      </p>
-      <ul aria-label="Рабочие деревья">
-        {status.worktrees.map((worktree) => (
-          <li key={worktree.path}>
-            <TreeStructure size={19} />
-            <div>
-              <strong>
-                {worktree.branch || "Detached HEAD"}
-                {worktree.current && (
-                  <span className="git-current-badge">Текущий</span>
-                )}
-              </strong>
-              <code>{worktree.path}</code>
-              {(worktree.locked || worktree.prunable) && (
-                <span className="muted">
-                  {worktree.locked ? "Заблокирован" : "Недоступен на диске"}
-                </span>
-              )}
-            </div>
-          </li>
-        ))}
-      </ul>
     </div>
   );
 }

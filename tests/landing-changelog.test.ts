@@ -123,7 +123,7 @@ it("shows releases since 0.21.1 and expands each screenshot in its own 0.23.0 en
   );
   const { document, notes, items } = await mount(
     await plugin.transformIndexHtml(html),
-    version,
+    version.includes("-beta.") ? "0.25.3" : version,
   );
   expect(items.slice(-3).map((item) => item.id)).toEqual([
     "changelog-0.23.0",

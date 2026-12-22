@@ -953,3 +953,42 @@ it("refreshes an aggregate timestamp on append and retains it after cancellation
   expect(result.statusCode, result.body).toBe(200);
   expect(result.json().rows).toEqual([["2026-01-01"], ["2026-01-02"]]);
 });
+
+it("journals only changed dates, polls compact progress and compacts on pause", async () => {
+  const release = deferred();
+  const fixture = await setup(async (date) => {
+    if (date === "2026-01-02") {
+      await release.promise;
+      return { error: "pause" };
+    }
+    return {};
+  });
+  const run = await fixture.start({ dateRange: { ...dates, endDate: "2026-12-31" } });
+  try {
+    const current = await fixture.wait(run.id, (r) =>
+      r.batch?.currentDate === "2026-01-02" && r.batch.succeeded === 1,
+    );
+    expect(current.rowCount).toBe(1);
+    expect(current.batch?.items).toHaveLength(365);
+    const db = fixture.app.miracle.db;
+    expect(db.query("SELECT 1 FROM query_date_progress").rowCount).toBe(2);
+    const summary = (await fixture.request("GET", "/api/query-runs/" + run.id + "?summary=1")).json();
+    expect(summary).toMatchObject({
+      id: run.id, rowCount: 1,
+      batch: {
+        total: 365, succeeded: 1, averageElapsedMs: expect.any(Number),
+        item: { date: "2026-01-02", status: "running" },
+      },
+    });
+    expect(summary).not.toHaveProperty("source");
+    expect(summary.batch).not.toHaveProperty("items");
+  } finally {
+    release.resolve();
+  }
+  const done = await fixture.wait(run.id);
+  expect(done.status).toBe("paused");
+  expect(done.batch?.items[0].status).toBe("completed");
+  expect(done.batch?.items[1].status).toBe("failed");
+  expect(done.rowCount).toBe(1);
+  expect(fixture.app.miracle.db.query("SELECT 1 FROM query_date_progress").rowCount).toBe(0);
+});

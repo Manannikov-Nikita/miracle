@@ -9,7 +9,8 @@ import {
 import type { AgentNotebookReference, AgentTargetContext, ProjectEvent } from "../../shared/agents";
 import type { AgentWorkSnapshot } from "../../shared/agent-work";
 import { api, localInstanceRestarted, openEventStream } from "../api";
-import { parseEventFrames } from "./events";
+import { ProjectEventReader } from "./events";
+import { setMemoryPressure } from "../memory-pressure";
 export type OpenEditorTab = {
   id: string;
   name: string;
@@ -241,15 +242,13 @@ export function ProjectSyncProvider({
           setConnected(true);
           sync.rehydrate(startupWork);
           startupWork = undefined;
-          let buffer = "";
+          const frames = new ProjectEventReader(setMemoryPressure);
           const decoder = new TextDecoder();
           while (!signal.aborted) {
             const { value, done } = await reader.read();
             signal.throwIfAborted();
             if (done) throw new Error("Связь прервалась");
-            buffer += decoder.decode(value, { stream: true });
-            const parsed = parseEventFrames(buffer, cursor);
-            buffer = parsed.rest;
+            const parsed = frames.push(decoder.decode(value, { stream: true }), cursor);
             cursor = parsed.cursor;
             for (const event of parsed.events) sync.emit(event);
           }

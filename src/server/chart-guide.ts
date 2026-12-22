@@ -27,36 +27,36 @@ const propertySchema = (key: string) => {
 export const chartInputSchema = {
   ...generatedChartSchema,
   description:
-    "Replaces data.chart. Merge changes into the complete chart from read_board_items. Bind column IDs. See chart_guide controls for defaults.",
+    "Replace data.chart in full. Read current settings first. Bind column IDs.",
   properties: {
     ...generatedChartSchema.properties,
     axisSettings: {
       ...propertySchema("axisSettings"),
-      description: "Use source units, min < max. See chart_guide controls and research.",
+      description: "Source units, min < max.",
     },
     surface: {
       ...propertySchema("surface"),
-      description: "Inherits the canvas unless set. Use auto for contrast-aware fill.",
+      description: "Default: inherit canvas.",
     },
     binCount: {
       ...propertySchema("binCount"),
-      description: "Equal-width histogram intervals. Omit for auto.",
+      description: "Omit for auto.",
     },
     showTotals: {
       ...propertySchema("showTotals"),
-      description: "Totals for absolute stacked bars. Default true.",
+      description: "Absolute stacks only.",
     },
     metricStyles: {
       ...propertySchema("metricStyles"),
       maxProperties: CHART_METRIC_LIMIT,
       description:
-        "Composed marks by metric ID. Defaults to bars for the first metric and lines for others.",
+        "Composed marks by metric ID.",
     },
     metricAxes: {
       ...propertySchema("metricAxes"),
       maxProperties: CHART_METRIC_LIMIT,
       description:
-        "Composed axes by metric ID. Defaults to left for the first metric and right for others.",
+        "Composed axes by metric ID.",
     },
     seriesColors: {
       ...propertySchema("seriesColors"),
@@ -68,12 +68,12 @@ export const chartInputSchema = {
       ...propertySchema("seriesStyles"),
       maxProperties: CHART_SERIES_COLOR_LIMIT,
       description:
-        "Keyed like seriesColors. color takes priority and must match the palette. Unmatched colors use palette order. Borders accept any HEX.",
+        "Keys as seriesColors. Palette colors only. Borders accept any HEX.",
     },
     markRules: {
       ...propertySchema("markRules"),
       description:
-        "Ordered per-mark rules, optionally scoped by seriesKey. See chart_guide markAppearance for precedence and examples.",
+        "Ordered rules. See chart_guide markAppearance.",
     },
     xLabel: {
       ...propertySchema("xLabel"),
@@ -112,7 +112,7 @@ const example: ChartSpec = {
 export const chartGuide = {
   version: 1,
   contract:
-    "Use type:'artifact', data.view:'chart' and data.chart. For SQL keep data.kind:'result', a completed resultSetId and the exact source. For manual or notebook tables keep data.kind:'table' and visualTable. Use preview_board_table({id,nodeId}) to verify projected column IDs and values after filters, formulas or pivot. Preserve the sheet and data.table. Do not rerun SQL for styling or resizing. For programmable view:'custom', edit customChart source using custom_chart_guide.",
+    "Use type:'artifact', data.view:'chart' and data.chart. On boards, share an existing table or result via data.kind:'table', linkedTableId:ownerNodeId and chart.analysis:{} without copying source, resultSetId, visualTable or table. Never chain links. Apply optional analysis.filter by exact value before analysis.aggregate grouped by x and series. For standalone SQL keep data.kind:'result', a completed resultSetId and the exact source. For manual or notebook tables keep data.kind:'table' and visualTable. Use preview_board_table({id,nodeId}) to verify projected column IDs and values after filters, formulas or pivot. Preserve the sheet and data.table. Do not rerun SQL for styling or resizing. For programmable view:'custom', edit customChart source using custom_chart_guide.",
   research: {
     selection:
       "One question per panel. Use a sorted bar for comparisons, line for change, histogram for distributions, scatter for relationships. Compare rates with their denominators. Give periods, units and exclusions in the subtitle or a nearby methodology note. Treat partial snapshots as provisional. Preserve source evidence when reusing the panel.",
@@ -196,6 +196,8 @@ export const chartGuide = {
       "Boolean, default true. Hide/show physical X axis name, ticks and labels independently of grid, including on horizontal bars.",
     showYAxis:
       "Boolean, default true. Hide/show physical Y axis name, ticks and labels independently of grid.",
+    categoryLabelPriority:
+      "Horizontal bars reveal clipped Y category names before lengthening bars. Set false for a compact axis.",
     categoryDateFormat:
       "Format category dates on X (Y for horizontal bars). Accepts calendar dates, timestamps in UTC and YYYY-MM. Preserves grouping, order and tooltip values.",
     xLabelAngle:
@@ -212,12 +214,14 @@ export const chartGuide = {
       "auto (default), outside or inside for bars. Auto places stacked bar values inside and other bars outside. Line/area/scatter labels sit above points. Long labels may truncate in narrow blocks; tooltip retains full value.",
     legend:
       "Required boolean. legendPosition is top (default), bottom, left or right and legendAlign is start, center (default) or end. One metric without a breakdown has no legend. With a breakdown, captions show the group, adding metric names for multiple metrics on the same axis. One metric on each side uses left/right qualifiers. Hiding a series recomputes percent shares and preserves captions.",
+    legendPriority:
+      "Default true. Resizing reveals clipped side captions or wrapped legend rows above/below before growing the plot. Use false for a compact, scrollable legend.",
     numberFormat:
       "compact (default), auto, integer, decimal (up to 2 decimals), percent (0.12 → 12%) or percent100 (12 → 12%). Formatting preserves stored values. Use axisSettings[side].numberFormat to override inherited table formatting explicitly. A shared axis cannot reconcile fractions and percentage points. Normalize the source or use separate composed axes.",
     axisSettings:
       "Use left for metrics even on horizontal bars, right for a second composed scale, x for scatter coordinates or histogram observations and frequency for histogram counts. Set numberFormat, decimals (0–8), unit (suffix) and scale (none, thousand, million, billion). Percent formats ignore scale. For numeric axes min, max and positive step use source units. Set min below max. Bounds clip the view. A step producing over 100 intervals falls back to automatic. Use nonnegative integer frequency bounds, a positive maximum and integer steps. Sparkline and heatmap use left formatting only. See research for examples.",
     surface:
-      "Omission or mode:'transparent' inherits the background. Send {mode:'auto',padding:8,radius:8} to match the editor's new-chart defaults. Auto can apply a light or dark fill on gradients or low contrast without changing series colors. Use mode:'solid' with color:'#RRGGBB' for a fixed fill. padding and radius are 0–64 pixels. For independent insets use padding:{top:8,right:12,bottom:8,left:16}. Check contrast after conditional styling.",
+      "Board cards already use a contrasting theme-aware surface. Preserve existing explicit fills. Avoid hardcoded dark or light backplates unless requested. Omission or mode:'transparent' inherits the background. Send {mode:'auto',padding:8,radius:8} to match the editor's new-chart defaults. Auto can apply a light or dark fill on gradients or low contrast without changing series colors. Use mode:'solid' with color:'#RRGGBB' for a fixed fill. padding and radius are 0–64 pixels. For independent insets use padding:{top:8,right:12,bottom:8,left:16}. Check contrast after conditional styling.",
     kpi: "For sparkline set enabled:true to show the latest value and optional change. comparison is previous (default), first or none. delta is relative (default), absolute or both. Absolute changes of percentages use percentage points. direction is up (default), down or neutral for favorable movement. Supply one value per category and group. Missing or duplicate observations cannot be used for comparison. A zero baseline has no relative change.",
     sort: "none(default: SQL row order), asc or desc by category/X.",
     palette:

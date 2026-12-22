@@ -2,10 +2,11 @@ import type { ChartSpec } from "../../shared/types";
 import type { Appearance } from "../appearance";
 import { presentationColors } from "./presentation-colors";
 
+// The board card and the chart contrast inspector must use the same paint.
 const boardThemes = {
-  miracle: { background: "#27292d", muted: "#a9adb1" },
-  "material-dark": { background: "#211f26", muted: "#cac4d0" },
-  "material-light": { background: "#f3edf7", muted: "#49454f" },
+  miracle: { background: "#34383f", muted: "#a9adb1" },
+  "material-dark": { background: "#302d37", muted: "#cac4d0" },
+  "material-light": { background: "#e0d9e8", muted: "#49454f" },
 };
 
 export function boardSurface(theme: Appearance) {
@@ -53,7 +54,7 @@ function readableText(themed: string, l: number) {
 export function barLabelInk(
   color: string,
   opacity = 1,
-  background = "#27292d",
+  background = boardThemes.miracle.background,
 ) {
   const l = luminance(composite(rgb(color), opacity, rgb(background)));
   return readableText(presentationColors(color).text, l);

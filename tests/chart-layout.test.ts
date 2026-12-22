@@ -121,6 +121,51 @@ it("defaults old charts to a centered legend above the plot", async () => {
   ).toBe("center");
 });
 
+it("preserves board scaling for short captions and keeps long horizontal ticks stable", async () => {
+  const spec = { ...base, orientation: "horizontal" as const };
+  const simple = [{ name: "План", data: [["Юг", 10]] }] satisfies ChartSeriesItem[];
+  await chart.render({ spec, columns, series: simple });
+  const frame = chart.host.querySelector(".bk-chart")!;
+  expect(frame.hasAttribute("data-fit-labels")).toBe(false);
+  const horizontal = { ...spec, legend: false };
+  await chart.render({ spec: horizontal, columns, series });
+  expect(frame.hasAttribute("data-fit-labels")).toBe(true);
+  await chart.render({
+    spec: { ...horizontal, categoryLabelPriority: false },
+    columns,
+    series,
+  });
+  expect(frame.hasAttribute("data-fit-labels")).toBe(false);
+});
+
+it.each(["top", "bottom", "left", "right"] as const)(
+  "prioritizes long %s legends until they fit and supports compact mode",
+  async (legendPosition) => {
+    const spec = { ...base, legendPosition };
+    await chart.render({ spec, columns, series });
+    const legend = chart.host.querySelector<HTMLElement>(".bk-legend")!;
+    const caption = legend.querySelector("button span:last-child")!;
+    expect(legend.closest("[data-fit-labels]")).not.toBeNull();
+    const side = legendPosition === "left" || legendPosition === "right";
+    const limit = side ? "maxWidth" : "maxHeight";
+    expect(getComputedStyle(legend)[limit]).toContain("100%");
+    if (!side) {
+      expect(getComputedStyle(legend).flexWrap).toBe("wrap");
+      expect(getComputedStyle(caption).whiteSpace).toBe("normal");
+    }
+    await chart.render({
+      spec: { ...spec, legendPriority: false },
+      columns,
+      series,
+    });
+    expect(getComputedStyle(legend)[limit]).toBe(side ? "35%" : "30%");
+    expect(legend.closest("[data-fit-labels]")).toBeNull();
+    expect(getComputedStyle(legend).flexWrap).not.toBe("wrap");
+    expect(getComputedStyle(caption).whiteSpace).toBe("nowrap");
+    expect(getComputedStyle(legend).overflow).toBe("auto");
+  },
+);
+
 it("reserves the same label offset for plain and styled keys in a side legend", async () => {
   await chart.render({
     spec: { ...base, legendPosition: "left" },

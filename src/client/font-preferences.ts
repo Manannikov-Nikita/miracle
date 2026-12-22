@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from "react";
-import { fontFamilies, textFontOptions } from "./board/text-fonts";
+import { isLocalFont, type TextFont } from "../shared/text-style";
+import { fontFamilies, fontStack, textFontOptions } from "./board/text-fonts";
 
-type Font = keyof typeof fontFamilies;
+type Font = TextFont;
 const codeFamilies = {
   mono: fontFamilies.mono,
   fira: '"Fira Code", "JetBrains Mono", monospace',
@@ -32,7 +33,17 @@ export const defaultFonts: FontPreferences = {
 
 export const fontOptions = {
   interface: textFontOptions.filter(({ value }) =>
-    ["sans", "humanist", "display", "serif", "mono"].includes(value),
+    [
+      "sans",
+      "onest",
+      "humanist",
+      "display",
+      "serif",
+      "mono",
+      "arial",
+      "arialBlack",
+      "helveticaNeue",
+    ].includes(value),
   ),
   code: (Object.keys(codeFamilies) as CodeFont[]).map((value) => ({
     value,
@@ -59,7 +70,10 @@ function loadFonts(): FontPreferences {
     const stored = JSON.parse(raw);
     const fonts = { ...defaultFonts };
     for (const key of fields) {
-      if (fontOptions[key].some(({ value }) => value === stored?.[key])) {
+      if (
+        (key !== "code" && isLocalFont(stored?.[key])) ||
+        fontOptions[key].some(({ value }) => value === stored?.[key])
+      ) {
         fonts[key] = stored[key];
       }
     }
@@ -77,9 +91,9 @@ export function readFonts(): FontPreferences {
 function applyFonts() {
   const fonts = (snapshot = loadFonts());
   const style = document.documentElement.style;
-  style.setProperty("--font-sans", fontFamilies[fonts.interface]);
+  style.setProperty("--font-sans", fontStack(fonts.interface));
   style.setProperty("--font-mono", codeFamilies[fonts.code]);
-  style.setProperty("--font-table", fontFamilies[fonts.table]);
+  style.setProperty("--font-table", fontStack(fonts.table));
   window.dispatchEvent(new Event(storageKey));
 }
 

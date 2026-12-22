@@ -10,6 +10,7 @@ import {
 import { createRoot, type Root } from "react-dom/client";
 import { getGridApi } from "ag-grid-community";
 import { getResultRows } from "../src/client/api";
+import { setMemoryPressure } from "../src/client/memory-pressure";
 import { type ReactFlowInstance } from "@xyflow/react";
 import {
   BoardChartOverviewContext,
@@ -155,6 +156,8 @@ describe("board trackpad scrolling", () => {
   });
   afterEach(async () => {
     await act(async () => root.unmount());
+    setMemoryPressure(false);
+    vi.useRealTimers();
     host.remove();
     Reflect.deleteProperty(Range.prototype, "getClientRects");
     Reflect.deleteProperty(Range.prototype, "getBoundingClientRect");
@@ -249,6 +252,7 @@ describe("board trackpad scrolling", () => {
       chart: { ...spec, surface: { mode: "solid", color: "#ffffee", radius: 24, padding: 12 } },
     });
     expect(card().style.backgroundColor).toBe("rgb(255, 255, 238)");
+    expect(card().hasAttribute("data-board-surface")).toBe(false);
     expect(card().style.borderRadius).toBe("24px");
     expect(card().style.getPropertyValue("--board-text")).toBe("#20252b");
     expect(card().style.getPropertyValue("--board-muted")).toBe("#475569");
@@ -275,6 +279,7 @@ describe("board trackpad scrolling", () => {
       },
     });
     expect(card().style.backgroundColor).toBe("");
+    expect(card().hasAttribute("data-board-surface")).toBe(true);
     expect(card().style.borderRadius).toBe("");
     expect(card().style.getPropertyValue("--board-text")).toBe("");
     expect(plot().style.padding).toBe("");
@@ -283,6 +288,7 @@ describe("board trackpad scrolling", () => {
   it("keeps table captions aligned with the first column as the surface padding changes", async () => {
     const inset = () => host.querySelector<HTMLElement>(".board-card-heading")!.style.getPropertyValue("--table-inset-left");
     await render({ kind: "table", title: "Catalog" });
+    expect(host.querySelector("article[data-board-surface]")).not.toBeNull();
     expect(inset()).toBe("0px");
     await render({ kind: "result", title: "Catalog", tablePadding: 12 });
     expect(inset()).toBe("12px");
@@ -345,6 +351,7 @@ describe("board trackpad scrolling", () => {
       );
     }
     await render({ kind: "markdown", title: "Article" });
+    expect(host.querySelector("article[data-board-surface]")).not.toBeNull();
     const markdownInset = () => host.querySelector<HTMLElement>("article")!.style.getPropertyValue("--markdown-inset");
     expect(markdownInset()).toBe("4px 18px 18px 18px");
     await render({ kind: "markdown", title: "Article", textStyle: {
@@ -402,6 +409,24 @@ describe("board trackpad scrolling", () => {
     expect(observer.disconnect).toHaveBeenCalledOnce();
   });
 
+  it.each([false, true])("reclaims only offscreen chart plots on a budget (pressure %s)", async low => {
+    const observer = installVisibilityObserver();
+    await render(groupedChart);
+    const body = host.querySelector<HTMLElement>("[data-canvas-chart]")!;
+    await act(async () => observer.notify(body, true));
+    expect(body.querySelector(".board-chart")).not.toBeNull();
+    const size = body.querySelectorAll("*").length;
+    vi.useFakeTimers();
+    await act(async () => setMemoryPressure(low));
+    await act(async () => observer.notify(body, false));
+    await act(async () => vi.advanceTimersByTimeAsync(low ? 499 : 11999));
+    expect(body.querySelector(".board-chart")).not.toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(body.querySelector(".board-chart")).toBeNull();
+    expect(body.querySelectorAll("*").length).toBeLessThan(size);
+    await act(async () => observer.notify(body, true));
+    expect(body.querySelector(".board-chart")).not.toBeNull();
+  });
   it("preserves the note input while deferring its font measurement until the first visit", async () => {
     const observer = installVisibilityObserver();
     const note = { kind: "note", title: "Test", text: "Observation" } as const;
@@ -463,7 +488,7 @@ describe("board trackpad scrolling", () => {
     expect(getResultRows).toHaveBeenCalledOnce();
     await render({ ...groupedChart, view: "table" });
     expect(host.querySelector(".ag-root-wrapper")).not.toBeNull();
-    expect(getResultRows).toHaveBeenCalledOnce();
+    expect(vi.mocked(getResultRows).mock.calls.map(call => call[2])).toEqual([0,200]);
   });
 
   it("defers unvisited tables, preserves their grid, and reads a new snapshot when a visited card changes", async () => {

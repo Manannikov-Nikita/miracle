@@ -152,6 +152,29 @@
   max-height: 40%;
   overflow: auto;
 }
+.chart-data-warning:has(> button) {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding-inline-end: 6px;
+}
+.chart-data-warning > span {
+  flex: 1;
+}
+.chart-data-warning > button.icon-button {
+  position: sticky;
+  top: 0;
+  width: 22px;
+  height: 22px;
+  min-height: 0;
+  margin-block: -3px;
+  border-radius: 5px;
+  color: var(--board-muted);
+}
+.chart-data-warning > button.icon-button:is(:hover, :focus-visible) {
+  background: var(--board-hover);
+  color: var(--board-text);
+}
 .chart-load-content > .chart-data-warning + .board-chart {
   flex: 1;
   min-height: 0;

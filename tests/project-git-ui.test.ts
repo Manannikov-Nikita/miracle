@@ -17,15 +17,10 @@ function fixture(overrides: Partial<GitStatus> = {}): GitStatus {
     head: "abc1234",
     detached: false,
     unborn: false,
-    isWorktree: true,
-    worktrees: [
-      { path: "/project", branch: "main", head: "abc1234", current: true },
-      { path: "/other", branch: "occupied", head: "abc1234", current: false },
-    ],
     branches: [
-      { name: "main", current: true, worktreePath: "/project" },
+      { name: "main", current: true },
       { name: "feature", current: false },
-      { name: "occupied", current: false, worktreePath: "/other" },
+      { name: "occupied", current: false, occupied: true },
     ],
     files: [
       {
@@ -123,6 +118,31 @@ describe("project Git controls", () => {
     nextWrite = undefined;
     vi.mocked(api).mockReset();
     vi.mocked(api).mockImplementation(async (url, options) => {
+      if (url === "/api/project/git/agent-pr") {
+        const branch = "agent/abc123";
+        if (options?.method === "POST") {
+          writes.push({ url, body: JSON.parse(options.body as string) });
+          return { sha: "9876543210", branch, pushed: false };
+        }
+        return {
+          agents: [
+            { chatId: "a1", title: "Районы" },
+            { chatId: "b2", title: "Сделки" },
+          ],
+          chatId: "a1",
+          busy: false,
+          branch,
+          revision: "chat-patch",
+          base: "main",
+          head: "abc1234",
+          files: ["a.sql"],
+          excluded: 1,
+          locked: 1,
+          remotes: [
+            { id: "dest", name: "origin", label: "github.com/team/report" },
+          ],
+        };
+      }
       if (options?.method === "POST") {
         const body = JSON.parse(options.body as string);
         writes.push({ url, body });
@@ -225,7 +245,39 @@ describe("project Git controls", () => {
     expect(writes).toEqual([]);
   });
 
-  it("allows clean branch switching and creation while disabling branches occupied by another worktree", async () => {
+  it("shows only the reviewed chat files and explicitly confirms a local branch even while another agent runs", async () => {
+    status = fixture({
+      canMutate: false,
+      mutationBlockedReason: "Дождитесь завершения работы агента",
+    });
+    await open();
+    await click("PR агента");
+    const list = document.querySelector('[aria-label="Файлы агента"]');
+    expect(list?.textContent).toBe("a.sql");
+    expect(
+      document.querySelector('[aria-label="Чат агента"] .agent-emblem'),
+    ).toBeTruthy();
+    expect(document.body.textContent).toContain("+new");
+    expect(document.body.textContent).toContain("Исключено файлов");
+    expect(document.body.textContent).toContain("Пропущено занятых файлов");
+    expect(writes).toEqual([]);
+    await click("Создать локальную ветку");
+    expect(writes).toEqual([
+      {
+        url: "/api/project/git/agent-pr",
+        body: {
+          chatId: "a1",
+          revision: "chat-patch",
+          message: "Районы",
+        },
+      },
+    ]);
+    expect(document.body.textContent).toContain("Локальная ветка создана");
+    expect(document.body.textContent).not.toContain("Открыть PR");
+    expect(props.onBranchChanged).not.toHaveBeenCalled();
+  });
+
+  it("allows clean branch switching and creation while disabling occupied branches", async () => {
     status = fixture({
       files: [],
       counts: { staged: 0, unstaged: 0, untracked: 0, conflicted: 0 },
@@ -247,9 +299,8 @@ describe("project Git controls", () => {
       body: { name: "topic/test", revision: "revision-2" },
     });
     expect(props.onBranchChanged).toHaveBeenCalledTimes(2);
-    await click("Worktree");
-    expect(document.body.textContent).toContain("/other");
-    expect(document.body.textContent).toContain("Текущий");
+    expect(document.body.textContent).not.toContain("Worktree");
+    expect(button("PR агента")).toBeTruthy();
   });
 
   it("keeps the successful mutation status when an earlier refresh resolves late", async () => {
@@ -373,6 +424,22 @@ describe("project Git controls", () => {
     expect(api).toHaveBeenCalledTimes(1);
     await act(async () => request.resolve(fixture({ branch: "ready" })));
     expect(button("Git проекта").title).toContain("ready");
+  });
+
+  it("backs off compact reads in idle windows and fetches the complete status on open", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    await render();
+    await act(async () => vi.advanceTimersByTimeAsync(29_000));
+    expect(vi.mocked(api).mock.calls.map(([url]) => url)).toEqual([
+      "/api/project/git/summary",
+      "/api/project/git/summary",
+    ]);
+    await click("Git проекта");
+    expect(vi.mocked(api).mock.calls.at(-1)?.[0]).toBe("/api/project/git");
+    expect(field<HTMLInputElement>("Включить a.sql в коммит").checked).toBe(
+      false,
+    );
   });
 
   it("polls only while the document is visible and refreshes on focus", async () => {

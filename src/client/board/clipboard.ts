@@ -1,4 +1,5 @@
 import { copyFrameNode, frameSelectionIds } from "../../shared/board-frames";
+import { chartNodes, detachChart, hiddenSource, isChartSource } from "../../shared/linked-charts";
 import { z } from "zod";
 import { boardDocumentSchema } from "../../shared/board-schema";
 import {
@@ -53,6 +54,10 @@ export function createBoardFragment(
     .map(({ slideId: _, ...node }) => node);
   if (!nodes.length) return null;
   const ids = new Set(nodes.map((node) => node.id));
+  // Keep the clipboard self-contained, including only one copy per source.
+  const dependencies = new Set(nodes.map(n => n.data.linkedTableId));
+  for (const n of canvas)
+    if (dependencies.has(n.id) && !ids.has(n.id)) nodes.push(hiddenSource(n));
   return {
     version: 1,
     copyId: crypto.randomUUID(),
@@ -143,8 +148,16 @@ export function pasteBoardFragment(
   pasteIndex: number,
   destination?: { slideId?: string; placement?: "center" | "pointer" },
 ) {
-  const source = fragment.document;
+  const source = { ...fragment.document };
   const slideId = destination?.slideId;
+  const sameCanvas = fragment.boardId === board.id && fragment.slideId === slideId;
+  if (slideId) {
+    source.nodes = chartNodes(source.nodes).filter(n => !n.data.sourceOnly)
+      .map(n => n.data.linkedTableId ? detachChart(n) : n);
+  } else if (sameCanvas) {
+    const present = new Set(board.document.nodes.filter(isChartSource).map(n => n.id));
+    source.nodes = source.nodes.filter(n => !n.data.sourceOnly || !present.has(n.id));
+  }
   const slide =
     board.document.kind === "presentation"
       ? board.document.slides?.find((slide) => slide.id === slideId)
@@ -153,7 +166,7 @@ export function pasteBoardFragment(
     throw new Error("Слайд для вставки удалён.");
   const grid = slide?.grid;
   const box = unionBounds(
-    source.nodes.map(
+    source.nodes.filter(n => !n.data.sourceOnly).map(
       grid
         ? getNodeVisualBounds
         : (node) => ({
@@ -177,8 +190,6 @@ export function pasteBoardFragment(
           (PRESENTATION_HEIGHT - 2 * margin) / height,
         )
       : 1;
-  const sameCanvas =
-    fragment.boardId === board.id && fragment.slideId === slideId;
   const base =
     sameCanvas && !destination?.placement
       ? { x: left + 32, y: top + 32 }
@@ -290,5 +301,5 @@ export function pasteBoardFragment(
     edges: [...board.document.edges, ...edges],
   };
   validateCanvasInsertion(document);
-  return { document, ids: new Set(ids.values()), nextIndex: index + 1 };
+  return { document, ids: new Set(nodes.filter(n => !n.data.sourceOnly).map(n => n.id)), nextIndex: index + 1 };
 }

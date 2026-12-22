@@ -1,5 +1,5 @@
 import type { DateRangeOptions } from "./date-batch.js";
-import type { AgentContextSnapshot } from "./agent-context.js";
+import type { AgentContextSnapshot, AgentTokenDetails } from "./agent-context.js";
 import type { AgentWalkthrough } from "./agent-walkthrough.js";
 import type {
   AgentQuestionRequest,
@@ -34,17 +34,33 @@ export interface ProjectContext {
   projectRoot: string;
   dataDir: string;
 }
+export type AgentMcpServer = { name: string; enabled: boolean } & (
+  | { type: "http"; url: string; tokenEnv?: string }
+  | { type: "stdio"; command: string; env?: string[] }
+);
+export interface AgentMcpSettings {
+  servers: AgentMcpServer[];
+  disabled: string[];
+  exclusive?: boolean;
+}
+export interface AgentMcpSource {
+  name: string;
+  enabled: boolean;
+  type: "http" | "stdio" | "sse" | "other";
+}
 export interface AgentProfile {
   id: string;
   name: string;
   provider: AgentProvider;
   command: string;
+  mcpSettings?: AgentMcpSettings;
   trusted: boolean;
   createdAt: string;
 }
 export interface AgentModelSettings {
   model?: string;
   reasoningEffort?: string;
+  economical?: boolean;
 }
 export interface AgentModelInfo {
   id: string;
@@ -92,7 +108,22 @@ export interface AgentTargetContext {
   boardNodes?: { id: string; title: string }[];
   boardEdges?: { id: string; label: string }[];
 }
+export interface AgentSpendRow extends AgentTokenDetails {
+  name: string;
+  model?: string;
+  partial: boolean;
+  elapsedMs?: number;
+}
+export interface AgentSpend {
+  provider: AgentProvider;
+  rows: AgentSpendRow[];
+  launches: number;
+  restarts: number;
+  partial: boolean;
+}
 export interface AgentTurn {
+  usage?: AgentSpend;
+  activitySummary?: { count: number; hasFailures: boolean };
   id: string;
   chatId: string;
   status: AgentTurnStatus;
@@ -101,6 +132,7 @@ export interface AgentTurn {
   createdAt: string;
   finishedAt?: string;
 }
+export type AgentWidget = import("./markdown-result.js").MarkdownResult | import("./inline-widget.js").InlineWidget;
 export interface AgentMessage {
   id: string;
   chatId: string;
@@ -108,6 +140,7 @@ export interface AgentMessage {
   role: "user" | "assistant" | "action" | "system" | "approval" | "question" | "walkthrough";
   content: string;
   details?: Record<string, unknown> & {
+    widget?: AgentWidget;
     question?: AgentQuestionRequest;
     walkthrough?: AgentWalkthrough;
     subagent?: AgentSubagent;
@@ -119,6 +152,24 @@ export interface AgentConversation {
   chat: AgentChat;
   messages: AgentMessage[];
   turns: AgentTurn[];
+  /** Opaque row boundary, only supplied by the paged UI endpoint. */
+  earlierThan?: number;
+}
+export interface AgentTextDelta {
+  id: string;
+  chatId: string;
+  offset: number;
+  text: string;
+}
+
+/** UTF-16 offsets match the strings on both sides of the event stream. */
+export function appendAgentText(content: string, delta: AgentTextDelta): string | undefined {
+  if (!Number.isSafeInteger(delta.offset) || delta.offset < 0 ||
+      typeof delta.text !== "string" || delta.offset > content.length) return;
+  if (delta.offset === content.length) return content + delta.text;
+  if (content.startsWith(delta.text, delta.offset)) return content;
+  // An overlap or gap means our snapshot and the stream disagree.
+  return undefined;
 }
 export interface ProjectEvent {
   id: number;

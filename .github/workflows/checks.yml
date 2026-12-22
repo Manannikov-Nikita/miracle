@@ -87,8 +87,8 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           version="$(node -p 'JSON.parse(require("fs").readFileSync("package.json")).version')"
-          previous="0.25.2"
-          if [[ "$version" == "$previous" ]]; then previous="0.25.1"; fi
+          previous="0.25.3"
+          if [[ "$version" == "$previous" ]]; then previous="0.25.2"; fi
           directory=".local/update-source/$previous"
           mkdir -p "$directory"
           base="https://github.com/Manannikov-Nikita/miracle/releases/download/v$previous"
@@ -106,6 +106,40 @@ jobs:
             .local/releases/*.tar.gz
             .local/releases/*.sha256
             .local/releases/install.sh
+      - name: Build and verify macOS Desktop
+        if: matrix.target == 'darwin-arm64'
+        run: |
+          npm ci --prefix desktop
+          cargo test --locked --release --features custom-protocol --manifest-path desktop/Cargo.toml
+          node scripts/desktop-runtime.mjs
+          npm run desktop:build -- --reuse-runtime
+      - uses: actions/upload-artifact@v7
+        if: matrix.target == 'darwin-arm64'
+        with:
+          name: desktop-macos-arm64
+          include-hidden-files: true
+          compression-level: 0
+          if-no-files-found: error
+          path: .local/desktop/Miracle-*-macos-arm64.zip*
+  windows:
+    name: Windows x64 Desktop for WSL 2
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.22.2
+          package-manager-cache: false
+      - run: cargo test --locked --release --features custom-protocol --manifest-path desktop/Cargo.toml
+      - run: npm run desktop:build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-windows-x64
+          include-hidden-files: true
+          compression-level: 0
+          if-no-files-found: error
+          path: .local/desktop/Miracle-*-windows-x64.zip*
   connectors:
     if: github.event_name == 'workflow_dispatch' && inputs.connectors
     runs-on: ubuntu-24.04

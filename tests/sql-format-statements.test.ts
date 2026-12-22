@@ -4,7 +4,7 @@ import {
   defaultSqlFormat,
   type SqlFormatPreferences,
 } from "../src/client/sql-format-preferences";
-import { formatSqlStatements } from "../src/client/sql-format-statements";
+import { formatSqlStatements } from "../src/shared/sql-format/statements";
 
 function layout(sql: string, changes: Partial<SqlFormatPreferences>) {
   return formatSqlStatements(sql, "duckdb", {

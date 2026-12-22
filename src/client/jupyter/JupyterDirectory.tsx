@@ -32,6 +32,9 @@ import { connectionPath, type NotebookWorkspace } from "./useJupyterNotebook";
 import { fileOpenEvents } from "../file-open-events";
 import { startCatalogDrag } from "../catalog-drag";
 import { jupyterFileUrl } from "./jupyter-files";
+import { AgentFileLock, workStyle, workTitle } from "../agents/AgentWorkIndicator";
+import { notebookFileLocks, useAgentWorkLocks } from "../agents/useAgentWork";
+import type { AgentEntityWork } from "../../shared/agent-work";
 
 interface DirectoryListing {
   entries?: JupyterEntry[];
@@ -131,6 +134,8 @@ interface DirectoryProps {
 export function JupyterDirectory(props: DirectoryProps) {
   const { workspaceId, onListed, directoryPath = "" } = props;
   const id = props.workspace.connection?.id;
+  const locks = useAgentWorkLocks();
+  const notebookLocks = useMemo(() => notebookFileLocks(locks, id), [locks, id]);
   const listings = useMemo<JupyterDirectoryCache>(
     () => props.listingCache ?? new Map(),
     [props.listingCache, workspaceId, id],
@@ -176,6 +181,7 @@ export function JupyterDirectory(props: DirectoryProps) {
     <DirectoryBranch
       key={JSON.stringify([workspaceId, id, directoryPath])}
       {...props}
+      notebookLocks={notebookLocks}
       selectedPath={selectedPath}
       selectPath={selectPath}
       revealProgress={revealProgress}
@@ -189,6 +195,7 @@ export function JupyterDirectory(props: DirectoryProps) {
 
 function DirectoryBranch(
   props: DirectoryProps & {
+    notebookLocks: ReadonlyMap<string, AgentEntityWork>;
     listingCache: JupyterDirectoryCache;
     reportListing: (path: string, entries?: JupyterEntry[]) => void;
     nested?: boolean;
@@ -218,6 +225,7 @@ function DirectoryBranch(
     onSearchStatus,
     refresh,
     listingCache,
+    notebookLocks,
     nested,
     mount,
     reveal,
@@ -287,6 +295,7 @@ function DirectoryBranch(
   const [disconnecting, setDisconnecting] = useState(false);
   const { connection, busy } = workspace;
   const id = connection?.id;
+  const deleteLock = deleteEntry && notebookLocks.get(deleteEntry.path);
 
   useEffect(() => {
     if (!id) return;
@@ -367,7 +376,7 @@ function DirectoryBranch(
     if (search && !nested) onSearchStatus?.(search, searchStatus);
   }, [search, searchStatus, nested, onSearchStatus]);
   async function remove() {
-    if (!id || !deleteEntry?.last_modified || deleting) return;
+    if (!id || !deleteEntry?.last_modified || deleting || deleteLock) return;
     const target = { connectionId: id, path: deleteEntry.path };
     setDeleting(true);
     setDeleteError("");
@@ -581,7 +590,8 @@ function DirectoryBranch(
             const selected = integrated || selectedPath
               ? entry.path === selectedPath
               : notebook && entry.path === workspace.document?.path;
-            const canRename = notebook && !!onRenameNotebook && entry.writable !== false && !busy;
+            const work = notebookLocks.get(entry.path);
+            const canRename = notebook && !!onRenameNotebook && entry.writable !== false && !busy && !work;
             const Icon = directory ? Folder : notebook ? Notebook : File;
             const target = { connectionId: connection.id, path: entry.path };
             const openBeside =
@@ -597,7 +607,7 @@ function DirectoryBranch(
                     <ContextMenu.Trigger asChild>
                       <button
                         type="button"
-                        title={entry.path}
+                        title={work ? entry.path + "\n" + workTitle(work) : entry.path}
                         role="treeitem"
                         {...(sort && !search && fileRowLabel(entry.name, entry.last_modified))}
                         data-remote-path={entry.path}
@@ -614,6 +624,7 @@ function DirectoryBranch(
                           event.currentTarget.focus({ preventScroll: true });
                         }}
                         style={{
+                          ...workStyle(work),
                           paddingLeft:
                             12 + (level - 1) * 14 + (directory ? 0 : 18),
                         }}
@@ -627,6 +638,7 @@ function DirectoryBranch(
                         }}
                         className={
                           "project-file-row" + (directory ? " project-folder-row" : "") +
+                          (work ? " agent-work-active" : "") +
                           (selected ? " selected" : "")
                         }
                         disabled={notebook && !!busy}
@@ -678,6 +690,7 @@ function DirectoryBranch(
                             </>
                           ) : entry.name}
                         </span>
+                        <AgentFileLock work={work} />
                         {sort && !search && <ModifiedTime value={entry.last_modified} />}
                       </button>
                     </ContextMenu.Trigger>
@@ -703,7 +716,7 @@ function DirectoryBranch(
                           ) : (
                             <PencilSimple size={16} />
                           )}
-                          {directory ? (expanded.has(entry.path) ? "Свернуть" : "Открыть") : "Редактировать"}
+                          {directory ? (expanded.has(entry.path) ? "Свернуть" : "Открыть") : work ? "Открыть" : "Редактировать"}
                         </ContextMenu.Item>
                         {!directory && (!notebook || onOpenNotebook) && (
                           <ContextMenu.Item onSelect={() => void openEntry(entry, true)}>
@@ -761,7 +774,7 @@ function DirectoryBranch(
                             <ContextMenu.Item
                               className="project-menu-delete"
                               disabled={
-                                entry.writable === false || !entry.last_modified
+                                !!work || entry.writable === false || !entry.last_modified
                               }
                               onSelect={() => {
                                 setDeleteError("");
@@ -814,6 +827,7 @@ function DirectoryBranch(
             Если файл открыт, его содержимое и несохранённые правки останутся во
             вкладке.
           </p>
+          {deleteLock && <p role="status">{workTitle(deleteLock)}</p>}
           {deleteError && (
             <p className="jupyter-error" role="alert">
               {deleteError}
@@ -832,7 +846,7 @@ function DirectoryBranch(
             <button
               type="button"
               className="button danger"
-              disabled={deleting}
+              disabled={deleting || !!deleteLock}
               onClick={() => void remove()}
             >
               {deleting && <Spinner />}Удалить

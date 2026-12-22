@@ -79,6 +79,22 @@ const send = () =>
       .querySelector<HTMLButtonElement>('[aria-label="Направить агента"]')!
       .click(),
   );
+it("clears steer immediately and keeps identical text retyped during delivery", async () => {
+  await type("Продолжай");
+  await send();
+  const field = host.querySelector<HTMLTextAreaElement>("#agent-message")!;
+  expect(field.value).toBe("");
+  await type("Продолжай");
+  await act(async () => accept(turn));
+  expect(field.value).toBe("Продолжай");
+});
+it("recovers both drafts if delivery failed during further typing", async () => {
+  await type("Первое");
+  await send();
+  await type("Второе");
+  await act(async () => reject(new Error("Связь прервалась")));
+  expect(host.querySelector<HTMLTextAreaElement>("#agent-message")!.value).toBe("Первое\nВторое");
+});
 it("preserves a newer draft typed while steering input is being acknowledged", async () => {
   await type("Первое уточнение");
   await send();

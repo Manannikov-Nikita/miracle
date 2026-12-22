@@ -4,6 +4,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sortEntries } from "../src/client/components/ProjectFileSort";
 import ProjectFileTree from "../src/client/components/ProjectFileTree";
+import { ProjectSync, ProjectSyncContext } from "../src/client/agents/ProjectSync";
+import { AgentLockedFiles } from "../src/client/agents/AgentLockedFiles";
+import { chatWorkColor, type AgentEntityWork } from "../src/shared/agent-work";
 import { catalogDragType, readCatalogDrag } from "../src/client/catalog-drag";
 import { LOCAL_DUCKDB_ID, localTableSql } from "../src/shared/local-duckdb";
 import { api } from "../src/client/api";
@@ -355,6 +358,42 @@ describe("project file tree", () => {
     container.remove();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it("matches owner emblems across chats and nested files, and releases only the completed chat", async () => {
+    const project = new ProjectSync();
+    const claim = (chatId: string, chatTitle: string, id: string): AgentEntityWork => ({
+      chatId, chatTitle, target: { kind: "file", id }, turnId: chatId, startedAt: "now",
+    });
+    const guide = claim("a", "Цены", "docs/guide.md");
+    const settings = claim("b", "Районы", "settings.json");
+    project.receiveWorkSnapshot({ revision: 1, locks: [guide, settings] });
+    await act(async () => root.render(createElement(
+      ProjectSyncContext.Provider, { value: project },
+      createElement(ProjectFileTree, { ...props, onMoveFile: vi.fn() }),
+      createElement(AgentLockedFiles, { chatId: "a" }),
+    )));
+    const row = (path: string) => container.querySelector<HTMLButtonElement>(`[data-project-path="${path}"]`)!;
+    expect(row("docs").draggable).toBe(false);
+    expect(row("docs").querySelector('[role="status"]')?.getAttribute("aria-label")).toContain("Цены");
+    expect(container.querySelector(".agent-locked-files ul")?.textContent).toBe("docs/guide.md");
+    await click("docs");
+    const locked = row("docs/guide.md");
+    expect(locked.title).toContain("Цены");
+    expect(locked.title).toContain("только чтение");
+    expect(locked.style.getPropertyValue("--agent-work-color")).toBe(chatWorkColor("a"));
+    expect(row("settings.json").style.getPropertyValue("--agent-work-color")).toBe(chatWorkColor("b"));
+    expect(locked.querySelectorAll(".agent-file-lock svg")).toHaveLength(1);
+    expect(locked.querySelector(".agent-emblem")?.outerHTML).toBe(
+      container.querySelector(".agent-locked-files .agent-emblem")?.outerHTML,
+    );
+    await act(async () => locked.dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true })));
+    expect(row("docs/guide.md")).toBe(locked);
+    await act(async () => project.receiveWorkSnapshot({ revision: 2, locks: [settings] }));
+    expect(locked.querySelector(".agent-file-lock")).toBeNull();
+    expect(container.querySelector(".agent-locked-files")).toBeNull();
+    expect(row("docs").draggable).toBe(true);
+    expect(row("settings.json").title).toContain("Районы");
   });
 
   it("uses natural names for equal times and keeps invalid dates last", () => {

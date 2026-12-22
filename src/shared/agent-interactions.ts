@@ -10,6 +10,9 @@ export interface AgentQuestion {
   multiSelect: boolean;
   allowOther: boolean;
   isSecret?: boolean;
+  mcpServer?: string;
+  optional?: boolean;
+  url?: string;
 }
 export interface AgentQuestionRequest {
   id: string;

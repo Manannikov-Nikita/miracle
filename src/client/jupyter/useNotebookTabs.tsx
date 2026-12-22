@@ -14,6 +14,7 @@ import type {
   JupyterProfile,
 } from "../../shared/jupyter";
 import { api } from "../api";
+import { prepareNotebook } from "./notebook-output-memory";
 import {
   connectionPath,
   useJupyterConnection,
@@ -138,7 +139,7 @@ export function useNotebookTabs(
     const nextTabs = !existing
       ? [
           ...current.tabs,
-          { key: crypto.randomUUID(), path, column: destination, initial },
+          { key: crypto.randomUUID(), path, column: destination, initial: initial && prepareNotebook(initial) },
         ]
       : existing.column !== destination
         ? current.tabs.map((tab) =>

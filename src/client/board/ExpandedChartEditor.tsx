@@ -14,11 +14,13 @@ export default function ExpandedChartEditor({
   close,
   title,
   inferBindings,
+  linked,
   gradientAngle,
   ...source
 }: {
   spec: ChartSpec;
   inferBindings?: boolean;
+  linked?: boolean;
   table?: TableSpec;
   title?: string;
   presentationBackground?: string;
@@ -79,7 +81,8 @@ export default function ExpandedChartEditor({
             spec={draft ?? spec}
             inferBindings={!draft}
             onChange={setDraft}
-            onTableChange={setLayout}
+            linked={linked}
+            onTableChange={linked ? undefined : setLayout}
           />
         </aside>
       </div>

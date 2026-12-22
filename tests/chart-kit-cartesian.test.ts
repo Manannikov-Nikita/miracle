@@ -90,6 +90,40 @@ it("reserves room on both ends for signed horizontal value labels even without a
   expect(g.scale(100)).toBeLessThan(420 - 21);
 });
 
+it("reveals clipped horizontal categories before lengthening bars", () => {
+  const name = "Северо-восточный район города и ближайшие пригороды";
+  const bars: ChartSpec = {
+    ...spec,
+    kind: "bar",
+    orientation: "horizontal",
+    y: ["n"],
+  };
+  const series = chartSeries(columns, [[name, 14]], bars);
+  const layout = (width: number, patch: Partial<ChartSpec> = {}) => {
+    const g = cartesianGeometry(
+      { series, spec: { ...bars, ...patch }, colors: ["#aaa"] },
+      width,
+      240,
+    );
+    return {
+      label: g.categoryLabel(0, g.axisLeft - 18),
+      plot: g.right - g.left,
+      axis: g.axisLeft,
+    };
+  };
+  const small = layout(350);
+  const medium = layout(430);
+  const large = layout(600);
+  expect(small.label).toMatch(/…$/);
+  expect(medium.label.length).toBeGreaterThan(small.label.length);
+  expect(medium.plot).toBe(small.plot);
+  expect(large.label).toBe(name);
+  expect(layout(700).plot).toBe(large.plot + 100);
+  expect(layout(350)).toEqual(small);
+  expect(layout(700, { categoryLabelPriority: false }).axis).toBe(98);
+  expect(layout(700, { showYAxis: false }).axis).toBe(8);
+});
+
 it("scales composed metrics independently and uses each bar's own zero baseline", () => {
   const values = [
     ["A", -1e12, 0.1],

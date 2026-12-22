@@ -1,6 +1,7 @@
+import { requireTableSlot, withTableSlot, type TableSlot } from "./table-scheduler.js";
+import { openDuckDB } from "./memory-budget.js";
 import {
   DuckDBDecimalValue,
-  DuckDBInstance,
   DuckDBScalarFunction,
   HUGEINT,
   VARCHAR,
@@ -40,6 +41,7 @@ import {
 
 export interface EvaluateVisualTableInput {
   table: VisualTableSpec;
+  slot?: TableSlot;
   source?: { result: ResultSet; rows: Cell[][] };
   offset?: number;
   limit?: number;
@@ -87,50 +89,6 @@ function alwaysNull(
     return node.args.every(isNull);
   return false;
 }
-let active = 0;
-const queue: Array<() => void> = [];
-async function acquire(signal?: AbortSignal) {
-  signal?.throwIfAborted();
-  if (active < 2) {
-    active++;
-    return;
-  }
-  if (queue.length >= 8)
-    throw issue(
-      "Слишком много таблиц пересчитываются. Повторите через несколько секунд.",
-      429,
-    );
-  await new Promise<void>((resolve, reject) => {
-    const cleanup = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", abort);
-    };
-    const ready = () => {
-      cleanup();
-      active++;
-      resolve();
-    };
-    const cancel = (reason: unknown) => {
-      cleanup();
-      const index = queue.indexOf(ready);
-      if (index >= 0) queue.splice(index, 1);
-      reject(reason);
-    };
-    const abort = () => cancel(signal?.reason);
-    const timer = setTimeout(() => {
-      cancel(
-        issue("Не удалось дождаться пересчёта таблицы. Повторите запрос.", 429),
-      );
-    }, executionMs);
-    signal?.addEventListener("abort", abort, { once: true });
-    queue.push(ready);
-  });
-}
-function release() {
-  active--;
-  queue.shift()?.();
-}
-
 function decimal(value: VisualTableScalar): Decimal {
   if (value === null || !isVisualTableNumeric(value))
     throw unsupportedValue(
@@ -961,6 +919,49 @@ async function readSnapshot(
   }
 }
 
+// A small input can expand into a very large computed text column. Consume
+// DuckDB vectors directly and stop at the byte limit before constructing the
+// rest of a page. Do not retain both getRows() and row objects.
+async function readCalculatedPage(
+  connection: DuckDBConnection,
+  plan: ReturnType<typeof compile>,
+  columns: VisualTableColumn[],
+  checkActive: () => void,
+) {
+  const result = await connection.stream(plan.sql, plan.parameters);
+  const rows: VisualTableResult["rows"] = [];
+  let bytes = 0;
+  try {
+    validateResultTypes(result, columns, plan.nullColumns);
+    for await (const chunk of result) {
+      checkActive();
+      const ids = chunk.getColumnVector(0);
+      const values = columns.map((_, i) => chunk.getColumnVector(i + 1));
+      const preview = plan.previewColumn && chunk.getColumnVector(columns.length + 1);
+      for (let i = 0; i < chunk.rowCount; i++) {
+        const row = {
+          id: String(ids.getItem(i)),
+          ...(preview && plan.previewColumn && {
+            formulaValue: outputScalar(preview.getItem(i), plan.previewColumn.name),
+          }),
+          values: Object.fromEntries(columns.map((column, j) => [
+            column.id, outputScalar(values[j].getItem(i), column.name),
+          ])),
+        };
+        bytes += Buffer.byteLength(JSON.stringify(row));
+        if (bytes > limits.sourceBytes)
+          throw issue("Страница таблицы больше 20 МиБ. Сократите объём вычисляемых значений.");
+        rows.push(row);
+      }
+      await yieldImmediate();
+    }
+    checkActive();
+    return rows;
+  } finally {
+    result.closeSync();
+  }
+}
+
 export function evaluateVisualTableSnapshot(input: EvaluateVisualTableInput) {
   return executeVisualTable(input, true);
 }
@@ -981,15 +982,21 @@ async function executeVisualTable(
   input: EvaluateVisualTableInput,
   snapshot: boolean,
 ): Promise<VisualTableResult | Snapshot> {
+  if (!input.slot)
+    return withTableSlot<VisualTableResult | Snapshot>(input.signal, (slot) => {
+      const current = { ...input, slot };
+      return snapshot ? executeVisualTable(current, true) : executeVisualTable(current, false);
+    });
+  requireTableSlot(input.slot);
   const start = performance.now();
   const { signal } = input;
   signal?.throwIfAborted();
   const { table, offset, limit } = validateInput(input);
-  await acquire(signal);
-  let instance: DuckDBInstance | undefined,
+  let engine: Awaited<ReturnType<typeof openDuckDB>> | undefined,
     connection: DuckDBConnection | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined,
     timedOut = false;
+  const deadline = new AbortController();
   const interrupt = () => connection?.interrupt();
   const checkActive = () => {
     signal?.throwIfAborted();
@@ -1001,6 +1008,7 @@ async function executeVisualTable(
     signal?.addEventListener("abort", interrupt, { once: true });
     timer = setTimeout(() => {
       timedOut = true;
+      deadline.abort();
       interrupt();
     }, executionMs);
     const snapshotRowCount = input.source?.result.rowCount ?? 0;
@@ -1062,9 +1070,8 @@ async function executeVisualTable(
       input.previewColumnId,
       snapshot,
     );
-    instance = await DuckDBInstance.create(":memory:", {
-      memory_limit: "128MB",
-      threads: "2",
+    const admission = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal;
+    engine = await openDuckDB(128, admission, {
       enable_external_access: "false",
       autoinstall_known_extensions: "false",
       autoload_known_extensions: "false",
@@ -1072,7 +1079,7 @@ async function executeVisualTable(
       max_expression_depth: "200",
     });
     checkActive();
-    connection = await instance.connect();
+    connection = await engine.instance.connect();
     checkActive();
     if (dateSort) {
       const dateOrder = DuckDBScalarFunction.create({
@@ -1130,8 +1137,7 @@ async function executeVisualTable(
     } finally {
       appender.closeSync();
     }
-    let rowsReader: DuckDBResultReader | undefined,
-      summaryReader: DuckDBResultReader | undefined;
+    let summaryReader: DuckDBResultReader | undefined;
     try {
       checkActive();
       if (plan.precisionSql) {
@@ -1160,10 +1166,6 @@ async function executeVisualTable(
       checkActive();
       if (snapshot)
         return await readSnapshot(connection, plan, table.columns, checkActive);
-      rowsReader = await connection.runAndReadAll(plan.sql, plan.parameters);
-      checkActive();
-      validateResultTypes(rowsReader, table.columns, plan.nullColumns);
-      const values = rowsReader.getRows();
       summaryReader = await connection.runAndReadAll(
         plan.summarySql,
         plan.parameters,
@@ -1179,21 +1181,7 @@ async function executeVisualTable(
           `«${column.name}», исходная строка ${Number(failedRow) + 1} — ${reason}`,
         );
       });
-      const rows = values.map((row) => ({
-        id: String(row[0]),
-        ...(plan.previewColumn && {
-          formulaValue: outputScalar(
-            row[table.columns.length + 1],
-            plan.previewColumn.name,
-          ),
-        }),
-        values: Object.fromEntries(
-          table.columns.map((column, index) => [
-            column.id,
-            outputScalar(row[index + 1], column.name),
-          ]),
-        ),
-      }));
+      const rows = await readCalculatedPage(connection, plan, table.columns, checkActive);
       const summaries = Object.fromEntries(
         plan.summaries.map((column, index) => [
           column.id,
@@ -1224,7 +1212,6 @@ async function executeVisualTable(
         elapsedMs: Math.round((performance.now() - start) * 10) / 10,
       };
     } finally {
-      rowsReader?.closeSync();
       summaryReader?.closeSync();
     }
   } catch (error) {
@@ -1252,11 +1239,7 @@ async function executeVisualTable(
     try {
       connection?.closeSync();
     } finally {
-      try {
-        instance?.closeSync();
-      } finally {
-        release();
-      }
+      engine?.close();
     }
   }
 }

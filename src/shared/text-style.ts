@@ -1,6 +1,36 @@
 import { z } from "zod";
 import { surfacePaddingSchema } from "./board-padding.js";
 
+export const textFontKeys = [
+  "sans",
+  "serif",
+  "mono",
+  "humanist",
+  "display",
+  "caveat",
+  "marck",
+  "pressStart",
+  "rubikPixels",
+  "onest",
+  "arial",
+  "arialBlack",
+  "helveticaNeue",
+] as const;
+
+// A single family name, never a CSS font list or declaration. The Unicode
+// flag makes the length limit count code points, including non-BMP letters.
+const localFontPattern =
+  /^local:(?=.{1,128}$)(?!\s|.*\s$|.*\p{Default_Ignorable_Code_Point})(?=.*[\p{L}\p{N}])[\p{L}\p{M}\p{N}\p{Zs}._()+-]+$/u;
+
+export function isLocalFont(value: unknown): value is `local:${string}` {
+  return typeof value === "string" && localFontPattern.test(value);
+}
+
+const localFontSchema = z.string().regex(localFontPattern) as z.ZodType<
+  `local:${string}`,
+  string
+>;
+
 const typographySchema = z
   .object({
     textColor: z
@@ -8,19 +38,7 @@ const typographySchema = z
       .regex(/^#[0-9a-fA-F]{6}$/)
       .optional(),
     fontSize: z.number().finite().min(8).max(144).optional(),
-    fontFamily: z
-      .enum([
-        "sans",
-        "serif",
-        "mono",
-        "humanist",
-        "display",
-        "caveat",
-        "marck",
-        "pressStart",
-        "rubikPixels",
-      ])
-      .optional(),
+    fontFamily: z.union([z.enum(textFontKeys), localFontSchema]).optional(),
     bold: z.boolean().optional(),
     italic: z.boolean().optional(),
     underline: z.boolean().optional(),
@@ -36,6 +54,7 @@ export const textStyleSchema = typographySchema.extend({
 });
 
 export type TextStyleSpec = z.infer<typeof textStyleSchema>;
+export type TextFont = NonNullable<TextStyleSpec["fontFamily"]>;
 
 export const BOARD_TEXT_LIMIT = 200000;
 

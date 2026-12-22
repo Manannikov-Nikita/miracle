@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -35,6 +36,8 @@ import { describeError } from "../error-message";
 import { ErrorBox, IconButton, Spinner } from "./UI";
 import { tableToMarkdown } from "../../shared/markdown-table";
 import { writeClipboardText } from "../clipboard-text";
+import { useMemoryPressure } from "../memory-pressure";
+import { SQL_IDLE_MS } from "./sql-model-retention";
 export function cellText(value: Cell | undefined): string {
   if (value === null || value === undefined) return "NULL";
   if (typeof value === "object") return JSON.stringify(value);
@@ -44,10 +47,12 @@ const originalOrder: SortingState = [];
 
 function ResultTable({
   result,
+  visible = true,
   actionsTarget,
   onNotify,
 }: {
   result: ResultSet;
+  visible?: boolean;
   actionsTarget?: HTMLElement | null;
   onNotify: (message: string, tone?: "error" | "success" | "info") => void;
 }) {
@@ -55,6 +60,9 @@ function ResultTable({
     resultId: string;
     offset: number;
     sorting: SortingState;
+    rowCount: number;
+    byteCount: number;
+    reload: number;
     rows: Cell[][];
   }>();
   const [view, setView] = useState({
@@ -94,7 +102,31 @@ function ResultTable({
   const [compact, setCompact] = useState(true);
   const rowHeight = compact ? 24 : 30;
   const parent = useRef<HTMLDivElement>(null);
+  const pressure = useMemoryPressure();
+  const restorePosition = useRef<{ top: number; left: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!parent.current || !visible || !page || !restorePosition.current) return;
+    parent.current.scrollTop = restorePosition.current.top;
+    parent.current.scrollLeft = restorePosition.current.left;
+    restorePosition.current = null;
+  }, [page, visible]);
   useEffect(() => {
+    if (visible || !page) return;
+    const timer = setTimeout(() => {
+      if (parent.current)
+        restorePosition.current = { top: parent.current.scrollTop, left: parent.current.scrollLeft };
+      setPage(undefined);
+    }, pressure ? 0 : SQL_IDLE_MS);
+    return () => clearTimeout(timer);
+  }, [visible, page, pressure]);
+  useEffect(() => {
+    if (!visible) return;
+    if (page?.resultId === result.id && page.offset === offset &&
+        page.sorting === sorting && page.rowCount === result.rowCount &&
+        page.byteCount === result.byteCount && page.reload === reload) {
+      setBusy(false);
+      return;
+    }
     const controller = new AbortController();
     const { signal } = controller;
     setBusy(true);
@@ -102,7 +134,10 @@ function ResultTable({
     getResultRows(result.id, offset, limit, { sort, signal })
       .then(({ rows }) => {
         if (!signal.aborted)
-          setPage({ resultId: result.id, offset, sorting, rows });
+          setPage({
+            resultId: result.id, offset, sorting, rows, reload,
+            rowCount: result.rowCount, byteCount: result.byteCount,
+          });
       })
       .catch((e) => {
         if (!signal.aborted) setError(describeError(e).details);
@@ -112,6 +147,8 @@ function ResultTable({
       });
     return () => controller.abort();
   }, [
+    visible,
+    page,
     result.id,
     result.rowCount,
     result.byteCount,
@@ -120,7 +157,7 @@ function ResultTable({
     sorting,
     reload,
   ]);
-  const columns = useMemo<ColumnDef<Cell[]>[]>(
+  const columns = useMemo<(ColumnDef<Cell[]> & { renderValue: (value: Cell) => ReactNode })[]>(
     () =>
       result.columns.map((col, index) => {
         const numeric = isNumericColumn(col);
@@ -171,8 +208,7 @@ function ResultTable({
               </>
             );
           },
-          cell: (c) => {
-            const value = c.getValue() as Cell;
+          renderValue: (value: Cell) => {
             return (
               <span
                 className={
@@ -231,7 +267,30 @@ function ResultTable({
   const paddingBottom = virtualRows.length
     ? Math.max(0, virtual.getTotalSize() - virtualRows.at(-1)!.end)
     : 0;
-  const columnCount = table.getVisibleLeafColumns().length + 1;
+  const headers = table.getHeaderGroups()[0].headers;
+  const wide = headers.length > 32;
+  const horizontal = useVirtualizer({
+    horizontal: true,
+    enabled: wide,
+    count: wide ? headers.length : 0,
+    getScrollElement: () => parent.current,
+    estimateSize: i => headers[i].getSize(),
+    paddingStart: 48,
+    overscan: 4,
+  });
+  const sizing = table.getState().columnSizing;
+  useLayoutEffect(() => {
+    if (wide) horizontal.measure();
+  }, [horizontal, wide, columns, sizing]);
+  const virtualColumns = wide ? horizontal.getVirtualItems() : [];
+  const start = virtualColumns[0]?.index ?? 0;
+  const end = virtualColumns.length ? virtualColumns.at(-1)!.index + 1 : wide ? 16 : headers.length;
+  const displayed = headers.slice(start, end);
+  const before = virtualColumns.length ? Math.max(0, virtualColumns[0].start - 48) : 0;
+  const after = virtualColumns.length
+    ? Math.max(0, horizontal.getTotalSize() - virtualColumns.at(-1)!.end)
+    : wide ? headers.slice(end).reduce((sum, h) => sum + h.getSize(), 0) : 0;
+  const columnCount = displayed.length + 1 + Number(before > 0) + Number(after > 0);
   async function copy() {
     try {
       const text = [
@@ -374,15 +433,18 @@ function ResultTable({
         <table
           className={`result-table${compact ? " is-compact" : ""}`}
           style={{ width: table.getTotalSize() + 48 }}
+          aria-colcount={headers.length + 1}
         >
           <thead>
             <tr>
               <th className="row-number" style={{ width: 48 }}>
                 #
               </th>
-              {table.getHeaderGroups()[0].headers.map((h) => (
+              {before > 0 && <th aria-hidden="true" style={{ width: before, padding: 0 }} />}
+              {displayed.map((h, i) => (
                 <th
                   key={h.id}
+                  aria-colindex={start + i + 2}
                   scope="col"
                   style={{ width: h.getSize() }}
                   aria-sort={
@@ -417,6 +479,7 @@ function ResultTable({
                   />
                 </th>
               ))}
+              {after > 0 && <th aria-hidden="true" style={{ width: after, padding: 0 }} />}
             </tr>
           </thead>
           <tbody>
@@ -426,22 +489,27 @@ function ResultTable({
               </tr>
             )}
             {virtualRows.map((v) => {
-              const row = table.getRowModel().rows[v.index];
+              // Manual sorting already arrived in page order. Reading the
+              // raw row avoids building a Cell object per offscreen column.
+              const row = rows[v.index];
               return (
                 <tr
-                  key={row.id}
+                  key={v.index}
                   className={`result-data-row${v.index % 2 === 0 ? " is-striped" : ""}`}
                 >
                   <td className="row-number">{offset + v.index + 1}</td>
-                  {row.getVisibleCells().map((c) => (
+                  {before > 0 && <td aria-hidden="true" style={{ width: before, padding: 0 }} />}
+                  {displayed.map((h, i) => (
                     <td
-                      key={c.id}
-                      style={{ width: c.column.getSize() }}
-                      title={cellText(c.getValue() as Cell)}
+                      key={h.id}
+                      aria-colindex={start + i + 2}
+                      style={{ width: h.getSize() }}
+                      title={cellText(row[start + i])}
                     >
-                      {flexRender(c.column.columnDef.cell, c.getContext())}
+                      {columns[start + i].renderValue(row[start + i])}
                     </td>
                   ))}
+                  {after > 0 && <td aria-hidden="true" style={{ width: after, padding: 0 }} />}
                 </tr>
               );
             })}

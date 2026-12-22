@@ -25,7 +25,7 @@ import { BrowserExecutions, type BrowserCellRequest } from "./jupyter-browser-ex
 import { runBrowserNotebookCell } from "./jupyter-agent.js";
 import { recordGuardedNotebookSave } from "./jupyter-cell-revisions.js";
 import { NotebookExecution } from "./agents/notebook-execution.js";
-import { searchRemoteNotebooks, type JupyterSearchMode } from "./jupyter-search.js";
+import { NotebookSourceCache, searchRemoteNotebooks, type JupyterSearchMode } from "./jupyter-search.js";
 
 const specs = z.object({
   kernelspecs: z.record(
@@ -195,6 +195,7 @@ interface AgentKernel {
 interface Connection {
   profileScope?: string;
   search?: AbortController;
+  sources: NotebookSourceCache;
   mentionSearch?: AbortController;
   fileSearch?: AbortController;
   receipts: Map<string, MutationReceipt>;
@@ -222,6 +223,16 @@ export class JupyterService {
   }
   private writeNotebook<T>(connectionId: string, paths: string[], write: () => Promise<T>) {
     return this.store ? this.store.work.duringNotebookWrite(connectionId, paths, write) : write();
+  }
+  // Jupyter notebooks and their adjacent files share one Contents API
+  // namespace. Both use the server + path identity across open connections.
+  private reserveContentsPaths(connectionId: string, paths: string[]) {
+    this.connection(connectionId);
+    const store = this.store;
+    if (!store) return;
+    store.atomic(() => store.work.write(paths.map((id) => ({
+      kind: "notebook" as const, connectionId, id,
+    }))));
   }
 
   notebookFileScope(connectionId: string) { return this.connection(connectionId).fileScope; }
@@ -312,6 +323,7 @@ export class JupyterService {
           starting: new Set(),
           agentKernels: new Map(),
           receipts: new Map(),
+          sources: new NotebookSourceCache(),
           lastUsed: Date.now(),
         });
         return { id, kernels, fileScope, profileScope };
@@ -355,6 +367,7 @@ export class JupyterService {
     this.connections.delete(id);
     for (const kernel of item.kernels.values()) kernel.lifetime.abort(problem(409, "Подключение Jupyter закрыто."));
     this.store?.work.releaseNotebookConnection(id);
+    item.sources.clear();
     item.search?.abort();
     item.mentionSearch?.abort();
     item.fileSearch?.abort();
@@ -452,6 +465,7 @@ export class JupyterService {
     return this.updateContents(item, path, async () => {
       await assertContentsAbsent(item.tunnel, target);
       const type = path.endsWith(".ipynb") ? "notebook" : "file";
+      this.reserveContentsPaths(connectionId, [path]);
       const model =
         type === "file"
           ? { type, format: "text", content: "" }
@@ -466,7 +480,7 @@ export class JupyterService {
               },
             };
       const saved = contentMetadata.parse(
-        await item.tunnel.json(target, "PUT", model),
+        await this.writeNotebook(connectionId, [path], () => item.tunnel.json(target, "PUT", model)),
       );
       if (saved.path !== path)
         throw problem(422, "Jupyter вернул неожиданный путь созданного файла.");
@@ -492,10 +506,12 @@ export class JupyterService {
       await assertContentsAbsent(item.tunnel, target);
       signal?.throwIfAborted();
       this.connection(connectionId);
-      this.store?.work.assertActor();
-      const saved = fileMetadata.parse(await item.tunnel.json(target, "PUT", {
-        type: "file", format: "base64", content: Buffer.from(content).toString("base64"),
-      }));
+      this.reserveContentsPaths(connectionId, [path]);
+      const saved = fileMetadata.parse(await this.writeNotebook(connectionId, [path], () =>
+        item.tunnel.json(target, "PUT", {
+          type: "file", format: "base64", content: Buffer.from(content).toString("base64"),
+        }),
+      ));
       if (saved.path !== path) throw problem(422, "Jupyter не подтвердил путь снимка.");
       for (const id of this.store?.work.notebookConnections(connectionId) ?? [])
         this.store?.publish("jupyter.changed", id, { path, created: true, lastModified: saved.last_modified });
@@ -505,6 +521,7 @@ export class JupyterService {
   async deleteFile(connectionId: string, path: string, expectedLastModified: string) {
     const item = this.connection(connectionId);
     const target = contentsPath(path);
+    this.store?.work.check([{ kind: "notebook", connectionId, id: path }]);
     await this.updateContents(item, path, async () => {
       const metadata = contentMetadata.extend({
         type: z.enum(["file", "notebook"]), writable: z.boolean(),
@@ -516,8 +533,7 @@ export class JupyterService {
       if (metadata.data.last_modified !== expectedLastModified)
         throw problem(409, "Файл изменён на сервере. Обновите каталог перед удалением.");
       this.connection(connectionId);
-      if (metadata.data.type === "notebook")
-        this.store?.work.check([{ kind: "notebook", connectionId, id: path }]);
+      this.reserveContentsPaths(connectionId, [path]);
       await this.writeNotebook(connectionId, [path], () => item.tunnel.json(target, "DELETE"));
       for (const [id, peer] of this.connections) {
         if (peer.fileScope !== item.fileScope) continue;
@@ -538,6 +554,7 @@ export class JupyterService {
       throw notText();
     const item = this.connection(connectionId);
     const target = contentsPath(path);
+    this.store?.work.check([{ kind: "notebook", connectionId, id: path }]);
     return this.updateContents(item, path, async () => {
       const previous = await this.openFile(connectionId, path);
       if (previous.kind !== "text") throw notText();
@@ -548,12 +565,13 @@ export class JupyterService {
           409,
           "Файл изменён на сервере. Откройте его заново перед сохранением.",
         );
+      this.reserveContentsPaths(connectionId, [path]);
       const saved = contentMetadata.parse(
-        await item.tunnel.json(target, "PUT", {
+        await this.writeNotebook(connectionId, [path], () => item.tunnel.json(target, "PUT", {
           type: "file",
           format: "text",
           content,
-        }),
+        })),
       );
       return { ok: true, lastModified: saved.last_modified };
     });
@@ -585,6 +603,7 @@ export class JupyterService {
         excludePath,
         AbortSignal.any([search.signal, signal]),
         mode,
+        item.sources,
       );
     } finally {
       if (item[channel] === search) item[channel] = undefined;
@@ -600,7 +619,11 @@ export class JupyterService {
     };
     // Jupyter chooses its Untitled filename during POST. Serialize creation in the same directory.
     if (name === undefined)
-      return this.updateContents(item, path, async () => this.loadCreatedNotebook(item, await post()), true);
+      return this.updateContents(item, path, async () => {
+        const created = await post();
+        this.reserveContentsPaths(connectionId, [created.path]);
+        return this.loadCreatedNotebook(item, created);
+      }, true);
 
     const destination = namedNotebookPath(path, name);
     const target = contentsPath(destination);
@@ -609,7 +632,7 @@ export class JupyterService {
         signal?.throwIfAborted();
         const work = [{ kind: "notebook" as const, connectionId, id: destination }];
         await assertContentsAbsent(item.tunnel, target);
-        this.store?.work.check(work);
+        this.reserveContentsPaths(connectionId, [destination]);
         const staged = await this.writeNotebook(connectionId, [destination], post);
         if (contentsDirectory(staged.path) !== path || !staged.path.endsWith(".ipynb"))
           throw problem(422, "Jupyter вернул неожиданный путь созданного ноутбука.");
@@ -719,7 +742,7 @@ export class JupyterService {
       if (path === destination) return result;
 
       this.connection(connectionId);
-      this.store?.work.check(targets);
+      this.reserveContentsPaths(connectionId, paths);
       signal?.throwIfAborted();
       const moved = notebookMetadata.safeParse(
         await this.writeNotebook(connectionId, paths, () => item.tunnel.json(source, "PATCH", { path: destination })),
@@ -764,7 +787,8 @@ export class JupyterService {
     const target = contentsPath(path);
     const guards = () => this.store?.work.notebookSaveGuards(connectionId, path) ?? [];
     const hasGuardedCells = guards().length > 0;
-    if (Buffer.byteLength(JSON.stringify(content)) >= JUPYTER_MAX_BYTES)
+    const serialized = JSON.stringify(content);
+    if (Buffer.byteLength(serialized) >= JUPYTER_MAX_BYTES)
       throw problem(
         413,
         "Ноутбук с сохранёнными результатами превышает 16 МиБ.",
@@ -789,13 +813,16 @@ export class JupyterService {
       this.connection(connectionId);
       if (currentGuards.length)
         assertGuardedCells((previous as { content?: unknown }).content, content, metadata.last_modified, currentGuards);
+      if (this.store?.work.assertActor()) this.reserveContentsPaths(connectionId, [path]);
       const saved = contentMetadata.parse(
         await this.writeNotebook(connectionId, [path], () => item.tunnel.json(target, "PUT", {
           type: "notebook",
           format: "json",
           content,
-        })),
+        }, undefined, `{"type":"notebook","format":"json","content":${serialized}}`)),
       );
+      for (const peer of this.connections.values())
+        if (peer.fileScope === item.fileScope) peer.sources.invalidate(path);
       recordGuardedNotebookSave(this, item.fileScope, path, expectedLastModified, saved.last_modified, currentGuards);
       for (const id of this.store?.work.notebookConnections(connectionId) ?? [])
         this.store?.publish("jupyter.changed", id, {

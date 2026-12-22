@@ -38,7 +38,9 @@
   font-size: 12px;
 }
 
-.sql-query-export form input {
+.sql-query-export form input,
+.sql-query-export form .select-trigger {
+  min-width: 0;
   width: 100%;
 }
 

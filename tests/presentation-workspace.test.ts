@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { pressCanvasHistory } from "./helpers/canvas-history";
+import { chooseSelectOption } from "./helpers/select";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -1474,6 +1475,10 @@ describe("presentation workspace routing", () => {
     const field = document.createElement("textarea");
     workspace.append(field);
     expect(await press(field)).toBe(false);
+    const dropdown = document.createElement("button");
+    dropdown.setAttribute("role", "combobox");
+    workspace.append(dropdown);
+    expect(await press(dropdown)).toBe(false);
     for (const modifier of ["ctrlKey", "metaKey", "altKey", "shiftKey", "isComposing"])
       expect(await press(workspace, { [modifier]: true })).toBe(false);
     expect(overlay()).toBeNull();
@@ -2019,26 +2024,25 @@ describe("presentation workspace routing", () => {
     await render("board");
     expect(deck.document.slides).toHaveLength(2);
     await act(async () => boardTool("Добавить в презентацию").click());
-    const slide = document.querySelectorAll<HTMLSelectElement>(".canvas-transfer-fields select")[1];
-    expect(slide.options).toHaveLength(3);
-    expect(slide.selectedIndex).toBe(2);
+    const slide = document.querySelector<HTMLButtonElement>(
+      '.canvas-transfer-fields [role="combobox"][aria-label="Слайд"]',
+    )!;
+    expect(slide.textContent).toMatch(/^3\. /);
     expect(writes).toEqual([]);
     await act(async () =>
       document.querySelector<HTMLButtonElement>(".canvas-transfer-fields .primary")!.click());
     expect(deck.document.slides).toHaveLength(3);
-    expect(deck.document.nodes.slice(2).map(node => node.slideId)).toEqual([
-      slide.value, slide.value,
-    ]);
+    const third = deck.document.slides![2].id;
+    expect(deck.document.nodes.slice(2).map(node => node.slideId)).toEqual([third, third]);
   });
 
   it("adds the whole group to a chosen slide from the selection toolbar", async () => {
     const before = await selectBoardGroup();
     await act(async () => boardTool("Добавить в презентацию").click());
-    const slide = document.querySelectorAll<HTMLSelectElement>(".canvas-transfer-fields select")[1];
-    await act(async () => {
-      slide.value = "second";
-      slide.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    const slide = document.querySelector<HTMLButtonElement>(
+      '.canvas-transfer-fields [role="combobox"][aria-label="Слайд"]',
+    )!;
+    await chooseSelectOption(slide, "2. Second");
     await act(async () =>
       document.querySelector<HTMLButtonElement>(".canvas-transfer-fields .primary")!.click());
     const [first, second] = deck.document.nodes.slice(2);

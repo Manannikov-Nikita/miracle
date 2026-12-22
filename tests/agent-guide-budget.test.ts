@@ -4,9 +4,32 @@ import { miracleTools } from "../src/server/agents/tools";
 import { chartGuide } from "../src/server/chart-guide";
 import { sourceSchema } from "../src/server/validation";
 import { customChartGuide } from "../src/server/custom-chart-guide";
+import { presentationGuide } from "../src/server/presentation-guide";
+import { tableGuide } from "../src/server/table-guide";
 import { createGuideReader } from "../src/server/agents/guide-pages";
 
 const reader = createGuideReader(chartGuide);
+
+it("documents the font choices and validates table fonts in the agent schema", () => {
+  for (const guide of [presentationGuide.typography.fonts, tableGuide.appearance.fonts]) {
+    for (const key of ["onest", "arial", "arialBlack", "helveticaNeue", "local:"])
+      expect(guide).toContain(key);
+  }
+  const tool = miracleTools.find((tool) => tool.name === "board_table_patch")!;
+  const validate = new Ajv2020({ strict: false, validateFormats: false }).compile(tool.inputSchema);
+  const patch = (headerFontFamily: string, rowFontFamily: string) =>
+    validate({
+      id: "00000000-0000-4000-8000-000000000001",
+      nodeId: "table",
+      baseRevision: 0,
+      mutationId: "00000000-0000-4000-8000-000000000002",
+      appearance: { headerFontFamily, rowFontFamily },
+    });
+  expect(patch("arialBlack", "local:Альфа (Book)")).toBe(true);
+  expect(patch("local:PT Sans", "helveticaNeue")).toBe(true);
+  expect(patch("local: Title", "arial")).toBe(false);
+  expect(patch("onest", "local:Text\u2066")).toBe(false);
+});
 
 it("keeps the catalog lightweight and exposes the exact chart schema on demand", () => {
   const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
@@ -178,6 +201,12 @@ it("advertises only the fields accepted by each board operation", () => {
       },
     });
   expect(textPatch("caveat", "rubikPixels")).toBe(true);
+  expect(textPatch("onest", "local:Книга (TT)-2.0")).toBe(true);
+  expect(textPatch("local:ＭＳ　Ｐゴシック", "arialBlack")).toBe(true);
+  expect(textPatch("arial", "helveticaNeue")).toBe(true);
+  expect(textPatch("local:Name;", "sans")).toBe(false);
+  expect(textPatch("sans", "local:A\u202eB")).toBe(false);
+  expect(textPatch("local:" + "A".repeat(129), "sans")).toBe(false);
   expect(textPatch("caveat", "unknown")).toBe(false);
   expect(textPatch("unknown", "marck")).toBe(false);
   const edgePatch = (width: number | string, targetHandle: string) =>
@@ -243,5 +272,8 @@ it("advertises only the fields accepted by each board operation", () => {
     false,
   );
   expect(check({ type: "update_edge", id: "edge" })).toBe(false);
+  for (const bend of [null, { x: 10, y: -2 }])
+    expect(check({ type: "update_edge", id: "edge", patch: { bend } })).toBe(true);
+  expect(check({ type: "update_edge", id: "edge", patch: { bend: { x: 10 } } })).toBe(false);
   expect(check({ type: "remove_node" })).toBe(false);
 });

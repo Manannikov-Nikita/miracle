@@ -65,8 +65,10 @@ export default function WorkspaceColumn({
   onSwap,
   onClose,
   onLauncher,
+  leading,
   visible,
   activeColumn,
+  fileDestination,
   onFocus,
   onDrop,
   children,
@@ -81,13 +83,23 @@ export default function WorkspaceColumn({
   onSwap: () => void;
   onClose: () => void;
   onLauncher: (trigger: HTMLButtonElement) => void;
+  leading?: boolean;
   visible: boolean;
   activeColumn: boolean;
+  fileDestination?: boolean;
   onFocus: () => void;
   onDrop: (data: DataTransfer, edge?: "left" | "right") => void;
   children: ReactNode;
 }) {
   const label = title ?? paneLabels[pane];
+  const split = visible && paired;
+  const destination = fileDestination ?? activeColumn;
+  const description = [
+    activeColumn && "Активная колонка.",
+    destination && "Файлы откроются здесь.",
+  ]
+    .filter(Boolean)
+    .join(" ");
   const [over, setOver] = useState<"left" | "right" | "center" | null>(null);
   const tabList = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
@@ -247,17 +259,27 @@ export default function WorkspaceColumn({
       inert={!visible}
       data-drop-target={over || undefined}
     >
-      <div className="column-heading">
+      <div
+        className="column-heading"
+        data-tauri-drag-region=""
+        data-leading={leading || undefined}
+        data-active-column={split ? activeColumn : undefined}
+        data-file-destination={(split && destination) || undefined}
+      >
         <div
           ref={tabList}
           className="workspace-tabs"
+          data-tauri-drag-region=""
           role="tablist"
           aria-label={`Вкладки колонки: ${label}`}
+          aria-description={(split && description) || undefined}
         >
           {tabs}
         </div>
         {visible && (
           <IconButton label="Создать документ" className="column-create-document"
+            title={/Mac/.test(navigator.platform) ? "Создать документ (⌘T)" : "Создать документ (Ctrl+T)"}
+            aria-keyshortcuts={activeColumn ? "Meta+T Control+T" : undefined}
             aria-haspopup="dialog" onClick={(event) => onLauncher(event.currentTarget)}>
             <Plus size={15} aria-hidden="true" />
           </IconButton>

@@ -12,7 +12,7 @@ import {
 } from "../../shared/text-style";
 import type { BoardNode } from "../../shared/types";
 import { readFonts } from "../font-preferences";
-import { fontFamilies } from "./text-fonts";
+import { fontStack } from "./text-fonts";
 
 type InlineStyle = Omit<TextStyleRun, "start" | "end">;
 
@@ -35,7 +35,7 @@ export function textInsets(padding: BoardPadding = 0) {
 export function blockFont(spec: ReturnType<typeof resolveTextStyle>) {
   return {
     fontSize: `${spec.fontSize}px`,
-    fontFamily: fontFamilies[spec.fontFamily],
+    fontFamily: fontStack(spec.fontFamily),
     fontWeight: spec.bold ? 700 : 400,
     fontStyle: spec.italic ? "italic" : "normal",
   };
@@ -54,7 +54,7 @@ export function runAppearance(
   return {
     ...(run.textColor && { color: run.textColor }),
     ...(run.fontSize !== undefined && { fontSize: `${run.fontSize}px` }),
-    ...(run.fontFamily && { fontFamily: fontFamilies[run.fontFamily] }),
+    ...(run.fontFamily && { fontFamily: fontStack(run.fontFamily) }),
     ...(run.bold !== undefined && { fontWeight: run.bold ? 700 : 400 }),
     ...(run.italic !== undefined && {
       fontStyle: run.italic ? "italic" : "normal",

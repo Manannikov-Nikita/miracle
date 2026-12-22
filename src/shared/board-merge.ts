@@ -307,6 +307,16 @@ export function mergeBoardDocuments(
     return [fallback];
   });
   nodes = ordered(nodeMap, nodes, remote.nodes);
+  const references = new Set(nodes.map(n => n.data.linkedTableId));
+  for (const n of nodes) {
+    const id = n.data.linkedTableId;
+    const owner = id ? nodeMap.get(id) : undefined;
+    if ((id && (!owner || owner.data.linkedTableId || !["table","result"].includes(owner.data.kind))) ||
+        (n.data.sourceOnly && !references.has(n.id))) {
+      conflict("node",id ?? n.id);
+      return {document:remote,conflicts};
+    }
+  }
   if (frameMembershipError(nodes)) {
     conflict("document", "frames.membership");
     return { document: remote, conflicts };

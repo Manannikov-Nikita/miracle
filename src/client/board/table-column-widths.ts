@@ -1,3 +1,20 @@
+/** Use the original proportions every time the card grows or shrinks.
+ * Round boundaries, not individual widths, so the final edge is exact. */
+export function fillTableColumnWidths(available: number, basis: number[]) {
+  const total = basis.reduce((sum, width) => sum + width, 0);
+  const budget = Math.floor(available);
+  if (!total || budget <= total) return;
+  let cumulative = 0;
+  let edge = 0;
+  return basis.map((width) => {
+    cumulative += width;
+    const next = Math.round((budget * cumulative) / total);
+    const fitted = next - edge;
+    edge = next;
+    return fitted;
+  });
+}
+
 /** Share each additional pixel between columns which still have clipped text.
  * Recompute from the minimum so shrinking and growing follow the same path. */
 export function fitTableColumnWidths(

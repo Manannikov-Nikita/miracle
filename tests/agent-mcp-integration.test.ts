@@ -9,12 +9,14 @@ import {
   realpathSync,
 } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseEventFrames } from "../src/client/agents/events";
 import * as ssh from "../src/server/jupyter-ssh.js";
 import { buildApp } from "../src/server/app.js";
 import { LOCAL_DUCKDB_ID } from "../src/shared/local-duckdb.js";
+import { formatSql } from "../src/shared/sql-format/index.js";
 import { createServer, type ServerResponse } from "node:http";
 
 const cleanup: (() => Promise<unknown> | void)[] = [];
@@ -298,7 +300,7 @@ it("discovers authorized notebook actions while keeping SSH setup in the browser
   }
 });
 
-it("locks a notebook for MCP changes, protects browser saves and releases it on disconnect", async () => {
+it("keeps the notebook locked for peers after end_entity_work and disconnect", async () => {
   const s = await open();
   const path = "reports/book.ipynb";
   const previousPath = "reports/draft.ipynb";
@@ -442,9 +444,13 @@ it("locks a notebook for MCP changes, protects browser saves and releases it on 
     await s.request("DELETE", "/api/jupyter/connections/" + late.id, {});
     expect((await save(peer.id)).status).toBe(423);
     await agent.mcp("end_entity_work", { entities: [target] });
-    expect((await save()).status).toBe(409);
+    expect((await save()).status).toBe(423);
     await agent.mcp("begin_entity_work", { entities: [target] });
     await s.request("DELETE", "/api/jupyter/connections/" + id, {});
+    expect((await save(peer.id)).status).toBe(423);
+    s.release();
+    await until(() => s.request("GET", `/api/chats/${agent.chat.id}`), (chat: any) => chat.turns[0].status === "completed");
+    expect((await save(peer.id)).status).toBe(409);
     expect((await s.request("GET", "/api/agent-work")).locks).toEqual([]);
   } finally {
     s.release();
@@ -452,7 +458,7 @@ it("locks a notebook for MCP changes, protects browser saves and releases it on 
   }
 });
 
-it("claims one cell through MCP while another browser can save sibling edits through a connection alias", async () => {
+it("blocks sibling edits through connection aliases for the entire MCP turn", async () => {
   const s = await open();
   const path = "stats.ipynb";
   const cell = (id: string) => ({ id, source: id, cell_type: "markdown", metadata: {} });
@@ -489,30 +495,14 @@ it("claims one cell through MCP while another browser can save sibling edits thr
     const missing = await agent.mcpResponse("begin_entity_work", { entities: [{ ...target, id: "missing" }] });
     expect((await missing.json()).result.isError).toBe(true);
     expect((await s.request("GET", "/api/agent-work")).locks).toEqual([]);
-    await agent.mcp("begin_entity_work", { entities: [target] });
     const peer = await connect();
-    expect((await s.request("GET", "/api/agent-work")).locks.map((item: any) => item.target))
-      .toEqual([target, { ...target, connectionId: peer.id }]);
     const endpoint = s.origin + "/api/jupyter/connections/" + peer.id + "/contents";
     const save = async (cells: typeof model.content.cells) => (await fetch(endpoint, {
       method: "PUT", headers: s.headers,
       body: JSON.stringify({ path, content: { ...model.content, cells }, expectedLastModified: model.last_modified }),
     })).status;
-    expect(await save([cell("first"), { ...cell("second"), source: "overwrite" }])).toBe(423);
-    expect(await save([cell("second"), cell("first")])).toBe(423);
-    expect(await save([cell("first")])).toBe(423);
-    expect(await save([cell("first"), cell("second"), cell("second")])).toBe(423);
-    expect(await save([{ ...cell("first"), source: "browser" }, cell("second")])).toBe(200);
-    const read = await agent.mcp("jupyter_read_notebook", { ...ref, cellId: "second" });
-    const edited = await agent.mcp("jupyter_edit_cell", {
-      ...ref, cellId: "second", expectedLastModified: read.lastModified, source: "agent", mutationId: randomUUID(),
-    });
-    expect(edited.cell).toMatchObject({ cellId: "second", source: "agent" });
-    expect(model.content.cells.map((c) => c.source)).toEqual(["browser", "agent"]);
-    await agent.mcp("end_entity_work", { entities: [target] });
-    expect((await s.request("GET", "/api/agent-work")).locks).toEqual([]);
     delayPut = true;
-    const pending = save([cell("first")]);
+    const pending = save([cell("first"), cell("second")]);
     await putStarted.promise;
     const claim = await agent.mcpResponse("begin_entity_work", { entities: [target] });
     const failure = (await claim.json()).result;
@@ -520,6 +510,26 @@ it("claims one cell through MCP while another browser can save sibling edits thr
     expect(JSON.parse(failure.content[0].text)).toMatchObject({ code: "NOTEBOOK_WRITE_PENDING" });
     putResume.resolve();
     expect(await pending).toBe(200);
+    await agent.mcp("begin_entity_work", { entities: [target] });
+    const notebook = { kind: "notebook", id: path, connectionId };
+    const peerNotebook = { ...notebook, connectionId: peer.id };
+    expect((await s.request("GET", "/api/agent-work")).locks.map((item: any) => item.target))
+      .toEqual([target, { ...target, connectionId: peer.id }, notebook, peerNotebook]);
+    expect(await save([cell("first"), { ...cell("second"), source: "overwrite" }])).toBe(423);
+    expect(await save([cell("second"), cell("first")])).toBe(423);
+    expect(await save([cell("first")])).toBe(423);
+    expect(await save([cell("first"), cell("second"), cell("second")])).toBe(423);
+    expect(await save([{ ...cell("first"), source: "browser" }, cell("second")])).toBe(423);
+    const read = await agent.mcp("jupyter_read_notebook", { ...ref, cellId: "second" });
+    const edited = await agent.mcp("jupyter_edit_cell", {
+      ...ref, cellId: "second", expectedLastModified: read.lastModified, source: "agent", mutationId: randomUUID(),
+    });
+    expect(edited.cell).toMatchObject({ cellId: "second", source: "agent" });
+    expect(model.content.cells.map((c) => c.source)).toEqual(["first", "agent"]);
+    await agent.mcp("end_entity_work", { entities: [target] });
+    expect((await s.request("GET", "/api/agent-work")).locks.map((item: any) => item.target))
+      .toEqual([notebook, peerNotebook]);
+    expect(await save([cell("first")])).toBe(423);
   } finally { putResume.resolve(); s.release(); tunnel.mockRestore(); }
 });
 
@@ -1056,6 +1066,15 @@ it("isolates two real board workers over HTTP, queues overlapping work and revok
   ).toBe(true);
   expect(names).not.toContain("run_query");
   expect(names).not.toContain("delegate_board_task");
+  for (const [name, args] of [
+    ["prepare_pull_request", {}],
+    ["write_project_file", {path: "outside.md", baseRevision: null, content: "outside"}],
+  ] as const) {
+    expect((await call(firstCap, name, args)).body.result.isError).toBe(true);
+    const gateway = name === "prepare_pull_request" ? "read_tool" : "call_tool";
+    expect((await call(firstCap, gateway, {name, arguments: args})).body.result.isError).toBe(true);
+  }
+  expect(existsSync(join(s.project, "outside.md"))).toBe(false);
   expect(names).not.toContain("read_board");
   expect(
     (await call(firstCap, "read_board_scene", { id: foreign.id })).body.result
@@ -1132,13 +1151,17 @@ it("isolates two real board workers over HTTP, queues overlapping work and revok
     "completed",
   );
   expect(Buffer.byteLength(JSON.stringify(statuses))).toBeLessThan(16000);
-  expect((await s.request("GET", "/api/agent-work")).locks).toEqual([]);
+  expect((await s.request("GET", "/api/agent-work")).locks).toMatchObject([
+    { turnId: agent.turn.id, target: { kind: "board", id: board.id } },
+    { turnId: agent.turn.id, target: { kind: "file", id: expect.stringMatching(/\.board\.json$/) } },
+  ]);
   writeFileSync(join(s.control, "root.finish"), "");
   await until(
     () => s.request("GET", `/api/chats/${agent.chat.id}`),
     (chat: any) => chat.turns[0].status === "completed",
   );
   expect((await rpc(overlapCap, "tools/list")).status).toBe(401);
+  expect((await s.request("GET", "/api/agent-work")).locks).toEqual([]);
 });
 
 it("pages parallel custom chart guide requests and correlates real failures with the journal", async () => {
@@ -1650,7 +1673,7 @@ it("executes a subprocess MCP workflow against persisted SQL, query results and 
     { table: "sales", name: "customer_id", type: "UInt64", position: 1 },
   ]);
   expect(result.editor).toMatchObject({
-    sql: "SELECT toUInt64(9007199254740993) AS exact, 1 AS n",
+    sql: formatSql("SELECT toUInt64(9007199254740993) AS exact, 1 AS n", "clickhouse"),
     revision: 2,
   });
   expect(result.repeatedEdit).toEqual(result.editor);
@@ -1743,6 +1766,78 @@ it("analyzes the original saved rows in DuckDB after the source changes", async 
     1,
   );
   s.release();
+});
+
+it("isolates file reservations and PR previews for two concurrent MCP chats", async () => {
+  const s = await open();
+  const git = (...args: string[]) =>
+    execFileSync(
+      "git",
+      [
+        "-c",
+        "user.name=Miracle Test",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "core.hooksPath=" + s.control,
+        "-c",
+        "commit.gpgSign=false",
+        ...args,
+      ],
+      { cwd: s.project, encoding: "utf8" },
+    );
+  git("init", "-q", "-b", "master");
+  writeFileSync(join(s.project, ".gitignore"), ".miracle/\n");
+  git("add", ".gitignore", "project-data.txt");
+  git("commit", "-qm", "Initial project");
+  const a = await s.start();
+  rmSync(join(s.control, "capability.json"));
+  const b = await s.start();
+  try {
+    expect(a.chat.id).not.toEqual(b.chat.id);
+    const path = "project-data.txt";
+    const original = await a.mcp("read_tool", {
+      name: "read_project_file",
+      arguments: { path },
+    });
+    const file = await a.mcp("call_tool", {
+      name: "write_project_file",
+      arguments: { path, content: "first", baseRevision: original.revision },
+    });
+    await a.mcp("end_entity_work", { entities: [{ kind: "file", id: path }] });
+    const read = await b.mcp("read_project_file", { path });
+    expect(read).toMatchObject({ revision: file.revision, content: "first" });
+    const reserved = await b.mcpResponse("write_project_file", {
+      path,
+      content: "second",
+      baseRevision: file.revision,
+    });
+    expect(((await reserved.json()) as any).result.isError).toBe(true);
+    await b.mcp("write_project_file", {
+      path: "Отчёт.md",
+      content: "second",
+      baseRevision: null,
+    });
+    writeFileSync(join(s.project, "user.txt"), "manual");
+    const plan = await a.mcp("read_tool", {
+      name: "prepare_pull_request",
+      arguments: {},
+    });
+    expect(plan.files).toEqual([path]);
+    expect((await b.mcp("prepare_pull_request")).files).toEqual(["Отчёт.md"]);
+    const spoof = await a.mcpResponse("prepare_pull_request", {
+      chatId: b.chat.id,
+    });
+    expect(((await spoof.json()) as any).result.isError).toBe(true);
+    expect(git("diff", "--cached", "--name-only")).toBe("");
+    expect(git("branch", "--format=%(refname:short)").trim()).toBe("master");
+  } finally {
+    s.release();
+  }
+  await until(
+    () => s.request("GET", "/api/agent-work"),
+    (work) => !work.locks.length,
+  );
 });
 
 it("exports SQL to a claimed project Parquet file through MCP", async () => {
@@ -2421,4 +2516,108 @@ it("builds and revises an editable slide through the documented presentation too
     ungrouped.document.nodes.find((item: any) => item.id === first).data
       .textStyle,
   ).toEqual(guide.typography.example);
+});
+
+it("reuses render_widget snapshots across chat, Markdown and boards without rerunning SQL", async () => {
+  const s = await open();
+  const { connection, executedSql } = await addEngine(s);
+  const a = await s.start();
+  const run = await a.mcp("run_query", {
+    connectionId: connection.id,
+    sql: "SELECT 'Jan' AS month, 10 AS revenue, 'North' AS region /* chart-controls */",
+    mutationId: randomUUID(),
+  });
+  const done = await until(
+    () => a.mcp("query_status", { id: run.id }),
+    (state) => state.status === "completed",
+  );
+  const count = executedSql.length;
+  const resultSetId = done.resultSetId;
+  const page = await a.mcp("read_result", { id: resultSetId });
+  const chart = {
+    kind: "bar",
+    x: page.result.columns[0].id,
+    y: [page.result.columns[1].id],
+    legend: true,
+  };
+  const input = {
+    mutationId: randomUUID(),
+    title: "Доход",
+    source: { resultSetId, view: "chart", chart },
+  };
+  const shown = await a.mcp("render_widget", input);
+  expect(await a.mcp("render_widget", input)).toEqual(shown);
+  const conversation = await s.request("GET", "/api/chats/" + a.chat.id);
+  expect(
+    conversation.messages.filter((m: any) => m.details?.widget),
+  ).toMatchObject([
+    {
+      id: shown.messageId,
+      role: "assistant",
+      details: { widget: input.source },
+    },
+  ]);
+  const path = "report.md";
+  const append = {
+    mutationId: randomUUID(),
+    source: { messageId: shown.messageId },
+    destination: { type: "markdown", path, baseRevision: null },
+  };
+  const file = await a.mcp("render_widget", append);
+  expect(await a.mcp("render_widget", append)).toEqual(file);
+  expect(
+    readFileSync(join(s.project, path), "utf8").match(/miracle-result/g),
+  ).toHaveLength(1);
+  const board = await a.mcp("create_board", {
+    name: "Report",
+    mutationId: randomUUID(),
+  });
+  const receipt = await a.mcp("render_widget", {
+    mutationId: randomUUID(),
+    source: { path, index: 0 },
+    title: "Доход",
+    destination: {
+      type: "board",
+      boardId: board.id,
+      baseRevision: board.revision,
+      x: 20,
+      y: 10,
+      width: 420,
+      height: 290,
+    },
+  });
+  const copied = await a.mcp("render_widget", {
+    mutationId: randomUUID(),
+    source: { boardId: board.id, nodeId: receipt.nodeId },
+  });
+  expect(copied.resultSetId).toBe(resultSetId);
+  const inline = {
+    widget: {
+      view: "bars",
+      title: "Сравнение",
+      series: [{ label: "Год", items: [{ label: "Январь", value: -1 }] }],
+    },
+  };
+  await a.mcp("render_widget", {
+    mutationId: randomUUID(),
+    source: inline,
+    destination: { ...append.destination, baseRevision: file.revision },
+  });
+  const again = await a.mcp("render_widget", {
+    mutationId: randomUUID(),
+    source: { path, index: 1 },
+  });
+  expect(again.view).toBe("bars");
+  const fail = await a.mcpResponse("render_widget", {
+    ...append,
+    mutationId: randomUUID(),
+  });
+  expect(((await fail.json()) as any).result.isError).toBe(true);
+  expect(
+    (await s.request("GET", "/api/chats/" + a.chat.id)).messages.find(
+      (m: any) => m.id === copied.messageId,
+    ).details.widget,
+  ).toEqual({ ...input.source, title: "Доход" });
+  expect(executedSql.length).toBe(count);
+  s.release();
 });

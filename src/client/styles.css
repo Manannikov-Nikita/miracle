@@ -501,6 +501,13 @@ svg {
   border-bottom: 1px solid var(--border-subtle);
 }
 .column-heading .icon-button { width: 23px; height: 21px; }
+.column-heading[data-active-column="true"] {
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+}
+.column-heading[data-active-column="false"] .query-tab.active {
+  background: var(--surface-raised);
+  box-shadow: none;
+}
 .column-body { flex: 1; min-height: 0; min-width: 0; position: relative; }
 .secondary-sql-host, .docked-chat-host { height: 100%; min-width: 0; }
 .pane-host[data-drop-target]::after {
@@ -1768,6 +1775,22 @@ kbd {
   max-width: min(420px, calc(100vw - 16px));
   max-height: min(320px, var(--radix-select-content-available-height));
   overflow: hidden;
+}
+.select-content[data-grouped] {
+  max-height: min(460px, var(--radix-select-content-available-height));
+}
+.select-content[data-grouped] .select-item {
+  padding-block: 5px;
+  min-height: 28px;
+}
+.select-group-label {
+  color: var(--muted);
+  font: 500 11px/1.4 var(--font-sans);
+  padding: 6px 10px 4px;
+}
+.select-viewport [role="group"] + [role="group"] {
+  margin-top: 4px;
+  border-top: 1px solid var(--menu-border);
 }
 .select-item {
   position: relative;

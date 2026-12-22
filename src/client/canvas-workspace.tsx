@@ -17,6 +17,7 @@ import type {
 import type { BoardFragment } from "./board/clipboard";
 import { api, json } from "./api";
 import { ErrorBox, Modal, Spinner } from "./components/UI";
+import { Select } from "./components/Select";
 import type { CanvasSearchTarget } from "../shared/canvas-search-text";
 import type { CanvasTool } from "./board/canvas-tools";
 
@@ -588,34 +589,33 @@ function TransferPicker({
             <>
               <label>
                 Презентация
-                <select
+                <Select
+                  aria-label="Презентация"
                   value={deckId}
                   disabled={busy}
-                  onChange={(event) => {
+                  options={decks.map(({ id, name }) => ({
+                    value: id,
+                    label: name,
+                  }))}
+                  onValueChange={(id) => {
                     setError(undefined);
-                    setDeckId(event.target.value);
+                    setDeckId(id);
                   }}
-                >
-                  {decks.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.name}
-                    </option>
-                  ))}
-                </select>
+                />
               </label>
               <label>
                 Слайд
-                <select
+                <Select
+                  aria-label="Слайд"
                   value={slideId}
                   disabled={busy || !slides}
-                  onChange={(event) => setSlideId(event.target.value)}
-                >
-                  {slides?.map((slide, index) => (
-                    <option key={slide.id} value={slide.id}>
-                      {index + 1}. {slide.title}
-                    </option>
-                  ))}
-                </select>
+                  placeholder="Выберите слайд"
+                  options={(slides ?? []).map((slide, index) => ({
+                    value: slide.id,
+                    label: `${index + 1}. ${slide.title}`,
+                  }))}
+                  onValueChange={setSlideId}
+                />
               </label>
             </>
           )}

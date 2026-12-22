@@ -318,6 +318,7 @@ function jupyterTransport(base: URL, token: string | undefined, dispatcher: Agen
     method: "GET" | "POST" | "DELETE" | "PUT" | "PATCH",
     data: unknown,
     signal: AbortSignal,
+    encoded?: string,
   ) {
     options.checkOpen?.();
     const response = await request(target(path), {
@@ -330,7 +331,7 @@ function jupyterTransport(base: URL, token: string | undefined, dispatcher: Agen
         data === undefined
           ? headers
           : { ...headers, "content-type": "application/json" },
-      body: data === undefined ? undefined : JSON.stringify(data),
+      body: data === undefined ? undefined : encoded ?? JSON.stringify(data),
     });
     if (response.statusCode >= 200 && response.statusCode < 300)
       return response;
@@ -365,10 +366,11 @@ function jupyterTransport(base: URL, token: string | undefined, dispatcher: Agen
       method: "GET" | "POST" | "DELETE" | "PUT" | "PATCH" = "GET",
       data?: unknown,
       read?: JupyterReadOptions,
+      encoded?: string,
     ) {
       const signal = read?.signal ?? AbortSignal.timeout(45_000);
       try {
-        const response = await send(path, method, data, signal);
+        const response = await send(path, method, data, signal, encoded);
         if (response.statusCode === 204) {
           await response.body.dump();
           return null;

@@ -6,6 +6,7 @@ import {
   Stop,
   CaretDown,
   Gear,
+  PlugsConnected,
   Check,
   ImageSquare,
   Plus,
@@ -43,6 +44,7 @@ export interface ComposerProps {
   onDraftChange: (value: string) => void;
   onSend: (command?: "/compact") => Promise<void>;
   onSettings: () => void;
+  onMcp?: () => void;
   onNewChat?: (profileId?: string) => void;
   onOpenHistory?: (chatId?: string) => void;
   messageId?: string;
@@ -65,7 +67,16 @@ export interface ComposerProps {
   onImagesAdd?: (files: File[]) => Promise<void>;
   onImageRemove?: (id: string) => void;
 }
-export default function AgentComposer({
+export default function AgentComposer({ suspended, ...props }: ComposerProps & { suspended?: boolean }) {
+  return (
+    <div className="agent-composer-zone">
+      <AgentPendingInteractions state={props.state} />
+      {!suspended && <ComposerControls {...props} />}
+    </div>
+  );
+}
+
+function ComposerControls({
   notebookConnectionId,
   state,
   selectedProfile: profileId,
@@ -75,6 +86,7 @@ export default function AgentComposer({
   onDraftChange,
   onSend,
   onSettings,
+  onMcp,
   onNewChat,
   onOpenHistory,
   messageId = "agent-message",
@@ -178,6 +190,7 @@ export default function AgentComposer({
     },
     { name: "/context", label: "Использование контекста", run: () => openContext.current?.() },
     { name: "/settings", label: "Настройки агента", run: onSettings },
+    { name: "/mcp", label: "MCP-подключения профиля", run: onMcp ?? onSettings },
     { name: "/sql", label: "SQL-запросы чата", run: () => openActivity.current?.("sql") },
     { name: "/agents", label: "Саб-агенты задачи", run: () => openActivity.current?.("agents") },
     {
@@ -252,8 +265,7 @@ export default function AgentComposer({
     onProfileChange(id);
   };
   return (
-    <div className="agent-composer-zone">
-      <AgentPendingInteractions state={state} />
+    <>
       <AgentContextUsage
         openRef={openContext}
         usage={contextUsage}
@@ -529,6 +541,10 @@ export default function AgentComposer({
                     </p>
                   )}
                   <Menu.Separator />
+                  <Menu.Item onSelect={onMcp ?? onSettings}>
+                    <PlugsConnected size={17} />
+                    MCP-подключения
+                  </Menu.Item>
                   <Menu.Item onSelect={onSettings}>
                     <Gear size={17} />
                     Настроить агента
@@ -571,6 +587,6 @@ export default function AgentComposer({
         selected={state.selected}
         onSelect={state.setSelected}
       />
-    </div>
+    </>
   );
 }

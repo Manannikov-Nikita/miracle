@@ -1,4 +1,9 @@
 import { colorScheme, useAppearance } from "../appearance";
+import { boardSurface } from "./chart-surface";
+import { unavailableBoardFonts } from "../local-fonts";
+import { Modal } from "../components/UI";
+import { chartNodes, chartPosition, compactChart, dependents, hiddenSource, isChartSource, resolveChart } from "../../shared/linked-charts";
+import { boardValuesEqual } from "../../shared/board-merge";
 import { parseAgentObjectLink } from "../../shared/agent-object-link";
 import { openAgentObjectLink } from "../agents/AgentWindowBridge";
 import { convertLegacyNotebookTable } from "../../shared/notebook-snapshot";
@@ -15,6 +20,8 @@ import CanvasDragOverlay from "./CanvasDragOverlay";
 import type { TableSettingsTarget } from "./TableSettings";
 import { withBoardResultView } from "./board-result-view";
 import CanvasToolPreview from "./CanvasToolPreview";
+import LinkedChartPlacement, { linkedChartSize } from "./LinkedChartPlacement";
+import type { StartLinkedChart } from "./board-actions";
 import {
   createToolNode,
   type CanvasTool,
@@ -27,6 +34,7 @@ import {
   validateImageFiles,
 } from "./image-upload";
 import {
+  type CSSProperties,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -137,6 +145,8 @@ import { edgeBendPoint } from "./edge-appearance";
 import { documentEdgeGeometry } from "./edge-geometry";
 import {
   edgeGeometryKey,
+  relatedSourceNodeIds,
+  withSourceHighlight,
   toBoardFlow,
   type BoardCanvasNode,
 } from "./edge-flow";
@@ -216,6 +226,7 @@ export interface BoardWorkspaceProps {
   onIncomingConsumed?: () => void;
   kind?: BoardKind;
   active?: boolean;
+  visible?: boolean;
   onActivate?: () => void;
   onDiscussSelection?: () => void;
   onOpenSource: (source: QuerySource, title: string) => void;
@@ -261,10 +272,12 @@ function Workspace({
   onDocumentDeleted,
   kind = "board",
   active = true,
+  visible = true,
   onActivate,
   onDiscussSelection,
 }: BoardWorkspaceProps) {
-  const scheme = colorScheme(useAppearance());
+  const theme = useAppearance();
+  const scheme = colorScheme(theme);
   const notifyRef = useRef(onNotify);
   notifyRef.current = onNotify;
   const notify = useCallback(
@@ -289,6 +302,22 @@ function Workspace({
     onDocumentDeleted,
   };
   const { board, editable, change, flushDraft } = store;
+  // Probe only names authored in the opened document. A drag must not
+  // recheck the operating system or enumerate its fonts.
+  useEffect(() => {
+    const current = store.current.current;
+    if (!active || !visible || !current || current.id !== board?.id || store.missing) return;
+    let activeCheck = true;
+    void unavailableBoardFonts(current.document.nodes).then((missing) => {
+      if (!activeCheck || !missing.length) return;
+      const names = missing.slice(0, 3).map((name) => `«${name}»`).join(", ");
+      const message = missing.length === 1
+        ? `Шрифт ${names} недоступен.`
+        : `Недоступны шрифты ${names}${missing.length > 3 ? " и другие" : ""}.`;
+      notify(`${message} Используется запасной шрифт. Переносы строк могут отличаться.`, "info");
+    });
+    return () => { activeCheck = false; };
+  }, [store.current, store.missing, board?.id, active, visible, notify]);
   const textHistory = useRef({ undo: store.undo, redo: store.redo });
   textHistory.current = { undo: store.undo, redo: store.redo };
   useEffect(() => {
@@ -358,7 +387,7 @@ function Workspace({
       displayedDocument
         ? slideId
           ? presentationSlideContent(displayedDocument, slideId)
-          : displayedDocument
+          : { ...displayedDocument, nodes: displayedDocument.nodes.filter(n => !n.data.sourceOnly) }
         : null,
     [displayedDocument, slideId],
   );
@@ -396,6 +425,8 @@ function Workspace({
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(
     new Set(),
   );
+  const [selectedEdge, setSelectedEdgeId] = useState<string | null>(null);
+  const highlightSources = visible && !presentation && !selectedEdge && selectedIds.size > 0;
   const renderedBoard = useMemo(
     () =>
       board
@@ -404,13 +435,17 @@ function Workspace({
               {
                 ...board.document,
                 ...visibleContent,
-                nodes: previewNodes ?? visibleContent!.nodes,
+                nodes: chartNodes((previewNodes ?? visibleContent!.nodes).filter(n => !n.data.sourceOnly), displayedDocument!.nodes),
               },
               selectedIds,
             );
+            const related = highlightSources ? relatedSourceNodeIds(rendered.nodes) : undefined;
             return {
               ...rendered,
-              nodes: rendered.nodes.map((source) => {
+              nodes: rendered.nodes.map((item) => {
+                const source = related?.has(item.id)
+                  ? withSourceHighlight(item)
+                  : item;
                 const height = source.type === "artifact" && visibleTableHeight(source, tableHeights);
                 const original = height
                   ? { ...source, measured: { ...source.measured, height } }
@@ -450,12 +485,12 @@ function Workspace({
       tableHeights,
       previewNodes,
       selectedIds,
+      highlightSources,
       workIndex,
       presentation,
     ],
   );
   const selectionRef = useRef<ReadonlySet<string>>(selectedIds);
-  const [selectedEdge, setSelectedEdgeId] = useState<string | null>(null);
   const selectedEdgeRef = useRef<{
     boardId: string;
     slideId?: string;
@@ -471,55 +506,63 @@ function Workspace({
     [store.current],
   );
   const projectSync = useProjectSync();
+  const readContext = useCallback(() => {
+    if (!activeRef.current || store.isMissing()) return {};
+    const current = store.current.current;
+    if (!current) return {};
+    const selection = selectedEdgeRef.current;
+    const edge =
+      selection?.boardId === current.id &&
+      selection.slideId === slideRef.current
+        ? current.document.edges.find(
+            (edge) =>
+              edge.id === selection.id &&
+              edge.slideId === selection.slideId,
+          )
+        : undefined;
+    return {
+      boardId: current.id,
+      ...(slideRef.current ? { slideId: slideRef.current } : {}),
+      boardNodes:
+        current.document.nodes
+          .filter(
+            (node) =>
+              node.slideId === slideRef.current &&
+              selectionRef.current.has(node.id),
+          )
+          .map((node) => ({
+            id: node.id,
+            title: boardCardLabel(node.data),
+          })),
+      ...(edge
+        ? {
+            boardEdges: [
+              { id: edge.id, label: edge.label?.trim() || "Стрелка" },
+            ],
+          }
+        : {}),
+    };
+  }, [store.current, store.isMissing]);
+  const lastContext = useRef<ReturnType<typeof readContext> | null>(null);
   useEffect(
     () =>
       projectSync?.register(`canvas-context:${documentId ?? kind}`, {
-        context: () => {
-          if (!activeRef.current || store.isMissing()) return {};
-          const current = store.current.current;
-          if (!current) return {};
-          const selection = selectedEdgeRef.current;
-          const edge =
-            selection?.boardId === current.id &&
-            selection.slideId === slideRef.current
-              ? current.document.edges.find(
-                  (edge) =>
-                    edge.id === selection.id &&
-                    edge.slideId === selection.slideId,
-                )
-              : undefined;
-          return {
-            boardId: current.id,
-            ...(slideRef.current ? { slideId: slideRef.current } : {}),
-            boardNodes:
-              current?.document.nodes
-                .filter(
-                  (node) =>
-                    node.slideId === slideRef.current &&
-                    selectionRef.current.has(node.id),
-                )
-                .map((node) => ({
-                  id: node.id,
-                  title: boardCardLabel(node.data),
-                })) || [],
-            ...(edge
-              ? {
-                  boardEdges: [
-                    { id: edge.id, label: edge.label?.trim() || "Стрелка" },
-                  ],
-                }
-              : {}),
-          };
-        },
+        context: readContext,
         // useBoard registers the board's pending writes separately.
         flush: async () => {},
       }),
-    [projectSync, store.current, kind, documentId],
+    [projectSync, readContext, kind, documentId],
   );
   useEffect(() => {
-    projectSync?.contextChanged();
+    if (!projectSync) return;
+    // A drag changes coordinates but usually leaves the agent selection intact.
+    const context = readContext();
+    if (boardValuesEqual(lastContext.current, context)) return;
+    lastContext.current = context;
+    projectSync.contextChanged();
   }, [
     projectSync,
+    readContext,
     selectedIds,
     selectedEdge,
     board?.id,
@@ -947,9 +990,8 @@ function Workspace({
     if (
       !board ||
       !gesture.current ||
-      ![...gestureNodes.current].some((id) =>
-        nodeWork(agentLocks, board.id, id),
-      )
+      (!boardWork(agentLocks, board.id) &&
+        ![...gestureNodes.current].some((id) => nodeWork(agentLocks, board.id, id)))
     )
       return;
     gesture.current = null;
@@ -957,6 +999,7 @@ function Workspace({
     movingIds.current = null;
     gestureNodes.current.clear();
     gestureEdges.current.clear();
+    setCopyDragging(false);
     setGuides([]);
   }, [agentLocks, board?.id]);
   const processing = useRef(false);
@@ -1962,7 +2005,7 @@ function Workspace({
           ...current.document,
           nodes: current.document.nodes.map((n) =>
             n.id === id
-              ? fitTextBlock({ ...n, data: { ...n.data, ...patch } })
+              ? compactChart(fitTextBlock({ ...n, data: { ...n.data, ...patch } }))
               : n,
           ),
         }, true, { editedTextId: "text" in patch || "textRuns" in patch ? id : undefined });
@@ -2031,10 +2074,59 @@ function Workspace({
     },
     [store.current, store.canEditNode, workspaceId, change, notify],
   );
+  const [familyRemoval, setFamilyRemoval] = useState<{
+    boardId: string;
+    ids: Set<string>;
+    charts: string[];
+  }>();
+  const askFamilyRemoval = useCallback(
+    (current: NonNullable<typeof store.current.current>, ids: Set<string>) => {
+      if (!ids.size) return false;
+      const charts = dependents(current.document.nodes, ids).map((n) => n.id);
+      if (!charts.length) return false;
+      setFamilyRemoval({ boardId: current.id, ids, charts });
+      return true;
+    },
+    [],
+  );
+  function removeFamily(keep: boolean) {
+    const current = store.current.current;
+    if (!current || !familyRemoval || current.id !== familyRemoval.boardId)
+      return;
+    const { ids, charts } = familyRemoval;
+    setFamilyRemoval(undefined);
+    const links = dependents(current.document.nodes, ids);
+    const removed = new Set(keep ? ids : [...ids, ...charts]);
+    if (
+      !editableRef.current ||
+      links.length !== charts.length ||
+      links.some((n) => !charts.includes(n.id)) ||
+      [...removed].some((id) => !store.canRemoveNode(id))
+    ) {
+      notify(
+        "Состав или доступность блоков изменились. Повторите удаление.",
+        "error",
+      );
+      return;
+    }
+    let document = current.document;
+    const owners = new Set(links.map((n) => n.data.linkedTableId));
+    const sources = current.document.nodes.filter((n) => owners.has(n.id));
+    for (const id of removed) document = removeNode(document, id);
+    if (keep)
+      document = {
+        ...document,
+        nodes: [...document.nodes, ...sources.map(hiddenSource)],
+      };
+    change(document);
+    selectNodes(new Set());
+    setSelected(null);
+  }
   const remove = useCallback(
     (id: string) => {
       const current = store.current.current;
       if (!current || !store.canRemoveNode(id)) return;
+      if (askFamilyRemoval(current, new Set([id]))) return;
       change(removeNode(current.document, id));
       if (selected === id) setSelected(null);
       selectNodes(
@@ -2622,14 +2714,18 @@ function Workspace({
     const removed = new Set(
       meaningful.filter((c) => c.type === "remove").map((c) => c.id),
     );
+    if (removed.size && askFamilyRemoval(current, removed)) return;
     const document = {
       ...workingDocument,
       nodes: reconcileFrameNodes(workingDocument.nodes, next),
-      edges: workingDocument.edges.filter(
-        (e) =>
-          (!e.source || !removed.has(e.source)) &&
-          (!e.target || !removed.has(e.target)),
-      ),
+      // The work index and card actions depend on the edge array's identity.
+      edges: removed.size
+        ? workingDocument.edges.filter(
+            (e) =>
+              (!e.source || !removed.has(e.source)) &&
+              (!e.target || !removed.has(e.target)),
+          )
+        : workingDocument.edges,
     };
     if (gesture.current) {
       const original = new Map(
@@ -2643,7 +2739,7 @@ function Workspace({
     });
     if (completed) flushDraft();
     if (completed && gesture.current) {
-      if (JSON.stringify(gesture.current) !== JSON.stringify(document))
+      if (!boardValuesEqual(gesture.current, document))
         store.recordHistory(gesture.current, {
           nodeIds: [...gestureNodes.current],
           edgeIds: [...gestureEdges.current],
@@ -2739,7 +2835,10 @@ function Workspace({
       notify((error as Error).message, "error");
     }
   };
-  const selectedNode = visibleContent?.nodes.find((n) => n.id === selected);
+  const rawSelection = visibleContent?.nodes.find((n) => n.id === selected);
+  const selectedNode = rawSelection?.data.linkedTableId
+    ? resolveChart(rawSelection, displayedDocument?.nodes.find(n => n.id === rawSelection.data.linkedTableId))
+    : rawSelection;
   const canInspectSelected =
     !!selectedNode && (presentation || selectedNode.data.kind !== "note");
   const updateEdge = (
@@ -2853,8 +2952,11 @@ function Workspace({
       const node = store.current.current?.document.nodes.find(
         (n) => n.id === id,
       );
-      if (node?.data.source)
-        onOpenSource(node.data.source, boardCardLabel(node.data));
+      const source = node?.data.linkedTableId
+        ? store.current.current?.document.nodes.find(n => n.id === node.data.linkedTableId)
+        : node;
+      if (source?.data.source)
+        onOpenSource(source.data.source, boardCardLabel(source.data));
     },
     [store.current, onOpenSource],
   );
@@ -2879,6 +2981,113 @@ function Workspace({
         });
     },
     [store.current, presentation],
+  );
+  const goToCard = useCallback(
+    (id: string) => {
+      const current = store.current.current;
+      const node = current?.document.nodes.find((n) => n.id === id);
+      if (!current || !node) return;
+      if (node.data.sourceOnly) {
+        if (!editableRef.current || !store.canEditNode(id)) return;
+        const { sourceOnly, ...data } = node.data;
+        change({
+          ...current.document,
+          nodes: current.document.nodes.map((n) =>
+            n === node ? { ...n, data } : n,
+          ),
+        });
+      }
+      inspectNode(id);
+      const available = canvasRef.current?.clientWidth ?? 0;
+      const sidebar = Math.min(358, available * 0.45);
+      const zoom = Math.min(
+        1,
+        Math.max(0.45, flow.getZoom()),
+        available
+          ? Math.max(0.2, (available - sidebar - 48) / (node.width ?? 480))
+          : 1,
+      );
+      void flow.setCenter(
+        node.position.x + (node.width ?? 480) / 2 + sidebar / (2 * zoom),
+        node.position.y + (node.height ?? 300) / 2,
+        { zoom, duration: 220 },
+      );
+    },
+    [store.current, store.canEditNode, flow, change, inspectNode],
+  );
+  const placementRef = useRef<StartLinkedChart>(null);
+  const startLinkedChart = useCallback<StartLinkedChart>(
+    (id, event) => placementRef.current?.(id, event),
+    [],
+  );
+  const createLinkedChart = useCallback(
+    (id: string, center?: CanvasPoint) => {
+      const current = store.current.current;
+      if (
+        !current ||
+        presentation ||
+        !editableRef.current ||
+        !store.canEditNode(id)
+      )
+        return;
+      const { nodes } = current.document;
+      const original = nodes.find((n) => n.id === id);
+      const owner = nodes.find(
+        (n) => n.id === (original?.data.linkedTableId ?? id),
+      );
+      if (!original || !owner || !isChartSource(owner)) return;
+      const initial = original.data.linkedTableId
+        ? original
+        : withBoardResultView(
+            owner,
+            "chart",
+            metadata[owner.data.resultSetId ?? ""],
+          );
+      if (initial.data.view !== "chart") return;
+      const chart = initial.data.chart;
+      const { width, height } = linkedChartSize;
+      const node: BoardNode = {
+        id: crypto.randomUUID(),
+        type: "artifact",
+        width,
+        height,
+        position: center
+          ? { x: center.x - width / 2, y: center.y - height / 2 }
+          : chartPosition(original, nodes, width, height),
+        data: {
+          kind: "table",
+          view: "chart",
+          linkedTableId: owner.id,
+          title:
+            (owner.data.title || "График").slice(0, 480) +
+            " · " +
+            (nodes.filter((n) => n.data.linkedTableId === owner.id).length + 1),
+          chart: chart
+            ? { ...chart, analysis: chart.analysis ?? {} }
+            : undefined,
+        },
+      };
+      const document = { ...current.document, nodes: [...nodes, node] };
+      try {
+        validateCanvasInsertion(document);
+        change(document);
+        if (center) {
+          selectInserted(new Set([node.id]), null, current.id);
+          workspaceRef.current?.focus({ preventScroll: true });
+        } else goToCard(node.id);
+      } catch (error) {
+        notify((error as Error).message, "error");
+      }
+    },
+    [
+      store.current,
+      store.canEditNode,
+      presentation,
+      metadata,
+      goToCard,
+      change,
+      notify,
+    ],
   );
   const inspectTableSettings = useCallback(
     (id: string, section: "columns" | "data", columnId?: string) => {
@@ -2936,6 +3145,7 @@ function Workspace({
   );
   const actionContext = useMemo(
     () => ({
+      visible,
       boardId: board?.id ?? "",
       editable,
       multipleSelection,
@@ -2968,6 +3178,8 @@ function Workspace({
         }),
       openSource: openNodeSource,
       inspect: inspectNode,
+      createLinkedChart,
+      startLinkedChart,
       inspectTableSettings,
       switchView,
       canSwitchView: (data: BoardNodeData) =>
@@ -2979,6 +3191,7 @@ function Workspace({
     [
       board?.id,
       workIndex,
+      visible,
       editable,
       multipleSelection,
       presentation,
@@ -2999,6 +3212,8 @@ function Workspace({
       onDiscussSelection,
       openNodeSource,
       inspectNode,
+      createLinkedChart,
+      startLinkedChart,
       inspectTableSettings,
       recordMetadata,
       recordSourceCapability,
@@ -3198,7 +3413,7 @@ function Workspace({
           e.nativeEvent.isComposing ||
           !active ||
           !workspaceRef.current?.contains(e.target as Node) ||
-          target.closest("input,textarea,select,[contenteditable=true]")
+          target.closest("input,textarea,select,[role=combobox],[contenteditable=true]")
         )
           return;
         if (e.key === "Escape" && selectedEdge && !editingEdge && !show && !dialog) {
@@ -3360,6 +3575,7 @@ function Workspace({
         }
       }}
       className={`board-workspace${presentation ? " presentation-workspace" : ""}${hasSelection ? " board-has-selection" : ""}${copyDragging ? " board-copy-dragging" : ""}`}
+      style={{ "--board-card-surface": boardSurface(theme) } as CSSProperties}
       aria-label={
         documentId && board
           ? board.name
@@ -3881,6 +4097,16 @@ function Workspace({
                   </ViewportPortal>
                 )}
                 {guides.length > 0 && <AlignmentGuides guides={guides} />}
+                {!presentation && visible && editable && !store.conflict && !dialog && (
+                  <LinkedChartPlacement
+                    key={board.id}
+                    active={active}
+                    nodes={visibleContent!.nodes}
+                    ref={placementRef}
+                    canvas={registryHandle}
+                    onPlace={createLinkedChart}
+                  />
+                )}
                 {active && canResize && !previewNodes && (
                   <GroupResize
                     key={JSON.stringify([...selectedIds])}
@@ -4159,6 +4385,10 @@ function Workspace({
               }
               gradientAngle={slide?.backgroundGradient?.angle}
               node={selectedNode}
+              sourceNodes={displayedDocument?.nodes}
+              createLinkedChart={createLinkedChart}
+              startLinkedChart={startLinkedChart}
+              goToCard={goToCard}
               frameNodes={visibleContent?.nodes}
               canEditFrameMember={store.canEditNode}
               supportsGrid={
@@ -4213,7 +4443,7 @@ function Workspace({
                   return;
                 change({
                   ...current.document,
-                  nodes: updateFrameNode(current.document.nodes, fitTextBlock(node), tableHeights),
+                  nodes: updateFrameNode(current.document.nodes, compactChart(fitTextBlock(node)), tableHeights),
                 }, true, { editedTextId: node.data.kind === "text" ? node.id : undefined });
               }}
               openSource={() => actionContext.openSource(selectedNode.id)}
@@ -4221,6 +4451,16 @@ function Workspace({
           )}
         </div>
       </div>
+      {familyRemoval && familyRemoval.boardId === board?.id && (
+        <Modal open onOpenChange={open => {if (!open) setFamilyRemoval(undefined)}} title="Удалить исходную таблицу?">
+          <p>Связанных графиков вне выделения — {familyRemoval.charts.length}. Сохранённый источник можно вернуть на доску из свойств графика.</p>
+          <div className="modal-actions" style={{flexWrap:"wrap"}}>
+            <button className="button" onClick={() => setFamilyRemoval(undefined)}>Отмена</button>
+            <button className="button" onClick={() => removeFamily(false)}>Удалить вместе с графиками</button>
+            <button className="button primary" onClick={() => removeFamily(true)}>Убрать таблицу, сохранить источник</button>
+          </div>
+        </Modal>
+      )}
       {show && store.persisted?.id === show.boardId && (
         <PresentationShow
           board={store.persisted}

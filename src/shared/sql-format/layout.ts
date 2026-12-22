@@ -1,13 +1,13 @@
-import type { Engine } from "../shared/types";
-import type { SqlContextToken as Token } from "./sql-completion-context";
+import type { Engine } from "../types.js";
+import type { SqlContextToken as Token } from "../sql-completion-context.js";
 import {
   applySqlEdits,
   tokenizeFormatSql,
   type SqlEdit,
-} from "./sql-format-tokens";
-import type { SqlFormatPreferences } from "./sql-format-preferences";
-import { displayWidth as measure, indentation } from "./sql-format-width";
-import { clauseLayout } from "./sql-format-queries";
+} from "./tokens.js";
+import type { SqlFormatPreferences } from "./preferences.js";
+import { displayWidth as measure, indentation } from "./width.js";
+import { clauseLayout } from "./queries.js";
 
 const word = (token?: Token) =>
   token?.kind === "word" ? token.text.toUpperCase() : "";

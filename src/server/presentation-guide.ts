@@ -6,6 +6,7 @@ import {
   PRESENTATION_WIDTH,
 } from "../shared/presentation.js";
 import { PRESENTATION_LAYOUTS } from "../shared/presentation-layouts.js";
+import { fontGuide } from "./font-guide.js";
 
 export const presentationGuide = {
   canvas: {
@@ -91,6 +92,7 @@ export const presentationGuide = {
       "Use board_spatial with {type:'snap_to_grid',nodeIds:[...]} for an explicit group snap. The selected blocks retain their relative positions. Use place for exact coordinates or for an intentional full-bleed element.",
   },
   typography: {
+    fonts: fontGuide,
     settings:
       "Colors below assume a light slide. For free text on a theme-dependent board, omit textColor on textStyle and all textRuns. For editable copy use a text node with data.text and data.textStyle. Use display (Roboto Condensed) for a compact large title, humanist (PT Sans) for longer Cyrillic copy, or sans (Inter), serif (Georgia) and mono (JetBrains Mono). For short accents use caveat or marck (handwritten), pressStart or rubikPixels (pixel). Pick one family for running text. Set fontSize in slide pixels. Override textColor, fontSize, fontFamily, bold, italic or underline for selected words with data.textRuns. Use strikethrough only on these ranges.",
     example: {
@@ -111,7 +113,7 @@ export const presentationGuide = {
     slideTable:
       "For slide tables, surface mode defaults to auto. Use board_table_patch with slideTable:{surface:{mode:'solid',color:'#172033'},offset:0,limit:6} or mode:'transparent'. This replaces the entire slideTable object. A range selects displayed rows after filtering and sorting. Use consecutive ranges on additional slides for long tables. Default header and row sizes are 22 and 20 px. See table_guide section edit.",
     tables:
-      "On boards and slides, style a table through data.table.appearance. Read the current table layout before patching it. Set headerFontFamily/rowFontFamily (sans, serif, mono, humanist, display), headerFontSize/rowFontSize (8–48 px) and headerAlign/rowAlign (left, center, right) independently. Explicit column alignment overrides rowAlign. Use headerBackground/headerColor for column headings and rowBackground/rowColor for body cells. Set striped:true to tint alternating rows automatically, or add alternateBackground for a specific stripe color. Colors use #RRGGBB. Set verticalLines and horizontalLines independently. Omit a color to inherit the theme. Set data.tableFillHeight:true to distribute extra node height across data rows, or false to fit short tables to their content.",
+      "On boards and slides, style a table through data.table.appearance. Read the current table layout before patching it. Set headerFontFamily/rowFontFamily (see typography.fonts), headerFontSize/rowFontSize (8–48 px) and headerAlign/rowAlign (left, center, right) independently. Explicit column alignment overrides rowAlign. Use headerBackground/headerColor for column headings and rowBackground/rowColor for body cells. Set striped:true to tint alternating rows automatically, or add alternateBackground for a specific stripe color. Colors use #RRGGBB. Set verticalLines and horizontalLines independently. Omit a color to inherit the theme. Set data.tableFillHeight:true to distribute extra node height across data rows, or false to fit short tables to their content.",
     frame:
       "An artifact node with data.kind='frame' and data.frame groups objects on the same slide. Child IDs are ordered and each child has one parent. Use layout:'free' for manually placed objects, 'row' for a horizontal sequence and 'column' for a vertical one. A nested frame can group a second level. Set cornerRadius (0–200 slide pixels) to round a frame. Use an empty frame or a shape as an editable backplate.",
     example: {

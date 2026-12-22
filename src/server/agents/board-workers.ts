@@ -99,7 +99,13 @@ const pending = (task: Task) =>
   task.status === "running" ||
   task.status === "waiting";
 
+// Shared by every chat in the same project. Never share locks or workers
+// across stores, and leave the parent CLI free to accept user input.
+type WorkerPool = { running: Set<Task>; owners: Set<BoardWorkers> };
+const pools = new WeakMap<ProjectStore, WorkerPool>();
+
 export class BoardWorkers {
+  private readonly pool: WorkerPool;
   private readonly tasks = new Map<string, Task>();
   private readonly requests = new Map<string, Task>();
   private readonly changes = new Set<(task: Task) => void>();
@@ -116,6 +122,9 @@ export class BoardWorkers {
     private readonly revoke: (active: ActiveAgent) => void,
     private readonly boardProposalsOnly: boolean,
   ) {
+    this.pool = pools.get(store) ?? { running: new Set<Task>(), owners: new Set<BoardWorkers>() };
+    pools.set(store, this.pool);
+    this.pool.owners.add(this);
     store.events.on("event", this.onEvent);
   }
 
@@ -191,6 +200,7 @@ export class BoardWorkers {
   private enqueue(
     parsed: z.infer<typeof assignment> | z.infer<typeof reviewInput>,
   ) {
+    if (this.root.economical) throw problem(409, "В экономном режиме помощники отключены.");
     const review = "target" in parsed ? parsed.target : undefined;
     const boardId = "id" in parsed ? parsed.id : undefined;
     const nodeIds =
@@ -277,8 +287,8 @@ export class BoardWorkers {
       scope,
       signature,
       instruction: parsed.task,
-      targets: expanded,
-      keys: expanded.map(agentWorkKey),
+      targets: scope.proposalOnly ? [] : expanded,
+      keys: scope.proposalOnly ? [] : expanded.map(agentWorkKey),
       status: "queued",
       completion,
       resolve,
@@ -376,19 +386,14 @@ export class BoardWorkers {
 
   private pump() {
     if (this.closing || this.root.cancelled || this.root.ending) return;
-    let slots =
-      maxRunning -
-      [...this.tasks.values()].filter(
-        (task) => pending(task) && task.status !== "queued",
-      ).length;
-    if (!slots) return;
+    if (this.pool.running.size >= maxRunning) return;
     const blocked = new Set(
       this.store.work
         .snapshot()
         .locks.map(({ target }) => agentWorkKey(target)),
     );
     for (const task of this.tasks.values()) {
-      if (!slots) break;
+      if (this.pool.running.size >= maxRunning) break;
       if (task.status !== "queued") continue;
       if (task.keys.some((key) => blocked.has(key))) {
         for (const key of task.keys) blocked.add(key);
@@ -407,6 +412,7 @@ export class BoardWorkers {
             },
             () => this.store.work.begin(task.targets),
           );
+        this.pool.running.add(task);
         this.notify(task, "running");
         clearTimeout(task.startTimer);
         task.startTimer = setTimeout(() => {
@@ -419,7 +425,6 @@ export class BoardWorkers {
         this.settle(task, "failed", this.errorText(task, error));
         continue;
       }
-      slots--;
       for (const key of task.keys) blocked.add(key);
       const timer = setTimeout(() => {
         void this.stopTask(
@@ -485,13 +490,18 @@ export class BoardWorkers {
 
   private settle(task: Task, outcome: Outcome, summary: string) {
     clearTimeout(task.startTimer);
+    this.pool.running.delete(task);
     task.active.token = "";
     this.store.work.releaseOwner(task.scope.id);
     this.notify(task, outcome, summary.slice(0, summaryLimit) || undefined);
     task.active.buffer = "";
     task.resolve();
     // Read-only tasks release no entity locks, hence there may be no agent.work event.
-    queueMicrotask(() => this.pump());
+    queueMicrotask(() => {
+      // Give waiting chats priority over another assignment from this chat.
+      for (const owner of this.pool.owners) if (owner !== this) owner.pump();
+      this.pump();
+    });
   }
 
   hasPending() {
@@ -500,6 +510,7 @@ export class BoardWorkers {
 
   async stopAll() {
     this.closing = true;
+    this.pool.owners.delete(this);
     this.store.events.off("event", this.onEvent);
     await Promise.all(
       [...this.tasks.values()].map((task) =>

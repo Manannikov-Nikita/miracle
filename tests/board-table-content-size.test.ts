@@ -2,7 +2,10 @@
 import { createGrid, type GridOptions } from "ag-grid-community";
 import { afterEach, expect, it, vi } from "vitest";
 import { boardTableGridOptions } from "../src/client/board/board-table-grid";
-import { observeTableColumnWidths } from "../src/client/board/board-table-column-sizing";
+import {
+  observeTableColumnWidths,
+  syncColumnWidth,
+} from "../src/client/board/board-table-column-sizing";
 import { SqlTableHeader } from "../src/client/board/SqlTableHeader";
 import {
   measureBoardTableContent,
@@ -142,6 +145,43 @@ it("uses the preferred widths of flexible columns and skips hidden columns", () 
   expect(measureBoardTableContent(article)?.width).toBe(492);
 });
 
+it("fills an enlarged board table, including frozen columns, without changing its natural size", async () => {
+  const { article, grid, api } = renderGrid({
+    columnDefs: [
+      { field: "a", width: 100, pinned: "left" },
+      { field: "b", width: 200 },
+      { colId: "hidden", width: 800, hide: true },
+    ],
+    rowData: [{ a: "West", b: "12" }],
+  });
+  article.dataset.boardTableCard = "true";
+  let viewport = 900;
+  const columns = api.getAllDisplayedColumns();
+  vi.spyOn(api, "getHorizontalPixelRange").mockImplementation(() => ({
+    left: 0,
+    right: Math.max(0, viewport - columns[0].getActualWidth()),
+  }));
+  dispose.unshift(observeTableColumnWidths(grid, api));
+  const widths = () => columns.map((column) => column.getActualWidth());
+  const resize = (width: number) => {
+    viewport = width;
+    api.dispatchEvent({
+      type: "columnResized", source: "flex", finished: true, column: null, columns: [],
+    });
+  };
+  await vi.waitFor(() => expect(widths()).toEqual([300, 600]));
+  expect(measureBoardTableContent(article)?.width).toBe(302);
+  syncColumnWidth(api, columns[1], 200);
+  expect(widths()).toEqual([300, 600]);
+  resize(3001);
+  await vi.waitFor(() => expect(widths()).toEqual([1000, 2001]));
+  resize(200);
+  await vi.waitFor(() => expect(widths()).toEqual([100, 200]));
+  resize(900);
+  await vi.waitFor(() => expect(widths()).toEqual([300, 600]));
+  expect(api.getColumn("hidden")?.getActualWidth()).toBe(800);
+});
+
 it("uses the whole formatted page for automatic widths and the card resize limit", async () => {
   vi.stubGlobal("CanvasRenderingContext2D", class {});
   dispose.push(() => vi.unstubAllGlobals());
@@ -178,6 +218,7 @@ it("uses the whole formatted page for automatic widths and the card resize limit
   const viewport = vi
     .spyOn(api, "getHorizontalPixelRange")
     .mockReturnValue({ left: 0, right: 360 });
+  article.dataset.boardTableCard = "true";
   dispose.unshift(observeTableColumnWidths(grid, api));
   const flex = () =>
     api.getDisplayedCenterColumns().map((column) => column.getFlex() || 0);
@@ -196,6 +237,18 @@ it("uses the whole formatted page for automatic widths and the card resize limit
   await vi.waitFor(() => expect(flex()).toEqual([60, 300, 0]));
   expect(measureText).not.toHaveBeenCalled();
   expect(api.getColumn("fixed")?.getActualWidth()).toBe(100);
+  viewport.mockReturnValue({ left: 0, right: 1060 });
+  api.dispatchEvent({
+    type: "columnResized",
+    source: "flex",
+    finished: true,
+    column: null,
+    columns: [],
+  });
+  await vi.waitFor(() => expect(flex()).toEqual([120, 740, 0]));
+  expect(api.getColumn("fixed")?.getActualWidth()).toBe(200);
+  expect(measureBoardTableContent(article)?.width).toBe(532);
+  expect(measureText).not.toHaveBeenCalled();
 });
 
 it("provides an empty-state row for a loaded table and skips pending data", () => {

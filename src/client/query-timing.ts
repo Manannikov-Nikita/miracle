@@ -24,12 +24,16 @@ export function batchRemainingMs(
 ): number | undefined {
   const batch = run.batch;
   if (!batch || run.status !== "running") return undefined;
-  const samples = batch.items.filter(
-    (item) => item.status === "completed" && validDuration(item.elapsedMs),
-  );
-  if (!samples.length || batch.completed >= batch.total) return undefined;
-  const average =
-    samples.reduce((sum, item) => sum + item.elapsedMs!, 0) / samples.length;
+  if (batch.completed >= batch.total) return undefined;
+  let average = "averageElapsedMs" in batch && typeof batch.averageElapsedMs === "number"
+    ? batch.averageElapsedMs : undefined;
+  if (!validDuration(average)) {
+    const samples = batch.items.filter(
+      (item) => item.status === "completed" && validDuration(item.elapsedMs),
+    );
+    if (!samples.length) return undefined;
+    average = samples.reduce((sum, item) => sum + item.elapsedMs!, 0) / samples.length;
+  }
   const current = batch.items.find((item) => item.date === batch.currentDate);
   const active = current && ["running", "retrying"].includes(current.status);
   const start = active ? Date.parse(current.activeStartedAt || "") : NaN;

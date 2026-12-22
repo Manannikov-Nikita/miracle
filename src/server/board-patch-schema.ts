@@ -30,9 +30,7 @@ export const edgePatchSchema = z.strictObject({
   targetPoint: pointPatch,
   sourceHandle: edge.sourceHandle.nullable(),
   targetHandle: edge.targetHandle.nullable(),
-  bend: edge.bend
-    .nullable()
-    .describe("Offset from midpoint. Null resets routing."),
+  bend: pointPatch,
 });
 
 export const slidePatchSchema = presentationSlideSchema
@@ -122,18 +120,14 @@ const fields = z
   .add(surfacePaddingSchema.options[0], { id: "px" })
   .add(nodeData.shape.titleColor.unwrap(), { id: "rgb" })
   .add(nodeData.shape.titleFontSize.unwrap(), { id: "fontPx" })
-  .add(pointPatch, { id: "offset" })
+  .add(pointPatch, { id: "at" })
   .add(edge.sourcePoint.unwrap(), { id: "point" })
-  .add(edge.appearance.unwrap(), { id: "appearance" })
+  .add(edge.appearance.unwrap(), { id: "line" })
   .add(edge.sourceHandle.unwrap(), { id: "handle" })
-  .add(grid, {
-    id: "grid",
-    description: "presentation_guide: grid",
-  })
   .add(slideInput, { id: "slide" })
   .add(newSlide, { $ref: "#/$defs/slide", required: ["id", "title", "background"] })
-  .add(node.position.shape.x, { id: "coord" })
-  .add(node.position, { id: "position" })
+  .add(node.position.shape.x, { id: "xy" })
+  .add(node.position, { id: "pos" })
   .add(nodeData.shape.textStyle.unwrap().shape.fontFamily.unwrap(), {
     id: "font",
   })
@@ -150,10 +144,7 @@ const fields = z
     })),
   })
   .add(nodeData.shape.chart, {
-    description: "Full chart per chart_guide.schema",
-  })
-  .add(edgePatchSchema.shape.bend, {
-    description: edgePatchSchema.shape.bend.description,
+    description: "chart_guide.schema",
   });
 
 export const boardPatchInputSchema = z.toJSONSchema(

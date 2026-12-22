@@ -22,6 +22,54 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 describe("native agent adapters", () => {
+  it.each(["accept", "empty", "decline", "cancel"])(
+    "handles Codex MCP elicitation %s",
+    async (action) => {
+      const f = setup("codex", "elicitation-" + action);
+      const process = startAgentTurn({
+        provider: "codex",
+        command: f.command,
+        cwd: f.cwd,
+        prompt: "Report",
+        mcp: { url: "http://127.0.0.1/mcp", token: "secret" },
+        onEvent(event) {
+          if (event.type === "approval") process.respond(event.id, "allow");
+          if (event.type !== "question") return;
+          expect(event.questions[2].optional).toBe(true);
+          const answers = { field0: ["25"], field1: ["Нет"], field2: [] };
+          expect(() =>
+            process.answerQuestion!(event.id, { ...answers, field0: ["0"] }),
+          ).toThrow("limit");
+          process.answerQuestion!(
+            event.id,
+            action === "cancel" ? null : action === "decline" ? {} : answers,
+          );
+        },
+      });
+      await process.completion;
+      const replies = readFileSync(f.trace, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line).wire)
+        .filter((m) => m?.id === "native-question");
+      expect(replies).toEqual([
+        {
+          id: "native-question",
+          result: {
+            action: action === "empty" ? "accept" : action,
+            _meta: null,
+            content:
+              action === "accept"
+                ? { limit: 25, all: false }
+                : action === "empty"
+                  ? {}
+                  : null,
+          },
+        },
+      ]);
+    },
+  );
+
   it.each(["claude", "codex"] as const)("continues %s in the same process once for an outstanding native job", async provider => {
     const f = setup(provider, "native-background");
     const events: AdapterEvent[] = [];

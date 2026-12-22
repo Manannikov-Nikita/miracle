@@ -1,21 +1,21 @@
-import type { Engine } from "../shared/types";
+import type { Engine } from "../types.js";
 import {
   sqlQueryScopes,
   sqlScopeClauses,
   sqlScopeListItems,
   sqlProjectionAlias,
   type SqlContextToken as Token,
-} from "./sql-completion-context";
+} from "../sql-completion-context.js";
 import {
   AUTO_SQL_RULER_COLUMN,
   type SqlFormatPreferences as Options,
-} from "./sql-format-preferences";
+} from "./preferences.js";
 import {
   applySqlEdits,
   tokenizeFormatSql,
   type SqlEdit,
-} from "./sql-format-tokens";
-import { displayWidth } from "./sql-format-width";
+} from "./tokens.js";
+import { displayWidth } from "./width.js";
 
 // sql-formatter emits standalone clause headers. Only operate on these exact
 // headers; a FROM inside an expression or an identifier isn't a new section.

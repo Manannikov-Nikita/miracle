@@ -12,6 +12,7 @@ import ChartPaletteSettings from "../colors/ChartPaletteSettings";
 import ColorPicker from "../colors/ColorPicker";
 import ProjectFolderSettings from "./ProjectFolderSettings";
 import StorageSettings from "./StorageSettings";
+import ResourceSettings from "./ResourceSettings";
 import DateAliasSetting from "./DateAliasSetting";
 import SqlFormatSettings from "./SqlFormatSettings";
 import AppearanceSettings from "./AppearanceSettings";
@@ -45,6 +46,7 @@ const sections = [
   { id: "sql-format", label: "Форматирование SQL" },
   { id: "project", label: "Проект" },
   { id: "storage", label: "Хранилище" },
+  { id: "resources", label: "Ресурсы" },
   { id: "autosave", label: "Автосохранение" },
   { id: "presentation", label: "Презентации" },
 ] as const;
@@ -332,6 +334,15 @@ export default function SettingsDialog({
         hidden={section !== "storage"}
       >
         {open && section === "storage" && <StorageSettings />}
+      </section>
+      <section
+        className="color-settings-section"
+        role="tabpanel"
+        id={`${id}-panel-resources`}
+        aria-labelledby={`${id}-tab-resources`}
+        hidden={section !== "resources"}
+      >
+        {open && section === "resources" && <ResourceSettings />}
       </section>
       <section
         className="color-settings-section"

@@ -10,6 +10,15 @@ import { useProjectSync, type ProjectSync } from "./ProjectSync";
 const empty: AgentWorkSnapshot = { revision: -1, locks: [] };
 export const currentAgentWork = (project: ProjectSync | null | undefined) =>
   project?.workSnapshot?.().locks ?? empty.locks;
+export function notebookFileLocks(locks: AgentEntityWork[], connectionId?: string) {
+  const active = new Map<string, AgentEntityWork>();
+  for (const work of locks) {
+    const { target } = work;
+    if (target.kind === "notebook" && target.connectionId === connectionId)
+      active.set(target.id, work);
+  }
+  return active;
+}
 export function findAgentWork(
   locks: AgentEntityWork[],
   target?: AgentWorkTarget | null,

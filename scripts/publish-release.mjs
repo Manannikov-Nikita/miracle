@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { resolve, join } from "node:path";
 const [tag, directory] = process.argv.slice(2);
-if (!/^v\d+\.\d+\.\d+$/.test(tag || "") || !directory)
+if (!/^v\d+\.\d+\.\d+(?:-beta\.[1-9]\d*)?$/.test(tag || "") || !directory)
   throw Error(
     "Usage: node scripts/publish-release.mjs v1.2.3 verified-artifact-directory",
   );
@@ -43,6 +43,13 @@ function publish() {
     },
   );
   files.push(join(output, "install.sh"));
+  const beta = version.includes("-beta.");
+  if (beta) {
+    for (const target of ["macos-arm64", "windows-x64"]) {
+      const archive = join(output, `Miracle-${version}-${target}.zip`);
+      files.push(archive, archive + ".sha256");
+    }
+  }
   for (const file of files)
     if (!statSync(file).isFile())
       throw Error("Missing verified release artifact: " + file);
@@ -60,6 +67,7 @@ function publish() {
       "create",
       tag,
       "--verify-tag",
+      ...(beta ? ["--prerelease", "--latest=false"] : []),
       "--title",
       `Miracle ${version}`,
       ...(hasNotes ? ["--notes-file", notes] : ["--generate-notes"]),

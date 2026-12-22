@@ -2,6 +2,7 @@ import type { GridApi, IRowNode } from "ag-grid-community";
 import {
   hasAutomaticWidth,
   minimumColumnWidth,
+  naturalColumnWidth,
   preferredColumnWidth,
 } from "./board-table-column-sizing";
 
@@ -277,7 +278,7 @@ export function measureBoardTableContent(
   let preferredWidth = 0;
   let defaultWidth = 0;
   for (const column of columns) {
-    const actualWidth = column.getActualWidth();
+    const actualWidth = naturalColumnWidth(column);
     if (hasAutomaticWidth(column) && !column.isPinned()) {
       const minimum = minimumColumnWidth(column);
       const preferred = preferredColumnWidth(column);

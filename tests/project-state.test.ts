@@ -319,14 +319,16 @@ it("persists per-chat auto-approval preferences and requires a boolean authentic
   ).toBe(false);
 });
 it.each([false, true])(
-  "automatically answers current and subsequent native approvals (enabled initially: %s)",
+  "automatically answers current and subsequent Codex MCP approvals (enabled initially: %s)",
   async (initiallyEnabled) => {
     const s = await open();
     const profile = (
       await s.request("POST", "/api/agent-profiles", {
         name: "Auto approval fixture",
         provider: "codex",
-        command: fixtureCommand("codex", "normal"),
+        // Managed sessions reject native shell and patch requests before
+        // auto-approval. A form without fields still requires a decision.
+        command: fixtureCommand("codex", "elicitation-pair"),
       })
     ).json();
     const chat = (
@@ -360,6 +362,8 @@ it.each([false, true])(
     expect(approvals).toHaveLength(2);
     for (const approval of approvals)
       expect(approval.details).toMatchObject({
+        method: "mcpServer/elicitation/request",
+        serverName: "reports",
         resolved: true,
         decision: "allow",
         automatic: true,
@@ -377,6 +381,45 @@ it.each([false, true])(
     ).toBe(409);
   },
 );
+it("keeps Codex command and write escalation blocked even with chat auto-approval", async () => {
+  const s = await open();
+  const trace = join(s.root, "managed-approvals.jsonl");
+  const profile = (
+    await s.request("POST", "/api/agent-profiles", {
+      name: "Managed approvals fixture",
+      provider: "codex",
+      command: `FIXTURE_TRACE='${trace}' ${fixtureCommand("codex", "permissions")}`,
+    })
+  ).json();
+  const chat = (
+    await s.request("POST", "/api/chats", {
+      profileId: profile.id,
+      autoApprove: true,
+    })
+  ).json();
+  const turn = await s.request("POST", `/api/chats/${chat.id}/messages`, {
+    content: "Try native writes",
+    clientRequestId: randomUUID(),
+  });
+  expect(turn.statusCode, turn.body).toBe(202);
+  const done = await waitFor(
+    async () => (await s.request("GET", `/api/chats/${chat.id}`)).json(),
+    (value) => value.turns[0]?.status === "completed",
+  );
+  expect(done.chat.autoApprove).toBe(true);
+  expect(done.messages.filter((m: any) => m.role === "approval")).toEqual([]);
+  const wire = readFileSync(trace, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line).wire);
+  expect(wire.find((m) => m?.method === "thread/start").params.sandbox).toBe("read-only");
+  for (const id of [101, "approval-file"])
+    expect(wire.find((m) => m?.id === id && m.result).result).toEqual({ decision: "decline" });
+  expect(wire.find((m) => m?.id === "permissions" && m.result).result).toEqual({
+    permissions: {},
+    scope: "turn",
+  });
+});
 it("migrates existing chats with manual approvals and preserves the preference on repeated startup", async () => {
   const s = await open();
   const profile = (
@@ -497,7 +540,7 @@ it("enforces one active turn per chat and cancels only the selected chat", async
     await s.request("POST", "/api/agent-profiles", {
       name: "Fixture",
       provider: "codex",
-      command: fixtureCommand("codex", "normal"),
+      command: fixtureCommand("codex", "elicitation-empty"),
     })
   ).json();
   const c = (await s.request("POST", "/api/chats", { profileId: p.id })).json();
@@ -610,7 +653,7 @@ it("publishes approval resolution before a later prompt and persists cancellatio
     await s.request("POST", "/api/agent-profiles", {
       name: "Approval fixture",
       provider: "codex",
-      command: fixtureCommand("codex", "normal"),
+      command: fixtureCommand("codex", "elicitation-pair"),
     })
   ).json();
   const chat = (

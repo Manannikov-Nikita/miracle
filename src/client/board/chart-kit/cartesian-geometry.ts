@@ -1,5 +1,10 @@
 import { axisMagnitude, numericAxis } from "./numeric-axis";
-import { categoryTick, dateTickWidth, xLabelLayout } from "./x-axis-labels";
+import {
+  categoryTick,
+  dateTickWidth,
+  labelWidth,
+  xLabelLayout,
+} from "./x-axis-labels";
 import { formatChartDate } from "../../../shared/chart-date";
 import { curveBumpX, curveMonotoneX } from "d3-shape";
 import { linePathD, areaClosedD } from "./bklit/line-path";
@@ -215,21 +220,30 @@ export function cartesianGeometry(
   );
   const dateWidth =
     horizontal && showY ? dateTickWidth(spec, categoryTicks) : 0;
-  const axisLeft = showY
+  const compactAxisLeft = showY
     ? Math.max(
         Math.min(horizontal ? 98 : axisWidth("left"), width * 0.26),
         dateWidth ? Math.min(width * 0.48, dateWidth + 18) : 0,
       )
     : 8;
-  const left = Math.max(axisLeft + before, xLabels.leftInset);
-  const right = Math.max(
-    left + 1,
-    width -
-      Math.max(
-        (showRightY ? Math.min(axisWidth("right"), width * 0.26) : 12) + after,
-        xLabels.rightInset,
-      ),
+  const rightInset = Math.max(
+    (showRightY ? Math.min(axisWidth("right"), width * 0.26) : 12) + after,
+    xLabels.rightInset,
   );
+  // Keep the existing gutters on small cards. Once 184px are available
+  // for the bars, give any extra width to clipped category ticks first.
+  const axisLeft =
+    horizontal && showY && spec.categoryLabelPriority !== false
+      ? Math.max(
+          compactAxisLeft,
+          Math.min(
+            (dateWidth || labelWidth(categoryTicks, false)) + 18,
+            width - before - rightInset - 184,
+          ),
+        )
+      : compactAxisLeft;
+  const left = Math.max(axisLeft + before, xLabels.leftInset);
+  const right = Math.max(left + 1, width - rightInset);
   const twoLabels = Boolean(outside && totals.length);
   const horizontalPadding = horizontal && twoLabels ? 12 : 0;
   const customBounds = [...assigned].some((side) => {

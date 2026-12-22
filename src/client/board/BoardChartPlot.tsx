@@ -15,7 +15,11 @@ import {
   composedMetricStyle,
 } from "../../shared/chart-appearance";
 import { ErrorBox } from "../components/UI";
-import { paddingCss } from "../../shared/board-padding";
+import {
+  paddingCss,
+  paddingSides,
+  type BoardPadding,
+} from "../../shared/board-padding";
 import ChartSkeleton from "./ChartSkeleton";
 import {
   BoardChartFillContext,
@@ -137,6 +141,28 @@ class PlotBoundary extends Component<PlotBoundaryProps, { error?: Error }> {
   }
 }
 
+// A small legend still fits after the 640×365 board zoom breakpoint. Check
+// the smallest scaled card, not the current DOM size, to avoid resize loops.
+function fitsScaledLegend(
+  entries: readonly { caption: string }[],
+  side: boolean,
+  padding: BoardPadding = 6,
+) {
+  const { top, right, bottom, left } = paddingSides(padding);
+  const width = 640 / 1.3 - left - right;
+  const height = 365 / 1.3 - top - bottom;
+  // Allow for a styled key, padding and gaps, and one em per character.
+  const keyWidth = (caption: string) => 40 + caption.length * 11;
+  if (side)
+    return (
+      entries.length * 26 - 4 <= height &&
+      entries.every(({ caption }) => keyWidth(caption) <= width - 224)
+    );
+  return (
+    entries.reduce((sum, { caption }) => sum + keyWidth(caption), 0) <= width
+  );
+}
+
 function ChartKitPlot({ overview, ...props }: Props & { overview: boolean }) {
   const { series, spec, presentationBackground } = props;
   const [hidden, setHidden] = useState<Set<string>>(() => new Set());
@@ -217,6 +243,30 @@ function ChartKitPlot({ overview, ...props }: Props & { overview: boolean }) {
   }, [setCardFill, autoFill]);
   const ink = surface ? chartSurfaceColors(surface) : undefined;
   const position = spec.legendPosition ?? "top";
+  const expandLegend = showLegend && spec.legendPriority !== false;
+  const expandCategories =
+    spec.kind === "bar" &&
+    spec.orientation === "horizontal" &&
+    spec.showYAxis !== false &&
+    spec.categoryLabelPriority !== false;
+  const keepLabelSize = useMemo(() => {
+    if (overview) return false;
+    const side = position === "left" || position === "right";
+    if (expandLegend && !fitsScaledLegend(entries, side, padding)) return true;
+    // The compact 98px axis has 80px for twelve 6.4px characters.
+    return (
+      expandCategories &&
+      entries.some(({ item }) =>
+        item.data.some(([x], index) => {
+          const label =
+            item.displayData?.[index]?.x ??
+            item.categoryLabels?.[String(x)] ??
+            String(x);
+          return label.length > 12;
+        }),
+      )
+    );
+  }, [overview, position, expandLegend, entries, padding, expandCategories]);
   const Plot = overview ? ChartThumbnail : plots[spec.kind];
   return (
     <div
@@ -230,6 +280,7 @@ function ChartKitPlot({ overview, ...props }: Props & { overview: boolean }) {
         undefined
       }
       data-legend-position={showLegend && !overview ? position : undefined}
+      data-fit-labels={keepLabelSize || undefined}
       style={
         {
           "--bk-text": ink?.text ?? "var(--board-text, #eeeff0)",
@@ -249,6 +300,7 @@ function ChartKitPlot({ overview, ...props }: Props & { overview: boolean }) {
           role="group"
           aria-label="Легенда"
           data-align={spec.legendAlign ?? "center"}
+          data-priority={expandLegend ? "legend" : "plot"}
         >
           {entries.map(({ item, key, color, caption }) => (
             <button

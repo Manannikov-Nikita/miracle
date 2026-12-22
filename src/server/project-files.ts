@@ -706,7 +706,9 @@ export async function scanProjectTextFiles(
         path,
         name: basename(path),
         content,
-        revision: createHash("sha256").update(bytes).digest("hex"),
+        // Most files never enter the result list. Only hash a selected hit,
+        // using the exact bytes that were searched and validated above.
+        get revision() { return createHash("sha256").update(bytes).digest("hex"); },
         size: length,
         updatedAt: info.mtime.toISOString(),
       });
@@ -1102,8 +1104,11 @@ export function createProjectFile(
   beforeWrite?: (path: string) => void,
   bind?: BindFileEditor,
   defaultPresentationGrid?: () => PresentationGrid,
+  initialText = "",
 ): ProjectTextFile {
   try {
+    if (Buffer.byteLength(initialText, "utf8") > MAX_PROJECT_FILE_BYTES) throw tooLarge();
+    if (binaryControls.test(initialText) || Buffer.from(initialText).toString() !== initialText) throw notText();
     const { path, absolute } = createEntryPath(context, input);
     beforeWrite?.(path);
     const kind = projectDocumentFileKind(path);
@@ -1116,7 +1121,7 @@ export function createProjectFile(
           : null;
     writeNewFile(
       absolute,
-      document ? JSON.stringify(document, null, 2) + "\n" : "",
+      document ? JSON.stringify(document, null, 2) + "\n" : initialText,
     );
     return readProjectFile(context, path, bind);
   } catch (error) {

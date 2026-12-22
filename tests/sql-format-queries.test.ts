@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { formatSql } from "../src/client/sql-files";
 import { defaultSqlFormat } from "../src/client/sql-format-preferences";
-import { finishSqlLayout } from "../src/client/sql-format-wrapping";
+import { finishSqlLayout } from "../src/shared/sql-format/wrapping";
 import {
   formatFields,
   formatSections,

@@ -12,15 +12,17 @@ import {
 } from "react";
 import { PencilSimple, Play, Plus, TextAlignLeft, X } from "@phosphor-icons/react";
 import { EditorView } from "@codemirror/view";
+import { useMemoryPressure } from "../memory-pressure";
+import { hasHeavyOutputs } from "./notebook-output-memory";
 import {
   resolveSearchMatch,
   type NotebookSearchNavigation,
 } from "../../shared/workspace-search";
 import { IconButton, Modal, Spinner } from "../components/UI";
 import { isLongNotebookOutput, NotebookOutputs, useStreamPreview } from "./NotebookOutputs";
-import { NotebookKernelToolbar, NotebookSaveStatus } from "./NotebookKernelToolbar";
+import { confirmKernelRestart, NotebookKernelToolbar, NotebookSaveStatus } from "./NotebookKernelToolbar";
 import { NotebookScrollAnchor } from "./NotebookScrollAnchor";
-import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
+import { AgentWorkIndicator, workStyle } from "../agents/AgentWorkIndicator";
 import { NotebookMarkdown, type NotebookMarkdownLocation } from "./NotebookMarkdown";
 import { NotebookTextarea } from "./NotebookTextarea";
 import { PythonCellEditor } from "./PythonCellEditor";
@@ -45,6 +47,7 @@ export function NotebookPane({
   workspace,
   sqlSource,
   active,
+  visible = true,
   documentKey,
   onRename,
   focusOnOpen = true,
@@ -56,6 +59,7 @@ export function NotebookPane({
   workspace: NotebookWorkspace;
   sqlSource?: NotebookSqlSource;
   active: boolean;
+  visible?: boolean;
   documentKey?: string;
   onRename?: (trigger: HTMLButtonElement) => void;
   focusOnOpen?: boolean;
@@ -77,10 +81,11 @@ export function NotebookPane({
       {document && active && connection && (
         <section
           className={`jupyter-notebook${workspace.agentWork ? " agent-work-active" : ""}`}
+          style={workStyle(workspace.agentWork)}
           aria-label={document.path}
           onKeyDownCapture={(event) => {
             if (
-              event.currentTarget.contains(event.target as Node) &&
+              visible && event.currentTarget.contains(event.target as Node) &&
               isNotebookSaveShortcut(event.nativeEvent)
             )
               saveNotebookFromKey(event.nativeEvent, workspace.save);
@@ -137,6 +142,7 @@ export function NotebookPane({
             key={connection.id + ":" + (documentKey ?? document.path)}
             workspace={workspace}
             sqlSource={sqlSource}
+            visible={visible}
             onHelp={openHelp}
             focusOnOpen={focusOnOpen}
             onOpenNotebook={onOpenNotebook}
@@ -171,6 +177,7 @@ export function NotebookPane({
 }
 
 interface NotebookCellsProps {
+  visible: boolean;
   workspace: NotebookWorkspace;
   sqlSource?: NotebookSqlSource;
   onHelp: () => void;
@@ -192,6 +199,8 @@ interface CellActions {
 }
 
 interface CellRowProps {
+  near: boolean;
+  visible: boolean;
   cell: JupyterCell;
   sqlSource?: NotebookSqlSource;
   sqlFormat: SqlFormatPreferences;
@@ -212,32 +221,54 @@ interface CellRowProps {
   notebookName: string;
   markdownLocation: NotebookMarkdownLocation;
   saveFromOutput: () => void;
+  toggleOutput: RefObject<(() => void) | null>;
   actions: RefObject<CellActions>;
 }
 
 const NotebookCellRow = memo(function NotebookCellRow({
+  near, visible,
   cell, index, cellId, isSelected, editing, showMarkdown, cellWork, queued, running, agentRun,
   sourceWritable, writable, runDisabled, markdownDisabled, kernelGeneration,
-  notebookName, markdownLocation, saveFromOutput, actions, sqlSource, sqlFormat,
+  notebookName, markdownLocation, saveFromOutput, toggleOutput, actions, sqlSource, sqlFormat,
 }: CellRowProps) {
   const [sqlCommand, setSqlCommand] = useState<{ run(): void } | null>(null);
+  // An editor that has taken input owns undo and selection state. Only
+  // recycle pristine, unfocused editors, never a draft or an IME session.
+  const [preserveEditor, setPreserveEditor] = useState(false);
+  const article = useRef<HTMLElement>(null);
+  const height = useRef(0);
   const code = cell.cell_type === "code";
+  const rich = visible && near;
+  useLayoutEffect(() => {
+    const element = article.current;
+    if (!rich || !element || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (element.offsetHeight) height.current = element.offsetHeight;
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [rich]);
   const markdown = cell.cell_type === "markdown";
   const source = sourceText(cell.source);
+  const mode = !editing ? "command" : sourceWritable ? "edit" : "read";
+  const modeLabel = mode === "command" ? "Режим команд" : mode === "edit" ? "Редактирование" : "Только чтение";
   return (
     <article
+      ref={article}
+      style={rich ? workStyle(cellWork) : { ...workStyle(cellWork), minHeight: height.current || 84 }}
       className={`jupyter-cell${cellWork || agentRun === "running" ? " agent-work-active" : ""}`}
       data-cell-index={index}
       data-cell-id={cellId}
       tabIndex={isSelected ? 0 : -1}
       aria-label={"Ячейка " + (index + 1)}
+      aria-description={isSelected ? modeLabel : undefined}
       data-selected={isSelected}
-      data-mode={isSelected && editing ? "edit" : "command"}
+      data-mode={mode}
       onFocusCapture={(event) => {
         actions.current.workspace.selectCellKey(actions.current.workspace.cellKeys[index]);
         actions.current.setEditing(
           event.target instanceof HTMLElement &&
-            event.target.matches(".cm-content, textarea"),
+            event.target.matches(".jupyter-python-editor .cm-content, .jupyter-cell > textarea"),
         );
       }}
       onClick={(event) => {
@@ -267,6 +298,7 @@ const NotebookCellRow = memo(function NotebookCellRow({
               ? "Markdown"
               : cell.cell_type}
         </span>
+        {mode === "read" && <span>{modeLabel}</span>}
         {cellWork && <AgentWorkIndicator work={cellWork} />}
         {code && (
           <>
@@ -297,7 +329,10 @@ const NotebookCellRow = memo(function NotebookCellRow({
             <IconButton
               label={"Выполнить ячейку " + (index + 1)}
               disabled={runDisabled}
-              onClick={() => void actions.current.run(index, "stay")}
+              onClick={() => {
+                actions.current.focus(index);
+                void actions.current.run(index, "stay");
+              }}
             >
               {running || agentRun === "running" ? (
                 <Spinner />
@@ -328,7 +363,7 @@ const NotebookCellRow = memo(function NotebookCellRow({
           </IconButton>
         )}
       </div>
-      {code ? (
+      {code && !rich && !preserveEditor ? null : code ? (
         <PythonCellEditor
           value={source}
           sqlSource={sqlSource}
@@ -336,7 +371,10 @@ const NotebookCellRow = memo(function NotebookCellRow({
           onSqlCommandChange={setSqlCommand}
           label={"Исходный текст ячейки " + (index + 1)}
           readOnly={!sourceWritable}
-          onChange={(value) => actions.current.workspace.editCell(index, value)}
+          onChange={(value) => {
+            setPreserveEditor(true);
+            actions.current.workspace.editCell(index, value);
+          }}
           onRun={(mode) => void actions.current.run(index, mode)}
           onCommandMode={() => actions.current.focus(index)}
           onSplit={(position) => actions.current.split(index, position)}
@@ -344,7 +382,7 @@ const NotebookCellRow = memo(function NotebookCellRow({
           onComplete={(...args) => actions.current.workspace.complete(...args)}
           onInspect={(...args) => actions.current.workspace.inspect(...args)}
         />
-      ) : showMarkdown ? (
+      ) : showMarkdown && !rich ? null : showMarkdown ? (
         <NotebookMarkdown
           source={source}
           attachments={cell.attachments}
@@ -358,13 +396,13 @@ const NotebookCellRow = memo(function NotebookCellRow({
           value={source}
           onEdit={value => actions.current.workspace.editCell(index, value)}
           onKeyDown={(event) => {
-            if (event.nativeEvent.isComposing || event.defaultPrevented)
+            if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.defaultPrevented)
               return;
             const mode = runCellMode(event.nativeEvent);
             if (mode) {
               event.preventDefault();
               if (!event.repeat) void actions.current.run(index, mode);
-            } else if (event.key === "Escape") {
+            } else if (event.key === "Escape" && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
               event.preventDefault();
               actions.current.focus(index);
             } else if (isSplitCell(event.nativeEvent)) {
@@ -375,8 +413,9 @@ const NotebookCellRow = memo(function NotebookCellRow({
           }}
         />
       )}
-      {code && !!cell.outputs?.length && (
+      {rich && code && !!cell.outputs?.length && (
         <NotebookOutputs
+          toggleRef={isSelected ? toggleOutput : undefined}
           outputs={cell.outputs}
           title={notebookName + " · ячейка " + (index + 1)}
           location={markdownLocation}
@@ -395,6 +434,7 @@ function visibleCellOutput(group: HTMLDivElement | null, index: number) {
 
 function NotebookCells({
   workspace,
+  visible,
   sqlSource,
   onHelp,
   focusOnOpen,
@@ -424,8 +464,9 @@ function NotebookCells({
     edit: boolean;
     range?: { start: number; end: number };
     preserveOutputFrom?: number;
-  } | null>(focusOnOpen ? { index: 0, edit: false } : null);
+  } | null>(visible && focusOnOpen ? { index: selected, edit: false } : null);
   const group = useRef<HTMLDivElement>(null);
+  const toggleOutput = useRef<(() => void) | null>(null);
   const [runView, setRunView] = useState<{ key: string; outputs: JupyterCell["outputs"] } | null>(null);
   const advancingRunFocus = useRef(false);
   const runViewIndex = runView ? keys.indexOf(runView.key) : -1;
@@ -435,7 +476,11 @@ function NotebookCells({
     key: string;
     command: ClipboardCommand;
   } | null>(null);
-  const pendingDelete = useRef<{ key: string; time: number } | null>(null);
+  const pendingCommand = useRef<{
+    command: "delete" | "interrupt" | "restart";
+    key: string;
+    time: number;
+  } | null>(null);
   const latest = useRef(workspace);
   latest.current = workspace;
   const saveFromOutput = useCallback(() => { void latest.current.save(); }, []);
@@ -512,12 +557,26 @@ function NotebookCells({
   }
   useLayoutEffect(() => {
     if (!focusRequest) return;
+    if (!visible) {
+      requestFocus(null);
+      return;
+    }
+    // NotebookController publishes its model from a sibling layout effect.
+    // In the first commit the old editor can still occupy the inserted row.
+    // Keep the request until this pane renders the controller's new cell order.
+    if (!latest.current.isCellOrderCurrent(keys)) return;
     const index = Math.min(focusRequest.index, keys.length - 1);
+    // Keep Markdown textareas and virtualized editors mounted when the
+    // request clears. Selection also comes back through the tab controller.
+    if (index >= 0 && selected !== index) {
+      latest.current.selectCellKey(keys[index]);
+      return;
+    }
     const article = group.current?.querySelector<HTMLElement>(
       '[data-cell-index="' + index + '"]',
     );
     const target = focusRequest.edit
-      ? article?.querySelector<HTMLElement>(".cm-content, textarea")
+      ? article?.querySelector<HTMLElement>(".jupyter-python-editor .cm-content, :scope > textarea")
       : article;
     const from = focusRequest.preserveOutputFrom;
     advancingRunFocus.current = from !== undefined;
@@ -543,7 +602,7 @@ function NotebookCells({
       article?.scrollIntoView?.({ block: "nearest" });
     }
     requestFocus(null);
-  }, [focusRequest, keys]);
+  }, [focusRequest, keys, selected, visible]);
 
   useLayoutEffect(() => {
     const viewport = group.current;
@@ -567,10 +626,9 @@ function NotebookCells({
 
   function insert(
     index: number,
-    edit = false,
     { duringRun, preserveOutputFrom }: { duringRun?: boolean; preserveOutputFrom?: number } = {},
   ) {
-    if (latest.current.insertCell(index, undefined, duringRun)) focus(index, edit, preserveOutputFrom);
+    if (latest.current.insertCell(index, undefined, duringRun)) focus(index, false, preserveOutputFrom);
   }
   async function run(index: number, mode: RunCellMode) {
     const current = latest.current;
@@ -583,7 +641,7 @@ function NotebookCells({
       const advance = () => {
         if (hasNext) focus(index + 1, false, preserveOutputFrom);
         else if (canAppend)
-          insert(index + 1, true, { duringRun: true, preserveOutputFrom });
+          insert(index + 1, { duringRun: true, preserveOutputFrom });
         else if (cell.cell_type === "markdown") focus(index);
       };
       if (cell.cell_type === "code") {
@@ -612,7 +670,7 @@ function NotebookCells({
     )
       return;
     if (latest.current.document?.writable !== false)
-      insert(index + 1, true, { preserveOutputFrom });
+      insert(index + 1, { preserveOutputFrom });
     else if (cell.cell_type === "markdown") focus(index);
   }
   function split(index: number, position: number) {
@@ -621,7 +679,7 @@ function NotebookCells({
 
   function clipboardIndex() {
     const root = group.current;
-    if (!root) return null;
+    if (!visible || !root) return null;
     const doc = root.ownerDocument;
     const active = doc.activeElement;
     if (doc.getSelection()?.isCollapsed === false) return null;
@@ -701,16 +759,18 @@ function NotebookCells({
     if (!event.repeat) pendingClipboard.current = null;
     const target = event.target;
     if (
+      !visible ||
       !(target instanceof HTMLElement) ||
       event.defaultPrevented ||
       event.nativeEvent.isComposing ||
-      (target !== group.current && !target.matches(".jupyter-cell"))
+      event.nativeEvent.keyCode === 229 ||
+      (target !== group.current && (target.parentElement !== group.current || !target.matches(".jupyter-cell")))
     )
       return;
     const index =
-      target === group.current ? -1 : Number(target.dataset.cellIndex);
-    const previousPress = pendingDelete.current;
-    pendingDelete.current = null;
+      target === group.current ? (cells.length ? selected : -1) : Number(target.dataset.cellIndex);
+    const previousPress = pendingCommand.current;
+    pendingCommand.current = null;
     const runMode = runCellMode(event.nativeEvent);
     const command = cellCommand(event.nativeEvent);
     if (!command && !runMode) return;
@@ -747,12 +807,37 @@ function NotebookCells({
       void run(index, runMode);
       return;
     }
+    if (command === "delete" || command === "interrupt" || command === "restart") {
+      if (index < 0) return;
+      const time = performance.now();
+      if (previousPress?.command !== command || previousPress.key !== keys[index] || time - previousPress.time > 900) {
+        pendingCommand.current = { command, key: keys[index], time };
+      } else if (command === "delete") {
+        if (writable && workspace.deleteCell(index)) focus(index);
+      } else if (command === "interrupt") {
+        if (executing && !workspace.interrupting) void workspace.interrupt();
+      } else confirmKernelRestart(workspace);
+      return;
+    }
     switch (command) {
       case "help":
         onHelp();
         return;
+      case "save":
+        if (writable) void workspace.save();
+        return;
+      case "toggleOutput":
+        toggleOutput.current?.();
+        return;
       case "edit":
-        focus(index, true);
+        if (index >= 0) focus(index, true);
+        else if (writable) insert(0);
+        return;
+      case "first":
+        focus(0);
+        return;
+      case "last":
+        focus(cells.length - 1);
         return;
       case "previous":
         focus(Math.max(0, index - 1));
@@ -769,17 +854,6 @@ function NotebookCells({
       case "insertAfter":
         insert(index + 1);
         break;
-      case "delete": {
-        if (index < 0) break;
-        const time = performance.now();
-        if (
-          previousPress?.key === keys[index] &&
-          time - previousPress.time <= 900
-        ) {
-          if (workspace.deleteCell(index)) focus(index);
-        } else pendingDelete.current = { key: keys[index], time };
-        break;
-      }
       case "restore": {
         const restored = workspace.undoDeleteCell();
         if (restored !== null) focus(restored);
@@ -818,7 +892,28 @@ function NotebookCells({
   }, [workspace.agentRuns, cellIds]);
   // Keep the saved notebook intact until the kernel replies. The scroll anchor
   // must see the same disappearing and reappearing outputs as the cell rows.
-  const preview = useStreamPreview(workspace.runningOutputUrl);
+  const preview = useStreamPreview(visible ? workspace.runningOutputUrl : undefined);
+  const pressure = useMemoryPressure();
+  const windowed = typeof IntersectionObserver !== "undefined" &&
+    (cells.length > 32 || cells.some(hasHeavyOutputs));
+  const [near, setNear] = useState<Set<number> | null>(null);
+  useLayoutEffect(() => {
+    const root = group.current;
+    if (!root || !windowed || !visible) return;
+    const observer = new IntersectionObserver((entries) => {
+      setNear(previous => {
+        const next = new Set(previous);
+        for (const entry of entries) {
+          const index = Number((entry.target as HTMLElement).dataset.cellIndex);
+          if (entry.isIntersecting) next.add(index);
+          else next.delete(index);
+        }
+        return next;
+      });
+    }, { root, rootMargin: pressure ? "180px 0px" : "900px 0px" });
+    for (const element of root.querySelectorAll("[data-cell-index]")) observer.observe(element);
+    return () => observer.disconnect();
+  }, [keys, visible, windowed, pressure]);
   const visibleCells = useMemo(() => {
     if (workspace.runningCell === null && !agentRuns.length) return cells;
     return cells.map((cell, index) => {
@@ -857,7 +952,7 @@ function NotebookCells({
       onBlurCapture={(event) => {
         if (!advancingRunFocus.current) cancelRunView();
         pendingClipboard.current = null;
-        pendingDelete.current = null;
+        pendingCommand.current = null;
         if (
           !event.currentTarget.contains(event.relatedTarget as Node | null) &&
           !(
@@ -876,6 +971,9 @@ function NotebookCells({
         return (
           <NotebookCellRow
             key={keys[index]}
+            visible={visible}
+            near={!windowed || (near ? near.has(index) : index < (pressure ? 3 : 12)) || (isSelected && editing) ||
+              index === focusRequest?.index || index === runViewIndex || running}
             cell={cell}
             sqlSource={sqlSource}
             sqlFormat={sqlFormat}
@@ -898,6 +996,7 @@ function NotebookCells({
             notebookName={notebook.name}
             markdownLocation={markdownLocation}
             saveFromOutput={saveFromOutput}
+            toggleOutput={toggleOutput}
             actions={actions}
           />
         );
@@ -907,7 +1006,7 @@ function NotebookCells({
           type="button"
           className="button small jupyter-add-cell"
           disabled={!writable}
-          onClick={() => insert(cells.length, true)}
+          onClick={() => insert(cells.length)}
         >
           <Plus size={14} /> Ячейка Python
         </button>

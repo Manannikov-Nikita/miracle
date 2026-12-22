@@ -88,6 +88,8 @@ export function copyFrameNode(
 ): BoardNode {
   const copy = structuredClone(node);
   copy.id = ids.get(node.id)!;
+  if (copy.data.linkedTableId)
+    copy.data.linkedTableId = ids.get(copy.data.linkedTableId) ?? copy.data.linkedTableId;
   if (node.groupId) {
     copy.groupId = groupIds.get(node.groupId) ?? crypto.randomUUID();
     groupIds.set(node.groupId, copy.groupId);

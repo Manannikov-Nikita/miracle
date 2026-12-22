@@ -1,4 +1,5 @@
 import { colorScheme, useAppearance } from "../appearance";
+import { useMemoryPressure } from "../memory-pressure";
 import { startPaneTabDrag } from "../components/WorkspaceColumn";
 import {
   useEffect,
@@ -12,10 +13,13 @@ import { createPortal } from "react-dom";
 import { ArrowsOutSimple, ChatCircle, ClockCounterClockwise, Columns, NotePencil, X } from "@phosphor-icons/react";
 import * as Dialog from "@radix-ui/react-dialog";
 import AgentChatView from "./AgentChatView";
+import { AgentEmblem } from "./AgentWorkIndicator";
+import { AgentLockedFiles } from "./AgentLockedFiles";
 import { ErrorBox, Spinner } from "../components/UI";
 import AgentProfiles from "./AgentProfiles";
 import { turnEnded, useAgentChat } from "./useAgentChat";
 import { sameAgentNotebook, type AgentNotebookReference } from "../../shared/agents";
+import { notebookCellLockId } from "../../shared/notebook-cells";
 import {
   useProjectSync,
   useProjectTargetContext,
@@ -88,7 +92,7 @@ export default function AgentAssistant({
   const project = useProjectSync();
   const targetContext = useProjectTargetContext();
   const editorTabs = useOpenEditorTabs();
-  const [settings, setSettings] = useState(false),
+  const [settings, setSettings] = useState<"profiles" | "mcp" | null>(null),
     [settingsBusy, setSettingsBusy] = useState(false),
     [profileId, setProfileId] = useState(tab?.profileId ?? "");
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -111,7 +115,11 @@ export default function AgentAssistant({
   const [editorTargets, setEditorTargets] = useState<
     Record<string, OpenEditorTab | undefined>
   >({});
-  const [dismissed, setDismissed] = useState({ key: "", ids: [] as string[] });
+  const [dismissed, setDismissed] = useState<{
+    key: string;
+    ids: string[];
+    sent?: boolean;
+  }>({ key: "", ids: [] });
   const toggle = useRef<HTMLButtonElement>(null);
   const wasOpen = useRef(false);
   const returnToLauncher = useRef(true);
@@ -139,25 +147,27 @@ export default function AgentAssistant({
       context.slideId,
       context.jupyterNotebook?.connectionId,
       context.jupyterNotebook?.path,
-      context.jupyterNotebook?.cell?.id,
+      // Saving a legacy notebook changes the revision, not the selected cell.
+      context.jupyterNotebook?.cell && notebookCellLockId(context.jupyterNotebook.cell.id),
       (context.boardNodes || []).map((node) => node.id),
       (context.boardEdges || []).map((edge) => edge.id),
     ]);
   const currentSelection = selectionKey(targetContext);
   const currentReferences = (context: typeof targetContext) => {
-    const omitted =
-      dismissed.key === selectionKey(context) ? dismissed.ids : [];
+    const sameSelection = dismissed.key === selectionKey(context);
+    const omitted = (id: string) =>
+      sameSelection && (dismissed.sent || dismissed.ids.includes(id));
     return {
-      jupyterNotebook: omitted.includes("jupyter")
+      jupyterNotebook: omitted("jupyter")
         ? undefined
-        : omitted.includes("jupyter-cell") && context.jupyterNotebook
+        : omitted("jupyter-cell") && context.jupyterNotebook
           ? { ...context.jupyterNotebook, cell: undefined }
           : context.jupyterNotebook,
       boardNodes: (context.boardNodes || []).filter(
-        (node) => !omitted.includes(`node:${node.id}`),
+        (node) => !omitted(`node:${node.id}`),
       ),
       boardEdges: context.boardEdges?.filter(
-        (edge) => !omitted.includes(`edge:${edge.id}`),
+        (edge) => !omitted(`edge:${edge.id}`),
       ),
     };
   };
@@ -207,10 +217,36 @@ export default function AgentAssistant({
     }
   }, [docked, dockHost, panelMount, state.show, state.close, tab?.slot]);
   useLayoutEffect(() => () => panelMount.remove(), [panelMount]);
+  // Keep the live chat subscription, draft and pending questions in this
+  // tab. Drop the transcript, widgets and editor after a short tab switch.
+  const pressure = useMemoryPressure();
+  const [idle, setIdle] = useState(false);
+  const suspended = inactive && idle;
+  const selection = useRef<{ key: string; start: number; end: number } | null>(null);
   useLayoutEffect(() => {
+    if (!inactive || !state.open) {
+      setIdle(false);
+      return;
+    }
+    if (pressure) {
+      setIdle(true);
+      return;
+    }
+    const timer = setTimeout(() => setIdle(true), 5000);
+    return () => clearTimeout(timer);
+  }, [inactive, state.open, pressure]);
+  useLayoutEffect(() => {
+    const input = panelMount.querySelector<HTMLTextAreaElement>(".agent-composer textarea");
+    if (inactive && input && !panelMount.hidden)
+      selection.current = { key: draftKey, start: input.selectionStart, end: input.selectionEnd };
     panelMount.hidden = inactive;
     panelMount.inert = inactive;
-  }, [inactive, panelMount]);
+    if (!inactive && selection.current) {
+      if (selection.current.key === draftKey)
+        input?.setSelectionRange(selection.current.start, selection.current.end);
+      selection.current = null;
+    }
+  }, [inactive, panelMount, draftKey]);
   useEffect(() => {
     if (state.open) {
       if (!inactive && !state.loading && (!previousDocked.current || pendingFocus.current)) {
@@ -230,7 +266,7 @@ export default function AgentAssistant({
     isOpen: () => state.open,
     refresh: () => void state.reconnect(),
     open(resetSelection = false) {
-      if (resetSelection) setDismissed({ key: "", ids: [] });
+      if (resetSelection) setDismissed({ key: currentSelection, ids: [] });
       pendingFocus.current = !state.open || state.loading || inactive;
       if (!state.open) state.show();
       else if (!pendingFocus.current) document.getElementById(messageId)?.focus({ preventScroll: true });
@@ -299,6 +335,10 @@ export default function AgentAssistant({
     const requestId =
       previous?.content === signature ? previous.id : crypto.randomUUID();
     requestIds.current.set(draftKey, { content: signature, id: requestId });
+    // A steer can spend time waiting for the provider. Free the composer
+    // immediately and never clear text typed after this submission.
+    const steering = !!state.active && state.active.chatId === state.selected;
+    if (steering) setDrafts(items => ({ ...items, [draftKey]: "" }));
     try {
       let createdId = "";
       await state.send(
@@ -327,7 +367,7 @@ export default function AgentAssistant({
         references,
         images.map(({ localId, ...image }) => image),
       );
-      setDrafts((items) => ({
+      if (!steering) setDrafts((items) => ({
         ...items,
         [draftKey]:
           (items[draftKey] || "").trim() === content ? "" : items[draftKey],
@@ -347,7 +387,12 @@ export default function AgentAssistant({
         ),
         ...(createdId ? { [createdId]: [] } : {}),
       }));
-      setDismissed({ key: "", ids: [] });
+      // Consume only this message's selection. A different target may already
+      // be attached to the next draft while the request is in flight.
+      const sentSelection = selectionKey(current, createdId || draftKey);
+      setDismissed((value) =>
+        value.key === sentSelection ? { ...value, sent: true } : value,
+      );
       setNotebooks((items) => {
         const next = { ...items };
         for (const key of [draftKey, ...(createdId ? [createdId] : [])])
@@ -364,6 +409,10 @@ export default function AgentAssistant({
       if (createdId) requestIds.current.delete(createdId);
       requestIds.current.delete(draftKey);
     } catch (error) {
+      if (steering && draft) setDrafts(items => ({
+        ...items,
+        [draftKey]: items[draftKey] ? draft + "\n" + items[draftKey] : draft,
+      }));
       if (turnEnded(error)) {
         requestIds.current.delete(draftKey);
         state.setError("Задача уже завершена. Уточнение осталось в поле ввода. Отправьте его ещё раз, чтобы начать новую задачу.");
@@ -428,6 +477,7 @@ export default function AgentAssistant({
             <div className="agent-main-pane">
               {onDockChange && (!docked || !tab) && (
                 <header className="agent-placement-bar">
+                  {state.selected && <AgentEmblem chatId={state.selected} />}
                   <span title={chatTitle}>{chatTitle}</span>
                   {onOpenHistory && (
                     <button
@@ -476,6 +526,7 @@ export default function AgentAssistant({
                   </button>
                 </header>
               )}
+              {state.selected && <AgentLockedFiles key={state.selected} chatId={state.selected} />}
               {state.error && (
                 <div className="agent-error">
                   <ErrorBox>{state.error}</ErrorBox>
@@ -496,6 +547,7 @@ export default function AgentAssistant({
                 </div>
               ) : state.connectionError && !state.profiles.length ? null : (
                 <AgentChatView
+                  suspended={suspended}
                   messageId={messageId}
                   onNewChat={onNewChat}
                   onOpenHistory={onOpenHistory}
@@ -535,14 +587,15 @@ export default function AgentAssistant({
                   onDismissCell={() => dismissReference("jupyter-cell")}
                   onDismissBoardNode={(id) => dismissReference(`node:${id}`)}
                   onDismissBoardEdge={(id) => dismissReference(`edge:${id}`)}
-                  onSettings={() => setSettings(true)}
+                  onSettings={() => setSettings("profiles")}
+                  onMcp={() => setSettings("mcp")}
                 />
               )}
             </div>
             <Dialog.Root
-              open={settings}
+              open={!!settings}
               onOpenChange={(open) => {
-                if (!settingsBusy) setSettings(open);
+                if (!settingsBusy && !open) setSettings(null);
               }}
             >
               <Dialog.Overlay className="agent-dialog-overlay" />
@@ -550,6 +603,10 @@ export default function AgentAssistant({
                 className="agent-dialog agent-settings-dialog"
                 aria-describedby={undefined}
                 onEscapeKeyDown={(event) => {
+                  if (event.target instanceof Element && event.target.closest("[data-escape-scope]")) {
+                    event.preventDefault();
+                    return;
+                  }
                   event.stopPropagation();
                   if (settingsBusy) event.preventDefault();
                 }}
@@ -563,6 +620,7 @@ export default function AgentAssistant({
               >
                 <AgentProfiles
                   profiles={state.profiles}
+                  openMcp={settings === "mcp"}
                   currentProfileId={selectedProfile}
                   hasChat={Boolean(state.selected)}
                   onChanged={state.refreshProfiles}

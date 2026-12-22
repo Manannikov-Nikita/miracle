@@ -146,15 +146,38 @@ export function snapBoardNodes(
   if (!moving.length || (!stationary.length && !frame && !layout))
     return { nodes, guides: [] };
 
+  const box = bounds(moving.map(getNodeVisualBounds));
+  const { dx, dy, guides } = snapBoardBounds(
+    box, boardSnapTargets(stationary), zoom, frame, layout,
+  );
+  const positions = new Map(
+    moving.map((node) => [
+      node.id,
+      { x: node.position.x + dx, y: node.position.y + dy },
+    ]),
+  );
+  return { nodes: updatePositions(nodes, positions), guides };
+}
+
+export function boardSnapTargets(stationary: readonly BoardNode[]): SnapTarget[] {
+  return stationary.map((node) => ({
+    id: node.id,
+    bounds: getNodeVisualBounds(node),
+  }));
+}
+
+// Previews and existing nodes use the same anchors, gap rules and screen radius.
+export function snapBoardBounds(
+  box: Bounds,
+  targets: readonly SnapTarget[],
+  zoom: number,
+  frame?: SnapFrame,
+  layout?: ReturnType<typeof presentationGridLines>,
+) {
   const scale = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
   const threshold = layout
     ? Math.min(PRESENTATION_SNAP_RADIUS, 6 / scale)
     : 6 / scale;
-  const box = bounds(moving.map(getNodeVisualBounds));
-  const targets = stationary.map((node) => ({
-    id: node.id,
-    bounds: getNodeVisualBounds(node),
-  }));
   const snapX = nearestSnap(box, targets, "x", threshold, frame, layout);
   const snapY = nearestSnap(box, targets, "y", threshold, frame, layout);
   const preferredSpacing = (
@@ -193,13 +216,6 @@ export function snapBoardNodes(
     else if (spacingY && !yGuides.length) spacingY = undefined;
     else break;
   }
-  const positions = new Map(
-    moving.map((node) => [
-      node.id,
-      { x: node.position.x + dx, y: node.position.y + dy },
-    ]),
-  );
-  const result = updatePositions(nodes, positions);
   const padding = 8 / scale;
   const guides: AlignmentGuide[] = [];
   if (!spacingX && snapX && (!snapX.grid || snapX.delta === dx)) {
@@ -228,5 +244,5 @@ export function snapBoardNodes(
     });
   }
   guides.push(...yGuides);
-  return { nodes: result, guides };
+  return { dx, dy, guides };
 }

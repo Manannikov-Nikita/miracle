@@ -16,9 +16,13 @@ export function prepareSqlEditor() {
   void loadMonaco().catch(() => {});
 }
 
-export function disposeEditorModel(path: string) {
+export function getEditorModel(path: string) {
   const runtime = loadedMonaco();
-  runtime?.editor.getModel?.(runtime.Uri.parse(path))?.dispose();
+  return runtime?.editor.getModel?.(runtime.Uri.parse(path));
+}
+
+export function disposeEditorModel(path: string) {
+  getEditorModel(path)?.dispose();
 }
 
 export function MonacoHost({ children, fallback }: {

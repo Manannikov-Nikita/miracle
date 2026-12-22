@@ -16,6 +16,8 @@ import {
   FolderOpen,
 } from "@phosphor-icons/react";
 import type { ProjectTreeEntry } from "../../shared/project-files";
+import type { AgentEntityWork } from "../../shared/agent-work";
+import { AgentFileLock, workTitle } from "../agents/AgentWorkIndicator";
 
 export type ProjectFileAction = "rename" | "move" | "delete";
 export type ProjectMenuAction =
@@ -36,7 +38,7 @@ export default function ProjectFileContextMenu({
   entry,
   count,
   busy,
-  locked,
+  work,
   canMove,
   canDelete,
   canCreate,
@@ -51,7 +53,7 @@ export default function ProjectFileContextMenu({
   entry: ProjectTreeEntry | null;
   count: number;
   busy: boolean;
-  locked: boolean;
+  work?: AgentEntityWork;
   canMove: boolean;
   canDelete: boolean;
   canCreate: boolean;
@@ -62,6 +64,7 @@ export default function ProjectFileContextMenu({
   onAction: (action: ProjectMenuAction) => void;
   onCloseAutoFocus: (event: Event) => void;
 }) {
+  const locked = !!work;
   const multiple = count > 1;
   const folder = !entry || entry.kind === "directory";
   const mac = /Mac/.test(navigator.platform);
@@ -116,14 +119,8 @@ export default function ProjectFileContextMenu({
           )}
           {!multiple && folder && canCreate && (
             <>
-              {item("new-file", FilePlus, "Новый файл", undefined, locked)}
-              {item(
-                "new-directory",
-                FolderPlus,
-                "Новая папка",
-                undefined,
-                locked,
-              )}
+              {item("new-file", FilePlus, "Новый файл")}
+              {item("new-directory", FolderPlus, "Новая папка")}
               {entry && (
                 <ContextMenu.Separator className="project-menu-separator" />
               )}
@@ -170,9 +167,10 @@ export default function ProjectFileContextMenu({
               )}
             </>
           )}
-          {locked && (
-            <ContextMenu.Label className="project-menu-hint">
-              С объектом работает агент
+          {work && (
+            <ContextMenu.Label className="project-menu-hint" title={workTitle(work)}>
+              <AgentFileLock work={work} />
+              <span>{work.chatTitle?.trim() || "Агент работает"}</span>
             </ContextMenu.Label>
           )}
         </ContextMenu.Content>

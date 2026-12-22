@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { saveModifiedTime } from "../src/client/components/ProjectFileSort";
 import ProjectFileTree from "../src/client/components/ProjectFileTree";
+import { ProjectSync, ProjectSyncContext } from "../src/client/agents/ProjectSync";
 import { applyJupyterDirectoryRename, JupyterDirectory, type JupyterDirectoryCache } from "../src/client/jupyter/JupyterDirectory";
 import { JupyterNotebookRenameDialog } from "../src/client/jupyter/JupyterNotebookRenameDialog";
 import type { JupyterEntry } from "../src/shared/jupyter";
@@ -151,6 +152,38 @@ async function treeKey(key:string, modifiers:KeyboardEventInit = {}) {
     new KeyboardEvent("keydown",{key,bubbles:true,cancelable:true,...modifiers})
   ));
 }
+
+it("stops a pending rename and folder deletion on a new file lock, but allows unrelated siblings", async () => {
+  const project = new ProjectSync();
+  await act(async () => root.render(createElement(
+    ProjectSyncContext.Provider, { value: project }, createElement(ProjectFileTree, props),
+  )));
+  const claim = {
+    target: { kind: "file" as const, id: "docs/guide.md" },
+    chatId: "chat", chatTitle: "Цены", turnId: "turn", startedAt: "now",
+  };
+  await act(async () => row("docs").focus());
+  await treeKey("F2");
+  await setName("renamed");
+  await act(async () => project.receiveWorkSnapshot({ revision: 1, locks: [claim] }));
+  expect(row("docs").querySelector("input")?.readOnly).toBe(true);
+  await renameKey("Enter");
+  expect(moved).not.toHaveBeenCalled();
+  await renameKey("Escape");
+  await context(row("docs"));
+  expect(menuItem("Переименовать").getAttribute("aria-disabled")).toBe("true");
+  expect(menuItem("Новый файл").getAttribute("aria-disabled")).not.toBe("true");
+  expect(document.querySelector(".project-menu-hint")?.textContent).toContain("Цены");
+  await act(async () => project.receiveWorkSnapshot({ revision: 2, locks: [] }));
+  await click(menuItem("Удалить"));
+  await act(async () => project.receiveWorkSnapshot({ revision: 3, locks: [claim] }));
+  expect(button("Удалить").disabled).toBe(true);
+  expect(dialog().textContent).toContain("Цены");
+  await click(button("Удалить"));
+  expect(deleted).not.toHaveBeenCalled();
+  await act(async () => project.receiveWorkSnapshot({ revision: 4, locks: [] }));
+  expect(button("Удалить").disabled).toBe(false);
+});
 
 it("selects a range, collapses it with an arrow and confirms just the target files",async () => {
   await click(row("docs"));
@@ -813,6 +846,42 @@ it.each([
   if (remote === "error") expect(container.textContent).toContain("Сбой поиска в Jupyter.");
   if (remote === "disconnected") expect(container.textContent).not.toContain("Jupyter");
   expect(container.textContent).not.toContain("Поиск…");
+});
+
+it("tracks Jupyter locks by connection and path even while the rename dialog is open", async () => {
+  const project = new ProjectSync();
+  const path = "work.ipynb";
+  const rename = vi.fn();
+  const claim = (connectionId: string) => ({
+    target: { kind: "notebook" as const, connectionId, id: path },
+    chatId: "chat", chatTitle: "Цены", turnId: "turn", startedAt: "now",
+  });
+  vi.mocked(api).mockResolvedValueOnce({
+    type: "directory",
+    content: [{ name: path, path, type: "notebook", writable: true, last_modified: "now" }],
+  });
+  project.receiveWorkSnapshot({ revision: 1, locks: [claim("different")] });
+  await act(async () => root.render(createElement(
+    ProjectSyncContext.Provider, { value: project },
+    createElement(JupyterDirectory, {
+      workspace: { connection: { id: "lab", host: "lab" }, revision: 1 } as NotebookWorkspace,
+      onOpened: vi.fn(), onOpenFile: vi.fn(), onConnect: vi.fn(), filter: "", onRenameNotebook: rename,
+    }),
+    createElement(JupyterNotebookRenameDialog, {
+      path, connectionId: "lab", onClose: vi.fn(), onRename: rename,
+    }),
+  )));
+  const entry = row(path);
+  expect(entry.getAttribute("aria-keyshortcuts")).toBe("F2");
+  expect(dialog().querySelector("input")?.readOnly).toBe(false);
+  await act(async () => project.receiveWorkSnapshot({ revision: 2, locks: [claim("lab")] }));
+  expect(entry.getAttribute("aria-keyshortcuts")).toBeNull();
+  expect(entry.querySelector(".agent-file-lock")?.getAttribute("title")).toContain("Цены");
+  expect(dialog().querySelector("input")?.readOnly).toBe(true);
+  expect(button("Переименовать").disabled).toBe(true);
+  await act(async () => project.receiveWorkSnapshot({ revision: 3, locks: [] }));
+  expect(entry.querySelector(".agent-file-lock")).toBeNull();
+  expect(button("Переименовать").disabled).toBe(false);
 });
 
 it("renames a remote notebook by menu or F2 and preserves its new row through stale and failed directory reads", async () => {

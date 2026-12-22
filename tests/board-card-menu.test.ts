@@ -184,6 +184,58 @@ it.each([false, true])(
   },
 );
 
+it("offers one chart shortcut at the table edge on an editable board only", async () => {
+  const createLinkedChart = vi.fn();
+  await renderFrameCanvas({ createLinkedChart });
+  const shortcut = ".board-add-linked-chart";
+  expect(host.querySelectorAll(shortcut)).toHaveLength(1);
+  const button = host.querySelector<HTMLButtonElement>(shortcut)!;
+  expect(button.getAttribute("aria-label")).toBe("Создать связанный график");
+  expect(button.closest(".board-artifact-table")).not.toBeNull();
+  await act(async () => button.click());
+  expect(createLinkedChart).toHaveBeenCalledExactlyOnceWith("table");
+  await renderFrameCanvas({ createLinkedChart, editable: false });
+  expect(host.querySelector(shortcut)).toBeNull();
+  await renderFrameCanvas({ createLinkedChart, canEditNode: () => false });
+  expect(host.querySelector(shortcut)).toBeNull();
+  await renderFrameCanvas({ createLinkedChart, presentation: true });
+  expect(host.querySelector(shortcut)).toBeNull();
+});
+
+it("starts placement once per pointer press or keyboard activation of the table plus", async () => {
+  const startLinkedChart = vi.fn();
+  const createLinkedChart = vi.fn();
+  await renderFrameCanvas({ startLinkedChart, createLinkedChart });
+  const button = host.querySelector<HTMLButtonElement>(
+    ".board-add-linked-chart",
+  )!;
+  const pointer = {
+    bubbles: true,
+    cancelable: true,
+    pointerId: 1,
+    pointerType: "mouse",
+    isPrimary: true,
+  };
+  await act(async () => {
+    button.dispatchEvent(
+      new PointerEvent("pointerdown", { ...pointer, buttons: 1 }),
+    );
+    button.dispatchEvent(new PointerEvent("pointerup", pointer));
+    button.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+  });
+  expect(startLinkedChart).toHaveBeenCalledExactlyOnceWith(
+    "table",
+    expect.objectContaining({ type: "pointerdown" }),
+  );
+  await act(async () => button.click());
+  expect(startLinkedChart).toHaveBeenCalledTimes(2);
+  expect(startLinkedChart).toHaveBeenLastCalledWith(
+    "table",
+    expect.objectContaining({ type: "click" }),
+  );
+  expect(createLinkedChart).not.toHaveBeenCalled();
+});
+
 it("keeps frame properties available on a read-only board", async () => {
   await renderFrameCanvas({ editable: false });
   await rightClick(host.querySelector(".board-artifact-frame")!);

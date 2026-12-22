@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
-import type { GitDiff, GitFile, GitStatus } from "../shared/project-git.js";
+import type { GitDiff, GitFile, GitStatus, GitSummary } from "../shared/project-git.js";
 import { problem } from "./project-store.js";
 
 type Context = { projectRoot: string; dataDir: string };
@@ -33,6 +33,17 @@ export function assertProjectGitIdle(context: Context) {
   if (busy.has(key(context)))
     throw problem(409, "Дождитесь завершения операции Git", "GIT_BUSY");
 }
+/** Hold the editor/agent mutation guard across the final checks and ref update. */
+export async function withProjectGitLock<T>(context: Context, operation: () => Promise<T>) {
+  assertProjectGitIdle(context);
+  const project = key(context);
+  busy.add(project);
+  try {
+    return await operation();
+  } finally {
+    busy.delete(project);
+  }
+}
 
 const OUTPUT_LIMIT = 8 * 1024 * 1024;
 const PATCH_LIMIT = 256 * 1024;
@@ -44,12 +55,12 @@ type CommandOptions = {
   truncate?: boolean;
 };
 
-/** Local Git operations only. No command is assembled through a shell. */
+/** Git operations scoped to the current project. No command is assembled through a shell. */
 export class ProjectGit {
   private binary?: string;
   constructor(
     private context: Context,
-    private options: { gitBinary?: string; assertCanMutate?: () => void } = {},
+    private options: { gitBinary?: string; assertCanMutate?: () => void; agentPr?: boolean } = {},
   ) {}
 
   private execute(
@@ -62,6 +73,7 @@ export class ProjectGit {
     const env = { ...process.env };
     for (const name of Object.keys(env))
       if (
+        (this.options.agentPr && /^GIT_/i.test(name)) ||
         /^GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|PREFIX|CONFIG_COUNT|CONFIG_KEY_\d+|CONFIG_VALUE_\d+)$/.test(
           name,
         )
@@ -78,12 +90,20 @@ export class ProjectGit {
         GIT_SEQUENCE_EDITOR: "false",
         LC_ALL: "C",
       },
+      this.options.agentPr && {
+        GIT_NO_LAZY_FETCH: "1",
+        GIT_NO_REPLACE_OBJECTS: "1",
+        GIT_ALLOW_PROTOCOL: "file:https:ssh",
+      },
       options.env,
     );
     return new Promise((resolveResult, reject) => {
       const child = execFile(
         binary,
-        ["--no-pager", ...args],
+        ["--no-pager", ...(this.options.agentPr ? [
+          "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false",
+          "-c", "gc.auto=0", "-c", "maintenance.auto=false",
+        ] : []), ...args],
         {
           cwd,
           env,
@@ -141,7 +161,7 @@ export class ProjectGit {
     return candidate;
   }
 
-  private async run(
+  async run(
     args: string[],
     cwd = this.context.projectRoot,
     options?: CommandOptions,
@@ -158,8 +178,6 @@ export class ProjectGit {
       head: null,
       detached: false,
       unborn: false,
-      isWorktree: false,
-      worktrees: [],
       branches: [],
       files: [],
       counts: { staged: 0, unstaged: 0, untracked: 0, conflicted: 0 },
@@ -168,7 +186,7 @@ export class ProjectGit {
     };
   }
 
-  private internalPath(root: string, path: string) {
+  private internalPath(root: string, path: string, dataDir = canonical(this.context.dataDir)) {
     if (
       path
         .split("/")
@@ -178,7 +196,7 @@ export class ProjectGit {
     const absolute = resolve(root, path);
     return [
       resolve(this.context.dataDir),
-      canonical(this.context.dataDir),
+      dataDir,
     ].some(
       (data) =>
         absolute === data ||
@@ -229,26 +247,17 @@ export class ProjectGit {
     return files;
   }
 
-  private async snapshot(): Promise<{
-    status: GitStatus;
-    raw: string;
-    gitDir?: string;
-    indexPath?: string;
-  }> {
+  private async locate(): Promise<string | GitStatus> {
     try {
       await this.executable();
     } catch {
-      return {
-        status: this.empty(
-          "unavailable",
-          "Git недоступен. Установите Git или задайте MIRACLE_GIT_BINARY",
-        ),
-        raw: "",
-      };
+      return this.empty(
+        "unavailable",
+        "Git недоступен. Установите Git или задайте MIRACLE_GIT_BINARY",
+      );
     }
-    let root: string;
     try {
-      root = canonical(
+      return canonical(
         (await this.run(["rev-parse", "--show-toplevel"])).trim(),
       );
     } catch (error) {
@@ -257,46 +266,87 @@ export class ProjectGit {
           String((error as { gitStderr?: string }).gitStderr),
         )
       )
-        return {
-          status: this.empty(
-            "not_repository",
-            "В папке проекта нет репозитория Git",
-          ),
-          raw: "",
-        };
+        return this.empty(
+          "not_repository",
+          "В папке проекта нет репозитория Git",
+        );
       throw error;
     }
+  }
+
+  /** No index digest, branch enumeration, worktree list or per-file stats.
+   * Never issue a revision token here. Writes must use the full snapshot. */
+  async summary(): Promise<GitSummary> {
+    const root = await this.locate();
+    if (typeof root !== "string")
+      return { state: root.state, message: root.message, branch: null, head: null, fileCount: 0, grouped: false };
+    const raw = await this.run([
+      "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z", "--untracked-files=normal",
+    ], root);
+    const dataDir = canonical(this.context.dataDir);
+    let branch: string | null = null, head: string | null = null;
+    let fileCount = 0, grouped = false;
+    const records = raw.split("\0");
+    for (let i = 0; i < records.length; i++) {
+      const record = records[i];
+      if (record.startsWith("# branch.oid ")) {
+        const oid = record.slice("# branch.oid ".length);
+        head = oid === "(initial)" ? null : oid;
+      } else if (record.startsWith("# branch.head ")) {
+        const name = record.slice("# branch.head ".length);
+        branch = name === "(detached)" ? null : name;
+      } else if (record && !record.startsWith("#")) {
+        // Porcelain v2 has a fixed number of fields before the raw path.
+        // Keep spaces and newlines in filenames. Renames have a second path.
+        const path = record.replace(/^(?:1 (?:\S+ ){7}|2 (?:\S+ ){8}|u (?:\S+ ){9}|\? )/, "");
+        const original = record.startsWith("2 ") ? records[++i] : undefined;
+        if (this.internalPath(root, path, dataDir) ||
+            (original && this.internalPath(root, original, dataDir))) continue;
+        fileCount++;
+        if (path.endsWith("/")) grouped = true;
+      }
+    }
+    return { state: "ready", root, branch, head, fileCount, grouped };
+  }
+
+  private async snapshot(): Promise<{
+    status: GitStatus;
+    raw: string;
+    gitDir?: string;
+    indexPath?: string;
+  }> {
+    const root = await this.locate();
+    if (typeof root !== "string") return { status: root, raw: "" };
     const [
       raw,
       branchRaw,
       headRaw,
-      worktreeRaw,
       branchList,
       gitDirRaw,
-      commonRaw,
       indexRaw,
     ] = await Promise.all([
       this.run(
         ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
         root,
       ),
-      this.run(["symbolic-ref", "--quiet", "--short", "HEAD"], root, {
+      this.run(["symbolic-ref", "--quiet", "HEAD"], root, {
         allowExit: [1],
       }),
       this.run(["rev-parse", "--verify", "HEAD"], root, { allowExit: [128] }),
-      this.run(["worktree", "list", "--porcelain", "-z"], root),
       this.run(
-        ["for-each-ref", "--format=%(refname:short)", "refs/heads/"],
+        [
+          "for-each-ref",
+          "--format=%(refname:lstrip=2)%00%(if)%(worktreepath)%(then)1%(else)0%(end)",
+          "refs/heads/",
+        ],
         root,
       ),
       this.run(["rev-parse", "--absolute-git-dir"], root),
-      this.run(["rev-parse", "--git-common-dir"], root),
       this.run(["rev-parse", "--git-path", "index"], root),
     ]);
-    const branch = branchRaw.trim() || null,
+    const branch = branchRaw.trim().replace(/^refs\/heads\//, "") || null,
       head = headRaw.trim() || null;
     const gitDir = canonical(gitDirRaw.trim()),
-      commonDir = canonical(resolve(root, commonRaw.trim())),
       indexPath = resolve(root, indexRaw.trim());
     const allFiles = this.parseFiles(raw).filter(
       (file) =>
@@ -313,39 +363,20 @@ export class ProjectGit {
         this.safePath(root, f.path) &&
         (!f.originalPath || this.safePath(root, f.originalPath)),
     );
-    const worktrees: GitStatus["worktrees"] = [];
-    let worktree: GitStatus["worktrees"][number] | undefined;
-    for (const entry of worktreeRaw.split("\0")) {
-      if (entry.startsWith("worktree ")) {
-        worktree = {
-          path: entry.slice(9),
-          head: null,
-          branch: null,
-          current: canonical(entry.slice(9)) === root,
-        };
-        worktrees.push(worktree);
-      } else if (worktree && entry.startsWith("HEAD "))
-        worktree.head = /^0+$/.test(entry.slice(5)) ? null : entry.slice(5);
-      else if (worktree && entry.startsWith("branch refs/heads/"))
-        worktree.branch = entry.slice(18);
-      else if (worktree && entry.startsWith("locked")) worktree.locked = true;
-      else if (worktree && entry.startsWith("prunable"))
-        worktree.prunable = true;
-    }
     const branches = branchList
       .trim()
       .split("\n")
       .filter(Boolean)
-      .map((name) => {
-        const occupied = worktrees.find((w) => w.branch === name && !w.current);
+      .map((line) => {
+        const [name, occupied] = line.split("\0");
         return {
           name,
           current: name === branch,
-          ...(occupied ? { worktreePath: occupied.path } : {}),
+          ...(name !== branch && occupied === "1" ? { occupied: true } : {}),
         };
       });
     const digest = createHash("sha256").update(
-      JSON.stringify([root, branch, head, allFiles, worktreeRaw, branchList]),
+      JSON.stringify([root, branch, head, allFiles, branchList]),
     );
     if (existsSync(indexPath)) {
       if (statSync(indexPath).size > 64 * 1024 * 1024)
@@ -377,8 +408,6 @@ export class ProjectGit {
       head,
       detached: !branch && !!head,
       unborn: !head,
-      isWorktree: gitDir !== commonDir,
-      worktrees,
       branches,
       files,
       counts: {
@@ -420,6 +449,8 @@ export class ProjectGit {
         "GIT_INVALID_PATH",
       );
     const args = [
+      "-c",
+      "core.quotePath=false",
       "diff",
       "--no-ext-diff",
       "--no-textconv",
@@ -475,10 +506,7 @@ export class ProjectGit {
     revision: string,
     fn: (snapshot: Awaited<ReturnType<ProjectGit["snapshot"]>>) => Promise<T>,
   ): Promise<T> {
-    assertProjectGitIdle(this.context);
-    const project = key(this.context);
-    busy.add(project);
-    try {
+    return withProjectGitLock(this.context, async () => {
       this.options.assertCanMutate?.();
       const snapshot = await this.snapshot();
       if (!snapshot.status.canMutate)
@@ -519,9 +547,7 @@ export class ProjectGit {
         );
       this.options.assertCanMutate?.();
       return await fn(snapshot);
-    } finally {
-      busy.delete(project);
-    }
+    });
   }
 
   private async requireTerminalForHooks(
@@ -603,10 +629,10 @@ export class ProjectGit {
         throw problem(409, "Ветка уже существует", "GIT_BRANCH_EXISTS");
       if (!create && !branch)
         throw problem(400, "Локальная ветка не найдена", "GIT_INVALID_BRANCH");
-      if (branch?.worktreePath)
+      if (branch?.occupied)
         throw problem(
           409,
-          "Ветка открыта в другом worktree",
+          "Ветка уже открыта в другой папке",
           "GIT_BRANCH_IN_USE",
         );
       if (!status.head)

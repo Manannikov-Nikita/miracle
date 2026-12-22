@@ -24,6 +24,7 @@ import {
   supportsChartStacking,
 } from "../../shared/chart-appearance";
 import { getResultRows } from "../api";
+import { AnalysisSettings } from "./LinkedChartSettings";
 import { Select } from "../components/Select";
 import { ErrorBox } from "../components/UI";
 import { chartDuplicateWarning, isNumericColumn } from "./model";
@@ -32,6 +33,7 @@ import ChartAxisControls, { ChartTickControls } from "./ChartAxisControls";
 import { KpiFields, MetricRows } from "./ChartInspectorFields";
 import "./chart-inspector.css";
 import BoardChartPlot from "./BoardChartPlot";
+import ChartDataWarning from "./ChartDataWarning";
 import ChartLoadFrame from "./ChartLoadFrame";
 import TableView from "./TableView";
 import {
@@ -51,7 +53,7 @@ import {
   chartBindingError,
   missingChartFields,
   normalizeChartSpec,
-  tableChartSeries,
+  snapshotChartSeries,
 } from "./chartTableModel";
 import { useChartTableData } from "./useChartTableData";
 import { createTableSpec, snapshotTableSpec } from "./tableModel";
@@ -88,7 +90,7 @@ export function Chart({
   waitingForMetadata: boolean;
   visualTable?: VisualTableSpec;
 }) {
-  const { data, error, preparationError, retry } = useChartTableData(
+  const { data, error, preparationError, retry, message } = useChartTableData(
     result,
     table,
     visibleColumns,
@@ -98,6 +100,7 @@ export function Chart({
       ? "table"
       : "chart",
     visualTable,
+    savedSpec,
   );
   const prepared = useMemo(() => {
     if (waitingForMetadata || !data?.rows.length || !data.columns.length)
@@ -112,7 +115,7 @@ export function Chart({
       const spec = savedSpec ?? normalizeChartSpec(data.columns);
       if (!spec.countRows && spec.kind !== "histogram" && !spec.y.length)
         return { emptyMetrics: true };
-      const series = tableChartSeries(data, spec);
+      const series = snapshotChartSeries(data, spec);
       const columnName = (id: string) =>
         data.columns.find((c) => c.id === id)?.name ?? id;
       const metrics = spec.countRows
@@ -159,7 +162,7 @@ export function Chart({
 
   const waitingForRows = waitingForMetadata || !data;
   const failure =
-    !waitingForMetadata && (error || preparationError || prepared?.error);
+    !waitingForMetadata && (error || preparationError || message || prepared?.error);
   const lastPlot = useRef<
     | {
         plot: ComponentProps<typeof BoardChartPlot> & { warning?: string };
@@ -234,11 +237,7 @@ export function Chart({
     >
       {plot ? (
         <>
-          {plot.warning && (
-            <div className="chart-data-warning" role="status">
-              {plot.warning}
-            </div>
-          )}
+          <ChartDataWarning message={plot.warning} />
           <BoardChartPlot {...plot} loading={waitingForRows} />
         </>
       ) : !waitingForRows ? (
@@ -247,7 +246,7 @@ export function Chart({
             ? "Для графика нужен хотя бы один видимый столбец."
             : prepared?.emptyMetrics
               ? "Добавьте метрику в разделе «Данные»."
-              : table?.filters?.length || visualTable?.filters?.length
+              : table?.filters?.length || visualTable?.filters?.length || savedSpec?.analysis?.filter
                 ? "Нет строк, подходящих под фильтры."
                 : "В результате нет строк."}
         </div>
@@ -256,6 +255,7 @@ export function Chart({
   );
 }
 type ChartSettingsProps = {
+  linked?: boolean;
   presentationBackground?: string;
   gradientEnd?: string;
   result?: ResultSet;
@@ -269,7 +269,7 @@ type ChartSettingsProps = {
   disabled?: boolean;
 };
 export function ChartSettings(props: ChartSettingsProps) {
-  const { data, error, preparationError, retry } = useChartTableData(
+  const { data, error, preparationError, retry, message } = useChartTableData(
     props.result ?? null,
     props.table,
     props.visibleColumns,
@@ -279,6 +279,7 @@ export function ChartSettings(props: ChartSettingsProps) {
       ? "table"
       : "metadata",
     props.visualTable,
+    props.inferBindings ? undefined : props.spec,
   );
   const transformed =
     !!props.visualTable ||
@@ -301,17 +302,17 @@ export function ChartSettings(props: ChartSettingsProps) {
   );
   const bindingError = chartBindingError(available, spec, sourceColumns);
   const missing = missingChartFields(available, spec);
-  const series = useMemo(() => {
+  const prepareSeries = useCallback(() => {
     if (!data) return spec.kind === "histogram" ? [] : undefined;
     if (!transformed && spec.kind !== "histogram" && !spec.countRows)
       return undefined;
     try {
-      return tableChartSeries(data, spec);
+      return snapshotChartSeries(data, spec);
     } catch {
       return [];
     } // Invalid axes remain editable below.
   }, [data, transformed, spec]);
-  if (error || preparationError)
+  if ((error || preparationError) && !spec.analysis)
     return (
       <>
         {props.spec.kind === "histogram" && (
@@ -338,7 +339,7 @@ export function ChartSettings(props: ChartSettingsProps) {
     );
   // Raw column metadata is sufficient to edit histogram bindings while its
   // immutable full snapshot is still being read for grouped colors.
-  if (!data && (transformed || spec.kind !== "histogram"))
+  if (!data && !spec.analysis && (transformed || spec.kind !== "histogram"))
     return <p role="status">Загрузка столбцов таблицы…</p>;
   const layout = props.visualTable
     ? visualTableLayout(
@@ -402,15 +403,18 @@ export function ChartSettings(props: ChartSettingsProps) {
             )}
         </div>
       )}
+      {(spec.analysis || props.linked) && <AnalysisSettings columns={available} spec={spec}
+        disabled={props.disabled} onChange={props.onChange} message={message ?? error?.message ?? preparationError} />}
       <ChartSettingsFields
         {...props}
+        onChange={next => props.onChange(props.linked && !next.analysis ? {...next, analysis:spec.analysis ?? {}} : next)}
         result={{
           id: props.result?.id,
           columns: data?.columns ?? sourceColumns,
         }}
         spec={spec}
         preparingSeries={!data}
-        preparedSeries={series}
+        prepareSeries={prepareSeries}
         table={layout}
       />
     </>
@@ -484,7 +488,17 @@ function ChartDataHint({ histogram }: { histogram: boolean }) {
   );
 }
 
+function ChartSection({ active, mounted = true, children }: {
+  active: boolean;
+  mounted?: boolean;
+  children: ReactNode;
+}) {
+  if (!mounted && !active) return null;
+  return <div className="chart-section" hidden={!active}>{children}</div>;
+}
+
 function ChartSettingsFields({
+  linked,
   presentationBackground,
   gradientEnd,
   result,
@@ -493,14 +507,22 @@ function ChartSettingsFields({
   table,
   onTableChange,
   disabled = false,
-  preparedSeries,
+  prepareSeries,
   preparingSeries,
 }: Omit<ChartSettingsProps, "result"> & {
   result: { id?: string; columns: ResultSet["columns"] };
   preparingSeries: boolean;
-  preparedSeries?: ReturnType<typeof tableChartSeries>;
+  prepareSeries: () => ReturnType<typeof snapshotChartSeries> | undefined;
 }) {
+  // Creating a linked chart opens the inspector during the camera move.
+  // Mount its hidden controls on first visit, retaining edits on tab switches.
   const [section, setSection] = useState("Данные");
+  const [visited, setVisited] = useState(() => new Set<string>());
+  const mountColors = !linked || visited.has("Оформление") || section === "Оформление";
+  const preparedSeries = useMemo(
+    () => (mountColors ? prepareSeries() : undefined),
+    [mountColors, prepareSeries],
+  );
   const set = (patch: Partial<ChartSpec>) => onChange({ ...spec, ...patch });
   const horizontal = spec.kind === "bar" && spec.orientation === "horizontal";
   const sparkline = spec.kind === "sparkline";
@@ -717,13 +739,17 @@ function ChartSettingsFields({
             aria-label={item}
             key={item}
             aria-pressed={section === item}
-            onClick={() => setSection(item)}
+            onClick={() => {
+              setSection(item);
+              if (linked && !visited.has(item))
+                setVisited((previous) => new Set(previous).add(item));
+            }}
           >
             {item}
           </button>
         ))}
       </div>
-      <div className="chart-section" hidden={section !== "Данные"}>
+      <ChartSection active={section === "Данные"}>
         <div className="board-inspector-sections">
           <ChartAxisSection
             axis="X"
@@ -797,8 +823,8 @@ function ChartSettingsFields({
         {sparkline && (
           <KpiFields spec={spec} onChange={set} disabled={disabled} />
         )}
-      </div>
-      <div className="chart-section" hidden={section !== "Оси"}>
+      </ChartSection>
+      <ChartSection active={section === "Оси"} mounted={!linked || visited.has("Оси")}>
         <div className="board-inspector-sections">
           {!sparkline && (
             <ChartAxisSection
@@ -863,8 +889,8 @@ function ChartSettingsFields({
               );
             })}
         </div>
-      </div>
-      <div className="chart-section" hidden={section !== "Оформление"}>
+      </ChartSection>
+      <ChartSection active={section === "Оформление"} mounted={mountColors}>
         <ChartColors
           key={result.id}
           surface={{
@@ -890,17 +916,41 @@ function ChartSettingsFields({
               {hasSeriesLegend ? "Легенда" : "Цветовая шкала"}
             </label>
             {hasSeriesLegend && spec.legend && (
-              <LegendPositionPicker
-                position={spec.legendPosition}
-                align={spec.legendAlign}
-                disabled={disabled}
-                onChange={set}
-              />
+              <>
+                <LegendPositionPicker
+                  position={spec.legendPosition}
+                  align={spec.legendAlign}
+                  disabled={disabled}
+                  onChange={set}
+                />
+                <label title="При увеличении карточки сначала показать длинные подписи сбоку или дополнительные строки легенды сверху и снизу">
+                  <input
+                    type="checkbox"
+                    disabled={disabled}
+                    checked={spec.legendPriority !== false}
+                    onChange={(e) => set({ legendPriority: e.target.checked })}
+                  />
+                  Сначала раскрывать легенду
+                </label>
+              </>
             )}
           </div>
         )}
         <div className="board-chart-appearance">
           <div className="board-chart-appearance-fields">
+            {horizontal && spec.showYAxis !== false && (
+              <label title="При увеличении ширины карточки сначала показать длинные названия категорий на оси Y">
+                <input
+                  type="checkbox"
+                  disabled={disabled}
+                  checked={spec.categoryLabelPriority !== false}
+                  onChange={(e) =>
+                    set({ categoryLabelPriority: e.target.checked })
+                  }
+                />
+                Сначала раскрывать подписи категорий
+              </label>
+            )}
             <div className="board-chart-visibility">
               {!sparkline && !heatmap && (
                 <label>
@@ -962,7 +1012,7 @@ function ChartSettingsFields({
             )}
           </div>
         </div>
-      </div>
+      </ChartSection>
     </fieldset>
   );
 }
@@ -1006,7 +1056,7 @@ export default function ResultView({
   onVisualTableChange?: (table: VisualTableSpec) => void;
 }) {
   const [result, setResult] = useState<ResultSet | null>(null);
-  const [rows, setRows] = useState<Cell[][]>([]);
+  const [rows, setRows] = useState<Cell[][]>();
   const [failure, setFailure] = useState<{ id: string; error: Error }>();
   const error = failure?.id === id ? failure.error : undefined;
   const [retry, setRetry] = useState(0);
@@ -1052,13 +1102,18 @@ export default function ResultView({
     useGridInPresentation,
   ]);
   useEffect(() => setShowCustomTable(false), [id, view, boardId, nodeId]);
+  const needsPage = view === "table" || showCustomTable;
   useEffect(() => {
     let live = true;
     setFailure(undefined);
-    getResultRows(id, 0, 200)
+    if (result?.id === id && !needsPage) {
+      setRows(undefined);
+      return;
+    }
+    getResultRows(id,0,needsPage ? 200 : 0)
       .then((page) => {
         if (!live) return;
-        setRows(page.rows);
+        setRows(needsPage ? page.rows : undefined);
         setResult(page.result);
         onMetadata?.(page.result);
       })
@@ -1072,7 +1127,7 @@ export default function ResultView({
     return () => {
       live = false;
     };
-  }, [id, retry]);
+  }, [id, retry, needsPage]);
   if (view === "custom" && !showCustomTable) {
     if (!customChart || !boardId || !nodeId)
       return (
@@ -1124,7 +1179,7 @@ export default function ResultView({
       presentationBackground={presentationBackground}
       gradientEnd={gradientEnd}
     />
-  ) : !result || result.id !== id ? (
+  ) : !result || result.id !== id || !rows ? (
     <div className="board-loading" role="status">
       Загрузка снимка…
     </div>

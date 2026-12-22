@@ -1,13 +1,13 @@
 import { clickhouse, duckdb, sql as jdbc, trino } from "sql-formatter";
-import type { Engine } from "../shared/types";
-import { hasClickhouseCombinator } from "./clickhouse-combinators";
-import type { SqlContextToken as Token } from "./sql-completion-context";
+import type { Engine } from "../types.js";
+import { hasClickhouseCombinator } from "../clickhouse-combinators.js";
+import type { SqlContextToken as Token } from "../sql-completion-context.js";
 import {
   AUTO_SQL_RULER_COLUMN,
   type SqlFormatPreferences,
-} from "./sql-format-preferences";
-import { tokenizeFormatSql } from "./sql-format-tokens";
-import { displayWidth, indentation } from "./sql-format-width";
+} from "./preferences.js";
+import { tokenizeFormatSql } from "./tokens.js";
+import { displayWidth, indentation } from "./width.js";
 
 type Parentheses = { start: number; commas: number[] };
 type Branches = {

@@ -12,12 +12,16 @@ import {
   realpath,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { resolve, join, dirname } from "node:path";
+import { resolve, join, dirname, basename } from "node:path";
 import { createServer as createHttpsServer } from "node:https";
 import { createNativeFetch } from "./helpers/native-fetch.mjs";
-const archive = resolve(process.argv[2] || "");
-if (!process.argv[2])
-  throw Error("Usage: node tests/local-install-smoke.mjs archive.tar.gz");
+const [input, mode, ...extra] = process.argv.slice(2);
+if (!input || (mode !== undefined && mode !== "--public") || extra.length)
+  throw Error("Usage: node tests/local-install-smoke.mjs archive.tar.gz [--public]");
+const archive = resolve(input);
+const expectedVersion = /^miracle-(\d+\.\d+\.\d+(?:-beta\.[1-9]\d*)?)-/.exec(basename(archive))?.[1];
+assert(expectedVersion, "Expected a versioned Miracle archive");
+const beta = expectedVersion.includes("-beta.");
 const root = await realpath(
   await mkdtemp(join(tmpdir(), "miracle native Проверка ")),
 );
@@ -30,6 +34,8 @@ const install = join(root, "installed code"),
 const env = {
   ...process.env,
   SHELL: "/bin/sh",
+  HOME: root,
+  MIRACLE_MODIFY_PATH: "no",
   MIRACLE_INSTALL_ROOT: install,
   MIRACLE_BIN_DIR: bin,
   MIRACLE_ARCHIVE: archive,
@@ -41,6 +47,8 @@ delete env.PORT;
 delete env.MIRACLE_RUNTIME_PORT;
 delete env.MIRACLE_PROJECT_ROOT;
 delete env.MIRACLE_INSTANCE_ID;
+delete env.MIRACLE_CHECKSUM_FILE;
+delete env.NODE_OPTIONS;
 const safePath = "/usr/bin:/bin";
 async function command(
   executable,
@@ -63,8 +71,11 @@ async function command(
     });
   });
 }
-async function installArchive() {
-  return await command("sh", [join(dirname(archive), "install.sh")]);
+async function installArchive(online = false) {
+  const installer = join(dirname(archive), "install.sh");
+  const customEnv = { ...env };
+  if (online) delete customEnv.MIRACLE_ARCHIVE;
+  return await command("sh", [installer, ...(beta ? ["--beta"] : [])], { customEnv });
 }
 let node, cli, trinoServer;
 const transport = createNativeFetch();
@@ -87,10 +98,19 @@ const listed = ({ id, projectRoot, dataDir, url, port }) => ({
 });
 
 try {
-  await installArchive();
+  if (beta) {
+    const refused = await command("sh", [join(dirname(archive), "install.sh")], { allowFailure: true });
+    assert.notEqual(refused.code, 0);
+    assert.match(refused.stderr, /requires exactly one --beta/);
+    await assert.rejects(readFile(join(install, "current-version")), { code: "ENOENT" });
+  }
+  // Only the clean installation needs a public download. Reinstalls below
+  // exercise the same versioned archive without downloading it repeatedly.
+  await installArchive(mode === "--public");
   const version = (
     await readFile(join(install, "current-version"), "utf8")
   ).trim();
+  assert.equal(version, expectedVersion);
   const code = join(install, "versions", version);
   // This upstream fixture is empty; reading it still proves the Unicode path survived.
   await readFile(

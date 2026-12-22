@@ -190,8 +190,8 @@ export class ProjectDocuments {
       .rows[0]?.path;
   }
 
-  private rows(): Binding[] {
-    return this.db.query("SELECT * FROM project_documents").rows as Binding[];
+  private paths(): Pick<Binding, "id" | "kind" | "path" | "pending">[] {
+    return this.db.query("SELECT id,kind,path,pending FROM project_documents").rows;
   }
   private binding(id: string): Binding | undefined {
     return this.db.query("SELECT * FROM project_documents WHERE id=?1", [id])
@@ -237,7 +237,7 @@ export class ProjectDocuments {
         "INSERT INTO project_documents(id,kind,title,path,checksum) VALUES(?1,?2,?3,?4,?5)",
         [id, kind, name, path, source.checksum],
       );
-      this.operations.createBoard({ kind, document, name }, id);
+      this.store.work.importDocument(() => this.operations.createBoard({ kind, document, name }, id));
       this.rememberSource(id, source.text);
       this.db.query(
         "UPDATE project_documents SET pending=0,previous_path=NULL WHERE id=?1",
@@ -437,8 +437,18 @@ export class ProjectDocuments {
   // from the same SQLite revision and never replace unrelated destination contents.
   stage(id: string) {
     assertProjectGitIdle(this.context);
-    const old = this.binding(id),
-      doc = this.content(id);
+    // The durable intent needs a destination, not a second serialized copy
+    // of the board. Render the final revision only once, after commit.
+    const old: Omit<Binding, "raw_text" | "source_hash"> | undefined = this.db.query(
+      "SELECT id,kind,title,path,previous_path,checksum,pending FROM project_documents WHERE id=?1",
+      [id],
+    ).rows[0];
+    const doc: Pick<Content, "name" | "kind"> | undefined = this.db.query(
+      `SELECT name,'query' AS kind FROM queries WHERE id=?1
+       UNION ALL SELECT name,COALESCE(?2,json_extract(document,'$.kind'),'board')
+       FROM boards WHERE id=?1 LIMIT 1`,
+      [id, old?.kind],
+    ).rows[0];
     if (!old && !doc) return;
     const transaction = this.db.transactionId;
     if (transaction) {
@@ -460,8 +470,7 @@ export class ProjectDocuments {
             old?.path,
           )
         : old!.path;
-    if (old) this.store.work.check([{ kind: "file", id: old.path }]);
-    this.store.work.check([{ kind: "file", id: path }]);
+    this.store.work.stageDocument(id, old && old.path !== path ? [old.path, path] : [path]);
     this.db.query(
       `INSERT INTO project_documents(id,kind,title,path,previous_path,checksum,pending)
       VALUES(?1,?2,?3,?4,?5,?6,1) ON CONFLICT(id) DO UPDATE SET title=excluded.title,
@@ -478,7 +487,7 @@ export class ProjectDocuments {
     this.retry(id);
   }
 
-  private checkCurrent(row: Binding) {
+  private checkCurrent(row: Pick<Binding, "checksum" | "path">) {
     if (row.checksum && this.read(row.path)?.checksum !== row.checksum)
       throw changed(row.path);
   }
@@ -505,6 +514,7 @@ export class ProjectDocuments {
       } finally {
         closeSync(fd);
       }
+      this.store.work.beforeWrite(row.path, current?.checksum ?? null);
       if (current) {
         if (this.read(row.path)?.checksum !== current.checksum)
           throw changed(row.path);
@@ -521,6 +531,7 @@ export class ProjectDocuments {
     } finally {
       if (lstatSync(tmp, { throwIfNoEntry: false })) unlinkSync(tmp);
     }
+    this.store.work.written(row.path, checksum);
   }
 
   private hasRestoreFiles() {
@@ -600,7 +611,8 @@ export class ProjectDocuments {
           process.platform === "darwin" ? path.normalize("NFD") : path;
         return foldedDirectories.get(dir) ? spelling.toLowerCase() : spelling;
       };
-      for (const row of this.rows()) {
+      for (const { id } of this.paths()) {
+        const row = this.binding(id)!;
         const doc = this.content(row.id);
         // Never carry a deletion or a rename's old path into a different project.
         if (!doc) {
@@ -645,8 +657,13 @@ export class ProjectDocuments {
 
   private flushRow(row: Binding) {
     const doc = this.content(row.id);
-    const projected = doc && this.projected(row, doc);
-    const checksum = projected === undefined ? undefined : hash(projected);
+    const sourceHash = doc && hash(doc.content);
+    const projected = doc && row.raw_text !== null && row.source_hash === sourceHash
+      ? row.raw_text
+      : doc?.content;
+    const checksum = projected !== undefined && projected !== doc?.content
+      ? hash(projected)
+      : sourceHash;
     if (doc) {
       const directory = parent(row.path);
       if (directory) this.directory(directory);
@@ -655,13 +672,15 @@ export class ProjectDocuments {
       const text =
         (row.pending === 2 ? this.restoreText(row.id) : undefined) ??
         projected!;
-      this.write(row, text, hash(text));
+      this.write(row, text, text === projected ? checksum! : hash(text));
     }
     if (row.previous_path && (!doc || row.previous_path !== row.path)) {
       const prior = this.read(row.previous_path);
       if (prior) {
         if (prior.checksum !== row.checksum) throw changed(row.previous_path);
+        this.store.work.beforeWrite(row.previous_path, prior.checksum);
         unlinkSync(explorerPath(this.context, row.previous_path));
+        this.store.work.written(row.previous_path, null);
       }
     }
     this.store.atomic(() => {
@@ -672,7 +691,7 @@ export class ProjectDocuments {
             row.id,
             checksum,
             projected === doc.content ? null : projected,
-            projected === doc.content ? null : hash(doc.content),
+            projected === doc.content ? null : sourceHash,
           ],
         );
       else this.db.query("DELETE FROM project_documents WHERE id=?1", [row.id]);
@@ -701,9 +720,9 @@ export class ProjectDocuments {
     this.chooseDefaultFolders();
     // Migrate only unbound documents. This is safe to repeat after an upgrade,
     // a workspace restore, or interruption between a database commit and rename.
-    for (const row of this.rows().filter((r) => r.pending)) {
+    for (const { id } of this.db.query("SELECT id FROM project_documents WHERE pending<>0").rows) {
       try {
-        this.flushRow(row);
+        this.flushRow(this.binding(id)!);
       } catch (error) {
         // A user may have changed a pending destination while Miracle was
         // stopped. Leave both versions for an explicit resolution on open.
@@ -715,18 +734,28 @@ export class ProjectDocuments {
       .query(`SELECT id FROM queries WHERE id NOT IN (SELECT id FROM project_documents)
       UNION ALL SELECT id FROM boards WHERE id NOT IN (SELECT id FROM project_documents)`).rows;
     for (const { id } of legacy) this.store.atomic(() => this.stage(id));
-    for (const row of this.rows()) {
+    // Older versions recorded removals awaiting binding cleanup. Do not
+    // recreate those files after an upgrade.
+    const removals = new Set(this.db.query(
+      `SELECT d.id FROM app_settings s JOIN project_documents d
+        ON s.key='task-removal:'||d.id AND s.value=json_array(d.path,d.checksum)
+        WHERE d.pending=0`,
+    ).rows.map(row=>row.id));
+    for (const row of this.paths()) {
       if (
         !row.pending &&
         !lstatSync(join(this.context.projectRoot, row.path), {
           throwIfNoEntry: false,
         })
       ) {
+        if (removals.has(row.id)) continue;
         this.db.query(
           "UPDATE project_documents SET pending=1,previous_path=NULL WHERE id=?1",
           [row.id],
         );
-        this.flushRow({ ...row, pending: 1, previous_path: null });
+        this.flushRow(this.binding(row.id)!);
+      } else if (removals.has(row.id)) {
+        this.db.query("DELETE FROM app_settings WHERE key=?1", ["task-removal:" + row.id]);
       }
     }
   }
@@ -737,7 +766,7 @@ export class ProjectDocuments {
     if (!row) return;
     if (row.pending) {
       if (!this.db.sqlite.isTransaction) {
-        this.flushRow(row);
+        this.store.work.importDocument(() => this.flushRow(row));
         return this.refresh(id);
       } else if (!this.staged.get(this.db.transactionId!)?.has(id))
         throw changed(row.path);
@@ -757,7 +786,9 @@ export class ProjectDocuments {
           row.id,
           checksum,
         ]);
-        this.operations.editProjectDocument(row.id, row.kind, { text });
+        this.store.work.importDocument(() =>
+          this.operations.editProjectDocument(row.id, row.kind, { text }),
+        );
         this.rememberSource(row.id, text);
         // Merely opening a file must preserve its formatting and extension fields.
         this.db.query(
@@ -787,7 +818,7 @@ export class ProjectDocuments {
   move(from: string, to: string) {
     from = projectWorkPath(this.context, from, true);
     to = posix.join(this.canonicalDirectory(parent(to)), basename(to));
-    for (const row of this.rows().filter((r) => contains(from, r.path))) {
+    for (const row of this.paths().filter((r) => contains(from, r.path))) {
       this.refresh(row.id);
       const path = to + row.path.slice(from.length);
       const suffix = suffixes[row.kind];
@@ -835,7 +866,7 @@ export class ProjectDocuments {
 
   remove(path: string) {
     path = projectWorkPath(this.context, path, true);
-    for (const row of this.rows().filter((r) => contains(path, r.path))) {
+    for (const row of this.paths().filter((r) => contains(path, r.path))) {
       this.refresh(row.id);
       if (row.kind === "query")
         this.operations.deleteQuery(row.id, {

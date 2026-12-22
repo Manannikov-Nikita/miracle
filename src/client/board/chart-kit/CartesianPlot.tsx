@@ -27,19 +27,15 @@ import { useChartPaint } from "./mark-paint";
 import { SkeletonMarks } from "../ChartSkeleton";
 
 const noSamples: Sample[] = [];
+const fallbackSize = { width: 460, height: 240 };
 
 export default function CartesianPlot(props: ChartPlotProps) {
-  const { spec, label, columns, loading } = props;
-  const [size, setSize] = useState({ width: 460, height: 240 });
-  const [focus, setFocus] = useState<PlotFocus | null>(null);
-  const [keyboard, setKeyboard] = useState(false);
   const host = useRef<HTMLDivElement>(null);
-  const clip = useId();
-  const tooltipId = useId();
-  const paint = useChartPaint(
-    props.series,
-    props.colors,
-    props.presentationBackground,
+  const [keyboard, setKeyboard] = useState(false);
+  // Static rendering has no layout effect. In a browser wait for the real
+  // dimensions to avoid computing large series twice on the first frame.
+  const [size, setSize] = useState<typeof fallbackSize | null>(
+    typeof document === "undefined" ? fallbackSize : null,
   );
   useLayoutEffect(() => {
     const el = host.current;
@@ -47,13 +43,16 @@ export default function CartesianPlot(props: ChartPlotProps) {
     const measure = (width: number, height: number) => {
       if (width && height)
         setSize((prev) =>
-          prev.width === width && prev.height === height
+          prev?.width === width && prev.height === height
             ? prev
             : { width, height },
         );
     };
-    // Start the bar entrance at the measured board size on the first paint.
-    measure(el.clientWidth, el.clientHeight);
+    // Hidden canvases without layout keep the fallback until ResizeObserver runs.
+    measure(
+      el.clientWidth || fallbackSize.width,
+      el.clientHeight || fallbackSize.height,
+    );
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(([entry]) => {
       if (entry)
@@ -65,6 +64,47 @@ export default function CartesianPlot(props: ChartPlotProps) {
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
+  return (
+    <div
+      className="bk-cartesian"
+      ref={host}
+      data-horizontal={
+        props.spec.kind === "bar" && props.spec.orientation === "horizontal"
+      }
+      data-keyboard={keyboard || undefined}
+    >
+      {size && (
+        <CartesianContent
+          props={props}
+          size={size}
+          keyboard={keyboard}
+          setKeyboard={setKeyboard}
+        />
+      )}
+    </div>
+  );
+}
+
+function CartesianContent({
+  props,
+  size,
+  keyboard,
+  setKeyboard,
+}: {
+  props: ChartPlotProps;
+  size: { width: number; height: number };
+  keyboard: boolean;
+  setKeyboard: (value: boolean) => void;
+}) {
+  const { spec, label, columns, loading } = props;
+  const [focus, setFocus] = useState<PlotFocus | null>(null);
+  const clip = useId();
+  const tooltipId = useId();
+  const paint = useChartPaint(
+    props.series,
+    props.colors,
+    props.presentationBackground,
+  );
   const g = useMemo(
     () => cartesianGeometry(props, size.width, size.height),
     [props.spec, props.series, props.colors, columns, size],
@@ -122,22 +162,31 @@ export default function CartesianPlot(props: ChartPlotProps) {
           y: Math.min(...highlighted.map((s) => s.y)),
         }
       : selected;
-  const tooltipRows = useMemo(
-    () =>
-      samples.map((sample) => ({
-        key: sample.key,
-        name: sample.mark.name,
-        color: sample.color,
-        value:
-          sample.point.tooltip ??
-          sample.point.display ??
-          (sample.point.value === null
-            ? "—"
-            : formatAxisNumber(sample.point.value, spec, sample.mark.side)),
-        active: sample === selected,
-      })),
-    [samples, selected, spec],
-  );
+  const tooltipRows = useMemo(() => {
+    const row = (sample: Sample) => ({
+      key: sample.key,
+      name: sample.mark.name,
+      color: sample.color,
+      value:
+        sample.point.tooltip ??
+        sample.point.display ??
+        (sample.point.value === null
+          ? "—"
+          : formatAxisNumber(sample.point.value, spec, sample.mark.side)),
+      active: sample === selected,
+    });
+    return {
+      length: samples.length,
+      visible(capacity: number) {
+        // A category can contain thousands of observations. Format only the
+        // rows that fit, always reserving a place for the focused observation.
+        const shown = samples.slice(0, capacity);
+        if (selected && !shown.includes(selected))
+          shown[shown.length - 1] = selected;
+        return shown.map(row);
+      },
+    };
+  }, [samples, selected, spec]);
   const { width, height } = size;
   const categoryTitle = columns.find((c) => c.id === spec.x)?.name;
   const metricTitle = (side: "left" | "right") =>
@@ -151,12 +200,7 @@ export default function CartesianPlot(props: ChartPlotProps) {
   const nameX = g.horizontal ? metricTitle("left") : categoryTitle;
   const nameY = g.horizontal ? categoryTitle : metricTitle("left");
   return (
-    <div
-      className="bk-cartesian"
-      ref={host}
-      data-horizontal={g.horizontal}
-      data-keyboard={keyboard || undefined}
-    >
+    <>
       <svg
         viewBox={`0 0 ${width} ${height}`}
         role="img"
@@ -401,6 +445,6 @@ export default function CartesianPlot(props: ChartPlotProps) {
           rows={tooltipRows}
         />
       )}
-    </div>
+    </>
   );
 }

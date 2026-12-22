@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Cell, ResultSet, TableSpec } from "../../shared/types";
+import type { Cell, ChartSpec, ResultSet, TableSpec } from "../../shared/types";
+import type { TableViewData } from "../../shared/tableTypes";
 import {
   visualTableCalculationKey,
   type VisualTableSpec,
@@ -7,6 +8,7 @@ import {
 import { chartTableData } from "./chartTableModel";
 import {
   acquireTableSnapshot,
+  acquireChartData,
   acquireVisualTableSnapshot,
 } from "./tableSnapshot";
 import {
@@ -21,26 +23,64 @@ export function useChartTableData(
   visibleColumns?: string[],
   mode: "chart" | "histogram" | "table" | "metadata" = "chart",
   visualTable?: VisualTableSpec,
+  spec?: ChartSpec,
 ) {
+  const query =
+    spec?.analysis &&
+    JSON.stringify({
+      kind: spec.kind,
+      x: spec.x,
+      y: spec.y,
+      series: spec.series,
+      countRows: spec.countRows,
+      analysis: spec.analysis,
+    });
+  const remote = useMemo(
+    () =>
+      query && (result || visualTable)
+        ? JSON.stringify({
+            resultSetId: visualTable
+              ? visualTable.sourceResultSetId
+              : result?.id,
+            visualTable: visualTable && {
+              ...visualTable,
+              columns: visualTable.columns.map(
+                ({ width, ...column }) => column,
+              ),
+            },
+            table,
+            visibleColumns,
+            query: JSON.parse(query),
+          })
+        : undefined,
+    [query, visualTable, result, table, visibleColumns],
+  );
   const transformed = table !== undefined || visibleColumns !== undefined;
-  const source = visualTable
-    ? "visual"
-    : transformed || mode === "histogram"
-      ? "table"
-      : mode;
+  const source = remote
+    ? "prepared"
+    : visualTable
+      ? "visual"
+      : transformed || mode === "histogram"
+        ? "table"
+        : mode;
   const needsRows = source !== "metadata";
   const visualKey = useMemo(
-    () => visualTable && visualTableCalculationKey(visualTable),
-    [visualTable],
+    () =>
+      !remote && visualTable
+        ? visualTableCalculationKey(visualTable)
+        : undefined,
+    [remote, visualTable],
   );
   const resultId = visualTable ? undefined : result?.id;
-  const sourceKey = visualKey ?? resultId;
+  const sourceKey = remote ?? visualKey ?? resultId;
   const currentGrid = useRef(visualTable);
   currentGrid.current = visualTable;
   const [snapshot, setSnapshot] = useState<{
     id: string;
     source: typeof source;
     rows: Cell[][];
+    prepared?: TableViewData;
+    message?: string;
   }>();
   const [failure, setFailure] = useState<{
     id: string;
@@ -51,20 +91,21 @@ export function useChartTableData(
   useEffect(() => {
     if (!needsRows || !sourceKey) return;
     const grid = currentGrid.current;
-    if (source === "visual" ? !grid : !resultId) return;
+    if (!remote && (source === "visual" ? !grid : !resultId)) return;
     let live = true;
     setSnapshot(undefined);
     setFailure(undefined);
-    const read =
-      source === "visual"
+    const read = remote
+      ? acquireChartData(remote)
+      : source === "visual"
         ? acquireVisualTableSnapshot(grid!)
         : acquireTableSnapshot(
             resultId!,
             source === "table" ? "table" : "chart",
           );
     read.promise
-      .then(({ rows }) => {
-        if (live) setSnapshot({ id: sourceKey, source, rows });
+      .then((response) => {
+        if (live) setSnapshot({ id: sourceKey, source, ...response });
       })
       .catch((cause: unknown) => {
         if (live)
@@ -78,7 +119,7 @@ export function useChartTableData(
       live = false;
       read.release();
     };
-  }, [resultId, sourceKey, source, needsRows, attempt]);
+  }, [resultId, sourceKey, source, needsRows, attempt, remote]);
   const prepared = useMemo(() => {
     if (
       (!result && !visualTable) ||
@@ -87,6 +128,8 @@ export function useChartTableData(
     )
       return null;
     try {
+      if (snapshot?.prepared && source === "prepared")
+        return { data: snapshot.prepared, message: snapshot.message };
       return {
         data: chartTableData(
           visualTable
@@ -102,6 +145,7 @@ export function useChartTableData(
               )
             : table,
           visibleColumns,
+          false,
         ),
       };
     } catch (cause) {
@@ -119,6 +163,7 @@ export function useChartTableData(
   ]);
   return {
     data: prepared?.data,
+    message: prepared?.message,
     error:
       failure && failure.id === sourceKey && failure.source === source
         ? failure.error

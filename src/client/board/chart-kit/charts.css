@@ -17,10 +17,10 @@
 .bk-chart[data-legend-position="bottom"] {
   flex-direction: column-reverse;
 }
-/* Scale the SVG layout and HTML overlays together so their coordinates agree
-   at every board zoom. */
+/* Scaling a growing card at the breakpoint would clip just-revealed labels
+   again. For other cards scale the SVG layout and HTML overlays together. */
 @container chart-content (min-width: 640px) and (min-height: 365px) {
-  .bk-chart:not([data-detail="thumbnail"]) {
+  .bk-chart:not([data-detail="thumbnail"], [data-fit-labels]) {
     zoom: 1.3;
   }
 }
@@ -47,6 +47,24 @@
   align-items: stretch;
   max-width: 35%;
   max-height: 100%;
+}
+/* Let the legend grow to its intrinsic size first. Reserve a usable plot
+   plus the 4px gap; on tiny cards keep the compact layout's proportions. */
+.bk-chart:is([data-legend-position="left"], [data-legend-position="right"])
+  .bk-legend[data-priority="legend"] {
+  max-width: max(35%, 100% - 224px);
+}
+.bk-chart:is([data-legend-position="top"], [data-legend-position="bottom"])
+  .bk-legend[data-priority="legend"] {
+  flex-wrap: wrap;
+  align-content: flex-start;
+  max-height: max(30%, 100% - 148px);
+}
+.bk-chart:is([data-legend-position="top"], [data-legend-position="bottom"])
+  .bk-legend[data-priority="legend"] button span:last-child {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
 }
 .bk-chart:is([data-legend-position="left"], [data-legend-position="right"])
   .bk-legend
@@ -254,6 +272,12 @@
     animation-name: bk-sweep;
   }
   .bk-cartesian .bk-stack-category .bk-bar {
+    animation: none;
+  }
+  /* Neither a compound path nor its focus overlay needs an entrance
+     animation. Also skip per-rectangle animation on dense styled series. */
+  .bk-cartesian [data-dense-bars] .bk-bar,
+  .bk-cartesian .bk-bar[data-dense-bars] {
     animation: none;
   }
   .bk-chart[data-kind="bar"]

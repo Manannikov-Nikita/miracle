@@ -35,11 +35,12 @@ import {
   Copy,
   DotsSix,
   Notebook,
+  Plus,
   SlidersHorizontal,
   Trash,
 } from "@phosphor-icons/react";
 import type { BoardNodeData } from "../../shared/types";
-import { BoardActions } from "./board-actions";
+import { BoardActions, linkedChartTrigger } from "./board-actions";
 import {
   BOARD_CARD_HEADING_SIZES,
   boardCardLabel,
@@ -53,13 +54,14 @@ import { deferTableColumnFit } from "./board-table-column-sizing";
 import { measureBoardTableContent, measureBoardTableFit } from "./table-content-size";
 import ResultView, { BoardVisualTable, Chart } from "./ResultView";
 import { BoardChartFillContext, BoardChartOverviewContext } from "./board-chart-overview";
+import { ChartWarningScope } from "./ChartDataWarning";
 import { chartSurfaceColors } from "./chart-surface";
 import { useCanvasCardViewport } from "./useCanvasCardViewport";
-import { agentWorkColor } from "../../shared/agent-work";
+import { agentWorkColor, chatWorkColor } from "../../shared/agent-work";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
 import MarkdownEditor from "./MarkdownEditor";
 import BoardMarkdownEditor from "./BoardMarkdownEditor";
-import { fontFamilies } from "./text-fonts";
+import { fontStack } from "./text-fonts";
 import StickyNoteEditor from "./StickyNoteEditor";
 import ShapeContent from "./ShapeContent";
 import TextBlockContent from "./TextBlockContent";
@@ -204,7 +206,7 @@ function ArtifactNode({
   const work = actions.nodeWork?.(id);
   const workColor = work?.worker
     ? agentWorkColor(work.worker.color)
-    : undefined;
+    : work && chatWorkColor(work.chatId);
   const content = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (textEditingActive)
@@ -310,6 +312,7 @@ function ArtifactNode({
   const markdownStyle = markdownCard ? data.textStyle : undefined;
   const tablePadding = tableCard ? data.tablePadding : tableStyle?.padding;
   const markdownFill = markdownStyle?.background;
+  const themedCard = tableCard || (canvasChart && !chartFill) || (markdownCard && !markdownFill);
   const markdownInk = markdownFill && markdownFill !== "transparent"
     ? chartSurfaceColors(markdownFill)
     : undefined;
@@ -319,6 +322,7 @@ function ArtifactNode({
     surface,
     !!selected || (!surface && cardHeading),
     `${actions.boardId}:${id}`,
+    actions.visible !== false,
   );
   const shapeFrame = data.kind === "shape" ? data.shapeFrame : undefined;
   const rectangle = {
@@ -457,6 +461,7 @@ function ArtifactNode({
       data-canvas-table={tableNode || undefined}
       data-table-fill-height={(tableNode && data.tableFillHeight) || undefined}
       data-board-table-card={tableCard || undefined}
+      data-board-surface={themedCard || undefined}
       data-captionless-table={captionlessTable || undefined}
       data-chart-overview={cardViewport.overview || undefined}
       data-chart-fill={chartFill}
@@ -470,7 +475,7 @@ function ArtifactNode({
           "--agent-work-color": workColor,
           ...(markdownCard && {
             backgroundColor: markdownFill,
-            "--markdown-font": fontFamilies[markdownStyle?.fontFamily ?? "sans"],
+            "--markdown-font": fontStack(markdownStyle?.fontFamily ?? "sans"),
             "--markdown-size": `${markdownStyle?.fontSize ?? 15}px`,
             "--markdown-inset": paddingCss(markdownInsets(markdownStyle?.padding)),
             "--markdown-align": markdownStyle?.textAlign,
@@ -638,6 +643,19 @@ function ArtifactNode({
           }
         />
       ))}
+      {tableCard && editable && actions.createLinkedChart && !actions.multipleSelection && (
+        <button
+          type="button"
+          className="board-add-linked-chart nodrag nopan nokey"
+          aria-label="Создать связанный график"
+          title="Создать связанный график"
+          disabled={actions.canSwitchView?.(data) === false}
+          {...linkedChartTrigger(id, actions.createLinkedChart, actions.startLinkedChart)}
+          onDoubleClick={(event) => event.stopPropagation()}
+        >
+          <Plus weight="bold" aria-hidden="true" />
+        </button>
+      )}
       {work && (presentation || freeform || captionlessTable) && (
         <div className="board-node-agent-indicator">
           <AgentWorkIndicator work={work} compact={!work.worker} />
@@ -958,6 +976,13 @@ function ArtifactNode({
   ) : (
     article
   );
+  // Keep the result subtree mounted when a card switches between table and chart.
+  if (cardHeading)
+    return (
+      <ChartWarningScope key={`${actions.boardId}:${id}`}>
+        {card}
+      </ChartWarningScope>
+    );
   if (!tableStyle) return card;
   return (
     <SlideTableFrame

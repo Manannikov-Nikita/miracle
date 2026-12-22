@@ -901,8 +901,8 @@ export function sqlSuggestions(
   return bounded;
 }
 
-// Explorer and completions use the same store; SQL only supplies foreground
-// priorities. The store continues discovering all other metadata in the background.
+// Explorer and completions share the store. SQL prioritizes the current
+// context and named relations without requiring a full catalog scan.
 export function createSqlMetadataLoader(metadata: MetadataStore) {
   return {
     functionCatalog: (connectionId: string) =>

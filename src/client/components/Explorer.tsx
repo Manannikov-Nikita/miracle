@@ -172,6 +172,11 @@ export default function Explorer({
   useEffect(() => {
     if (source && kind === "sources") metadata.activate(source.id, source);
   }, [metadata, source, kind]);
+  const searchingCatalog = !!metadataId && !!filter.trim();
+  useEffect(() => {
+    if (searchingCatalog && metadata.onDemand)
+      return metadata.searchCatalog(metadataId);
+  }, [metadata, metadataId, searchingCatalog]);
   useEffect(() => {
     if (kind !== "history") return;
     const controller = new AbortController();
@@ -294,7 +299,7 @@ export default function Explorer({
         </div>
         <div className="explorer-actions">
           {files && <span className="project-tree-title">Файлы</span>}
-          {kind === "queries" && onOpenFile && (
+          {files && (
             <div ref={setFileActionsTarget} className="project-tree-actions" />
           )}
           {kind === "sources" && (

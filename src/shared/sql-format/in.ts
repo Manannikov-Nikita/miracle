@@ -1,14 +1,14 @@
-import type { Engine } from "../shared/types";
+import type { Engine } from "../types.js";
 import {
   AUTO_SQL_RULER_COLUMN,
   type SqlFormatPreferences,
-} from "./sql-format-preferences";
+} from "./preferences.js";
 import {
   applySqlEdits,
   tokenizeFormatSql,
   type SqlEdit,
-} from "./sql-format-tokens";
-import { displayWidth, indentation } from "./sql-format-width";
+} from "./tokens.js";
+import { displayWidth, indentation } from "./width.js";
 
 type InList = {
   start: number;

@@ -235,7 +235,7 @@
   grid-template-columns: 12.5cqw 1fr;
   gap: 1.3cqw;
 }
-.bc-picker .miracle-color-fields :is(input, select) {
+.bc-picker .miracle-color-fields :is(input, .select-trigger) {
   height: 6.4cqw;
   min-height: 0;
   padding: 0 1cqw;
@@ -243,14 +243,12 @@
   background: var(--board-bg);
   border-radius: 0.9cqw;
 }
-.bc-picker .miracle-color-fields select {
-  appearance: none;
-  background:
-    linear-gradient(45deg, transparent 50%, currentColor 50%) right 2.2cqw
-      center / 1cqw 1cqw no-repeat,
-    linear-gradient(-45deg, transparent 50%, currentColor 50%) right 1.2cqw
-      center / 1cqw 1cqw no-repeat,
-    var(--board-bg);
+.bc-picker .miracle-color-fields .select-trigger {
+  gap: 0.6cqw;
+}
+.bc-picker .select-chevron svg {
+  width: 2.7cqw;
+  height: 2.7cqw;
 }
 .bc-picker .miracle-color-channels label {
   background: var(--board-bg);

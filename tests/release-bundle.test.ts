@@ -275,6 +275,37 @@ function copyPublisher(folder: string) {
   return script;
 }
 
+it("publishes the numbered beta with both desktop archives and never marks it latest", () => {
+  const folder = mkdtempSync(join(tmpdir(), "miracle beta release "));
+  try {
+    const tag = "v0.26.0-beta.1";
+    const script = copyPublisher(folder);
+    writeFileSync(join(folder, "gh"),
+      '#!/bin/sh\nif [ "$2" = view ]; then exit 1; fi\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
+    const run = () => spawnSync(process.execPath, [script, tag, folder], {
+      encoding: "utf8", env: { ...process.env, PATH: folder + ":" + process.env.PATH },
+    });
+    const assets = [
+      ...["darwin-arm64", "linux-arm64", "linux-x64"].map(os => "miracle-0.26.0-beta.1-" + os + ".tar.gz"),
+      ...["macos-arm64", "windows-x64"].map(os => "Miracle-0.26.0-beta.1-" + os + ".zip"),
+    ];
+    writeFileSync(join(folder, "install.sh"), "installer");
+    for (const asset of assets) {
+      writeFileSync(join(folder, asset), "archive");
+      writeFileSync(join(folder, asset + ".sha256"), "checksum");
+    }
+    const result = run();
+    expect(result.status, result.stderr).toBe(0);
+    const args = result.stdout.split("\n");
+    expect(args).toEqual(expect.arrayContaining(["create", tag, "--prerelease", "--latest=false", "--verify-tag"]));
+    for (const asset of assets) expect(args).toContain(join(folder, asset));
+    rmSync(join(folder, assets[3] + ".sha256"));
+    expect(run().status).not.toBe(0);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
 it("refuses to replace assets of an existing GitHub release", () => {
   const folder = mkdtempSync(join(tmpdir(), "miracle immutable release "));
   try {

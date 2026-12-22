@@ -175,7 +175,7 @@
   border: 0;
   border-radius: 0 0 6px 6px;
 }
-.jupyter-cell-heading > .icon-button:last-child:nth-child(2) {
+.jupyter-cell-heading:not(:has(> code)) > .icon-button:last-child {
   margin-left: auto;
 }
 .jupyter-markdown {
@@ -501,16 +501,30 @@
 .jupyter-cells[tabindex="0"]:focus-visible {
   background: color-mix(in srgb, var(--text) 5%, transparent);
 }
-.jupyter-cell[data-mode="edit"] {
-  --cell-accent: var(--syntax-type, #9eccec);
+.jupyter-cell[data-selected="true"][data-mode="command"] {
+  position: relative;
 }
-.jupyter-cell[data-selected="true"],
-.jupyter-cell[data-agent-highlight] {
-  border-color: var(--cell-accent);
+.jupyter-cell[data-selected="true"][data-mode="command"]::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 -9px;
+  width: 4px;
+  border-radius: 2px;
+  background: var(--syntax-type, #9eccec);
+  pointer-events: none;
 }
-.jupyter-cell[data-selected="true"],
-.jupyter-cell[data-selected="true"] .jupyter-cell-heading {
-  box-shadow: inset 3px 0 var(--cell-accent);
+.jupyter-cell[data-selected="true"][data-mode="command"]:not(:focus-within)::before {
+  background: color-mix(in srgb, var(--muted) 45%, var(--border));
+}
+.jupyter-cell[data-mode="edit"]:focus-within {
+  border-color: var(--mint, #96d5b3);
+}
+.jupyter-cell[data-mode="read"]:focus-within {
+  border-color: var(--muted);
+}
+/* The cell border is the focus indicator for both Python and Markdown. */
+.jupyter-cell:is([data-mode="edit"], [data-mode="read"]) > textarea:focus-visible {
+  box-shadow: none;
 }
 .jupyter-cell[data-agent-highlight] {
   outline: 3px solid var(--cell-accent);

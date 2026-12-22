@@ -1,8 +1,9 @@
 import { setImmediate } from "node:timers/promises";
+import { projectMemory } from "./memory-budget.js";
 import { extname } from "node:path";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
-import type { Board, QueryDocument } from "../shared/types.js";
+import type { Board } from "../shared/types.js";
 import { boardCardSubtitle } from "../shared/canvas-search-text.js";
 import {
   SEARCH_GROUPS,
@@ -29,6 +30,21 @@ type Candidate = SearchResult & {
   phrase: boolean;
 };
 const LIMIT = 20;
+const MAX_INDEX_BYTES = 4 * 1024 * 1024;
+type Address = Pick<CanvasTarget, "slideId" | "nodeId" | "edgeId" | "field">;
+type IndexedText = {
+  base: SearchResult;
+  fields: { text: string; address?: Address }[];
+  bytes: number;
+};
+// Keep only authored text and its location. The project still enumerates
+// current IDs/revisions for every search, including while a cache is cold.
+let searchIndexes = new WeakMap<ProjectStore, Map<string, IndexedText>>();
+projectMemory.onPressure(() => {
+  // An in-flight search can finish with its own generation, without
+  // repopulating the index that subsequent searches will consult.
+  searchIndexes = new WeakMap();
+});
 
 function compareRelevance(a: Candidate, b: Candidate) {
   return (
@@ -76,10 +92,7 @@ function textResult(
       }
     : undefined;
 }
-function canvasResult(
-  board: Board,
-  query: PreparedSearchQuery,
-): Candidate | undefined {
+function canvasText(board: Board): IndexedText {
   const kind =
     board.document.kind === "presentation" ? "presentation" : "board";
   const target: CanvasTarget = { kind, id: board.id, revision: board.revision };
@@ -90,20 +103,18 @@ function canvasResult(
     subtitle: kind === "board" ? "Доска" : "Презентация",
     target,
   };
-  let best = nameResult(base, board.name, "", query);
-  const candidate = (
-    text: string | undefined,
-    address: Partial<CanvasTarget>,
-  ) =>
-    typeof text === "string"
-      ? textResult({ ...base, target: { ...target, ...address } }, text, query)
-      : undefined;
+  const index: IndexedText = { base, fields: [], bytes: 640 + 2 * board.name.length };
+  const include = (text: string | undefined, address: Address) => {
+    if (typeof text !== "string" || !text) return;
+    index.fields.push({ text, address });
+    index.bytes += 192 + 2 * (text.length + (address.nodeId?.length ?? 0) +
+      (address.edgeId?.length ?? 0) + (address.slideId?.length ?? 0));
+  };
   for (const slide of board.document.slides ?? []) {
-    const found = candidate(slide.title, {
+    include(slide.title, {
       field: "slide.title",
       slideId: slide.id,
     });
-    best = bestResult(best, found);
   }
   for (const node of board.document.nodes) {
     const address = { nodeId: node.id, slideId: node.slideId };
@@ -116,25 +127,18 @@ function canvasResult(
       ["node.chart.yLabel", node.data.chart?.yLabel],
       ["node.customChart.description", node.data.customChart?.description],
     ];
-    for (const [field, text] of fields) {
-      const found = candidate(text, { ...address, field });
-      best = bestResult(best, found);
-    }
+    for (const [field, text] of fields) include(text, { ...address, field });
   }
   for (const edge of board.document.edges) {
-    const found = candidate(edge.label, {
+    include(edge.label, {
       field: "edge.label",
       edgeId: edge.id,
       slideId: edge.slideId,
     });
-    best = bestResult(best, found);
   }
-  return best;
+  return index;
 }
-function queryResult(
-  document: QueryDocument,
-  query: PreparedSearchQuery,
-): Candidate | undefined {
+function queryText(document: { id: string; name: string; revision: number; sql: string }): IndexedText {
   const base: SearchResult = {
     key: `query:${document.id}`,
     group: "sql",
@@ -142,10 +146,18 @@ function queryResult(
     subtitle: "Сохранённый запрос",
     target: { kind: "query", id: document.id, revision: document.revision },
   };
-  return bestResult(
-    nameResult(base, document.name, "", query),
-    textResult(base, document.sql, query),
-  );
+  return {
+    base, fields: [{ text: document.sql }],
+    bytes: 768 + 2 * (document.name.length + document.sql.length),
+  };
+}
+function documentResult({ base, fields }: IndexedText, query: PreparedSearchQuery) {
+  let best = nameResult(base, base.title, "", query);
+  for (const { text, address } of fields) {
+    const candidate = address ? { ...base, target: { ...base.target, ...address } } : base;
+    best = bestResult(best, textResult(candidate, text, query));
+  }
+  return best;
 }
 export async function searchWorkspace(
   store: ProjectStore,
@@ -167,7 +179,7 @@ export async function searchWorkspace(
     group.total++;
     group.items.push(result);
     group.items.sort(compare);
-    if (group.items.length > LIMIT) group.items.pop();
+    return group.items.length <= LIMIT || group.items.pop() !== result;
   };
   const response = (incomplete: boolean): SearchResponse => ({
     query,
@@ -185,47 +197,53 @@ export async function searchWorkspace(
   });
   signal?.throwIfAborted();
   if (!query) return response(false);
-  // Small batches keep database content bounded and let a superseding request
-  // interrupt the scan. Files and database documents are never indexed together.
+  const indexes = projectMemory.pressure() ? undefined : searchIndexes;
+  const previous = indexes?.get(store);
+  const next = new Map<string, IndexedText>();
+  let available = indexes ? MAX_INDEX_BYTES : 0;
+  // Page lightweight headers. A miss materializes only one board at a time.
+  // A document over budget remains fully searchable via the same algorithm.
   for (const table of ["boards", "queries"] as const) {
     let after = "";
     for (;;) {
       signal?.throwIfAborted();
       const rows = store.db.query(
-        `SELECT * FROM ${table} WHERE id>?1 ORDER BY id LIMIT 32`,
+        `SELECT id,name,revision,updated_at FROM ${table} WHERE id>?1 ORDER BY id LIMIT 32`,
         [after],
       ).rows;
       if (!rows.length) break;
       for (const row of rows) {
         signal?.throwIfAborted();
-        add(
-          table === "boards"
-            ? canvasResult(
-                {
-                  id: row.id,
-                  name: row.name,
-                  revision: row.revision,
-                  document: store.readBoardDocument(row.document),
-                  updatedAt: row.updated_at,
-                },
-                prepared,
-              )
-            : queryResult(
-                {
-                  id: row.id,
-                  name: row.name,
-                  revision: row.revision,
-                  ...row.source,
-                  updatedAt: row.updated_at,
-                },
-                prepared,
-              ),
-        );
+        const key = JSON.stringify([table, row.id, row.revision, row.updated_at, row.name]);
+        let index = previous?.get(key);
+        if (!index) {
+          if (table === "boards") {
+            const { document } = store.db.query(
+              "SELECT document FROM boards WHERE id=?1", [row.id],
+            ).rows[0];
+            index = canvasText({
+              id: row.id, name: row.name, revision: row.revision,
+              document: store.readBoardDocument(document), updatedAt: row.updated_at,
+            });
+          } else {
+            const { source } = store.db.query(
+              "SELECT source FROM queries WHERE id=?1", [row.id],
+            ).rows[0];
+            index = queryText({ id: row.id, name: row.name, revision: row.revision, sql: source.sql });
+          }
+        }
+        const bytes = index.bytes + 2 * key.length;
+        if (bytes <= available) {
+          next.set(key, index);
+          available -= bytes;
+        }
+        add(documentResult(index, prepared));
         after = row.id;
       }
       await setImmediate();
     }
   }
+  indexes?.set(store, next);
   // Registered files already contributed their searchable document fields above.
   // Keep this snapshot scoped to one search so moving or unbinding a file is visible.
   const registeredPaths = store.documents
@@ -252,14 +270,14 @@ export async function searchWorkspace(
         group,
         title: file.name,
         subtitle: file.path,
-        target: { kind: "file", path: file.path, revision: file.revision },
+        target: { kind: "file", path: file.path, revision: "" },
       };
-      add(
-        bestResult(
-          nameResult(base, file.name, file.path, prepared),
-          textResult(base, file.content, prepared),
-        ),
+      const hit = bestResult(
+        nameResult(base, file.name, file.path, prepared),
+        textResult(base, file.content, prepared),
       );
+      if (hit && add(hit) && hit.target.kind === "file")
+        hit.target.revision = file.revision;
     },
     signal,
     registeredPaths,

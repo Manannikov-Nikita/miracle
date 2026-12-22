@@ -71,9 +71,7 @@ export function pointerFocus(
   let best = Infinity;
   columns[category].forEach((s, index) => {
     if (s.point.value === null) return;
-    const endDistance = Math.hypot(x - s.x, y - s.y);
-    // A line drawn over a column remains selectable at their intersection.
-    let distance = endDistance < 7 ? endDistance / 8 : endDistance;
+    let distance: number;
     if (s.mark.style === "bar") {
       const middle = g.horizontal ? s.y : s.x;
       const side = distanceToInterval(
@@ -93,6 +91,10 @@ export function pointerFocus(
       distance =
         distanceToInterval(y, s.point.basePx, s.point.endPx) +
         Math.min(0.5, Math.abs(y - s.y) / Math.max(1, g.bottom - g.top));
+    } else {
+      const endDistance = Math.hypot(x - s.x, y - s.y);
+      // A line drawn over a column remains selectable at their intersection.
+      distance = endDistance < 7 ? endDistance / 8 : endDistance;
     }
     if (distance < best) {
       best = distance;

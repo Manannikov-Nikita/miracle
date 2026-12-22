@@ -1,17 +1,22 @@
 import { useId, useRef, useState } from "react";
+import { useAgentWork } from "../agents/useAgentWork";
+import { workTitle } from "../agents/AgentWorkIndicator";
 import { Modal, Spinner } from "../components/UI";
 
 export function JupyterNotebookRenameDialog({
+  connectionId,
   path,
   onRename,
   onClose,
   onRestoreFocus,
 }: {
+  connectionId?: string;
   path: string;
   onRename: (name: string) => Promise<void>;
   onClose: () => void;
   onRestoreFocus?: (path: string) => void;
 }) {
+  const work = useAgentWork(connectionId ? { kind: "notebook", connectionId, id: path } : undefined);
   const name = path.slice(path.lastIndexOf("/") + 1);
   const [value, setValue] = useState(name);
   const [busy, setBusy] = useState(false);
@@ -47,7 +52,7 @@ export function JupyterNotebookRenameDialog({
       <form
         onSubmit={async (event) => {
           event.preventDefault();
-          if (sending.current) return;
+          if (sending.current || work) return;
           const form = event.currentTarget;
           if (value === name) {
             onClose();
@@ -103,9 +108,9 @@ export function JupyterNotebookRenameDialog({
             ref={input}
             autoComplete="off"
             spellCheck={false}
-            readOnly={busy}
+            readOnly={busy || !!work}
             aria-invalid={!!error}
-            aria-describedby={error ? errorId : undefined}
+            aria-describedby={work || error ? errorId : undefined}
             value={value}
             onChange={(event) => {
               setValue(event.target.value);
@@ -113,7 +118,9 @@ export function JupyterNotebookRenameDialog({
             }}
           />
         </label>
-        {error && (
+        {work ? (
+          <p id={errorId} role="status">{workTitle(work)}</p>
+        ) : error && (
           <p id={errorId} className="jupyter-error" role="alert">
             {error}
           </p>
@@ -130,7 +137,7 @@ export function JupyterNotebookRenameDialog({
           <button
             type="submit"
             className="button primary"
-            disabled={busy || !value.trim()}
+            disabled={busy || !!work || !value.trim()}
           >
             {busy && <Spinner />}Переименовать
           </button>

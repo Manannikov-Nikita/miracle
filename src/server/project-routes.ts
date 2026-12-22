@@ -1,6 +1,7 @@
 import { getDefaultPresentationGrid } from "./presentation-grid-settings.js";
+import { projectMemory } from "./memory-budget.js";
 import { isMarkdownFile } from "../shared/markdown-result.js";
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { ProjectStore, problem } from "./project-store.js";
 import {
@@ -23,12 +24,13 @@ export function registerProjectRoutes(
   app: FastifyInstance,
   store: ProjectStore,
   need: (req: FastifyRequest) => void,
+  onIdle?: () => void,
 ) {
   const fileEditors = new ProjectFileEditors(store.db);
   const bindFileEditor = fileEditors.open.bind(fileEditors);
-  const modelRequests = new Set<AbortController>();
+  const catalogRequests = new Set<AbortController>();
   app.addHook("onClose", async () => {
-    for (const controller of modelRequests) controller.abort();
+    for (const controller of catalogRequests) controller.abort();
   });
   const id = (req: FastifyRequest) =>
     z.uuid().parse((req.params as { id: string }).id);
@@ -282,10 +284,14 @@ export function registerProjectRoutes(
       profile.provider,
       profile.command,
       store.context.projectRoot,
+      profile.mcpSettings,
     );
   });
-  app.get("/api/agent-profiles/:id/models", async (req, reply) => {
-    need(req);
+  const catalog = async (
+    req: FastifyRequest,
+    reply: FastifyReply,
+    kind: "models" | "mcp",
+  ) => {
     const profile = store.profile(id(req));
     if (!profile.trusted)
       throw problem(
@@ -293,28 +299,35 @@ export function registerProjectRoutes(
         "Сначала подтвердите локальную настройку команды",
         "AGENT_PROFILE_UNTRUSTED",
       );
-    if (modelRequests.size >= 4)
+    if (catalogRequests.size >= 4)
       throw problem(
         429,
-        "Список моделей уже загружается. Повторите через несколько секунд",
+        "Уже загружается несколько списков CLI. Повторите через несколько секунд",
         "AGENT_MODELS_BUSY",
       );
     const controller = new AbortController();
-    modelRequests.add(controller);
+    catalogRequests.add(controller);
     const abort = () => controller.abort();
     req.raw.on("aborted", abort);
     reply.raw.on("close", abort);
     reply.header("Cache-Control", "no-store");
     try {
-      const discover =
-        profile.provider === "codex"
-          ? (await import("./agents/codex-models.js")).discoverCodexModels
-          : (await import("./agents/claude-models.js")).discoverClaudeModels;
-      const catalog = await discover(
+      const args = [
         profile.command,
         store.context.projectRoot,
         controller.signal,
-      );
+      ] as const;
+      let result;
+      if (kind === "mcp") {
+        const { discoverMcpSources } = await import("./agents/mcp-sources.js");
+        result = { servers: await discoverMcpSources(profile.provider, ...args) };
+      } else if (profile.provider === "codex") {
+        const { discoverCodexModels } = await import("./agents/codex-models.js");
+        result = await discoverCodexModels(...args);
+      } else {
+        const { discoverClaudeModels } = await import("./agents/claude-models.js");
+        result = await discoverClaudeModels(...args);
+      }
       const current = store.profile(profile.id);
       if (
         !current.trusted ||
@@ -323,15 +336,23 @@ export function registerProjectRoutes(
       )
         throw problem(
           409,
-          "Профиль изменился. Обновите список моделей",
+          "Профиль изменился. Обновите список",
           "AGENT_PROFILE_CHANGED",
         );
-      return catalog;
+      return result;
     } finally {
       req.raw.off("aborted", abort);
       reply.raw.off("close", abort);
-      modelRequests.delete(controller);
+      catalogRequests.delete(controller);
     }
+  };
+  app.get("/api/agent-profiles/:id/models", (req, reply) => {
+    need(req);
+    return catalog(req, reply, "models");
+  });
+  app.get("/api/agent-profiles/:id/mcp-sources", (req, reply) => {
+    need(req);
+    return catalog(req, reply, "mcp");
   });
   app.get("/api/chats", async (req, reply) => {
     need(req);
@@ -347,7 +368,16 @@ export function registerProjectRoutes(
   app.get("/api/chats/:id", async (req, reply) => {
     need(req);
     reply.header("X-Miracle-Event-Cursor", store.eventCursor());
-    return store.conversation(id(req));
+    const { before } = z.object({
+      before: z.coerce.number().int().positive().optional(),
+    }).parse(req.query);
+    const paged = req.headers["x-miracle-history"] === "paged" || before !== undefined;
+    return store.conversation(id(req), paged ? { before } : undefined);
+  });
+  app.get("/api/chats/:id/turns/:turnId/actions", async (req) => {
+    need(req);
+    const { turnId } = z.object({ turnId: z.uuid() }).parse(req.params);
+    return store.turnActions(id(req), turnId);
   });
   app.get("/api/agent-state", async (req, reply) => {
     need(req);
@@ -360,6 +390,7 @@ export function registerProjectRoutes(
     return store.work.snapshot();
   });
   const streams = new Set<() => void>();
+  let idle: ReturnType<typeof setTimeout> | undefined;
   app.get("/api/events", async (req, reply) => {
     need(req);
     let cursor = z.coerce
@@ -393,7 +424,7 @@ export function registerProjectRoutes(
       try {
         while (!closed && !blocked) {
           // The durable log is the queue: retain no live payloads while blocked.
-          const batch = store.since(cursor, 64);
+          const batch = store.since(cursor, 64, 256 * 1024);
           if (!batch.length) break;
           for (const event of batch) {
             if (closed || blocked) break;
@@ -423,23 +454,34 @@ export function registerProjectRoutes(
       reply.raw.off("drain", drained);
       reply.raw.off("close", cleanup);
       streams.delete(cleanup);
+      if (onIdle && !streams.size) {
+        // A brief reconnection should not discard a large sorted table.
+        idle = setTimeout(onIdle, 30_000);
+        idle.unref();
+      }
       // Ending a blocked response can wait forever for its non-reading peer.
       reply.raw.destroy();
     };
+    // Transient hints ride on SSE comments; never advance the durable event cursor.
+    const ping = (label: string) =>
+      write(`: ${label}\n: memory ${projectMemory.pressure() ? "low" : "normal"}\n\n`);
     const timer = setInterval(() => {
-      if (!closed && !blocked) write(": heartbeat\n\n");
+      if (!closed && !blocked) ping("heartbeat");
     }, 15000);
     timer.unref();
+    clearTimeout(idle);
     streams.add(cleanup);
     reply.raw.on("drain", drained);
     reply.raw.on("close", cleanup);
     reply.raw.once("error", cleanup);
     // Subscribe before replay; both live and historical delivery use the same cursor.
     store.events.on("event", flush);
-    write(": connected\n\n");
+    ping("connected");
     flush();
   });
   app.addHook("preClose", async () => {
     for (const close of [...streams]) close();
+    clearTimeout(idle);
   });
+
 }

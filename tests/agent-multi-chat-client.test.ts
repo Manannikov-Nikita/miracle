@@ -6,6 +6,7 @@ import type { AgentChat, AgentTurn } from "../src/shared/agents";
 import { api } from "../src/client/api";
 import { ProjectSync, ProjectSyncContext } from "../src/client/agents/ProjectSync";
 import { useAgentChat, type AgentChatState } from "../src/client/agents/useAgentChat";
+import { sqlFormatStorageKey } from "../src/client/sql-format-preferences";
 
 vi.mock("../src/client/api", () => ({ api: vi.fn(), json: JSON.stringify }));
 
@@ -99,6 +100,21 @@ it("isolates pending interactions, messages, unread status and cancellation acro
   expect(right.active).toBeNull();
   expect(left.active?.id).toBe("turn-left");
   expect(draft.activeTurns).toEqual([turn("left")]);
+});
+
+it("passes only valid format overrides on a new turn and keeps them outside model context", async () => {
+  localStorage.setItem(sqlFormatStorageKey(), JSON.stringify({ keywordCase: "lower", unknown: "secret" }));
+  localStorage.setItem(sqlFormatStorageKey("trino"), JSON.stringify({ indent: 74, disabled: false, maxLineLength: 0 }));
+  try {
+    await act(async () => draft.send("SQL", "profile", "request"));
+    const request = vi.mocked(api).mock.calls.find(([path]) => path === "/api/chats/created/messages");
+    const body = JSON.parse(String(request?.[1]?.body));
+    expect(body.sqlFormat).toEqual({ general: { keywordCase: "lower" }, trino: { disabled: false, maxLineLength: 0 } });
+    expect(body.context).not.toHaveProperty("sqlFormat");
+  } finally {
+    localStorage.removeItem(sqlFormatStorageKey());
+    localStorage.removeItem(sqlFormatStorageKey("trino"));
+  }
 });
 
 it("creates a chat and steers another in parallel without switching existing tabs", async () => {

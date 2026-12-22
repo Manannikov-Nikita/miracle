@@ -346,6 +346,7 @@ export default function App() {
   const metadata = useMemo(
     () => createMetadataStore(api, (id, signal) =>
       api(`/api/connections/${encodeURIComponent(id)}/metadata/refresh`, { method: "POST", signal }),
+      "on-demand",
     ),
     [workspaceId],
   );
@@ -365,7 +366,16 @@ export default function App() {
     () => new Map(),
     [workspaceId, jupyter.connection?.id],
   );
-  useEffect(() => () => metadata.dispose(), [metadata]);
+  useEffect(() => {
+    const updateVisibility = () =>
+      metadata.setBackgroundPaused(document.hidden);
+    updateVisibility();
+    document.addEventListener("visibilitychange", updateVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", updateVisibility);
+      metadata.dispose();
+    };
+  }, [metadata]);
   const [explorer, setExplorer] = useState<RailSection | null>("sources");
   const [explorerDrawer, setExplorerDrawer] = useState(false);
   const [connectionsOpen, setConnectionsOpen] = useState(false);
@@ -375,7 +385,8 @@ export default function App() {
   const [emptySearchHost, setEmptySearchHost] = useState<HTMLDivElement | null>(null);
   const [launcher, setLauncher] = useState<{
     pane: Pane;
-    trigger: HTMLButtonElement;
+    trigger?: HTMLButtonElement;
+    returnFocus?: HTMLElement;
     recent: ClosedDocument[];
   }>();
   function changeSearchOpen(open: boolean) {
@@ -464,7 +475,59 @@ export default function App() {
   const visiblePanes = orderedPanes(paneView);
   const lastContentPane = useRef<Pane | null>(null);
   const activePane = focusedPane ?? visiblePanes[0];
+  const activeColumn = focusedPane && visiblePanes[1] === focusedPane ? 1 : 0;
+  // Opening the other column's launcher targets that column without moving
+  // keyboard focus or changing the destination of ordinary explorer opens.
+  const searchColumn = launcher
+    ? visiblePanes[1] === launcher.pane
+      ? 1
+      : 0
+    : activeColumn;
   if (!isChatPane(activePane)) lastContentPane.current = activePane;
+  function showLauncher(pane: Pane, trigger?: HTMLButtonElement, returnFocus?: HTMLElement) {
+    setLauncher({
+      pane, trigger, returnFocus,
+      recent: closed.suggestions(listWorkspaceWindows(), jupyter.connection?.id),
+    });
+    setSearchOpen(true);
+  }
+  const launcherShortcut = useEffectEvent((event: Event) => {
+    if (!workspaceId || chatWindow || event.defaultPrevented) return;
+    if (event instanceof KeyboardEvent) {
+      if (event.metaKey === event.ctrlKey || event.altKey || event.shiftKey ||
+          event.isComposing || !event.cancelable ||
+          (event.code ? event.code !== "KeyT" : event.key.toLowerCase() !== "t")) return;
+      if (event.ctrlKey && event.target instanceof Element && event.target.closest(".project-terminal")) return;
+    }
+    // Tell the desktop menu that this client supports the command, even
+    // when an open dialog prevents it from opening another one.
+    event.preventDefault();
+    event.stopPropagation();
+    if (event instanceof KeyboardEvent && event.repeat) return;
+    const overlay = document.querySelector(
+      '[role="dialog"]:not([data-state="closed"]), [role="alertdialog"], ' +
+      '[role="menu"][data-state="open"], [role="listbox"][data-state="open"]',
+    );
+    if (overlay) {
+      if (overlay.matches(".workspace-launcher"))
+        overlay.querySelector<HTMLInputElement>('[role="combobox"]')?.focus();
+      return;
+    }
+    const trigger = document.querySelector<HTMLButtonElement>(
+      `.pane-host[data-pane="${activePane}"]:not([inert]) .column-create-document`,
+    );
+    const focus = document.activeElement;
+    showLauncher(activePane ?? "sql", trigger ?? undefined,
+      focus instanceof HTMLElement && focus !== document.body ? focus : undefined);
+  });
+  useLayoutEffect(() => {
+    window.addEventListener("keydown", launcherShortcut, true);
+    window.addEventListener("miracle:open-launcher", launcherShortcut);
+    return () => {
+      window.removeEventListener("keydown", launcherShortcut, true);
+      window.removeEventListener("miracle:open-launcher", launcherShortcut);
+    };
+  }, []);
   const saveNotebookShortcut = useEffectEvent((event: KeyboardEvent) => {
     if (!isNotebookSaveShortcut(event)) return;
     const target = event.target instanceof Element ? event.target : document.activeElement;
@@ -865,7 +928,7 @@ export default function App() {
     try {
       const model = await notebooks.create(directory);
       if (model) {
-        const column = focusedPane && visiblePanes[1] === focusedPane ? 1 : 0;
+        const column = activeColumn;
         const group = editorGroupForColumn(visiblePanes[column], lastEditor);
         notebooks.open(model.path, group, true, model);
         showFileInColumn(column, { kind: "notebook", id: model.path, group });
@@ -1187,6 +1250,7 @@ export default function App() {
         sqlSource={notebookSqlSource}
         workspace={workspace}
         active
+        visible={active}
         focusOnOpen={active && focusedPane === editorPanes[column]}
         onRename={(trigger) => showNotebookRename(path, workspace.document?.last_modified, () => trigger.focus())}
         onOpenNotebook={(path, append) => { void openWorkspaceFile({ notebook: path }, append); }}
@@ -1449,7 +1513,7 @@ export default function App() {
     external?: AbortSignal,
     options?: { column: EditorGroup; onError?: (error: unknown) => void },
   ) {
-    const column = options?.column ?? (focusedPane && visiblePanes[1] === focusedPane ? 1 : 0);
+    const column = options?.column ?? activeColumn;
     const scope = fileOpenScope.current.signal;
     if (!append) pendingOpens.current[column]?.canvasReplacement?.abort();
     const canvasReplacement = !append && "canvas" in target ? new AbortController() : undefined;
@@ -1466,9 +1530,7 @@ export default function App() {
     );
   }
   function openSearchFile(target: WorkspaceFileTarget, append?: boolean, signal?: AbortSignal) {
-    return openWorkspaceFile(target, append, signal, launcher
-      ? { column: visiblePanes[1] === launcher.pane ? 1 : 0 }
-      : undefined);
+    return openWorkspaceFile(target, append, signal, { column: searchColumn });
   }
   async function selectCreatedInColumn(column: EditorGroup, select: () => void) {
     pendingOpens.current[column]?.canvasReplacement?.abort();
@@ -1734,7 +1796,7 @@ export default function App() {
           ));
       if (isChatPane(tab))
         return agents.tabs.filter(item => item.slot === tab).map(item => (
-          <WorkspaceFileTab key={item.key} chat path={agents.title(item)}
+          <WorkspaceFileTab key={item.key} chat chatId={item.chatId} path={agents.title(item)}
             chatStatus={agents.status(item)}
             name={agents.title(item)} dirty={false}
             active={pane === tab && agents.selected[tab] === item.key}
@@ -1800,6 +1862,7 @@ export default function App() {
             .filter((item) => item.column === column)
             .map((item) => (
               <WorkspaceFileTab
+                work={item.work}
                 key={item.id}
                 path={item.path}
                 name={item.path.split("/").pop() || item.path}
@@ -1830,6 +1893,7 @@ export default function App() {
         {documentId ? (
           <BoardWorkspace
             workspaceId={workspaceId}
+            visible={selected && visiblePanes.includes(slot)}
             kind={kind}
             documentId={documentId}
             onDocumentChange={(doc) =>
@@ -2003,6 +2067,7 @@ export default function App() {
       <JupyterProjectSync
         directory={notebookDirectory}
         onDeleted={remote.markDeleted}
+        onFileWork={remote.onFileWork}
         onRenamed={notebooks.applyRename}
         workspace={jupyter}
         otherWorkspaces={[...notebooks.editors.entries()]
@@ -2228,6 +2293,7 @@ export default function App() {
                   }
                 }}
               >
+                <div className="macos-empty-titlebar" data-tauri-drag-region="" />
                 <div className="workbench-search-host" ref={setEmptySearchHost} />
                 <div className="workbench-create-tiles" role="group" aria-label="Создать документ">
                   <IconButton label="Открыть терминал" onClick={() => createInColumn("terminal", "sql")}>
@@ -2284,6 +2350,7 @@ export default function App() {
                   onOpenChange={changeSearchOpen}
                   launcher={launcher && {
                     trigger: launcher.trigger,
+                    returnFocus: launcher.returnFocus,
                     recent: launcher.recent,
                     reopen: async (document, signal) => {
                       const target = await resolveDocument(document, signal);
@@ -2368,7 +2435,9 @@ export default function App() {
                                 : undefined
                             }
                             visible={visible}
-                            activeColumn={pane === (focusedPane ?? visiblePanes[0])}
+                            leading={pane === visiblePanes[0]}
+                            activeColumn={pane === activePane}
+                            fileDestination={pane === visiblePanes[searchColumn]}
                             paired={visiblePanes.length === 2}
                             onFocus={() => focusPane(pane)}
                             onSwap={swapColumns}
@@ -2378,13 +2447,7 @@ export default function App() {
                               const tab = agents.tabs.find(t => t.key === agents.selected[pane]);
                               if (tab) agents.remove(tab, true);
                             } : undefined}
-                            onLauncher={trigger => {
-                              setLauncher({
-                                pane, trigger,
-                                recent: closed.suggestions(listWorkspaceWindows(), jupyter.connection?.id),
-                              });
-                              setSearchOpen(true);
-                            }}
+                            onLauncher={trigger => showLauncher(pane, trigger)}
                             onDrop={(data, edge) =>
                               onColumnDrop(data, pane, edge)
                             }
@@ -2577,6 +2640,7 @@ export default function App() {
         {renameTarget && renameTarget.workspaceId === workspaceId && renameTarget.connectionId === jupyter.connection?.id && (
           <JupyterNotebookRenameDialog
             key={renameTarget.path}
+            connectionId={renameTarget.connectionId}
             path={renameTarget.path}
             onClose={() => setRenameTarget(undefined)}
             onRestoreFocus={renameTarget.restoreFocus}
@@ -2639,7 +2703,7 @@ function QueryEvents({ onChanged, onDuckDBChanged }: { onChanged: () => void; on
     if (!sync) return;
     const events = sync.subscribe((event) => {
       if (event.type === "duckdb.exports.changed") callbacks.current.onDuckDBChanged();
-      if (["queries.changed", "board.updated", "board.deleted", "project.folders.changed"].includes(event.type)) callbacks.current.onChanged();
+      if (["queries.changed", "board.updated", "board.deleted", "project.file.changed", "project.folders.changed"].includes(event.type)) callbacks.current.onChanged();
     });
     const reconnect = sync.onReconnect((firstConnection) => {
       if (firstConnection) return;

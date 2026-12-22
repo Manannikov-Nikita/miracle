@@ -190,6 +190,19 @@ it("installs over an earlier stable release, compares numbered betas and ranks s
   expect(readFileSync(f.pointer, "utf8").trim()).toBe("0.12.0");
 });
 
+it("rejects rollback from an unrelated installer or after the active version changes", () => {
+  const f = fixture();
+  const beta = "0.26.0-beta.1";
+  expect(f.install("0.25.3").status).toBe(0);
+  expect(f.install(beta, "--beta").status).toBe(0);
+  for (const from of [beta, "0.26.0-beta.2"]) {
+    expect(f.install("0.25.3", "--rollback", from).status).not.toBe(0);
+    expect(f.launch().stdout.trim()).toBe(beta);
+  }
+  expect(f.install("0.25.2", "--rollback", beta).status).not.toBe(0);
+  expect(f.launch().stdout.trim()).toBe(beta);
+});
+
 it.each([
   "0.12.0-beta.0",
   "0.12.0-beta.01",

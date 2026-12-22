@@ -536,6 +536,31 @@ function finish(state: Accumulator, aggregate: TableAggregate): Cell {
       return state.max!.toString();
   }
 }
+/** Use table totals' precision and null rules for grouped charts. */
+export function chartAggregate(
+  rows: Cell[][],
+  index: number,
+  method: TableAggregate | "median",
+): Cell {
+  const state = accumulator();
+  if (method === "median") {
+    const values: Decimal[] = [];
+    for (const row of rows)
+      if (row[index] !== null)
+        values.push(
+          decimal(row[index]) ?? fail("недопустимое число для медианы."),
+        );
+    if (!values.length) return null;
+    values.sort((a, b) => a.cmp(b));
+    const middle = Math.floor(values.length / 2);
+    if (values.length % 2) return values[middle].toString();
+    accumulate(state, values[middle - 1].toString(), "avg");
+    accumulate(state, values[middle].toString(), "avg");
+    return finish(state, "avg");
+  }
+  for (const row of rows) accumulate(state, row[index], method);
+  return finish(state, method);
+}
 function typedKey(value: Cell): string {
   if (value === null) return '["null"]';
   if (Array.isArray(value))
@@ -740,6 +765,7 @@ export function buildTable(
   columns: Column[],
   rows: Cell[][],
   spec: TableSpec,
+  statistics = true,
 ): TableViewData {
   validateSpec(columns, spec);
   if (rows.length * columns.length > 1_000_000)
@@ -748,11 +774,13 @@ export function buildTable(
     filter,
     index: columns.findIndex((c) => c.id === filter.column),
   }));
-  const filtered = rows.filter((row) =>
-    filterIndexes.every(({ filter, index }) =>
-      matches(row[index] ?? null, columns[index], filter),
-    ),
-  );
+  const filtered = !filterIndexes.length
+    ? rows
+    : rows.filter((row) =>
+        filterIndexes.every(({ filter, index }) =>
+          matches(row[index] ?? null, columns[index], filter),
+        ),
+      );
   const transformed = spec.pivot
     ? pivotTable(columns, filtered, spec)
     : spec.reshape
@@ -763,7 +791,13 @@ export function buildTable(
             sourceId: c.id,
             options: spec.columns?.[c.id] ?? {},
           })),
-          rows: filtered.map((row) => columns.map((_, i) => row[i] ?? null)),
+          rows: filtered.every(
+            (row) =>
+              row.length === columns.length &&
+              !(row as unknown[]).includes(undefined),
+          )
+            ? filtered
+            : filtered.map((row) => columns.map((_, i) => row[i] ?? null)),
         };
   const reshapePivotPrefix =
     spec.reshape?.kind === "pivot"
@@ -787,8 +821,14 @@ export function buildTable(
     if (index >= 0) {
       const column = transformed.columns[index],
         sign = direction === "asc" ? 1 : -1;
+      const byDate = isDateColumn(column, column.options.dataType);
+      const numeric = !byDate && isNumericColumn(column);
       transformed.rows = transformed.rows
-        .map((row, original) => ({ row, original }))
+        .map((row, original) => ({
+          row,
+          original,
+          key: numeric && row[index] !== null ? decimal(row[index]) : null,
+        }))
         .sort((a, b) => {
           const left = a.row[index],
             right = b.row[index];
@@ -798,18 +838,16 @@ export function buildTable(
               : left === null
                 ? 1
                 : -1;
-          if (isDateColumn(column, column.options.dataType))
+          if (byDate)
             return (
               compareDateValues(left, right, direction) ||
               a.original - b.original
             );
           let comparison: number;
-          if (isNumericColumn(column))
+          if (numeric)
             comparison = (
-              decimal(left) ?? fail(`«${column.name}»: недопустимое число.`)
-            ).cmp(
-              decimal(right) ?? fail(`«${column.name}»: недопустимое число.`),
-            );
+              a.key ?? fail(`«${column.name}»: недопустимое число.`)
+            ).cmp(b.key ?? fail(`«${column.name}»: недопустимое число.`));
           else {
             const l = rawText(left),
               r = rawText(right);
@@ -832,34 +870,39 @@ export function buildTable(
     );
   const summaries: Record<string, Cell> = Object.create(null),
     ranges: Record<string, { min: string; max: string }> = Object.create(null);
-  for (const { column, index } of selected) {
-    const summary = column.options.summary;
-    if (summary && summary !== "none") {
-      if (summary !== "count" && !isNumericColumn(column))
-        fail(`«${column.name}»: для итога выберите числовой столбец.`);
-      const state = accumulator();
-      for (const row of transformed.rows)
-        accumulate(state, row[index], summary);
-      summaries[column.id] = finish(state, summary);
-    }
-    if (isNumericColumn(column)) {
-      let min: Decimal | null = null,
-        max: Decimal | null = null;
-      for (const row of transformed.rows) {
-        const number = decimal(row[index]);
-        if (!number) continue;
-        if (!min || number.lt(min)) min = number;
-        if (!max || number.gt(max)) max = number;
+  if (statistics)
+    for (const { column, index } of selected) {
+      const summary = column.options.summary;
+      if (summary && summary !== "none") {
+        if (summary !== "count" && !isNumericColumn(column))
+          fail(`«${column.name}»: для итога выберите числовой столбец.`);
+        const state = accumulator();
+        for (const row of transformed.rows)
+          accumulate(state, row[index], summary);
+        summaries[column.id] = finish(state, summary);
       }
-      if (min && max)
-        ranges[column.id] = { min: rangeBound(min), max: rangeBound(max) };
+      if (isNumericColumn(column)) {
+        let min: Decimal | null = null,
+          max: Decimal | null = null;
+        for (const row of transformed.rows) {
+          const number = decimal(row[index]);
+          if (!number) continue;
+          if (!min || number.lt(min)) min = number;
+          if (!max || number.gt(max)) max = number;
+        }
+        if (min && max)
+          ranges[column.id] = { min: rangeBound(min), max: rangeBound(max) };
+      }
     }
-  }
   return {
     columns: selected.map(({ column }) => column),
-    rows: transformed.rows.map((row) =>
-      selected.map(({ index }) => row[index]),
-    ),
+    rows:
+      selected.length === transformed.columns.length &&
+      selected.every(({ index }, i) => index === i)
+        ? transformed.rows
+        : transformed.rows.map((row) =>
+            selected.map(({ index }) => row[index]),
+          ),
     sourceRowCount: rows.length,
     filteredRowCount: filtered.length,
     summaries,
@@ -1011,6 +1054,7 @@ export function prepareTableData(
   rows: Cell[][],
   spec?: TableSpec,
   visibleColumns?: string[],
+  statistics = true,
 ): TableViewData {
   const data = buildTable(
     columns,
@@ -1018,6 +1062,7 @@ export function prepareTableData(
     spec
       ? snapshotTableSpec(columns, spec)
       : createTableSpec(columns, visibleColumns),
+    statistics,
   );
   return {
     ...data,

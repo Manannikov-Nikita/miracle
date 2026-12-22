@@ -4,6 +4,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import ResultTable from "../src/client/components/ResultTable";
 import { api, getResultRows } from "../src/client/api";
+import { setMemoryPressure } from "../src/client/memory-pressure";
 import type { ResultSet } from "../src/shared/types";
 
 vi.mock("../src/client/api", () => ({
@@ -31,6 +32,7 @@ afterEach(async () => {
   Reflect.deleteProperty(HTMLElement.prototype, "scrollTo");
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 async function render(rowCount: number, id = "result") {
   await act(async () =>
@@ -56,6 +58,76 @@ it("omits pagination for a single page while retaining copy", async () => {
   expect(button("Предыдущая страница")).toBeNull();
   expect(button("Следующая страница")).toBeNull();
   expect(button("Скопировать текущую страницу")).not.toBeNull();
+});
+it("pauses hidden results, retaining a warm page briefly and rereading a cold one", async () => {
+  vi.useFakeTimers();
+  const result = {
+    id: "result", rowCount: 1, byteCount: 10,
+    columns: [{ id: "n", name: "n", type: "Int64" }],
+  } as ResultSet;
+  const show = (visible: boolean) => act(async () => {
+    root.render(createElement(ResultTable, { result, visible, onNotify() {} }));
+  });
+  await show(false);
+  expect(getResultRows).not.toHaveBeenCalled();
+  await show(true);
+  await show(false);
+  await show(true);
+  expect(getResultRows).toHaveBeenCalledOnce();
+  await show(false);
+  await act(async () => vi.advanceTimersByTimeAsync(30_001));
+  expect(getResultRows).toHaveBeenCalledOnce();
+  await show(true);
+  expect(getResultRows).toHaveBeenCalledTimes(2);
+});
+it("reclaims a hidden result under pressure and restores its page and scroll position", async () => {
+  vi.useFakeTimers();
+  const result = {
+    id: "result", rowCount: 900, byteCount: 10000,
+    columns: [{ id: "n", name: "n", type: "Int64" }],
+  } as ResultSet;
+  const show = (visible: boolean) => act(async () => {
+    root.render(createElement(ResultTable, { result, visible, onNotify() {} }));
+  });
+  try {
+    await show(true);
+    await act(async () => button("Следующая страница")!.click());
+    const scroll = host.querySelector<HTMLElement>(".result-table-scroll")!;
+    scroll.scrollTop = 90;
+    scroll.scrollLeft = 100;
+    await show(false);
+    await act(async () => setMemoryPressure(true));
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    expect(getResultRows).toHaveBeenCalledTimes(2);
+    scroll.scrollTop = scroll.scrollLeft = 0;
+    await show(true);
+    expect(getResultRows).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(getResultRows).mock.lastCall?.[1]).toBe(500);
+    expect(scroll.scrollTop).toBe(90);
+    expect(scroll.scrollLeft).toBe(100);
+  } finally {
+    await act(async () => setMemoryPressure(false));
+  }
+});
+it("renders a subset of wide SQL columns but copies the entire page", async () => {
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(300);
+  vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(800);
+  const row = Array.from({ length: 250 }, (_, i) => i);
+  const columns = row.map(n => ({ id: "c" + n, name: "c" + n, type: "Int64" }));
+  vi.mocked(getResultRows).mockResolvedValueOnce({ rows: [row] } as Awaited<ReturnType<typeof getResultRows>>);
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  await act(async () => {
+    root.render(createElement(ResultTable, {
+      result: { id: "wide", rowCount: 1, byteCount: 500, columns } as ResultSet, onNotify() {},
+    }));
+  });
+  const headers = host.querySelectorAll('th[scope="col"]');
+  expect(headers.length).toBeGreaterThan(0);
+  expect(headers.length).toBeLessThan(32);
+  expect(host.querySelectorAll(".result-data-row .numeric-value")).toHaveLength(headers.length);
+  await act(async () => button("Скопировать текущую страницу")!.click());
+  expect(writeText).toHaveBeenCalledWith(columns.map(c => c.name).join("\t") + "\n" + row.join("\t"));
 });
 it("formats displayed SQL values and density without modifying source values or refetching", async () => {
   vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(300);

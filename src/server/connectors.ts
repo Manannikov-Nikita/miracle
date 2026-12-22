@@ -39,7 +39,8 @@ export interface QueryLimits {
   maxRows: number;
   maxBytes: number;
 }
-export type QueryRowSink = (columns: Column[], row: Cell[]) => void;
+// Reuse the canonical encoding already produced for byte accounting.
+export type QueryRowSink = (columns: Column[], row: Cell[], json: string) => void;
 export interface EngineResult {
   columns: Column[];
   rows: Cell[][];
@@ -158,8 +159,8 @@ export async function executeEngine(
       (columns) => {
         result.columns = columns;
       },
-      (row) => {
-        if (sink) sink(result.columns, row);
+      (row, json) => {
+        if (sink) sink(result.columns, row, json);
         else result.rows.push(row);
       },
     );
@@ -179,12 +180,13 @@ export function collector(limits: QueryLimits, sink?: QueryRowSink) {
       return byteCount;
     },
     add(columns: Column[], row: Cell[]) {
-      byteCount += Buffer.byteLength(JSON.stringify(row));
+      const json = JSON.stringify(row);
+      byteCount += Buffer.byteLength(json);
       if (++rowCount > limits.maxRows || byteCount > limits.maxBytes)
         throw new Error(
           `Превышен лимит результата: ${limits.maxRows} строк / ${limits.maxBytes} байт`,
         );
-      if (sink) sink(columns, row);
+      if (sink) sink(columns, row, json);
       else rows.push(row);
     },
   };

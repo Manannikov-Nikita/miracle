@@ -74,31 +74,7 @@ export default function GitDiffView({
                   Двоичный файл: текстовый diff недоступен.
                 </div>
               ) : diff.patch ? (
-                <pre
-                  className="git-diff"
-                  tabIndex={0}
-                  aria-label={`Diff ${path}`}
-                >
-                  <code>
-                    {diff.patch.split("\n").map((line, index) => (
-                      <span
-                        key={index}
-                        className={
-                          line.startsWith("+") && !line.startsWith("+++")
-                            ? "git-line-added"
-                            : line.startsWith("-") && !line.startsWith("---")
-                              ? "git-line-removed"
-                              : line.startsWith("@@")
-                                ? "git-line-hunk"
-                                : ""
-                        }
-                      >
-                        {line}
-                        {"\n"}
-                      </span>
-                    ))}
-                  </code>
-                </pre>
+                <GitPatch path={path} patch={diff.patch} />
               ) : (
                 <div className="git-empty">Текстовых изменений нет.</div>
               )}
@@ -113,5 +89,31 @@ export default function GitDiffView({
         </>
       )}
     </section>
+  );
+}
+
+export function GitPatch({ path, patch }: { path: string; patch: string }) {
+  return (
+    <pre className="git-diff" tabIndex={0} aria-label={`Diff ${path}`}>
+      <code>
+        {patch.split("\n").map((line, index) => (
+          <span
+            key={index}
+            className={
+              line.startsWith("+") && !line.startsWith("+++")
+                ? "git-line-added"
+                : line.startsWith("-") && !line.startsWith("---")
+                  ? "git-line-removed"
+                  : line.startsWith("@@")
+                    ? "git-line-hunk"
+                    : ""
+            }
+          >
+            {line}
+            {"\n"}
+          </span>
+        ))}
+      </code>
+    </pre>
   );
 }

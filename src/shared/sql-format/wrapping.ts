@@ -1,16 +1,16 @@
-import type { Engine } from "../shared/types";
+import type { Engine } from "../types.js";
 import {
   AUTO_SQL_RULER_COLUMN,
   type SqlFormatPreferences as Options,
-} from "./sql-format-preferences";
+} from "./preferences.js";
 import {
   applySqlEdits,
   tokenizeFormatSql,
   type SqlEdit,
-} from "./sql-format-tokens";
-import { displayWidth } from "./sql-format-width";
-import { wrapInLists } from "./sql-format-in";
-import type { SqlContextToken as Token } from "./sql-completion-context";
+} from "./tokens.js";
+import { displayWidth } from "./width.js";
+import { wrapInLists } from "./in.js";
+import type { SqlContextToken as Token } from "../sql-completion-context.js";
 
 function collapse(sql: string, engine: Engine, o: Options) {
   const { tokens } = tokenizeFormatSql(sql, engine);

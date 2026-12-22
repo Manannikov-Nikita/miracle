@@ -345,7 +345,7 @@ describe("independent edits during agent work", () => {
     ).toContain("my A");
   });
 
-  it("protects locked endpoints from neighbor deletion and locks metadata independently", async () => {
+  it("protects endpoints and treats a board claim as a read-only document until release", async () => {
     await emit(
       { ...documentWith(), edges: [{ id: "edge", source: "a", target: "b" }] },
       2,
@@ -398,7 +398,40 @@ describe("independent edits during agent work", () => {
       }),
     );
     expect(store.canRename()).toBe(false);
-    expect(store.canEditNode("a")).toBe(true);
+    expect(store.editable).toBe(false);
+    expect(store.canEditNode("a")).toBe(false);
+    expect(store.canRemoveNode("b")).toBe(false);
+    expect(store.canEditEdge("edge")).toBe(false);
+    await act(async () => store.change(documentWith("attempt")));
+    expect(store.board?.document).toEqual(remote.document);
+    await expect(store.applyTo("board", () => documentWith("attempt"))).rejects.toThrow("Агент");
+    expect(sent).toHaveLength(0);
     await expect(store.rename("new name")).rejects.toThrow("Агент");
+    await act(async () => project.emit({ id: 12, type: "agent.work", data: { locks: [] } }));
+    expect(store.editable).toBe(true);
+    expect(store.canEditNode("a")).toBe(true);
+    await act(async () => store.change(documentWith("after release")));
+    expect(store.board?.document.nodes[0].data.text).toBe("after release");
+  });
+
+  it("parks the user's unsaved draft before a full board claim and keeps following remote updates", async () => {
+    await act(async () => store.change(documentWith("my draft")));
+    await act(async () => project.receiveWorkSnapshot({
+      revision: 1,
+      locks: [{
+        target: { kind: "board", id: "board" },
+        turnId: "turn",
+        chatId: "chat",
+        startedAt: "now",
+      }],
+    }));
+    expect(store.parkedDrafts[0]?.document.nodes[0].data.text).toBe("my draft");
+    await emit(documentWith("from agent"), 2);
+    expect(store.board?.document.nodes[0].data.text).toBe("from agent");
+    await act(async () => store.save());
+    expect(sent).toHaveLength(0);
+    await act(async () => project.receiveWorkSnapshot({ revision: 2, locks: [] }));
+    expect(store.editable).toBe(true);
+    expect(store.parkedDrafts[0]?.document.nodes[0].data.text).toBe("my draft");
   });
 });

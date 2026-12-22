@@ -15,7 +15,7 @@ export const BoardChartFillContext = createContext<
 export function isLargeChartBoard(nodes: readonly BoardNode[]) {
   let charts = 0;
   for (const { data } of nodes) {
-    if (!isBoardChartCard(data) || (!data.resultSetId && !data.visualTable))
+    if (data.sourceOnly || !isBoardChartCard(data) || (!data.linkedTableId && !data.resultSetId && !data.visualTable))
       continue;
     charts++;
     if (charts > 20) return true;

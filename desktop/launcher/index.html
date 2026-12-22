@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Miracle</title>
+    <link rel="icon" href="./favicon.svg" />
+    <link rel="stylesheet" href="./launcher.css" />
+    <script type="module" src="./launcher.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <img src="./favicon.svg" width="56" height="56" alt="" />
+        <h1>Miracle</h1>
+        <p>Выберите папку для работы с данными</p>
+        <button id="choose" type="button" aria-keyshortcuts="Meta+O" aria-describedby="beta-notice" disabled>
+          <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 19V6a1 1 0 0 1 1-1h5l2 2h7a1 1 0 0 1 1 1v3M3 19l3-8h16l-3 8Z" />
+          </svg>
+          Открыть папку
+          <kbd>Ctrl+O</kbd>
+        </button>
+      </header>
+      <p id="beta-notice">
+        <b>Бета-версия.</b> Откройте копию проекта. Новые форматы могут быть
+        несовместимы со стабильной версией.
+      </p>
+      <section id="recent" aria-labelledby="recent-title" hidden>
+        <h2 id="recent-title">Недавние папки</h2>
+        <ul></ul>
+      </section>
+      <p id="status" role="status"></p>
+    </main>
+    <template id="folder">
+      <li>
+        <button type="button">
+          <svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M2 18V6a1.5 1.5 0 0 1 1.5-1.5H9l2.5 3h9A1.5 1.5 0 0 1 22 9v9a1.5 1.5 0 0 1-1.5 1.5h-17A1.5 1.5 0 0 1 2 18Z" />
+          </svg>
+          <span>
+            <strong dir="auto"></strong>
+            <small dir="ltr"></small>
+          </span>
+          <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m9 6 6 6-6 6" />
+          </svg>
+        </button>
+      </li>
+    </template>
+  </body>
+</html>

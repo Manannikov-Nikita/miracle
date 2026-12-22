@@ -12,6 +12,13 @@ import {
 import { IconButton, Modal, Spinner } from "../components/UI";
 import type { NotebookWorkspace } from "./useJupyterNotebook";
 
+export function confirmKernelRestart(workspace: NotebookWorkspace) {
+  const { busy, hasKernel } = workspace;
+  if (!hasKernel || (busy && busy !== "execute" && busy !== "runAll")) return;
+  if (window.confirm("Перезапустить ядро? Переменные текущего ядра будут потеряны."))
+    void workspace.restartKernel();
+}
+
 export function NotebookKernelToolbar({
   workspace,
   onHelp,
@@ -25,6 +32,7 @@ export function NotebookKernelToolbar({
     workspace;
   const [choosing, setChoosing] = useState(false);
   const [selection, setSelection] = useState(kernelName);
+  const [localHints, chooseLocalHints] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const currentChoice = useRef<HTMLInputElement>(null);
   if (!connection || !document) return null;
@@ -57,6 +65,7 @@ export function NotebookKernelToolbar({
           title={label}
           onClick={() => {
             setSelection(kernelName);
+            chooseLocalHints(workspace.localHints ?? false);
             setChoosing(true);
           }}
         >
@@ -98,14 +107,7 @@ export function NotebookKernelToolbar({
         <IconButton
           label="Перезапустить ядро"
           disabled={!hasKernel || (!!busy && !executing)}
-          onClick={() => {
-            if (
-              window.confirm(
-                "Перезапустить ядро? Переменные текущего ядра будут потеряны.",
-              )
-            )
-              void workspace.restartKernel();
-          }}
+          onClick={() => confirmKernelRestart(workspace)}
         >
           {busy === "restart" ? <Spinner /> : <ArrowClockwise size={16} />}
         </IconButton>
@@ -154,7 +156,10 @@ export function NotebookKernelToolbar({
           <form
             onSubmit={async (event) => {
               event.preventDefault();
-              if (await workspace.chooseKernel(selection)) setChoosing(false);
+              if (await workspace.chooseKernel(selection)) {
+                if (workspace.localHints !== localHints) workspace.setLocalHints?.(localHints);
+                setChoosing(false);
+              }
             }}
           >
             <div
@@ -183,6 +188,13 @@ export function NotebookKernelToolbar({
                 </label>
               ))}
             </div>
+            <label className="jupyter-kernel-choice">
+              <input type="checkbox" checked={localHints}
+                onChange={(event) => chooseLocalHints(event.target.checked)} />
+              <span>Экономный запуск
+                <small>До выполнения кода или явного вызова подсказок использовать только локальное автодополнение.</small>
+              </span>
+            </label>
             {workspace.errorKind === "kernel" && workspace.error && (
               <p className="jupyter-error" role="alert">
                 {workspace.error}

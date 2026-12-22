@@ -76,6 +76,8 @@ describe("chart presentation", () => {
               xLabel: "Legacy",
               legendPosition: "right",
               legendAlign: "end",
+              legendPriority: false,
+              categoryLabelPriority: true,
             },
           },
         },

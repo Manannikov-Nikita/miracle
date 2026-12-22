@@ -30,7 +30,7 @@ export function acknowledgeEditor(
   identity: (keyof EditorTab)[],
 ): EditorTab {
   const unchanged = (key: keyof EditorTab) =>
-    JSON.stringify(current[key]) === JSON.stringify(before[key]);
+    same(current[key], before[key]);
   if (identity.some((key) => !unchanged(key))) return current;
   const accepted = Object.fromEntries(
     Object.entries(values).filter(([key]) => unchanged(key as keyof EditorTab)),
@@ -91,10 +91,23 @@ function applyFileBinding(
   };
 }
 export const isFileBackedQuery = (tab: EditorTab) => Boolean(tab.projectPath || tab.createQueryFile);
-const fingerprint = (tab: EditorTab) => JSON.stringify(tabFields(tab));
-const same = (a: unknown, b: unknown) =>
-  JSON.stringify(a) === JSON.stringify(b);
+function same(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (Array.isArray(a) && Array.isArray(b))
+    return a.length === b.length && a.every((value, i) => same(value, b[i]));
+  return typeof a === "object" && typeof b === "object" &&
+    JSON.stringify(a) === JSON.stringify(b);
+}
 type Fields = ReturnType<typeof tabFields>;
+// Compare the immutable source strings directly. Keep only the actual retry
+// snapshot, not another escaped JSON copy of every pending SQL document.
+function sameTab(a: EditorTab, b: EditorTab) {
+  if (a === b) return true;
+  if (a.sql !== b.sql) return false;
+  const left = tabFields(a), right = tabFields(b);
+  return (Object.keys(left) as (keyof Fields)[])
+    .every(key => same(left[key], right[key]));
+}
 const sourceFields = (f: Fields) => [
   f.sql,
   f.connectionId,
@@ -207,7 +220,6 @@ export class EditorSync {
     string,
     {
       snapshot: EditorTab;
-      fingerprint: string;
       mutationId: string;
       baseRevision?: number;
     }
@@ -243,7 +255,6 @@ export class EditorSync {
       ) {
         this.retries.set(tab.id, {
           snapshot: submitted,
-          fingerprint: fingerprint(submitted),
           mutationId: recoveryWrite.mutationId,
           baseRevision: tab.documentRevision,
         });
@@ -306,7 +317,7 @@ export class EditorSync {
           recoveryWrite: {
             mutationId: write.mutationId,
             snapshot:
-              fingerprint(tab) === write.fingerprint
+              sameTab(tab, write.snapshot)
                 ? undefined
                 : write.snapshot,
           },
@@ -345,7 +356,6 @@ export class EditorSync {
       // even if the user types again before autosave or reloads in the meantime.
       this.retries.set(id, {
         snapshot: copy,
-        fingerprint: fingerprint(copy),
         mutationId: crypto.randomUUID(),
       });
     }
@@ -367,11 +377,8 @@ export class EditorSync {
     const base = this.base.get(tab.id);
     // A lost or pending reply can also precede a local undo back to the old base.
     const attempt = this.retries.get(tab.id);
-    return (
-      !base ||
-      attempt?.baseRevision === base.revision ||
-      fingerprint(tab) !== fingerprint(documentToTab(base))
-    );
+    return !base || attempt?.baseRevision === base.revision ||
+      !sameTab(tab, documentToTab(base));
   }
   private publish() {
     this.changed([...this.tabs]);
@@ -381,13 +388,12 @@ export class EditorSync {
     if (doc.revision <= (base?.revision ?? 0)) return;
     const local = this.tabs.find((t) => t.id === doc.id);
     const replacement = documentToTab(doc);
-    const mark = fingerprint(replacement);
     const attempt = this.retries.get(doc.id);
     const submitted =
       attempt?.baseRevision === base?.revision ? attempt?.snapshot : undefined;
     const acknowledged =
       submitted &&
-      fingerprint(applyFileBinding(submitted, doc, submitted)) === mark;
+      sameTab(applyFileBinding(submitted, doc, submitted), replacement);
     const next = !local
       ? replacement
       : acknowledged
@@ -397,7 +403,7 @@ export class EditorSync {
           }
         : base || submitted
           ? mergeRemote(base, local, doc, submitted)
-          : fingerprint(local) === mark
+          : sameTab(local, replacement)
             ? {
                 ...replacement,
                 cursor: local.cursor,
@@ -549,7 +555,6 @@ export class EditorSync {
         ? previous
         : {
             snapshot: current,
-            fingerprint: fingerprint(current),
             mutationId: crypto.randomUUID(),
             baseRevision: base?.revision,
           };

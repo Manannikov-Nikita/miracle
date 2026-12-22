@@ -1,4 +1,5 @@
 import { registerProjectTerminal } from "./project-terminal.js";
+import { resultRowsResponse } from "./result-block.js";
 import { sameSqlPasswordRecipient } from "../shared/sql-password.js";
 import { jdbcUrlError } from "../shared/jdbc.js";
 import { jdbcFiles, registerJdbcDrivers } from "./jdbc/drivers.js";
@@ -54,6 +55,11 @@ import { cleanStorage, getStorageUsage } from "./storage-usage.js";
 import { getDefaultPresentationGrid, saveDefaultPresentationGrid } from "./presentation-grid-settings.js";
 import { ProjectDocuments } from "./project-documents.js";
 import { registerProjectRoutes } from "./project-routes.js";
+import { registerResourceRoutes } from "./resource-routes.js";
+import { createBlockReader, createResultStorage, resultPageBytes, oversizedPage } from "./result-storage.js";
+import { registerChartDataRoutes } from "./chart-data-routes.js";
+import { tableRequestSignal, withTableSlot } from "./table-scheduler.js";
+import { createTableResponseCache } from "./table-response-cache.js";
 import { registerProjectGitRoutes } from "./project-git-routes.js";
 import { WorkspaceOperations } from "./workspace-operations.js";
 import { registerWorkspaceSearchRoutes } from "./workspace-search.js";
@@ -70,7 +76,7 @@ import {
 import { assertProjectGitIdle } from "./project-git.js";
 import { SnapshotTables, snapshotPartial } from "./snapshot-tables.js";
 import { createSortedResultPage } from "./sorted-result-page.js";
-import { sortResultRows } from "../shared/result-sort.js";
+import { compactRunRow, hydrateDateRun } from "./date-batch-progress.js";
 import { exportQueryFile } from "./query-export.js";
 import { getQueryExportSettings } from "./query-export-settings.js";
 import { assertReadOnly } from "./sql.js";
@@ -482,7 +488,17 @@ export async function buildApp(
     const operations = new WorkspaceOperations(projectStore, connection);
     projectStore.documents = new ProjectDocuments(projectStore, operations);
     projectStore.documents.initialize();
-    registerProjectRoutes(app, projectStore, need);
+    registerProjectRoutes(app, projectStore, need, () => {
+      // Only discard derived data. SQL, kernels and agents outlive navigation.
+      tableResponses.clear();
+      sortedResultPage.clear();
+      try {
+        db.sqlite.exec("PRAGMA shrink_memory");
+      } catch (error) {
+        app.log.warn(error);
+      }
+    });
+    registerResourceRoutes(app, projectStore, need, () => live.size);
     registerProjectTerminal(app, projectRoot, currentOrigin, (cookies) => {
       const sid = app.parseCookie(cookies || "")[sessionCookie()];
       return sid && browserSession && browserSession.expires > Date.now() && digest(sid) === browserSession.id
@@ -512,6 +528,8 @@ export async function buildApp(
       need(req);
       storageScan = undefined;
       cleanStorage(storage, req.body, live.size > 0);
+      tableResponses.clear();
+      sortedResultPage.clear();
       return reply.code(204).send();
     });
     app.get("/api/settings/presentation-grid", async (req) => {
@@ -533,7 +551,7 @@ export async function buildApp(
         options.instanceProbeKey &&
         typeof nonce === "string" &&
         /^[a-f0-9]{32}$/.test(nonce)
-      )
+      ) {
         reply.header(
           "x-miracle-proof",
           instanceProof(
@@ -544,6 +562,7 @@ export async function buildApp(
             new URL(currentOrigin()).origin,
           ),
         );
+      }
       return { ok: true };
     });
     app.get("/api/session", async (_req, reply) => {
@@ -573,6 +592,7 @@ export async function buildApp(
         instanceId,
         projectRoot,
         visualTableApi: 2,
+        queryRunSummary: true,
         csrfToken: browserSession.csrf,
         eventCursor: projectStore.eventCursor(),
       };
@@ -1062,6 +1082,7 @@ export async function buildApp(
       need(req);
       return operations.deleteQuery(uuid(req), req.body);
     });
+    const resultStorage = createResultStorage(db);
     let activeExports = 0;
     async function startRun(
       source: QuerySource,
@@ -1101,7 +1122,7 @@ export async function buildApp(
         const current = db.query("SELECT * FROM query_runs WHERE id=?1", [
           created.id,
         ]).rows[0];
-        return runDto(current || created);
+        return runDto(hydrateDateRun(db, current || created));
       }
       const state: {
         controller: AbortController;
@@ -1128,6 +1149,7 @@ export async function buildApp(
       },
     ) {
       const started = Date.now();
+      const stage = resultStorage.stage(id);
       let timedOut = false;
       const timer = setTimeout(() => {
         timedOut = true;
@@ -1144,6 +1166,7 @@ export async function buildApp(
           (fn) => {
             state.cancel = fn;
           },
+          stage.add,
         );
         if (state.controller.signal.aborted) throw new Error("Запрос отменён");
         const resultId = randomUUID();
@@ -1167,23 +1190,15 @@ export async function buildApp(
             [
               resultId,
               JSON.stringify(output.columns),
-              output.rows.length,
+              stage.rowCount,
               output.byteCount,
               source,
             ],
           );
-          for (let i = 0; i < output.rows.length; i += 500)
-            c.query(
-              "INSERT INTO result_chunks(result_set_id,chunk_index,rows) VALUES(?1,?2,?3)",
-              [
-                resultId,
-                i / 500,
-                JSON.stringify(output.rows.slice(i, i + 500)),
-              ],
-            );
+          stage.publish(resultId);
           c.query(
             "UPDATE query_runs SET status='completed',result_set_id=?2,row_count=?3,elapsed_ms=?4,finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1",
-            [id, resultId, output.rows.length, Date.now() - started],
+            [id, resultId, stage.rowCount, Date.now() - started],
           );
           c.query("COMMIT");
         } catch (e) {
@@ -1210,26 +1225,28 @@ export async function buildApp(
       } finally {
         clearTimeout(timer);
         live.delete(id);
+        stage.dispose();
       }
     }
     async function runQueryExport(
-      source: QuerySource,
+      source: QuerySource | { resultSetId: string },
       path: string,
       cancellation: AbortSignal,
     ) {
       cancellation.throwIfAborted();
-      const engine = await connection(source.connectionId);
-      cancellation.throwIfAborted();
-      if (source.dateRange)
-        throw err(
-          400,
-          "Экспорт поддерживает один SQL-запрос без запуска по датам",
-        );
-      try {
-        assertReadOnly(source.sql, engine.engine);
-      } catch (error) {
-        throw err(400, (error as Error).message);
+      let engine: EngineConnection | undefined;
+      if ("sql" in source) {
+        engine = await connection(source.connectionId);
+        cancellation.throwIfAborted();
+        if (source.dateRange)
+          throw err(400, "Экспорт поддерживает один SQL-запрос без запуска по датам");
+        try {
+          assertReadOnly(source.sql, engine.engine);
+        } catch (error) {
+          throw err(400, (error as Error).message);
+        }
       }
+      const result = "resultSetId" in source ? getResult(source.resultSetId) : undefined;
       const exportLimits = {
         ...getQueryExportSettings(db),
         timeoutMs: limits.timeoutMs,
@@ -1244,24 +1261,23 @@ export async function buildApp(
       const timer = setTimeout(timedOut, limits.timeoutMs);
       const signal = AbortSignal.any([controller.signal, cancellation]);
       activeExports++;
-      const promise = exportQueryFile(
-        { ...projectStore.context, exportFolder: exportLimits.exportFolder },
-        engine,
-        source,
-        path,
-        exportLimits,
-        signal,
-        (fn) => {
-          cancel = fn;
-        },
-        (filePath) => {
-          assertProjectGitIdle(projectStore.context);
-          projectStore.work.checkProjectFileEntries([filePath], false);
-          const targets = [{ kind: "file" as const, id: filePath }];
-          if (filePath === exportLimits.exportFolder + "/" + path)
-            projectStore.atomic(() => projectStore.work.write(targets));
-        },
-      );
+      const beforeWrite = (filePath: string) => {
+        assertProjectGitIdle(projectStore.context);
+        projectStore.work.checkProjectFileEntries([filePath], false);
+        const targets = [{ kind: "file" as const, id: filePath }];
+        if (filePath === exportLimits.exportFolder + "/" + path)
+          projectStore.atomic(() => projectStore.work.write(targets));
+      };
+      const promise = "sql" in source
+        ? exportQueryFile(
+            { ...projectStore.context, exportFolder: exportLimits.exportFolder },
+            engine!, source, path, exportLimits, signal,
+            (fn) => { cancel = fn; },
+            beforeWrite,
+          )
+        : snapshotTables.exportFile(
+            projectStore.context, result!, path, exportLimits, signal, beforeWrite,
+          );
       live.set(id, {
         controller,
         promise: promise.then(
@@ -1279,7 +1295,7 @@ export async function buildApp(
             signal.reason?.message || "Экспорт отменён",
           );
         if ((error as { statusCode?: number }).statusCode) throw error;
-        throw err(400, queryErrorText(error, engine));
+        throw err(400, engine ? queryErrorText(error, engine) : "Не удалось преобразовать снимок в Parquet");
       } finally {
         clearTimeout(timer);
         live.delete(id);
@@ -1288,14 +1304,20 @@ export async function buildApp(
     }
     app.post("/api/query-exports", async (req, reply) => {
       need(req);
-      const { source, path } = z
-        .object({ source: sourceSchema, path: z.string().min(1).max(4096) })
-        .parse(req.body);
+      const filename = z.string().min(1).max(4096);
+      const input = z.union([
+        z.strictObject({ resultSetId: z.uuid(), path: filename }),
+        z.strictObject({ source: sourceSchema, path: filename }),
+      ]).parse(req.body);
       const controller = new AbortController();
       const abort = () => controller.abort();
       reply.raw.once("close", abort);
       try {
-        const receipt = await runQueryExport(source, path, controller.signal);
+        const receipt = await runQueryExport(
+          "source" in input ? input.source : { resultSetId: input.resultSetId },
+          input.path,
+          controller.signal,
+        );
         reply.code(201);
         return receipt;
       } finally {
@@ -1325,7 +1347,7 @@ export async function buildApp(
         .query("SELECT * FROM query_runs ORDER BY started_at DESC LIMIT ?1", [
           limit,
         ])
-        .rows.map(runDto);
+        .rows.map((row) => runDto(hydrateDateRun(db, row)));
     });
     app.get(
       "/api/chats/:id/sql-activity",
@@ -1344,7 +1366,7 @@ export async function buildApp(
           [chatId],
         ).rows;
         return {
-          runs: [...unfinished, ...recent].map(agentSqlRunDto),
+          runs: [...unfinished, ...recent].map((row) => agentSqlRunDto(hydrateDateRun(db, row))),
           activeCount: unfinished.filter(
             (run) => run.status === "running" || run.status === "cancelling",
           ).length,
@@ -1353,16 +1375,18 @@ export async function buildApp(
     );
     app.get("/api/query-runs/:id", async (req) => {
       need(req);
-      const r = db.query("SELECT * FROM query_runs WHERE id=?1", [uuid(req)])
-        .rows[0];
-      if (!r) throw err(404, "Выполнение не найдено");
-      return runDto(r);
+      const id = uuid(req);
+      if ((req.query as { summary?: string }).summary !== "1") return queryStatus(id);
+      const row = compactRunRow(db, id);
+      if (!row) throw err(404, "Выполнение не найдено");
+      const { source: _, ...summary } = runDto(row);
+      return summary;
     });
     function queryStatus(id: string) {
       const row = db.query("SELECT * FROM query_runs WHERE id=?1", [id])
         .rows[0];
       if (!row) throw err(404, "Выполнение не найдено");
-      return runDto(row);
+      return runDto(hydrateDateRun(db, row));
     }
     async function agentQueryStatus(id: string, waitMs = 0) {
       const current = queryStatus(id);
@@ -1555,15 +1579,10 @@ export async function buildApp(
       }
     }
     async function rows(id: string, offset: number, limit: number) {
-      const chunks = db.query(
-        "SELECT rows FROM result_chunks WHERE result_set_id=?1 AND chunk_index >= ?2 AND chunk_index <= ?3 ORDER BY chunk_index",
-        [id, Math.floor(offset / 500), Math.floor((offset + limit - 1) / 500)],
-      ).rows;
-      return chunks
-        .flatMap((c) => c.rows)
-        .slice(offset % 500, (offset % 500) + limit);
+      return resultStorage.read(id, offset, limit);
     }
-    const sortedResultPage = createSortedResultPage(rows);
+    registerChartDataRoutes(app, need, async (id: string): Promise<ResultSet> => getResult(id), rows);
+    const sortedResultPage = createSortedResultPage(rows, createBlockReader(db));
     const sortQuery = z.object({
       sort: z.string().min(1).max(10000).optional(),
       direction: z.enum(["asc", "desc"]).optional(),
@@ -1586,13 +1605,13 @@ export async function buildApp(
       need(req);
       return getResult(uuid(req));
     });
-    app.get("/api/result-sets/:id/rows", async (req) => {
+    app.get("/api/result-sets/:id/rows", async (req, reply) => {
       need(req);
       const id = uuid(req);
       const q = pageQuery.parse(req.query);
       const result = getResult(id);
       const sort = resultSort(result, q);
-      return {
+      return resultRowsResponse(req, reply, {
         result,
         rows: sort
           ? await sortedResultPage(
@@ -1601,35 +1620,38 @@ export async function buildApp(
               q.limit,
               sort.index,
               sort.direction,
+              tableRequestSignal(reply),
             )
           : await rows(id, q.offset, q.limit),
         offset: q.offset,
         total: result.rowCount,
-      };
+      });
     });
-    app.get("/api/result-sets/:id/chart", async (req) => {
+    app.get("/api/result-sets/:id/chart", async (req, reply) => {
       need(req);
       const id = uuid(req);
       const result = await getResult(id);
+      if (result.byteCount > resultPageBytes) throw oversizedPage();
       if (result.rowCount > CHART_POINT_LIMIT)
         throw err(
           422,
           "Для графика допустимо не более 5000 точек. Агрегируйте данные в SQL",
         );
-      return {
-        result,
-        rows: result.rowCount ? await rows(id, 0, result.rowCount) : [],
-      };
+      return withTableSlot(tableRequestSignal(reply), async () => ({
+        result, rows: await rows(id, 0, result.rowCount),
+      }));
     });
-    app.get("/api/result-sets/:id/custom-chart", async (req) => {
+    app.get("/api/result-sets/:id/custom-chart", async (req, reply) => {
       need(req);
       const id = uuid(req);
       const result = await getResult(id);
-      checkCustomChartMetadata(result.rowCount, result.columns.length);
-      const data = result.rowCount ? await rows(id, 0, result.rowCount) : [];
-      return customChartData(result.columns, data, result.rowCount);
+      checkCustomChartMetadata(result.rowCount, result.columns.length, result.byteCount);
+      return withTableSlot(tableRequestSignal(reply), async () => {
+        const data = await rows(id, 0, result.rowCount);
+        return customChartData(result.columns, data, result.rowCount);
+      });
     });
-    app.post("/api/result-sets/:id/custom-chart", async (req) => {
+    app.post("/api/result-sets/:id/custom-chart", async (req, reply) => {
       need(req);
       const input = z
         .object({
@@ -1648,16 +1670,14 @@ export async function buildApp(
         result.columns.length,
         result.byteCount,
       );
-      const data = result.rowCount ? await rows(id, 0, result.rowCount) : [];
-      return preparedCustomChartData(
-        result.columns,
-        data,
-        result.rowCount,
-        input.table,
-        input.visibleColumns,
-      );
+      return withTableSlot(tableRequestSignal(reply), async () => {
+        const data = await rows(id, 0, result.rowCount);
+        return preparedCustomChartData(
+          result.columns, data, result.rowCount, input.table, input.visibleColumns,
+        );
+      });
     });
-    app.get("/api/result-sets/:id/table", async (req) => {
+    app.get("/api/result-sets/:id/table", async (req, reply) => {
       need(req);
       const id = uuid(req);
       const result = getResult(id);
@@ -1671,25 +1691,18 @@ export async function buildApp(
           422,
           "Для преобразований таблицы допустимы 50 000 строк, 20 MiB и 1 000 000 ячеек. Сократите результат в SQL.",
         );
-      const data = result.rowCount ? await rows(id, 0, result.rowCount) : [];
+      const signal = tableRequestSignal(reply);
+      const data = sort
+        ? await sortedResultPage(result, 0, result.rowCount, sort.index, sort.direction, signal)
+        : await withTableSlot(signal, () => rows(id, 0, result.rowCount));
       if (data.length !== result.rowCount)
         throw err(
           422,
           "Снимок неполный. Повторите исходный SQL перед преобразованием таблицы.",
         );
-      return {
-        result,
-        rows: sort
-          ? sortResultRows(
-              data,
-              result.columns[sort.index],
-              sort.index,
-              sort.direction,
-            )
-          : data,
-      };
+      return resultRowsResponse(req, reply, { result, rows: data });
     });
-    let pendingVisualTableEvaluations = 0;
+    const tableResponses = createTableResponseCache();
     app.post("/api/visual-table/evaluate", async (req, reply) => {
       need(req);
       const input = z
@@ -1735,55 +1748,31 @@ export async function buildApp(
         );
       if (input.resultSetId !== undefined && input.resultSetId !== resultId)
         throw err(422, "Данные запроса не соответствуют источнику таблицы.");
-      if (pendingVisualTableEvaluations >= 10)
-        throw err(
-          429,
-          "Слишком много таблиц пересчитываются. Повторите через несколько секунд.",
-        );
-      pendingVisualTableEvaluations++;
-      // The POST body may already be fully read. Only a closed response
-      // before we have sent the result means the caller stopped waiting.
-      const cancellation = new AbortController();
-      const disconnect = () => cancellation.abort();
-      reply.raw.once("close", disconnect);
+      const cancellation = tableRequestSignal(reply);
       try {
-        if (reply.raw.destroyed) disconnect();
-        cancellation.signal.throwIfAborted();
-        let source;
-        if (resultId) {
-          const result = await getResult(resultId);
-          cancellation.signal.throwIfAborted();
-          checkTableSourceMetadata(
-            result.rowCount,
-            result.columns.length,
-            result.byteCount,
-          );
-          const data = result.rowCount
-            ? await rows(result.id, 0, result.rowCount)
-            : [];
-          if (data.length !== result.rowCount)
-            throw err(422, "Снимок неполный. Повторите исходный SQL.");
-          source = { result, rows: data };
-        }
-        const { evaluateVisualTable, evaluateVisualTableSnapshot } =
-          await import("./visual-table.js");
-        cancellation.signal.throwIfAborted();
-        if (input.snapshot)
-          return await evaluateVisualTableSnapshot({
-            table: input.table,
-            signal: cancellation.signal,
-            source,
-          });
-        return await evaluateVisualTable({
-          table: input.table,
-          signal: cancellation.signal,
-          previewColumnId: input.previewColumnId,
-          validateAll: input.validateAll,
-          rangeColumns: input.rangeColumns,
-          source,
-          offset: input.offset,
-          limit: input.limit,
-        });
+        cancellation.throwIfAborted();
+        // A running date batch may append to the same result ID. Capture the
+        // version before entering the queue, but do not load its rows yet.
+        const result = resultId ? getResult(resultId) : undefined;
+        if (result)
+          checkTableSourceMetadata(result.rowCount, result.columns.length, result.byteCount);
+        const payload = await tableResponses.read(
+          [input, result?.rowCount, result?.byteCount, result?.createdAt],
+          cancellation,
+          (signal) => withTableSlot(signal, async (slot) => {
+            const source = result
+              ? { result, rows: await rows(result.id, 0, result.rowCount) }
+              : undefined;
+            signal.throwIfAborted();
+            const { evaluateVisualTable, evaluateVisualTableSnapshot } =
+              await import("./visual-table.js");
+            const options = { ...input, signal, source, slot };
+            return input.snapshot
+              ? evaluateVisualTableSnapshot(options)
+              : evaluateVisualTable(options);
+          }),
+        );
+        return reply.type("application/json; charset=utf-8").send(payload);
       } catch (error) {
         const failure = error as Error & { statusCode?: number; code?: string };
         const status = failure.statusCode;
@@ -1792,9 +1781,6 @@ export async function buildApp(
           visualTableErrorMessage(error),
           failure.code,
         );
-      } finally {
-        reply.raw.off("close", disconnect);
-        pendingVisualTableEvaluations--;
       }
     });
     app.get("/api/boards", async (req) => {
@@ -1936,6 +1922,8 @@ export async function buildApp(
     app.addHook("onClose", async () => {
       trinoAuth.close();
       clearInterval(cleaner);
+      tableResponses.clear();
+      sortedResultPage.clear();
       await closeRuns();
       snapshotTables.prune(Infinity);
       await jupyterRuntime.close();

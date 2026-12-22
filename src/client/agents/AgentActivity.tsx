@@ -38,6 +38,7 @@ import {
   Wrench,
 } from "@phosphor-icons/react";
 import type { AgentMessage, AgentTurn } from "../../shared/agents";
+import { api } from "../api";
 import {
   activityCount,
   activityItems,
@@ -157,7 +158,6 @@ export default function AgentActivity({
   messages: AgentMessage[];
   turn?: AgentTurn;
 }) {
-  const items = activityItems(messages, turn);
   const running = turn?.status === "running",
     waiting = turn?.status === "waiting";
   const active = running || waiting;
@@ -170,6 +170,27 @@ export default function AgentActivity({
     failuresOnly: false,
   });
   const open = disclosure.key === key && disclosure.open;
+  const [detail, setDetail] = useState<{ key: string; messages?: AgentMessage[]; error?: string }>();
+  const summary = turn?.activitySummary;
+  const path = open && summary && turn
+    ? `/api/chats/${turn.chatId}/turns/${turn.id}/actions`
+    : undefined;
+  useEffect(() => {
+    if (!path) {
+      setDetail(undefined);
+      return;
+    }
+    const controller = new AbortController();
+    const { signal } = controller;
+    void api<AgentMessage[]>(path, { signal }).then(
+      messages => { if (!signal.aborted) setDetail({ key, messages }); },
+      error => { if (!signal.aborted) setDetail({ key, error: error.message }); },
+    );
+    return () => controller.abort();
+  }, [path, key]);
+  const loaded = detail?.key === key ? detail : undefined;
+  const items = activityItems(summary ? loaded?.messages ?? [] : messages, turn);
+  const count = summary?.count ?? items.length;
   const id = useId();
   useEffect(() => {
     setDisclosure((current) =>
@@ -177,7 +198,7 @@ export default function AgentActivity({
     );
   }, [key]);
   const failures = items.filter((item) => item.state === "failed");
-  const hasFailedAction = failures.length > 0;
+  const hasFailedAction = summary?.hasFailures ?? failures.length > 0;
   const canFilter = hasFailedAction && failures.length < items.length;
   const failuresOnly = canFilter && disclosure.failuresOnly;
   const failed = turn?.status === "failed" || (!turn && hasFailedAction);
@@ -214,7 +235,7 @@ export default function AgentActivity({
       : running
         ? CircleNotch
         : Check;
-  const expanded = open && items.length > 0;
+  const expanded = open && count > 0;
   const currentStatus =
     active && !items.some((item) => item.state === "running");
   return (
@@ -222,12 +243,12 @@ export default function AgentActivity({
       <button
         className="agent-activity-trigger"
         type="button"
-        disabled={!items.length}
+        disabled={!count}
         aria-expanded={expanded}
         aria-controls={id}
         aria-label={
-          items.length
-            ? "Действия агента: " + activityCount(items.length)
+          count
+            ? "Действия агента: " + activityCount(count)
             : label
         }
         onClick={() => setDisclosure({ key, open: !open, failuresOnly: false })}
@@ -239,10 +260,10 @@ export default function AgentActivity({
           aria-hidden="true"
         />
         <span className="agent-activity-label">{label}</span>
-        {items.length > 0 && (
+        {count > 0 && (
           <>
             <span className="agent-activity-count">
-              {activityCount(items.length)}
+              {activityCount(count)}
             </span>
             <CaretRight
               className="agent-activity-disclosure-caret"
@@ -270,6 +291,7 @@ export default function AgentActivity({
           id={id}
           aria-label="Действия агента"
         >
+          {summary && !loaded?.messages && <li>{loaded?.error || "Загружаем действия…"}</li>}
           {(failuresOnly ? failures : items).map((item) => (
             <ActivityStep key={item.id} item={item} />
           ))}

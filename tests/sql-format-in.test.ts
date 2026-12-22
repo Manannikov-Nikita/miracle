@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { formatPythonSql } from "../src/client/python-sql-format";
 import { formatSql } from "../src/client/sql-files";
-import { displayWidth } from "../src/client/sql-format-width";
+import { displayWidth } from "../src/shared/sql-format/width";
 
 describe.each(["trino", "clickhouse", "duckdb", "jdbc"] as const)(
   "%s IN lists",

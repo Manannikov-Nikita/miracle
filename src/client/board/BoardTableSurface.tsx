@@ -88,7 +88,7 @@ export default function BoardTableSurface({
           event.nativeEvent.isComposing ||
           !event.currentTarget.contains(event.target as Node) ||
           (event.target as HTMLElement).closest(
-            "input,textarea,select,[contenteditable=true],[role=dialog]",
+            "input,textarea,select,[role=combobox],[contenteditable=true],[role=dialog]",
           )
         )
           return;

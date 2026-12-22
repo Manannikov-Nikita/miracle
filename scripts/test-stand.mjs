@@ -1,6 +1,6 @@
 import { execFile, fork, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { closeSync, existsSync, openSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, openSync } from "node:fs";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { createServer } from "node:net";
@@ -26,6 +26,7 @@ const stateFile = join(root, "running.json");
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
+    folder: { type: "string" },
     offline: { type: "boolean" },
     connectors: { type: "boolean" },
     "by-district": { type: "boolean" },
@@ -38,17 +39,37 @@ if (
   positionals.length > 1 ||
   !["start", "stop", "status"].includes(command) ||
   (values.offline && values.connectors) ||
+  (values.folder !== undefined &&
+    (command !== "start" ||
+      values["by-district"] ||
+      values.connectors ||
+      values.offline ||
+      !/^[\p{L}\p{N}][\p{L}\p{N} _.-]{0,127}$/u.test(values.folder))) ||
   (values.json && command !== "status") ||
   (values["if-id"] !== undefined &&
     (command !== "stop" || !/^[0-9a-f]{32}$/.test(values["if-id"])))
 )
   throw new Error(
-    "Usage: stand [start [--by-district] [--offline | --connectors] | status [--json] | stop [--if-id ID]]",
+    "Usage: stand [start [--folder NAME | --by-district] [--offline | --connectors] | status [--json] | stop [--if-id ID]]",
   );
 const byDistrict = Boolean(values["by-district"]);
-const offline = Boolean(values.offline);
-const project = join(root, byDistrict ? "project-districts" : "project");
-const workspace = join(root, byDistrict ? "workspace-districts" : "workspace");
+const folder = values.folder;
+const offline = Boolean(values.offline || folder);
+const project = join(
+  root,
+  folder ?? (byDistrict ? "project-districts" : "project"),
+);
+const workspace = folder
+  ? join(project, ".miracle")
+  : join(root, byDistrict ? "workspace-districts" : "workspace");
+if (
+  folder &&
+  (!lstatSync(project, { throwIfNoEntry: false })?.isDirectory() ||
+    !lstatSync(workspace, { throwIfNoEntry: false })?.isDirectory())
+)
+  throw new Error(
+    "--folder requires an existing test project with a local .miracle directory.",
+  );
 const controller = new AbortController();
 const { signal } = controller;
 const docker = standDocker(repo, root, project);
@@ -132,7 +153,8 @@ async function start() {
     .join(delimiter);
   state.byDistrict = byDistrict;
   state.offline = offline;
-  state.jupyter = offline ? "local" : "docker";
+  if (folder) state.folder = folder;
+  else state.jupyter = offline ? "local" : "docker";
   state.connectors = false;
   state.origin = origin;
   await recordState();
@@ -170,36 +192,37 @@ async function start() {
     },
   });
   await vite.listen();
-  const generated = await run(
-    process.execPath,
-    [
-      "scripts/generate-test-project.mjs",
-      "--project",
-      project,
-      ...(byDistrict ? ["--by-district"] : []),
-    ],
-    { cwd: repo, signal },
-  );
-  if (generated.stdout.trim()) console.log(generated.stdout.trim());
-  const credentials = await prepareJupyter(root, signal);
   let profile,
     external = [];
-  if (offline) {
-    profile = await startLocalJupyter(
-      { root, project, repo, freePort, startChild, signal },
-      credentials,
+  if (!folder) {
+    const generated = await run(
+      process.execPath,
+      [
+        "scripts/generate-test-project.mjs",
+        "--project",
+        project,
+        ...(byDistrict ? ["--by-district"] : []),
+      ],
+      { cwd: repo, signal },
     );
-  } else {
-    const services = await docker.start(state.id, signal);
-    external = services.connections;
-    profile = await dockerJupyterProfile(repo, credentials, services.sshPort);
+    if (generated.stdout.trim()) console.log(generated.stdout.trim());
+    const credentials = await prepareJupyter(root, signal);
+    if (offline) {
+      profile = await startLocalJupyter(
+        { root, project, repo, freePort, startChild, signal },
+        credentials,
+      );
+    } else {
+      const services = await docker.start(state.id, signal);
+      external = services.connections;
+      profile = await dockerJupyterProfile(repo, credentials, services.sshPort);
+    }
   }
   signal.throwIfAborted();
   // Advertise the ready stand to the invoking installation while keeping
   // workspace data and agent trust isolated in the stand's own install root.
-  const { devInstanceRegistration } = await import(
-    "../src/server/runtime-instances.ts"
-  );
+  const { devInstanceRegistration } =
+    await import("../src/server/runtime-instances.ts");
   const registration = devInstanceRegistration();
   process.env.MIRACLE_INSTALL_ROOT = join(root, "install");
   const { buildApp } = await import("../src/server/app.ts");
@@ -257,28 +280,30 @@ async function start() {
     if (!(Number(result.rows[0]?.[0]) > 0))
       throw new Error(input.name + " returned no fixture data from " + table);
   }
-  const profiles = await request("GET", "/api/jupyter/profiles");
-  const old = profiles.find((p) => p.sshHost === profile.sshHost);
-  const saved = old
-    ? await request("PUT", "/api/jupyter/profiles/" + old.id, profile)
-    : await request("POST", "/api/jupyter/profiles", profile);
-  const connection = await request(
-    "POST",
-    "/api/jupyter/profiles/" + saved.id + "/connect",
-    {},
-  );
-  const base = "/api/jupyter/connections/" + connection.id;
-  try {
-    const folder = await request("GET", base + "/contents?path=");
-    if (
-      !connection.kernels.some((k) => k.name === "python3") ||
-      folder.type !== "directory"
-    )
-      throw new Error(
-        "Jupyter could not open the project or find the Python kernel.",
-      );
-  } finally {
-    await request("DELETE", base);
+  if (profile) {
+    const profiles = await request("GET", "/api/jupyter/profiles");
+    const old = profiles.find((p) => p.sshHost === profile.sshHost);
+    const saved = old
+      ? await request("PUT", "/api/jupyter/profiles/" + old.id, profile)
+      : await request("POST", "/api/jupyter/profiles", profile);
+    const connection = await request(
+      "POST",
+      "/api/jupyter/profiles/" + saved.id + "/connect",
+      {},
+    );
+    const base = "/api/jupyter/connections/" + connection.id;
+    try {
+      const folder = await request("GET", base + "/contents?path=");
+      if (
+        !connection.kernels.some((k) => k.name === "python3") ||
+        folder.type !== "directory"
+      )
+        throw new Error(
+          "Jupyter could not open the project or find the Python kernel.",
+        );
+    } finally {
+      await request("DELETE", base);
+    }
   }
   signal.throwIfAborted();
   await registration.publish({
@@ -291,7 +316,9 @@ async function start() {
   state.connectors = external.length === 2;
   await recordState();
   console.log(
-    `Stand ready: ${origin}\nDuckDB · SQLite · Jupyter (${state.jupyter})${external.length ? " · ClickHouse · Trino" : ""}\nCtrl+C or npm run stand:stop`,
+    folder
+      ? `Stand ready: ${origin} · ${folder} · DuckDB\nCtrl+C or npm run stand:stop`
+      : `Stand ready: ${origin}\nDuckDB · SQLite · Jupyter (${state.jupyter})${external.length ? " · ClickHouse · Trino" : ""}\nCtrl+C or npm run stand:stop`,
   );
   if (!signal.aborted)
     await new Promise((ok) =>
@@ -349,9 +376,9 @@ async function main() {
         }
         throw new Error("Still waiting for the stand to stop.");
       }
-      if (Boolean(owner.byDistrict) !== byDistrict)
+      if (owner.folder !== folder || Boolean(owner.byDistrict) !== byDistrict)
         throw new Error(
-          `The ${owner.byDistrict ? "district" : "standard"} project is already running at ${owner.origin}. Run npm run stand:stop before switching projects.`,
+          `The ${owner.folder ?? (owner.byDistrict ? "district" : "standard")} project is already running at ${owner.origin}. Run npm run stand:stop before switching projects.`,
         );
       // A legacy ready instance has only the connectors flag. During startup,
       // use the requested mode and wait until the owner actually reports readiness.

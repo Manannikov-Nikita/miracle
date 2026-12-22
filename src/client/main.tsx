@@ -18,12 +18,18 @@ import "@fontsource/roboto-mono/400-italic.css";
 import "@fontsource/roboto-mono/700.css";
 import "@fontsource-variable/inter/wght.css";
 import "@fontsource-variable/inter/wght-italic.css";
+import "@fontsource-variable/onest/wght.css";
 import "@fontsource-variable/caveat/wght.css";
 import "@fontsource/marck-script/400.css";
 import "@fontsource/press-start-2p/400.css";
 import "@fontsource/rubik-pixels/400.css";
 import "./styles.css";
+import "./macos-titlebar.css";
 import "./appearance.css";
+
+// Only the native macOS project window draws into the system title bar.
+const project = (window as Window & { __MIRACLE_MACOS_PROJECT__?: string }).__MIRACLE_MACOS_PROJECT__;
+if (project) document.documentElement.dataset.miracleMacos = project;
 
 const stopAppearance = initializeAppearance();
 const stopFonts = initializeFonts();
@@ -31,4 +37,5 @@ if (import.meta.hot) import.meta.hot.dispose(() => {
   stopAppearance();
   stopFonts();
 });
-createRoot(document.getElementById("root")!).render(<App />);
+const root = document.getElementById("root")!;
+createRoot(root).render(<App />);

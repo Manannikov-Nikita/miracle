@@ -1,5 +1,5 @@
-import { DuckDBInstance, StatementType } from "@duckdb/node-api";
 import { createHash } from "node:crypto";
+import { openDuckDB } from "./memory-budget.js";
 import { constants } from "node:fs";
 import { lstat, open, readdir, type FileHandle } from "node:fs/promises";
 import { explorerPath } from "./project-files.js";
@@ -140,7 +140,7 @@ export async function streamLocalDuckDB(
   limits: QueryLimits,
   signal: AbortSignal,
   onColumns: (columns: Column[]) => void | Promise<void>,
-  onRow: (row: Cell[]) => void | Promise<void>,
+  onRow: (row: Cell[], json: string) => void | Promise<void>,
 ) {
   if (!engine.projectRoot) throw new Error("Не задана папка проекта DuckDB");
   const sql = normalizeTrinoSql(source.sql);
@@ -156,15 +156,15 @@ export async function streamLocalDuckDB(
   const { files, schemas } = await projectCatalog(context, deadline);
   for (const file of engine.snapshotFiles?.() ?? [])
     files.push({ ...file, schema: null });
-  const db = await DuckDBInstance.create(":memory:", {
-    memory_limit: "256MB",
-    threads: "2",
+  // Listing the built-in connection should not load the native engine.
+  const { instance: db, close } = await openDuckDB(256, deadline, {
     max_temp_directory_size: "0B",
     autoinstall_known_extensions: "false",
     autoload_known_extensions: "false",
     allow_unsigned_extensions: "false",
   });
   try {
+    const { StatementType } = await import("@duckdb/node-api");
     const con = await db.connect();
     const opened: { file: ProjectTable; handle: FileHandle; path: string }[] =
       [];
@@ -244,12 +244,13 @@ export async function streamLocalDuckDB(
         for await (const chunk of result.yieldRowsJson()) {
           for (const row of chunk) {
             deadline.throwIfAborted();
-            bytes += Buffer.byteLength(JSON.stringify(row));
+            const json = JSON.stringify(row);
+            bytes += Buffer.byteLength(json);
             if (++count > limits.maxRows || bytes > limits.maxBytes)
               throw new Error(
                 `Превышен лимит результата: ${limits.maxRows} строк / ${limits.maxBytes} байт`,
               );
-            const write = onRow(row as Cell[]);
+            const write = onRow(row as Cell[], json);
             if (write) await write;
           }
         }
@@ -263,6 +264,6 @@ export async function streamLocalDuckDB(
       await Promise.all(opened.map(({ handle }) => handle.close()));
     }
   } finally {
-    db.closeSync();
+    close();
   }
 }

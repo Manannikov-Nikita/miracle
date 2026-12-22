@@ -34,6 +34,12 @@ const valid = {
   wrap: true,
 };
 describe("saved table settings contract", () => {
+  it("retains built-in and local fonts on independent table surfaces", () => {
+    const appearance = { headerFontFamily: "helveticaNeue", rowFontFamily: "local:Книга 2.0" };
+    const styled = { ...valid, appearance };
+    expect(boardDocumentSchema.parse(document(styled)).nodes[0].data.table).toEqual(styled);
+  });
+
   it("round-trips optional header, row and grid styles independently", () => {
     const appearance = {
       headerBackground: "#1d3148",
@@ -113,6 +119,8 @@ describe("saved table settings contract", () => {
     { ...valid, appearance: { headerColor: "var(--text)" } },
     { ...valid, appearance: { rowAlign: "justify" } },
     { ...valid, appearance: { headerFontFamily: "unknown" } },
+    { ...valid, appearance: { headerFontFamily: "local:Bad\u202eName" } },
+    { ...valid, appearance: { rowFontFamily: "local:A, B" } },
     { ...valid, appearance: { rowFontSize: 7 } },
     { ...valid, appearance: { headerFontSize: 49 } },
     { ...valid, appearance: { striped: "false" } },

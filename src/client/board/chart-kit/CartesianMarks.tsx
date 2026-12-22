@@ -12,6 +12,7 @@ import type { ChartSpec } from "../../../shared/types";
 import type { cartesianGeometry } from "./cartesian-geometry";
 import { formatAxisNumber } from "../chart-number";
 import { barRect, type Sample } from "./cartesian-focus";
+import { denseBarPaths, denseBarThreshold } from "./dense-bars";
 import "./hover-bar.css";
 import StackedBarMarks from "./StackedBarMarks";
 import type { useChartPaint } from "./mark-paint";
@@ -67,7 +68,8 @@ export default memo(function CartesianMarks({
     previous.current = next;
   }, [emphasizedBars, g]);
 
-  return useMemo(() => {
+  const dense = useMemo(() => denseBarPaths(g, spec), [g, spec]);
+  const content = useMemo(() => {
     if (g.stacked && spec.kind === "bar")
       return (
         <StackedBarMarks
@@ -86,10 +88,29 @@ export default memo(function CartesianMarks({
     const marks = g.marks.map((m) => {
       const inside = spec.labelPosition === "inside" && m.style === "bar";
       const labelRoom = g.slot >= (g.horizontal ? 13 : 20);
+      const path = dense?.get(m);
+      if (path !== undefined)
+        return (
+          <g key={m.key} data-series-style="bar" data-dense-bars="">
+            {path && (
+              <path
+                className="bk-bar"
+                d={path}
+                fill={m.color}
+                pointerEvents="none"
+              />
+            )}
+          </g>
+        );
       return (
         <g
           key={m.key}
           data-series-style={m.style}
+          data-dense-bars={
+            m.style === "bar" && m.points.length >= denseBarThreshold
+              ? ""
+              : undefined
+          }
           ref={(el) => {
             if (el) seriesGroups.current.set(m.key, el);
             else seriesGroups.current.delete(m.key);
@@ -268,5 +289,31 @@ export default memo(function CartesianMarks({
         {marks}
       </>
     );
-  }, [g, spec, width, register, paint, pathClip]);
+  }, [g, spec, width, register, paint, pathClip, dense]);
+
+  if (!dense) return content;
+  // Only the focused observation changes while scrubbing. A shorter bar
+  // remains inspectable even when hidden behind a taller one of the same hue.
+  return (
+    <>
+      {content}
+      {emphasizedBars.map(({ key, mark, point, color }) =>
+        dense.has(mark) && (
+          <rect
+            key={key}
+            className="bk-bar bk-active-bar"
+            data-dense-bars=""
+            fill={color}
+            pointerEvents="none"
+            {...barRect(
+              g,
+              g.center(point.category) + mark.offset,
+              point.endPx,
+              point.basePx,
+            )}
+          />
+        ),
+      )}
+    </>
+  );
 });

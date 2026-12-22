@@ -15,14 +15,20 @@ import { startAgentTurn } from "../src/server/agents/adapter";
 import Fastify from "fastify";
 import { registerProjectRoutes } from "../src/server/project-routes";
 import { discoverCodexModels } from "../src/server/agents/codex-models";
+import { discoverMcpSources } from "../src/server/agents/mcp-sources";
+import { mcpSettingsKey } from "../src/server/agents/mcp-settings";
 
 vi.mock("../src/server/agents/adapter", () => ({ startAgentTurn: vi.fn() }));
+vi.mock("../src/server/agents/mcp-sources", () => ({
+  discoverMcpSources: vi.fn(),
+}));
 vi.mock("../src/server/agents/codex-models", () => ({
   discoverCodexModels: vi.fn(),
 }));
 let root: string, db: Database, store: ProjectStore, manager: AgentManager;
 const settings = { model: "test-model", reasoningEffort: "high" };
 beforeEach(() => {
+  vi.mocked(discoverMcpSources).mockReset();
   vi.mocked(discoverCodexModels).mockReset();
   root = realpathSync(mkdtempSync(join(tmpdir(), "miracle-model-settings-")));
   vi.stubEnv("MIRACLE_INSTALL_ROOT", join(root, "install"));
@@ -88,6 +94,55 @@ it("persists choices per chat and keeps approval and profile command independent
   expect(store.profile(first.profileId).command).toBe("codex");
 });
 
+it("keeps economical settings readable by the strict 0.25.3 chat parser", () => {
+  const first = chat();
+  const create = (modelSettings: unknown) =>
+    store.createChat({ profileId: first.profileId, modelSettings });
+  const plain = create({ economical: true });
+  const customised = create({ ...settings, economical: true });
+  const persisted = (id: string) =>
+    db.query("SELECT model_settings_json FROM agent_chats WHERE id=?1", [id])
+      .rows[0].model_settings_json;
+  expect(persisted(plain.id)).toBeNull();
+  expect(JSON.parse(persisted(customised.id))).toEqual(settings);
+  expect(store.chat(first.id).modelSettings).toBeUndefined();
+  expect(store.chats().find(c => c.id === plain.id)?.modelSettings).toEqual({ economical: true });
+  store.updateChat(plain.id, { autoApprove: true });
+  expect(store.chat(plain.id).modelSettings).toEqual({ economical: true });
+  store.updateChat(plain.id, { modelSettings: {} });
+  expect(store.chat(plain.id).modelSettings).toBeUndefined();
+  expect(persisted(plain.id)).toBeNull();
+  store.updateChat(customised.id, { modelSettings: settings });
+  expect(store.chat(customised.id).modelSettings).toEqual(settings);
+  store.updateChat(customised.id, { modelSettings: {} });
+  expect(persisted(customised.id)).toBe("{}");
+  expect(db.query("SELECT key FROM app_settings WHERE key LIKE 'agent-economical:%'").rows).toEqual([]);
+});
+
+it("separates economical from pre-beta chat JSON without resetting native sessions", () => {
+  const first = chat();
+  const second = store.createChat({ profileId: first.profileId });
+  for (const [id, model] of [[first.id, settings], [second.id, {}]] as const) {
+    db.query(
+      "UPDATE agent_chats SET model_settings_json=?2,native_session_id='native' WHERE id=?1",
+      [id, { ...model, economical: true }],
+    );
+  }
+  for (let i = 0; i < 2; i++) {
+    const reopened = new ProjectStore(db, store.box, store.context);
+    try {
+      expect(reopened.chat(first.id).modelSettings).toEqual({ ...settings, economical: true });
+      expect(reopened.chat(second.id).modelSettings).toEqual({ economical: true });
+      expect(db.query("SELECT model_settings_json,native_session_id FROM agent_chats ORDER BY rowid").rows).toEqual([
+        { model_settings_json: JSON.stringify(settings), native_session_id: "native" },
+        { model_settings_json: null, native_session_id: "native" },
+      ]);
+    } finally {
+      reopened.close();
+    }
+  }
+});
+
 it("validates settings without restricting future provider reasoning values", () => {
   const first = chat();
   expect(
@@ -136,6 +191,12 @@ it("refuses model changes during a turn while still allowing approval changes", 
   expect(() => store.updateChat(first.id, { modelSettings: settings })).toThrow(
     /завершения/,
   );
+  expect(() =>
+    store.saveProfile(
+      { ...store.profile(first.profileId), mcpSettings: { ...mcp } },
+      first.profileId,
+    ),
+  ).toThrow(/завершения/);
   expect(store.updateChat(first.id, { autoApprove: true }).autoApprove).toBe(
     true,
   );
@@ -181,6 +242,27 @@ it("explicitly resets a legacy Claude session to its profile defaults", async ()
   expect((await run(first.id)).resumeSessionId).toBeUndefined();
 });
 
+it.each(["claude", "codex"] as const)(
+  "preserves a legacy %s session when only toggling helpers",
+  async (provider) => {
+    const first = chat(provider);
+    db.query(
+      "UPDATE agent_chats SET native_session_id='previous' WHERE id=?1",
+      [first.id],
+    );
+    store.updateChat(first.id, { modelSettings: { economical: true } });
+    expect(await run(first.id)).toMatchObject({
+      resumeSessionId: "previous",
+      modelSettings: { economical: true },
+    });
+    db.query("UPDATE agent_chats SET native_session_id='next' WHERE id=?1", [
+      first.id,
+    ]);
+    store.updateChat(first.id, { modelSettings: {} });
+    expect((await run(first.id)).resumeSessionId).toBe("next");
+  },
+);
+
 it("keeps the legacy Codex launch path when no override was ever chosen", async () => {
   const first = chat();
   store.updateChat(first.id, { modelSettings: {} });
@@ -205,6 +287,100 @@ it("migrates v6 chats without changing their history or defaults", () => {
   );
   expect(store.chat(first.id).modelSettings).toBeUndefined();
   expect(store.conversation(first.id).messages[0].content).toBe("Preserved");
+});
+
+const mcp = {
+  servers: [
+    {
+      name: "docs",
+      type: "http",
+      url: "https://docs.example.test/mcp",
+      tokenEnv: "DOCS_TOKEN",
+      enabled: true,
+    },
+  ],
+  disabled: ["legacy"],
+};
+
+it("keeps MCP settings encrypted and applies them to the selected profile only", async () => {
+  const first = chat();
+  const id = first.profileId;
+  const profile = store.profile(id);
+  const encrypted = () =>
+    db.query("SELECT value FROM app_settings WHERE key=?1", [
+      mcpSettingsKey(id),
+    ]).rows[0]?.value;
+  store.saveProfile({ ...profile, mcpSettings: mcp }, id);
+  expect(encrypted()).toEqual(expect.any(String));
+  expect(encrypted()).not.toMatch(/docs|DOCS_TOKEN|legacy/);
+  expect(store.profiles()[0]).toMatchObject({
+    trusted: true,
+    mcpSettings: mcp,
+  });
+  store.saveProfile({ ...profile, name: "Renamed" }, id);
+  expect((await run(first.id)).mcpSettings).toEqual(mcp);
+  expect((await run(chat().id)).mcpSettings).toBeUndefined();
+  store.saveProfile(
+    { ...profile, mcpSettings: { servers: [], disabled: [] } },
+    id,
+  );
+  expect(encrypted()).toBeUndefined();
+  expect((await run(first.id)).mcpSettings).toBeUndefined();
+});
+
+it("requires local trust for the exact MCP configuration before CLI discovery", async () => {
+  const profile = store.saveProfile({
+    name: "Test",
+    provider: "codex",
+    command: "codex",
+    mcpSettings: mcp,
+  });
+  const key = mcpSettingsKey(profile.id);
+  const box = new SecretBox(Buffer.alloc(32, 1));
+  const changed = {
+    ...mcp,
+    servers: [
+      {
+        name: "local",
+        type: "stdio",
+        enabled: true,
+        command: "node server.js",
+      },
+    ],
+  };
+  db.query("UPDATE app_settings SET value=?2 WHERE key=?1", [
+    key,
+    box.encrypt(JSON.stringify(changed)),
+  ]);
+  expect(store.profile(profile.id).trusted).toBe(false);
+  const app = Fastify();
+  const need = vi.fn();
+  registerProjectRoutes(app, store, need);
+  const url = `/api/agent-profiles/${profile.id}/mcp-sources`;
+  try {
+    expect((await app.inject({ url })).statusCode).toBe(403);
+    expect(discoverMcpSources).not.toHaveBeenCalled();
+    store.trustProfile(profile.id);
+    const servers = [{ name: "legacy", type: "stdio" as const, enabled: true }];
+    vi.mocked(discoverMcpSources).mockResolvedValue(servers);
+    const response = await app.inject({ url });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ servers });
+    expect(response.headers["cache-control"]).toBe("no-store");
+    expect(need).toHaveBeenCalledTimes(2);
+    expect(discoverMcpSources).toHaveBeenCalledWith(
+      "codex",
+      "codex",
+      root,
+      expect.any(AbortSignal),
+    );
+    store.deleteProfile(profile.id);
+    expect(
+      db.query("SELECT value FROM app_settings WHERE key=?1", [key]).rows,
+    ).toHaveLength(0);
+  } finally {
+    await app.close();
+  }
 });
 
 it("discovers models through the trusted profile command without returning it", async () => {

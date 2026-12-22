@@ -13,6 +13,8 @@ import { randomUUID } from "node:crypto";
 import Fastify from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Database, migrate } from "../src/server/db";
+import { projectMemory } from "../src/server/memory-budget";
+import { NotebookSourceCache } from "../src/server/jupyter-search";
 import { ProjectStore } from "../src/server/project-store";
 import { ProjectDocuments } from "../src/server/project-documents";
 import { SecretBox } from "../src/server/secrets";
@@ -85,6 +87,58 @@ const board = (name: string, document: unknown) => {
 };
 const items = async (query: string) =>
   (await searchWorkspace(store, query)).groups.flatMap((group) => group.items);
+
+it("drops both search caches under pressure and resumes caching after recovery", async () => {
+  const available = vi.spyOn(process, "availableMemory").mockReturnValue(4 * 1024 ** 3);
+  const now = performance.now();
+  projectMemory.pressure(now + 2100);
+  const cache = new NotebookSourceCache();
+  const doc = { path: "a.ipynb", last_modified: "t", content: { cells: [{ source: "demo" }] } };
+  board("Лист", { schemaVersion: 1, nodes: [{ id: "n", data: { kind: "note", text: "demo" } }], edges: [] });
+  const decode = vi.spyOn(store, "readBoardDocument");
+  try {
+    cache.put(doc);
+    expect(cache.get(doc.path, "t")).toBe(doc);
+    for (let i = 0; i < 2; i++) expect(await items("demo")).toHaveLength(1);
+    expect(decode).toHaveBeenCalledTimes(1);
+    available.mockReturnValue(0);
+    projectMemory.pressure(now + 4200);
+    cache.put(doc);
+    for (let i = 0; i < 2; i++) expect(await items("demo")).toHaveLength(1);
+    expect(decode).toHaveBeenCalledTimes(3);
+    available.mockReturnValue(4 * 1024 ** 3);
+    projectMemory.pressure(now + 6300);
+    expect(cache.get(doc.path, "t")).toBeUndefined();
+    for (let i = 0; i < 2; i++) expect(await items("demo")).toHaveLength(1);
+    expect(decode).toHaveBeenCalledTimes(4);
+    cache.put(doc);
+    expect(cache.get(doc.path, "t")).toBe(doc);
+  } finally {
+    cache.clear();
+    available.mockRestore();
+    projectMemory.pressure(now + 8400);
+  }
+});
+
+it("reuses extracted text while rechecking edits, removals and filesystem contents", async () => {
+  const document = (text: string) => ({
+    schemaVersion: 1, nodes: [{ id: "n", data: { kind: "note", text } }], edges: [],
+  });
+  const id = board("Лист", document("Вчера"));
+  const decode = vi.spyOn(store, "readBoardDocument");
+  file("notes.txt", "Вчера");
+  expect(await items("вчера")).toHaveLength(2);
+  expect(await items("ВЧЕРА")).toHaveLength(2);
+  expect(decode).toHaveBeenCalledTimes(1);
+  db.query("UPDATE boards SET document=?2, revision=revision+1 WHERE id=?1", [id, document("Сегодня")]);
+  file("notes.txt", "Сегодня");
+  expect(await items("вчера")).toEqual([]);
+  expect(await items("сегодня")).toHaveLength(2);
+  expect(decode).toHaveBeenCalledTimes(2);
+  db.query("DELETE FROM boards WHERE id=?1", [id]);
+  rmSync(join(root, "notes.txt"));
+  expect(await items("сегодня")).toEqual([]);
+});
 
 it("keeps table titles optional across search, clearing, saving and concurrent additions", async () => {
   const operations = new WorkspaceOperations(store, async () => {});

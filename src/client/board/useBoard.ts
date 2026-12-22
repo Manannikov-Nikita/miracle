@@ -1,3 +1,4 @@
+import { removeUnusedSources } from "../../shared/linked-charts";
 import { reconcileFrameNodes } from "../../shared/board-frames";
 import { boardKind, emptyPresentationDocument } from "../../shared/presentation";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
@@ -34,27 +35,20 @@ import type { AgentEntityWork } from "../../shared/agent-work";
 import { currentAgentWork } from "../agents/useAgentWork";
 import { readBoardViewport, saveBoardViewport } from "./viewport";
 import { fitTextBlock } from "./text-block-layout";
-// Validation rebuilds objects in schema order. Key insertion order is not a document edit.
-function contentKey(value: unknown) {
-  return JSON.stringify(value, (_key, part) =>
-    part && typeof part === "object" && !Array.isArray(part)
-      ? Object.fromEntries(
-          Object.keys(part)
-            .sort()
-            .map((key) => [key, part[key]]),
-        )
-      : part,
-  );
+// Board edits are immutable. Shared nodes (including large formula sheets)
+// compare by identity, even when just one coordinate changed during a gesture.
+function sameCanvas(a: BoardDocument, b: BoardDocument) {
+  if (a === b) return true;
+  const { viewport: _a, ...left } = a;
+  const { viewport: _b, ...right } = b;
+  return boardValuesEqual(left, right);
 }
-function canvasKey({ viewport: _, ...content }: BoardDocument) {
-  return contentKey(content);
-}
-type SavedBoardDocument = { snapshot: string; canvas: string };
-function savedBoardDocument(document: BoardDocument, canvas = canvasKey(document)): SavedBoardDocument {
-  return { snapshot: JSON.stringify(document), canvas };
+type SavedBoardDocument = { document: BoardDocument };
+function savedBoardDocument(document: BoardDocument): SavedBoardDocument {
+  return { document };
 }
 function differsFromSaved(document: BoardDocument, baseline: SavedBoardDocument | null) {
-  return canvasKey(document) !== baseline?.canvas;
+  return !baseline || !sameCanvas(document, baseline.document);
 }
 function persist(key: string, value: unknown) {
   try {
@@ -104,7 +98,7 @@ function decodeDraft(raw: string | null, kind: BoardKind): BrowserDraft | null {
 }
 function matchesDraft(draft: BrowserDraft | null, board: Board) {
   return draft?.baseRevision === board.revision &&
-    canvasKey(draft.document) === canvasKey(board.document);
+    sameCanvas(draft.document, board.document);
 }
 // Browser drafts bypass server-side compatibility handling. Repair the freshly
 // decoded data while preserving local edits, formulas and layout.
@@ -176,7 +170,7 @@ export function useBoard(
     id: string;
     boardId: string;
     revision: number;
-    document: string;
+    document: BoardDocument;
     base: BoardDocument;
     acknowledged?: boolean;
   } | null>(null);
@@ -189,6 +183,7 @@ export function useBoard(
   const autosaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draftNotify = useRef(notify);
   draftNotify.current = notify;
+  const isMissing = useCallback(() => saveBlockRef.current === "missing", []);
   const cancelDraft = useCallback((key?: string) => {
     if (key !== undefined && pendingDraft.current?.key !== key) return;
     if (draftTimer.current !== null) clearTimeout(draftTimer.current);
@@ -238,15 +233,24 @@ export function useBoard(
     return index;
   }, [locks]);
   const canEditNode = useCallback(
-    (id: string) => !!current.current && !getWorkIndex()?.nodes.has(id),
+    (id: string) => {
+      const work = getWorkIndex();
+      return !!work && !work.document && !work.nodes.has(id);
+    },
     [getWorkIndex],
   );
   const canEditEdge = useCallback(
-    (id: string) => !!current.current && !getWorkIndex()?.edges.has(id),
+    (id: string) => {
+      const work = getWorkIndex();
+      return !!work && !work.document && !work.edges.has(id);
+    },
     [getWorkIndex],
   );
   const canRemoveNode = useCallback(
-    (id: string) => !!current.current && !getWorkIndex()?.protectedNodes.has(id),
+    (id: string) => {
+      const work = getWorkIndex();
+      return !!work && !work.document && !work.protectedNodes.has(id);
+    },
     [getWorkIndex],
   );
   const canRename = () =>
@@ -259,7 +263,7 @@ export function useBoard(
     const value = current.current;
     if (!value || !saved.current || unknownRestoredBase.current ||
         saveBlockRef.current === "missing") return;
-    const base = JSON.parse(saved.current.snapshot) as BoardDocument;
+    const base = saved.current.document;
     let document = protectBoardChanges(value.id, base, value.document, locks());
     if (boardValuesEqual(value.document, document)) return;
     flushDraft();
@@ -310,7 +314,9 @@ export function useBoard(
       draftKey(workspaceId, value.id),
       !dirty(document) ? null : { baseRevision: rebased.revision, document },
     );
-    setState("Черновик занятого блока сохранён отдельно");
+    setState(boardWork(locks(), value.id)
+      ? "Черновик занятого документа сохранён отдельно"
+      : "Черновик занятого блока сохранён отдельно");
   }, [assign, locks, workspaceId, flushDraft, persistDraft, notify, blockSave]);
   useEffect(() => {
     parkProtectedDraft();
@@ -556,7 +562,7 @@ export function useBoard(
       options?: { deferDraft?: boolean; editedTextId?: string },
     ) => {
       const old = current.current;
-      if (!old || saveBlockRef.current === "missing") return;
+      if (!old || saveBlockRef.current === "missing" || boardWork(locks(), old.id)) return;
       const nodes = reconcileFrameNodes(old.document.nodes, document.nodes);
       if (
         nodes.some(
@@ -579,10 +585,17 @@ export function useBoard(
         { ...document, nodes },
         locks(),
       );
+      document = removeUnusedSources(document);
+      if (document.nodes.some(n => n.data.linkedTableId)) {
+        const ids = new Set(document.nodes.map(n => n.id));
+        if (document.nodes.some(n => n.data.linkedTableId && !ids.has(n.data.linkedTableId))) {
+          notify("Операция оставит график без источника. Проверьте блокировки таблицы и графиков.", "error");
+          return;
+        }
+      }
       // Navigation is personal view state, never a document edit.
       document = { ...document, viewport: old.document.viewport };
-      const key = canvasKey(document);
-      if (key === canvasKey(old.document)) return;
+      if (sameCanvas(document, old.document)) return;
       if (record) {
         const entry = { before: old.document, after: document };
         history.current.push(entry);
@@ -601,7 +614,7 @@ export function useBoard(
               active?.id !== old.id ||
               history.current.at(-1) !== entry ||
               // A save acknowledgement replaces the document object.
-              (active.document !== document && canvasKey(active.document) !== key) ||
+              !sameCanvas(active.document, document) ||
               !canEditNode(textId)
             ) return;
             const node = active.document.nodes.find((item) => item.id === textId);
@@ -621,7 +634,7 @@ export function useBoard(
       setHistoryTick((n) => n + 1);
       const storageKey = draftKey(workspaceId, old.id);
       const value = { baseRevision: old.revision, document };
-      if (key === saved.current?.canvas && !saving.current) {
+      if (!differsFromSaved(document, saved.current) && !saving.current) {
         persistDraft(storageKey, null);
         setState("Сохранено");
         return;
@@ -678,7 +691,7 @@ export function useBoard(
       const pending = pendingMutation.current;
       const sent =
         pending?.boardId === value.id
-          ? (JSON.parse(pending.document) as BoardDocument)
+          ? pending.document
           : undefined;
       const ownEcho =
         sent &&
@@ -691,17 +704,14 @@ export function useBoard(
         (ownEcho ? sent : undefined) ||
         (unknownRestoredBase.current && value.revision === local.revision
           ? value.document : undefined) ||
-        (saved.current
-          ? (JSON.parse(saved.current.snapshot) as BoardDocument)
-          : old.document);
+        saved.current?.document || old.document;
       const localDocument = protectBoardChanges(
         value.id,
         value.document,
         local.document,
         locks(),
       );
-      const remoteCanvas = canvasKey(value.document);
-      const alreadySaved = canvasKey(local.document) === remoteCanvas;
+      const alreadySaved = sameCanvas(local.document, value.document);
       const merged = alreadySaved ? undefined : mergeBoardDocuments(base, localDocument, value.document);
       if (merged && (merged.conflicts.length ||
           (unknownRestoredBase.current && value.revision !== local.revision))) {
@@ -716,13 +726,13 @@ export function useBoard(
       }
       unknownRestoredBase.current = false;
       blockSave(null);
-      saved.current = savedBoardDocument(value.document, remoteCanvas);
+      saved.current = savedBoardDocument(value.document);
       const document = {
         ...(merged?.document ?? value.document),
         viewport: local.document.viewport,
       };
       assign({ ...value, document });
-      const hasChanges = !alreadySaved && canvasKey(document) !== remoteCanvas;
+      const hasChanges = !alreadySaved && !sameCanvas(document, value.document);
       persistDraft(
         draftKey(workspaceId, value.id),
         hasChanges ? { baseRevision: value.revision, document } : null,
@@ -747,6 +757,7 @@ export function useBoard(
     const snapshot = current.current;
     if (
       !snapshot ||
+      boardWork(locks(), snapshot.id) ||
       saving.current ||
       saveBlockRef.current ||
       !saved.current ||
@@ -759,18 +770,17 @@ export function useBoard(
       finishSave = resolve;
     });
     setState("Сохранение…");
-    const serialized = contentKey(snapshot.document);
     if (
       pendingMutation.current?.boardId !== snapshot.id ||
       pendingMutation.current.revision !== snapshot.revision ||
-      pendingMutation.current.document !== serialized
+      !boardValuesEqual(pendingMutation.current.document, snapshot.document)
     )
       pendingMutation.current = {
         id: crypto.randomUUID(),
         boardId: snapshot.id,
         revision: snapshot.revision,
-        document: serialized,
-        base: JSON.parse(saved.current.snapshot) as BoardDocument,
+        document: snapshot.document,
+        base: saved.current.document,
       };
     const mutation = pendingMutation.current;
     try {
@@ -827,7 +837,7 @@ export function useBoard(
       finishSave();
       savingDone.current = null;
     }
-  }, [receive, parkProtectedDraft, notify, flushDraft, blockSave, handleMissing, dirty]);
+  }, [receive, parkProtectedDraft, notify, flushDraft, blockSave, handleMissing, dirty, locks]);
   useEffect(() => {
     if (!projectSync) return;
     const unsubscribe = projectSync.subscribe((event) => {
@@ -903,12 +913,13 @@ export function useBoard(
   }, [save, flushDraft, dirty, noun]);
   useEffect(() => {
     if (!projectSync) return;
+    const saveIfPresent = async () => {
+      if (saveBlockRef.current !== "missing") await flush();
+    };
     return projectSync.register(`canvas-save:${kind}:${pinnedId ?? ""}`, {
       context: () => registerContext && saveBlockRef.current !== "missing"
         ? { boardId: current.current?.id } : {},
-      flush: async () => {
-        if (saveBlockRef.current !== "missing") await flush();
-      },
+      flush: saveIfPresent,
     });
   }, [projectSync, flush, kind, registerContext, pinnedId]);
   const saveOnInterval = useEffectEvent((boardId: string, interval: number) => {
@@ -1107,6 +1118,8 @@ export function useBoard(
     const operation = write;
     const execute = async () => {
       for (let attempt = 0; attempt < 3; attempt++) {
+        if (targetId && boardWork(locks(), targetId))
+          throw new Error("Агент редактирует этот документ. Доступно только чтение.");
         if (!operation.prepared) {
           // Only flush the captured document if it is still the current one.
           // Other targets are updated by ID without switching the canvas.
@@ -1319,7 +1332,7 @@ export function useBoard(
     const destination = backwards ? future : history;
     const entry = source.current.at(-1);
     const value = current.current;
-    if (!entry || !value) return;
+    if (!entry || !value || boardWork(locks(), value.id)) return;
     const merged = mergeBoardDocuments(
       backwards ? entry.after : entry.before,
       backwards ? entry.before : entry.after,
@@ -1355,6 +1368,7 @@ export function useBoard(
   );
   const undo = () => travel(true);
   const redo = () => travel(false);
+  const editable = saveBlock !== "missing" && !getWorkIndex(board)?.document;
   return {
     list,
     removed,
@@ -1371,8 +1385,8 @@ export function useBoard(
       !saving.current && hasChanges,
     conflict,
     missing: saveBlock === "missing",
-    isMissing: () => saveBlockRef.current === "missing",
-    editable: saveBlock !== "missing",
+    isMissing,
+    editable,
     getWorkIndex,
     canEditNode,
     canRemoveNode,
@@ -1397,8 +1411,8 @@ export function useBoard(
     recordHistory,
     recordInsertion,
     selectionSequence: () => loadSequence.current,
-    canUndo: history.current.length > 0,
-    canRedo: future.current.length > 0,
+    canUndo: editable && history.current.length > 0,
+    canRedo: editable && future.current.length > 0,
     historyTick,
   };
 }
