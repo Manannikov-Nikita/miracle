@@ -38,7 +38,7 @@
     "gpt-tokenizer": "4.1.2",
     "lossless-json": "^4.2.0",
     "node-pty": "1.1.0",
-    "parse5": "8.0.1",
+    "parse5": "8.1.1",
     "sql-formatter": "^15.9.0",
     "undici": "8.12.3",
     "ws": "8.23.2",

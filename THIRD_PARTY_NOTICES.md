@@ -7200,7 +7200,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 
 ---
 
-## entities 8.1.0
+## entities 9.0.0
 
 License: BSD-2-Clause
 Source: https://github.com/fb55/entities.git
@@ -11607,7 +11607,7 @@ Source: https://github.com/DefinitelyTyped/DefinitelyTyped.git
 
 ---
 
-## parse5 8.0.1
+## parse5 8.1.1
 
 License: MIT
 Source: git://github.com/inikulin/parse5.git
