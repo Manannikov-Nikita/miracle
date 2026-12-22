@@ -31,7 +31,7 @@ const { version } = JSON.parse(
 const platform = mac ? "macos-arm64" : "windows-x64";
 const archive = join(out, `Miracle-${version}-${platform}.zip`);
 const cargo = await readFile(join(desktop, "Cargo.toml"), "utf8");
-if (!cargo.includes(`\nversion = "${version}"\n`)) {
+if (!cargo.split(/\r?\n/).includes(`version = "${version}"`)) {
   throw new Error("Desktop and server versions must match.");
 }
 const tauri = join(desktop, "node_modules/@tauri-apps/cli/tauri.js");

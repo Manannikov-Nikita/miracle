@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
+import { fixtureGit } from "./helpers/fixture-git";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseEventFrames } from "../src/client/agents/events";
@@ -1770,9 +1771,11 @@ it("analyzes the original saved rows in DuckDB after the source changes", async 
 
 it("isolates file reservations and PR previews for two concurrent MCP chats", async () => {
   const s = await open();
+  const binary = fixtureGit(s.control);
+  vi.stubEnv("MIRACLE_GIT_BINARY", binary);
   const git = (...args: string[]) =>
     execFileSync(
-      "git",
+      binary,
       [
         "-c",
         "user.name=Miracle Test",

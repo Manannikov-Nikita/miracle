@@ -26,7 +26,7 @@ jobs:
             target: linux-x64
           - runner: ubuntu-24.04-arm
             target: linux-arm64
-          - runner: macos-26
+          - runner: macos-15
             target: darwin-arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30

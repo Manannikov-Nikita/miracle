@@ -1,6 +1,5 @@
 import { execFileSync } from "node:child_process";
 import {
-  existsSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -23,12 +22,9 @@ import {
   prepareAgentPullRequest,
   reviewAgentPullRequest,
 } from "../src/server/agent-pr";
+import { fixtureGit } from "./helpers/fixture-git";
 
-const binary =
-  process.platform === "darwin" &&
-  existsSync("/Library/Developer/CommandLineTools/usr/bin/git")
-    ? "/Library/Developer/CommandLineTools/usr/bin/git"
-    : "git";
+let binary: string;
 let root: string,
   repo: string,
   store: ProjectStore,
@@ -49,6 +45,7 @@ const request = (method: "GET" | "POST", url: string, payload?: unknown) =>
   });
 beforeEach(async () => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "miracle-git-routes-")));
+  binary = fixtureGit(root);
   repo = join(root, "project");
   mkdirSync(repo);
   const dataDir = join(root, "state");
@@ -335,6 +332,16 @@ it("pushes a deletion to one chosen bare remote only and rejects unrelated local
   });
   expect(failed.statusCode).toBe(409);
   expect(git("branch", "--list", refreshed.branch)).toBe("");
+});
+
+it("requires manual completion when a Git process filter is configured", async () => {
+  const a = newAgent("Рабочий чат");
+  edit(a, "file.sql", "select 3\n");
+  git("config", "filter.lfs.process", "git-lfs filter-process");
+  await expect(prepareAgentPullRequest(store, a)).rejects.toMatchObject({
+    code: "GIT_TERMINAL_REQUIRED",
+  });
+  expect(git("branch", "--list", "agent/*")).toBe("");
 });
 
 it("keeps preparation read-only during a turn and refuses sensitive commit messages", async () => {
