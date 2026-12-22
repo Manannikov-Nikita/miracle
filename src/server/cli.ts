@@ -99,6 +99,7 @@ async function assertProjectStorage(
   root: string,
   projectRoot: string,
   dataDir: string,
+  checkedRegistry = false,
 ) {
   const registry = join(root, "run");
   const names = await readdir(registry).catch((error) => {
@@ -136,7 +137,9 @@ async function assertProjectStorage(
       );
     const registeredData = await canonicalPath(candidate.dataDir);
     if (registeredData === dataDir) continue;
-    const health = await control(candidate, "status");
+    // Machine-readable startup has already looked for authenticated live
+    // instances. Never send a secret to a reused port that failed that probe.
+    const health = checkedRegistry ? "stopped" : await control(candidate, "status");
     if (health === "stopped" && (await storageStopped(registeredData)))
       continue;
     if (health !== "running")
@@ -206,6 +209,27 @@ async function stopInstance(
 }
 
 let startupLock: string | undefined;
+async function acquireStartupLock(root: string, wait = false) {
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  const lock = join(root, ".install-lock");
+  const deadline = Date.now() + 15_000;
+  for (;;) {
+    try {
+      await mkdir(lock, { mode: 0o700 });
+      startupLock = lock;
+      return;
+    } catch (error) {
+      if (wait && (error as NodeJS.ErrnoException).code === "EEXIST" && Date.now() < deadline) {
+        await pause(100);
+        continue;
+      }
+      throw new Error(
+        "Installation or startup is already in progress. Retry after it finishes.",
+      );
+    }
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const command =
@@ -222,7 +246,7 @@ Usage: miracle [command] [options]
 
 Project
   open                Start or reopen the workspace in a browser (default)
-  start               Start the workspace in the background
+  start [--json]      Start or reuse the workspace in the background
   serve               Run the workspace in the foreground
   status [--json]     Show its status and address
   stop [--id ID]      Stop this workspace or an instance from miracle list
@@ -230,6 +254,7 @@ Project
   restore DIRECTORY   Restore a backup into fresh project storage
 
 Installation
+  rollback            Return from the 0.26.0 beta to 0.25.3 without converting project files
   list [--json]       Show running projects and URLs from any directory (alias: ls)
   update              Install the latest stable release
     --check           Check availability without installing
@@ -288,12 +313,15 @@ Project options
     const target = await verifiedStopTarget(file, instance.id!);
     return stopInstance(target, file);
   }
-  if (command === "update") {
+  if (command === "update" || command === "rollback") {
+    if (command === "rollback" && args.length)
+      throw new Error("Usage: miracle rollback");
     const { updateInstallation } = await import("./update.js");
     return updateInstallation({
       installRoot: installRoot(),
       packageRoot: import.meta.url.endsWith(".ts") ? sourceRoot : packageRoot,
       currentVersion: version,
+      rollback: command === "rollback",
       args,
     });
   }
@@ -327,7 +355,7 @@ Project options
   const projectRoot = await realpath(resolve(projectArgument || process.cwd()));
   if (!(await stat(projectRoot)).isDirectory())
     throw new Error("Project path must be a directory");
-  const dataDir = await canonicalPath(
+  let dataDir = await canonicalPath(
     resolveDataDir(
       {
         ...process.env,
@@ -336,9 +364,30 @@ Project options
       projectRoot,
     ),
   );
-  await assertProjectStorage(root, projectRoot, dataDir);
   const explicitPort = portArgument || process.env.PORT;
   const configuredPort = explicitPort ? resolvePort({ PORT: explicitPort }) : 0;
+  const jsonStart = command === "start" && json;
+  // Serialize discovery with startup. A second launch must observe the first
+  // one's published registration, even when both were started simultaneously.
+  if (jsonStart) await acquireStartupLock(root, true);
+  const live = jsonStart
+    ? (await runningInstances(root)).filter((item) => item.projectRoot === projectRoot)
+    : [];
+  if (live.length > 1)
+    throw new Error("Multiple instances found for this project. Run miracle list.");
+  const instance = live[0];
+  if (instance) {
+    if ((dataArgument || process.env.MIRACLE_DATA_DIR) && dataDir !== instance.dataDir)
+      throw new Error(`Project is already running with different data storage: ${instance.dataDir}.`);
+    if (explicitPort && instance.port !== configuredPort)
+      throw new Error(`Miracle is already running on port ${instance.port}; stop it before changing port.`);
+    dataDir = instance.dataDir;
+    // A development server belongs to its watcher. It advertises the UI
+    // address separately from the API port and has no CLI-owned PID.
+    if (!instance.id)
+      return console.log(JSON.stringify({ ...instance, status: "running", started: false, pid: null }));
+  }
+  await assertProjectStorage(root, projectRoot, dataDir, jsonStart);
   const stateFile = registryFile(root, dataDir);
   let state: State | undefined;
   try {
@@ -358,7 +407,12 @@ Project options
         "Invalid private runtime state; inspect the installation run directory.",
       );
   }
-  let health: ControlState = state ? await control(state, "status") : "stopped";
+  if (instance && (instance.id !== state?.instanceId || instance.port !== state?.port ||
+      !Number.isSafeInteger(state.pid) || state.pid <= 0))
+    throw new Error("The project instance changed during startup. Retry opening it.");
+  let health: ControlState = jsonStart
+    ? instance ? "running" : "stopped"
+    : state ? await control(state, "status") : "stopped";
   if (health === "stopped" && !(await storageStopped(dataDir)))
     health = "unknown";
   const running = health === "running";
@@ -419,29 +473,28 @@ Project options
       `${command === "backup" ? "Backup" : "Restore"} complete.`,
     );
   }
+  function reportStart(current: State, started: boolean) {
+    const url = `http://127.0.0.1:${current.port}`;
+    console.log(jsonStart ? JSON.stringify({
+      status: "running", url, started, id: current.instanceId, pid: current.pid,
+      port: current.port, version: current.version, projectRoot, dataDir,
+    }) : url);
+    if (command === "open") openBrowser(url);
+  }
   if (running) {
     if (explicitPort && state!.port !== configuredPort)
       throw new Error(
         `Miracle is already running on port ${state!.port}; stop it before changing port.`,
       );
-    const url = `http://127.0.0.1:${state!.port}`;
-    console.log(url);
-    if (command === "open") openBrowser(url);
+    reportStart(state!, false);
     if (command === "serve") throw new Error("Miracle is already running.");
     return;
   }
-  await mkdir(root, { recursive: true, mode: 0o700 });
-  const lock = join(root, ".install-lock");
-  try {
-    await mkdir(lock, { mode: 0o700 });
-  } catch {
-    throw new Error(
-      "Installation or startup is already in progress. Retry after it finishes.",
-    );
+  if (!startupLock) {
+    await acquireStartupLock(root);
+    // A competing launch may have published its registry entry after our first scan.
+    await assertProjectStorage(root, projectRoot, dataDir);
   }
-  startupLock = lock;
-  // A competing launch may have published its registry entry after our first scan.
-  await assertProjectStorage(root, projectRoot, dataDir);
   await mkdir(join(root, "run"), { recursive: true, mode: 0o700 });
   await chmod(join(root, "run"), 0o700);
   await mkdir(join(root, "logs"), { recursive: true, mode: 0o700 });
@@ -542,8 +595,7 @@ Project options
   await rename(temporary, stateFile);
   await rm(startupLock!, { recursive: true, force: true });
   startupLock = undefined;
-  const url = `http://127.0.0.1:${candidate.port}`;
-  console.log(url);
+  reportStart(candidate, true);
   if (command === "serve") {
     for (const signal of ["SIGINT", "SIGTERM"] as const)
       process.on(signal, () => {
@@ -558,7 +610,6 @@ Project options
     if (current.token === token) await rm(stateFile, { force: true });
   } else {
     child.unref();
-    if (command === "open") openBrowser(url);
   }
 }
 main()

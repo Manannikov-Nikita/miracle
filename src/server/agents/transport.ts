@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import type { AdapterEvent } from "./adapter.js";
 import {
   buildAgentCommand,
   childAgentEnvironment,
@@ -15,8 +16,14 @@ export function sanitizeAgentText(
   text: string,
   secrets: string[] = [],
 ): string {
-  for (const secret of secrets)
-    if (secret) text = text.replaceAll(secret, "<redacted>");
+  const mask = "<redacted>";
+  for (const secret of secrets) {
+    if (!secret) continue;
+    // Repeated redaction must not keep expanding a previously inserted mask.
+    text = mask.includes(secret) && text.includes(mask)
+      ? text.split(mask).map((part) => part.replaceAll(secret, mask)).join(mask)
+      : text.replaceAll(secret, mask);
+  }
   return text.replace(/Bearer\s+[^\s"',}]+/gi, "Bearer <redacted>");
 }
 export function sanitizeAgentValue<T>(value: T, secrets: string[]): T {
@@ -31,6 +38,25 @@ export function sanitizeAgentValue<T>(value: T, secrets: string[]): T {
       ]),
     ) as T;
   return value;
+}
+// A secret may match even a single character. Keep the protocol fields used
+// to route events and send replies intact while redacting the payload.
+export function sanitizeAgentEvent(event: AdapterEvent, secrets: string[]): AdapterEvent {
+  const result = sanitizeAgentValue(event, secrets);
+  result.type = event.type;
+  if ("id" in event && "id" in result) result.id = event.id;
+  if (event.type === "session" && result.type === "session")
+    result.sessionId = event.sessionId;
+  if (event.type === "question" && result.type === "question")
+    result.questions.forEach((question, i) => {
+      question.id = event.questions[i]!.id;
+    });
+  if (event.type === "subagent" && result.type === "subagent") {
+    result.subagent.id = event.subagent.id;
+    result.subagent.status = event.subagent.status;
+    if (event.subagent.parentId) result.subagent.parentId = event.subagent.parentId;
+  }
+  return result;
 }
 const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 export class AgentTransport {

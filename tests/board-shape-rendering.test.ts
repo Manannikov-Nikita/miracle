@@ -215,6 +215,7 @@ describe("shape artifact rendering", () => {
       ".board-artifact-shape.agent-work-active",
     )!;
     expect(shape.classList.contains("board-artifact-selected")).toBe(true);
+    expect(shape.querySelector(".board-shape-outline linearGradient")).toBeNull();
     expect(shape.querySelector('[role="status"]')?.textContent).toBe(
       "Агент работает",
     );

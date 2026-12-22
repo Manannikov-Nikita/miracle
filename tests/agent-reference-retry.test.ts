@@ -14,6 +14,7 @@ import { api } from "../src/client/api";
 let root: Root, host: HTMLDivElement, project: ProjectSync;
 let context: AgentTargetContext, finish: (() => void) | undefined;
 let hold: boolean;
+let failSend: boolean;
 let sent: {
   content: string;
   context: AgentTargetContext;
@@ -33,6 +34,7 @@ beforeEach(async () => {
     boardNodes: [{ id: "chart-a", title: "Revenue" }],
   };
   hold = false;
+  failSend = true;
   finish = undefined;
   sent = [];
   project.register("board", {
@@ -66,7 +68,8 @@ beforeEach(async () => {
     if (path === "/api/chats/chat/messages") {
       const body = JSON.parse(String(options?.body));
       sent.push(body);
-      throw new Error("lost response");
+      if (failSend) throw new Error("lost response");
+      return { id: "turn", chatId: chat.id, status: "running" } as never;
     }
     if (path === "/api/chats/chat")
       return {
@@ -144,6 +147,28 @@ it("keeps dismissed target and idempotency token when a new-chat message is retr
   expect(sent).toHaveLength(2);
   expect(sent[1].context.boardNodes).toEqual([]);
   expect(sent[1].clientRequestId).toBe(sent[0].clientRequestId);
+});
+
+it.each([false, true])("clears the original board selection only when the new chat accepts it (retry: %s)", async (retry) => {
+  await act(async () => {
+    context.boardEdges = [{ id: "edge", label: "Связь" }];
+    project.contextChanged();
+  });
+  const chips = () => host.querySelector(".agent-composer .agent-context-chips");
+  const send = () => act(async () =>
+    host.querySelector<HTMLButtonElement>('[aria-label="Отправить сообщение"]')!.click(),
+  );
+  await type("Объясни");
+  if (retry) {
+    await send();
+    expect(chips()?.textContent).toContain("Revenue");
+    expect(chips()?.textContent).toContain("Связь");
+  }
+  failSend = false;
+  await send();
+  expect(sent.at(-1)?.context).toMatchObject(context);
+  expect(chips()).toBeNull();
+  expect(host.querySelector(".agent-log .agent-context-chips")?.textContent).toContain("Revenue");
 });
 
 it("keeps edge dismissal separate from a node with the same ID across retries", async () => {

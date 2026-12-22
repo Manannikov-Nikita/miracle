@@ -15,6 +15,9 @@ export const questionsSchema = z
       multiSelect: z.boolean(),
       allowOther: z.boolean(),
       isSecret: z.boolean().optional(),
+      mcpServer: z.string().min(1).max(160).optional(),
+      optional: z.boolean().optional(),
+      url: z.string().url().max(4096).startsWith("https://").optional(),
     }),
   )
   .min(1)
@@ -77,10 +80,11 @@ export function questionAnswers(
     .object({
       answers: z.record(
         z.string(),
-        z.array(z.string().trim().min(1).max(10000)).min(1).max(30),
+        z.array(z.string().trim().min(1).max(10000)).max(30),
       ),
     })
     .parse(input).answers;
+  if (questions[0]?.mcpServer && !Object.keys(value).length) return {};
   if (
     Object.keys(value).length !== questions.length ||
     questions.some((q) => !Object.hasOwn(value, q.id))
@@ -90,7 +94,8 @@ export function questionAnswers(
   for (const question of questions) {
     const selected = [...new Set(value[question.id])];
     if (
-      (!question.multiSelect && selected.length !== 1) ||
+      (!question.optional && !selected.length) ||
+      (!question.multiSelect && selected.length > 1) ||
       (!question.allowOther &&
         selected.some(
           (answer) =>

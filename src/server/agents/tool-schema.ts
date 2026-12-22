@@ -14,10 +14,15 @@ export function toolAnnotations(access: ToolAccess, openWorldHint: boolean) {
 // version/variant regex in every tool definition adds tokens to every turn.
 export function toolInputSchema(
   schema: z.ZodType,
-  options: { compactEnums?: boolean; target?: "draft-7" } = {},
+  options: {
+    compactEnums?: boolean;
+    target?: "draft-7";
+    metadata?: z.core.$ZodRegistry<z.core.JSONSchemaMeta>;
+  } = {},
 ) {
   return z.toJSONSchema(schema, {
     io: "input",
+    ...(options.metadata && { metadata: options.metadata }),
     ...(options.target && { target: options.target }),
     override: ({ jsonSchema }) => {
       if (jsonSchema.format === "uuid") delete jsonSchema.pattern;

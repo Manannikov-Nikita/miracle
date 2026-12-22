@@ -7,6 +7,7 @@ import {
   ProjectSyncContext,
 } from "../src/client/agents/ProjectSync";
 import AgentAssistant from "../src/client/agents/AgentAssistant";
+import { setMemoryPressure } from "../src/client/memory-pressure";
 vi.mock("../src/client/api", () => ({ api: vi.fn(), json: JSON.stringify }));
 import { api } from "../src/client/api";
 describe("local agent panel", () => {
@@ -77,9 +78,49 @@ describe("local agent panel", () => {
   });
   afterEach(async () => {
     await act(async () => root.unmount());
+    setMemoryPressure(false);
+    vi.useRealTimers();
     host.remove();
     vi.unstubAllGlobals();
     vi.clearAllMocks();
+  });
+  it.each([false, true])("suspends a hidden chat without losing drafts or events (pressure %s)", async low => {
+    const render = (inactive: boolean) => act(async () => root.render(createElement(
+      ProjectSyncContext.Provider, { value: project }, createElement(AgentAssistant, { inactive }),
+    )));
+    await render(false);
+    await act(async () => host.querySelector<HTMLButtonElement>(".agent-toggle")!.click());
+    const draft = host.querySelector("textarea")!;
+    const message = (id: number) => project.emit({
+      id, type: "agent.event", data: {
+        id: "stream-" + id, chatId: "chat", turnId: "turn", role: "assistant",
+        content: "Сообщение " + id, createdAt: "now",
+      },
+    });
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(draft, "Черновик");
+      draft.dispatchEvent(new Event("input", { bubbles: true }));
+      for (let id = 1; id <= 100; id++) message(id);
+    });
+    draft.setSelectionRange(2, 5);
+    vi.useFakeTimers();
+    const panel = host.querySelector("#agent-panel")!;
+    const size = panel.querySelectorAll("*").length;
+    await render(true);
+    expect(panel.querySelector("textarea")).toBe(draft);
+    await act(async () => {
+      if (low) setMemoryPressure(true);
+      else await vi.advanceTimersByTimeAsync(5001);
+    });
+    expect(panel.querySelectorAll("*").length).toBeLessThan(size / 2);
+    expect(panel.querySelector(".agent-log, textarea")).toBeNull();
+    await act(async () => message(101));
+    await render(false);
+    expect(panel.querySelector(".agent-log")?.textContent).toContain("Сообщение 101");
+    const restored = panel.querySelector("textarea")!;
+    expect(restored.value).toBe("Черновик");
+    expect([restored.selectionStart, restored.selectionEnd]).toEqual([2, 5]);
+    expect(vi.mocked(api).mock.calls.filter(([path]) => path === "/api/chats/chat")).toHaveLength(1);
   });
   it("moves the same live chat and draft between the floating window and a column", async () => {
     const column = document.body.appendChild(document.createElement("div"));

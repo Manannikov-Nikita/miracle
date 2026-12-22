@@ -21,6 +21,7 @@ function ProjectGitControl(props: ProjectGitButtonProps) {
   const opener = useRef<HTMLButtonElement | null>(null);
   const latestProps = useRef(props);
   latestProps.current = props;
+  const [open, setOpen] = useState(false);
   const git = useProjectGit(props.workspaceId, async () => {
     try {
       await latestProps.current.onBranchChanged?.();
@@ -32,12 +33,14 @@ function ProjectGitControl(props: ProjectGitButtonProps) {
         "error",
       );
     }
-  });
-  const [open, setOpen] = useState(false);
-  const ready = git.status?.state === "ready";
+  }, open);
+  const { view } = git;
+  const ready = view?.state === "ready";
+  const count = view ? "files" in view ? view.files.length : view.fileCount : 0;
+  const grouped = view && "grouped" in view && view.grouped;
   const branch = ready
-    ? git.status!.branch || `HEAD ${git.status!.head?.slice(0, 7) || ""}`
-    : git.loading && !git.status
+    ? view.branch || `HEAD ${view.head?.slice(0, 7) || ""}`
+    : git.loading && !view
       ? "Git…"
       : "Git";
   async function run(action: GitAction, body: Record<string, unknown>) {
@@ -68,8 +71,8 @@ function ProjectGitControl(props: ProjectGitButtonProps) {
         title={
           git.error ||
           (ready
-            ? `Git проекта · ${branch} · изменений: ${git.status!.files.length} · ${git.status!.isWorktree ? "Связанный worktree" : "Основное рабочее дерево"}`
-            : git.status?.message ||
+            ? `Git проекта · ${branch} · изменений: ${count}${grouped ? " (новые папки свёрнуты)" : ""}`
+            : view?.message ||
               (git.loading ? "Загружаем Git проекта…" : "Git проекта"))
         }
         aria-haspopup="dialog"
@@ -81,9 +84,9 @@ function ProjectGitControl(props: ProjectGitButtonProps) {
         }}
       >
         {git.error ? <WarningCircle size={21} /> : <GitBranch size={21} />}
-        {ready && git.status!.files.length > 0 && (
+        {ready && count > 0 && (
           <span className="git-trigger-count" aria-hidden="true">
-            {git.status!.files.length > 99 ? "99+" : git.status!.files.length}
+            {count > 99 ? "99+" : count}
           </span>
         )}
       </IconButton>

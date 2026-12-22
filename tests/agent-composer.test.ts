@@ -43,7 +43,7 @@ async function render(
   onSend = vi.fn(async () => {}),
   options: Partial<
     Pick<ComposerProps, "draft" | "images" | "onDraftChange">
-  > = {},
+  > & { suspended?: boolean } = {},
 ) {
   await act(async () =>
     root.render(
@@ -307,6 +307,35 @@ it("keeps the latest reply visible on viewport resize, without moving a reader w
   await act(async () => log.dispatchEvent(new Event("scroll")));
   await act(async () => resize());
   expect(log.scrollTop).toBe(200);
+});
+
+it("preserves an unfinished answer and the reader's scroll position during suspension", async () => {
+  const chat = state();
+  chat.active = { chatId: "chat", id: "turn", status: "waiting" } as NonNullable<AgentChatState["active"]>;
+  chat.conversation!.messages.push({
+    id: "question", chatId: "chat", turnId: "turn", role: "question", createdAt: "now",
+    content: "Какую группу выбрать?",
+    details: { question: { id: "q", status: "pending", questions: [
+      { id: "group", header: "Группа", question: "Какую группу выбрать?", options: [] },
+    ] } },
+  });
+  const send = await render(chat);
+  const log = host.querySelector<HTMLElement>(".agent-log")!;
+  Object.defineProperties(log, { scrollHeight: { value: 900 }, clientHeight: { value: 400 } });
+  const answer = host.querySelector<HTMLTextAreaElement>(".agent-question textarea")!;
+  await act(async () => {
+    log.scrollTop = 137;
+    log.dispatchEvent(new Event("scroll"));
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(answer, "Центр");
+    answer.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await render(chat, send, { suspended: true });
+  expect(host.querySelector(".agent-log")).toBeNull();
+  expect(host.querySelector(".agent-question textarea")).toBe(answer);
+  await render(chat, send, { suspended: false });
+  await act(async () => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+  expect(host.querySelector(".agent-log")?.scrollTop).toBe(137);
+  expect(answer.value).toBe("Центр");
 });
 
 it("returns focus to the composer when history closes", async () => {

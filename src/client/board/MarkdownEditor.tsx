@@ -1,3 +1,5 @@
+import type { InlineWidget } from "../../shared/inline-widget";
+import InlineWidgetCard from "../components/InlineWidget";
 import {
   formatMarkdownResult,
   type MarkdownResult,
@@ -306,7 +308,7 @@ const resultWidgets = new WeakMap<
 >();
 class ResultWidget extends WidgetType {
   constructor(
-    readonly block: MarkdownResult,
+    readonly block: MarkdownResult | InlineWidget,
     readonly from: number,
     readonly source: string,
     readonly readOnly: boolean,
@@ -338,32 +340,40 @@ class ResultWidget extends WidgetType {
       dom.isConnected &&
       view.state.doc.sliceString(this.from, this.from + this.source.length) ===
         this.source;
+    const showSource = () => {
+      if (!valid()) return;
+      view.dispatch({
+        selection: { anchor: this.from + this.source.indexOf("\n") + 1 },
+        effects: focusPreview.of(true),
+      });
+      view.focus();
+    };
     widget.root.render(
       <Suspense fallback={<span role="status">Загрузка снимка…</span>}>
-        <MarkdownResultBlock
-          key={this.block.resultSetId}
-          block={this.block}
-          readOnly={this.readOnly}
-          onChange={(next) => {
-            if (valid())
-              view.dispatch({
-                changes: {
-                  from: this.from,
-                  to: this.from + this.source.length,
-                  insert: formatMarkdownResult(next),
-                },
-                userEvent: "input",
-              });
-          }}
-          onSource={() => {
-            if (!valid()) return;
-            view.dispatch({
-              selection: { anchor: this.from + this.source.indexOf("\n") + 1 },
-              effects: focusPreview.of(true),
-            });
-            view.focus();
-          }}
-        />
+        {"series" in this.block ? (
+          <InlineWidgetCard
+            block={this.block}
+            onSource={this.readOnly ? undefined : showSource}
+          />
+        ) : (
+          <MarkdownResultBlock
+            key={this.block.resultSetId}
+            block={this.block}
+            readOnly={this.readOnly}
+            onChange={(next) => {
+              if (valid())
+                view.dispatch({
+                  changes: {
+                    from: this.from,
+                    to: this.from + this.source.length,
+                    insert: formatMarkdownResult(next),
+                  },
+                  userEvent: "input",
+                });
+            }}
+            onSource={showSource}
+          />
+        )}
       </Suspense>,
     );
     return true;

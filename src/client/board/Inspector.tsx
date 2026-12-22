@@ -1,4 +1,6 @@
 import FrameSettings from "./FrameSettings";
+import LinkedChartSettings from "./LinkedChartSettings";
+import type { StartLinkedChart } from "./board-actions";
 import { Fragment, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { BoardNode, ChartSpec, ResultSet } from "../../shared/types";
 import { ArrowsOut, Code, X } from "@phosphor-icons/react";
@@ -30,6 +32,7 @@ import CustomChartDetails from "./CustomChartDetails";
 import MarkdownBlockSettings from "./MarkdownBlockSettings";
 import ShapeSettings, { NumberField, SurfacePaddingField } from "./ShapeSettings";
 import ColorPicker from "../colors/ColorPicker";
+import { Select } from "../components/Select";
 import { useAppearance } from "../appearance";
 import { chartSurfaceColors } from "./chart-surface";
 import TextBlockSettings from "./TextBlockSettings";
@@ -71,6 +74,8 @@ export default function Inspector({
   gradientAngle,
   autoFocus = true,
   frameNodes = [],
+  sourceNodes = [],
+  createLinkedChart, startLinkedChart, goToCard,
   canEditFrameMember = () => true,
 }: {
   boardId?: string;
@@ -89,6 +94,10 @@ export default function Inspector({
   gradientAngle?: number;
   autoFocus?: boolean;
   frameNodes?: BoardNode[];
+  sourceNodes?: BoardNode[];
+  createLinkedChart?: (id:string) => void;
+  startLinkedChart?: StartLinkedChart;
+  goToCard?: (id:string) => void;
   canEditFrameMember?: (id: string) => boolean;
 }) {
   const firstField = useRef<HTMLInputElement>(null);
@@ -413,26 +422,27 @@ export default function Inspector({
             </label>
             <label>
               Размещение
-              <select
+              <Select
                 aria-label="Размещение изображения"
                 disabled={!editable}
                 value={node.data.image.fit ?? "contain"}
-                onChange={(event) =>
+                options={[
+                  { value: "contain", label: "Вписать целиком" },
+                  { value: "cover", label: "Заполнить блок" },
+                ]}
+                onValueChange={(fit) =>
                   change({
                     ...node,
                     data: {
                       ...node.data,
                       image: {
                         ...node.data.image!,
-                        fit: event.target.value as "contain" | "cover",
+                        fit: fit as "contain" | "cover",
                       },
                     },
                   })
                 }
-              >
-                <option value="contain">Вписать целиком</option>
-                <option value="cover">Заполнить блок</option>
-              </select>
+              />
             </label>
           </>
         )}
@@ -449,7 +459,10 @@ export default function Inspector({
         )}
         {hasBoardCardHeading(node.data) && (
           <>
-            <div className="board-view-tabs">
+            {!presentation && createLinkedChart && goToCard && node.data.view !== "custom" &&
+              <LinkedChartSettings key={"links:"+node.id} node={node} nodes={sourceNodes} create={createLinkedChart}
+                start={startLinkedChart} go={goToCard} change={change} editable={editable} ready={!!columns}/>}
+            {!node.data.linkedTableId && <div className="board-view-tabs">
               <button
                 disabled={!editable}
                 aria-pressed={!node.data.view || node.data.view === "table"}
@@ -487,7 +500,7 @@ export default function Inspector({
                   Кастомный график
                 </button>
               )}
-            </div>
+            </div>}
             {node.data.view === "custom" && node.data.customChart && (
               <CustomChartDetails boardId={boardId} node={node} />
             )}
@@ -503,7 +516,8 @@ export default function Inspector({
                 visibleColumns={node.data.visibleColumns}
                 spec={node.data.chart ?? defaultChart(columns)}
                 disabled={!editable}
-                onTableChange={changeLayout}
+                onTableChange={node.data.linkedTableId ? undefined : changeLayout}
+                linked={!!node.data.linkedTableId}
                 onChange={(chart) => {
                   if (editable)
                     change({ ...node, data: { ...node.data, chart } });
@@ -512,6 +526,7 @@ export default function Inspector({
             )}
             {isChart && editable && columns && expanded === node.id && (
               <ExpandedChartEditor
+                linked={!!node.data.linkedTableId}
                 gradientAngle={gradientAngle}
                 title={node.data.title}
                 inferBindings={!node.data.chart}

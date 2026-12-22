@@ -7,9 +7,9 @@
   stroke-width: calc(8 * var(--board-resize-unit, 1px));
 }
 .board-artifact-shape.agent-work-active .board-shape-line .board-line-shaft {
-  stroke: var(--agent-shape-stroke);
+  stroke: var(--board-work-accent);
 }
 .board-artifact-shape.agent-work-active .board-shape-line .board-line-arrow {
-  fill: var(--agent-shape-stroke);
+  fill: var(--board-work-accent);
   stroke: none;
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { formatSql } from "../src/client/sql-files";
-import { formatSqlJoins } from "../src/client/sql-format-joins";
+import { formatSqlJoins } from "../src/shared/sql-format/joins";
 import {
   defaultSqlFormat,
   type SqlFormatPreferences,

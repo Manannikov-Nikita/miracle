@@ -53,12 +53,32 @@ export type SearchNavigation = {
   target: Extract<SearchTarget, { kind: "file" | "query" }>;
 };
 type Launcher = {
-  trigger: HTMLButtonElement;
+  trigger?: HTMLButtonElement;
+  returnFocus?: HTMLElement;
   recent: ClosedDocument[];
   reopen: (document: ClosedDocument, signal: AbortSignal) => Promise<boolean>;
   create: (kind: NewDocumentKind | "terminal" | "chat") => void;
 };
 type LauncherItem = Omit<SearchResult, "target"> & { document: ClosedDocument };
+const launcherActions = [
+  { kind: "terminal", label: "Терминал", action: "Открыть терминал", Icon: TerminalWindow },
+  { kind: "chat", label: "Чат", action: "Новый чат с агентом", Icon: Robot },
+  ...documentChoices,
+] as const;
+const actionNames: Record<(typeof launcherActions)[number]["kind"], string[]> = {
+  terminal: ["консоль", "shell"],
+  chat: ["агент", "agent"],
+  sql: ["запрос"],
+  board: [],
+  presentation: ["слайды", "slides"],
+};
+
+function findLauncherAction(query: string) {
+  const prefix = query.toLowerCase();
+  return launcherActions.findIndex(({ kind, label }) =>
+    [kind, label, ...actionNames[kind]].some(name => name.toLowerCase().startsWith(prefix)),
+  );
+}
 const labels: Record<SearchGroupKey, string> = {
   boards: "Доски",
   presentations: "Презентации",
@@ -218,8 +238,11 @@ export default function WorkspaceSearch({
   const groups = preview?.groups ?? matches;
   const displayedType = preview?.type ?? activeType;
   const recent = launcher && !trimmed ? launcher.recent : undefined;
+  const suggested = launcher && trimmed ? findLauncherAction(trimmed) : -1;
   const waiting = awaitingMatches && !preview;
-  const showResults = inline ? inlineExpanded : !recent || recent.length > 0;
+  const showResults = inline ? inlineExpanded
+    : recent ? recent.length > 0
+    : !(suggested >= 0 && noMatches);
   const currentItems = recent ? recent.length > 0 : matches.length > 0;
   const displayItems = currentItems || Boolean(preview);
   const tabs = [
@@ -244,11 +267,22 @@ export default function WorkspaceSearch({
         .flatMap((group) => group.items)
         .sort((a, b) => (b.relevance ?? 0) - (a.relevance ?? 0));
 
-  const active = Math.max(
+  // Keep the first recent file selected by default. A typed action remains
+  // selected when the asynchronous document results arrive.
+  let actionIndex = -1;
+  if (launcher && !opening) {
+    if (activeKey !== undefined)
+      actionIndex = launcherActions.findIndex(item => activeKey === `action:${item.kind}`);
+    else if (hasQuery) actionIndex = suggested;
+    else if (!recent?.length) actionIndex = 0;
+  }
+  const action = launcherActions[actionIndex];
+  const active = action ? -1 : Math.max(
     0,
     items.findIndex((item) => item.key === (preview?.key ?? activeKey)),
   );
   const setActive = (index: number) => setActiveKey(items[index]?.key);
+  const chooseAction = (index: number) => setActiveKey(`action:${launcherActions[index].kind}`);
 
   const changeType = (type: SearchGroupKey | "all", focusTab = false) => {
     if (opening || preview) return;
@@ -356,7 +390,7 @@ export default function WorkspaceSearch({
   }, [searching]);
 
   useEffect(() => {
-    if (currentItems)
+    if (currentItems && active >= 0)
       document
         .getElementById(`${id}-result-${active}`)
         ?.scrollIntoView({ block: "nearest" });
@@ -553,7 +587,7 @@ export default function WorkspaceSearch({
               ? `${id}-result-${active}`
               : undefined
           }
-          placeholder={launcher ? "Поиск по документам проекта" : "Поиск по проекту"}
+          placeholder={launcher ? "Найти файл или выбрать действие" : "Поиск по проекту"}
           maxLength={200}
           autoComplete="off"
           spellCheck={false}
@@ -573,13 +607,34 @@ export default function WorkspaceSearch({
             editQuery(value);
           }}
           onKeyDown={(event) => {
-            if (
-              event.nativeEvent.isComposing ||
-              !currentItems ||
-              !items.length ||
-              opening
-            )
-              return;
+            if (event.nativeEvent.isComposing || opening) return;
+            if (launcher && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+              const horizontal = event.key === "ArrowRight" || event.key === "ArrowLeft";
+              const vertical = event.key === "ArrowDown" || event.key === "ArrowUp";
+              const forward = event.key === "ArrowRight" || event.key === "ArrowDown";
+              // Keep the caret in the field. Once there's text, left/right edit it.
+              if (!query && (horizontal || (vertical && !currentItems))) {
+                event.preventDefault();
+                const count = launcherActions.length;
+                const from = action ? actionIndex : forward ? -1 : 0;
+                chooseAction((from + (forward ? 1 : -1) + count) % count);
+                return;
+              }
+              if (vertical && currentItems && (!hasQuery || suggested >= 0)) {
+                event.preventDefault();
+                const next = active + (forward ? 1 : -1);
+                if (action) setActive(forward ? 0 : items.length - 1);
+                else if (next < 0 || next === items.length) chooseAction(hasQuery ? suggested : 0);
+                else setActive(next);
+                return;
+              }
+              if (action && event.key === "Enter") {
+                event.preventDefault();
+                if (!event.repeat) runLauncherAction(() => launcher.create(action.kind));
+                return;
+              }
+            }
+            if (action || !currentItems || !items.length) return;
             if (
               !launcher && (event.key === "ArrowLeft" || event.key === "ArrowRight") &&
               !event.metaKey &&
@@ -632,16 +687,10 @@ export default function WorkspaceSearch({
       </div>
       {launcher && (
         <div className="workspace-launcher-actions" role="group" aria-label="Создать документ или открыть терминал">
-          <IconButton label="Открыть терминал" onClick={() => runLauncherAction(() => launcher.create("terminal"))}>
-            <TerminalWindow size={20} />
-            <span>Терминал</span>
-          </IconButton>
-          <IconButton label="Новый чат с агентом" onClick={() => runLauncherAction(() => launcher.create("chat"))}>
-            <Robot size={20} />
-            <span>Чат</span>
-          </IconButton>
-          {documentChoices.map(({ kind, action, label, Icon }) => (
-            <IconButton key={kind} label={action} onClick={() => runLauncherAction(() => launcher.create(kind))}>
+          <span className="workspace-search-sr-only" role="status">{action?.action}</span>
+          {launcherActions.map(({ kind, action: title, label, Icon }, index) => (
+            <IconButton key={kind} label={title} className={index === actionIndex ? "is-active" : ""}
+              onClick={() => runLauncherAction(() => launcher.create(kind))}>
               <Icon size={20} />
               <span>{kind === "presentation" ? "Слайды" : label}</span>
             </IconButton>
@@ -877,11 +926,12 @@ export default function WorkspaceSearch({
         <Dialog.Content
           ref={dialog}
           className={launcher ? "workspace-search-dialog workspace-launcher" : "workspace-search-dialog"}
-          style={launcher ? position : undefined}
+          style={anchor ? position : undefined}
+          data-centered={launcher && !anchor || undefined}
           aria-describedby={undefined}
           onOpenAutoFocus={(event) => {
             event.preventDefault();
-            previousFocus.current = anchor ?? document.activeElement as HTMLElement;
+            previousFocus.current = launcher?.returnFocus ?? anchor ?? document.activeElement as HTMLElement;
             field.current?.focus();
           }}
           onCloseAutoFocus={(event) => {

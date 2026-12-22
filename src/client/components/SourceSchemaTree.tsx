@@ -1,4 +1,4 @@
-import { useMemo, useReducer } from "react";
+import { useEffect, useMemo, useReducer } from "react";
 import {
   CaretDown,
   CaretRight,
@@ -72,6 +72,20 @@ export default function SourceSchemaTree({
   const view = views.get(source.id)!;
   const jdbc = source.engine === "jdbc";
   const search = filter.trim();
+  useEffect(() => {
+    // Expanded folders outlive cached metadata across source changes.
+    if (!metadata.onDemand || search || !view.expandedSchemas.size) return;
+    for (const scope of snapshot.schemas) {
+      if (!view.expandedSchemas.has(metadataSchemaKey(scope))) continue;
+      if (scope.status === "idle")
+        void metadata.loadTables(source.id, scope).catch(() => {});
+      if (!view.expandedTables.size || scope.columnsError) continue;
+      for (const table of scope.tables)
+        if (!table.columns && view.expandedTables.has(metadataTableKey(table)) &&
+            !metadata.getColumnError(source.id, table))
+          void metadata.loadColumns(source.id, table).catch(() => {});
+    }
+  }, [metadata, view, source.id, snapshot.schemas, search]);
   // Completed schemas retain their table arrays while other schemas stream.
   // Re-rank only the changed schema for an active search.
   const rankSchema = useMemo(() => {
@@ -231,7 +245,7 @@ export default function SourceSchemaTree({
         <div className="metadata-progress" role="status">
           <Spinner />{" "}
           <span>
-            Загружаем объекты для поиска…
+            {search ? "Загружаем объекты для поиска…" : "Загружаем метаданные…"}
             <small>
               {
                 snapshot.schemas.filter(

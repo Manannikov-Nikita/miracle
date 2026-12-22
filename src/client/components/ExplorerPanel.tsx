@@ -22,6 +22,7 @@ export default function ExplorerPanel({
   children: ReactNode;
 }) {
   const storageKey = `miracle:explorer-width:${workspaceId}`;
+  const project = document.documentElement.dataset.miracleMacos;
   const [preferredWidth, setPreferredWidth] = useState(() => {
     try {
       const saved = Number(localStorage.getItem(storageKey));
@@ -87,6 +88,11 @@ export default function ExplorerPanel({
       className={`explorer-panel${drawer ? " explorer-panel-drawer" : ""}`}
       style={{ width }}
     >
+      {project && (
+        <div className="macos-project-title" data-tauri-drag-region="" title={project}>
+          {project}
+        </div>
+      )}
       <div id={contentId} className="explorer-panel-content">
         {children}
       </div>

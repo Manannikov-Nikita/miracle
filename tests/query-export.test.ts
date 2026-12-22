@@ -393,3 +393,69 @@ it("authenticates export requests and applies project settings independently of 
     await app.close();
   }
 });
+
+it("exports an immutable paged result without access to the original SQL engine", async () => {
+  const { buildApp } = await import("../src/server/app.js");
+  const { randomUUID } = await import("node:crypto");
+  const ctx = context();
+  const host = "127.0.0.1:3973";
+  const origin = "http://" + host;
+  const app = await buildApp({ ...ctx, appOrigin: origin, serveStatic: false });
+  try {
+    const session = await app.inject({ url: "/api/session", headers: { host } });
+    const { csrfToken, instanceId, workspaceId } = session.json();
+    const headers = {
+      host, origin, cookie: String(session.headers["set-cookie"]).split(";")[0],
+      "x-csrf-token": csrfToken, "x-miracle-instance": instanceId,
+      "x-miracle-workspace": workspaceId,
+    };
+    const db = app.miracle.db;
+    const id = randomUUID();
+    const data = Array.from({ length: 501 }, (_, i) => [i, i === 500 ? "last" : null]);
+    const source = { connectionId: randomUUID(), sql: "SELECT unreachable" };
+    db.query("INSERT INTO result_sets(id,columns,row_count,byte_count,source) VALUES(?1,?2,501,?3,?4)", [
+      id, [{ id: "0", name: "i", type: "INTEGER" }, { id: "1", name: "tag", type: "VARCHAR" }],
+      Buffer.byteLength(JSON.stringify(data)), source,
+    ]);
+    for (const chunk of [0, 1])
+      db.query("INSERT INTO result_chunks VALUES(?1,?2,?3)", [id, chunk, data.slice(chunk * 500, (chunk + 1) * 500)]);
+    const post = (payload: Record<string, unknown>) => app.inject({
+      method: "POST", url: "/api/query-exports", headers, payload,
+    });
+    const path = "snapshot.parquet";
+    expect((await post({ source, resultSetId: id, path })).statusCode).toBe(400);
+    expect((await post({ resultSetId: randomUUID(), path })).statusCode).toBe(404);
+    const response = await post({ resultSetId: id, path });
+    expect(response.statusCode, response.body).toBe(201);
+    expect(response.json()).toEqual({ path: "exports/snapshot.parquet", rowCount: 501 });
+    expect((await post({ resultSetId: id, path })).statusCode).toBe(409);
+    expect(db.query("SELECT id FROM query_runs").rowCount).toBe(0);
+    const engine = await DuckDBInstance.create(":memory:");
+    try {
+      const conn = await engine.connect();
+      try {
+        const saved = await conn.runAndReadAll(
+          "SELECT * FROM read_parquet(?) ORDER BY i", [join(ctx.projectRoot, "exports", path)],
+        );
+        expect(saved.getRows()).toEqual(data);
+      } finally { conn.closeSync(); }
+    } finally { engine.closeSync(); }
+    const dated = {
+      ...source,
+      sql: "SELECT {{date}}",
+      dateRange: { startDate: "2026-01-01", endDate: "2026-01-02", granularity: "day", retries: 0 },
+    };
+    db.query("UPDATE result_sets SET source=?2 WHERE id=?1", [id, dated]);
+    const batch = { resultSetId: id, path: "series.parquet" };
+    expect((await post(batch)).statusCode).toBe(409);
+    db.query("INSERT INTO query_runs(id,source,result_set_id,status) VALUES(?1,?2,?3,'paused')", [
+      randomUUID(), dated, id,
+    ]);
+    expect((await post(batch)).statusCode).toBe(409);
+    db.query("UPDATE query_runs SET status='completed' WHERE result_set_id=?1", [id]);
+    expect((await post(batch)).statusCode).toBe(201);
+    db.query("DELETE FROM result_chunks WHERE chunk_index=1");
+    expect((await post({ resultSetId: id, path: "missing.parquet" })).statusCode).toBe(409);
+    expect(existsSync(join(ctx.projectRoot, "exports", "missing.parquet"))).toBe(false);
+  } finally { await app.close(); }
+});

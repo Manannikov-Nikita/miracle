@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { boardDocumentSchema } from "../src/shared/board-schema";
-import { resolveTextStyle, textStyleSchema } from "../src/shared/text-style";
+import { isLocalFont, resolveTextStyle, textStyleSchema } from "../src/shared/text-style";
 import { Database, migrate } from "../src/server/db";
 import { SecretBox } from "../src/server/secrets";
 import { ProjectStore } from "../src/server/project-store";
@@ -71,6 +71,36 @@ const textRunDocument = (...textRuns: unknown[]) => {
 };
 
 describe("standalone text blocks", () => {
+  it.each([
+    "local:Новый Шрифт (ТТ)-2.0",
+    "local:ＭＳ　Ｐゴシック",
+    "local:Cafe\u0301 Sans",
+    "local:M+ 1c",
+    "local:" + "𐐀".repeat(128),
+  ])("accepts a single device font in blocks and runs (%s)", (fontFamily) => {
+    expect(isLocalFont(fontFamily)).toBe(true);
+    const document = textRunDocument({ ...textRun, fontFamily });
+    document.nodes[0].data.textStyle = { fontFamily };
+    expect(boardDocumentSchema.parse(document)).toEqual(document);
+  });
+
+  it("rejects unsafe and malformed local family names in blocks and runs", () => {
+    for (const fontFamily of [
+      null, 42, {}, "Arial", "local:", "local: ", "local:...", "local: Name",
+      "local:Name ", "local:Name\u00a0", "local:Name\n", "local:A\tB",
+      "local:A\u0000B", "local:A\u200bB", "local:A\u202eB", "local:A\u2066B",
+      "local:\u3164", "local:A\u034fB",
+      'local:A"B', "local:A'B", "local:A`B", "local:A\\B", "local:A, serif",
+      "local:A;color:red", "local:A{}", "local:</style>", "local:A&B",
+      "local:url(https://example.invalid/font)", "local:" + "𐐀".repeat(129),
+    ]) {
+      expect(isLocalFont(fontFamily)).toBe(false);
+      expect(textStyleSchema.safeParse({ fontFamily }).success).toBe(false);
+      expect(boardDocumentSchema.safeParse(textRunDocument({ ...textRun, fontFamily })).success).toBe(false);
+    }
+    expect(isLocalFont("arial")).toBe(false);
+  });
+
   it("accepts typography and preserves plain multiline text on roundtrip", () => {
     const document = textDocument();
     expect(boardDocumentSchema.safeParse(document).success).toBe(true);
@@ -245,8 +275,11 @@ describe("text block persistence and copy", () => {
     },
   );
 
-  it.each(["humanist", "display", "caveat", "marck", "pressStart", "rubikPixels"])(
-    "persists local Cyrillic font %s",
+  it.each([
+    "humanist", "display", "caveat", "marck", "pressStart", "rubikPixels",
+    "onest", "arial", "arialBlack", "helveticaNeue", "local:Новый Шрифт",
+  ])(
+    "persists the selected font %s",
     (fontFamily) => {
       const created = operations.createBoard({
         name: "Текст",

@@ -1,9 +1,18 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  fillTableColumnWidths,
   fitTableColumnWidths,
   measureTableColumns,
 } from "../src/client/board/table-column-widths";
+
+it("fills the card proportionally without rounding gaps or shrinking authored widths", () => {
+  expect(fillTableColumnWidths(900, [120, 240, 90])).toEqual([240, 480, 180]);
+  expect(fillTableColumnWidths(1000.7, [80, 80, 80])).toEqual([333, 334, 333]);
+  expect(fillTableColumnWidths(2800, [100])).toEqual([2800]);
+  expect(fillTableColumnWidths(299, [100, 200])).toBeUndefined();
+  expect(fillTableColumnWidths(400, [])).toBeUndefined();
+});
 
 it("shares space only among clipped columns until all content fits", () => {
   const preferred = [320, 80, 160];

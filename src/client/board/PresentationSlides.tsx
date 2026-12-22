@@ -531,6 +531,7 @@ export default function PresentationSlides({
                       {displayedSlides.findIndex(({ id }) => id === slide.id) +
                         1}
                     </small>{" "}
+                    <AgentWorkIndicator work={slideWork(agentLocks, boardId, slide.id)} compact />
                     {slide.skipped && (
                       <EyeSlash size={13} aria-label="Пропущен при показе" />
                     )}{" "}

@@ -211,6 +211,8 @@ it("runs independent read-only reviews in parallel, limits their scope and advan
     [reader, "read_board_scene", { id: boardId }],
     [reader, "materialize_result", { id: resultId }],
     [reader, "delegate_review", request],
+    [reader, "prepare_pull_request", {}],
+    [critic, "write_project_file", {path:"other.md", baseRevision:null, content:"edit"}],
     [critic, "read_board_items", { id: randomUUID(), nodeIds: ["a"] }],
     [critic, "read_result", { id: resultId }],
     [critic, "begin_entity_work", { entities: [target("a")] }],
@@ -241,12 +243,12 @@ it("runs independent read-only reviews in parallel, limits their scope and advan
   // No board claim was released by the reader. Its free slot must still be used.
   await peer("editor");
   expect(store.work.snapshot().locks.map((lock) => lock.target.id)).toEqual([
-    "d",
+    "d", boardId,
   ]);
   await manager.cancelBoardTask(active, { taskId: second.id });
   expect(() => manager.authenticate(`Bearer ${scene.token}`)).toThrow();
   expect(store.work.snapshot().locks.map((lock) => lock.target.id)).toEqual([
-    "d",
+    "d", boardId,
   ]);
   finish("editor");
   await expect(
@@ -337,6 +339,7 @@ it("keeps board proposals read-only until the parent can review and apply them",
     proposalOnly: true,
   });
   const child = await peer("propose");
+  expect(store.work.snapshot().locks).toEqual([]);
   expect(child.prompt).toContain("read-only proposal");
   const worker = manager.authenticate(`Bearer ${child.token}`);
   expect(manager.exposedTools(worker).map((t) => t.name)).not.toContain(
@@ -419,7 +422,7 @@ it("isolates subprocess capabilities, queues expanded overlapping claims, and de
   expect(
     store.work
       .snapshot()
-      .locks.map(({ target, worker }) => [target.id, worker?.name])
+      .locks.filter(({ worker }) => worker).map(({ target, worker }) => [target.id, worker?.name])
       .sort(),
   ).toEqual([
     ["a", "first"],
@@ -466,7 +469,7 @@ it("isolates subprocess capabilities, queues expanded overlapping claims, and de
   expect(
     store.work
       .snapshot()
-      .locks.map(({ target }) => target.id)
+      .locks.filter(({ worker }) => worker).map(({ target }) => target.id)
       .sort(),
   ).toEqual(["ab", "b", "c"]);
   expect(
@@ -517,7 +520,7 @@ it("revokes worker writes immediately and releases claims only after an in-fligh
     expect(
       store.work
         .snapshot()
-        .locks.map(({ target }) => target.id)
+        .locks.filter(({ worker }) => worker).map(({ target }) => target.id)
         .sort(),
     ).toEqual(["a", "ab"]);
   } finally {
@@ -525,10 +528,15 @@ it("revokes worker writes immediately and releases claims only after an in-fligh
     await rejected;
     await stopping;
   }
-  expect(
-    operations.patchBoard(boardId, patch("a", "user")).document.nodes[0].data
-      .text,
-  ).toBe("user");
+  expect(store.work.snapshot().locks).toMatchObject([
+    { turnId: active.turn.id, target: { kind: "board", id: boardId } },
+  ]);
+  expect(() => operations.patchBoard(boardId, patch("a", "user"))).toThrow(
+    expect.objectContaining({ code: "ENTITY_AGENT_LOCKED" }),
+  );
+  finish("root");
+  await active.completion;
+  expect(operations.patchBoard(boardId, patch("a", "user")).document.nodes[0].data.text).toBe("user");
 }, 15_000);
 
 it("routes overlapping worker questions and approvals to their respective calls", async () => {
@@ -573,6 +581,31 @@ it("routes overlapping worker questions and approvals to their respective calls"
     behavior: "allow",
     updatedInput: allowed,
   });
+  expect(store.turn(active.turn.id).status).toBe("waiting");
+  // The parent chat's setting can approve allowed operations but cannot
+  // widen a worker's assignment or grant it independent file / PR access.
+  manager.updateChat(chatId, { autoApprove: true });
+  const permission = (name: string, input: Record<string, unknown>) =>
+    manager.requestPermission(secondAgent, {
+      tool_name: "mcp__miracle__" + name,
+      input,
+    });
+  await expect(permission("read_board_items", allowed)).resolves.toMatchObject({
+    behavior: "allow",
+  });
+  await expect(
+    permission("read_board_items", { id: boardId, nodeIds: ["a"] }),
+  ).resolves.toMatchObject({ behavior: "deny" });
+  await expect(permission("prepare_pull_request", {})).resolves.toMatchObject({
+    behavior: "deny",
+  });
+  await expect(
+    permission("write_project_file", {
+      path: "other.md",
+      content: "outside",
+      baseRevision: null,
+    }),
+  ).resolves.toMatchObject({ behavior: "deny" });
   expect(store.turn(active.turn.id).status).toBe("waiting");
   manager.answerQuestion(asked.details!.question!.id, {
     answers: { "0": ["Blue"] },

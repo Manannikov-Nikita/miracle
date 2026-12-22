@@ -1,14 +1,13 @@
 import { Fragment, useState } from "react";
 import {
   ArrowSquareOut,
-  ChatCircle,
-  ClockCounterClockwise,
   Columns,
   MagnifyingGlass,
   Plus,
   X,
 } from "@phosphor-icons/react";
 import { IconButton, Spinner } from "../components/UI";
+import { AgentEmblem } from "./AgentWorkIndicator";
 import type { AgentCatalog } from "./useAgentTabs";
 import "./agent-history-panel.css";
 
@@ -119,7 +118,6 @@ export default function AgentHistoryPanel({
         ) : (
           matches.map((chat, index) => {
             const closed = index < recent.length;
-            const Icon = closed ? ClockCounterClockwise : ChatCircle;
             const status = running.get(chat.id);
             const date = Date.parse(chat.updatedAt);
             const detail =
@@ -149,7 +147,7 @@ export default function AgentHistoryPanel({
                     aria-current={selected === chat.id || undefined}
                     onClick={() => onOpen(chat.id, false)}
                   >
-                    <Icon size={16} aria-hidden />
+                    <AgentEmblem chatId={chat.id} size={16} />
                     <span>
                       <strong>{chat.title || "Новый чат"}</strong>
                       <small>

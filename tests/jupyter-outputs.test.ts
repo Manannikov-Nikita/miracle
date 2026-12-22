@@ -23,6 +23,43 @@ import { boardDocumentSchema } from "../src/shared/board-schema";
 
 const title = "analysis.ipynb · [3]";
 
+it("pauses stream preview reads while hidden and avoids a second poll during a slow request", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const pending = Promise.withResolvers<unknown>();
+  const api = vi.spyOn(client, "api").mockReturnValueOnce(pending.promise);
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  const root = createRoot(document.createElement("div"));
+  function Probe() {
+    return useStreamPreview("active")?.text ?? "";
+  }
+  async function visibility(value: boolean) {
+    await act(async () => {
+      hidden.mockReturnValue(value);
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+  }
+  try {
+    await act(async () => root.render(createElement(Probe)));
+    await visibility(true);
+    expect(api).not.toHaveBeenCalled();
+    await visibility(false);
+    await visibility(true);
+    await visibility(false);
+    expect(api).toHaveBeenCalledTimes(1);
+    await act(async () => pending.resolve({ status: "done" }));
+    await visibility(false);
+    expect(api).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(async () => root.unmount());
+    hidden.mockRestore();
+    api.mockRestore();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("updates only the active cell's preview and cancels outstanding reads on completion", async () => {
   vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -218,6 +255,7 @@ it("offers a disclosure for tall output while preserving its content and drag ha
       outputs: [
         { output_type: "error", ename: "ValueError", evalue: "test", traceback },
         { output_type: "display_data", data: { "text/markdown": "[details](https://example.com)" } },
+        { output_type: "stream", name: "stdout", text: "large output " + "x".repeat(34_000) },
       ],
     })));
     const collapse = host.querySelector<HTMLButtonElement>('button[aria-expanded="true"]');
@@ -231,11 +269,13 @@ it("offers a disclosure for tall output while preserving its content and drag ha
     expect(collapse?.getAttribute("aria-expanded")).toBe("false");
     expect(collapse?.getAttribute("aria-label")).toBe("Развернуть вывод");
     expect(content?.hidden).toBe(true);
+    expect(content?.textContent).not.toContain("large output");
     expect(host.querySelector<HTMLElement>(".notebook-output-grip")?.draggable).toBe(true);
     await act(async () => collapse!.click());
     expect(collapse?.getAttribute("aria-expanded")).toBe("true");
     expect(content?.hidden).toBe(false);
     expect(content?.textContent).toContain("trace line 24");
+    expect(content?.textContent).toContain("large output");
     expect(content?.querySelector("a")).toBe(link);
   } finally {
     height.mockRestore();

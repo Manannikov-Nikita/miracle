@@ -66,6 +66,7 @@ interface Entry {
   schemaCursor?: string;
   error?: string;
   warm: boolean;
+  estimatedBytes: number;
   context: Context;
   jobs: Map<string, Job>;
   snapshot: MetadataSnapshot;
@@ -90,12 +91,16 @@ const message = (error: unknown) =>
 export function createMetadataStore(
   request: Request,
   refreshCache?: (id: string, signal: AbortSignal) => Promise<unknown>,
+  mode: "on-demand" | "eager" = "eager",
 ) {
+  const onDemand = mode === "on-demand";
+  const searches = new Map<string, number>();
   const entries = new Map<string, Entry>();
   const listeners = new Map<string, Set<() => void>>();
   const queue: Job[] = [];
   let active = 0;
   let activeBackground = 0;
+  let backgroundPaused = false;
   let backgroundTimer: ReturnType<typeof setTimeout> | undefined;
 
   function entryFor(id: string): Entry {
@@ -109,6 +114,7 @@ export function createMetadataStore(
         schemasStarted: false,
         schemasComplete: false,
         warm: false,
+        estimatedBytes: 0,
         context: {},
         jobs: new Map(),
         snapshot: emptySnapshot(),
@@ -205,11 +211,13 @@ export function createMetadataStore(
     };
     for (const listener of listeners.get(entry.id) || []) listener();
   }
+  const canScan = (job: Job) =>
+    job.priority === "background" && job.entry.warm && !backgroundPaused;
   function backgroundSoon() {
     if (
       backgroundTimer ||
       activeBackground ||
-      !queue.some((j) => j.priority === "background")
+      !queue.some(canScan)
     )
       return;
     backgroundTimer = setTimeout(() => {
@@ -221,7 +229,7 @@ export function createMetadataStore(
     while (active < 3) {
       let index = queue.findIndex((j) => j.priority === "foreground");
       if (index < 0 && allowBackground && activeBackground === 0)
-        index = queue.findIndex((j) => j.priority === "background");
+        index = queue.findIndex(canScan);
       if (index < 0) break;
       const job = queue.splice(index, 1)[0];
       if (!current(job.entry)) {
@@ -243,6 +251,7 @@ export function createMetadataStore(
           if (current(job.entry)) {
             scan(job.entry);
             publish(job.entry);
+            if (!job.entry.warm) trimInactive();
           }
           drain(background);
         });
@@ -315,6 +324,13 @@ export function createMetadataStore(
     entry.controller.signal.throwIfAborted();
     if (value.nextCursor !== undefined && value.nextCursor === previous)
       throw new Error("Сервер повторил страницу метаданных");
+    // Conservative weight of the decoded records and map entries. Avoid
+    // stringifying a second copy of the page just to evict a cold catalog.
+    for (const item of value.items) {
+      entry.estimatedBytes += 160;
+      for (const field of Object.values(item as object))
+        if (typeof field === "string") entry.estimatedBytes += 2 * field.length;
+    }
     return value;
   }
   function schemasPage(entry: Entry, priority: Priority) {
@@ -458,7 +474,7 @@ export function createMetadataStore(
     );
   }
   function scan(entry: Entry) {
-    if (!entry.warm || !current(entry)) return;
+    if (backgroundPaused || !entry.warm || !current(entry)) return;
     // Keep at most one background request per connection. Building a queued job
     // and publishing a new catalog for every unopened schema is quadratic.
     if ([...entry.jobs.values()].some((job) => job.priority === "background"))
@@ -471,6 +487,9 @@ export function createMetadataStore(
       void schemasPage(entry, "background").catch(() => {});
       return;
     }
+    // Names are needed for the explorer. Tables and columns outside the
+    // active context are only enumerated while a global search needs them.
+    if (onDemand && !searches.has(entry.id)) return;
     for (const scope of entry.scopes.values()) {
       if (
         !scope.discovered ||
@@ -505,16 +524,17 @@ export function createMetadataStore(
     const entry = entryFor(id);
     entry.context = context;
     if (entry.warm) return;
-    entry.warm = true;
+    entry.warm = !onDemand || listeners.has(id);
+    backgroundSoon();
     void ensureSchemas(id)
       .then(() => {
-        if (!current(entry)) return;
+        if (!current(entry) || !entry.warm) return;
         const preferred = [...entry.scopes.values()].find(
           (s) =>
             s.scope.schema === (context.schema || context.database) &&
             (context.engine === "jdbc" || !context.catalog || s.scope.catalog === context.catalog),
         );
-        if (preferred)
+        if (preferred && !preferred.started)
           void tablesPage(entry, preferred, "foreground").catch(() => {});
         scan(entry);
       })
@@ -531,7 +551,42 @@ export function createMetadataStore(
       }
     for (const listener of listeners.get(id) || []) listener();
   }
+  // Retain two recently used inactive catalogs for quick source switches.
+  // A foreground request (e.g. completion from a notebook) owns its catalog
+  // until the request finishes, even if the explorer switched sources.
+  function trimInactive() {
+    const idle = [...entries.values()].filter(entry =>
+      !entry.warm && !listeners.has(entry.id) &&
+      ![...entry.jobs.values()].some(job => job.priority === "foreground" || job.started),
+    );
+    let remaining = 16 * 1024 * 1024;
+    for (const [index, entry] of idle.reverse().entries()) {
+      if (index >= 2 || entry.estimatedBytes > remaining) invalidate(entry.id);
+      else remaining -= entry.estimatedBytes;
+    }
+  }
   return {
+    onDemand,
+    searchCatalog(id: string) {
+      searches.set(id, (searches.get(id) ?? 0) + 1);
+      scan(entryFor(id));
+      return () => {
+        const remaining = (searches.get(id) ?? 1) - 1;
+        if (remaining) searches.set(id, remaining);
+        else searches.delete(id);
+      };
+    },
+    setBackgroundPaused(paused: boolean) {
+      if (backgroundPaused === paused) return;
+      backgroundPaused = paused;
+      if (paused) {
+        clearTimeout(backgroundTimer);
+        backgroundTimer = undefined;
+      } else {
+        for (const entry of entries.values()) scan(entry);
+        backgroundSoon();
+      }
+    },
     getSnapshot(id: string): MetadataSnapshot {
       return id ? entryFor(id).snapshot : EMPTY;
     },
@@ -549,7 +604,14 @@ export function createMetadataStore(
       set.add(listener);
       return () => {
         set!.delete(listener);
-        if (!set!.size) listeners.delete(id);
+        if (set!.size) return;
+        listeners.delete(id);
+        const entry = entries.get(id);
+        if (!entry) return;
+        entry.warm = false;
+        entries.delete(id);
+        entries.set(id, entry);
+        trimInactive();
       };
     },
     activate,
@@ -681,6 +743,7 @@ export function createMetadataStore(
       activate(id, context);
     },
     dispose() {
+      searches.clear();
       for (const id of [...entries.keys()]) invalidate(id);
       clearTimeout(backgroundTimer);
       backgroundTimer = undefined;

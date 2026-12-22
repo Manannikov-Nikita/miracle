@@ -48,10 +48,28 @@ export function agentWorkColor(index: number): string | undefined {
     : undefined;
 }
 
+// Derive the same pair on every surface, including other browser windows.
+// Use separate bits for the glyph and color so all pairings are possible.
+function chatStyleId(chatId: string): number {
+  let value = 2166136261;
+  for (let i = 0; i < chatId.length; i++)
+    value = Math.imul(value ^ chatId.charCodeAt(i), 16777619);
+  return value >>> 0;
+}
+
+export function chatWorkColor(chatId: string): string {
+  return workerColors[chatStyleId(chatId) % workerColors.length]!;
+}
+
+export function chatWorkIcon(chatId: string): number {
+  return (chatStyleId(chatId) >>> 8) % 6;
+}
+
 export interface AgentEntityWork {
   target: AgentWorkTarget;
   turnId: string;
   chatId: string;
+  chatTitle?: string;
   startedAt: string;
   worker?: AgentWorkWorker;
 }

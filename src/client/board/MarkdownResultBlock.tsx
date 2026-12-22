@@ -24,11 +24,13 @@ import "./markdown-result.css";
 export default function MarkdownResultBlock({
   block,
   readOnly,
+  preview = false,
   onChange,
   onSource,
 }: {
   block: MarkdownResult;
   readOnly: boolean;
+  preview?: boolean;
   onChange(next: MarkdownResult): void;
   onSource(): void;
 }) {
@@ -77,7 +79,7 @@ export default function MarkdownResultBlock({
       contentEditable={false}
     >
       <div className="md-result-toolbar">
-        <strong>Результат SQL</strong>
+        <strong title={block.title}>{block.title || "Результат SQL"}</strong>
         {result && (
           <small>
             {result.rowCount.toLocaleString("ru-RU")} × {result.columns.length}
@@ -86,7 +88,7 @@ export default function MarkdownResultBlock({
         <IconButton
           label="Показать таблицу"
           aria-pressed={block.view === "table"}
-          disabled={readOnly}
+          disabled={readOnly && !preview}
           onClick={() => onChange({ ...block, view: "table" })}
         >
           <Table size={16} />
@@ -94,7 +96,7 @@ export default function MarkdownResultBlock({
         <IconButton
           label="Построить график"
           aria-pressed={block.view === "chart"}
-          disabled={readOnly || !chart}
+          disabled={(readOnly && !preview) || !chart}
           onClick={() => onChange({ ...block, view: "chart", chart })}
         >
           <ChartBar size={16} />

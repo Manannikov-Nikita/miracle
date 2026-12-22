@@ -1,6 +1,7 @@
 import { createContext, useContext, useState } from "react";
 import { CHART_PALETTES } from "../../shared/chart-appearance";
 import type { CustomChartPalette } from "../../shared/types";
+import { Select } from "../components/Select";
 import { normalizeHex } from "./color-values";
 import type { SavedColor } from "./saved-colors";
 import { useSavedPalettes } from "./saved-palettes";
@@ -106,43 +107,27 @@ export function ColorSwatches({
       .filter((p) => p.colors.length)
       .map((palette) => ({
         palette,
-        group,
-        id: group.id + ":" + palette.id,
+        group: group.label,
+        label: palette.name,
+        value: group.id + ":" + palette.id,
       })),
   );
   const chosen =
-    options.find(({ id }) => id === selected) ??
-    options.find(({ id }) => paletteId && id === "saved:" + paletteId) ??
+    options.find(({ value }) => value === selected) ??
+    options.find(({ value }) => paletteId && value === "saved:" + paletteId) ??
     options[0];
   const { palette } = chosen;
   return (
     <>
       <div className="miracle-color-palette-section">
         <label className="miracle-color-palette-heading">
-          <span className="miracle-color-section-label">
-            {chosen.group.label}
-          </span>
-          <select
-            value={chosen.id}
+          <span className="miracle-color-section-label">{chosen.group}</span>
+          <Select
+            options={options}
+            value={chosen.value}
             aria-label="Палитра цветов"
-            onChange={(event) => setSelected(event.target.value)}
-          >
-            {groups.map((group) => {
-              const entries = options.filter(
-                (option) => option.group === group,
-              );
-              if (!entries.length) return null;
-              return (
-                <optgroup key={group.id} label={group.label}>
-                  {entries.map(({ id, palette }) => (
-                    <option key={id} value={id}>
-                      {palette.name}
-                    </option>
-                  ))}
-                </optgroup>
-              );
-            })}
-          </select>
+            onValueChange={setSelected}
+          />
         </label>
         <Swatches
           label={`Палитра «${palette.name}»`}

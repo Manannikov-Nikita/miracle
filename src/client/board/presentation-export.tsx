@@ -8,6 +8,8 @@ import {
 import type { Board, PresentationSlide } from "../../shared/types";
 import { flushBoardTableRendering } from "./table-content-size";
 import PresentationScene from "./PresentationScene";
+import { PresentationImages, processPresentationAssets } from "./presentation-assets";
+import { PresentationFonts } from "./presentation-fonts";
 
 export type RenderedPresentationFormat = "html" | "pdf" | "png";
 
@@ -36,28 +38,36 @@ function escapeHtml(text: string) {
     .replaceAll('"', "&quot;");
 }
 
-export function renderedPresentationHtml({
+interface PresentationOptions {
+  title: string;
+  theme: string;
+  appearance?: string;
+  styles: string;
+  initial?: number;
+}
+
+export function renderedPresentationHtml(options: PresentationOptions & { frames: RenderedFrame[] }) {
+  return renderedPresentationParts(options).join("");
+}
+
+function renderedPresentationParts({
   title,
   theme,
   appearance = "miracle",
   styles,
   frames,
+  images,
   initial = 0,
-}: {
-  title: string;
-  theme: string;
-  appearance?: string;
-  styles: string;
-  frames: RenderedFrame[];
-  initial?: number;
-}) {
-  const sections = frames
-    .map(
-      ({ html, title }, index) =>
-        `<section class="frame" aria-label="${escapeHtml(title)}"${index === initial ? "" : " hidden"}>${html}</section>`,
-    )
-    .join("");
-  return `<!doctype html>
+}: PresentationOptions & {
+  frames: { title: string; html: string | Blob }[];
+  images?: PresentationImages;
+}): BlobPart[] {
+  const sections = frames.flatMap(({ html, title }, index) => [
+    `<section class="frame" aria-label="${escapeHtml(title)}"${index === initial ? "" : " hidden"}>`,
+    html,
+    "</section>",
+  ]);
+  return [`<!doctype html>
 <html lang="ru" data-theme="${escapeHtml(theme)}" data-appearance="${escapeHtml(appearance)}">
 <head>
 <meta charset="utf-8">
@@ -84,7 +94,8 @@ nav button{min-height:36px;border:1px solid #ffffff3d;border-radius:6px;padding:
 </style>
 </head>
 <body>
-<main>${sections}</main>
+<main>`, ...sections, `</main>
+<template id="deck-images">`, ...(images?.parts ?? []), `</template>
 <nav aria-label="Управление показом">
 <button type="button" id="previous" aria-label="Предыдущий слайд">←</button>
 <button type="button" id="next" aria-label="Следующий слайд">→</button>
@@ -94,6 +105,16 @@ nav button{min-height:36px;border:1px solid #ffffff3d;border-radius:6px;padding:
 (() => {
   const stage = document.querySelector("main");
   const frames = Array.from(stage.children);
+  const images = document.querySelector("body > template#deck-images");
+  for (const image of stage.querySelectorAll("img[data-deck-id], image[data-deck-id]")) {
+    const url = images.content.children[Number(image.dataset.deckId)]?.dataset.url;
+    if (!url) continue;
+    if (image.localName === "img") image.src = url;
+    else if (image.hasAttribute("data-deck-xlink"))
+      image.setAttributeNS("http://www.w3.org/1999/xlink", "xlink:href", url);
+    else image.setAttribute("href", url);
+  }
+  images.remove();
   let index = ${initial};
   const go = (target) => {
     frames[index].hidden = true;
@@ -122,7 +143,7 @@ nav button{min-height:36px;border:1px solid #ffffff3d;border-radius:6px;padding:
   stage.addEventListener("click", () => go(index + 1));
 })();
 </script>
-</body></html>`;
+</body></html>`];
 }
 
 function blobDataUrl(blob: Blob): Promise<string> {
@@ -138,7 +159,7 @@ function blobDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-function exportAssetLoader() {
+function exportAssetLoader(cache = true) {
   const assets = new Map<string, Promise<string>>();
   return (source: string, base: string) => {
     if (source.startsWith("data:") || source.startsWith("#"))
@@ -158,7 +179,7 @@ function exportAssetLoader() {
         return response.blob();
       })
       .then(blobDataUrl);
-    assets.set(url.href, pending);
+    if (cache) assets.set(url.href, pending);
     return pending;
   };
 }
@@ -172,45 +193,50 @@ export async function embedPresentationCssUrls(
 ) {
   const pattern = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^\s)]*))\s*\)/gi;
   const urls = Array.from(css.matchAll(pattern));
-  const embedded = await Promise.all(
-    urls.map(async ([raw, doubleQuoted, singleQuoted, bare]) => {
-      const path = doubleQuoted ?? singleQuoted ?? bare;
-      if (!path) return raw;
-      return 'url("' + (await asset(path, base)) + '")';
-    }),
-  );
+  if (!urls.length) return css;
+  const embedded: string[] = [];
+  await processPresentationAssets(urls, async ([raw, doubleQuoted, singleQuoted, bare], i) => {
+    const path = doubleQuoted ?? singleQuoted ?? bare;
+    embedded[i] = path ? 'url("' + (await asset(path, base)) + '")' : raw;
+  });
   let index = 0;
   return css.replace(pattern, () => embedded[index++]);
 }
 
 async function collectSceneStyles(
   asset: AssetLoader,
-  collected: Map<CSSStyleSheet, string>,
+  collected: Set<string>,
+  loaded: WeakSet<CSSStyleSheet>,
+  fonts: PresentationFonts,
 ) {
   async function stylesheet(sheet: CSSStyleSheet): Promise<string> {
-    const rules = await Promise.all(
-      Array.from(sheet.cssRules, (rule) => {
-        if (rule instanceof CSSImportRule) {
-          if (!rule.styleSheet)
-            throw new Error("Не удалось загрузить стили презентации.");
-          return stylesheet(rule.styleSheet);
-        }
-        return embedPresentationCssUrls(
-          rule.cssText,
-          sheet.href ?? document.baseURI,
-          asset,
-        );
-      }),
-    );
-    return rules.join("\n");
+    const rules: string[] = [];
+    const base = sheet.href ?? document.baseURI;
+    for (const rule of Array.from(sheet.cssRules)) {
+      if (rule instanceof CSSImportRule) {
+        if (!rule.styleSheet)
+          throw new Error("Не удалось загрузить стили презентации.");
+        rules.push(await stylesheet(rule.styleSheet));
+      } else if (rule.type === CSSRule.FONT_FACE_RULE) {
+        fonts.collectFace(rule as CSSFontFaceRule, base);
+      } else {
+        // Bundled faces are top-level. Nested third-party declarations must
+        // not bypass the font allowlist via the generic CSS asset loader.
+        rules.push(rule.cssText.replace(/@font-face\s*\{[^{}]*\}/gi, ""));
+      }
+    }
+    return embedPresentationCssUrls(rules.join("\n"), base, asset);
   }
   const sheets = [
     ...Array.from(document.styleSheets),
     ...(document.adoptedStyleSheets ?? []),
-  ].filter((sheet) => !collected.has(sheet) || !sheet.href);
+  ];
   // Data grids attach their theme while mounted and remove it on unmount.
-  const styles = await Promise.all(sheets.map(stylesheet));
-  sheets.forEach((sheet, index) => collected.set(sheet, styles[index]));
+  for (const sheet of sheets) {
+    if (sheet.href && loaded.has(sheet)) continue;
+    collected.add(await stylesheet(sheet));
+    loaded.add(sheet);
+  }
 }
 
 async function waitForScene(scene: HTMLElement, slide: PresentationSlide) {
@@ -228,7 +254,7 @@ async function waitForScene(scene: HTMLElement, slide: PresentationSlide) {
   }
   await Promise.all([
     document.fonts.ready,
-    ...Array.from(scene.querySelectorAll("img"), (image) => image.decode()),
+    processPresentationAssets(scene.querySelectorAll("img"), (image) => image.decode()),
   ]);
   await paint();
   flushBoardTableRendering(scene);
@@ -236,20 +262,36 @@ async function waitForScene(scene: HTMLElement, slide: PresentationSlide) {
     throw new Error(`На слайде «${slide.title}» есть блок с ошибкой загрузки.`);
 }
 
-async function captureFrames(
+function pngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((result) =>
+      result
+        ? resolve(result)
+        : reject(new Error("Не удалось сформировать PNG.")),
+      "image/png",
+    );
+  });
+}
+
+async function captureFrames<T>(
   board: Board,
   slides: PresentationSlide[],
-  asset: AssetLoader,
+  store: (frame: RenderedFrame) => T,
+  images?: PresentationImages,
 ) {
+  const styleAsset = exportAssetLoader();
+  const imageAsset = exportAssetLoader(!images);
   const scene = document.createElement("div");
   scene.className = "board-workspace presentation-export-scene";
   scene.inert = true;
   scene.style.cssText = `position:fixed;left:-10000px;top:0;width:${width}px;height:${height}px;min-height:0;`;
   document.body.append(scene);
   const root = createRoot(scene);
-  const collected = new Map<CSSStyleSheet, string>();
+  const collected = new Set<string>();
+  const loaded = new WeakSet<CSSStyleSheet>();
+  const fonts = new PresentationFonts();
   try {
-    const frames: RenderedFrame[] = [];
+    const frames: T[] = [];
     for (const slide of slides) {
       const blocks = board.document.nodes.filter(
         (node) => node.slideId === slide.id,
@@ -270,7 +312,8 @@ async function captureFrames(
         ),
       );
       await waitForScene(scene, slide);
-      await collectSceneStyles(asset, collected);
+      fonts.collectText(scene);
+      await collectSceneStyles(styleAsset, collected, loaded, fonts);
       const copy = scene.cloneNode(true) as HTMLDivElement;
       copy.inert = false;
       if (copy.querySelector("iframe, object, embed"))
@@ -278,17 +321,19 @@ async function captureFrames(
           `На слайде «${slide.title}» есть встроенный блок, который нельзя перенести в автономный файл.`,
         );
       const originals = Array.from(scene.querySelectorAll("canvas"));
-      copy.querySelectorAll("canvas").forEach((canvas, index) => {
+      await processPresentationAssets(copy.querySelectorAll("canvas"), async (canvas, index) => {
         const image = document.createElement("img");
-        image.src = originals[index].toDataURL("image/png");
+        image.src = await blobDataUrl(await pngBlob(originals[index]));
         image.style.cssText = canvas.style.cssText;
         image.className = canvas.className;
         image.width = canvas.width;
         image.height = canvas.height;
         canvas.replaceWith(image);
+        canvas.width = canvas.height = 0;
       });
       copy.style.cssText = `background:${presentationBackground(slide)};`;
       // The standalone slide no longer inherits the application's root styles.
+      copy.style.fontFamily = getComputedStyle(scene).fontFamily;
       for (const name of ["--font-sans", "--font-mono", "--font-table"]) {
         copy.style.setProperty(name, document.documentElement.style.getPropertyValue(name));
       }
@@ -308,26 +353,35 @@ async function captureFrames(
       copy
         .querySelectorAll("a[href]")
         .forEach((anchor) => anchor.removeAttribute("href"));
-      await Promise.all(
-        Array.from(
-          copy.querySelectorAll("img[src], image[href], image[xlink\\:href]"),
-          async (image) => {
-            const attr = image.hasAttribute("src")
-              ? "src"
-              : image.hasAttribute("href")
-                ? "href"
-                : "xlink:href";
-            const source = image.getAttribute(attr);
-            if (source)
-              image.setAttribute(attr, await asset(source, document.baseURI));
-          },
-        ),
+      await processPresentationAssets(
+        copy.querySelectorAll("img[src], image[href], image[xlink\\:href]"),
+        async (image) => {
+          const attr = image.hasAttribute("src")
+            ? "src"
+            : image.hasAttribute("href")
+              ? "href"
+              : "xlink:href";
+          const source = image.getAttribute(attr);
+          if (!source || source.startsWith("#")) return;
+          const load = () => imageAsset(source, document.baseURI);
+          if (!images || source.startsWith("data:")) {
+            image.setAttribute(attr, await load());
+            return;
+          }
+          const id = await images.add(new URL(source, document.baseURI).href, load);
+          image.removeAttribute(attr);
+          image.setAttribute("data-deck-id", String(id));
+          if (attr === "xlink:href") image.setAttribute("data-deck-xlink", "");
+        },
       );
-      frames.push({ title: slide.title, html: copy.outerHTML });
+      frames.push(store({ title: slide.title, html: copy.outerHTML }));
+      copy.replaceChildren();
+      flushSync(() => root.render(null));
     }
+    collected.add(await fonts.css(styleAsset));
     return {
       frames,
-      styles: Array.from(new Set(collected.values())).join("\n"),
+      styles: Array.from(collected).join("\n"),
     };
   } finally {
     root.unmount();
@@ -348,11 +402,10 @@ export async function captureSlide(
   board: Board,
   slide: PresentationSlide,
 ): Promise<HTMLCanvasElement> {
-  const asset = exportAssetLoader();
   const {
     frames: [frame],
     styles,
-  } = await captureFrames(board, [slide], asset);
+  } = await captureFrames(board, [slide], frame => frame);
   const wrapper = document.createElement("div");
   wrapper.dataset.appearance = document.documentElement.dataset.appearance ?? "miracle";
   wrapper.dataset.theme = document.documentElement.dataset.theme ?? "dark";
@@ -395,32 +448,32 @@ export async function exportRenderedPresentation(
     const slide = allSlides.find((item) => item.id === currentSlideId);
     if (!slide) throw new Error("Слайд для экспорта не найден.");
     const canvas = await captureSlide(board, slide);
-    const blob = await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob((result) =>
-        result
-          ? resolve(result)
-          : reject(new Error("Не удалось сформировать PNG.")),
-      );
-    });
-    download(blob, file(slide.title) + ".png");
+    try {
+      download(await pngBlob(canvas), file(slide.title) + ".png");
+    } finally {
+      canvas.width = canvas.height = 0;
+    }
     return;
   }
   const slides = allSlides.filter((slide) => !slide.skipped);
   if (!slides.length) throw new Error("Нет слайдов для показа.");
-  const asset = exportAssetLoader();
-  const { frames, styles } = await captureFrames(board, slides, asset);
-  const html = renderedPresentationHtml({
+  const images = new PresentationImages();
+  const { frames, styles } = await captureFrames(board, slides, ({ title, html }) => (
+    { title, html: new Blob([html]) }
+  ), images);
+  const parts = renderedPresentationParts({
     title: board.name,
     appearance: document.documentElement.dataset.appearance,
     theme: document.documentElement.dataset.theme ?? "dark",
     frames,
+    images,
     styles,
     initial: Math.max(
       0,
       slides.findIndex((slide) => slide.id === currentSlideId),
     ),
   });
-  const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+  const blob = new Blob(parts, { type: "text/html;charset=utf-8" });
   if (format === "html") {
     download(blob, file(board.name) + ".html");
     return;

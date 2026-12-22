@@ -3,7 +3,7 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { Database, migrate } from "../src/server/db";
+import { Database, migrate, retention } from "../src/server/db";
 import { SecretBox } from "../src/server/secrets";
 import { ProjectStore } from "../src/server/project-store";
 import { WorkspaceOperations } from "../src/server/workspace-operations";
@@ -221,7 +221,10 @@ it("keeps claims and shared profile protection until their owning chats finish",
 });
 
 it("schedules overlapping board workers across chat scopes and releases only their own locks", async () => {
-  const other = store.createChat({ profileId: store.chat(chatId).profileId });
+  // Codex workers only submit read-only proposals.
+  const profile = store.saveProfile({ name: "Writer", provider: "claude", command: "claude" });
+  const writer = store.createChat({ profileId: profile.id });
+  const other = store.createChat({ profileId: profile.id });
   const board = manager.operations.createBoard({
     name: "Shared board",
     document: {
@@ -241,7 +244,7 @@ it("schedules overlapping board workers across chat scopes and releases only the
   independentProcess();
   const workerA = independentProcess();
   const workerB = independentProcess();
-  const first = manager.start(chatId, input());
+  const first = manager.start(writer.id, input());
   manager.start(other.id, input());
   await Promise.resolve();
   const [a, b] = vi.mocked(startAgentTurn).mock.calls
@@ -266,8 +269,9 @@ it("schedules overlapping board workers across chat scopes and releases only the
   await expect(
     manager.boardTaskStatus(b, { taskId: right.id }),
   ).resolves.toMatchObject({ status: "running" });
-  expect(store.work.snapshot().locks.map((lock) => lock.chatId)).toEqual([
-    other.id,
+  expect(store.work.snapshot().locks).toMatchObject([
+    { chatId: other.id, target: { kind: "board-node", boardId: board.id, id: "note" } },
+    { chatId: other.id, target: { kind: "board", id: board.id } },
   ]);
   expect(workerB.cancel).not.toHaveBeenCalled();
   await manager.close();
@@ -503,10 +507,82 @@ it("scopes retries to the exact user message that requested the walkthrough", as
   ).toBe("stopped");
 });
 
+it("keeps widget snapshots reachable and separates them from subsequent text", async () => {
+  await start();
+  const resultSetId = randomUUID();
+  db.query(
+    "INSERT INTO result_sets(id,columns,row_count,byte_count,source,created_at) VALUES(?1,?2,1,16,?3,'2000-01-01')",
+    [resultSetId, [], { connectionId: randomUUID(), sql: "SELECT 1" }],
+  );
+  emit({ type: "message", text: "Сводка" });
+  await callMiracleTool(manager, manager.active!, "render_widget", {
+    mutationId: randomUUID(),
+    source: { resultSetId, view: "table" },
+    title: "Сделки",
+  });
+  emit({ type: "message", text: "Итоги" });
+  const done = manager.active!.completion;
+  finish();
+  await done;
+  const replies = store
+    .conversation(chatId)
+    .messages.filter((m) => m.role === "assistant");
+  expect(replies.map((m) => m.content)).toEqual(["Сводка", "Сделки", "Итоги"]);
+  expect(replies[1].details?.widget).toMatchObject({
+    resultSetId,
+    view: "table",
+  });
+  // 0.25.3 only recognizes board and Markdown references when cleaning up.
+  expect(db.query("SELECT result_set_id FROM markdown_result_refs").rows)
+    .toEqual([{ result_set_id: resultSetId }]);
+  retention(db);
+  expect(db.query("SELECT id FROM result_sets").rows).toHaveLength(1);
+  db.query("DELETE FROM agent_messages WHERE id=?1", [replies[1].id]);
+  retention(db);
+  expect(db.query("SELECT id FROM result_sets").rows).toHaveLength(0);
+});
+
+it("rejects a missing widget snapshot without publishing a widget or a pin", async () => {
+  await start();
+  await expect(callMiracleTool(manager, manager.active!, "render_widget", {
+    mutationId: randomUUID(),
+    source: { resultSetId: randomUUID(), view: "table" },
+  })).rejects.toThrow("Снимок SQL не найден");
+  expect(store.conversation(chatId).messages.some(m => m.details?.widget)).toBe(false);
+  expect(db.query("SELECT path FROM markdown_result_refs").rows).toEqual([]);
+});
+
+it("allows a user to decline an MCP link even in automatic mode and drops the link", async () => {
+  const turn = await start();
+  emit({
+    type: "question",
+    id: "mcp-link",
+    questions: [
+      {
+        ...question,
+        mcpServer: "reports",
+        url: "https://reports.test/continue",
+      },
+    ],
+  });
+  expect(store.turn(turn.id).status).toBe("waiting");
+  const id = pendingQuestion().details!.question.id;
+  const reply = manager.answerQuestion(id, { answers: {} });
+  expect(reply.details?.question?.status).toBe("cancelled");
+  expect(pendingQuestion().details?.question?.questions[0].url).toBeUndefined();
+  expect(manager.answerQuestion(id, { answers: {} }).id).toBe(reply.id);
+  expect(answers).toEqual([{ id: "mcp-link", value: {} }]);
+  expect(store.turn(turn.id).status).toBe("running");
+});
+
 it("waits for an actual question answer even with auto approval and deduplicates answer retries", async () => {
   const turn = await start();
+  const active = manager.active!;
+  const file = { kind: "file" as const, id: "waiting.md" };
+  await callMiracleTool(manager, active, "begin_entity_work", { entities: [file] });
   emit({ type: "question", id: "native-q", questions: [question] });
   expect(store.turn(turn.id).status).toBe("waiting");
+  expect(() => store.work.check([file])).toThrow(expect.objectContaining({ statusCode: 423 }));
   const q = pendingQuestion();
   expect(q.details?.question.status).toBe("pending");
   const id = q.details!.question.id;
@@ -520,6 +596,10 @@ it("waits for an actual question answer even with auto approval and deduplicates
     manager.answerQuestion(id, { answers: { q: ["Table"] } }),
   ).toThrow();
   expect(store.turn(turn.id).status).toBe("running");
+  expect(() => store.work.check([file])).toThrow(expect.objectContaining({ statusCode: 423 }));
+  finish();
+  await active.completion;
+  expect(() => store.work.check([file])).not.toThrow();
 });
 it("cancels questions on turn completion and rejects late answers", async () => {
   await start();
@@ -673,13 +753,20 @@ it("does not retry ambiguous delivery and retains the failed receipt", async () 
     store.conversation(chatId).messages.at(-1)?.details?.steer.status,
   ).toBe("failed");
 });
+it("cannot auto-approve native edits outside file ownership", async () => {
+  await start();
+  manager.updateChat(chatId, { autoApprove: true });
+  for (const tool_name of ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit"])
+    await expect(manager.requestPermission(manager.active!, { tool_name, input: {} }))
+      .resolves.toMatchObject({ behavior: "deny" });
+});
 it("keeps a question waiting when automatic approval resolves another request", async () => {
   const turn = await start();
   manager.updateChat(chatId, { autoApprove: false });
   emit({ type: "question", id: "native-q", questions: [question] });
   const permission = manager.requestPermission(manager.active!, {
-    tool_name: "Bash",
-    input: { command: "pwd" },
+    tool_name: "Read",
+    input: { file_path: "report.md" },
   });
   manager.updateChat(chatId, { autoApprove: true });
   await permission;

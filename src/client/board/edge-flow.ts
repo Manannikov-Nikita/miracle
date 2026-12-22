@@ -1,4 +1,5 @@
 import { getBoardFrame } from "../../shared/board-frames";
+import { hasBoardCardHeading } from "../../shared/board-card-heading";
 import { Position, type Node } from "@xyflow/react";
 import type {
   BoardDocument,
@@ -10,6 +11,47 @@ import { toArtifactFlowNode } from "./flow-nodes";
 
 export type EdgeAnchorFlowNode = Node<Record<string, never>, "edge-anchor">;
 export type BoardCanvasNode = ArtifactFlowNode | EdgeAnchorFlowNode;
+
+const highlights = new WeakMap<BoardCanvasNode, BoardCanvasNode>();
+export function withSourceHighlight(node: BoardCanvasNode): BoardCanvasNode {
+  const cached = highlights.get(node);
+  if (cached) return cached;
+  const highlighted = {
+    ...node,
+    className: node.className ? node.className + " board-source-related" : "board-source-related",
+  };
+  highlights.set(node, highlighted);
+  return highlighted;
+}
+
+function visibleSourceId(node: BoardCanvasNode) {
+  if (
+    node.type !== "artifact" ||
+    node.hidden ||
+    node.style?.opacity === 0 ||
+    node.data.sourceOnly ||
+    !hasBoardCardHeading(node.data)
+  ) return;
+  // Independent tables can share a SQL snapshot, but not their edits or filters.
+  return node.data.linkedTableId ?? node.id;
+}
+
+export function relatedSourceNodeIds(nodes: readonly BoardCanvasNode[]): ReadonlySet<string> {
+  const sources = new Set<string>();
+  const related = new Set<string>();
+  for (const node of nodes) {
+    if (!node.selected) continue;
+    const source = visibleSourceId(node);
+    if (source) sources.add(source);
+  }
+  if (!sources.size) return related;
+  for (const node of nodes) {
+    if (node.selected) continue;
+    const source = visibleSourceId(node);
+    if (source && sources.has(source)) related.add(node.id);
+  }
+  return related;
+}
 
 const positions: Record<BoardHandleSide, Position> = {
   top: Position.Top,

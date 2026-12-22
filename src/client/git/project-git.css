@@ -276,8 +276,7 @@
 .git-branch-create label {
   flex: 1;
 }
-.git-branch-list,
-.git-worktrees ul {
+.git-branch-list {
   margin: 0;
   padding: 0;
   list-style: none;
@@ -297,8 +296,7 @@
   gap: 4px;
   min-width: 0;
 }
-.git-branch-list strong,
-.git-worktrees strong {
+.git-branch-list strong {
   font-size: 13px;
   font-weight: 500;
 }
@@ -309,43 +307,6 @@
 }
 .git-branch-list .button {
   flex-shrink: 0;
-}
-.git-worktrees > p {
-  padding-block: 16px;
-}
-.git-worktrees li {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 16px 0;
-  border-top: 1px solid var(--border-subtle);
-}
-.git-worktrees li > svg {
-  color: var(--muted);
-}
-.git-worktrees li > div {
-  display: grid;
-  gap: 8px;
-  min-width: 0;
-}
-.git-worktrees strong {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  overflow-wrap: anywhere;
-}
-.git-worktrees code {
-  color: var(--muted);
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-.git-current-badge {
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: var(--hover);
-  color: var(--accent);
-  font-size: 10px;
 }
 @media (max-width: 600px) {
   .icon-button.git-trigger {
@@ -378,4 +339,45 @@
   .git-branch-list .button span {
     display: none;
   }
+}
+.git-pr-pickers {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
+  gap: 12px;
+  margin-block: 14px;
+}
+.git-pr-pickers label {
+  min-width: 0;
+}
+.git-pr-agent {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.git-pr-agent > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.git-pr-agent .agent-emblem {
+  flex: none;
+}
+.git-pr-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.git-pr-summary code {
+  overflow-wrap: anywhere;
+}
+.git-pr-summary span {
+  margin-left: auto;
+}
+.git-agent-pr .git-file-list button {
+  padding-inline: 10px;
 }

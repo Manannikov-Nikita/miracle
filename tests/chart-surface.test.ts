@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { ChartSpec } from "../src/shared/types";
 import { chartSpecSchema } from "../src/shared/board-schema";
 import {
+  boardSurface,
   resolveChartSurface,
   contrastRatio,
   barLabelInk,
@@ -17,6 +18,21 @@ const spec: ChartSpec = {
 };
 const auto: ChartSpec = { ...spec, surface: { mode: "auto" } };
 describe("chart surface", () => {
+  it.each([
+    ["miracle", "#202225"],
+    ["material-dark", "#141218"],
+    ["material-light", "#fdf7ff"],
+  ] as const)("separates cards from the %s canvas and keeps the axes readable", (theme, canvas) => {
+    const result = resolveChartSurface(spec, [], undefined, undefined, theme);
+    expect(result.visible).toBe(boardSurface(theme));
+    expect(contrastRatio(result.visible, canvas)).toBeGreaterThan(1.3);
+    expect(result.axes).toBeGreaterThanOrEqual(4.5);
+    expect(resolveChartSurface(
+      { ...spec, surface: { mode: "solid", color: "#f7e6be" } },
+      [], undefined, undefined, theme,
+    ).visible).toBe("#f7e6be");
+  });
+
   const chart = mountBoardChart();
   it("names the least visible series after applying opacity", () => {
     const inks = [

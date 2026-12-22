@@ -1,0 +1,140 @@
+.agent-mcp {
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--agent-line);
+  border-radius: 9px;
+  color: var(--agent-text);
+  font-size: 13px;
+}
+.agent-mcp-row,
+.agent-mcp-summary,
+.agent-mcp-fetch,
+.agent-mcp-actions,
+.agent-mcp-editor .agent-profile-provider button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.agent-mcp-row {
+  min-height: 30px;
+}
+.agent-mcp-summary,
+.agent-mcp-name {
+  flex: 1;
+  min-width: 0;
+}
+.agent-mcp-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-mcp-summary {
+  padding: 6px 0;
+  font-weight: 500;
+  text-align: left;
+}
+.agent-mcp-row small {
+  color: var(--agent-muted);
+  font-size: 11px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+.agent-mcp-summary small {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.agent-mcp-row > svg,
+.agent-mcp-summary svg {
+  color: var(--agent-soft);
+}
+.agent-mcp .agent-icon-button {
+  width: 25px;
+  height: 25px;
+  border-radius: 5px;
+}
+.agent-mcp > .agent-mcp-row .agent-icon-button,
+.agent-mcp-summary:enabled:hover,
+.agent-mcp-fetch {
+  color: var(--accent);
+}
+.agent-mcp-fetch {
+  justify-self: start;
+  padding: 5px 0;
+  font-size: 12px;
+}
+.agent-mcp-fetch:enabled:hover {
+  color: var(--accent-hover);
+}
+.agent-mcp-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  border-top: 1px solid var(--agent-line);
+  margin: 3px 2px 6px;
+  padding-top: 4px;
+}
+.agent-mcp-list p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.agent-mcp-preview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  padding: 3px 4px 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.agent-mcp-preview span {
+  color: var(--agent-soft);
+}
+.agent-mcp-switch {
+  flex: none;
+  padding: 3px;
+  width: 28px;
+  border-radius: 16px;
+  background: var(--agent-hover);
+  box-shadow: inset 0 0 0 1px var(--agent-line);
+}
+.agent-mcp-switch::before {
+  content: "";
+  display: block;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--agent-soft);
+}
+.agent-mcp-switch[aria-checked="true"] {
+  background: var(--accent);
+}
+.agent-mcp-switch[aria-checked="true"]::before {
+  margin-left: auto;
+  background: var(--accent-text);
+}
+.agent-mcp-editor {
+  display: grid;
+  scroll-margin-block: 12px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding: 8px 0;
+  border-block: 1px solid var(--agent-line);
+  overflow-wrap: anywhere;
+}
+.agent-mcp-editor .agent-profile-provider button {
+  justify-content: center;
+}
+.agent-mcp-editor label {
+  grid-template-columns: minmax(0, 1fr);
+}
+.agent-profiles .agent-mcp-editor input {
+  padding: 7px 9px;
+  font-size: 12px;
+}
+.agent-mcp-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}

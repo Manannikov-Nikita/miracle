@@ -77,6 +77,7 @@
   margin: 0 0 20px;
 }
 .agent-question legend {
+  white-space: pre-line;
   font-size: 13px;
   line-height: 1.6;
   font-weight: 500;
@@ -196,3 +197,18 @@
   margin-top: 4px;
   color: var(--danger, #efadb6);
 }
+
+.agent-question fieldset a {
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+.agent-question-decline,
+.agent-question-reset {
+  color: var(--agent-muted);
+  font-size: 12px;
+  padding: 8px;
+  border-radius: 7px;
+}
+.agent-question-decline { margin-left: 6px; }
+.agent-question-decline:hover,
+.agent-question-reset:hover { background: var(--hover); }

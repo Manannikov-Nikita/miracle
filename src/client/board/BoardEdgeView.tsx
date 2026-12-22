@@ -1,4 +1,4 @@
-import { agentWorkColor, type AgentEntityWork } from "../../shared/agent-work";
+import { agentWorkColor, chatWorkColor, type AgentEntityWork } from "../../shared/agent-work";
 import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
 import {
   useEffect,
@@ -345,7 +345,7 @@ export default function BoardEdgeView(props: EdgeProps<BoardFlowEdge>) {
   const appearance = edgeAppearance(data.edge.appearance);
   const workColor = data.work?.worker
     ? agentWorkColor(data.work.worker.color)
-    : undefined;
+    : data.work && chatWorkColor(data.work.chatId);
   const measured =
     labelPoint?.path === path && labelPoint.position === labelPosition;
   const anchorX = previewAnchor?.x ?? (measured ? labelPoint.x : fallbackX);
@@ -408,18 +408,6 @@ export default function BoardEdgeView(props: EdgeProps<BoardFlowEdge>) {
             vectorEffect="non-scaling-stroke"
             opacity={0.6}
             pointerEvents="none"
-          />
-        )}
-        {data.work?.target.kind === "board-edge" && (
-          <path
-            className="board-edge-agent-glow"
-            d={path}
-            fill="none"
-            stroke={workColor ?? "var(--agent-glow)"}
-            strokeWidth={appearance.width + 4}
-            strokeLinecap="round"
-            pointerEvents="none"
-            aria-hidden="true"
           />
         )}
         {props.selected && (

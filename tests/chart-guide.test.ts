@@ -147,6 +147,24 @@ it("round-trips the new chart kinds and composed marks through the advertised sc
   expect(chartInputSchema.properties.metricStyles.maxProperties).toBe(20);
 });
 
+it("keeps optional resize priorities in sync with the agent contract", () => {
+  const validate = new Ajv({ strict: false, validateFormats: false }).compile(
+    chartInputSchema,
+  );
+  const spec = chartGuide.example.chart;
+  for (const key of ["legendPriority", "categoryLabelPriority"] as const) {
+    expect(chartSpecSchema.parse(spec)[key]).toBeUndefined();
+    expect(chartGuide.controls[key]).toContain("false");
+    for (const value of [false, true, "true", 1, null]) {
+      const input = { ...spec, [key]: value };
+      expect(validate(input)).toBe(typeof value === "boolean");
+      const parsed = chartSpecSchema.safeParse(input);
+      expect(parsed.success).toBe(typeof value === "boolean");
+      if (parsed.success) expect(parsed.data[key]).toBe(value);
+    }
+  }
+});
+
 it("advertises the persisted histogram contract and validates bin counts on round trip", () => {
   const { binCount } = chartGuide.histogram.example;
   const spec = { ...chartGuide.histogram.example, stacked: true };

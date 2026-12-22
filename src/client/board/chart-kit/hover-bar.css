@@ -16,4 +16,9 @@
   .bk-marks:not([data-keyboard="true"]) .bk-bar + :is(.bk-inside, .bk-value) {
     transition: opacity 150ms cubic-bezier(0.22, 1, 0.36, 1);
   }
+  .bk-marks [data-dense-bars] .bk-bar,
+  .bk-marks [data-dense-bars] .bk-bar + :is(.bk-inside, .bk-value),
+  .bk-marks .bk-bar[data-dense-bars] {
+    transition: none;
+  }
 }

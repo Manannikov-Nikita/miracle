@@ -13,6 +13,7 @@ import { chartSeries } from "../src/client/board/model";
 import {
   chartTableData,
   normalizeChartSpec,
+  snapshotChartSeries,
   tableChartSeries,
 } from "../src/client/board/chartTableModel";
 
@@ -64,6 +65,17 @@ describe("charts built from table data", () => {
     });
     return host.querySelector('[role="tooltip"]')!;
   }
+
+  it("shares series only for equivalent settings on the same response", () => {
+    const table = chartTableData(columns, [["A", "1.2300", "one", 4]]);
+    const linked = { ...spec, analysis: {} };
+    const original = snapshotChartSeries(table, linked);
+    expect(snapshotChartSeries(table, structuredClone(linked))).toBe(original);
+    expect(snapshotChartSeries({ ...table }, linked)).not.toBe(original);
+    const other = snapshotChartSeries(table, { ...linked, y: ["other"] });
+    expect(other[0].data[0][1]).toBe(4);
+    expect(original[0].data[0][1]).toBe(1.23);
+  });
 
   it("uses the filtered, sorted, ordered, visible table columns and display names", () => {
     const table = chartTableData(

@@ -1,3 +1,4 @@
+import { parseInlineWidget } from "./inline-widget.js";
 import { parser, GFM } from "@lezer/markdown";
 import type { SyntaxNode } from "@lezer/common";
 import { markdownBodySource } from "./markdown-frontmatter.js";
@@ -17,6 +18,24 @@ export function resultAtMarkdownNode(source: string, node: SyntaxNode) {
   )
     return;
   return parseMarkdownResult(source.slice(node.from, node.to));
+}
+
+export function widgetAtMarkdownNode(source: string, node: SyntaxNode) {
+  if (node.name !== "FencedCode" || node.parent?.name !== "Document") return;
+  if (source.startsWith("```miracle-widget", node.from))
+    return parseInlineWidget(source.slice(node.from, node.to));
+  return resultAtMarkdownNode(source, node);
+}
+
+export function* markdownWidgets(source: string) {
+  for (
+    let node = parseMarkdownPreview(source).topNode.firstChild;
+    node;
+    node = node.nextSibling
+  ) {
+    const widget = widgetAtMarkdownNode(source, node);
+    if (widget) yield widget;
+  }
 }
 
 export function markdownResultIds(source: string) {

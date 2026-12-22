@@ -63,7 +63,6 @@ export default function SnapshotTableGrid({
           } satisfies SqlTableHeaderOptions,
           width: options.width ?? 160,
           minWidth: tableColumnWidths.snapshot.min,
-          maxWidth: tableColumnWidths.snapshot.max,
           autoHeaderHeight: true,
           flex: options.width === undefined ? 1 : 0,
           pinned: index < (spec.frozenColumns ?? 0) ? "left" : null,
@@ -93,6 +92,9 @@ export default function SnapshotTableGrid({
     const api = createGrid<Cell[]>(host.current, {
       ...boardTableGridOptions,
       defaultColDef: {
+        maxWidth: host.current.closest("[data-board-table-card]")
+          ? undefined
+          : tableColumnWidths.snapshot.max,
         cellDataType: false,
         sortable: false,
         resizable: true,
@@ -131,7 +133,11 @@ export default function SnapshotTableGrid({
   }, [columns, rows, data.summaries, headerHeight, rowHeight]);
   useEffect(() => {
     if (host.current && grid.current)
-      return observeTableColumnWidths(host.current, grid.current);
+      return observeTableColumnWidths(
+        host.current,
+        grid.current,
+        tableColumnWidths.snapshot.max,
+      );
   }, [columns, rows, data.summaries, spec.appearance]);
   return (
     <div

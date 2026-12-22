@@ -14,6 +14,9 @@ import {
   type JupyterFileTarget,
 } from "../../shared/jupyter";
 import { useFileAutosave } from "../use-file-autosave";
+import { notebookFileLocks } from "../agents/useAgentWork";
+import { AgentWorkIndicator, workStyle } from "../agents/AgentWorkIndicator";
+import type { AgentEntityWork } from "../../shared/agent-work";
 import { api } from "../api";
 import type { MarkdownFileLinks } from "../wiki-files";
 import { IconButton, Spinner } from "../components/UI";
@@ -57,6 +60,7 @@ export function useJupyterFileTabs(
   const latest = useRef<FileTab[]>([]);
   const loading = useRef(new Map<string, AbortController>());
   const saves = useRef(new Map<string, Promise<void>>());
+  const claims = useRef(new Map<string, AgentEntityWork>());
   const disconnectLock = useRef<string | undefined>(undefined);
   const [disconnecting, setDisconnecting] = useState<string>();
   const dirty = files.some(
@@ -98,7 +102,28 @@ export function useJupyterFileTabs(
       previous.map((tab) => (tab.id === id ? { ...tab, ...changes } : tab)),
     );
   }
-  function load(tab: FileTab) {
+  function workFor(tab: FileTab) {
+    const work = claims.current.get(tab.target.path);
+    if (!tab.deleted && tab.target.connectionId === connectionId &&
+        work?.target.kind === "notebook" && work.target.connectionId === connectionId)
+      return work;
+  }
+  function onFileWork(id: string, locks: AgentEntityWork[]) {
+    if (id !== connectionId) return;
+    const previous = claims.current;
+    const next = notebookFileLocks(locks, id);
+    claims.current = next;
+    if (!previous.size && !next.size) return;
+    let changed = false;
+    for (const tab of latest.current) {
+      const { connectionId, path } = tab.target;
+      if (connectionId !== id || tab.deleted || previous.get(path) === next.get(path)) continue;
+      changed = true;
+      if (!next.has(path) && !tab.saving && !isDirty(tab)) load(tab, true);
+    }
+    if (changed) write([...latest.current]);
+  }
+  function load(tab: FileTab, afterRelease = false) {
     loading.current.get(tab.id)?.abort();
     const controller = new AbortController();
     loading.current.set(tab.id, controller);
@@ -108,6 +133,12 @@ export function useJupyterFileTabs(
     })
       .then((document) => {
         if (controller.signal.aborted) return;
+        if (afterRelease) {
+          // A user may already be typing when the refreshed version arrives.
+          const current = latest.current.find(item => item.id === tab.id);
+          if (!current || current.deleted || current.document !== tab.document ||
+              current.saving || isDirty(current) || workFor(current)) return;
+        }
         patch(tab.id, {
           document,
           draft: document.kind === "text" ? document.content : undefined,
@@ -199,6 +230,7 @@ export function useJupyterFileTabs(
     if (
       !tab ||
       tab.deleted ||
+      workFor(tab) ||
       saves.current.has(id) ||
       disconnectLock.current === tab.target.connectionId ||
       tab.target.connectionId !== connectionId
@@ -287,7 +319,9 @@ export function useJupyterFileTabs(
       column: tab.column,
       dirty: isDirty(tab),
       deleted: tab.deleted,
+      work: workFor(tab),
     })),
+    onFileWork,
     open,
     openFromExplorer,
     move: (id: string, column: Column) => patch(id, { column }),
@@ -318,6 +352,7 @@ export function useJupyterFileTabs(
           <JupyterFilePane
             key={id}
             tab={tab}
+            work={workFor(tab)}
             active={active}
             linkNavigation={linkNavigation}
             sqlFormatting={sqlFormatting}
@@ -325,7 +360,9 @@ export function useJupyterFileTabs(
             connected={tab.target.connectionId === connectionId}
             disconnecting={tab.target.connectionId === disconnecting}
             onRetry={() => load(tab)}
-            onChange={(draft) => patch(id, { draft })}
+            onChange={(draft) => {
+              if (!workFor(tab)) patch(id, { draft });
+            }}
             onSave={() => save(id)}
           />
         )
@@ -336,6 +373,7 @@ export function useJupyterFileTabs(
 
 function JupyterFilePane({
   tab,
+  work,
   active,
   linkNavigation,
   sqlFormatting,
@@ -347,6 +385,7 @@ function JupyterFilePane({
   onSave,
 }: {
   tab: FileTab;
+  work?: AgentEntityWork;
   active: boolean;
   linkNavigation?: EditorLinkNavigation;
   sqlFormatting?: PythonSqlOptions;
@@ -370,15 +409,17 @@ function JupyterFilePane({
   const isMarkdown = language === "markdown";
   const [pythonEditor, setPythonEditor] =
     useState<Monaco.editor.IStandaloneCodeEditor | null>(null);
-  const readOnly = !editable || disconnecting;
+  const readOnly = !editable || disconnecting || !!work;
   return (
-    <div className="jupyter-remote-file" ref={viewer} tabIndex={-1}>
+    <div className={`jupyter-remote-file${work ? " agent-work-active" : ""}`}
+      style={workStyle(work)} ref={viewer} tabIndex={-1}>
       <div className="sql-toolbar">
         <div className="sql-toolbar-context">
           <span className="project-file-path" title={target.path}>
             {target.path}
           </span>
         </div>
+        <AgentWorkIndicator work={work} />
         {editable && language === "python" && sqlFormatting && (
           <PythonSqlFormat
             editor={pythonEditor}
@@ -390,7 +431,7 @@ function JupyterFilePane({
         {editable && (
           <IconButton
             label="Сохранить файл (⌘S / Ctrl+S)"
-            disabled={disconnecting || tab.saving || !isDirty(tab)}
+            disabled={readOnly || tab.saving || !isDirty(tab)}
             onClick={onSave}
           >
             {tab.saving ? <Spinner /> : <FloppyDisk size={16} />}

@@ -6,6 +6,7 @@ import {
   rename,
   rm,
   readdir,
+  realpath,
   chmod,
   stat,
 } from "node:fs/promises";
@@ -117,10 +118,14 @@ async function install() {
     return parts.length === 3 ? [...parts, Infinity] : parts;
   }
   const targetVersion = versionParts(version);
+  // Internal handoff from the installed beta only. The public installer
+  // accepts no rollback flags and ordinary updates still forbid downgrades.
+  const rollback = options.length === 2 && options[0] === "--rollback" &&
+    version === "0.25.3" && /^0\.26\.0-beta\.[1-9]\d*$/.test(options[1]);
   if (Number.isFinite(targetVersion[3])) {
     if (options.length !== 1 || options[0] !== "--beta")
       throw new Error("Beta installation requires exactly one --beta flag.");
-  } else if (options.length) {
+  } else if (options.length && !rollback) {
     throw new Error(
       "This stable installer takes no flags. Use the versioned beta installer with --beta.",
     );
@@ -175,7 +180,11 @@ async function install() {
       (value) => value.trim(),
       (error) => (error.code === "ENOENT" ? undefined : Promise.reject(error)),
     );
-    if (activeVersion !== undefined) {
+    if (rollback) {
+      if (activeVersion !== options[1] ||
+          import.meta.url !== pathToFileURL(await realpath(join(root, "versions", activeVersion, "install.mjs"))).href)
+        throw new Error("The active installation changed. Rollback cancelled.");
+    } else if (activeVersion !== undefined) {
       const active = versionParts(activeVersion);
       for (let index = 0; index < targetVersion.length; index++) {
         if (targetVersion[index] < active[index])
@@ -346,6 +355,8 @@ exec "$MIRACLE_INSTALL_ROOT/versions/$miracle_version/runtime/bin/node" "$MIRACL
     await writeFile(pointer, version + "\n", { mode: 0o600 });
     await rename(pointer, join(root, "current-version"));
     showInstallation(version, activeVersion, root, bin);
+    if (Number.isFinite(targetVersion[3]) && version.startsWith("0.26.0-beta."))
+      console.log("Test release. Use a copy of your project. Run miracle rollback to return to 0.25.3. This switches the program only, without converting beta documents.");
     for (const [dataDir, port] of legacyWorkspaces) {
       console.log(
         `\nExisting workspace preserved: ${dataDir}\nOpen it at its previous browser address to import SQL drafts:\n  ${quote(join(bin, "miracle"))} open --data-dir ${quote(dataDir)} --port ${port}\nIf you used a different port, use that original port instead. Keep the old directory until you verify the migration.`,

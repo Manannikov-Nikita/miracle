@@ -42,7 +42,7 @@ const entries = [
   [
     "jupyter_rename_notebook",
     "rename",
-    "Rename a saved notebook within its directory. Pass lastModified from your latest read or write receipt as expectedLastModified. Use the returned path for later actions and release any old entity claims using the previous path. Use a fresh mutationId and reuse it only for identical retries.",
+    "Rename a saved notebook within its directory. Pass lastModified from your latest read or write receipt as expectedLastModified. Use the returned path for later actions. Both paths remain reserved until the turn ends. Use a fresh mutationId and reuse it only for identical retries.",
     "destructive",
   ],
   [
@@ -78,7 +78,7 @@ const entries = [
   [
     "jupyter_run_cell",
     "run",
-    "Run one saved Python cell on the chat kernel and save its outputs. If queued or running after five seconds, continue with jupyter_execution_status until the terminal receipt. Same-cell runs queue across users and agents. For a standalone run release your cell edit lock. Pass the lastModified from your latest read or write receipt as expectedLastModified. For research that depends on outputs across steps, claim the whole notebook before starting. On a stale revision read the cell again. Reuse mutationId only for identical retries.",
+    "Run one saved Python cell on the chat kernel and save its outputs. If queued or running after five seconds, continue with jupyter_execution_status until the terminal receipt. The whole notebook stays locked until this turn ends. Other chats must wait to run cells in the same file. Pass the lastModified from your latest read or write receipt as expectedLastModified. For research that depends on outputs across steps, claim the whole notebook before starting. On a stale revision read the cell again. Reuse mutationId only for identical retries.",
     "destructive",
   ],
   [

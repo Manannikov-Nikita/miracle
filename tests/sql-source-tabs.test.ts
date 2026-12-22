@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import "./helpers/preload-monaco";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { chooseSelectOption } from "./helpers/select";
 import { setImmediate as yieldIO } from "node:timers/promises";
 import { act, createElement, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { EditorView } from "@codemirror/view";
 import { undo } from "@codemirror/commands";
 import { saveAutosaveInterval } from "../src/client/autosave-preferences";
+import { setMemoryPressure } from "../src/client/memory-pressure";
 import { saveSqlFormatPreferences } from "../src/client/sql-format-preferences";
 import SqlWorkspace, {
   SQL_TAB_DRAG_TYPE,
@@ -15,6 +17,7 @@ import SqlWorkspace, {
   type SqlSourceRequest,
 } from "../src/client/components/SqlWorkspace";
 import { editorApi } from "./helpers/editor-api";
+import * as DeferredEditor from "../src/client/components/DeferredEditor";
 import type { SqlExplorerEditor } from "../src/client/components/sql-workspace-types";
 import type {
   Connection,
@@ -287,10 +290,19 @@ describe("chart source SQL tabs", () => {
     await editSql("select new_value from recent_sales");
     const exportFromResult = () =>
       container.querySelector<HTMLButtonElement>(
-        '[aria-label="Повторить запрос и сохранить результат в Parquet"]',
+        '[aria-label="Сохранить снимок результата в Parquet"]',
       );
     await vi.waitFor(() => expect(exportFromResult()).toBeTruthy());
     await act(async () => exportFromResult()!.click());
+    const mode = container.querySelector<HTMLButtonElement>(
+      '.sql-query-export [role="combobox"][aria-label="Данные для экспорта"]',
+    )!;
+    expect(mode.textContent).toBe("Сохранённый снимок");
+    await chooseSelectOption(mode, "Повторить SQL-запрос");
+    expect(mode.textContent).toBe("Повторить SQL-запрос");
+    expect(
+      vi.mocked(fetch).mock.calls.some(([url]) => url === "/api/query-exports"),
+    ).toBe(false);
     await act(async () =>
       container
         .querySelector<HTMLFormElement>(".sql-query-export form")!
@@ -307,6 +319,67 @@ describe("chart source SQL tabs", () => {
     expect(props.onProjectFileSaved).toHaveBeenCalledOnce();
     expect(refresh).toHaveBeenCalledOnce();
     expect(container.textContent).toContain("exports/sales.parquet");
+  });
+
+  it("retains a hidden SQL model and releases its URI when the tab closes", async () => {
+    const dispose = vi.spyOn(DeferredEditor, "disposeEditorModel");
+    try {
+      await render();
+      const path = editor().dataset.modelPath;
+      expect(path).toBeTruthy();
+      props.visible = false;
+      await renderPane();
+      props.visible = true;
+      await renderPane();
+      expect(dispose).not.toHaveBeenCalledWith(path);
+      await act(async () => closeButton("query_1.sql").click());
+      expect(dispose).toHaveBeenCalledWith(path);
+    } finally {
+      dispose.mockRestore();
+    }
+  });
+
+  it.each(["hidden pane", "inactive tab"])("releases a clean model under memory pressure (%s)", async kind => {
+    let path: string | undefined;
+    const model = {
+      isAttachedToEditor: () => false,
+      canUndo: () => false,
+      canRedo: () => false,
+      getValue: () => source.sql,
+      dispose: vi.fn(),
+    };
+    const lookup = vi.spyOn(DeferredEditor, "getEditorModel").mockImplementation(uri =>
+      uri === path ? model as NonNullable<ReturnType<typeof DeferredEditor.getEditorModel>> : undefined,
+    );
+    try {
+      await render({ source, name: "sales.sql" });
+      path = editor().dataset.modelPath;
+      if (kind === "hidden pane") {
+        props.visible = false;
+        await renderPane();
+      } else {
+        await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Новый SQL-файл"]')!.click());
+        expect(editor().dataset.modelPath).not.toBe(path);
+      }
+      expect(model.dispose).not.toHaveBeenCalled();
+      await act(async () => setMemoryPressure(true));
+      await vi.waitFor(async () => {
+        await act(async () => { await yieldIO(); });
+        expect(model.dispose).toHaveBeenCalledOnce();
+      });
+      if (kind === "hidden pane") {
+        expect(editor()).toBeNull();
+        props.visible = true;
+        await render();
+      } else {
+        await clickTab("sales.sql");
+      }
+      expect(editor().dataset.modelPath).toBe(path);
+      expect(editorValue()).toBe(source.sql);
+    } finally {
+      lookup.mockRestore();
+      await act(async () => setMemoryPressure(false));
+    }
   });
 
   it("keeps a fresh pane empty and leaves it empty after closing, changing visibility and reloading", async () => {
@@ -3850,7 +3923,7 @@ describe("chart source SQL tabs", () => {
         .mock.calls.every(
           ([path, options]) =>
             String(path).startsWith("/api/editor-documents") ||
-            (String(path) === "/api/project/git" &&
+            (["/api/project/git", "/api/project/git/summary"].includes(String(path)) &&
               (options?.method ?? "GET") === "GET"),
         ),
     ).toBe(true);

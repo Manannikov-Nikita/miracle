@@ -2,6 +2,7 @@ import { useContext, useLayoutEffect, useState, type RefObject } from "react";
 
 import { CanvasChartDetailContext } from "./board-chart-overview";
 import { afterCameraMove } from "./after-camera-move";
+import { useMemoryPressure } from "../memory-pressure";
 
 type Watcher = {
   observer: IntersectionObserver;
@@ -53,14 +54,27 @@ export function useCanvasCardViewport(
   surface: "chart" | "table" | "editor" | undefined,
   eager: boolean,
   scope: string,
+  visible = true,
 ) {
   const detail = useContext(CanvasChartDetailContext);
+  const pressure = useMemoryPressure();
   const chart = surface === "chart";
   const restore = chart && detail.phase === "restore" ? detail : undefined;
   const [promoted, setPromoted] = useState<typeof detail>();
   const [visitedScope, setVisitedScope] = useState<string | null>(
     eager ? scope : null,
   );
+  // Keep the document, editor and drafts alive. Only the read-only chart
+  // subtree and its snapshot subscriptions can be dropped without a save.
+  const [suspended, setSuspended] = useState(false);
+  useLayoutEffect(() => {
+    if (!chart || visible) {
+      setSuspended(false);
+      return;
+    }
+    const timer = setTimeout(() => setSuspended(true), pressure ? 0 : 5000);
+    return () => clearTimeout(timer);
+  }, [chart, visible, pressure]);
   // Tables and editors keep their mounted grid, draft, focus and scroll after
   // the first visit. Only charts need subsequent visibility or zoom changes.
   const observe = chart || (!!surface && !eager && visitedScope !== scope);
@@ -76,11 +90,19 @@ export function useCanvasCardViewport(
     }
     // Re-observe after a zoom-in. Last frame's intersection can belong to the
     // fit-to-board camera and would promote every previously visible chart.
-    const viewport = surface === "editor" ? body.closest(".react-flow__viewport") : null;
+    const viewport =
+      surface === "editor" ? body.closest(".react-flow__viewport") : null;
     let cancelWait: (() => void) | undefined;
+    let eviction: ReturnType<typeof setTimeout> | undefined;
     const subscription = watch(root, body, (near) => {
+      clearTimeout(eviction);
       if (chart) body.toggleAttribute("data-chart-away", !near);
       if (!near) {
+        if (chart && !eager)
+          eviction = setTimeout(() => {
+            if (!body.contains(body.ownerDocument.activeElement))
+              setVisitedScope(null);
+          }, pressure ? 500 : 12000);
         cancelWait?.();
         cancelWait = undefined;
         return;
@@ -98,19 +120,21 @@ export function useCanvasCardViewport(
       if (restore) setPromoted(restore);
     });
     return () => {
+      clearTimeout(eviction);
       cancelWait?.();
       subscription.stop();
     };
-  }, [content, scope, surface, chart, observe, restore]);
+  }, [content, scope, surface, chart, observe, restore, eager, pressure]);
   useLayoutEffect(() => {
     if (eager) setVisitedScope(scope);
   }, [eager, scope]);
   return {
     mount:
-      !surface ||
-      eager ||
-      visitedScope === scope ||
-      typeof IntersectionObserver !== "function",
+      !(chart && suspended && !visible) &&
+      (!surface ||
+        eager ||
+        visitedScope === scope ||
+        typeof IntersectionObserver !== "function"),
     overview:
       chart &&
       (detail.phase === "overview" ||

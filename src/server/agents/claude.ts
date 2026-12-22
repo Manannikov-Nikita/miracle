@@ -1,4 +1,5 @@
 import { SubagentStarts } from "./subagent-start.js";
+import { claudeMcpOverrides, profileMcpSecrets } from "./mcp-launch.js";
 import { NativeBackgroundJobs } from "./background-work.js";
 import type { AgentAdapterOptions, AgentProcess } from "./adapter.js";
 import { randomUUID } from "node:crypto";
@@ -12,12 +13,16 @@ import {
   contextModel,
 } from "./provider-context.js";
 import { estimateContextText } from "./context-tokenizer.js";
-import { buildAgentCommand, childAgentEnvironment } from "./command.js";
+import {
+  buildAgentCommand,
+  childAgentEnvironment,
+  effectiveAgentEnvironment,
+} from "./command.js";
 import {
   AgentTransport,
   agentError,
   sanitizeAgentText,
-  sanitizeAgentValue,
+  sanitizeAgentEvent,
 } from "./transport.js";
 
 interface RootRequest {
@@ -78,37 +83,29 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
     model: options.model,
     reasoningEffort: options.reasoningEffort,
   });
-  const mcp = JSON.stringify({
-    mcpServers: {
-      miracle: {
-        type: "http",
-        url: options.mcp.url,
-        headers: { Authorization: "Bearer ${MIRACLE_AGENT_MCP_TOKEN}" },
-      },
-    },
-  });
   const args = [
     ...command.args,
-    ...(options.boardOnly
-      ? ["--tools", "AskUserQuestion", "--strict-mcp-config"]
-      : []),
-    "--mcp-config",
-    mcp,
+    ...(options.modelSettings?.economical ? ["--disallowedTools", "Agent,Task"] : []),
+    "--tools", options.boardOnly ? "AskUserQuestion" : "Read,Glob,Grep,AskUserQuestion,WebSearch,WebFetch,TodoWrite",
+    "--setting-sources", "user", "--settings", JSON.stringify({disableAllHooks:true}),
+    ...claudeMcpOverrides(options.mcp.url, options.mcpSettings, options.boardOnly),
     ...(options.resumeSessionId ? ["--resume", options.resumeSessionId] : []),
   ];
-  const transport = new AgentTransport(command.executable, args, options.cwd, {
+  const env = {
     ...childAgentEnvironment(process.env, command.env),
     MIRACLE_AGENT_MCP_TOKEN: options.mcp.token,
-  });
+  };
+  const transport = new AgentTransport(command.executable, args, options.cwd, env);
   const secrets = [
     options.mcp.token,
+    ...profileMcpSecrets(options.mcpSettings, effectiveAgentEnvironment(command, env)),
     ...Object.entries(command.env)
       .filter(([key]) => /TOKEN|KEY|PASSWORD|SECRET/i.test(key))
       .map(([, value]) => value),
   ];
   const clean = (s: string) => sanitizeAgentText(s, secrets);
   const emit = (event: Parameters<AgentAdapterOptions["onEvent"]>[0]) =>
-    options.onEvent(sanitizeAgentValue(event, secrets));
+    options.onEvent(sanitizeAgentEvent(event, secrets));
   let textEmitted = false;
   const background = new NativeBackgroundJobs();
   // Claude automatically starts another model turn on task_notification while stdin is open.
@@ -406,7 +403,7 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
     }
     // Child messages are observable activity only. They never belong to the root transcript.
     if (message.parent_tool_use_id) starts.end(message.parent_tool_use_id);
-    if (isChild) return;
+    if (isChild) { options.meter?.child("claude"); return; }
     if (message.type === "system" && message.subtype === "compact_boundary") {
       contextUsage = undefined;
       rootRequest = undefined;
@@ -493,6 +490,7 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
           });
           contextUsage = usage;
           rootRequest.usage = usage;
+          options.meter?.claudeRequest(rootRequest.id, currentModel && clean(currentModel), usage.tokenDetails);
         } else if (confirmedReport?.usedTokens && !contextUsage) {
           contextUsage = confirmedReport;
           emit({ type: "context-usage", usage: confirmedReport });
@@ -641,6 +639,7 @@ export function startClaudeTurn(options: AgentAdapterOptions): AgentProcess {
       });
     if (message.type === "result") {
       resultSeen = true;
+      options.meter?.claudeResult(message.modelUsage, clean, claudeContextUsage(message.usage)?.tokenDetails);
       if (contextUsage) {
         // Result usage is accumulated spend; only its matching model's capacity
         // belongs with the latest root response's input measurement.

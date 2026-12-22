@@ -19,7 +19,8 @@ import {
   resolveShape,
 } from "../../shared/shapes";
 import { textSegments } from "../../shared/text-runs";
-import { resolveTextStyle, type TextStyleRun } from "../../shared/text-style";
+import { isLocalFont, resolveTextStyle, type TextFont, type TextStyleRun } from "../../shared/text-style";
+import { fontLabel } from "./text-fonts";
 import type {
   Board,
   BoardNode,
@@ -96,11 +97,15 @@ const officeFonts = {
   marck: "Marck Script",
   pressStart: "Press Start 2P",
   rubikPixels: "Rubik Pixels",
+  onest: "Onest",
+  arial: "Arial",
+  arialBlack: "Arial Black",
+  helveticaNeue: "Helvetica Neue",
 } as const;
 
-function officeFont(family?: keyof typeof officeFonts, size?: number) {
+function officeFont(family?: TextFont, size?: number) {
   return {
-    fontFace: family ? officeFonts[family] : undefined,
+    fontFace: family ? (isLocalFont(family) ? fontLabel(family) : officeFonts[family]) : undefined,
     fontSize: size === undefined ? undefined : (size * 72) / units,
   };
 }
@@ -430,7 +435,7 @@ async function addDataset(
   source: PresentationSlide,
   node: BoardNode,
   frameSurface: string | undefined,
-  tableFont: keyof typeof officeFonts,
+  tableFont: TextFont,
   groupings: ChartGrouping[],
 ) {
   const { data } = node,

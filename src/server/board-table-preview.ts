@@ -1,3 +1,4 @@
+import { withTableSlot, type TableSlot } from "./table-scheduler.js";
 import type {
   BoardNodeData,
   Cell,
@@ -89,8 +90,14 @@ async function visualRows(
   source: EvaluateVisualTableInput["source"],
   args: PreviewInput,
   reshape: boolean,
+  slot: TableSlot,
 ) {
-  const { evaluateVisualTable } = await import("./visual-table.js");
+  const { evaluateVisualTable, evaluateVisualTableSnapshot } = await import("./visual-table.js");
+  if (reshape && !args.validateAll) {
+    // Pivot and melt need every row. Do not rebuild DuckDB for each page.
+    const { rows } = await evaluateVisualTableSnapshot({ table, source, slot });
+    return { rows, total: rows.length, rowIds: [] };
+  }
   // DuckDB sorts, filters and evaluates all formulas before paging. Pivot
   // and melt need every input row, using the same limits as the UI snapshot.
   const rows: Cell[][] = [];
@@ -100,6 +107,7 @@ async function visualRows(
   do {
     const page = await evaluateVisualTable({
       table,
+      slot,
       source,
       validateAll: args.validateAll && rows.length === 0,
       offset: reshape ? rows.length : args.offset,
@@ -181,103 +189,106 @@ export async function previewTableData(
       : data.table;
   const reshape = Boolean(layout?.pivot || layout?.reshape);
   const allRows = reshape || Boolean(layout?.sort || layout?.filters?.length);
-  let rows: Cell[][] = [];
-  let rowIds: string[] | undefined;
-  let total = 0;
-  if (snapshot) {
-    total = snapshot.rowCount;
-    const fullSource = grid || allRows;
-    if (fullSource)
-      checkTableSourceMetadata(
-        total,
-        snapshot.columns.length,
-        snapshot.byteCount,
-      );
-    const start = fullSource ? 0 : offset;
-    const count = fullSource
-      ? total
-      : Math.max(0, Math.min(limit, total - start));
-    rows = count
-      ? ((await services.rows(snapshot.id, start, count)) as Cell[][])
-      : [];
-    if (rows.length !== count)
-      throw problem(409, "Снимок неполный.", "RESULT_ROWS_UNAVAILABLE");
-  }
-  if (grid)
-    ({ rows, total, rowIds } = await visualRows(
-      grid,
-      snapshot && { result: snapshot, rows },
-      args,
-      reshape,
-    ));
-  const table = prepareTableData(columns, rows, layout, data.visibleColumns);
-  if (allRows) total = table.rows.length;
-  const selected = allRows
-    ? table.rows.slice(offset, offset + limit)
-    : table.rows;
-  // Board SQL cards without an explicit visual sheet still use the editable
-  // grid's numeric and boolean formatting. Slides retain snapshot formatting.
-  const displayGrid =
-    grid ??
-    (format === "display" &&
-    snapshot &&
-    !args.slide &&
-    !reshape &&
-    (data.view ?? "table") === "table"
-      ? resolveBoardSqlTable(
-          snapshot,
-          undefined,
-          data.table,
-          data.visibleColumns,
-        )
-      : undefined);
-  const displayColumns = new Map(
-    displayGrid?.columns.map((column) => [column.id, column]),
-  );
-  const values =
-    format === "display"
-      ? selected.map((row) =>
-          row.map((cell, index) => {
-            const column = table.columns[index];
-            const visual =
-              !reshape && (cell === null || typeof cell !== "object")
-                ? displayColumns.get(column.id)
-                : undefined;
-            return visual
-              ? formatVisualTableCell(
-                  cell as VisualTableScalar,
-                  visual,
-                  cell === null
-                    ? { nullText: "", ...column.options }
-                    : column.options,
-                )
-              : formatTableCell(cell, column, column.options).text;
-          }),
-        )
-      : selected;
-  return boundedRowPreview(
-    {
-      id,
-      nodeId,
-      revision,
-      format,
-      ...(rowIds &&
-        !reshape &&
-        Buffer.byteLength(JSON.stringify(rowIds)) <= 1024 && { rowIds }),
-      ...(snapshot && {
-        resultSetId: snapshot.id,
-        partial: snapshot.partial ?? null,
-      }),
-      ...(data.view === "chart" && data.chart
-        ? { bindingWarnings: bindingWarnings(data.chart, table.columns, total) }
-        : {}),
-      ...(Buffer.byteLength(JSON.stringify(sourceSchema)) <= 1024
-        ? { sourceSchema }
-        : { schemaLength: sourceSchema.length }),
-    },
-    table.columns,
-    values,
-    total,
-    { ...args, mode: "preview" },
-  );
+  return withTableSlot(undefined, async (slot) => {
+    let rows: Cell[][] = [];
+    let rowIds: string[] | undefined;
+    let total = 0;
+    if (snapshot) {
+      total = snapshot.rowCount;
+      const fullSource = grid || allRows;
+      if (fullSource)
+        checkTableSourceMetadata(
+          total,
+          snapshot.columns.length,
+          snapshot.byteCount,
+        );
+      const start = fullSource ? 0 : offset;
+      const count = fullSource
+        ? total
+        : Math.max(0, Math.min(limit, total - start));
+      rows = count
+        ? ((await services.rows(snapshot.id, start, count)) as Cell[][])
+        : [];
+      if (rows.length !== count)
+        throw problem(409, "Снимок неполный.", "RESULT_ROWS_UNAVAILABLE");
+    }
+    if (grid)
+      ({ rows, total, rowIds } = await visualRows(
+        grid,
+        snapshot && { result: snapshot, rows },
+        args,
+        reshape,
+        slot,
+      ));
+    const table = prepareTableData(columns, rows, layout, data.visibleColumns);
+    if (allRows) total = table.rows.length;
+    const selected = allRows
+      ? table.rows.slice(offset, offset + limit)
+      : table.rows;
+    // Board SQL cards without an explicit visual sheet still use the editable
+    // grid's numeric and boolean formatting. Slides retain snapshot formatting.
+    const displayGrid =
+      grid ??
+      (format === "display" &&
+      snapshot &&
+      !args.slide &&
+      !reshape &&
+      (data.view ?? "table") === "table"
+        ? resolveBoardSqlTable(
+            snapshot,
+            undefined,
+            data.table,
+            data.visibleColumns,
+          )
+        : undefined);
+    const displayColumns = new Map(
+      displayGrid?.columns.map((column) => [column.id, column]),
+    );
+    const values =
+      format === "display"
+        ? selected.map((row) =>
+            row.map((cell, index) => {
+              const column = table.columns[index];
+              const visual =
+                !reshape && (cell === null || typeof cell !== "object")
+                  ? displayColumns.get(column.id)
+                  : undefined;
+              return visual
+                ? formatVisualTableCell(
+                    cell as VisualTableScalar,
+                    visual,
+                    cell === null
+                      ? { nullText: "", ...column.options }
+                      : column.options,
+                  )
+                : formatTableCell(cell, column, column.options).text;
+            }),
+          )
+        : selected;
+    return boundedRowPreview(
+      {
+        id,
+        nodeId,
+        revision,
+        format,
+        ...(rowIds &&
+          !reshape &&
+          Buffer.byteLength(JSON.stringify(rowIds)) <= 1024 && { rowIds }),
+        ...(snapshot && {
+          resultSetId: snapshot.id,
+          partial: snapshot.partial ?? null,
+        }),
+        ...(data.view === "chart" && data.chart
+          ? { bindingWarnings: bindingWarnings(data.chart, table.columns, total) }
+          : {}),
+        ...(Buffer.byteLength(JSON.stringify(sourceSchema)) <= 1024
+          ? { sourceSchema }
+          : { schemaLength: sourceSchema.length }),
+      },
+      table.columns,
+      values,
+      total,
+      { ...args, mode: "preview" },
+    );
+  });
 }

@@ -4,11 +4,15 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
+import { appendAgentText, type AgentTextDelta } from "../shared/agents.js";
+import { activityItems } from "../shared/agent-activity-model.js";
 import type { Database } from "./db.js";
 import type { BoardDocument, QuerySource } from "../shared/types.js";
 import type { SecretBox } from "./secrets.js";
 import { dateRangeSchema } from "./validation.js";
 import { EntityWork } from "./agents/entity-work.js";
+import { ensureWidgetPins } from "./agents/widget-pins.js";
+import { mcpSettingsKey, mcpSettingsSchema, normalizeMcpSettings } from "./agents/mcp-settings.js";
 import type {
   AgentContextSnapshot,
   AgentContextUpdate,
@@ -17,6 +21,7 @@ import type {
   AgentChat,
   AgentConversation,
   AgentMessage,
+  AgentModelSettings,
   AgentProfile,
   AgentTurn,
   EditorDocument,
@@ -39,6 +44,7 @@ export const agentModelSettingsSchema = z
   .object({
     model: modelIdentifier.optional(),
     reasoningEffort: modelIdentifier.optional(),
+    economical: z.literal(true).optional(),
   })
   .strict();
 export const editorFields = z.object({
@@ -58,7 +64,22 @@ export const profileFields = z.object({
   name: z.string().trim().min(1).max(120),
   provider: z.enum(["codex", "claude"]),
   command: z.string().trim().min(1).max(16384),
+  mcpSettings: mcpSettingsSchema.optional(),
 });
+const profileRows = `SELECT p.*,s.value AS mcp_encrypted FROM agent_profiles p
+  LEFT JOIN app_settings s ON s.key='agent-mcp:' || p.id`;
+
+// 0.25.3 validates every chat's model settings against a strict schema.
+// Keep the helper toggle separate, preserving NULL (legacy) versus {} (reset).
+const chatRows = `SELECT c.*,s.value AS economical FROM agent_chats c
+  LEFT JOIN app_settings s ON s.key='agent-economical:' || c.id`;
+function nativeSettings(settings?: AgentModelSettings) {
+  if (!settings) return null;
+  const { economical, ...native } = settings;
+  return economical && !native.model && !native.reasoningEffort
+    ? null
+    : JSON.stringify(native);
+}
 
 const editorRows = `SELECT e.*, p.path AS project_path FROM editor_documents e
   LEFT JOIN project_documents p ON p.id=json_extract(e.document,'$.queryId')
@@ -69,6 +90,7 @@ export class ProjectStore {
   readonly events = new EventEmitter();
   readonly work = new EntityWork(this);
   private readonly trustDir: string;
+  private readonly activity = new Map<string, NonNullable<AgentTurn["activitySummary"]>>();
   private closed = false;
   constructor(
     readonly db: Database,
@@ -85,6 +107,16 @@ export class ProjectStore {
           ));
     this.trustDir = join(root, "agent-trust");
     this.events.setMaxListeners(100);
+    // Pre-beta builds stored this flag inline. Repair those rows on open,
+    // even if the user goes back to stable without visiting the chats.
+    const inline = "json_type(model_settings_json,'$.economical')='true'";
+    if (db.query(`SELECT 1 FROM agent_chats WHERE ${inline} LIMIT 1`).rowCount)
+      this.atomic(() => db.sqlite.exec(`
+        INSERT OR REPLACE INTO app_settings(key,value)
+          SELECT 'agent-economical:' || id,'1' FROM agent_chats WHERE ${inline};
+        UPDATE agent_chats SET model_settings_json =
+          NULLIF(json_remove(model_settings_json,'$.economical'),'{}') WHERE ${inline};
+      `));
   }
   close() {
     this.closed = true;
@@ -160,23 +192,29 @@ export class ProjectStore {
   eventCursor(): number {
     return Number(this.db.query("SELECT COALESCE(MAX(id),0) AS id FROM project_events").rows[0].id);
   }
-  since(after: number, limit = 500): ProjectEvent[] {
-    return this.db
-      .query("SELECT * FROM project_events WHERE id>?1 ORDER BY id LIMIT ?2", [
-        after,
-        limit,
-      ])
-      .rows.map((r) => {
-        const data = JSON.parse(r.payload);
-        if (r.type === "board.updated" && data?.document)
-          data.document = this.readBoardDocument(data.document);
-        return {
-          id: Number(r.id),
-          type: r.type,
-          entityId: r.entity_id || undefined,
-          data,
-        };
+  since(after: number, limit = 500, byteBudget = Infinity): ProjectEvent[] {
+    const events: ProjectEvent[] = [];
+    // A single large event must make progress. Read no further payloads after
+    // reaching the budget, even if the remaining 63 events are very large.
+    for (const row of this.db.sqlite.prepare(
+      "SELECT * FROM project_events WHERE id>? ORDER BY id LIMIT ?",
+    ).iterate(after, limit)) {
+      const payload = String(row.payload);
+      const size = Buffer.byteLength(payload);
+      if (events.length && size > byteBudget) break;
+      byteBudget -= size;
+      const data = JSON.parse(payload);
+      if (row.type === "board.updated" && data?.document)
+        data.document = this.readBoardDocument(data.document);
+      events.push({
+        id: Number(row.id),
+        type: String(row.type),
+        entityId: row.entity_id ? String(row.entity_id) : undefined,
+        data,
       });
+      if (byteBudget <= 0) break;
+    }
+    return events;
   }
   once<T>(scope: string, id: string, input: unknown, run: () => T): T {
     return this.atomic(() => {
@@ -395,7 +433,7 @@ export class ProjectStore {
     });
   }
   private trustPath(
-    profile: Pick<AgentProfile, "id" | "command" | "provider">,
+    profile: Pick<AgentProfile, "id" | "command" | "provider" | "mcpSettings">,
   ) {
     return join(
       this.trustDir,
@@ -406,12 +444,14 @@ export class ProjectStore {
           profile.id,
           profile.provider,
           profile.command,
+          // Keep the trust record of legacy commands with no MCP overrides.
+          ...(profile.mcpSettings ? [profile.mcpSettings] : []),
         ]),
       ),
     );
   }
   profile(id: string): AgentProfile {
-    const r = this.db.query("SELECT * FROM agent_profiles WHERE id=?1", [id])
+    const r = this.db.query(profileRows + " WHERE p.id=?1", [id])
       .rows[0];
     if (!r) throw problem(404, "Профиль агента не найден");
     return this.profileRow(r);
@@ -422,6 +462,9 @@ export class ProjectStore {
       name: r.name,
       provider: r.provider,
       command: this.box.decrypt(r.command_encrypted),
+      ...(r.mcp_encrypted != null && {
+        mcpSettings: normalizeMcpSettings(r.provider, JSON.parse(this.box.decrypt(r.mcp_encrypted))),
+      }),
       createdAt: r.created_at,
       trusted: false,
     } as AgentProfile;
@@ -430,7 +473,7 @@ export class ProjectStore {
   }
   profiles(): AgentProfile[] {
     return this.db
-      .query("SELECT * FROM agent_profiles ORDER BY created_at")
+      .query(profileRows + " ORDER BY p.created_at")
       .rows.map((row) => this.profileRow(row));
   }
   trustProfile(id: string): AgentProfile {
@@ -442,10 +485,14 @@ export class ProjectStore {
   }
   saveProfile(input: unknown, id?: string): AgentProfile {
     const b = profileFields.parse(input);
+    return this.atomic(() => this.writeProfile(b, id));
+  }
+  private writeProfile(b: z.infer<typeof profileFields>, id?: string): AgentProfile {
+    const previous = id ? this.profile(id) : undefined;
+    const mcp = normalizeMcpSettings(b.provider, b.mcpSettings ?? previous?.mcpSettings);
     if (id) {
-      const previous = this.profile(id);
       if (
-        previous.provider !== b.provider &&
+        previous?.provider !== b.provider &&
         this.db.query("SELECT id FROM agent_chats WHERE profile_id=?1", [id])
           .rowCount
       )
@@ -474,6 +521,14 @@ export class ProjectStore {
         now(),
       ]);
     }
+    if (mcp) {
+      this.db.query(
+        "INSERT INTO app_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        [mcpSettingsKey(id), this.box.encrypt(JSON.stringify(mcp))],
+      );
+    } else if (previous?.mcpSettings) {
+      this.db.query("DELETE FROM app_settings WHERE key=?1", [mcpSettingsKey(id)]);
+    }
     return this.trustProfile(id);
   }
   deleteProfile(id: string) {
@@ -483,38 +538,46 @@ export class ProjectStore {
         .rowCount
     )
       throw problem(409, "Профиль используется в сохранённых чатах");
-    this.db.query("DELETE FROM agent_profiles WHERE id=?1", [id]);
-    this.publish("profiles.changed", id, {});
-    return { ok: true };
+    return this.atomic(() => {
+      this.db.query("DELETE FROM app_settings WHERE key=?1", [mcpSettingsKey(id)]);
+      this.db.query("DELETE FROM agent_profiles WHERE id=?1", [id]);
+      this.publish("profiles.changed", id, {});
+      return { ok: true };
+    });
   }
   chat(id: string): AgentChat {
-    const r = this.db.query("SELECT * FROM agent_chats WHERE id=?1", [id])
+    const r = this.db.query(chatRows + " WHERE c.id=?1", [id])
       .rows[0];
     if (!r) throw problem(404, "Чат не найден");
     return this.chatRow(r);
   }
   private chatRow(r: Record<string, any>): AgentChat {
+    const settings = r.model_settings_json == null
+      ? undefined
+      : agentModelSettingsSchema.parse(JSON.parse(r.model_settings_json));
     return {
       id: r.id,
       title: r.title,
       profileId: r.profile_id,
       provider: r.provider,
       autoApprove: Boolean(r.auto_approve),
-      ...(r.model_settings_json !== null && r.model_settings_json !== undefined
-        ? {
-            modelSettings: agentModelSettingsSchema.parse(
-              JSON.parse(r.model_settings_json),
-            ),
-          }
-        : {}),
+      ...(r.economical === "1"
+        ? { modelSettings: { ...settings, economical: true } }
+        : settings && { modelSettings: settings }),
       createdAt: r.created_at,
       updatedAt: r.updated_at,
     };
   }
   chats(): AgentChat[] {
     return this.db
-      .query("SELECT * FROM agent_chats ORDER BY updated_at DESC")
+      .query(chatRows + " ORDER BY c.updated_at DESC")
       .rows.map((row) => this.chatRow(row));
+  }
+  private setEconomical(id: string, enabled: boolean) {
+    const key = "agent-economical:" + id;
+    if (enabled)
+      this.db.query("INSERT OR REPLACE INTO app_settings(key,value) VALUES(?1,'1')", [key]);
+    else this.db.query("DELETE FROM app_settings WHERE key=?1", [key]);
   }
   createChat(input: unknown): AgentChat {
     const b = z
@@ -528,23 +591,26 @@ export class ProjectStore {
     const p = this.profile(b.profileId);
     const id = randomUUID(),
       time = now();
-    this.db.query(
-      "INSERT INTO agent_chats(id,title,profile_id,provider,created_at,updated_at,auto_approve,model_settings_json) VALUES(?1,?2,?3,?4,?5,?5,?6,?7)",
-      [
-        id,
-        b.title || "Новый чат",
-        p.id,
-        p.provider,
-        time,
-        b.autoApprove,
-        b.modelSettings?.model || b.modelSettings?.reasoningEffort
-          ? JSON.stringify(b.modelSettings)
-          : null,
-      ],
-    );
-    const chat = this.chat(id);
-    this.publish("chat.updated", id, chat);
-    return chat;
+    return this.atomic(() => {
+      this.db.query(
+        "INSERT INTO agent_chats(id,title,profile_id,provider,created_at,updated_at,auto_approve,model_settings_json) VALUES(?1,?2,?3,?4,?5,?5,?6,?7)",
+        [
+          id,
+          b.title || "Новый чат",
+          p.id,
+          p.provider,
+          time,
+          b.autoApprove,
+          b.modelSettings?.model || b.modelSettings?.reasoningEffort
+            ? nativeSettings(b.modelSettings)
+            : null,
+        ],
+      );
+      if (b.modelSettings?.economical) this.setEconomical(id, true);
+      const chat = this.chat(id);
+      this.publish("chat.updated", id, chat);
+      return chat;
+    });
   }
   updateChat(id: string, input: unknown): AgentChat {
     const b = z
@@ -578,14 +644,22 @@ export class ProjectStore {
         b.modelSettings === undefined
           ? current.modelSettings
           : current.provider === "codex" &&
-              current.modelSettings === undefined &&
-              !b.modelSettings.model &&
+              (current.modelSettings === undefined || (current.modelSettings.economical &&
+                !current.modelSettings.model && !current.modelSettings.reasoningEffort)) &&
+              !b.modelSettings.model && !b.modelSettings.economical &&
               !b.modelSettings.reasoningEffort
             ? undefined
             : b.modelSettings;
-      const settingsChanged =
-        b.modelSettings !== undefined &&
-        JSON.stringify(current.modelSettings) !== JSON.stringify(nextSettings);
+      // For a legacy Claude session an explicit {} asks the CLI to return
+      // to profile defaults. Toggling helpers alone must preserve the session.
+      const resetLegacyDefaults = current.provider === "claude" &&
+        current.modelSettings === undefined && b.modelSettings !== undefined &&
+        !b.modelSettings.economical;
+      const settingsChanged = b.modelSettings !== undefined && (
+        resetLegacyDefaults ||
+        current.modelSettings?.model !== nextSettings?.model ||
+        current.modelSettings?.reasoningEffort !== nextSettings?.reasoningEffort
+      );
       const resetSession = current.provider === "claude" && settingsChanged;
       this.db.query(
         "UPDATE agent_chats SET auto_approve=?2,updated_at=?3,model_settings_json=?4,native_session_reset=CASE WHEN ?5 AND native_session_id IS NOT NULL THEN 1 ELSE native_session_reset END,native_session_id=CASE WHEN ?5 THEN NULL ELSE native_session_id END WHERE id=?1",
@@ -593,10 +667,12 @@ export class ProjectStore {
           id,
           b.autoApprove ?? current.autoApprove ?? false,
           now(),
-          nextSettings === undefined ? null : JSON.stringify(nextSettings),
+          nativeSettings(nextSettings),
           resetSession,
         ],
       );
+      if (nextSettings?.economical !== current.modelSettings?.economical)
+        this.setEconomical(id, !!nextSettings?.economical);
       if (settingsChanged) this.clearContextUsage(id);
       const chat = this.chat(id);
       this.publish("chat.updated", id, chat);
@@ -610,11 +686,13 @@ export class ProjectStore {
     return this.turnRow(r);
   }
   private turnRow(r: Record<string, any>): AgentTurn {
+    const { executionUsage, ...context } = JSON.parse(r.context_json);
     return {
+      ...(executionUsage && { usage: executionUsage }),
       id: r.id,
       chatId: r.chat_id,
       status: r.status,
-      context: JSON.parse(r.context_json),
+      context,
       error: r.error || undefined,
       createdAt: r.created_at,
       finishedAt: r.finished_at || undefined,
@@ -652,6 +730,9 @@ export class ProjectStore {
       details,
       createdAt: now(),
     };
+    const widget = details?.widget;
+    if (role === "assistant" && widget && typeof widget === "object" && "resultSetId" in widget)
+      ensureWidgetPins(this.db);
     this.db.query("INSERT INTO agent_messages VALUES(?1,?2,?3,?4,?5,?6,?7)", [
       msg.id,
       chatId,
@@ -668,25 +749,123 @@ export class ProjectStore {
     this.publish("agent.event", chatId, msg);
     return msg;
   }
-  conversation(id: string): AgentConversation {
+  // Append-only journal, plus a pointer in the same transaction. Geometric
+  // checkpoints bound total SQLite rewrites to a multiple of the final length.
+  appendAssistant(message: AgentMessage, text: string, checkpoint: boolean) {
+    const offset = message.content.length;
+    const content = message.content + text;
+    this.atomic(() => {
+      if (text) {
+        const delta: AgentTextDelta = { id: message.id, chatId: message.chatId, offset, text };
+        const { id } = this.publish("agent.delta", message.id, delta);
+        if (!checkpoint)
+          this.db.query(
+            "UPDATE agent_messages SET details_json=json_object('streamStart',CAST(?2 AS INTEGER)) WHERE id=?1 AND details_json IS NULL",
+            [message.id, id],
+          );
+      }
+      if (checkpoint)
+        this.db.query("UPDATE agent_messages SET content=?2,details_json=NULL WHERE id=?1",
+          [message.id, content]);
+    });
+    return { ...message, content };
+  }
+
+  private messageRow(row: Record<string, any>): AgentMessage {
+    const message: AgentMessage = {
+      id: row.id,
+      chatId: row.chat_id,
+      turnId: row.turn_id || undefined,
+      role: row.role,
+      content: row.content,
+      details: row.details_json ? JSON.parse(row.details_json) : undefined,
+      createdAt: row.created_at,
+    };
+    const start = message.details?.streamStart;
+    if (message.role === "assistant" && typeof start === "number") {
+      for (const event of this.db.sqlite.prepare(
+        "SELECT payload FROM project_events WHERE type='agent.delta' AND entity_id=? AND id>=? ORDER BY id",
+      ).iterate(message.id, start)) {
+        const delta: AgentTextDelta = JSON.parse(String(event.payload));
+        const next = appendAgentText(message.content, delta);
+        if (next === undefined || delta.id !== message.id || delta.chatId !== message.chatId)
+          throw problem(500, "Журнал ответа агента неполон. Проверьте проект.");
+        message.content = next;
+      }
+      message.details = undefined;
+    }
+    return message;
+  }
+
+  recoverAssistantStreams() {
+    for (const row of this.db.query(
+      "SELECT * FROM agent_messages WHERE role='assistant' AND details_json IS NOT NULL AND json_type(details_json,'$.streamStart') IN ('integer','real')",
+    ).rows) {
+      const message = this.messageRow(row);
+      this.db.query("UPDATE agent_messages SET content=?2,details_json=NULL WHERE id=?1",
+        [message.id, message.content]);
+    }
+  }
+
+  *recentMessages(chatId: string, imagesOnly = false) {
+    const filter = imagesOnly ? "role='user' AND json_type(details_json,'$.images')='array'"
+      : "role IN ('user','assistant','question')";
+    for (const row of this.db.sqlite.prepare(
+      `SELECT * FROM agent_messages WHERE chat_id=? AND ${filter} ORDER BY rowid DESC`,
+    ).iterate(chatId)) yield this.messageRow(row);
+  }
+
+  turnActions(chatId: string, turnId: string) {
+    return this.db.query(
+      "SELECT * FROM agent_messages WHERE chat_id=?1 AND turn_id=?2 AND role='action' ORDER BY rowid",
+      [chatId, turnId],
+    ).rows.map(row => this.messageRow(row));
+  }
+
+  conversation(id: string, page?: { before?: number }): AgentConversation {
     const chat = this.chat(id);
-    const messages = this.db
-      .query("SELECT * FROM agent_messages WHERE chat_id=?1 ORDER BY rowid", [
-        id,
-      ])
-      .rows.map((r) => ({
-        id: r.id,
-        chatId: r.chat_id,
-        turnId: r.turn_id || undefined,
-        role: r.role,
-        content: r.content,
-        details: r.details_json ? JSON.parse(r.details_json) : undefined,
-        createdAt: r.created_at,
-      }));
-    const turns = this.db
-      .query("SELECT * FROM agent_turns WHERE chat_id=?1 ORDER BY rowid", [id])
-      .rows.map((row) => this.turnRow(row));
-    return { chat, messages, turns };
+    if (!page) {
+      const messages = this.db
+        .query("SELECT * FROM agent_messages WHERE chat_id=?1 ORDER BY rowid", [id])
+        .rows.map((row) => this.messageRow(row));
+      const turns = this.db
+        .query("SELECT * FROM agent_turns WHERE chat_id=?1 ORDER BY rowid", [id])
+        .rows.map((row) => this.turnRow(row));
+      return { chat, messages, turns };
+    }
+    // Never cut a running turn in half: questions, approvals and replies must
+    // be present together. The public unpaged API remains backwards compatible.
+    const rows = this.db.query(
+      "SELECT rowid AS boundary,* FROM agent_turns WHERE chat_id=?1 AND rowid<?2 ORDER BY rowid DESC LIMIT 13",
+      [id, page.before ?? Number.MAX_SAFE_INTEGER],
+    ).rows;
+    const earlierThan = rows.length > 12 ? rows[11].boundary as number : undefined;
+    const turns = rows.slice(0, 12).reverse().map((row) => this.turnRow(row));
+    // Keep the latest turn intact for the subagent panel. Older actions are
+    // immutable, and their grouped counters can be cached without tool data.
+    const eager: string[] = [];
+    for (const turn of turns) {
+      if ((!page.before && turn === turns.at(-1)) || turn.status === "running" || turn.status === "waiting") {
+        eager.push(turn.id);
+        continue;
+      }
+      let summary = this.activity.get(turn.id);
+      if (!summary) {
+        const items = activityItems(this.turnActions(id, turn.id), turn);
+        summary = { count: items.length, hasFailures: items.some(item => item.state === "failed") };
+        if (this.activity.size >= 128) this.activity.delete(this.activity.keys().next().value!);
+        this.activity.set(turn.id, summary);
+      }
+      turn.activitySummary = summary;
+    }
+    const messages = this.db.query(
+      `SELECT * FROM agent_messages WHERE chat_id=?1 AND
+        ((turn_id IN (SELECT value FROM json_each(?2)) AND
+          (role!='action' OR turn_id IN (SELECT value FROM json_each(?3))))
+          ${page.before ? "" : " OR turn_id IS NULL"}) ORDER BY rowid`,
+      [id, turns.map((turn) => turn.id), eager],
+    ).rows.map((row) => this.messageRow(row));
+    return { chat, messages, turns, earlierThan };
   }
   *contextHistory(
     chatId: string,

@@ -119,6 +119,33 @@ it("ignores stale, forged and malformed registrations without disclosing secrets
   }
   expect(JSON.parse((await f.run(f.root, ["list", "--json"])).out)).toEqual([]);
 });
+it("serializes concurrent desktop starts and reuses a CLI workspace without opening a browser", async () => {
+  const f = fixture();
+  const alias = join(f.root, "alias");
+  symlinkSync(f.projectA, alias, "dir");
+  const start = async (path: string) => {
+    const result = await f.run(f.root, ["start", "--json", "--project-dir", path], {
+      WSL_DISTRO_NAME: "Ubuntu",
+    });
+    expect(result.code, result.out).toBe(0);
+    expect(result.out.trim().split("\n")).toHaveLength(1);
+    return JSON.parse(result.out);
+  };
+  const [a, b] = await Promise.all([start(alias), start(f.projectA)]);
+  const status = JSON.parse((await f.run(f.projectA, ["status", "--json"])).out);
+  expect(a).toEqual({ ...status, started: expect.any(Boolean) });
+  expect(b).toEqual({ ...status, started: !a.started });
+  expect(status.pid).toBeGreaterThan(0);
+  expect(status.url).toBe(`http://127.0.0.1:${status.port}`);
+  expect((await f.run(f.projectA, ["start"])).out).toBe(status.url + "\n");
+
+  const cli = await f.run(f.projectB, ["start"]);
+  const reused = await start(f.projectB);
+  expect(cli.out).toBe(reused.url + "\n");
+  expect(reused.started).toBe(false);
+  expect(reused.pid).not.toBe(a.pid);
+}, 30000);
+
 it("runs two canonical cwd projects independently and reuses symlink aliases with isolated ports", async () => {
   const f = fixture();
   const alias = join(f.root, "alias");
@@ -374,6 +401,12 @@ it("lists a ready test stand in its original installation while isolating its ap
       expect(JSON.parse(listing.out)).toEqual([
         { projectRoot, dataDir, url, port: 5182 },
       ]);
+      const desktop = await f.run(f.root, ["start", "--json", "--project-dir", projectRoot]);
+      expect(desktop.code, desktop.out).toBe(0);
+      expect(JSON.parse(desktop.out)).toEqual({
+        projectRoot, dataDir, url, port: 5182, status: "running", started: false, pid: null,
+      });
+      expect(existsSync(join(projectRoot, ".miracle"))).toBe(false);
       expect(existsSync(join(isolated, "run"))).toBe(false);
     } finally {
       await api.close();

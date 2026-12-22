@@ -496,6 +496,32 @@ rl.on("line", async (line) => {
       id: m.id,
       result: { turn: { id: "turn-1", status: "inProgress" } },
     });
+    if (process.env.FIXTURE_SCENARIO.startsWith("elicitation")) {
+      const empty = ["elicitation-empty", "elicitation-pair"].includes(
+        process.env.FIXTURE_SCENARIO,
+      );
+      await emit({
+        id: "native-question",
+        method: "mcpServer/elicitation/request",
+        params: {
+          serverName: "reports",
+          message: "Export?",
+          mode: "form",
+          requestedSchema: empty
+            ? { type: "object", properties: {} }
+            : {
+                type: "object",
+                required: ["limit", "all"],
+                properties: {
+                  limit: { type: "integer", minimum: 1 },
+                  all: { type: "boolean" },
+                  label: { type: "string" },
+                },
+              },
+        },
+      });
+      return;
+    }
     if (process.env.FIXTURE_SCENARIO.startsWith("question")) {
       await emit({
         id: "native-question",
@@ -684,7 +710,26 @@ rl.on("line", async (line) => {
     });
     return;
   }
-  if (m.id === "native-question" && m.result) {
+  if (
+    process.env.FIXTURE_SCENARIO === "elicitation-pair" &&
+    m.id === "native-question" &&
+    m.result
+  ) {
+    if (m.result.action !== "accept") process.exit(23);
+    await emit({
+      id: "follow-up-approval",
+      method: "mcpServer/elicitation/request",
+      params: {
+        serverName: "reports",
+        message: "Export the next page?",
+        mode: "form",
+        requestedSchema: { type: "object", properties: {} },
+      },
+    });
+    return;
+  }
+  if (["native-question", "follow-up-approval"].includes(m.id) && m.result) {
+    if (m.id === "follow-up-approval" && m.result.action !== "accept") process.exit(24);
     await emit({
       method: "turn/completed",
       params: { turn: { id: "turn-1", status: "completed" } },

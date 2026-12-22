@@ -2,7 +2,8 @@ import { mapMarkdownPosition, markdownResultPosition } from "../board/markdown-l
 import { formatMarkdownResult, insertMarkdownResult, isMarkdownFile, type MarkdownResult } from "../../shared/markdown-result";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useFileAutosave } from "../use-file-autosave";
-import { disposeEditorModel } from "./DeferredEditor";
+import { disposeEditorModel, getEditorModel } from "./DeferredEditor";
+import { createSqlModelRetention } from "./sql-model-retention";
 import type {
   DateRangeOptions,
   QueryRun,
@@ -20,7 +21,7 @@ import {
 import type { TextSearchNavigationRequest } from "../../shared/workspace-search";
 import { duckDBExportFolder } from "../../shared/query-exports";
 import { LOCAL_DUCKDB_ID } from "../../shared/local-duckdb";
-import { api, ApiRequestError, json } from "../api";
+import { api, ApiRequestError, json, readEditorRun } from "../api";
 import {
   editorModelPath,
   isSqlProjectFile,
@@ -124,25 +125,6 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   const markdownSnapshots = useRef(new Map<string, MarkdownEditorSnapshot>());
   const markdownCarets = useRef(new Map<string, number>());
   const [resultReveal, setResultReveal] = useState<{id:string; position:number}>();
-  const previousFileIds = useRef<string[]>([]);
-  useEffect(() => {
-    const ids = new Set(files.map(({ id }) => id));
-    for (const id of previousFileIds.current) {
-      if (!ids.has(id)) {
-        markdownSnapshots.current.delete(id);
-        markdownCarets.current.delete(id);
-        disposeEditorModel(modelPath(id));
-      }
-    }
-    previousFileIds.current = [...ids];
-  }, [files, modelPath]);
-  useEffect(
-    () => () => {
-      for (const { id } of filesRef.current)
-        disposeEditorModel(modelPath(id));
-    },
-    [modelPath],
-  );
   const recoveryFailed = useRef(false);
   const [fileSaving, setFileSaving] = useState(new Set<string>());
   const fileSavingRef = useRef(new Map<string, { id: string; autosave?: Promise<boolean> }>());
@@ -355,7 +337,38 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   const projectSync = useProjectSync();
   useAgentWorkLocks();
   const tabsRef = useRef(tabs);
-  tabsRef.current = tabs;
+  tabsRef.current = documentSync.sync.tabs;
+  const sync = documentSync.sync;
+  const modelRetention = useMemo(() => createSqlModelRetention(
+    getEditorModel,
+    path => sync.tabs.find(tab => modelPath(tab.id) === path)?.sql,
+  ), [sync, modelPath]);
+  useEffect(modelRetention.listen, [modelRetention]);
+  // Both SQL columns share the model registry. A conflict can pass the same
+  // model (including its undo stack) to a different document before closing
+  // the original tab. Compare actual URIs after committing both columns.
+  const previousModels = useRef(new Set<string>());
+  const ownersKey = JSON.stringify([files.map(f => f.id), tabs.map(t => t.id)]);
+  useEffect(() => {
+    const ids = new Set([...files, ...tabs].map(({ id }) => id));
+    const paths = new Set([...ids].map(modelPath));
+    for (const path of previousModels.current) {
+      if (paths.has(path)) continue;
+      modelRetention.cancel(path);
+      disposeEditorModel(path);
+    }
+    previousModels.current = paths;
+    for (const [id, alias] of modelIds.current)
+      if (!ids.has(id) && !ids.has(alias)) modelIds.current.delete(id);
+    for (const id of markdownSnapshots.current.keys())
+      if (!ids.has(id)) markdownSnapshots.current.delete(id);
+    for (const id of markdownCarets.current.keys())
+      if (!ids.has(id)) markdownCarets.current.delete(id);
+  }, [ownersKey, modelPath, modelRetention]);
+  useEffect(() => () => {
+    for (const path of previousModels.current) disposeEditorModel(path);
+    previousModels.current.clear();
+  }, []);
   const closingEditorTabs = useRef(
     new Map<string, Promise<string | undefined>>(),
   );
@@ -407,6 +420,8 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     p.onSearchNavigationConsumed?.(requestId);
   }
   const [results, setResults] = useState<Record<string, ResultSet>>({});
+  const resultsRef = useRef(results);
+  resultsRef.current = results;
   const [runs, setRuns] = useState<Record<string, QueryRun>>({});
   const runsRef = useRef(runs);
   runsRef.current = runs;
@@ -429,22 +444,29 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     [p.metadata],
   );
   const pollers = useRef(new Map<string, AbortController>());
+  const trackedRuns = useRef(new Map<string, string>());
+  const resultReads = useRef(new Map<string, {
+    controller: AbortController;
+    request: Promise<ResultSet>;
+  }>());
+  const viewTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(viewTimer.current), []);
   const patch = useCallback(
     (id: string, values: Partial<Tab>) => {
       if ("sql" in values && readOnlyFilesRef.current.has(id)) return;
-      if (
-        Object.keys(values).some(
-          (key) => !["cursor", "scrollTop"].includes(key),
-        ) &&
-        workForId(id)
-      )
-        return;
+      const viewOnly = Object.keys(values).every(key => key === "cursor" || key === "scrollTop");
+      if (!viewOnly && workForId(id)) return;
       const next = documentSync.sync.tabs.map((tab) =>
         tab.id === id ? { ...tab, ...values } : tab,
       );
       tabsRef.current = next;
       documentSync.sync.local(next);
-      setTabs(next);
+      clearTimeout(viewTimer.current);
+      // Retain every view change in memory without resetting autosave or
+      // rewriting draft text for every scroll event. Text edits stay immediate.
+      if (viewOnly)
+        viewTimer.current = setTimeout(() => setTabs(documentSync.sync.tabs), 200);
+      else setTabs(next);
     },
     [documentSync.sync, workForId],
   );
@@ -524,6 +546,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   useEffect(() => {
     projectSync?.editorTabsChanged?.();
   }, [tabs, files, projectSync]);
+  const lastRecovery = useRef<ProjectFileDraft[] | undefined>(undefined);
   useEffect(() => {
     const open = new Map(tabs.map((tab) => [tab.id, tab]));
     const recovery = files.flatMap((file) => {
@@ -541,11 +564,17 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       filesRef.current = recovery;
       setFiles(recovery);
     }
+    // Cursor moves, execution status and server acknowledgements also update
+    // tabs. Avoid serializing unrelated file contents on each of those edits.
+    const previous = lastRecovery.current;
+    if (previous?.length === recovery.length &&
+        previous.every((file, index) => file === recovery[index])) return;
     try {
       localStorage.setItem(
         recoveryFileKey(p.workspaceId),
         JSON.stringify(recovery),
       );
+      lastRecovery.current = recovery;
       recoveryFailed.current = false;
     } catch {
       if (!recoveryFailed.current) {
@@ -574,6 +603,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     return () => window.removeEventListener("beforeunload", warn);
   }, [files]);
   async function track(tabId: string, id: string) {
+    trackedRuns.current.set(tabId, id);
     pollers.current.get(tabId)?.abort();
     const controller = new AbortController();
     pollers.current.set(tabId, controller);
@@ -606,12 +636,10 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       });
     try {
       while (valid()) {
-        let delay = 600;
+        let delay = document.visibilityState === "hidden" ? 3_000 : 600;
         const requested = tabsRef.current.find((tab) => tab.id === tabId)!;
         try {
-          const update = await api<QueryRun>(`/api/query-runs/${id}`, {
-            signal: controller.signal,
-          });
+          const update = await readEditorRun(id, runsRef.current[tabId], controller.signal);
           if (!valid()) return;
           runsRef.current = { ...runsRef.current, [tabId]: update };
           setRuns((current) => ({ ...current, [tabId]: update }));
@@ -623,10 +651,16 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
           ) {
             const version = `${update.resultSetId}:${update.rowCount ?? ""}:${update.batch?.completed ?? ""}`;
             if (version !== resultVersion || terminal) {
-              const saved = await api<ResultSet>(
+              // Restoring a tab can restore its result and run concurrently.
+              // Share immutable snapshots only. Date batches grow in place.
+              const prior = resultsRef.current[tabId];
+              const restored = update.batch ? undefined
+                : prior?.id === update.resultSetId ? prior
+                : resultReads.current.get(update.resultSetId)?.request;
+              const saved = await (restored ?? api<ResultSet>(
                 `/api/result-sets/${update.resultSetId}`,
                 { signal: controller.signal },
-              );
+              ));
               if (!valid()) return;
               resultVersion = version;
               setResults((current) => ({ ...current, [tabId]: saved }));
@@ -677,28 +711,79 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
         pollers.current.delete(tabId);
     }
   }
-  const trackingKey = tabs
-    .map((t) => `${t.id}:${t.resultSetId || ""}:${t.runId || ""}`)
-    .join("|");
+  const trackingKey = JSON.stringify(tabs.map(t => [t.id, t.resultSetId, t.runId]));
   useEffect(() => {
     mounted.current = true;
-    for (const t of tabs) {
-      if (t.resultSetId)
-        api<ResultSet>(`/api/result-sets/${t.resultSetId}`)
-          .then((r) => {
-            if (
-              mounted.current &&
-              tabsRef.current.some((tab) => tab.id === t.id)
-            )
-              setResults((s) => (s[t.id] ? s : { ...s, [t.id]: r }));
-          })
-          .catch(() => {});
-      if (t.runId) void track(t.id, t.runId);
-    }
     return () => {
       mounted.current = false;
       for (const c of pollers.current.values()) c.abort();
+      for (const read of resultReads.current.values()) read.controller.abort();
+      trackedRuns.current.clear();
+      resultReads.current.clear();
     };
+  }, []);
+  useEffect(() => {
+    // A result appearing in one tab must not restart any other tab's poller,
+    // including the backoff for a transient failure or an explicit retry.
+    const open = new Map(tabs.map(t => [t.id, t]));
+    const openRuns = new Set(tabs.map(t => t.runId));
+    for (const id of pendingRunErrors.current)
+      if (!openRuns.has(id)) pendingRunErrors.current.delete(id);
+    const needed = new Set<string>();
+    for (const [id, runId] of trackedRuns.current) {
+      if (open.get(id)?.runId === runId) continue;
+      pollers.current.get(id)?.abort();
+      trackedRuns.current.delete(id);
+    }
+    for (const t of tabs) {
+      if (t.runId && t.runId !== trackedRuns.current.get(t.id))
+        void track(t.id, t.runId);
+      if (t.resultSetId && results[t.id]?.id !== t.resultSetId)
+        needed.add(t.resultSetId);
+    }
+    for (const [id, read] of resultReads.current) {
+      if (needed.has(id)) continue;
+      read.controller.abort();
+      resultReads.current.delete(id);
+    }
+    for (const id of needed) {
+      if (resultReads.current.has(id)) continue;
+      const controller = new AbortController();
+      const read = {
+        controller,
+        request: api<ResultSet>(`/api/result-sets/${id}`, { signal: controller.signal }),
+      };
+      resultReads.current.set(id, read);
+      void read.request
+        .then(result => {
+          if (controller.signal.aborted || !mounted.current) return;
+          setResults(current => {
+            const next = { ...current };
+            for (const tab of tabsRef.current)
+              if (tab.resultSetId === id && current[tab.id]?.id !== id)
+                next[tab.id] = result;
+            return next;
+          });
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (resultReads.current.get(id) === read) resultReads.current.delete(id);
+        });
+    }
+    function retain<T>(values: Record<string, T>, keep: (tab: Tab, value: T) => boolean) {
+      let next = values;
+      for (const [id, value] of Object.entries(values)) {
+        const tab = open.get(id);
+        if (tab && keep(tab, value)) continue;
+        if (next === values) next = { ...values };
+        delete next[id];
+      }
+      return next;
+    }
+    setRuns(current => retain(current, (tab, run) => tab.runId === run.id));
+    setResults(current => retain(current, (tab, result) => tab.resultSetId === result.id));
+    setTrackingErrors(current => retain(current, tab => !!tab.runId));
+    setRunActionErrors(current => retain(current, tab => !!tab.runId));
   }, [trackingKey]);
   function appendTabs(added: Tab[]) {
     const next = [...documentSync.sync.tabs, ...added];
@@ -1328,7 +1413,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     const gitChanged = projectSync.subscribe((event) => {
       if (event.type !== "git.changed") return;
       const action = (event.data as { action?: string })?.action;
-      if (action !== "switch" && action !== "create_branch") return;
+      if (action !== "switch" && action !== "create_branch" && action !== "task") return;
       for (const file of filesRef.current) void refreshFile.current(file.id);
       p.onProjectFileSaved?.();
     });
@@ -1992,6 +2077,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     insertResultIntoFile,
     editorOverlays,
     modelPath,
+    modelRetention,
     markdownSnapshots,
     markdownCarets,
     resultReveal,

@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { ArrowsClockwise, GitBranch } from "@phosphor-icons/react";
 import { ErrorBox, IconButton, Modal, Spinner } from "../components/UI";
 import GitChanges from "./GitChanges";
-import { GitBranches, GitWorktrees } from "./GitBranches";
+import { GitBranches } from "./GitBranches";
+import AgentPullRequest from "./AgentPullRequest";
 import type { GitAction, ProjectGitState } from "./useProjectGit";
 
 export default function ProjectGitDialog({
@@ -23,7 +24,10 @@ export default function ProjectGitDialog({
   const [section, setSection] = useState("changes");
   const [selected, setSelected] = useState<string[]>([]);
   const [message, setMessage] = useState("");
-  const { status, busy, loading, error } = git;
+  const [delivering, setDelivering] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const { status, loading, error } = git;
+  const busy = git.busy || delivering;
   const ready = status?.state === "ready";
   const blocked = hasUnsavedFiles
     ? "В редакторе есть несохранённые файлы. Сохраните их перед операциями Git."
@@ -46,7 +50,7 @@ export default function ProjectGitDialog({
         onRestoreFocus();
       }}
       title="Git проекта"
-      description="Локальные ветки, изменения файлов и рабочие деревья."
+      description="Изменения файлов, ветки и подготовка PR агента."
       className="project-git-dialog"
       dismissible={!busy}
       wide
@@ -68,28 +72,30 @@ export default function ProjectGitDialog({
               {status.unborn
                 ? "Первый коммит ещё не создан"
                 : status.head?.slice(0, 7)}
-              {status.isWorktree && " · Связанный worktree"}
             </span>
           )}
         </div>
         <IconButton
           label="Обновить Git"
           disabled={busy || loading}
-          onClick={() => void git.refresh()}
+          onClick={() => {
+            setRefresh((n) => n + 1);
+            void git.refresh();
+          }}
         >
           <ArrowsClockwise size={17} className={loading ? "spin" : ""} />
         </IconButton>
       </div>
       <p className="git-storage-note">
-        Git отслеживает файлы проекта. Хранящиеся в базе сохранённые запросы,
-        доски и презентации не входят в коммиты.
+        Git отслеживает файлы проекта, включая сохранённые запросы, доски и презентации.
+        История чатов и подключения хранятся отдельно.
       </p>
       {error && (
         <ErrorBox>
           <span>{error}</span>
         </ErrorBox>
       )}
-      {blocked && (
+      {blocked && section !== "agent-pr" && (
         <p className="git-notice" role="status">
           {blocked}
         </p>
@@ -126,11 +132,12 @@ export default function ProjectGitDialog({
             {[
               ["changes", "Изменения"],
               ["branches", "Ветки"],
-              ["worktrees", "Worktree"],
+              ["agent-pr", "PR агента"],
             ].map(([value, label]) => (
               <button
                 key={value}
                 type="button"
+                disabled={busy}
                 aria-pressed={section === value}
                 onClick={() => setSection(value)}
               >
@@ -171,7 +178,15 @@ export default function ProjectGitDialog({
           {section === "branches" && (
             <GitBranches status={status} disabled={disabled} run={run} />
           )}
-          {section === "worktrees" && <GitWorktrees status={status} />}
+          {section === "agent-pr" && open && (
+            <AgentPullRequest
+              refresh={refresh}
+              disabled={busy || !!error || hasUnsavedFiles}
+              unsaved={hasUnsavedFiles}
+              onBusy={setDelivering}
+              onDelivered={() => void git.refresh()}
+            />
+          )}
         </>
       )}
     </Modal>

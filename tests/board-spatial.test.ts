@@ -124,6 +124,29 @@ it("distributes unequal items using equal visible gaps with both outer anchors f
   expect(ops.board(base.id).document.nodes[2]).toEqual(base.document.nodes[2]);
 });
 
+it("persists a wider board table without rewriting its column proportions or data", () => {
+  const base = board({
+    ...note("table", 0, 0, 302, 180),
+    data: {
+      kind: "table",
+      title: "",
+      visualTable: {
+        version: 1,
+        columns: [
+          { id: "a", name: "District", type: "text", width: 200 },
+          { id: "b", name: "Sales", type: "number", width: 100 },
+        ],
+        rows: [{ id: "row", values: { a: "West", b: 12 } }],
+        edits: [],
+      },
+    },
+  });
+  applyBoardSpatial(ops, request(base, { type: "resize", id: "table", width: 902 }));
+  const saved = ops.board(base.id).document.nodes[0];
+  expect(saved.width).toBe(902);
+  expect(saved.data).toEqual(base.document.nodes[0].data);
+});
+
 it("places the painted corner and keeps it fixed through a resize", () => {
   const ellipse: BoardNode = {
     ...note("ellipse", 100, 200, 200, 80),
@@ -421,7 +444,7 @@ it("requires fixing a legacy dimension that has collapsed below its stroke width
   expect(ops.board(base.id)).toEqual(base);
 });
 
-it("changes free-frame membership independently of an unchanged locked sibling", () => {
+it("keeps free-frame membership editable only by the agent holding the board", () => {
   const frame = {
     background: "#ddeeff",
     layout: "free" as const,
@@ -437,8 +460,9 @@ it("changes free-frame membership independently of an unchanged locked sibling",
     note("a", 30, 20, 90, 70),
     note("b", 190, 20, 90, 70),
   );
+  const owner = { turnId: randomUUID(), chatId: randomUUID(), isActive: () => true };
   store.work.runAs(
-    { turnId: randomUUID(), chatId: randomUUID(), isActive: () => true },
+    owner,
     () => store.work.begin([{ kind: "board-node", boardId: base.id, id: "a" }]),
   );
   const members = (revision: number, childIds: string[]) =>
@@ -453,7 +477,10 @@ it("changes free-frame membership independently of an unchanged locked sibling",
         },
       ],
     });
-  const result = members(base.revision, ["a", "b"]);
+  expect(() => members(base.revision, ["a", "b"])).toThrow(
+    expect.objectContaining({ code: "ENTITY_AGENT_LOCKED" }),
+  );
+  const result = store.work.runAs(owner, () => members(base.revision, ["a", "b"]));
   expect(result.document.nodes[0].data.frame?.childIds).toEqual(["a", "b"]);
   expect(() => members(result.revision, ["b"])).toThrow();
   expect(ops.board(base.id).revision).toBe(result.revision);

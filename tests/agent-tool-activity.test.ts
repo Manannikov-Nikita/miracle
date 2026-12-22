@@ -329,7 +329,7 @@ it("does not append successful work after its original agent task has ended", as
 it("keeps permission callbacks in their existing approval flow without tool steps", async () => {
   manager.updateChat(chatId, { autoApprove: true });
   await expect(
-    call("permission_prompt", { tool_name: "Bash", input: { command: "pwd" } }),
+    call("permission_prompt", { tool_name: "Read", input: { file_path: "report.md" } }),
   ).resolves.toMatchObject({ behavior: "allow" });
   expect(actions()).toHaveLength(0);
 });

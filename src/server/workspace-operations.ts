@@ -436,7 +436,7 @@ export class WorkspaceOperations {
         old = pinned.get(node.id);
       const sheetId = data.visualTable?.sourceResultSetId;
       if (
-        old &&
+        old && !data.linkedTableId &&
         (data.kind !== "result" ||
           data.resultSetId !== old.resultSetId ||
           (sheetId && sheetId !== old.resultSetId) ||
@@ -534,6 +534,7 @@ export class WorkspaceOperations {
       }
     }
     this.db.query("DELETE FROM board_result_refs WHERE board_id=?1", [id]);
+    const sources = new Map(document.nodes.map(n => [n.id,n.data.resultSetId]));
     const ids = new Set(
       document.nodes
         .map((node) => node.data.resultSetId)
@@ -556,10 +557,12 @@ export class WorkspaceOperations {
           "Дождитесь завершения или остановите пакет перед добавлением результата на доску",
         );
       for (const node of document.nodes) {
-        if (node.data.view !== "chart" || node.data.resultSetId !== resultId)
+        const ownerId = node.data.linkedTableId;
+        if (node.data.view !== "chart" || (ownerId ? sources.get(ownerId) : node.data.resultSetId) !== resultId)
           continue;
         // A transformed sheet or histogram can reduce a larger source to a few marks.
         if (
+          ownerId || node.data.chart?.analysis ||
           node.data.chart?.kind === "histogram" ||
           node.data.chart?.countRows ||
           node.data.visualTable ||

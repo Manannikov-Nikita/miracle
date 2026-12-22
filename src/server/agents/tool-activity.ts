@@ -109,6 +109,15 @@ export function miracleToolSummary(
       return { summary: "Таблица обновлена" };
     case "search_tools":
       return { summary: "Подобраны инструменты" };
+    case "list_project_files":
+      return { summary: "Список файлов получен" };
+    case "read_project_file":
+      return { summary: result?.revision === null ? "Файл ещё не создан" : "Файл прочитан" };
+    case "write_project_file":
+      return { summary: "Файл сохранён" };
+    case "prepare_pull_request":
+      return { summary: Array.isArray(result?.files) && result.files.length
+        ? `Файлов для проверки — ${result.files.length}` : "Нет файлов для PR" };
     case "search_project":
       return { summary: "Поиск по документам завершён" };
     case "open_object":
@@ -132,6 +141,8 @@ export function miracleToolSummary(
       return { summary: "Исполнитель остановлен" };
     case "run_query":
       return { summary: "Запрос запущен", ...resources([value], "SQL-запрос") };
+    case "render_widget":
+      return { summary: result?.destination === "markdown" ? "Виджет добавлен в Markdown" : result?.destination === "board" ? "Карточка добавлена на доску" : "Виджет в чате" };
     case "materialize_result":
       return { summary: "Снимок доступен для запросов в DuckDB" };
     case "read_diagnostic":

@@ -1,5 +1,6 @@
-import { createElement, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createElement, memo, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { CaretDown, CaretRight, DotsSixVertical } from "@phosphor-icons/react";
+import { pinOutputs } from "./notebook-output-memory";
 import { api } from "../api";
 import { boardImageUrl } from "../../shared/board-images";
 import type { NotebookHtmlNode } from "../../shared/notebook-snapshot";
@@ -32,21 +33,35 @@ export function useStreamPreview(url?: string) {
     const controller = new AbortController();
     const { signal } = controller;
     let timer: ReturnType<typeof setTimeout>;
+    let completed = false, pending = false;
     async function read() {
+      if (pending || completed || document.hidden || signal.aborted) return;
+      pending = true;
       try {
         const { preview, status } = await api<{ preview?: Preview; status: string }>(currentUrl, { signal });
-        if (signal.aborted || (status !== "running" && status !== "queued")) return;
+        if (signal.aborted || (status !== "running" && status !== "queued")) {
+          completed = true;
+          return;
+        }
         setLast((previous) =>
           previous?.url === currentUrl && previous.output?.text === preview?.text && previous.output?.name === preview?.name
             ? previous : { url: currentUrl, output: preview },
         );
       } catch {
         if (signal.aborted) return;
+      } finally {
+        pending = false;
       }
-      timer = setTimeout(read, 500);
+      if (!document.hidden && !signal.aborted) timer = setTimeout(read, 500);
     }
-    timer = setTimeout(read, 500);
+    function visibility() {
+      clearTimeout(timer);
+      if (!document.hidden && !completed && !pending) timer = setTimeout(read, 500);
+    }
+    document.addEventListener("visibilitychange", visibility);
+    visibility();
     return () => {
+      document.removeEventListener("visibilitychange", visibility);
       clearTimeout(timer);
       controller.abort();
     };
@@ -76,15 +91,21 @@ export function OutputList({
   title,
   location,
   onSave,
+  collapsed = false,
 }: {
   items: readonly DisplayOutput[];
   title: string;
   location?: NotebookMarkdownLocation;
   onSave?: () => void;
+  collapsed?: boolean;
 }) {
   return (
     <div className="notebook-output-list">
       {items.map((item, index) => {
+        // Keep short text and links intact when toggling. Heavy output such as
+        // Plotly frames, tables and images can be rebuilt from the saved model.
+        if (collapsed && ((item.type !== "text" && item.type !== "markdown") ||
+            item.text.length > 32 * 1024)) return null;
         switch (item.type) {
           case "html":
             return (
@@ -135,17 +156,21 @@ export const NotebookOutputs = memo(function NotebookOutputs({
   title,
   location,
   onSave,
+  toggleRef,
 }: {
   outputs: readonly unknown[];
   title: string;
   location?: NotebookMarkdownLocation;
   onSave?: () => void;
+  toggleRef?: Ref<() => void>;
 }) {
+  useLayoutEffect(() => pinOutputs(outputs), [outputs]);
   const items = useMemo(() => normalizeOutputs(outputs), [outputs]);
   const contentId = useId();
   const contentRef = useRef<HTMLDivElement>(null);
   const [isLong, setIsLong] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
+  useImperativeHandle(toggleRef, () => () => setCollapsed(value => !value), []);
   useLayoutEffect(() => {
     const content = contentRef.current;
     if (!content || collapsed) return;
@@ -171,7 +196,7 @@ export const NotebookOutputs = memo(function NotebookOutputs({
         >
           <DotsSixVertical size={17} aria-hidden="true" /> Вывод
         </div>
-        {isLong && (
+        {(isLong || collapsed) && (
           <button
             type="button"
             className="notebook-output-toggle"
@@ -193,7 +218,7 @@ export const NotebookOutputs = memo(function NotebookOutputs({
         ref={contentRef}
         hidden={collapsed}
       >
-        <OutputList title={title} items={items} location={location} onSave={onSave} />
+        <OutputList title={title} items={items} location={location} onSave={onSave} collapsed={collapsed} />
       </div>
     </section>
   );

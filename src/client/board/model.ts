@@ -151,6 +151,7 @@ export type ChartCellFormatter = (
   value: Cell,
   column: Column,
   role: "category" | "metric" | "series" | "scatterX",
+  numericValue?: number | null,
 ) => { text: string; color?: string };
 
 interface StackedBarPoint {
@@ -185,7 +186,9 @@ export function chartDuplicateWarning(
       if (seen.has(key)) {
         const name = item.categoryLabels?.[key] ?? key;
         const label = name.length > 40 ? name.slice(0, 39) + "…" : name;
-        const action = spec.series
+        const action = spec.analysis
+          ? "Выберите агрегацию в разделе «Отбор и группировка»."
+          : spec.series
           ? "Измените разбивку или сгруппируйте строки в SQL."
           : "Добавьте разбивку или сгруппируйте строки в SQL.";
         return `В категории «${label}» несколько значений одной серии. Они могут перекрываться. ${action}`;
@@ -413,6 +416,9 @@ export function chartSeries(
   const xCategories = new Set<string>();
   const metricIndexes = stackedBar ? [...new Set(ys)] : ys;
   const names = seriesNames(spec);
+  // Repeated categories share formatting. Key by the raw value so that
+  // strings, numbers, and nulls with the same caption stay distinct.
+  const captions = formatCell && needsSharedCategories ? new Map<Cell, string>() : undefined;
   for (const row of rows) {
     const rawX = row[xi];
     if (rawX !== null && !["string", "number", "boolean"].includes(typeof rawX))
@@ -425,11 +431,16 @@ export function chartSeries(
           ? JSON.stringify([typeof rawX, rawLabel])
           : rawLabel;
     categoryAliases?.set(String(x), rawLabel);
-    const displayX = formatCell?.(
-      rawX,
-      columns[xi],
-      spec.kind === "scatter" ? "scatterX" : "category",
-    ).text;
+    let displayX = captions?.get(rawX);
+    if (formatCell && displayX === undefined) {
+      displayX = formatCell(
+        rawX,
+        columns[xi],
+        spec.kind === "scatter" ? "scatterX" : "category",
+        typeof x === "number" ? x : undefined,
+      ).text;
+      if (captions && captions.size < 512) captions.set(rawX, displayX);
+    }
     if (categoryLabels) categoryLabels[String(x)] = displayX ?? rawLabel;
     if (needsSharedCategories) xCategories.add(String(x));
     for (const yi of metricIndexes) {
@@ -502,7 +513,7 @@ export function chartSeries(
       series.data.push(datum);
       source?.set(datum, row);
       if (formatCell) {
-        const display = formatCell(row[yi], columns[yi], "metric");
+        const display = formatCell(row[yi], columns[yi], "metric", value);
         series.displayData!.push({
           x: displayX!,
           value: display.text,
@@ -520,7 +531,7 @@ export function chartSeries(
         const value = chartNumber(sum?.toNumber() ?? null, metric);
         series.data[index][1] = value;
         if (formatCell && series.displayData) {
-          const display = formatCell(value, metric, "metric");
+          const display = formatCell(value, metric, "metric", value);
           series.displayData[index].value = display.text;
           series.displayData[index].color = display.color;
         }

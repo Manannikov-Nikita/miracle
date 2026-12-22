@@ -1,4 +1,5 @@
 import { buildAgentCommand } from "./command.js";
+import { resolveProfileMcp } from "./mcp-launch.js";
 import { startCodexTurn } from "./codex.js";
 import { startClaudeTurn } from "./claude.js";
 import { agentError, checkAgentCommand } from "./transport.js";
@@ -6,7 +7,7 @@ import {
   discoverCodexModels,
   resolveCodexModelSettings,
 } from "./codex-models.js";
-import type { AgentModelSettings } from "../../shared/agents.js";
+import type { AgentMcpSettings, AgentModelSettings } from "../../shared/agents.js";
 import type { AgentContextUsage } from "../../shared/agent-context.js";
 import type { AgentProviderImage } from "./images.js";
 import type {
@@ -37,6 +38,7 @@ export type AdapterEvent =
     }
   | { type: "notice"; text: string };
 export interface AgentAdapterOptions {
+  meter?: import("./usage-meter.js").AgentRunMeter;
   provider: "codex" | "claude";
   command: string;
   cwd: string;
@@ -47,11 +49,13 @@ export interface AgentAdapterOptions {
   resumeSessionId?: string;
   resumedClaudeContext?: { model: string; contextWindow?: number };
   boardOnly?: boolean;
+  managedFiles?: boolean;
   canContinue?: () => boolean;
   modelSettings?: AgentModelSettings;
   model?: string;
   reasoningEffort?: string;
   mcp: { url: string; token: string };
+  mcpSettings?: AgentMcpSettings;
   onEvent: (event: AdapterEvent) => void;
 }
 export interface AgentProcess {
@@ -79,8 +83,11 @@ export async function validateAgentCommand(
   provider: "codex" | "claude",
   command: string,
   cwd: string,
+  mcpSettings?: AgentMcpSettings,
 ): Promise<{ version: string; commandPreview: string; executable: string }> {
-  return checkAgentCommand(provider, command, cwd);
+  const result = await checkAgentCommand(provider, command, cwd);
+  await resolveProfileMcp(provider, command, cwd, mcpSettings);
+  return result;
 }
 export function startAgentTurn(options: AgentAdapterOptions): AgentProcess {
   const controller = new AbortController();
@@ -95,7 +102,8 @@ export function startAgentTurn(options: AgentAdapterOptions): AgentProcess {
     if (controller.signal.aborted)
       throw agentError("Agent turn stopped", "AGENT_CANCELLED");
     let resolved: AgentModelSettings = {};
-    if (options.modelSettings !== undefined) {
+    if (options.modelSettings !== undefined &&
+        (!options.modelSettings.economical || options.modelSettings.model || options.modelSettings.reasoningEffort)) {
       if (options.provider === "codex")
         resolved = resolveCodexModelSettings(
           await discoverCodexModels(
@@ -123,14 +131,19 @@ export function startAgentTurn(options: AgentAdapterOptions): AgentProcess {
     }
     if (controller.signal.aborted)
       throw agentError("Agent turn stopped", "AGENT_CANCELLED");
-    const configured = { ...options, ...resolved };
+    const mcpSettings = await resolveProfileMcp(
+      options.provider, options.command, options.cwd, options.mcpSettings, controller.signal,
+    );
+    if (controller.signal.aborted)
+      throw agentError("Agent turn stopped", "AGENT_CANCELLED");
+    const configured = { ...options, ...resolved, mcpSettings };
     active =
       options.provider === "codex"
         ? startCodexTurn(configured)
         : startClaudeTurn(configured);
     return active;
   })();
-  const completion = providerReady.then(process => process.completion);
+  const completion = providerReady.then(process => process.completion).finally(() => options.meter?.finish());
   return {
     completion,
     async cancel() {

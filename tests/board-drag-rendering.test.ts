@@ -647,6 +647,7 @@ it("moves a named table by its title or column header and keeps its actions in t
 
 it("keeps unchanged card contents out of position-only drag updates", async () => {
   await open();
+  const notify = vi.spyOn(project, "contextChanged");
   await move(123);
   await move(151);
   await move(151, false);
@@ -656,6 +657,14 @@ it("keeps unchanged card contents out of position-only drag updates", async () =
   });
   expect(probe.renders.get("stationary") ?? 0).toBe(0);
   expect(probe.renders.get("moving") ?? 0).toBe(0);
+  expect(notify).not.toHaveBeenCalled();
+  await act(async () =>
+    probe.flow.onNodesChange!([
+      { type: "select", id: "stationary", selected: true },
+    ]),
+  );
+  expect(notify).toHaveBeenCalled();
+  expect(project.context().boardNodes?.map((node) => node.id)).toContain("stationary");
 });
 
 it("keeps card actions current and displays undo changes after a drag", async () => {
@@ -685,7 +694,7 @@ it("keeps card actions current and displays undo changes after a drag", async ()
   });
 });
 
-it("shows board work on the tab without changing the toolbar", async () => {
+it("shows board work on the tab and blocks editing all cards until release without moving the toolbar", async () => {
   await act(async () =>
     root.render(
       createElement(
@@ -730,10 +739,17 @@ it("shows board work on the tab without changing the toolbar", async () => {
   expect(
     host.querySelector('[role="tab"] [role="status"]')?.getAttribute("title"),
   ).toBe("Агент работает с доской");
+  const text = host.querySelector<HTMLTextAreaElement>('article[aria-label="stationary"] textarea')!;
+  await click(text, "dblclick");
+  expect(text.readOnly).toBe(true);
+  await move(99);
+  expect(probe.flow.nodes!.find((node) => node.id === "moving")!.position.x).toBe(0);
   await act(async () =>
     project.receiveWorkSnapshot({ revision: 2, locks: [] }),
   );
   expect(host.querySelector('[role="tab"] [role="status"]')).toBeNull();
+  await click(text, "dblclick");
+  expect(text.readOnly).toBe(false);
 });
 
 it("locks one card without blocking its neighbor or copying and selection", async () => {

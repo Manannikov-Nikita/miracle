@@ -104,9 +104,9 @@ it("applies auto approval changes to active Claude permission callbacks and keep
   manager.start(chatId, payload({}));
   await Promise.resolve();
   const active = manager.active!;
-  const input = { command: "pwd" };
+  const input = { file_path: "report.md" };
   await expect(
-    manager.requestPermission(active, { tool_name: "Bash", input }),
+    manager.requestPermission(active, { tool_name: "Read", input }),
   ).resolves.toEqual({
     behavior: "allow",
     updatedInput: input,
@@ -114,7 +114,7 @@ it("applies auto approval changes to active Claude permission callbacks and keep
   expect(store.turn(active.turn.id).status).toBe("running");
   manager.updateChat(chatId, { autoApprove: false });
   const pending = manager.requestPermission(active, {
-    tool_name: "Bash",
+    tool_name: "Read",
     input,
   });
   const pendingId = [...active.approvals.keys()][0];
@@ -124,17 +124,17 @@ it("applies auto approval changes to active Claude permission callbacks and keep
   expect(active.approvals.has(pendingId)).toBe(true);
   manager.respond(pendingId, "deny");
   await expect(pending).resolves.toMatchObject({ behavior: "deny" });
-  const first = manager.requestPermission(active, { tool_name: "Bash", input });
+  const first = manager.requestPermission(active, { tool_name: "Read", input });
   const second = manager.requestPermission(active, {
-    tool_name: "Write",
-    input: { path: "note.md" },
+    tool_name: "Glob",
+    input: { pattern: "*.md" },
   });
   expect(active.approvals.size).toBe(2);
   manager.updateChat(chatId, { autoApprove: true });
   await expect(first).resolves.toMatchObject({ behavior: "allow" });
   await expect(second).resolves.toMatchObject({
     behavior: "allow",
-    updatedInput: { path: "note.md" },
+    updatedInput: { pattern: "*.md" },
   });
   expect(active.approvals.size).toBe(0);
   expect(store.turn(active.turn.id).status).toBe("running");

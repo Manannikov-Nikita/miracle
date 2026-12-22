@@ -15,16 +15,7 @@ export interface GitStatus {
   head: string | null;
   detached: boolean;
   unborn: boolean;
-  isWorktree: boolean;
-  worktrees: {
-    path: string;
-    branch: string | null;
-    head: string | null;
-    current: boolean;
-    locked?: boolean;
-    prunable?: boolean;
-  }[];
-  branches: { name: string; current: boolean; worktreePath?: string }[];
+  branches: { name: string; current: boolean; occupied?: boolean }[];
   files: GitFile[];
   counts: {
     staged: number;
@@ -43,4 +34,32 @@ export interface GitDiff {
   truncated: boolean;
   binary: boolean;
   revision: string;
+}
+
+/** Read-only rail indicator. Untracked directories can be a single entry. */
+export type GitSummary = Pick<GitStatus, "state" | "root" | "branch" | "head" | "message"> & {
+  fileCount: number;
+  grouped: boolean;
+};
+
+export interface AgentPrPreview {
+  agents: { chatId: string; title: string }[];
+  chatId?: string;
+  busy: boolean;
+  base: string;
+  head: string;
+  branch: string;
+  files: string[];
+  locked: number;
+  excluded: number;
+  remotes: { id: string; name: string; label: string }[];
+  revision: string;
+}
+
+export interface AgentPrResult {
+  sha: string;
+  branch: string;
+  pushed: boolean;
+  prUrl?: string;
+  warning?: string;
 }

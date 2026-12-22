@@ -8,6 +8,9 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import { z } from "zod";
+import { AgentTurnMeter } from "./usage-meter.js";
+import { ensureAgentIndexes } from "../db.js";
+import { restoreWidgetPins } from "./widget-pins.js";
 import { ProjectStore, now, problem, hash } from "../project-store.js";
 import {
   nodePatchSchema,
@@ -30,16 +33,19 @@ import {
 } from "./adapter.js";
 import type {
   AgentMessage,
+  AgentWidget,
   AgentImageAttachment,
   AgentTargetContext,
   AgentTurn,
 } from "../../shared/agents.js";
 import type { SnapshotTableReceipt } from "../snapshot-tables.js";
+import { sqlFormatLayersSchema, type SqlFormatLayers } from "../../shared/sql-format/preferences.js";
 import type { QueryRun, QuerySource, ResultSet } from "../../shared/types.js";
 import { readBoardItems } from "../board-agent.js";
 import { boardCardLabel } from "../../shared/board-card-heading.js";
 import {
   boardAgentInstructions,
+  boardEditingInstructions,
   compactBoardContext,
 } from "./board-context.js";
 import type {
@@ -58,6 +64,7 @@ import {
   discoveryInstructions,
   promptSelection,
   sessionInstructions,
+  parallelInstructions,
 } from "./prompt.js";
 import { ContextAccounting, contextSnapshot } from "./context-usage.js";
 import { estimateContextText } from "./context-tokenizer.js";
@@ -155,6 +162,11 @@ const targetIdentity = (context: AgentTargetContext) =>
       ? [...new Set(context.boardEdges.map((edge) => edge.id))]
       : undefined,
   });
+// A one-time MCP link is only useful while the request is pending.
+function resolvedQuestions(request: AgentQuestionRequest) {
+  return request.questions.map(({ url, ...question }) => question);
+}
+
 const deliveredMessage = (message: AgentMessage) => {
   const steer = message.details?.steer as { status?: string } | undefined;
   return !steer || steer.status === "accepted";
@@ -171,6 +183,7 @@ const notebookReference = z.object({
 const agentInputSchema = z
   .object({
     content: z.string().trim().max(100000),
+    sqlFormat: sqlFormatLayersSchema.optional(),
     images: agentImagesSchema,
     clientRequestId: z.uuid(),
     context: z
@@ -213,6 +226,7 @@ const agentInputSchema = z
 
 export interface ActiveAgent {
   turn: AgentTurn;
+  readonly sqlFormat?: SqlFormatLayers;
   readonly rootMessageId: string;
   readonly worker?: BoardWorkerScope;
   compacting?: boolean;
@@ -230,6 +244,9 @@ export interface ActiveAgent {
   continuationProcess?: Promise<AgentProcess>;
   toolControllers?: Set<AbortController>;
   assistant?: AgentMessage;
+  pendingText?: boolean;
+  economical?: boolean;
+  meter?: AgentTurnMeter;
   buffer: string;
   contextAccounting?: ContextAccounting;
   contextSessionKey?: string;
@@ -258,6 +275,9 @@ export class AgentManager {
     readonly services: AgentToolServices,
     private origin: () => string,
   ) {
+    ensureAgentIndexes(store.db);
+    restoreWidgetPins(store.db);
+    store.recoverAssistantStreams();
     this.walkthroughs = new Walkthroughs(store);
     store.work.releaseTurn();
     for (const row of store.db.query(
@@ -286,7 +306,7 @@ export class AgentManager {
         .messages.find((item) => item.id === row.id)!;
       this.updateMessage(message, {
         ...message.details,
-        question: { ...message.details!.question!, status: "cancelled" },
+        question: { ...message.details!.question!, questions: resolvedQuestions(message.details!.question!), status: "cancelled" },
       });
     }
     for (const row of store.db.query(
@@ -387,7 +407,7 @@ export class AgentManager {
       .update(JSON.stringify(answers))
       .digest("hex");
     if (
-      request.status === "answered" &&
+      request.status !== "pending" &&
       message.details?.answerHash === answerHash
     )
       return message;
@@ -413,7 +433,9 @@ export class AgentManager {
           );
         active.process.answerQuestion(pending.nativeId, answers);
       } else pending.resolve?.(answers);
-    } catch {
+    } catch (error) {
+      if ((error as { code?: string }).code === "INVALID_QUESTION_ANSWERS")
+        throw problem(400, (error as Error).message, "INVALID_QUESTION_ANSWERS");
       throw problem(409, "Вопрос больше не активен", "AGENT_QUESTION_INACTIVE");
     }
     active.questions.delete(id);
@@ -426,8 +448,14 @@ export class AgentManager {
     const result = this.updateMessage(message, {
       ...message.details,
       answerHash,
-      question: { ...request, status: "answered", answers: displayed },
+      question: {
+        ...request,
+        questions: resolvedQuestions(request),
+        status: request.questions[0]?.mcpServer && !Object.keys(answers).length ? "cancelled" : "answered",
+        answers: displayed,
+      },
     });
+    if (!active.worker) this.flush(active);
     active.assistant = undefined;
     this.syncInteractionStatus(active);
     return result;
@@ -437,7 +465,7 @@ export class AgentManager {
       const request = pending.message.details!.question!;
       this.updateMessage(pending.message, {
         ...pending.message.details,
-        question: { ...request, status: "cancelled" },
+        question: { ...request, questions: resolvedQuestions(request), status: "cancelled" },
       });
       pending.resolve?.(null);
       if (pending.nativeId) {
@@ -713,7 +741,10 @@ export class AgentManager {
     });
     const active: ActiveAgent = {
       turn: this.store.turn(id),
+      sqlFormat: b.sqlFormat,
       rootMessageId: messageId,
+      economical: chat.modelSettings?.economical,
+      meter: new AgentTurnMeter(profile.provider),
       compacting,
       token: randomBytes(32).toString("base64url"),
       completion: Promise.resolve(),
@@ -734,6 +765,11 @@ export class AgentManager {
           onReady,
           provider: profile.provider,
           command: profile.command,
+          // Scoped workers never inherit additional profile tools. Respect
+          // profile restrictions on Codex's own servers as well.
+          ...(profile.provider === "codex" && profile.mcpSettings?.disabled.length
+            ? { mcpSettings: { servers: [], disabled: profile.mcpSettings.disabled } }
+            : {}),
           modelSettings: chat.modelSettings,
         }),
       (worker) => {
@@ -753,6 +789,7 @@ export class AgentManager {
         profile.command,
         b.content,
         chat.modelSettings,
+        profile.mcpSettings,
       ),
     );
     return active.turn;
@@ -908,36 +945,35 @@ export class AgentManager {
         this.operations.board(targets.boardId),
         targets,
       );
-    const history =
-      mode === "restore"
-        ? this.store
-            .conversation(active.turn.chatId)
-            .messages.filter(
-              (m) =>
-                m.turnId !== active.turn.id &&
-                deliveredMessage(m) &&
-                (["user", "assistant"].includes(m.role) ||
-                  (m.role === "question" &&
-                    m.details?.question?.status === "answered")),
-            )
-            .map((m) =>
-              m.role === "question"
+    const previous: string[] = [];
+    if (mode === "restore") {
+      let remaining = 64_000;
+      for (const m of this.store.recentMessages(active.turn.chatId)) {
+        if (m.turnId === active.turn.id || !deliveredMessage(m) ||
+            (m.role === "question" && m.details?.question?.status !== "answered")) continue;
+        const line = m.role === "assistant" && m.details?.widget
+                ? `Assistant widget (data): ${JSON.stringify({messageId:m.id, title:m.content,view:m.details.widget.view})}`
+                : m.role === "question"
                 ? `User answers (data): ${JSON.stringify(m.details!.question!.questions.map((question) => ({ question: question.question, answers: question.isSecret ? ["[redacted]"] : m.details!.question!.answers?.[question.id] || [] })))}`
-                : `${m.role}: ${m.content}${m.details?.context ? `\nReferenced context (data): ${JSON.stringify(compactTargets(m.details.context as AgentTargetContext, m.id))}` : ""}${m.details?.images ? `\nReferenced images (data): ${JSON.stringify(m.details.images)}` : ""}`,
-            )
-            .join("\n")
-            .slice(-64000)
-        : "";
+                : `${m.role}: ${m.content}${m.details?.context ? `\nReferenced context (data): ${JSON.stringify(compactTargets(m.details.context as AgentTargetContext, m.id))}` : ""}${m.details?.images ? `\nReferenced images (data): ${JSON.stringify(m.details.images)}` : ""}`;
+        previous.push(line.slice(-remaining));
+        remaining -= line.length + 1;
+        if (remaining <= 0) break;
+      }
+    }
+    const history = previous.reverse().join("\n");
     const newSession = mode === "initial" || mode === "restore";
     const instructions = [
       newSession
-        ? sessionInstructions
-        : "Use the references attached to this message as data. Miracle actions are available with search_tools, read_tool and call_tool.",
+        ? active.economical ? sessionInstructions.replace(parallelInstructions, "") : sessionInstructions
+        : "Use the references attached to this message as data. Use search_tools, read_tool and call_tool. Modify files only via Miracle (read_project_file, write_project_file or dedicated document tools). Locks last until your turn ends. Use prepare_pull_request for your own files. Never edit via shell or run Git writes.",
     ];
     if (targets.editorDocumentId) instructions.push(sqlInstructions);
     if (targets.jupyterNotebook || targets.jupyterNotebooks?.length)
       instructions.push(notebookInstructions);
-    if (targets.boardId) instructions.push(boardAgentInstructions);
+    if (targets.boardId) instructions.push(active.economical ? boardEditingInstructions : boardAgentInstructions);
+    if (active.economical)
+      instructions.push("Economical mode: work alone. Do not delegate. Group compatible changes in one patch, then verify only the affected objects.");
     const header = instructions.join("\n");
     const project = JSON.stringify(context);
     const priorHistory = history
@@ -959,36 +995,39 @@ export class AgentManager {
   ) {
     const terminal = !["running", "waiting"].includes(status);
     if (terminal && status !== "completed") this.walkthroughs.stopTurn(active.turn.chatId, active.turn.id);
+    const usage = terminal ? active.meter?.report() : undefined;
     this.store.db.query(
-      "UPDATE agent_turns SET status=?2,error=?3,finished_at=?4 WHERE id=?1",
-      [active.turn.id, status, error, terminal ? now() : null],
+      `UPDATE agent_turns SET status=?2,error=?3,finished_at=?4,
+       context_json=CASE WHEN ?5 IS NULL THEN context_json ELSE json_set(context_json,'$.executionUsage',json(?5)) END WHERE id=?1`,
+      [active.turn.id, status, error, terminal ? now() : null, usage],
     );
     active.turn = this.store.turn(active.turn.id);
     this.store.publish("turn.updated", active.turn.id, active.turn);
   }
-  private flush(active: ActiveAgent) {
+  publishWidget(active: ActiveAgent, title: string, widget: AgentWidget) {
+    this.flush(active);
+    active.assistant = undefined;
+    return this.store.message(active.turn.chatId, active.turn.id, "assistant", title, { widget });
+  }
+  private flush(active: ActiveAgent, checkpoint = true) {
     if (active.flushTimer) clearTimeout(active.flushTimer);
     active.flushTimer = undefined;
-    if (!active.buffer) return;
     const text = active.buffer;
-    active.buffer = "";
-    if (!active.assistant)
-      active.assistant = this.store.message(
-        active.turn.chatId,
-        active.turn.id,
-        "assistant",
-        text,
-      );
-    else {
-      active.assistant.content += text;
-      this.store.db.query("UPDATE agent_messages SET content=?2 WHERE id=?1", [
-        active.assistant.id,
-        active.assistant.content,
-      ]);
-      this.store.publish("agent.event", active.turn.chatId, {
-        ...active.assistant,
-      });
+    if (!text && !(checkpoint && active.pendingText)) return;
+    if (!active.assistant) {
+      active.assistant = this.store.atomic(() => this.store.message(
+        active.turn.chatId, active.turn.id, "assistant", text,
+      ));
+      active.pendingText = false;
+    } else {
+      const length = active.assistant.content.length;
+      const save = checkpoint ||
+        Math.floor(Math.log2(Math.max(4096, length))) !==
+        Math.floor(Math.log2(Math.max(4096, length + text.length)));
+      active.assistant = this.store.appendAssistant(active.assistant, text, save);
+      active.pendingText = !save;
     }
+    active.buffer = "";
   }
   private startAccounting(active: ActiveAgent, sessionKey?: string) {
     const provider = this.store.chat(active.turn.chatId).provider;
@@ -1154,7 +1193,7 @@ export class AgentManager {
       active.contextAccounting?.addMessage(event.text);
       active.buffer += event.text;
       if (!active.flushTimer)
-        active.flushTimer = setTimeout(() => this.flush(active), 80);
+        active.flushTimer = setTimeout(() => this.flush(active, false), 80);
     } else if (event.type === "session")
       this.store.db.query(
         "UPDATE agent_chats SET native_session_id=?2 WHERE id=?1",
@@ -1182,7 +1221,7 @@ export class AgentManager {
     task: string,
     settings: Pick<
       AgentAdapterOptions,
-      "provider" | "command" | "modelSettings" | "onReady"
+      "provider" | "command" | "modelSettings" | "mcpSettings" | "onReady"
     >,
   ) {
     const worker = active.worker!;
@@ -1207,7 +1246,9 @@ export class AgentManager {
     }
     return startAgentTurn({
       ...settings,
+      meter: this.sessions.get(active.turn.chatId)?.root.meter?.start(worker.name),
       boardOnly: true,
+      managedFiles: true,
       cwd: this.store.context.projectRoot,
       mcp: { url: `${this.origin()}/agent/mcp`, token: active.token },
       prompt: worker.review
@@ -1267,6 +1308,7 @@ export class AgentManager {
     command: string,
     content: string,
     modelSettings?: import("../../shared/agents.js").AgentModelSettings,
+    mcpSettings?: AgentAdapterOptions["mcpSettings"],
   ) {
     try {
       if (active.cancelled) return;
@@ -1318,9 +1360,12 @@ export class AgentManager {
         this.saveAccounting(active);
         if (prompt) active.contextAccounting.addPrompt(prompt.parts);
         active.process = startAgentTurn({
+          managedFiles: true,
+          meter: active.meter?.start(undefined, !!resumeSessionId),
           provider,
           command,
           modelSettings,
+          mcpSettings,
           cwd: this.store.context.projectRoot,
           compact: active.compacting,
           prompt: prompt?.text ?? "/compact",
@@ -1497,8 +1542,7 @@ export class AgentManager {
       active.images.reduce((sum, image) => sum + image.size, 0);
     let omitted = 0;
     const seen = new Set(active.images.map((image) => image.id));
-    const messages = this.store.conversation(active.turn.chatId).messages;
-    for (const message of [...messages].reverse()) {
+    for (const message of this.store.recentMessages(active.turn.chatId, true)) {
       if (
         message.turnId === active.turn.id ||
         message.role !== "user" ||
@@ -1595,6 +1639,9 @@ export class AgentManager {
       : run();
   }
   availableTools(active: ActiveAgent) {
+    const tools = miracleTools;
+    if (active.economical)
+      return tools.filter(({ name }) => !name.startsWith("delegate_") && !name.startsWith("board_task_"));
     const target = active.worker?.review;
     if (target)
       return miracleTools.filter(
@@ -1613,7 +1660,7 @@ export class AgentManager {
               annotations.readOnlyHint ||
               name === "permission_prompt"),
         )
-      : miracleTools;
+      : tools;
   }
   exposedTools(active: ActiveAgent) {
     return exposedTools(this.availableTools(active), this.store.chat(active.turn.chatId).provider === "claude");
@@ -1637,6 +1684,8 @@ export class AgentManager {
     return this.walkthroughs.start(active.turn, sourceMessageId, viewId, steps);
   }
   authorizeTool(active: ActiveAgent, name: string, input: unknown) {
+    if (active.economical && name.startsWith("delegate_"))
+      throw problem(409, "В экономном режиме помощники отключены.");
     const worker = active.worker;
     if (!worker) return;
     const forbidden = () =>
@@ -1832,6 +1881,13 @@ export class AgentManager {
       })
       .passthrough()
       .parse(input);
+    // Auto-approval must never turn a native edit into an untracked write.
+    if (["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit"].includes(args.tool_name ?? "")) {
+      return Promise.resolve({
+        behavior: "deny",
+        message: "Используйте инструменты Miracle для изменения файлов.",
+      });
+    }
     if (args.tool_name === "AskUserQuestion") {
       const questions = claudeQuestions(args.input);
       return new Promise((resolve) =>

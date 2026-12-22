@@ -19,7 +19,7 @@ jobs:
         env:
           VERSION: ${{ github.ref_name }}
         run: |
-          node -e 'const p=require("./package.json"),l=require("./package-lock.json"),v=process.env.VERSION.slice(1);if(!/^\d+\.\d+\.\d+$/.test(v)||[p.version,l.version,l.packages[""].version].some(x=>x!==v))throw Error("Release tag must match manifests")'
+          node -e 'const p=require("./package.json"),l=require("./package-lock.json"),v=process.env.VERSION.slice(1);if(!/^\d+\.\d+\.\d+(?:-beta\.[1-9]\d*)?$/.test(v)||[p.version,l.version,l.packages[""].version].some(x=>x!==v))throw Error("Release tag must match manifests")'
       - name: Find a verified native build of the tagged commit
         id: lookup
         env:
@@ -41,8 +41,8 @@ jobs:
             [[ "$run_id" =~ ^[0-9]+$ ]] || break
             if [[ "$status" == completed ]]; then
               if [[ "$conclusion" == success ]] && timeout 20s gh api "$api/runs/$run_id/artifacts?per_page=100" | jq -e \
-                '[.artifacts[] | select(.expired == false and (.name == "landing" or (.name | startswith("native-")))) | .name] | sort ==
-                 ["landing", "native-darwin-arm64", "native-linux-arm64", "native-linux-x64"]' >/dev/null; then
+                '[.artifacts[] | select(.expired == false) | .name] as $available |
+                 (["desktop-macos-arm64", "desktop-windows-x64", "landing", "native-darwin-arm64", "native-linux-arm64", "native-linux-x64"] - $available) == []' >/dev/null; then
                 echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
                 echo "Reusing verified artifacts from $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id"
                 exit 0
@@ -93,13 +93,30 @@ jobs:
           done
           cp .local/artifacts/native-darwin-arm64/install.sh .local/releases/
           test -s .local/releases/install.sh
+      - uses: actions/download-artifact@v8
+        if: contains(github.ref_name, '-beta.')
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.source.outputs.run_id || github.run_id }}
+          pattern: desktop-*
+          path: .local/artifacts
+      - name: Verify both beta Desktop archives
+        if: contains(github.ref_name, '-beta.')
+        run: |
+          for target in macos-arm64 windows-x64; do
+            directory=".local/artifacts/desktop-$target"
+            asset="Miracle-${GITHUB_REF_NAME#v}-$target.zip"
+            test -s "$directory/$asset"
+            (cd "$directory" && sha256sum "$asset" | cmp - "$asset.sha256" && unzip -tq "$asset")
+            cp "$directory/$asset" "$directory/$asset.sha256" .local/releases/
+          done
       - name: Publish native archives and fixed-version installers
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node scripts/publish-release.mjs "$GITHUB_REF_NAME" .local/releases
   pages:
     needs: [source, publish]
-    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    if: ${{ !cancelled() && needs.publish.result == 'success' && !contains(github.ref_name, '-beta.') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     concurrency: miracle-pages

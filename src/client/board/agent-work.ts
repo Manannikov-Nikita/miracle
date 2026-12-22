@@ -11,6 +11,7 @@ import {
 } from "../../shared/board-merge";
 
 interface BoardWorkIndex {
+  document?: AgentEntityWork;
   nodes: ReadonlyMap<string, AgentEntityWork>;
   edges: ReadonlyMap<string, AgentEntityWork>;
   protectedNodes: ReadonlySet<string>;
@@ -26,6 +27,7 @@ const emptyBoardWork = {
  * including edges to nodes outside the currently visible slide. */
 export function indexBoardWork(locks: AgentEntityWork[], boardId: string, edges: BoardEdge[]): BoardWorkIndex {
   if (!locks.length) return emptyBoardWork;
+  const document = boardWork(locks, boardId);
   const nodes = new Map<string, AgentEntityWork>();
   const lockedEdges = new Map<string, AgentEntityWork>();
   const protectedNodes = new Set<string>();
@@ -39,7 +41,8 @@ export function indexBoardWork(locks: AgentEntityWork[], boardId: string, edges:
       lockedEdges.set(target.id, work);
     }
   }
-  if (!nodes.size && !lockedEdges.size) return emptyBoardWork;
+  if (!nodes.size && !lockedEdges.size)
+    return document ? { ...emptyBoardWork, document } : emptyBoardWork;
   for (const edge of edges) {
     const work = lockedEdges.get(edge.id) ??
       (edge.source ? nodes.get(edge.source) : undefined) ??
@@ -49,7 +52,7 @@ export function indexBoardWork(locks: AgentEntityWork[], boardId: string, edges:
     if (edge.source) protectedNodes.add(edge.source);
     if (edge.target) protectedNodes.add(edge.target);
   }
-  return { nodes, edges: lockedEdges, protectedNodes };
+  return { document, nodes, edges: lockedEdges, protectedNodes };
 }
 
 export function nodeWork(
@@ -88,11 +91,9 @@ export function boardWork(
   boardId: string,
   any = false,
 ) {
-  return locks.find(
-    ({ target }) =>
-      (target.kind === "board" && target.id === boardId) ||
-      (any && "boardId" in target && target.boardId === boardId),
-  );
+  const document = locks.find(({ target }) => target.kind === "board" && target.id === boardId);
+  if (document || !any) return document;
+  return locks.find(({ target }) => "boardId" in target && target.boardId === boardId);
 }
 
 export function slideWork(
@@ -155,6 +156,9 @@ export function protectBoardChanges(
   next: BoardDocument,
   locks: AgentEntityWork[],
 ) {
+  if (!locks.length) return next;
+  // A file claim covers new nodes, sources and slide structure as well.
+  if (boardWork(locks, boardId)) return base;
   const changes = boardChangedEntities(base, next);
   const nodes = new Set(
     changes.nodeIds.filter((id) => nodeWork(locks, boardId, id)),
@@ -180,45 +184,40 @@ export function protectBoardChanges(
     }
   }
   // Moving a frame or changing its membership is atomic with its contents.
-  if (locks.length) {
-    const changed = new Set(changes.nodeIds);
-    const before = new Map(base.nodes.map((node) => [node.id, node]));
-    const after = new Map(next.nodes.map((node) => [node.id, node]));
-    const blockedGroups: Set<string>[] = [];
-    for (const id of changed) {
-      const old = getBoardFrame(before.get(id)?.data);
-      const frame = getBoardFrame(after.get(id)?.data);
-      if (!old && !frame) continue;
-      const group = new Set([
-        ...frameSelectionIds(base.nodes, new Set([id])),
-        ...frameSelectionIds(next.nodes, new Set([id])),
-      ]);
-      for (const member of changedFrameMembers(old, frame))
-        if (nodeWork(locks, boardId, member)) nodes.add(id);
-      blockedGroups.push(group);
-    }
-    let previousSize = -1;
-    while (previousSize !== nodes.size) {
-      previousSize = nodes.size;
-      for (const group of blockedGroups)
-        if ([...group].some((id) => nodes.has(id)))
-          for (const member of group)
-            if (changed.has(member)) nodes.add(member);
-    }
-    for (const edge of [...base.edges, ...next.edges])
-      if (
-        changes.edgeIds.includes(edge.id) &&
-        ((edge.source && nodes.has(edge.source)) ||
-          (edge.target && nodes.has(edge.target)))
-      )
-        edges.add(edge.id);
+  const changed = new Set(changes.nodeIds);
+  const before = new Map(base.nodes.map((node) => [node.id, node]));
+  const after = new Map(next.nodes.map((node) => [node.id, node]));
+  const blockedGroups: Set<string>[] = [];
+  for (const id of changed) {
+    const old = getBoardFrame(before.get(id)?.data);
+    const frame = getBoardFrame(after.get(id)?.data);
+    if (!old && !frame) continue;
+    const group = new Set([
+      ...frameSelectionIds(base.nodes, new Set([id])),
+      ...frameSelectionIds(next.nodes, new Set([id])),
+    ]);
+    for (const member of changedFrameMembers(old, frame))
+      if (nodeWork(locks, boardId, member)) nodes.add(id);
+    blockedGroups.push(group);
   }
+  let previousSize = -1;
+  while (previousSize !== nodes.size) {
+    previousSize = nodes.size;
+    for (const group of blockedGroups)
+      if ([...group].some((id) => nodes.has(id)))
+        for (const member of group)
+          if (changed.has(member)) nodes.add(member);
+  }
+  for (const edge of [...base.edges, ...next.edges])
+    if (
+      changes.edgeIds.includes(edge.id) &&
+      ((edge.source && nodes.has(edge.source)) ||
+        (edge.target && nodes.has(edge.target)))
+    )
+      edges.add(edge.id);
   const beforeSlides = base.slides ?? [];
   const nextSlides = next.slides ?? [];
-  const beforeSlideIds = new Set(beforeSlides.map((slide) => slide.id));
   const nextSlideIds = new Set(nextSlides.map((slide) => slide.id));
-  const structureProtected =
-    !!changes.slidesStructureChanged && !!boardWork(locks, boardId);
   const slides = new Set(
     (changes.slideIds ?? []).filter((id) => slideWork(locks, boardId, id)),
   );
@@ -234,13 +233,12 @@ export function protectBoardChanges(
     for (const edge of base.edges)
       if (edge.slideId === slide.id) edges.add(edge.id);
   }
-  if (!nodes.size && !edges.size && !slides.size && !structureProtected)
+  if (!nodes.size && !edges.size && !slides.size)
     return next;
   const restore = <T extends { id: string }>(
     before: T[],
     after: T[],
     ids: Set<string>,
-    forceOrder = false,
     protectOrder = true,
   ) => {
     const values = new Map(
@@ -249,8 +247,7 @@ export function protectBoardChanges(
         ...before.filter((value) => ids.has(value.id)),
       ].map((value) => [value.id, value]),
     );
-    const orderProtected =
-      forceOrder || (protectOrder && !sameEntityOrder(before, after, [...ids]));
+    const orderProtected = protectOrder && !sameEntityOrder(before, after, [...ids]);
     const primary = orderProtected ? before : after;
     const secondary = orderProtected ? after : before;
     const order = primary
@@ -267,15 +264,7 @@ export function protectBoardChanges(
     }
     return order.map((id) => values.get(id)!);
   };
-  const restoredSlides = restore(
-    beforeSlides,
-    structureProtected
-      ? nextSlides.filter((slide) => beforeSlideIds.has(slide.id))
-      : nextSlides,
-    slides,
-    structureProtected,
-    false,
-  );
+  const restoredSlides = restore(beforeSlides, nextSlides, slides, false);
   const slideIds = new Set(restoredSlides.map((slide) => slide.id));
   const restoredNodes = restore(base.nodes, next.nodes, nodes).filter(
     (node) => !node.slideId || slideIds.has(node.slideId),

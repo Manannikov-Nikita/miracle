@@ -5,7 +5,9 @@ import { EditorView } from "@codemirror/view";
 import { completionStatus, currentCompletions } from "@codemirror/autocomplete";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api } from "../src/client/api";
+import { setMemoryPressure } from "../src/client/memory-pressure";
 import { NotebookPane } from "../src/client/jupyter/NotebookPane";
+import { useNotebookTabs } from "../src/client/jupyter/useNotebookTabs";
 import {
   useJupyterNotebook,
   type NotebookWorkspace,
@@ -44,13 +46,15 @@ function Pane({
   onOpenNotebook,
   onOpenWiki,
   agentRuns,
-}: Pick<ComponentProps<typeof NotebookPane>, "onOpenNotebook" | "onOpenWiki"> & {
+  visible,
+}: Pick<ComponentProps<typeof NotebookPane>, "onOpenNotebook" | "onOpenWiki" | "visible"> & {
   agentRuns?: NotebookWorkspace["agentRuns"];
 }) {
   workspace = useJupyterNotebook("shortcuts");
   return createElement(NotebookPane, {
     workspace: agentRuns ? { ...workspace, agentRuns } : workspace,
     active: true,
+    visible,
     onSelect: () => {},
     onOpenNotebook,
     onOpenWiki,
@@ -157,6 +161,39 @@ function cells() {
 function output(index: number) {
   return cells()[index].querySelector(".notebook-output-content")?.textContent;
 }
+
+it("recycles a large offscreen output in a two-cell notebook without losing an edit or running it again", async () => {
+  let intersect!: (entries: Partial<IntersectionObserverEntry>[]) => void;
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(callback: typeof intersect) { intersect = callback; }
+    observe() {}
+    disconnect() {}
+  });
+  const text = "result ".repeat(4000);
+  outputOverride = [{ output_type: "stream", name: "stdout", text }];
+  await act(async () => { await workspace.runCell(1); });
+  expect(output(1)).toBe(text);
+  await focusEditor(0);
+  await act(async () => editor(0).dispatch({ changes: { from: 5, insert: " edited" } }));
+  const original = editor(0);
+  try {
+    await act(async () => setMemoryPressure(true));
+    await act(async () => intersect([
+      { target: cells()[0], isIntersecting: true },
+      { target: cells()[1], isIntersecting: false },
+    ]));
+    expect(output(1)).toBeUndefined();
+    const outputs = workspace.document!.content.cells[1].outputs!;
+    await vi.waitFor(() => expect(Object.getOwnPropertyDescriptor(outputs, 0)?.get).toBeDefined());
+    await act(async () => intersect([{ target: cells()[1], isIntersecting: true }]));
+    expect(output(1)).toBe(text);
+    expect(editor(0)).toBe(original);
+    expect(sources()[0]).toBe("alpha edited");
+    expect(executions).toHaveLength(1);
+  } finally {
+    await act(async () => setMemoryPressure(false));
+  }
+});
 
 it("keeps output while editing and queued, then clears only the executing cell until its new result", async () => {
   await act(async () => { await workspace.runAllCells(); });
@@ -442,18 +479,82 @@ it("completes imports from the selected environment on typing before a cell runs
 
 it("navigates in command mode and returns keyboard focus to the selected editor", async () => {
   await commandMode();
+  const heading = () => host.querySelector('.jupyter-cell[data-selected="true"] .jupyter-cell-heading');
+  expect(cells()[0].dataset.mode).toBe("command");
+  expect(heading()?.textContent).not.toMatch(/Команды|Enter/);
   for (const [key, index] of [
     ["j", 1],
     ["k", 0],
     ["ArrowDown", 1],
     ["ArrowUp", 0],
+    ["End", 1],
+    ["Home", 0],
   ] as const) {
     await press(key);
     expect(document.activeElement).toBe(cells()[index]);
+    expect(cells()[index].dataset.mode).toBe("command");
+    expect(cells()[index].dataset.selected).toBe("true");
   }
   await press("Enter");
   expect(document.activeElement).toBe(editor(0).contentDOM);
+  expect(cells()[0].dataset.mode).toBe("edit");
+  expect(heading()?.textContent).not.toMatch(/Правка|Esc/);
+  await press("Escape");
+  expect(cells()[0].dataset.mode).toBe("command");
   expect(executions).toEqual([]);
+});
+
+it("keeps cell commands out of controls, IME composition and inactive notebooks", async () => {
+  await commandMode();
+  expect((await press("b", { isComposing: true })).defaultPrevented).toBe(false);
+  await act(async () => cells()[0].querySelector("button")!.focus());
+  expect((await press("a")).defaultPrevented).toBe(false);
+  await commandMode();
+  await act(async () => root.render(createElement(Pane, { visible: false })));
+  expect((await press("b")).defaultPrevented).toBe(false);
+  expect(sources()).toEqual(["alpha", "beta"]);
+});
+
+it("saves with S, toggles the selected output with O and confirms a double zero before restart", async () => {
+  await commandMode();
+  await press("Enter", { ctrlKey: true });
+  const output = cells()[0].querySelector<HTMLElement>(".notebook-output-content")!;
+  await press("o");
+  expect(output.hidden).toBe(true);
+  await press("j");
+  await press("o");
+  expect(output.hidden).toBe(true);
+  await press("k");
+  await press("o");
+  expect(output.hidden).toBe(false);
+  await press("s");
+  expect(stored.cells[0].execution_count).toBe(1);
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  try {
+    await press("0");
+    await press("0", { repeat: true });
+    expect(confirm).not.toHaveBeenCalled();
+    await press("0");
+    await press("0");
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("Перезапустить ядро"));
+  } finally {
+    confirm.mockRestore();
+  }
+});
+
+it("interrupts a running cell only on consecutive I presses", async () => {
+  const pending = Promise.withResolvers<void>();
+  executionGate = pending.promise;
+  await commandMode();
+  await press("Enter", { ctrlKey: true });
+  await press("i");
+  await press("j");
+  await press("i");
+  const url = base + "/kernels/k1/interrupt";
+  expect(api).not.toHaveBeenCalledWith(url, expect.anything());
+  await press("i");
+  expect(api).toHaveBeenCalledWith(url, expect.objectContaining({ method: "POST" }));
+  await act(async () => pending.resolve());
 });
 
 it.each([{ ctrlKey: true }])(
@@ -498,12 +599,15 @@ it.each([{ metaKey: true }, { shiftKey: true }])("moves immediately and preserve
   expect(workspace.document!.content.cells[0].execution_count).toBe(1);
 });
 
-it("appends an editable cell before the final cell finishes", async () => {
+it("selects the appended cell and allows Enter to edit it before the final cell finishes", async () => {
   const pending = Promise.withResolvers<void>();
   executionGate = pending.promise;
   await commandMode(1);
   await press("Enter", { metaKey: true });
   expect(workspace.busy).toBe("execute");
+  expect(document.activeElement).toBe(cells()[2]);
+  expect(cells()[2].dataset.mode).toBe("command");
+  await press("Enter");
   expect(document.activeElement).toBe(editor(2).contentDOM);
   await act(async () => editor(2).dispatch({ changes: { from: 0, insert: "gamma" } }));
   await act(async () => pending.resolve());
@@ -519,7 +623,7 @@ it("runs with Shift+Enter, selects the next cell and appends at the end", async 
   await press("Enter", { shiftKey: true });
   expect(executions).toEqual(["alpha", "beta"]);
   expect(sources()).toEqual(["alpha", "beta", ""]);
-  expect(cells()[2].contains(document.activeElement)).toBe(true);
+  expect(document.activeElement).toBe(cells()[2]);
 });
 
 it("keeps the existing traceback start in view when running it again with Shift+Enter", async () => {
@@ -618,12 +722,13 @@ it.each([200, -100])("preserves an editor displaced by earlier output only if it
   }
 });
 
-it("inserts below the running cell with Alt+Enter and focuses the new editor", async () => {
+it("selects the new cell in command mode after Alt+Enter", async () => {
   await focusEditor(0);
   await press("Enter", { altKey: true });
   expect(executions).toEqual(["alpha"]);
   expect(sources()).toEqual(["alpha", "", "beta"]);
-  expect(document.activeElement).toBe(editor(1).contentDOM);
+  expect(document.activeElement).toBe(cells()[1]);
+  expect(cells()[1].dataset.mode).toBe("command");
 });
 
 it("keeps the user's new focus when a pending execution completes", async () => {
@@ -640,27 +745,99 @@ it("keeps the user's new focus when a pending execution completes", async () => 
   expect(document.activeElement).toBe(editor(1).contentDOM);
 });
 
-it("inserts on either side of the selection and converts cell types", async () => {
-  await commandMode(1);
+it("waits for the tab controller to publish inserted cells before selecting the new row", async () => {
+  // The actual app publishes its editor from a sibling layout effect. A pane
+  // mounted directly with useJupyterNotebook has no intermediate stale render.
+  let tabs!: ReturnType<typeof useNotebookTabs>;
+  function TabbedPane() {
+    tabs = useNotebookTabs("project");
+    workspace = tabs.workspace(tabs.selected[0]);
+    return createElement("div", null, tabs.controllers, createElement(NotebookPane, { active: true, workspace }));
+  }
+  stored.cells[0] = { cell_type: "markdown", source: "# Sales", metadata: {}, id: "title" };
+  stored.cells[1].source = "prices";
+  await act(async () => root.render(createElement(TabbedPane)));
+  await act(async () => {
+    await workspace.connect({ sshHost: "science", baseUrl: "http://localhost:8888/" });
+  });
+  await act(async () => { tabs.open("analysis.ipynb", 0, false); });
+  const prices = editor(1);
+  await act(async () => cells()[0].focus());
+  await dispatchKey("keydown", "b");
+  expect(document.activeElement).toBe(cells()[1]);
+  expect(cells()[1].dataset.mode).toBe("command");
+  await press("Enter");
+  expect(document.activeElement).toBe(editor(1).contentDOM);
+  expect(cells()[1].dataset.mode).toBe("edit");
+  await act(async () => editor(1).dispatch({ changes: { from: 0, insert: "sales = 42" } }));
+  expect(sources()).toEqual(["# Sales", "sales = 42", "prices"]);
+  await commandMode(2);
   await press("a");
-  expect(sources()).toEqual(["alpha", "", "beta"]);
-  expect(cells()[1].contains(document.activeElement)).toBe(true);
-  await commandMode(2);
+  expect(document.activeElement).toBe(cells()[2]);
+  expect(cells()[2].dataset.mode).toBe("command");
+  expect(editor(3)).toBe(prices);
+  expect(prices.state.doc.toString()).toBe("prices");
+  await press("End");
   await press("b");
-  expect(sources()).toEqual(["alpha", "", "beta", ""]);
-  await commandMode(2);
+  expect(document.activeElement).toBe(cells()[4]);
+  await press("Home");
+  await press("Enter");
+  cells()[0].querySelector("textarea")!.setSelectionRange(2, 2);
+  await press("_", { ctrlKey: true, shiftKey: true, code: "Minus" });
+  expect(sources().slice(0, 2)).toEqual(["# ", "Sales"]);
+  expect(document.activeElement).toBe(cells()[1].querySelector("textarea"));
+});
+
+it("keeps consecutive insertions in command mode until Enter", async () => {
+  await commandMode(1);
+  for (const [key, index] of [["a", 1], ["a", 1], ["b", 2], ["b", 3]] as const) {
+    const previous = document.activeElement;
+    expect((await press(key)).defaultPrevented).toBe(true);
+    expect(document.activeElement).not.toBe(previous);
+    expect(document.activeElement).toBe(cells()[index]);
+    expect(cells()[index].dataset.mode).toBe("command");
+    expect(cells()[index].dataset.selected).toBe("true");
+  }
+  expect(sources()).toEqual(["alpha", "", "", "", "", "beta"]);
+  await press("Enter");
+  expect(document.activeElement).toBe(editor(3).contentDOM);
+  expect(cells()[3].dataset.mode).toBe("edit");
+  expect((await press("b")).defaultPrevented).toBe(false);
+});
+
+it("converts cell types in command mode", async () => {
+  await commandMode(1);
   await press("m");
-  expect(workspace.document!.content.cells[2]).toMatchObject({
+  expect(workspace.document!.content.cells[1]).toMatchObject({
     cell_type: "markdown",
     source: "beta",
   });
   await press("Enter");
-  expect(document.activeElement).toBe(cells()[2].querySelector("textarea"));
+  expect(document.activeElement).toBe(cells()[1].querySelector("textarea"));
+  expect(cells()[1].dataset.mode).toBe("edit");
   await press("Escape");
+  expect(cells()[1].dataset.mode).toBe("command");
   await press("y");
   await press("Enter");
-  expect(editor(2).state.doc.toString()).toBe("beta");
-  expect(document.activeElement).toBe(editor(2).contentDOM);
+  expect(editor(1).state.doc.toString()).toBe("beta");
+  expect(document.activeElement).toBe(editor(1).contentDOM);
+});
+
+it("keeps commands active after the add button and the first Enter in an empty notebook", async () => {
+  const add = host.querySelector<HTMLButtonElement>(".jupyter-add-cell")!;
+  await act(async () => { add.focus(); add.click(); });
+  expect(document.activeElement).toBe(cells()[2]);
+  expect(cells()[2].dataset.mode).toBe("command");
+  await press("b");
+  expect(sources()).toEqual(["alpha", "beta", "", ""]);
+  for (let i = 0; i < 4; i++) await press("x");
+  expect(sources()).toEqual([]);
+  await press("Enter");
+  expect(sources()).toEqual([""]);
+  expect(document.activeElement).toBe(cells()[0]);
+  await press("Enter");
+  expect(document.activeElement).toBe(editor(0).contentDOM);
+  expect(editor(0).state.selection.main.head).toBe(0);
 });
 
 it("resolves notebook-relative images and links in Markdown cells and rich outputs", async () => {
@@ -852,6 +1029,7 @@ it("copies, cuts and pastes whole cells on either side of the selected cell", as
   await press("j");
   await press("v");
   expect(sources()).toEqual(["alpha", "beta", "alpha"]);
+  expect(document.activeElement).toBe(cells()[2]);
   const copy = workspace.document!.content.cells[2];
   expect(copy.metadata).toEqual({ tag: "alpha" });
   expect(copy.id).toBeTruthy();
@@ -862,6 +1040,7 @@ it("copies, cuts and pastes whole cells on either side of the selected cell", as
   await commandMode(0);
   await press("V", { shiftKey: true });
   expect(sources()).toEqual(["beta", "alpha", "alpha"]);
+  expect(document.activeElement).toBe(cells()[0]);
 });
 
 it("deletes only on consecutive D presses and restores the original cell with Z", async () => {
@@ -901,6 +1080,10 @@ it("leaves typing in the editor and handles completion before notebook Escape", 
     "m",
     "y",
     "z",
+    "s",
+    "o",
+    "i",
+    "0",
   ]) {
     expect((await press(key)).defaultPrevented).toBe(false);
   }

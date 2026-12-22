@@ -1,0 +1,30 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Miracle",
+  "identifier": "dev.miracle.desktop",
+  "build": { "frontendDist": "launcher" },
+  "app": {
+    "windows": [],
+    "withGlobalTauri": true,
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; frame-src 'none'; object-src 'none'",
+      "capabilities": [{
+        "identifier": "launcher-only",
+        "windows": ["launcher"],
+        "permissions": ["allow-recent-projects", "allow-choose-project", "allow-open-recent"]
+      }, {
+        "identifier": "macos-project-titlebar",
+        "platforms": ["macOS"],
+        "windows": ["project-*"],
+        "local": false,
+        "remote": { "urls": ["http://127.0.0.1:*"] },
+        "permissions": ["core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize"]
+      }]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "category": "DeveloperTool",
+    "icon": ["icons/icon.icns", "icons/icon.ico", "icons/icon.png"]
+  }
+}

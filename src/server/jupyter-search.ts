@@ -1,4 +1,5 @@
 import { setImmediate } from "node:timers/promises";
+import { projectMemory } from "./memory-budget.js";
 import { z } from "zod";
 import {
   notebookCellResults,
@@ -30,6 +31,7 @@ const entryShape = z.object({
   path: z.string(),
   type: z.string(),
   size: z.number().nullable().optional(),
+  last_modified: z.string().optional().catch(undefined),
 });
 const modelShape = z.object({
   path: z.string(),
@@ -43,6 +45,54 @@ const cellShape = z.object({
   source: z.union([z.string(), z.array(z.string())]),
 });
 
+type SourceDocument = {
+  path: string;
+  last_modified: string;
+  content: { cells: { id?: string; source: string }[] };
+};
+
+/** One cache per authenticated connection. The directory is always re-read.
+ * Never retain rendered output, binary attachments or notebook metadata. */
+export class NotebookSourceCache {
+  private entries = new Map<string, { bytes: number; document: SourceDocument }>();
+  private bytes = 0;
+  private unsubscribe?: () => void;
+  clear() {
+    this.entries.clear();
+    this.bytes = 0;
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+  }
+  invalidate(path: string) {
+    const entry = this.entries.get(path);
+    if (entry) {
+      this.bytes -= entry.bytes;
+      this.entries.delete(path);
+    }
+  }
+  get(path: string, revision?: string) {
+    if (projectMemory.pressure()) return;
+    const entry = this.entries.get(path);
+    if (!entry || !revision || entry.document.last_modified !== revision) return;
+    this.entries.delete(path);
+    this.entries.set(path, entry);
+    return entry.document;
+  }
+  put(document: SourceDocument) {
+    if (projectMemory.pressure()) return;
+    this.invalidate(document.path);
+    const bytes = 2 * document.path.length + document.content.cells.reduce(
+      (size, cell) => size + 96 + 2 * (cell.source.length + (cell.id?.length ?? 0)), 0,
+    );
+    if (bytes > 2 * MiB) return;
+    while (this.entries.size >= 64 || this.bytes + bytes > 2 * MiB)
+      this.invalidate(this.entries.keys().next().value!);
+    this.unsubscribe ??= projectMemory.onPressure(() => this.clear());
+    this.entries.set(document.path, { document, bytes });
+    this.bytes += bytes;
+  }
+}
+
 export type JupyterSearchMode = "content" | "names" | "files";
 
 export async function searchRemoteNotebooks(
@@ -54,6 +104,7 @@ export async function searchRemoteNotebooks(
   excludePath: string | undefined,
   signal: AbortSignal,
   mode: JupyterSearchMode = "content",
+  cache?: NotebookSourceCache,
 ) {
   contentsPath(directory);
   if (excludePath) contentsPath(excludePath);
@@ -119,7 +170,7 @@ export async function searchRemoteNotebooks(
   const ignored = (name: string) =>
     mode === "files" ? name.startsWith(".") : name === ".ipynb_checkpoints";
   const dirs = directory.split("/").some(ignored) ? [] : [directory];
-  const notebooks: { path: string; name: string }[] = [];
+  const notebooks: { path: string; name: string; last_modified?: string }[] = [];
   const seen = new Set(dirs);
   function add(result: SearchResult) {
     if (items.length < limits.results) items.push(result);
@@ -218,7 +269,7 @@ export async function searchRemoteNotebooks(
     }
     const batch = notebooks.slice(offset, offset + limits.parallel);
     const models = await Promise.all(
-      batch.map((file) => load(file.path, "notebook")),
+      batch.map((file) => cache?.get(file.path, file.last_modified) ?? load(file.path, "notebook")),
     );
     for (const [i, model] of models.entries()) {
       if (!model) continue;
@@ -227,6 +278,9 @@ export async function searchRemoteNotebooks(
         incomplete = true;
         continue;
       }
+      const sources: SourceDocument["content"]["cells"] = [];
+      const save = cache && "type" in model && model.last_modified &&
+        model.last_modified === batch[i].last_modified;
       for (const [index, raw] of parsed.data.cells.entries()) {
         if (items.length >= limits.results || ++cells > limits.cells) {
           incomplete = true;
@@ -243,6 +297,7 @@ export async function searchRemoteNotebooks(
         }
         const cell = item.data;
         const source = sourceText(cell.source);
+        if (save) sources.push({ id: cell.id, source });
         const cellTarget: NotebookSearchTarget = {
           ...target(model.path),
           cellIndex: index,
@@ -264,6 +319,8 @@ export async function searchRemoteNotebooks(
           add(result);
         }
       }
+      if (save && model.last_modified && sources.length === parsed.data.cells.length && !stop.aborted)
+        cache?.put({ path: model.path, last_modified: model.last_modified, content: { cells: sources } });
     }
   }
   cancelled();

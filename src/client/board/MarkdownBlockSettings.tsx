@@ -7,10 +7,9 @@ import {
 } from "@phosphor-icons/react";
 import type { TextStyleSpec } from "../../shared/text-style";
 import { useAppearance } from "../appearance";
-import { Select } from "../components/Select";
 import { boardSurface, chartSurfaceColors } from "./chart-surface";
 import { ColorField, NumberField, SurfacePaddingField } from "./ShapeSettings";
-import { textFontOptions } from "./text-fonts";
+import FontSelect from "../components/FontSelect";
 import { markdownInsets } from "./text-block-layout";
 
 const alignments = [
@@ -54,15 +53,11 @@ export default function MarkdownBlockSettings({
         <div className="shape-settings-grid">
           <label>
             Шрифт
-            <Select
+            <FontSelect
               aria-label="Шрифт"
-              options={textFontOptions}
               value={textStyle?.fontFamily ?? "sans"}
               disabled={disabled}
-              onValueChange={(value) => {
-                const font = textFontOptions.find((item) => item.value === value);
-                if (font) update({ fontFamily: font.value });
-              }}
+              onValueChange={(fontFamily) => update({ fontFamily })}
             />
           </label>
           <NumberField

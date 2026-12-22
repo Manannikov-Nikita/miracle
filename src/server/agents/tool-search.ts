@@ -114,7 +114,7 @@ const research = [
   "Follow the requested scope. Search each topic only when needed. For an end-to-end study:",
   "1. sql — inspect schema, grain, coverage, nulls and duplicates. Save reproducible queries. Aggregate at source. Verify denominators and dates before comparisons. Keep query IDs, resultSetIds, SQL and source connection IDs.",
   "2. jupyter — for joins or deeper analysis, compare like populations and units. Prefer a small aggregate snapshot with consent or a known shared file. Document the question, method, data quality, checks against SQL, findings and limitations in Markdown alongside runnable cells. Run code in order from a clean state (jupyter_restart_kernel first if reusing the chat kernel). Check saved outputs and stop on error.",
-  "3. board — build an audit trail: question → data and method → labelled native chart and table → conclusion with caveats. Use the actual resultSetId and matching source, or jupyter_pin_output. Link saved queries and exact cells with get_object_link in Markdown blocks. Use short human-readable column labels and axis titles in the user language. Hide unused columns. Size rows to fit or use tableFillHeight:true. Check preview_board_table values and geometry. If visible in the requesting browser, use inspect_board_view to check clipping and overflow.",
+  "3. board — build an audit trail: question → data and method → labelled native chart and table → conclusion with caveats. Use the actual resultSetId and matching source, or jupyter_pin_output. Link saved queries and exact cells with get_object_link in Markdown blocks. Use short human-readable column labels and axis titles in the user language. Hide unused columns. Resize the table card directly. Visible columns share extra width proportionally. Size rows to fit or use tableFillHeight:true. Keep theme-aware card backgrounds unless asked to customize them. Check preview_board_table values and geometry. If visible in the requesting browser, use inspect_board_view to check clipping and overflow.",
   "4. presentation — select only decision-critical findings. One evidence-backed takeaway per slide. Use copy_board_items to transfer verified charts without reconstructing the data. Show units, period, uncertainty and a concrete recommendation. Link the source board from a Markdown block. Add concise speaker notes. Verify every slide, then return clickable links to the artifacts.",
   "Parallel work: call delegate_review on a saved result or notebook as soon as evidence exists, while you work on the next step. Collect via board_task_status. Split independent chart/table or slide groups with delegate_board_task once their nodes exist. Reconcile results before drawing conclusions. Never parallelize dependent kernel cells or make competing writes.",
 ].join("\n");
@@ -148,6 +148,7 @@ const groups = {
     "board_spatial",
   ],
   chart: [
+    "render_widget",
     "inspect_board_view",
     "chart_guide",
     "custom_chart_guide",
@@ -215,6 +216,10 @@ const groups = {
     "get_object_link",
   ],
   project: [
+    "list_project_files",
+    "read_project_file",
+    "write_project_file",
+    "prepare_pull_request",
     "project_context",
     "search_project",
     "get_object_link",
@@ -229,7 +234,7 @@ const groups = {
     "board_task_status",
     "cancel_board_task",
   ],
-  markdown: ["get_object_link", "begin_entity_work", "end_entity_work"],
+  markdown: ["render_widget", "read_project_file", "write_project_file", "get_object_link", "begin_entity_work", "end_entity_work"],
 };
 const aliases: [RegExp, keyof typeof groups | "jupyter" | "research"][] = [
   [/research|исслед|ресерч|end.to.end|workflow|анализ данных/u, "research"],
@@ -240,6 +245,7 @@ const aliases: [RegExp, keyof typeof groups | "jupyter" | "research"][] = [
     "sql",
   ],
   [/\bimage|изображ|картин/u, "image"],
+  [/widget|виджет|visualize|визуализац/u, "markdown"],
   [/chart|diagram|график|диаграм/u, "chart"],
   [/table|таблиц|формул/u, "table"],
   [/present|slide|презент|слайд/u, "presentation"],
@@ -260,7 +266,7 @@ const aliases: [RegExp, keyof typeof groups | "jupyter" | "research"][] = [
     /\bui\b|window|tab\b|focus|panel|walkthrough|интерфейс|вкладк|окн|окно|панел|показ/u,
     "ui",
   ],
-  [/project|file|link|search|проект|файл|ссылк|поиск/u, "project"],
+  [/project|file|link|search|проект|файл|ссылк|поиск|git|коммит|pull.request|\bpr\b/u, "project"],
 ];
 
 export function searchTools(

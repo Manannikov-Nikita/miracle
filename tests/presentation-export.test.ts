@@ -1,10 +1,30 @@
 // @vitest-environment jsdom
 import { JSDOM } from "jsdom";
 import { expect, it } from "vitest";
+import { PresentationImages, processPresentationAssets } from "../src/client/board/presentation-assets";
 import {
   embedPresentationCssUrls,
   renderedPresentationHtml,
 } from "../src/client/board/presentation-export";
+
+it("shares an image dictionary across slides and limits concurrent encoders", async () => {
+  const images = new PresentationImages();
+  const ids: number[] = [];
+  let running = 0, peak = 0, loaded = 0;
+  await processPresentationAssets(["a", "a", "b", "c", "a", "d"], async (name, index) => {
+    peak = Math.max(peak, ++running);
+    ids[index] = await images.add(name, async () => {
+      loaded++;
+      return "data:image/png;base64,AAAA";
+    });
+    running--;
+  });
+  expect(peak).toBe(3);
+  expect(loaded).toBe(4);
+  expect(images.parts).toHaveLength(4);
+  expect(ids[0]).toBe(ids[1]);
+  expect(ids[0]).toBe(ids[4]);
+});
 
 it("keeps all rendered frames in one offline HTML document and navigates them by keyboard", () => {
   const html = renderedPresentationHtml({

@@ -17,7 +17,7 @@ import {
 } from "react";
 import { useCanvasWorkspace, type CanvasTabSaveState } from "../canvas-workspace";
 import type { AgentEntityWork } from "../../shared/agent-work";
-import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
+import { AgentEmblem, AgentWorkIndicator, workStyle, workTitle } from "../agents/AgentWorkIndicator";
 import { useAgentWorkLocks } from "../agents/useAgentWork";
 import { boardWork } from "../board/agent-work";
 import { IconButton } from "./UI";
@@ -29,6 +29,7 @@ export function WorkspaceFileTab({
   notebook,
   terminal,
   chat,
+  chatId,
   chatStatus,
   canvasKind,
   dirty,
@@ -46,6 +47,7 @@ export function WorkspaceFileTab({
   notebook?: boolean;
   terminal?: boolean;
   chat?: boolean;
+  chatId?: string;
   chatStatus?: "running" | "waiting";
   canvasKind?: "board" | "presentation";
   dirty: boolean;
@@ -88,17 +90,20 @@ export function WorkspaceFileTab({
   return (
     <div
       className={`query-tab${active ? " active" : ""}${work ? " agent-work-active" : ""}`}
+      style={workStyle(work)}
       data-notebook-path={notebook ? path : undefined}
     >
       <button
         role="tab"
         aria-selected={active}
-        title={path}
+        title={work ? path + "\n" + workTitle(work) : path}
         draggable
         onDragStart={onDragStart}
         onClick={onSelect}
       >
-        {canvasKind && work ? (
+        {chat && chatId ? (
+          <AgentEmblem chatId={chatId} />
+        ) : canvasKind && work ? (
           <AgentWorkIndicator
             work={work}
             compact
@@ -131,7 +136,7 @@ export function WorkspaceFileTab({
           data-save-state={canvasSaveState}
           aria-label={saveStatus[canvasSaveState].label}
           title={saveStatus[canvasSaveState].title}
-          disabled={canvasSaveState !== "dirty"}
+          disabled={canvasSaveState !== "dirty" || work?.target.kind === "board" || work?.target.kind === "file"}
           onClick={onSaveCanvas}
         >
           {canvasSaveState === "recovery"

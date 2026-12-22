@@ -145,3 +145,34 @@ it("configures the Parquet folder and limits in the built-in DuckDB connection",
     host.remove();
   }
 });
+
+it("exports the captured snapshot by default and never includes SQL in its request", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  vi.mocked(api).mockResolvedValue({ path: "exports/sales.parquet", rowCount: 777 });
+  try {
+    await act(async () => {
+      root.render(createElement(SqlQueryExport, {
+        name: "sales.sql",
+        snapshot: { id: "stored", rowCount: 777 },
+        source: { connectionId: "gone", sql: "select a from an_old_table" },
+        onClose: vi.fn(),
+        onComplete: vi.fn(),
+      }));
+    });
+    expect(host.querySelector('[role="combobox"][aria-label="Данные для экспорта"]')?.textContent)
+      .toContain("Сохранённый снимок");
+    expect(host.textContent).toContain("777");
+    await act(async () => host.querySelector("form")!.requestSubmit());
+    const [url, options] = vi.mocked(api).mock.calls[0];
+    expect(url).toBe("/api/query-exports");
+    expect(JSON.parse(String(options?.body))).toEqual({
+      resultSetId: "stored", path: "sales.parquet",
+    });
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});

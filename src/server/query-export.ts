@@ -1,5 +1,5 @@
-import { DuckDBInstance } from "@duckdb/node-api";
 import { randomUUID } from "node:crypto";
+import { openDuckDB } from "./memory-budget.js";
 import {
   closeSync,
   constants,
@@ -113,25 +113,31 @@ export async function exportQueryFile(
   onCancel: (fn: () => Promise<void>) => void,
   beforeWrite?: (path: string) => void,
 ) {
+  return exportRowsFile(context, path, connection.engine, signal, async (append) => {
+    const result = await executeEngine(
+      connection, source, randomUUID(), limits, signal, onCancel, append,
+    );
+    return result.columns;
+  }, beforeWrite);
+}
+
+export type RowFeed = (
+  append: (columns: Column[], row: Cell[]) => void,
+) => Promise<Column[]>;
+
+export async function exportRowsFile(
+  context: ProjectContext & { exportFolder?: string },
+  path: string,
+  engine: EngineConnection["engine"] | undefined,
+  signal: AbortSignal,
+  feed: RowFeed,
+  beforeWrite?: (path: string) => void,
+) {
   queryExportDestination(context, path, beforeWrite);
   const directory = mkdtempSync(join(tmpdir(), "miracle-query-export-"));
   try {
     const { parquet, rowCount } = await writeRowsParquet(
-      directory,
-      connection.engine,
-      signal,
-      async (append) => {
-        const result = await executeEngine(
-          connection,
-          source,
-          randomUUID(),
-          limits,
-          signal,
-          onCancel,
-          append,
-        );
-        return result.columns;
-      },
+      directory, engine, signal, feed,
     );
     signal.throwIfAborted();
     return { path: publish(context, path, parquet, beforeWrite), rowCount };
@@ -145,7 +151,7 @@ export async function writeRowsParquet(
   directory: string,
   engine: EngineConnection["engine"] | undefined,
   signal: AbortSignal,
-  feed: (append: (columns: Column[], row: Cell[]) => void) => Promise<Column[]>,
+  feed: RowFeed,
   diskBudget?: number,
 ) {
   const csv = join(directory, "rows.csv"),
@@ -202,9 +208,8 @@ export async function writeRowsParquet(
       );
     names.add(key);
   }
-  const instance = await DuckDBInstance.create(":memory:", {
+  const { instance, close } = await openDuckDB(256, signal, {
     threads: diskBudget === undefined ? "2" : "1",
-    memory_limit: "256MB",
     ...(diskBudget === undefined ? {} : { max_temp_directory_size: "0B" }),
   });
   try {
@@ -247,7 +252,7 @@ export async function writeRowsParquet(
       db.closeSync();
     }
   } finally {
-    instance.closeSync();
+    close();
   }
   signal.throwIfAborted();
   return { parquet, rowCount };

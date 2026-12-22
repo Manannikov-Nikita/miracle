@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { join, resolve, isAbsolute } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { spawn } from "node:child_process";
@@ -58,6 +58,7 @@ interface UpdateInput {
   installRoot: string;
   packageRoot: string;
   currentVersion: string;
+  rollback?: boolean;
   args: string[];
   env?: NodeJS.ProcessEnv;
 }
@@ -74,9 +75,10 @@ async function runInstaller(
   installer: string,
   env: NodeJS.ProcessEnv,
   args: string[] = [],
+  executable = "/bin/sh",
 ) {
   await new Promise<void>((resolveRun, reject) => {
-    const child = spawn("/bin/sh", [installer, ...args], {
+    const child = spawn(executable, [installer, ...args], {
       env,
       stdio: "inherit",
     });
@@ -251,7 +253,10 @@ async function performUpdate(
     fetch: NonNullable<UpdateDependencies["fetch"]>;
   },
 ) {
-  const { check, beta, to } = parseUpdateArguments(input.args);
+  const rollback = input.rollback === true;
+  if (rollback && (input.args.length || !/^0\.26\.0-beta\.[1-9]\d*$/.test(input.currentVersion)))
+    throw new Error("Rollback is only available from a 0.26.0 beta to 0.25.3.");
+  const { check, beta, to } = parseUpdateArguments(rollback ? ["--to", "0.25.3"] : input.args);
   const current = parseVersion(input.currentVersion);
   const env = input.env || process.env;
   const fetchRelease = dependencies.fetch;
@@ -273,6 +278,25 @@ async function performUpdate(
       "Run miracle update through the active installed miracle command. Source checkouts use the release installer.",
     );
   }
+  // The installed beta owns the lock, runtime shutdown and atomic pointer
+  // replacement. Never ask an old installer to downgrade the live root.
+  const activatePrevious = (source: string) => {
+    const bin = env.MIRACLE_BIN_DIR;
+    if (!bin || !isAbsolute(bin)) throw new Error("Run miracle rollback through the installed launcher.");
+    log("Rolling back to Miracle 0.25.3. Running projects will stop. Project files stay unchanged. Open the pre-beta copy for documents using beta-only features.");
+    return runInstaller(join(input.packageRoot, "install.mjs"), { ...env, MIRACLE_MODIFY_PATH: "no" },
+      [source, root, bin, "--rollback", input.currentVersion], process.execPath);
+  };
+  if (rollback) {
+    const saved = join(root, "versions", "0.25.3");
+    const info = await lstat(saved).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    if (info) {
+      if (!info.isDirectory()) throw new Error("Invalid saved 0.25.3 installation.");
+      return activatePrevious(saved);
+    }
+  }
   if (!check)
     log(
       `Checking GitHub for ${to ? `Miracle ${to}` : beta ? "stable and beta releases" : "the latest stable release"}…`,
@@ -283,7 +307,7 @@ async function performUpdate(
   });
   const target = release.version;
   const comparison = compareVersions(release, current);
-  if (comparison < 0) {
+  if (comparison < 0 && !rollback) {
     if (check)
       return log(
         `Miracle ${input.currentVersion} is newer than the published release ${target}.`,
@@ -355,6 +379,16 @@ async function performUpdate(
     // Online updates must never reuse an unrelated manual archive from the shell.
     delete installEnv.MIRACLE_ARCHIVE;
     delete installEnv.MIRACLE_CHECKSUM_FILE;
+    if (rollback) {
+      // A clean beta install has no saved version. Let the official stable
+      // installer download and validate it in an isolated, disposable root.
+      const staging = join(temporary, "stable");
+      await runInstaller(installer, {
+        ...installEnv, MIRACLE_INSTALL_ROOT: staging,
+        MIRACLE_BIN_DIR: join(temporary, "bin"), MIRACLE_MODIFY_PATH: "no",
+      });
+      return await activatePrevious(join(staging, "versions", target));
+    }
     log(
       `Updating Miracle ${input.currentVersion} → ${target}. Running projects will be stopped; project data stays in place.`,
     );

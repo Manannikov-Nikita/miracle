@@ -173,12 +173,14 @@ function FolderPicker({
 
 export default function ProjectFileActionDialog({
   operation,
+  lockMessage,
   excludedDirectory,
   onClose,
   onConfirm,
   onRestoreFocus,
 }: {
   operation: ProjectFileOperation;
+  lockMessage?: string;
   excludedDirectory?: string;
   onClose: () => void;
   onConfirm: (operation: ProjectFileOperation, value: string) => Promise<void>;
@@ -212,7 +214,7 @@ export default function ProjectFileActionDialog({
       excluded(value) ||
       entries.every((item) => parentPath(item.path) === value));
   async function submit() {
-    if (busyRef.current || invalidMove) return;
+    if (busyRef.current || invalidMove || lockMessage) return;
     busyRef.current = true;
     setBusy(true);
     setError("");
@@ -294,7 +296,9 @@ export default function ProjectFileActionDialog({
             </div>
           </div>
         )}
-        {error && (
+        {lockMessage ? (
+          <p role="status">{lockMessage}</p>
+        ) : error && (
           <p
             id="project-operation-error"
             className="project-operation-error"
@@ -316,7 +320,7 @@ export default function ProjectFileActionDialog({
           <button
             type="submit"
             className={`button ${action === "delete" ? "danger" : "primary"}`}
-            disabled={busy || invalidMove}
+            disabled={busy || invalidMove || !!lockMessage}
           >
             {busy
               ? action === "delete"

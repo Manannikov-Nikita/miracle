@@ -178,25 +178,10 @@ describe("standalone line shape rendering", () => {
     expect(disconnected).toBe(true);
   });
 
-  it("gives each line its own animated work gradient", async () => {
-    await act(async () =>
-      root.render(
-        createElement(
-          "div",
-          null,
-          createElement(LineShapeContent, { shape: { type: "line" } }),
-          createElement(LineShapeContent, {
-            shape: { type: "line", lineEnd: "arrow" },
-          }),
-        ),
-      ),
-    );
-    const gradients = [...host.querySelectorAll(".board-shape-work-gradient")];
-    expect(gradients).toHaveLength(2);
-    expect(new Set(gradients.map((element) => element.id)).size).toBe(2);
-    for (const line of host.querySelectorAll<SVGElement>(".board-line-shaft"))
-      expect(line.style.getPropertyValue("--agent-shape-stroke")).toContain(
-        "url(#",
-      );
+  it("keeps the original line and arrow colors without per-line gradient layers", async () => {
+    await render({ type: "line", lineEnd: "arrow", stroke: "#206593" });
+    expect(host.querySelector(".board-line-shaft")?.getAttribute("stroke")).toBe("#206593");
+    expect(host.querySelector(".board-line-arrow-end")?.getAttribute("fill")).toBe("#206593");
+    expect(host.querySelector("linearGradient")).toBeNull();
   });
 });

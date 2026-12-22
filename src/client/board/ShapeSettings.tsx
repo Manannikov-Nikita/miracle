@@ -13,7 +13,7 @@ import { paddingSides, type BoardPadding } from "../../shared/board-padding";
 import { Select } from "../components/Select";
 import type { resolveTextStyle, TextStyleSpec } from "../../shared/text-style";
 import ColorPicker from "../colors/ColorPicker";
-import { textFontOptions } from "./text-fonts";
+import FontSelect from "../components/FontSelect";
 import { useBoardFont } from "../font-preferences";
 import "./shape-settings.css";
 
@@ -276,17 +276,11 @@ export function TextSettings({
       <div className="shape-settings-grid">
         <label>
           Шрифт
-          <Select
+          <FontSelect
             aria-label="Шрифт"
             value={value.fontFamily}
             disabled={disabled}
-            options={[...textFontOptions]}
-            onValueChange={(fontFamily) => {
-              const selected = textFontOptions.find(
-                ({ value }) => value === fontFamily,
-              );
-              if (selected) update({ fontFamily: selected.value });
-            }}
+            onValueChange={(fontFamily) => update({ fontFamily })}
           />
         </label>
         <NumberField

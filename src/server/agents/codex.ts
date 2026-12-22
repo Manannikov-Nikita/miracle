@@ -1,7 +1,13 @@
+import { mcpDecision, mcpElicitation } from "./mcp-elicitation.js";
 import { SubagentStarts } from "./subagent-start.js";
+import { codexMcpOverrides, profileMcpSecrets } from "./mcp-launch.js";
 import { compactJobReferences, NativeBackgroundJobs } from "./background-work.js";
 import type { AgentAdapterOptions, AgentProcess } from "./adapter.js";
-import { buildAgentCommand, childAgentEnvironment } from "./command.js";
+import {
+  buildAgentCommand,
+  childAgentEnvironment,
+  effectiveAgentEnvironment,
+} from "./command.js";
 import { codexQuestions } from "./interactions.js";
 import { codexSessionInstructionTokens } from "./codex-session-header.js";
 import { codexContextUsage, contextModel } from "./provider-context.js";
@@ -13,17 +19,21 @@ import {
   AgentTransport,
   agentError,
   sanitizeAgentText,
-  sanitizeAgentValue,
+  sanitizeAgentEvent,
 } from "./transport.js";
 
 export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
   const command = buildAgentCommand("codex", options.command);
   const args = [
     ...command.args,
+    ...codexMcpOverrides(options.mcpSettings, options.boardOnly),
+    ...(options.modelSettings?.economical
+      ? ["-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false"]
+      : []),
+    "-c",
+    'sandbox_mode="read-only"',
     ...(options.boardOnly
       ? [
-          "-c",
-          'sandbox_mode="read-only"',
           "-c",
           'approval_policy="never"',
           "-c",
@@ -43,6 +53,8 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
     "-c",
     'mcp_servers.miracle.bearer_token_env_var="MIRACLE_AGENT_MCP_TOKEN"',
     "-c",
+    "mcp_servers.miracle.enabled=true",
+    "-c",
     "mcp_servers.miracle.required=true",
   ];
   const env = {
@@ -59,13 +71,14 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
   );
   const secretValues = [
     options.mcp.token,
+    ...profileMcpSecrets(options.mcpSettings, effectiveAgentEnvironment(command, env)),
     ...Object.entries(command.env)
       .filter(([key]) => /TOKEN|KEY|PASSWORD|SECRET/i.test(key))
       .map(([, value]) => value),
   ];
   const clean = (s: string) => sanitizeAgentText(s, secretValues);
   const emit = (event: Parameters<AgentAdapterOptions["onEvent"]>[0]) =>
-    options.onEvent(sanitizeAgentValue(event, secretValues));
+    options.onEvent(sanitizeAgentEvent(event, secretValues));
   let settled = false,
     cancelled = false,
     sessionId: string | undefined,
@@ -96,7 +109,15 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
     failReady = reject;
   });
   void initialized.catch(() => {});
-  const questions = new Map<string, string | number>();
+  const questions = new Map<
+    string,
+    {
+      requestId: string | number;
+      reply?: (
+        answers: Record<string, string[]>,
+      ) => ReturnType<typeof mcpDecision>;
+    }
+  >();
   const subagents = new Map<string, AgentSubagent>();
   let resumingThread = false;
   const earlyNotifications: { method: string; params: any }[] = [];
@@ -190,11 +211,27 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
     }
     const params = message.params || {};
     if (message.id !== undefined && message.method) {
-      if (message.method === "item/tool/requestUserInput") {
+      if (message.method === "mcpServer/elicitation/request" || message.method === "mcpServer/elication/request") {
+        const id = String(message.id);
+        try {
+          const form = mcpElicitation(params);
+          if (form.questions) {
+            questions.set(id, { requestId: message.id, reply: form.reply });
+            emit({ type: "question", id, questions: form.questions });
+          } else {
+            const method = "mcpServer/elicitation/request";
+            approvals.set(id, { id: message.id, method, params: {} });
+            emit({ type: "approval", id, message: form.approval, details: { method, serverName: params.serverName } });
+          }
+        } catch {
+          transport.send({ id: message.id, result: mcpDecision("decline") });
+          emit({ type: "notice", text: "Запрос MCP отклонён. Форма содержит неподдерживаемые поля или небезопасную ссылку." });
+        }
+      } else if (message.method === "item/tool/requestUserInput") {
         try {
           const normalized = codexQuestions(params.questions);
           const id = String(message.id);
-          questions.set(id, message.id);
+          questions.set(id, { requestId: message.id });
           emit({ type: "question", id, questions: normalized });
         } catch {
           transport.send({
@@ -216,6 +253,23 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
         ].includes(message.method)
       ) {
         const id = String(message.id);
+        // An elevated native command or patch would bypass Miracle's file locks
+        // and the per-chat record of writes, even in a read-only thread.
+        if (options.managedFiles) {
+          const result =
+            message.method === "item/permissions/requestApproval"
+              ? { permissions: {}, scope: "turn" }
+              : {
+                  decision: [
+                    "execCommandApproval",
+                    "applyPatchApproval",
+                  ].includes(message.method)
+                    ? "denied"
+                    : "decline",
+                };
+          transport.send({ id: message.id, result });
+          return;
+        }
         approvals.set(id, { id: message.id, method: message.method, params });
         emit({
           type: "approval",
@@ -265,6 +319,9 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
     if (params.threadId !== sessionId) {
       const child = subagents.get(params.threadId);
       if (!child) return;
+      options.meter?.child(child.id);
+      if (method === "thread/tokenUsage/updated")
+        options.meter?.codex(params.tokenUsage, undefined, child.id);
       if (method === "turn/started")
         updateSubagent({ ...child, status: "running" });
       else if (method === "turn/completed")
@@ -386,6 +443,7 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
       return;
     }
     if (method === "thread/tokenUsage/updated") {
+      options.meter?.codex(params.tokenUsage, model && clean(model));
       const usage = codexContextUsage(params.tokenUsage, model);
       if (usage) {
         if (sessionPath) {
@@ -636,6 +694,7 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
                 { threadId: options.resumeSessionId, excludeTurns: true }
               : {}),
             cwd: options.cwd,
+            sandbox: "read-only",
             ...(options.model ? { model: options.model } : {}),
             ...(options.reasoningEffort
               ? { config: { model_reasoning_effort: options.reasoningEffort } }
@@ -681,8 +740,8 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
   return {
     completion,
     answerQuestion(id, answers) {
-      const requestId = questions.get(id);
-      if (requestId === undefined || settled) {
+      const pending = questions.get(id);
+      if (!pending || settled) {
         if (answers !== null)
           throw agentError(
             "Вопрос больше не активен",
@@ -690,9 +749,21 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
           );
         return;
       }
+      if (pending.reply) {
+        let result;
+        try {
+          result = answers === null ? mcpDecision("cancel")
+            : Object.keys(answers).length ? pending.reply(answers) : mcpDecision("decline");
+        } catch (error) {
+          throw agentError("Проверьте значение поля «" + (error as Error).message + "»", "INVALID_QUESTION_ANSWERS");
+        }
+        transport.send({ id: pending.requestId, result });
+        questions.delete(id);
+        return;
+      }
       questions.delete(id);
       transport.send({
-        id: requestId,
+        id: pending.requestId,
         result: {
           answers: Object.fromEntries(
             Object.entries(answers || {}).map(([id, answers]) => [
@@ -756,6 +827,10 @@ export function startCodexTurn(options: AgentAdapterOptions): AgentProcess {
       const approval = approvals.get(id);
       if (!approval || settled) return;
       approvals.delete(id);
+      if (approval.method === "mcpServer/elicitation/request") {
+        transport.send({ id: approval.id, result: decision === "allow" ? mcpDecision("accept", {}) : mcpDecision("decline") });
+        return;
+      }
       const result =
         approval.method === "item/permissions/requestApproval"
           ? {

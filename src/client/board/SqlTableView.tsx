@@ -20,6 +20,7 @@ import {
   Code,
   DotsThree,
   EyeSlash,
+  Function as FunctionIcon,
   Funnel,
   Copy,
   PencilSimple,
@@ -46,6 +47,7 @@ import {
   type VisualTableSpec,
 } from "../../shared/visual-table";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import { Select } from "../components/Select";
 import BoardTableSurface from "./BoardTableSurface";
 import {
   useBoardTableMenu,
@@ -110,6 +112,7 @@ type ColumnEditorTarget = {
   pickType?: boolean;
 };
 const columnEditorOpened = "miracle:column-editor-opened";
+const copyError = "Не удалось скопировать таблицу";
 const draftKey = (id: string | null | undefined, source = false) =>
   JSON.stringify([id, source]);
 const equals = (a: unknown, b: unknown) =>
@@ -560,7 +563,6 @@ export default function SqlTableView(props: Props) {
         width: column.width ?? (column.formula ? 210 : 160),
         flex: column.width === undefined ? 1 : 0,
         minWidth: tableColumnWidths.visual.min,
-        maxWidth: tableColumnWidths.visual.max,
         autoHeaderHeight: true,
         hide: options.hidden ?? false,
         pinned: pinned ? "left" : null,
@@ -686,6 +688,9 @@ export default function SqlTableView(props: Props) {
       suppressOverlays: ["noRows"],
       getRowId: (p) => p.data.id,
       defaultColDef: {
+        maxWidth: mountedHost.closest("[data-board-table-card]")
+          ? undefined
+          : tableColumnWidths.visual.max,
         editable: (p) =>
           Boolean(
             latest.current.editable &&
@@ -888,7 +893,11 @@ export default function SqlTableView(props: Props) {
   ]);
   useEffect(() => {
     if (mountedHost && grid.current)
-      return observeTableColumnWidths(mountedHost, grid.current);
+      return observeTableColumnWidths(
+        mountedHost,
+        grid.current,
+        tableColumnWidths.visual.max,
+      );
   }, [
     mountedHost,
     presentationBackground,
@@ -917,7 +926,7 @@ export default function SqlTableView(props: Props) {
   };
   const selectColumnType = async (type: VisualTableColumn["type"]) => {
     if (columnEditor?.id === null) {
-      saveColumn({ id: crypto.randomUUID(), name: nextColumnName(spec), type });
+      addManualColumn(type, columnEditor.insertAt);
       return;
     }
     if (!manualColumn) return;
@@ -971,11 +980,18 @@ export default function SqlTableView(props: Props) {
     }
     closeTypeMenu();
   };
-  const saveColumn = (column: VisualTableColumn) => {
+  const addManualColumn = (type: VisualTableColumn["type"], insertAt?: InsertPosition) => {
+    grid.current?.stopEditing();
+    saveColumn(
+      { id: crypto.randomUUID(), name: nextColumnName(spec), type },
+      { id: null, pickType: true, insertAt },
+    );
+  };
+  const saveColumn = (column: VisualTableColumn, editor = columnEditor) => {
     const saved = change((current) => {
       const columns = [...current.columns];
       const existing = columns.findIndex((c) => c.id === column.id);
-      const target = columnEditor?.insertAt;
+      const target = editor?.insertAt;
       if (existing >= 0) columns[existing] = column;
       else if (target) {
         const index = columns.findIndex((c) => c.id === target.id);
@@ -989,12 +1005,13 @@ export default function SqlTableView(props: Props) {
       };
     });
     if (saved) {
-      if (columnEditor?.id === null) formulaTrigger.current = null;
-      if (columnEditor?.pickType) {
+      if (editor?.id === null) formulaTrigger.current = null;
+      if (editor?.pickType) {
         // A new manual column can take the name of a suspended formula draft.
-        const draft = columnDrafts.current.get(columnDraftKey);
+        const key = draftKey(null);
+        const draft = columnDrafts.current.get(key);
         if (draft?.name === column.name)
-          columnDrafts.current.set(columnDraftKey, {
+          columnDrafts.current.set(key, {
             ...draft,
             name: nextColumnName(latest.current.spec),
           });
@@ -1081,7 +1098,7 @@ export default function SqlTableView(props: Props) {
     const contextualKey =
       event.key === "ContextMenu" || (event.shiftKey && event.key === "F10");
     const input = (event.target as HTMLElement).closest(
-      "input,textarea,select,[contenteditable=true]",
+      "input,textarea,select,[role=combobox],[contenteditable=true]",
     );
     if (contextualKey && boardCard && !expanded && !input) return;
     event.stopPropagation();
@@ -1099,7 +1116,7 @@ export default function SqlTableView(props: Props) {
     event.stopPropagation();
     if (
       (event.target as HTMLElement).closest(
-        "input,textarea,[contenteditable=true]",
+        "input,textarea,[role=combobox],[role=listbox],[contenteditable=true]",
       )
     )
       return;
@@ -1189,9 +1206,11 @@ export default function SqlTableView(props: Props) {
       await writeClipboardText(
         visualTableMarkdown(spec, evaluation.data, layout),
       );
-      setRowNotice("Скопировано в Markdown");
+      if (boardCard)
+        setRowNotice((notice) => (notice === copyError ? undefined : notice));
+      else setRowNotice("Скопировано в Markdown");
     } catch {
-      setRowNotice("Не удалось скопировать таблицу");
+      setRowNotice(copyError);
     } finally {
       setCopying(false);
     }
@@ -1243,6 +1262,24 @@ export default function SqlTableView(props: Props) {
   if ((!presentationBackground || editable) && !expanded) {
     menuItems.push({ label: "Развернуть таблицу", icon: ArrowsOut, onSelect: expand });
     if (editable) {
+      if (!presentationBackground) {
+        menuItems.push(
+          { label: "Добавить строку", icon: Plus, disabled: !canAddRow, onSelect: () => addRow() },
+          {
+            label: "Добавить столбец",
+            icon: Plus,
+            disabled: !canAddColumn,
+            children: [
+              ...(["text", "number", "boolean"] as const).map((type) => ({
+                label: columnTypes[type].label,
+                icon: columnTypes[type].icon,
+                onSelect: () => addManualColumn(type),
+              })),
+              { label: "Формула", icon: FunctionIcon, onSelect: () => openColumnEditor(null) },
+            ],
+          },
+        );
+      }
       if (canRestoreFormula)
         menuItems.push({ label: "Вернуть формулу", icon: ArrowCounterClockwise, onSelect: restoreFormula });
       if (canRemoveRow)
@@ -1293,6 +1330,7 @@ export default function SqlTableView(props: Props) {
   }
   const boardCard = useBoardTableMenu(menuItems, columnMenu);
   const inlineControls = !boardCard || expanded;
+  const showInsertControls = inlineControls || !!presentationBackground;
   const hasPages = (evaluation.data?.totalRowCount ?? 0) > 500;
   const draggableHeader = boardCard && !expanded && editable;
   const focusCard = () =>
@@ -1584,41 +1622,38 @@ export default function SqlTableView(props: Props) {
               }));
             }}
           >
-            <select
+            <Select
               autoFocus={boardCard && !expanded}
               aria-label="Столбец фильтра"
               value={filterColumn}
-              onChange={(event) => setFilterColumn(event.target.value)}
-            >
-              {spec.columns.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-            <select
+              onValueChange={setFilterColumn}
+              options={spec.columns.map((column) => ({
+                value: column.id,
+                label: column.name,
+              }))}
+            />
+            <Select
               aria-label="Условие фильтра"
               value={filterOp}
-              onChange={(event) =>
-                setFilterOp(event.target.value as keyof typeof filterOps)
+              onValueChange={(value) =>
+                setFilterOp(value as keyof typeof filterOps)
               }
-            >
-              {Object.entries(filterOps).map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
+              options={Object.entries(filterOps).map(([value, label]) => ({
+                value,
+                label,
+              }))}
+            />
             {booleanFilter ? (
-              <select
+              <Select
                 aria-label="Значение фильтра"
                 value={filterArgument}
-                onChange={(event) => setFilterValue(event.target.value)}
-              >
-                <option value="">Выберите значение</option>
-                <option value="true">Да</option>
-                <option value="false">Нет</option>
-              </select>
+                onValueChange={setFilterValue}
+                options={[
+                  { value: "", label: "Выберите значение" },
+                  { value: "true", label: "Да" },
+                  { value: "false", label: "Нет" },
+                ]}
+              />
             ) : (
               filterNeedsValue && (
                 <input
@@ -1654,9 +1689,9 @@ export default function SqlTableView(props: Props) {
         }
       >
         <SqlTableGridFrame
-          onInsertRow={editable && canAddRow ? addRow : undefined}
+          onInsertRow={showInsertControls && editable && canAddRow ? addRow : undefined}
           onInsertColumn={
-            editable && canAddColumn
+            showInsertControls && editable && canAddColumn
               ? (position, button) => openColumnEditor(null, button, position)
               : undefined
           }
@@ -1690,9 +1725,9 @@ export default function SqlTableView(props: Props) {
             }
           />
         </SqlTableGridFrame>
-        {!expanded && addColumnButton}
+        {showInsertControls && !expanded && addColumnButton}
       </div>
-      {!expanded && addRowButton}
+      {showInsertControls && !expanded && addRowButton}
       {rowNotice && (
         <div className="sql-table-row-notice" role="status">
           <span>{rowNotice}</span>

@@ -512,7 +512,7 @@ export default function TableView({
           ),
         ),
       );
-      setCopyStatus("Скопировано в Markdown");
+      if (!inTableCard) setCopyStatus("Скопировано в Markdown");
     } catch {
       setCopyStatus("Не удалось скопировать таблицу");
     } finally {

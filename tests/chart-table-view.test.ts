@@ -4,6 +4,7 @@ import { act, createElement, useState } from "react";
 import { getGridApi } from "ag-grid-community";
 import { createRoot, type Root } from "react-dom/client";
 import ResultView, { ChartSettings } from "../src/client/board/ResultView";
+import { ChartWarningScope } from "../src/client/board/ChartDataWarning";
 import {
   createTableSpec,
   tableReshapeIds,
@@ -592,8 +593,8 @@ it("edits an original SQL cell from a reshaped table and restores the projection
   await vi.waitFor(() =>
     expect(host.querySelector('.sql-table-grid-frame [aria-label="Редактируемая таблица"]')).not.toBeNull(),
   );
-  expect(command("Добавить строку")).toBeUndefined();
-  expect(host.querySelector('[aria-label="Добавить строку"]')).not.toBeNull();
+  expect(command("Добавить строку")).toBeDefined();
+  expect(host.querySelector('[aria-label="Добавить строку"]')).toBeNull();
   const api = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
   await vi.waitFor(() => expect(api.getDisplayedRowAtIndex(0)).toBeDefined());
   const row = api.getDisplayedRowAtIndex(0)!;
@@ -781,8 +782,8 @@ it.each([undefined, "#ffffff"])("opens an unsaved SQL snapshot in the editable g
   expect(save).toHaveBeenCalledWith(expect.objectContaining({
     edits: [expect.objectContaining({ rowId: result.id + ":0", columnId: "jan", value: "73" })],
   }));
-  expect(commands()).not.toContain("Добавить столбец");
-  expect(host.querySelector('[aria-label="Добавить столбец"]')).not.toBeNull();
+  expect(commands().includes("Добавить столбец")).toBe(!presentationBackground);
+  expect(!!host.querySelector('[aria-label="Добавить столбец"]')).toBe(!!presentationBackground);
   expect(commands()).not.toContain(copy);
   const more = registry.getItems().find((item) => item.label === "Ещё");
   const copyItem = more?.children?.find((item) => item.label === copy);
@@ -1049,6 +1050,32 @@ it("shows an empty filtered pivot without demanding columns that have no values 
   expect(host.querySelector('[role="alert"]')).toBeNull();
 });
 
+it("mounts linked chart settings on first use and retains them on tab switches", async () => {
+  vi.mocked(api).mockResolvedValue(chartTableData(result.columns, rows));
+  await act(async () => root.render(createElement(ChartSettings, {
+    result,
+    spec: { ...chart, analysis: {} },
+    linked: true,
+    onChange: vi.fn(),
+  })));
+  const tab = (name: string) => act(async () => {
+    host.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!.click();
+  });
+  const palette = () => host.querySelector('[aria-label="Палитра"]');
+  const axis = () => host.querySelector('[aria-label="Шкала X"]');
+  expect(axis()).toBeNull();
+  expect(palette()).toBeNull();
+  await tab("Оси");
+  expect(axis()).not.toBeNull();
+  await tab("Оформление");
+  const picker = palette();
+  expect(picker).not.toBeNull();
+  await tab("Данные");
+  await tab("Оформление");
+  expect(palette()).toBe(picker);
+  expect(api).toHaveBeenCalledTimes(1);
+});
+
 it("blocks a hidden metric until it is explicitly restored or replaced, even on a style edit", async () => {
   const layout: TableSpec = {
     ...createTableSpec(result.columns),
@@ -1112,5 +1139,58 @@ it("warns about repeated category values before a user interprets overlapping ba
   expect(host.querySelector(".chart-data-warning")?.textContent).toContain(
     "сгруппируйте строки в SQL",
   );
+  expect(host.querySelector(".chart-data-warning button")).toBeNull();
   expect(pointValues()).toEqual([10, 5]);
+});
+
+it("dismisses a warning on one board card across plot eviction and shows a new warning", async () => {
+  const table = createTableSpec(result.columns);
+  const onClick = vi.fn();
+  const card = (key: string, id: string | null) =>
+    createElement(ChartWarningScope, {
+      key,
+      children: id && createElement(ResultView, { id, view: "chart", chart, table }),
+    });
+  const display = (first: string | null) =>
+    act(async () =>
+      root.render(
+        createElement("section", { onClick }, card("one", first), card("two", result.id)),
+      ),
+    );
+  const warnings = () => host.querySelectorAll(".chart-data-warning");
+  vi.mocked(api).mockResolvedValue({
+    result,
+    rows: [
+      ["A", 10, 0],
+      ["A", 5, 0],
+    ],
+  });
+  await display(result.id);
+  expect(warnings()).toHaveLength(2);
+  const calls = vi.mocked(api).mock.calls.length;
+  const close = warnings()[0].querySelector<HTMLButtonElement>(
+    'button[aria-label="Скрыть предупреждение"]',
+  )!;
+  await act(async () => close.click());
+  expect(onClick).not.toHaveBeenCalled();
+  expect(warnings()).toHaveLength(1);
+  expect(pointValues()).toEqual([10, 5, 10, 5]);
+  expect(api).toHaveBeenCalledTimes(calls);
+
+  await display(null);
+  await display(result.id);
+  expect(warnings()).toHaveLength(1);
+  const next = { ...result, id: crypto.randomUUID() };
+  vi.mocked(getResultRows).mockResolvedValue({ result: next, rows: [], offset: 0, total: 2 });
+  vi.mocked(api).mockResolvedValue({
+    result: next,
+    rows: [
+      ["B", 8, 0],
+      ["B", 9, 0],
+    ],
+  });
+  await display(next.id);
+  expect(warnings()).toHaveLength(2);
+  expect(warnings()[0].textContent).toContain("«B»");
+  expect(warnings()[1].textContent).toContain("«A»");
 });

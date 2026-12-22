@@ -118,7 +118,7 @@ export default function AgentModelSettings({
           title={`${settings?.model ? chosenName : "Модель из профиля"}${effortName ? ` · ${effortName}` : ""}`}
           disabled={unavailable || saving}
         >
-          <span>{chosenName}</span>
+          <span>{settings?.economical ? "Экономно · " : ""}{chosenName}</span>
           <CaretDown size={12} aria-hidden="true" />
         </button>
       </Menu.Trigger>
@@ -131,12 +131,27 @@ export default function AgentModelSettings({
           align="end"
           sideOffset={12}
         >
+          <Menu.CheckboxItem
+            checked={settings?.economical === true}
+            disabled={pending || unavailable}
+            onSelect={(event) => event.preventDefault()}
+            onCheckedChange={(checked) => void change({
+              ...settings, economical: checked ? true : undefined,
+            })}
+          >
+            <span>Экономно</span>
+            <Menu.ItemIndicator><Check size={16} /></Menu.ItemIndicator>
+          </Menu.CheckboxItem>
+          <p className="agent-menu-hint">
+            Один агент без помощников. Модель и уровень рассуждений сохраняются.
+          </p>
+          <Menu.Separator />
           <Menu.Label className="agent-menu-label">Модель</Menu.Label>
           <Menu.RadioGroup
             aria-label="Модель"
             value={settings?.model || ""}
             onValueChange={(value) =>
-              void change(value ? { model: value } : {})
+              void change({ ...(settings?.economical && { economical: true }), ...(value && { model: value }) })
             }
           >
             <Menu.RadioItem
@@ -208,6 +223,7 @@ export default function AgentModelSettings({
                 value={settings?.reasoningEffort || ""}
                 onValueChange={(value) =>
                   void change({
+                    ...(settings?.economical && { economical: true }),
                     ...(settings?.model ? { model: settings.model } : {}),
                     ...(value ? { reasoningEffort: value } : {}),
                   })

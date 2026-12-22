@@ -36,10 +36,12 @@ function sequenceChanged(
   }
 }
 
-export default function AgentChatView(props: ComposerProps) {
+export default function AgentChatView(props: ComposerProps & { suspended?: boolean }) {
   const { state, onDraftChange, onSettings } = props;
   const log = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
+  const scrollTop = useRef(0);
+  const restore = useRef(false);
   const messages = state.conversation?.messages ?? emptyMessages;
   const activeChat = state.active?.chatId;
   const previous = useRef<{
@@ -50,11 +52,31 @@ export default function AgentChatView(props: ComposerProps) {
   const [below, setBelow] = useState(false);
   useLayoutEffect(() => {
     const element = log.current;
-    if (!element) return;
+    if (props.suspended) {
+      restore.current = true;
+      return;
+    }
+    if (!element || !restore.current) return;
+    restore.current = false;
+    // The portal's parent unhides it just after this layout effect.
+    const frame = requestAnimationFrame(() => {
+      element.scrollTop = pinned.current ? element.scrollHeight : scrollTop.current;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [props.suspended]);
+  useLayoutEffect(() => {
+    const element = log.current;
+    if (!element) {
+      if (previous.current.selected !== state.selected) pinned.current = true;
+      previous.current = { selected: state.selected, messages: emptyMessages };
+      return;
+    }
     const before = previous.current;
     previous.current = { selected: state.selected, activeChat, messages };
     const changedChat = before.selected !== state.selected;
     if (changedChat) pinned.current = true;
+    if (!changedChat && before.messages.length && messages.length > before.messages.length &&
+        messages.at(-1) === before.messages.at(-1) && messages[0] !== before.messages[0]) return;
     if (changedChat || sequenceChanged(before.messages, messages, isText, sameText)) {
       if (pinned.current) {
         element.scrollTop = element.scrollHeight;
@@ -69,7 +91,7 @@ export default function AgentChatView(props: ComposerProps) {
     ) {
       element.scrollTop = element.scrollHeight;
     }
-  }, [messages, state.selected, activeChat]);
+  }, [messages, state.selected, activeChat, props.suspended]);
   useEffect(() => {
     const element = log.current;
     if (!element || typeof ResizeObserver === "undefined") return;
@@ -78,13 +100,13 @@ export default function AgentChatView(props: ComposerProps) {
     });
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [props.suspended]);
   const pending = Boolean(state.selected && !state.conversation);
   const empty = !pending && !state.conversation?.messages.length;
   const ready = state.profiles.some(profile => profile.id === props.selectedProfile && profile.trusted);
   return (
     <>
-      <div className="agent-transcript">
+      {!props.suspended && <div className="agent-transcript">
         <div
           ref={log}
           className="agent-log"
@@ -93,7 +115,8 @@ export default function AgentChatView(props: ComposerProps) {
           aria-live="polite"
           aria-relevant="additions text"
           onScroll={() => {
-            if (!log.current) return;
+            if (!log.current || log.current.closest("[hidden]")) return;
+            scrollTop.current = log.current.scrollTop;
             pinned.current =
               log.current.scrollHeight -
                 log.current.scrollTop -
@@ -102,6 +125,16 @@ export default function AgentChatView(props: ComposerProps) {
             if (pinned.current) setBelow(false);
           }}
         >
+          {state.conversation?.earlierThan !== undefined && (
+            <button type="button" className="text-button" disabled={state.loadingEarlier}
+              onClick={() => {
+                pinned.current = false;
+                setBelow(false);
+                void state.loadEarlier();
+              }}>
+              {state.loadingEarlier ? "Загружаем историю…" : "Показать предыдущие сообщения"}
+            </button>
+          )}
           {pending && !state.connectionError && (
             <div className="agent-empty" role="status">
               <Spinner /> Загружаем сообщения…
@@ -160,7 +193,7 @@ export default function AgentChatView(props: ComposerProps) {
             <ArrowDown size={17} />
           </button>
         )}
-      </div>
+      </div>}
       <AgentComposer {...props} />
     </>
   );

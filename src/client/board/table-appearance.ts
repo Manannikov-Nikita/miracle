@@ -5,7 +5,7 @@ import {
   type TableSpec,
 } from "../../shared/tableTypes";
 import { boardTableGridDimensions } from "./table-content-size";
-import { fontFamilies } from "./text-fonts";
+import { fontStack } from "./text-fonts";
 import { presentationColors } from "./presentation-colors";
 
 /** Automatic ink follows each authored fill, even on a board of the opposite theme. */
@@ -68,14 +68,14 @@ export function tableAppearanceProps(
       "--table-header-color": ink.header,
       "--table-header-font-family":
         appearance.headerFontFamily &&
-        fontFamilies[appearance.headerFontFamily],
+        fontStack(appearance.headerFontFamily),
       "--table-header-font-size":
         appearance.headerFontSize && `${appearance.headerFontSize}px`,
       "--table-row-background": appearance.rowBackground,
       "--table-row-color": ink.row,
       "--table-alternate-color": ink.alternate,
       "--table-row-font-family":
-        appearance.rowFontFamily && fontFamilies[appearance.rowFontFamily],
+        appearance.rowFontFamily && fontStack(appearance.rowFontFamily),
       "--table-row-font-size":
         appearance.rowFontSize && `${appearance.rowFontSize}px`,
       "--table-row-align": appearance.rowAlign,

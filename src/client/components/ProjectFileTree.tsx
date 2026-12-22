@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type DragEvent,
@@ -58,7 +59,8 @@ import { LOCAL_DUCKDB_ID, localTableSql } from "../../shared/local-duckdb";
 import type { QuerySource } from "../../shared/types";
 import { ErrorBox, IconButton } from "./UI";
 import { useAgentWorkLocks } from "../agents/useAgentWork";
-import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
+import type { AgentEntityWork } from "../../shared/agent-work";
+import { AgentEmblem, AgentFileLock, workStyle, workTitle } from "../agents/AgentWorkIndicator";
 import { projectDocumentFileKind } from "../../shared/project-files";
 import { fileOpenEvents } from "../file-open-events";
 import { startCatalogDrag } from "../catalog-drag";
@@ -86,6 +88,46 @@ const documentIcons = {
   presentation: PresentationChart,
   notebook: Notebook,
 };
+
+// Keep collapsed folders useful without searching every lock for every row.
+function indexWork(locks: AgentEntityWork[]) {
+  const files = new Map<string, AgentEntityWork>();
+  const documents = new Map<string, AgentEntityWork>();
+  const folders = new Map<string, Map<string, AgentEntityWork>>();
+  for (const work of locks) {
+    const target = work.target;
+    if (target.kind === "file") {
+      files.set(target.id, work);
+      for (const directory of ancestors(parentPath(target.id))) {
+        let owners = folders.get(directory);
+        if (!owners) {
+          owners = new Map();
+          folders.set(directory, owners);
+        }
+        owners.set(work.chatId, work);
+      }
+    } else if (target.kind === "board" || target.kind === "query") {
+      documents.set(target.kind + "/" + target.id, work);
+    }
+  }
+  const file = (path: string, document?: ProjectDocumentRef) => {
+    const kind = document?.kind === "presentation" ? "board" : document?.kind;
+    return files.get(path) ?? (document && documents.get(kind + "/" + document.id));
+  };
+  return { file, folders };
+}
+
+function FolderOwners({ owners }: { owners?: Map<string, AgentEntityWork> }) {
+  if (!owners?.size) return null;
+  const active = [...owners.values()];
+  const label = "Редактирование · " + active.map(w => w.chatTitle || "Агент").join(", ");
+  return (
+    <span className="agent-folder-owners" role="status" title={label} aria-label={label}>
+      {active.slice(0, 3).map(w => <AgentEmblem key={w.chatId} chatId={w.chatId} size={13} />)}
+      {owners.size > 3 && <span>+{owners.size - 3}</span>}
+    </span>
+  );
+}
 const folderLabels: Record<ProjectFolderKind, string> = {
   query: "Сохранённые SQL",
   board: "Доски",
@@ -186,6 +228,7 @@ export default function ProjectFileTree({
   const sorting = useProjectSort();
   const showModified = useModifiedTime();
   const workLocks = useAgentWorkLocks();
+  const fileWork = useMemo(() => indexWork(workLocks), [workLocks]);
   const treeRef = useRef<HTMLDivElement>(null);
   const menuTrigger = useRef<HTMLElement | null>(null);
   const skipMenuFocus = useRef(false);
@@ -208,15 +251,14 @@ export default function ProjectFileTree({
   const [renameName, setRenameName] = useState("");
   const [renameError, setRenameError] = useState("");
   const renameInput = useRef<HTMLInputElement>(null);
-  const locked = (path: string) => {
-    const ref = workLocks.length ? documentAt(path) : undefined;
-    return workLocks.some(
-      ({ target }) =>
-        (target.kind === "file" && within(target.id, path)) ||
-        (!!ref &&
-          target.id === ref.id &&
-          target.kind === (ref.kind === "presentation" ? "board" : ref.kind)),
-    );
+  const lockAt = (path: string) => fileWork.folders.get(path)?.values().next().value ??
+    fileWork.file(path, workLocks.length ? documentAt(path) : undefined);
+  const locked = (path: string) => !!lockAt(path);
+  const firstLock = (entries: ProjectTreeEntry[]) => {
+    for (const { path } of entries) {
+      const owner = lockAt(path);
+      if (owner) return owner;
+    }
   };
   function selectedRow() {
     return treeRef.current?.querySelector<HTMLElement>(
@@ -854,7 +896,7 @@ export default function ProjectFileTree({
   }
 
   async function submitRename() {
-    if (!renaming || movingRef.current) return;
+    if (!renaming || movingRef.current || locked(renaming.path)) return;
     if (
       !renameName.trim() ||
       renameName === "." ||
@@ -888,6 +930,7 @@ export default function ProjectFileTree({
 
   function renameRow(entry: ProjectTreeEntry, level: number, fullPath = false) {
     const folder = entry.kind === "directory";
+    const work = lockAt(entry.path);
     const Icon = folder ? Folder : /\.sql$/i.test(entry.name) ? Code : FileText;
     return (
       <form
@@ -927,8 +970,9 @@ export default function ProjectFileTree({
             autoCapitalize="off"
             spellCheck={false}
             disabled={!!moving}
+            readOnly={!!work}
             aria-invalid={!!renameError}
-            aria-describedby={renameError ? "project-rename-error" : undefined}
+            aria-describedby={work || renameError ? "project-rename-error" : undefined}
             onChange={(event) => {
               setRenameName(event.target.value);
               setRenameError("");
@@ -948,7 +992,7 @@ export default function ProjectFileTree({
           <IconButton
             label="Применить имя"
             onClick={() => void submitRename()}
-            disabled={!!moving}
+            disabled={!!moving || !!work}
           >
             {moving ? <span aria-hidden="true">…</span> : <Check size={13} />}
           </IconButton>
@@ -960,7 +1004,9 @@ export default function ProjectFileTree({
             <X size={13} />
           </IconButton>
         </div>
-        {renameError && (
+        {work ? (
+          <p id="project-rename-error" role="status">{workTitle(work)}</p>
+        ) : renameError && (
           <p
             id="project-rename-error"
             className="project-create-error"
@@ -1733,14 +1779,7 @@ export default function ProjectFileTree({
                 : /\.parquet$/i.test(name)
                   ? Database
                   : FileText;
-    const work = workLocks.find(
-      (work) =>
-        (work.target.kind === "file" && work.target.id === path) ||
-        (document &&
-          work.target.kind ===
-            (document.kind === "presentation" ? "board" : document.kind) &&
-          work.target.id === document.id),
-    );
+    const work = fileWork.file(path, document);
     return (
       <div key={path} role="none" className="project-entry">
         <button
@@ -1754,15 +1793,17 @@ export default function ProjectFileTree({
           aria-busy={opening === path}
           disabled={moving === path}
           draggable={
-            !moving && !creating && !renaming && !isDedicatedJupyterFolder(path)
+            !moving && !creating && !renaming && !fileWork.folders.has(path) && !isDedicatedJupyterFolder(path)
           }
           onDragStart={(event) => {
-            if (movingRef.current || creatingRef.current || renaming) {
+            const entries = selectionFor(entry);
+            if (movingRef.current || creatingRef.current || renaming ||
+                ((folder || entries.length > 1) && entries.some(item => locked(item.path)))) {
               event.preventDefault();
               return;
             }
             if (onMoveFile && !work) {
-              dragEntries.current = topLevelEntries(selectionFor(entry));
+              dragEntries.current = topLevelEntries(entries);
               draggedFileRef.current = path;
               setDraggedFile(path);
               event.dataTransfer.setData(
@@ -1780,9 +1821,9 @@ export default function ProjectFileTree({
             });
           }}
           onDragEnd={clearDrag}
-          title={path}
+          title={work ? path + "\n" + workTitle(work) : path}
           className={`project-file-row ${selected === path || multiple.has(path) ? "selected" : ""}${work ? " agent-work-active" : ""}${dropPath === path ? " project-drop-active" : ""}`}
-          style={{ paddingLeft: 12 + (level - 1) * 14 + (fullPath ? 0 : 18) }}
+          style={{ ...workStyle(work), paddingLeft: 12 + (level - 1) * 14 + (fullPath ? 0 : 18) }}
           onContextMenu={(event) => contextTarget(entry, event.currentTarget)}
           {...(folder
             ? { onClick: () => revealLocal(path, true) }
@@ -1828,7 +1869,7 @@ export default function ProjectFileTree({
             within(path, notebookFolder) && (
               <span className="project-file-origin">Проект</span>
             )}
-          <AgentWorkIndicator compact work={work} />
+          {folder ? <FolderOwners owners={fileWork.folders.get(path)} /> : <AgentFileLock work={work} />}
           {showModified && !fullPath && <ModifiedTime value={entry.updatedAt} />}
           {opening === path && (
             <span className="project-file-loading" aria-hidden="true">
@@ -1927,7 +1968,7 @@ export default function ProjectFileTree({
                     if (
                       !onMoveFile ||
                       isDedicatedJupyterFolder(entry.path) ||
-                      locked(entry.path) ||
+                      selectionFor(entry).some(item => locked(item.path)) ||
                       movingRef.current ||
                       creatingRef.current ||
                       renaming
@@ -1984,6 +2025,7 @@ export default function ProjectFileTree({
                     <Folder size={15} aria-hidden="true" />
                   )}
                   <span className="project-file-name">{entry.name}</span>
+                  {!expanded.has(entry.path) && <FolderOwners owners={fileWork.folders.get(entry.path)} />}
                   {connectedNotebookBranch && (
                     <span className="project-file-origin">Проект</span>
                   )}
@@ -2168,7 +2210,7 @@ export default function ProjectFileTree({
         count={menuEntries.length}
         search={!!search}
         busy={busy}
-        locked={menuEntries.some((item) => locked(item.path))}
+        work={firstLock(menuEntries)}
         canCreate={!isJupyterOnlyDirectory(menuEntry?.path ?? "")}
         canMove={!!onMoveFile && movable}
         canCopy={
@@ -2321,6 +2363,7 @@ export default function ProjectFileTree({
         <ProjectFileActionDialog
           key={`${operation.action}:${operation.entry.path}`}
           operation={operation}
+          lockMessage={workTitle(firstLock(operation.entries ?? [operation.entry]))}
           excludedDirectory={
             remoteConnected && !sharedNotebookFolder
               ? notebookFolder

@@ -1,4 +1,6 @@
 import { useSqlDocuments } from "./useSqlDocuments";
+import { SQL_IDLE_MS } from "./sql-model-retention";
+import { useMemoryPressure } from "../memory-pressure";
 import type {
   SqlExplorerEditor,
   SqlWorkspaceProps as Props,
@@ -55,7 +57,7 @@ import { describeError } from "../error-message";
 import type { EditorDocument } from "../../shared/agents";
 import { isFileBackedQuery, type EditorTab } from "../agents/editor-sync";
 import { loadEditorDocuments } from "../agents/useEditorSync";
-import { AgentWorkIndicator } from "../agents/AgentWorkIndicator";
+import { AgentWorkIndicator, workStyle } from "../agents/AgentWorkIndicator";
 import { useDateAlias } from "../date-alias-preference";
 import {
   AUTO_SQL_RULER_COLUMN,
@@ -262,6 +264,7 @@ function SqlColumn({
   const {
     editorOverlays,
     modelPath,
+    modelRetention,
     markdownSnapshots,
     files,
     readOnlyFiles,
@@ -359,12 +362,40 @@ function SqlColumn({
     return () => observer.disconnect();
   }, [visibleId, Boolean(p.columns?.tabHosts)]);
   const [saving, setSaving] = useState(false);
+  const [suspended, setSuspended] = useState(!visible);
+  const pressure = useMemoryPressure();
+  const canSuspend = !visible && !saving && !activeWork &&
+    !fileSaving.has(visibleId) &&
+    (activeFile
+      ? !activeFile.deleted && activeFile.savedContent === (activeTextFile?.content ?? active.sql)
+      : !active.id || !documentSync.sync.dirty(active));
+  useEffect(() => {
+    if (visible) {
+      setSuspended(false);
+      return;
+    }
+    if (!canSuspend || suspended) return;
+    const timer = setTimeout(() => setSuspended(true), pressure ? 0 : SQL_IDLE_MS);
+    return () => clearTimeout(timer);
+  }, [visible, canSuspend, suspended, visibleId, pressure]);
+  const renderEditor = visible || !suspended;
+  const sqlPath = !activeTextFile && active.id ? modelPath(active.id) : undefined;
+  useEffect(() => {
+    if (!sqlPath) return;
+    if (!renderEditor) {
+      // The widget has already waited out the grace period.
+      modelRetention.idle(sqlPath, true);
+      return;
+    }
+    modelRetention.cancel(sqlPath);
+    return () => modelRetention.idle(sqlPath);
+  }, [modelRetention, renderEditor, sqlPath]);
   const [saveOpen, setSaveOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
   const [exportRequest, setExportRequest] = useState<{
     source: QuerySource;
     name: string;
-    fromResult?: boolean;
+    snapshot?: { id: string; rowCount: number };
   }>();
   const exportOpener = useRef<HTMLElement | null>(null);
   const [findDocumentId, setFindDocumentId] = useState<string | null>(null);
@@ -584,16 +615,19 @@ function SqlColumn({
   const validationOptions = useRef(getValidationOptions);
   validationOptions.current = getValidationOptions;
   useEffect(() => {
+    if (!visible) return;
     sqlDiagnostics.current?.refresh();
-    if (connection)
-      return p.metadata.subscribe(connection.id, () => {
-        sqlDiagnostics.current?.metadataChanged();
-      });
   }, [
-    active.id, active.database, active.catalog, active.schema, connection?.id,
+    visible, active.id, active.database, active.catalog, active.schema, connection?.id,
     connection?.engine, connection?.database, connection?.catalog, connection?.schema,
     p.metadata,
   ]);
+  useEffect(() => {
+    if (visible && connection)
+      return p.metadata.subscribe(connection.id, () => {
+        sqlDiagnostics.current?.metadataChanged();
+      });
+  }, [visible, connection?.id, p.metadata]);
 
   contexts.current[column] = () => {
     if (!visible || !active.id || activeFile) return {};
@@ -658,7 +692,7 @@ function SqlColumn({
     revealSqlSearch.current();
   }, [searchReveal, linkReveal, visibleId, active.sql, active.externalSqlRevision]);
   useEffect(() => {
-    if (connection?.id)
+    if (visible && connection?.id)
       p.metadata.activate(connection.id, {
         database: active.database ?? connection.database,
         engine: connection.engine,
@@ -666,6 +700,7 @@ function SqlColumn({
         schema: active.schema ?? connection.schema,
       });
   }, [
+    visible,
     connection,
     active.database,
     active.catalog,
@@ -674,8 +709,31 @@ function SqlColumn({
     completionMetadata,
   ]);
   useEffect(() => {
+    // Opening a saved query should provide the same diagnostics as typing a
+    // completion, without enumerating every table in the remote catalog.
+    if (!p.metadata.onDemand || !visible || !connection?.id ||
+        !active.sql.trim() || active.sql.length > 200_000) return;
+    const warm = () => {
+      if (document.visibilityState === "hidden") {
+        document.addEventListener("visibilitychange", warm, { once: true });
+        return;
+      }
+      void completionMetadata.tables(connection.id, active.sql, {
+        engine: connection.engine,
+        catalog: active.catalog ?? connection.catalog,
+        database: active.database ?? connection.database,
+        schema: active.schema ?? connection.schema,
+      }, active.sql + " ").catch(() => {});
+    };
+    const timer = setTimeout(warm, 450);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", warm);
+    };
+  }, [p.metadata, visible, connection, active.sql, active.database, active.catalog, active.schema, completionMetadata]);
+  useEffect(() => {
     validationCatalog.current = undefined;
-    if (!connection?.id) return;
+    if (!visible || !connection?.id) return;
     let active = true;
     void completionMetadata
       .functionCatalog(connection.id)
@@ -689,10 +747,10 @@ function SqlColumn({
     return () => {
       active = false;
     };
-  }, [connection?.id, completionMetadata]);
+  }, [visible, connection?.id, completionMetadata]);
   useEffect(() => {
     const monaco = loadedMonaco();
-    if (!mountedSqlEditor || !monaco) return;
+    if (!visible || !mountedSqlEditor || !monaco) return;
     const provider = monaco.languages.registerCompletionItemProvider(
       ["sql", clickhouseSqlLanguageId],
       {
@@ -804,6 +862,7 @@ function SqlColumn({
     );
     return () => provider.dispose();
   }, [
+    visible,
     mountedSqlEditor,
     connection,
     p.activeConnectionId,
@@ -857,8 +916,10 @@ function SqlColumn({
     const subscription = mountedSqlEditor.onDidChangeModel?.(applyIndent);
     return () => subscription?.dispose();
   }, [mountedSqlEditor, formatPreferences.indent, formatPreferences.tabSize]);
-  const dateAlias = resolveSqlDateAlias(executionSql, connection?.engine, preferredAlias, active.dateRange?.alias);
-  const dateMode = hasDatePlaceholder(executionSql, connection?.engine, dateAlias);
+  const dateMode = useMemo(() => {
+    const alias = resolveSqlDateAlias(executionSql, connection?.engine, preferredAlias, active.dateRange?.alias);
+    return hasDatePlaceholder(executionSql, connection?.engine, alias);
+  }, [executionSql, connection?.engine, preferredAlias, active.dateRange?.alias]);
 
   async function startRun(tabId: string, source: QuerySource) {
     if ((await shared.startRun(tabId, source)) && !resultExpanded) {
@@ -913,12 +974,12 @@ function SqlColumn({
     setExportRequest({ source: query.source, name: query.tab.name });
   }
   function openResultExport(opener: HTMLElement) {
-    if (exportRequest || !result || result.source.dateRange) return;
+    if (exportRequest || !result || (activeRun?.batch && unfinished)) return;
     exportOpener.current = opener;
     setExportRequest({
       source: result.source,
       name: active.name,
-      fromResult: true,
+      snapshot: { id: result.id, rowCount: result.rowCount },
     });
   }
   async function run() {
@@ -1032,7 +1093,11 @@ function SqlColumn({
     editorRef.current = editor;
     setMountedSqlEditor(editor);
     editor.onDidDispose(() => {
-      if (editorRef.current === editor) editorRef.current = null;
+      if (editorRef.current === editor) {
+        editorRef.current = null;
+        sqlDiagnostics.current?.dispose();
+        sqlDiagnostics.current = null;
+      }
       setMountedSqlEditor((current) => (current === editor ? null : current));
     });
     const updateModelLanguage = () => {
@@ -1073,8 +1138,19 @@ function SqlColumn({
       format.dispose();
       save.dispose();
     });
+    // Monaco can report position and selection together or individually.
+    // Check both, but parse a long statement just once per event turn.
+    let pendingStatement = false;
+    const refreshStatement = () => {
+      if (pendingStatement) return;
+      pendingStatement = true;
+      queueMicrotask(() => {
+        pendingStatement = false;
+        if (editorRef.current === editor) updateExecutableSql();
+      });
+    };
     editor.onDidChangeCursorPosition((e) => {
-      updateExecutableSql();
+      refreshStatement();
       setCursor(e.position);
       patch(activeRef.current.id, {
         cursor: {
@@ -1083,7 +1159,7 @@ function SqlColumn({
         },
       });
     });
-    editor.onDidChangeCursorSelection(updateExecutableSql);
+    editor.onDidChangeCursorSelection(refreshStatement);
     editor.onDidChangeModel(() => {
       updateModelLanguage();
       updateExecutableSql();
@@ -1093,8 +1169,8 @@ function SqlColumn({
     editor.onDidScrollChange((e) => {
       patch(activeRef.current.id, { scrollTop: e.scrollTop });
     });
-    const t = activeRef.current;
-    if (t.cursor) editor.setPosition(t.cursor);
+    const t = documentSync.sync.tabs.find(tab => tab.id === activeRef.current.id) ?? activeRef.current;
+    if (t.cursor && editor.getSelection()?.isEmpty?.() !== false) editor.setPosition(t.cursor);
     if (t.scrollTop) editor.setScrollTop(t.scrollTop);
     revealSqlSearch.current();
   };
@@ -1190,11 +1266,13 @@ function SqlColumn({
       {sqlTabs.filter(showHeader).map((t) => {
         const file = files.find((file) => file.id === t.id);
         const name = file?.name ?? t.name;
+        const work = workForId(t.id);
         return (
           <div
             key={t.id}
             ref={t.id === selectedTabId ? activeTabRef : undefined}
-            className={`query-tab ${t.id === selectedTabId ? "active" : ""}${workForId(t.id) ? " agent-work-active" : ""}`}
+            className={`query-tab ${t.id === selectedTabId ? "active" : ""}${work ? " agent-work-active" : ""}`}
+            style={workStyle(work)}
           >
             <button
               role="tab"
@@ -1206,7 +1284,7 @@ function SqlColumn({
             >
               <Code size={13} />
               <span>{file?.deleted ? `${name} (черновик)` : name}</span>
-              <AgentWorkIndicator work={workForId(t.id)} compact />
+              <AgentWorkIndicator work={work} compact />
               {runs[t.id]?.status === "running" && <Spinner />}
               {(file ? file.savedContent !== t.sql : isFileBackedQuery(t) ? documentSync.sync.dirty(t) : !t.queryId) && (
                 <i className="unsaved-dot" title={file || isFileBackedQuery(t) ? "Есть несохранённые изменения" : "Личный черновик"} />
@@ -1220,7 +1298,7 @@ function SqlColumn({
                   runs[t.id]?.status || "",
                 ) ||
                 fileSaving.has(t.id) ||
-                Boolean(workForId(t.id))
+                Boolean(work)
               }
               onClick={() => {
                 if (file) closeProjectFile(file);
@@ -1232,37 +1310,41 @@ function SqlColumn({
           </div>
         );
       })}
-      {textFiles.filter(showHeader).map((file) => (
-        <div
-          className={`query-tab ${file.id === selectedTabId ? "active" : ""}${workForId(file.id) ? " agent-work-active" : ""}`}
-          key={file.id}
-          ref={file.id === selectedTabId ? activeTabRef : undefined}
-        >
-          <button
-            role="tab"
-            title={file.path}
-            draggable={Boolean(p.columns)}
-            onDragStart={(event) => dragTab(event, file.id)}
-            aria-selected={file.id === selectedTabId}
-            onClick={() => activateTab(file.id)}
+      {textFiles.filter(showHeader).map((file) => {
+        const work = workForId(file.id);
+        return (
+          <div
+            className={`query-tab ${file.id === selectedTabId ? "active" : ""}${work ? " agent-work-active" : ""}`}
+            style={workStyle(work)}
+            key={file.id}
+            ref={file.id === selectedTabId ? activeTabRef : undefined}
           >
-            <Code size={13} />
-            <span>{file.deleted ? `${file.name} (черновик)` : file.name}</span>
-            <AgentWorkIndicator work={workForId(file.id)} compact />
-            {file.content !== file.savedContent && (
-              <i className="unsaved-dot" title="Есть несохранённые изменения" />
-            )}
-          </button>
-          <IconButton
-            data-close-tab
-            label={`Закрыть вкладку ${file.name}`}
-            disabled={fileSaving.has(file.id) || Boolean(workForId(file.id))}
-            onClick={() => closeProjectFile(file)}
-          >
-            <X size={12} />
-          </IconButton>
-        </div>
-      ))}
+            <button
+              role="tab"
+              title={file.path}
+              draggable={Boolean(p.columns)}
+              onDragStart={(event) => dragTab(event, file.id)}
+              aria-selected={file.id === selectedTabId}
+              onClick={() => activateTab(file.id)}
+            >
+              <Code size={13} />
+              <span>{file.deleted ? `${file.name} (черновик)` : file.name}</span>
+              <AgentWorkIndicator work={work} compact />
+              {file.content !== file.savedContent && (
+                <i className="unsaved-dot" title="Есть несохранённые изменения" />
+              )}
+            </button>
+            <IconButton
+              data-close-tab
+              label={`Закрыть вкладку ${file.name}`}
+              disabled={fileSaving.has(file.id) || Boolean(work)}
+              onClick={() => closeProjectFile(file)}
+            >
+              <X size={12} />
+            </IconButton>
+          </div>
+        );
+      })}
     </>
   );
   return (
@@ -1410,7 +1492,7 @@ function SqlColumn({
         />
       )}
       {activeTextFile ? (
-        <ProjectTextEditor
+        renderEditor && <ProjectTextEditor
           workspaceId={p.workspaceId}
           modelPath={modelPath(activeTextFile.id)}
           file={activeTextFile}
@@ -1665,8 +1747,9 @@ function SqlColumn({
             >
               <div
                 className={`editor-area${activeWork ? " agent-work-active" : ""}`}
+                style={workStyle(activeWork)}
               >
-                {editorOverlays && (
+                {renderEditor && editorOverlays && (
                   <Editor
                     path={modelPath(active.id)}
                     defaultValue={active.sql}
@@ -1712,7 +1795,7 @@ function SqlColumn({
                   />
                 )}
                 <SqlRelationColors
-                  editor={mountedSqlEditor}
+                  editor={visible ? mountedSqlEditor : null}
                   engine={connection?.engine}
                 />
                 <div className="editor-status">
@@ -1774,20 +1857,14 @@ function SqlColumn({
                                     ? "Прерван"
                                     : "Ошибка"}
                         </span>
-                        {!activeRun.batch && <QueryDuration run={activeRun} />}
+                        {visible && !activeRun.batch && <QueryDuration run={activeRun} />}
                       </span>
                     )}
                     <span className="result-table-actions-slot" ref={setResultActionsTarget} />
                     {result && (
                       <IconButton
-                        label={
-                          result.source.dateRange
-                            ? "Экспорт Parquet доступен для запросов без диапазона дат"
-                            : "Повторить запрос и сохранить результат в Parquet"
-                        }
-                        disabled={Boolean(
-                          exportRequest || result.source.dateRange,
-                        )}
+                        label="Сохранить снимок результата в Parquet"
+                        disabled={Boolean(exportRequest || (activeRun?.batch && unfinished))}
                         onClick={(event) =>
                           openResultExport(event.currentTarget)
                         }
@@ -1834,7 +1911,7 @@ function SqlColumn({
                     </IconButton>
                   </div>
                 </div>
-                {activeRun?.batch && (
+                {visible && activeRun?.batch && (
                   <DateBatchProgress
                     run={activeRun}
                     onResume={() => void actOnRun("resume")}
@@ -1880,6 +1957,7 @@ function SqlColumn({
                   <ResultTable
                     key={result.id}
                     result={result}
+                    visible={visible && resultExpanded}
                     actionsTarget={resultActionsTarget}
                     onNotify={p.onNotify}
                   />

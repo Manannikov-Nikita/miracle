@@ -1040,7 +1040,10 @@ it("refuses a stale notebook save before sending PUT and preserves cell metadata
       "api/contents/analysis.ipynb",
       "PUT",
       { type: "notebook", format: "json", content },
+      undefined,
+      expect.any(String),
     );
+    expect(JSON.parse(remote.mock.calls.at(-1)![4]!)).toEqual({ type: "notebook", format: "json", content });
   } finally {
     await app.close();
   }

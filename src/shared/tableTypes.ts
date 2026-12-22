@@ -116,6 +116,9 @@ export interface TableViewColumn extends Column {
   options: TableColumnOptions;
 }
 export interface TableViewData {
+  /** Chart responses keep the source schema, but rows carry only these columns. */
+  indexes?: number[];
+  groupCounts?: number[];
   columns: TableViewColumn[];
   rows: Cell[][];
   sourceRowCount: number;

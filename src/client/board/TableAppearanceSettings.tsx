@@ -13,13 +13,13 @@ import ColorPicker from "../colors/ColorPicker";
 import { Select } from "../components/Select";
 import InspectorSection from "./InspectorSection";
 import { NumberField, SurfacePaddingField } from "./ShapeSettings";
-import { textFontOptions } from "./text-fonts";
+import { fontLabel } from "./text-fonts";
+import FontSelect from "../components/FontSelect";
 import {
   presentationTableStyle,
   slideTableDefaults,
 } from "./presentation-table-style";
 
-const fonts = [{ value: "", label: "Авто" }, ...textFontOptions];
 const alignments = [
   { value: undefined, label: "Авто", icon: null },
   { value: "left", label: "По левому краю", icon: TextAlignLeft },
@@ -227,26 +227,20 @@ export default function TableAppearanceSettings({
     const sizeKey = `${part}FontSize` as const;
     const alignKey = `${part}Align` as const;
     const family = appearance?.[familyKey] ?? "";
-    const font = fonts.find(({ value }) => value === family);
     const size = appearance?.[sizeKey] ?? defaults[sizeKey];
     return (
       <InspectorSection
         name={name}
-        value={`${font?.label ?? "Авто"} · ${size} px`}
+        value={`${family ? fontLabel(family) : "Авто"} · ${size} px`}
       >
         <div className="table-appearance-font">
           <span>Шрифт</span>
-          <Select
+          <FontSelect
+            auto
             aria-label={`Шрифт ${scope}`}
             value={family}
-            options={fonts}
             disabled={disabled}
-            onValueChange={(next) =>
-              set(
-                familyKey,
-                textFontOptions.find(({ value }) => value === next)?.value,
-              )
-            }
+            onValueChange={(next) => set(familyKey, next)}
           />
           <NumberField
             label={`Размер текста ${scope}`}

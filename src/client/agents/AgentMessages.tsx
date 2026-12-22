@@ -1,3 +1,4 @@
+import AgentWidget from "./AgentWidget";
 import { memo, useId, useState, type ReactNode } from "react";
 import Markdown, { defaultUrlTransform, type Components } from "react-markdown";
 import { markdownRemarkPlugins, markdownRehypePlugins } from "../markdown-math";
@@ -10,6 +11,7 @@ import {
 } from "../../shared/agent-object-link";
 import type { AgentChatState } from "./useAgentChat";
 import AgentActivity from "./AgentActivity";
+import { AgentRunUsage } from "./AgentRunUsage";
 import { transcriptTurns } from "./agent-transcript";
 import { AgentContextChips } from "./AgentFileMentions";
 import AgentMessageImages from "./AgentMessageImages";
@@ -406,7 +408,9 @@ export default function AgentMessages({ state }: { state: AgentChatState }) {
                       <AgentMessageImages images={message.details?.images} />
                     </>
                   )}
-                  <MessageContent content={message.content} />
+                  {message.role === "assistant" && message.details?.widget ? (
+                    <AgentWidget key={message.id} widget={message.details.widget} />
+                  ) : <MessageContent content={message.content} />}
                 </article>
               );
             })}
@@ -414,6 +418,7 @@ export default function AgentMessages({ state }: { state: AgentChatState }) {
             {hasActivity && (
               <AgentActivity messages={group.messages} turn={group.turn} />
             )}
+            {group.turn?.usage && <AgentRunUsage usage={group.turn.usage} />}
           </section>
         );
       })}

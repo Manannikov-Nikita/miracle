@@ -177,6 +177,8 @@ it("marks a claimed slide without moving selection or painting the slide content
   expect(thumbnail("Итоги").getAttribute("aria-current")).toBe("true");
   expect(thumbnail("Итоги").matches(".agent-work-active")).toBe(false);
   expect(thumbnail("План").matches(".agent-work-active")).toBe(true);
+  expect(thumbnail("План").querySelector(".agent-emblem")).not.toBeNull();
+  expect(thumbnail("Итоги").querySelector(".agent-emblem")).toBeNull();
   expect(
     host.querySelector(".presentation-thumbnail-frame .agent-work-active"),
   ).toBeNull();

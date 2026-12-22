@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { dateJournal, ensureDateJournal, hydrateDateRun } from "./date-batch-progress.js";
 import type { Database } from "./db.js";
 import {
   executeEngine,
@@ -54,10 +55,12 @@ export function prepareDateBatch(
 
 /** Recovery never replays SQL. Previously committed dates remain available. */
 export function interruptQueryRuns(db: Database) {
+  ensureDateJournal(db);
   db.transaction(() => {
     for (const row of db.query(
-      "SELECT id,batch FROM query_runs WHERE status IN ('running','cancelling') AND batch IS NOT NULL",
+      "SELECT id,status,result_set_id,row_count,elapsed_ms,batch FROM query_runs WHERE status IN ('running','cancelling') AND batch IS NOT NULL",
     ).rows) {
+      hydrateDateRun(db, row);
       const batch = row.batch as DateBatchProgress;
       for (const item of batch.items)
         if (["pending", "running", "retrying"].includes(item.status)) {
@@ -68,8 +71,10 @@ export function interruptQueryRuns(db: Database) {
         }
       delete batch.currentDate;
       batch.attempt = 0;
-      db.query("UPDATE query_runs SET batch=?2 WHERE id=?1", [row.id, batch]);
+      db.query("UPDATE query_runs SET batch=?2,row_count=?3,elapsed_ms=?4 WHERE id=?1",
+        [row.id, batch, row.row_count, row.elapsed_ms]);
     }
+    db.query("DELETE FROM query_date_progress");
     db.query(
       "UPDATE result_sets SET created_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id IN (SELECT result_set_id FROM query_runs WHERE batch IS NOT NULL AND status IN ('running','cancelling'))",
     );
@@ -105,6 +110,8 @@ function appendResult(
   elapsed: number,
   quotaBytes: number,
   signal: AbortSignal,
+  journal: ReturnType<typeof dateJournal>,
+  index: number,
 ) {
   return db.transaction(() => {
     signal.throwIfAborted();
@@ -157,19 +164,19 @@ function appendResult(
     let chunk = Math.floor(result.row_count / 500);
     const tailSize = result.row_count % 500;
     if (tailSize && output.rows.length) {
-      const tail = db.query(
-        "SELECT rows FROM result_chunks WHERE result_set_id=?1 AND chunk_index=?2",
-        [result.id, chunk],
-      ).rows[0]?.rows;
-      if (!Array.isArray(tail) || tail.length !== tailSize)
+      // A batch can cross many dates inside one 500-row block. Splice
+      // canonical JSON in SQLite instead of decoding every prior row in JS.
+      offset = Math.min(500 - tailSize, output.rows.length);
+      const updated = db.query(
+        `UPDATE result_chunks
+           SET rows=substr(rows,1,length(rows)-1)||','||substr(?3,2)
+           WHERE result_set_id=?1 AND chunk_index=?2 AND json_array_length(rows)=?4`,
+        [result.id, chunk++, output.rows.slice(0, offset), tailSize],
+      );
+      if (!updated.rowCount)
         throw new BatchStorageError(
           "Сохранённый результат неполный. Пакет остановлен.",
         );
-      offset = Math.min(500 - tailSize, output.rows.length);
-      db.query(
-        "UPDATE result_chunks SET rows=?3 WHERE result_set_id=?1 AND chunk_index=?2",
-        [result.id, chunk++, [...tail, ...output.rows.slice(0, offset)]],
-      );
     }
     while (offset < output.rows.length) {
       db.query(
@@ -183,10 +190,16 @@ function appendResult(
       "UPDATE result_sets SET row_count=?2,byte_count=byte_count+?3,created_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1",
       [result.id, rowCount, output.byteCount],
     );
-    db.query(
-      "UPDATE query_runs SET result_set_id=?2,row_count=?3,batch=?4,elapsed_ms=?5 WHERE id=?1",
-      [id, result.id, rowCount, batch, elapsed],
-    );
+    if (journal) {
+      if (!run.result_set_id)
+        db.query("UPDATE query_runs SET result_set_id=?2 WHERE id=?1", [id, result.id]);
+      journal.write(batch, index, elapsed);
+    } else {
+      db.query(
+        "UPDATE query_runs SET result_set_id=?2,row_count=?3,batch=?4,elapsed_ms=?5 WHERE id=?1",
+        [id, result.id, rowCount, batch, elapsed],
+      );
+    }
     return { id: result.id as string, rowCount };
   });
 }
@@ -203,6 +216,7 @@ export async function performDateBatch(options: {
 }) {
   const { db, id, source, engine, state, limits } = options;
   let batch = options.batch;
+  const journal = dateJournal(db, id, batch);
   const started = Date.now();
   const elapsed = () => (options.elapsedMs || 0) + Date.now() - started;
   let activeItem: DateBatchItem | undefined;
@@ -215,8 +229,9 @@ export async function performDateBatch(options: {
     delete activeItem.activeStartedAt;
     activeItem = undefined;
   };
-  const persist = () =>
-    db.query("UPDATE query_runs SET batch=?2,elapsed_ms=?3 WHERE id=?1", [
+  const persist = (index: number) => journal
+    ? journal.write(batch, index, elapsed())
+    : db.query("UPDATE query_runs SET batch=?2,elapsed_ms=?3 WHERE id=?1", [
       id,
       batch,
       elapsed(),
@@ -225,13 +240,14 @@ export async function performDateBatch(options: {
     delete batch.currentDate;
     batch.attempt = 0;
     db.transaction(() => {
+      journal?.clear();
       // Retention starts when the snapshot stops growing, not at the first date.
       db.query(
         "UPDATE result_sets SET created_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=(SELECT result_set_id FROM query_runs WHERE id=?1)",
         [id],
       );
       db.query(
-        "UPDATE query_runs SET status=?2,batch=?3,error=?4,elapsed_ms=?5,finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1",
+        "UPDATE query_runs SET status=?2,batch=?3,error=?4,elapsed_ms=?5,row_count=(SELECT row_count FROM result_sets WHERE id=query_runs.result_set_id),finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1",
         [id, status, batch, error, elapsed()],
       );
     });
@@ -257,7 +273,7 @@ export async function performDateBatch(options: {
         delete item.error;
         batch.currentDate = item.date;
         batch.attempt = attempt;
-        persist();
+        persist(index);
         const timeout = new AbortController();
         let timedOut = false;
         let cancel: (() => Promise<void>) | undefined;
@@ -289,24 +305,26 @@ export async function performDateBatch(options: {
           state.controller.signal.throwIfAborted();
           if (timeout.signal.aborted)
             throw new Error("Превышено время выполнения запроса");
-          const next = structuredClone(batch);
-          next.items[index]!.status = "completed";
-          next.items[index]!.rowCount = output.rows.length;
-          next.items[index]!.elapsedMs = itemElapsed();
-          delete next.items[index]!.activeStartedAt;
-          next.completed++;
-          next.succeeded++;
-          appendResult(
-            db,
-            id,
-            source,
-            output,
-            item.date,
-            next,
-            elapsed(),
-            limits.quotaBytes,
-            state.controller.signal,
-          );
+          const next = {
+            ...batch, completed: batch.completed + 1, succeeded: batch.succeeded + 1,
+          };
+          const completed: DateBatchItem = {
+            ...item, status: "completed", rowCount: output.rows.length, elapsedMs: itemElapsed(),
+          };
+          delete completed.activeStartedAt;
+          // The transaction below is synchronous. Restore just this element if
+          // publication fails, including on a quota error or cancellation.
+          next.items[index] = completed;
+          try {
+            appendResult(
+              db, id, source, output, item.date, next, elapsed(),
+              limits.quotaBytes, state.controller.signal, journal, index,
+            );
+          } catch (error) {
+            batch.items[index] = item;
+            throw error;
+          }
+          journal?.committed(completed);
           batch = next;
           activeItem = undefined;
           break;
@@ -324,7 +342,7 @@ export async function performDateBatch(options: {
           }
           if (attempt <= source.dateRange!.retries) {
             item.status = "retrying";
-            persist();
+            persist(index);
             // Retry only this date. The previous committed dates are untouched.
             clearTimeout(timer);
             state.cancel = undefined;
@@ -338,10 +356,13 @@ export async function performDateBatch(options: {
             stopItemClock();
             // End this worker and release its slot. Only explicit resume retries
             // this date; the unexecuted suffix stays pending in durable storage.
-            db.query(
-              "UPDATE query_runs SET status='paused',batch=?2,error=?3,elapsed_ms=?4,finished_at=NULL WHERE id=?1",
-              [id, batch, item.error, elapsed()],
-            );
+            db.transaction(() => {
+              journal?.clear();
+              db.query(
+                "UPDATE query_runs SET status='paused',batch=?2,error=?3,elapsed_ms=?4,row_count=(SELECT row_count FROM result_sets WHERE id=query_runs.result_set_id),finished_at=NULL WHERE id=?1",
+                [id, batch, item.error, elapsed()],
+              );
+            });
             return;
           }
         } finally {

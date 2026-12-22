@@ -84,6 +84,27 @@ it("represents unborn, non-repository and unavailable Git without inventing a br
   });
 });
 
+it("reports a compact branch and count without issuing a mutation revision", async () => {
+  expect(await service.summary()).toMatchObject({
+    state: "ready", branch: "main", head: null, fileCount: 0,
+  });
+  seed();
+  renameSync(join(repo, "a.txt"), join(repo, "renamed file.txt"));
+  git("add", "-A");
+  file("folder/new.sql");
+  file("folder/another.sql");
+  file("runtime/db.sqlite");
+  file(".miracle/secret");
+  const head = git("rev-parse", "HEAD").trim();
+  expect(await service.summary()).toEqual({
+    state: "ready", root: repo, branch: "main", head,
+    fileCount: 2, grouped: true,
+  });
+  expect((await service.status()).files).toHaveLength(3);
+  git("checkout", "--detach", "--quiet");
+  expect(await service.summary()).toMatchObject({ branch: null, head });
+});
+
 it("reports index and disk separately and ignores runtime internals", async () => {
   seed();
   file("a.txt", "staged a\n");
@@ -108,6 +129,8 @@ it("reports index and disk separately and ignores runtime internals", async () =
     untracked: 1,
     conflicted: 0,
   });
+  file("Цены.sql", "select 2");
+  expect((await service.diff("Цены.sql")).patch).toContain("b/Цены.sql");
   expect((await service.diff("a.txt")).patch).toContain("+disk a");
   expect((await service.diff("new file.sql")).patch).toContain("+select 1");
   await expect(service.diff(".miracle/secret")).rejects.toMatchObject({
@@ -287,27 +310,22 @@ it("creates and switches only local branches from a clean working tree", async (
   expect(readFileSync(join(repo, ".miracle/private"), "utf8")).toBe("runtime");
 });
 
-it("lists linked worktrees and prevents checking out an occupied branch", async () => {
+it("prevents checking out an occupied branch without disclosing other folders", async () => {
   seed();
   const other = join(root, "linked");
   git("worktree", "add", "-b", "other", other);
   const status = await service.status();
-  expect(status.worktrees).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({ path: other, branch: "other", current: false }),
-    ]),
-  );
+  expect(JSON.stringify(status)).not.toContain(other);
   expect(status.branches).toContainEqual({
     name: "other",
     current: false,
-    worktreePath: other,
+    occupied: true,
   });
   const linked = new ProjectGit(
     { projectRoot: other, dataDir: join(other, ".miracle") },
     { gitBinary: binary },
   );
   expect(await linked.status()).toMatchObject({
-    isWorktree: true,
     canMutate: true,
     branch: "other",
   });

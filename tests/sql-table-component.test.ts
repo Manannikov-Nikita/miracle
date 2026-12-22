@@ -12,6 +12,7 @@ import type { TableSpec } from "../src/shared/tableTypes";
 import SqlTableView from "../src/client/board/SqlTableView";
 import BoardCardMenu from "../src/client/board/BoardCardMenu";
 import { BoardActions } from "../src/client/board/ArtifactNode";
+import { chooseSelectOption } from "./helpers/select";
 
 const evaluate = vi.hoisted(() => vi.fn());
 vi.mock("../src/client/api", () => ({ evaluateVisualTable: evaluate }));
@@ -120,6 +121,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
+  Reflect.deleteProperty(navigator, "clipboard");
   vi.unstubAllGlobals();
 });
 const button = (label: string) =>
@@ -145,6 +147,18 @@ function menuItem(label: string) {
   return Array.from(
     document.querySelectorAll<HTMLElement>('[role^="menuitem"]'),
   ).find((item) => item.textContent === label);
+}
+async function openCardSubmenu(label: string, child: string) {
+  await openCardMenu();
+  await act(async () =>
+    menuItem(label)!.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }),
+    ),
+  );
+  await vi.waitFor(() => expect(menuItem(child)).toBeDefined());
+}
+function openCardColumnTypes() {
+  return openCardSubmenu("Добавить столбец", "Текст");
 }
 function columnTypeMenu() {
   return vi.waitFor(() => {
@@ -224,16 +238,11 @@ it("puts compact table commands in the card menu and restores the card after exp
   await openCardMenu();
   expect(menuItem("Ещё")).toBeDefined();
   expect(menuItem("Строки и столбцы")).toBeUndefined();
-  expect(menuItem("Добавить строку")).toBeUndefined();
-  expect(menuItem("Добавить столбец")).toBeUndefined();
+  expect(menuItem("Добавить строку")).toBeDefined();
+  expect(menuItem("Добавить столбец")).toBeDefined();
   expect(menuItem("Отменить изменение таблицы")).toBeUndefined();
-  await act(async () =>
-    menuItem("Ещё")!.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
-    ),
-  );
   const rows = current.rows!.length;
-  await act(async () => button("Добавить строку").click());
+  await act(async () => menuItem("Добавить строку")!.click());
   expect(current.rows).toHaveLength(rows + 1);
   await openCardMenu();
   await act(async () => menuItem("Отменить изменение таблицы")!.click());
@@ -274,8 +283,47 @@ it("puts compact table commands in the card menu and restores the card after exp
   expect(host.querySelector(".sql-table-footer")).toBeNull();
 });
 
-it("offers insertion near the left and header edges and inserts at the chosen divider", async () => {
+it("shows a Markdown copy error on a board card and clears it silently on retry", async () => {
+  const writeText = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("denied"))
+    .mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
   await act(async () => root.render(createElement(Harness, { card: true })));
+  async function copy() {
+    const label = "Скопировать таблицу в Markdown";
+    await openCardSubmenu("Ещё", label);
+    await act(async () => menuItem(label)!.click());
+  }
+  await copy();
+  expect(host.querySelector(".sql-table-row-notice")?.textContent).toContain(
+    "Не удалось скопировать таблицу",
+  );
+  await copy();
+  expect(writeText).toHaveBeenCalledTimes(2);
+  expect(writeText).toHaveBeenLastCalledWith(
+    expect.stringContaining("| Столбец 1 |"),
+  );
+  expect(host.querySelector(".sql-table-row-notice")).toBeNull();
+});
+
+it("keeps divider insertion in the expanded editor only on the board", async () => {
+  await act(async () => root.render(createElement(Harness, { card: true })));
+  const compact = host.querySelector<HTMLElement>(".sql-table-grid-frame")!;
+  const firstRow = compact.querySelector<HTMLElement>('.ag-row[row-index="0"]')!;
+  vi.spyOn(compact, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 50, 360, 240));
+  vi.spyOn(firstRow, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 80, 360, 30));
+  await act(async () =>
+    firstRow.dispatchEvent(new PointerEvent("pointermove", {
+      bubbles: true, pointerType: "mouse", clientX: 108, clientY: 109,
+    })),
+  );
+  expect(button("Вставить строку")).toBeUndefined();
+  await openCardMenu();
+  await act(async () => menuItem("Развернуть таблицу")!.click());
   const { rows, columns } = current;
   const frame = host.querySelector<HTMLElement>(".sql-table-grid-frame")!;
   const row = frame.querySelector<HTMLElement>('.ag-row[row-index="0"]')!;
@@ -656,8 +704,29 @@ it("adds a manual row and keeps table undo and redo scoped to that definition", 
   await act(async () => button("Повторить изменение таблицы").click());
   expect(current.rows).toHaveLength(before + 1);
 });
-it("keeps add controls outside the grid on a compact editable card", async () => {
+it("adds rows and typed columns through the menu without hover controls on a board card", async () => {
+  const initialSpec = { ...createEmptyVisualTable(), rows: [] };
+  await act(async () => root.render(createElement(Harness, { card: true, initialSpec })));
+  expect(host.querySelector(".sql-table-edge-action")).toBeNull();
+  await openCardMenu();
+  await act(async () => menuItem("Добавить строку")!.click());
+  expect(current.rows).toHaveLength(1);
+  await openCardColumnTypes();
+  for (const label of ["Текст", "Число", "Да / нет", "Формула"])
+    expect(menuItem(label)).toBeDefined();
+  await act(async () => menuItem("Текст")!.click());
+  expect(current.columns.at(-1)).toMatchObject({ name: "Столбец 4", type: "text" });
+  await openCardColumnTypes();
+  await act(async () => menuItem("Формула")!.click());
+  const editor = host.querySelector(".sql-column-editor")!;
+  expect(editor.querySelector("h2")?.textContent).toBe("Новый столбец");
+  await cancelFormula(editor);
+  expect(current.columns).toHaveLength(4);
+});
+it("keeps insertion controls available in the expanded editor", async () => {
   await act(async () => root.render(createElement(Harness, { card: true })));
+  await openCardMenu();
+  await act(async () => menuItem("Развернуть таблицу")!.click());
   const addRow = button("Добавить строку");
   const addColumn = button("Добавить столбец");
   expect(addRow).toBeDefined();
@@ -667,7 +736,8 @@ it("keeps add controls outside the grid on a compact editable card", async () =>
     expect(control.disabled).toBe(false);
     expect(control.classList.contains("nodrag")).toBe(true);
     expect(control.closest(".board-sql-table")).not.toBeNull();
-    expect(control.closest(".sql-table-grid, .sql-table-toolbar")).toBeNull();
+    expect(control.closest(".sql-table-grid")).toBeNull();
+    expect(control.closest(".sql-table-expanded")).not.toBeNull();
   }
   const rows = current.rows!.length;
   await act(async () => addRow.click());
@@ -1364,12 +1434,15 @@ const sqlSpec = (): VisualTableSpec => ({
   rows: [{ id: "manual", values: { price: "30" } }],
   edits: [],
 });
-it("adds a manual column from the SQL card edge and keeps it when formula editing is cancelled", async () => {
+it("adds a manual column from the SQL card menu and keeps it when formula editing is cancelled", async () => {
   const initialSpec = sqlSpec();
   await act(async () =>
     root.render(createElement(Harness, { card: true, initialSpec })),
   );
-  const added = await addEmptyColumn("Число");
+  await openCardColumnTypes();
+  await act(async () => menuItem("Число")!.click());
+  const added = current.columns.at(-1)!;
+  expect(added).toMatchObject({ type: "number", name: "Столбец 3" });
   expect(current.sourceResultSetId).toBe(initialSpec.sourceResultSetId);
   await act(async () => button("Тип столбца Столбец 3").click());
   const menu = await columnTypeMenu();
@@ -1714,19 +1787,45 @@ it("keeps the previous rows visible when a later evaluation fails", async () => 
   );
   expect(host.querySelector(cell)?.textContent).toBe("10");
 });
+it("keeps the expanded table open while editing a boolean filter from the keyboard", async () => {
+  const initialSpec = createEmptyVisualTable();
+  const flag = initialSpec.columns[1];
+  flag.type = "boolean";
+  await act(async () => root.render(createElement(Harness, { initialSpec })));
+  await act(async () => button("Развернуть таблицу").click());
+  await act(async () => button("Фильтры таблицы").click());
+  await chooseSelectOption(button("Столбец фильтра"), flag.name);
+  await chooseSelectOption(button("Условие фильтра"), "равно");
+  const trigger = button("Значение фильтра");
+  const submit = trigger.form!.querySelector<HTMLButtonElement>(
+    '[type="submit"]',
+  )!;
+  expect(submit.disabled).toBe(true);
+  await chooseSelectOption(trigger, "Да");
+  expect(submit.disabled).toBe(false);
+  await chooseSelectOption(trigger, "Выберите значение");
+  expect(submit.disabled).toBe(true);
+  await chooseSelectOption(trigger, "Нет");
+  await act(async () => {
+    trigger.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+  });
+  expect(host.querySelector(".board-table-surface-expanded")).not.toBeNull();
+  expect(current.filters).toBeUndefined();
+  await act(async () => submit.click());
+  expect(current.filters).toEqual([
+    { columnId: flag.id, op: "eq", value: "false" },
+  ]);
+});
+
 it("prevents submitting an invalid numeric filter without changing the grid", async () => {
   await act(async () =>
     root.render(createElement(Harness, { initialSpec: sqlSpec() })),
   );
   await act(async () => button("Фильтры таблицы").click());
   const form = host.querySelector<HTMLFormElement>(".sql-table-filters form")!;
-  const operator = form.querySelector<HTMLSelectElement>(
-    '[aria-label="Условие фильтра"]',
-  )!;
-  await act(async () => {
-    operator.value = "gt";
-    operator.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  await chooseSelectOption(button("Условие фильтра"), "больше");
   const submit = form.querySelector<HTMLButtonElement>('[type="submit"]')!;
   const input = form.querySelector<HTMLInputElement>("input")!;
   const fill = async (value: string) =>
@@ -1964,7 +2063,8 @@ it("reveals a new row after a filtered paginated SQL snapshot and undo restores 
   await act(async () =>
     root.render(createElement(Harness, { card: true, initialSpec: original })),
   );
-  await act(async () => button("Добавить строку").click());
+  await openCardMenu();
+  await act(async () => menuItem("Добавить строку")!.click());
   const api = getGridApi(host.querySelector<HTMLElement>(".ag-root-wrapper")!)!;
   expect(current.rows).toHaveLength(2);
   expect(current.filters).toBeUndefined();

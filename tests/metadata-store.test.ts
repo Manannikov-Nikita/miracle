@@ -46,6 +46,47 @@ function fixture() {
 }
 
 describe("shared metadata store", () => {
+  it("reads just the active schema until search needs the complete catalog", async () => {
+    vi.useFakeTimers();
+    const { request, paths } = fixture();
+    const store = createMetadataStore(request, undefined, "on-demand");
+    const detach = store.subscribe("a", () => {});
+    store.activate("a", { database: "demo" });
+    await vi.runAllTimersAsync();
+    expect(store.getTables("a").map(t => t.name)).toEqual(["sales"]);
+    expect(paths.some(path => path.includes("/columns"))).toBe(false);
+    store.setBackgroundPaused(true);
+    const finish = store.searchCatalog("a");
+    await vi.runAllTimersAsync();
+    expect(paths.some(path => path.includes("/columns"))).toBe(false);
+    store.setBackgroundPaused(false);
+    await vi.runAllTimersAsync();
+    expect(store.getSnapshot("a").complete).toBe(true);
+    expect(store.getTables("a").find(t => t.name === "hidden")?.columns)
+      .toEqual([{ name: "searchable_column", type: "String" }]);
+    finish();
+    detach();
+    store.dispose();
+  });
+  it("evicts cold catalogs in order while preserving active consumers", async () => {
+    vi.useFakeTimers();
+    const { request } = fixture();
+    const store = createMetadataStore(request, undefined, "on-demand");
+    const detach = store.subscribe("current", () => {});
+    store.activate("current", { database: "demo" });
+    for (const id of ["a", "b", "c"]) {
+      const release = store.subscribe(id, () => {});
+      store.activate(id, { database: "demo" });
+      await vi.runAllTimersAsync();
+      release();
+    }
+    expect(store.getSnapshot("current").status).toBe("ready");
+    expect(store.getSnapshot("b").status).toBe("ready");
+    expect(store.getSnapshot("c").status).toBe("ready");
+    expect(store.getSnapshot("a").status).toBe("idle");
+    detach();
+    store.dispose();
+  });
   it("reuses schema/table/column requests across source switches and consumers", async () => {
     vi.useFakeTimers();
     const { request, paths } = fixture();

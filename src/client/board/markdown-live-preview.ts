@@ -1,3 +1,4 @@
+import type { InlineWidget } from "../../shared/inline-widget";
 import type { MarkdownResult } from "../../shared/markdown-result";
 import { parseAgentObjectLink } from "../../shared/agent-object-link";
 import {
@@ -8,7 +9,7 @@ import {
 } from "@codemirror/state";
 import {
   parseMarkdownPreview,
-  resultAtMarkdownNode,
+  widgetAtMarkdownNode,
 } from "../../shared/markdown-result-blocks";
 export {
   markdownParser,
@@ -39,7 +40,7 @@ export type PreviewPart = {
     | "math";
   from: number;
   to: number;
-  result?: MarkdownResult;
+  result?: MarkdownResult | InlineWidget;
   className?: string;
   text?: string;
   href?: string;
@@ -214,7 +215,7 @@ export function planMarkdownPreview(
       }
       if (activeNode(node)) return;
       if (allowResults) {
-        const result = resultAtMarkdownNode(source, node);
+        const result = widgetAtMarkdownNode(source, node);
         if (result) {
           parts.push({ kind: "result", from: node.from, to: node.to, result });
           return;

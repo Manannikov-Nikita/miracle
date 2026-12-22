@@ -175,7 +175,17 @@ export default function BoardCardMenu({
                   Обсудить с агентом
                 </ContextMenu.Item>
               )}
-              {actions.switchView &&
+              {actions.createLinkedChart && actions.editable && !actions.presentation && (table || data.linkedTableId) && (
+                <ContextMenu.Item disabled={!editable || actions.canSwitchView?.(data) === false}
+                  onSelect={() => {
+                    focusAfterClose.current = "properties";
+                    actions.createLinkedChart?.(id);
+                  }}>
+                  <ChartBar size={16} aria-hidden="true" />
+                  Создать связанный график
+                </ContextMenu.Item>
+              )}
+              {actions.switchView && !data.linkedTableId &&
                 actions.editable &&
                 (table || data.view === "chart") && (
                   <ContextMenu.Item

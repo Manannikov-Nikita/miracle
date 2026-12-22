@@ -89,6 +89,36 @@ async function setup(store?: ProjectStore) {
 }
 afterEach(() => vi.restoreAllMocks());
 
+it("runs a notebook with metadata checks between cells and persists every completed output", async () => {
+  const { runtime, agent, model, remote, connectionId } = await setup();
+  model.content.cells.push({ ...model.content.cells[0], id: "b", source: "3+3" });
+  const base = remote.getMockImplementation()!;
+  remote.mockImplementation(async (path, ...args) =>
+    path.endsWith("?content=0")
+      ? { path: model.path, last_modified: model.last_modified, writable: true, content: null }
+      : base(path, ...args),
+  );
+  const python = vi.spyOn(protocol, "executeRemoteCell").mockImplementation(async () => ({
+    executionCount: python.mock.calls.length,
+    outputs: [{ output_type: "stream", text: "ok" }],
+  }));
+  try {
+    await agent.agentAction("A", {
+      action: "run_notebook", kernelName: "ds", mutationId: "batch",
+      connectionId, path: model.path, expectedLastModified: "t1",
+    });
+    expect(python).toHaveBeenCalledTimes(2);
+    const calls = remote.mock.calls.filter(([url]) => url === "api/contents/" + model.path);
+    expect(calls.filter(([, method]) => !method || method === "GET")).toHaveLength(1);
+    const writes = calls.filter(([, method]) => method === "PUT");
+    expect(writes).toHaveLength(2);
+    expect(JSON.parse(writes[1][4]!)).toEqual(writes[1][2]);
+    expect(model.content.cells.map(cell => cell.execution_count)).toEqual([1, 2]);
+  } finally {
+    await runtime.close();
+  }
+});
+
 it.each(["browser", "agent"])("holds a %s execution through the output write before admitting a same-cell run from the other kernel", async (first) => {
   const { runtime, agent, model, connectionId } = await setup();
   const { path } = model;
@@ -299,7 +329,13 @@ it("renames an owned notebook through an alias and replays its receipt without p
     const released = store.work.runAs(actor, () => store.work.end([
       { kind: "notebook-cell", connectionId: alias.id, path: previousPath, id: "a" },
     ]));
-    expect(released.locks).toEqual([]);
+    expect(released.locks).toHaveLength(4);
+    for (const id of [previousPath, receipt.path])
+      for (const connection of [connectionId, alias.id]) {
+        const target = { kind: "notebook" as const, id, connectionId: connection };
+        expect(released.locks).toContainEqual(expect.objectContaining({ target, turnId: actor.turnId }));
+        expect(() => store.work.check([target])).toThrow(expect.objectContaining({ statusCode: 423 }));
+      }
     const events = db.query("SELECT entity_id, payload FROM project_events WHERE type='jupyter.changed'").rows;
     expect(events.map((event) => event.entity_id).sort()).toEqual([connectionId, alias.id].sort());
     expect(events.map((event) => JSON.parse(event.payload))).toEqual([receipt, receipt]);
@@ -903,6 +939,46 @@ it("never runs externally changed code after a batch has begun", async () => {
     expect(model.content.cells[1].source).toBe("different()");
   } finally {
     await runtime.close();
+  }
+});
+
+it("protects only the exported Jupyter file across connection aliases until turn end", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "miracle-notebook-export-"));
+  const db = new Database(join(dir, ".miracle"));
+  migrate(db, () => {});
+  const store = new ProjectStore(db, new SecretBox(Buffer.alloc(32)), {
+    projectRoot: dir, dataDir: db.dataDir, workspaceId: crypto.randomUUID(), instanceId: crypto.randomUUID(),
+  });
+  const { runtime, model, connectionId, remote } = await setup(store);
+  const actor = { turnId: crypto.randomUUID(), chatId: "owner", isActive: () => true };
+  try {
+    const alias = await runtime.connect({
+      sshHost: "remote", token: "secret", baseUrl: "https://jupyter.example/user/alice",
+    });
+    remote
+      .mockImplementationOnce(async () => ({ ...model, writable: true }))
+      .mockImplementationOnce(async () => {
+        throw Object.assign(new Error("not found"), { statusCode: 404 });
+      })
+      .mockImplementationOnce(async (path) => ({
+        type: "file", path: path.slice("api/contents/".length), last_modified: "t2",
+      }));
+    const { path } = await store.work.runAs(actor, () =>
+      runtime.createSnapshotFile(connectionId, model.path, "{}"),
+    );
+    expect(store.work.snapshot().locks.map((item) => item.target.id)).toEqual([path, path]);
+    await expect(runtime.saveFile(alias.id, path, "edit", "t2")).rejects.toMatchObject({ statusCode: 423 });
+    await expect(runtime.deleteFile(alias.id, path, "t2")).rejects.toMatchObject({ statusCode: 423 });
+    store.work.releaseTurn(actor.turnId);
+    remote.mockResolvedValueOnce({ type: "file", path, writable: true, last_modified: "t2" })
+      .mockResolvedValueOnce(null);
+    await runtime.deleteFile(alias.id, path, "t2");
+    expect(remote).toHaveBeenLastCalledWith("api/contents/" + path, "DELETE");
+  } finally {
+    await runtime.close();
+    store.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

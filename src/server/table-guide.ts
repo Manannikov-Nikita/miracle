@@ -12,6 +12,7 @@ import {
 } from "../shared/visual-formula-catalog.js";
 import { tableSourceSchema } from "../shared/tableModel.js";
 import { toolInputSchema } from "./agents/tool-schema.js";
+import { fontGuide } from "./font-guide.js";
 
 const columns = [
   { id: "region", name: "Region", type: "String" },
@@ -120,10 +121,13 @@ export const tableGuide = {
       "Manual rows use row.id and values[columnId]. Each local override is {rowId,columnId,value} in visualTable.edits. For a SQL row, rowId is resultSetId + ':' + its original zero-based snapshot index. Never use a sorted or filtered position. Remove the edit to restore the calculated value.",
   },
   appearance: {
+    fonts: fontGuide,
+    board:
+      "Use board_spatial resize to change card width. Spare room is distributed proportionally across visible columns, including fixed and frozen columns. Keep authored widths, rows and padding intact. The default card surface contrasts with the board in each theme. Preserve custom colors and avoid hardcoded backgrounds unless requested.",
     heading:
       "Set title:'' by default. Optional data.subtitle, titleFontSize and subtitleFontSize (8–144 px), titleColor and subtitleColor (#RRGGBB). For board tables set data.tablePadding to 0–64 px or {top:8,right:12,bottom:8,left:16}. Slide tables support the same values in slideTable.surface.padding. Set tableFillHeight:true to distribute surplus height across rows.",
     controls:
-      "Set data.table.appearance. Use header and row prefixes independently for Background/Color (#RRGGBB), FontFamily (sans, serif, mono, humanist, display), FontSize (8–48 px), Align (left, center, right). Explicit column alignment overrides row alignment. To reset omit the field from the copied appearance. Prefer striped:true without a hardcoded alternateBackground for theme-aware banding. Auto ink follows custom fills. verticalLines and horizontalLines are independent. Compare totalColumns to the intended set. For visible tables check inspect_board_view for overflow before claiming visual success.",
+      "Set data.table.appearance. Use header and row prefixes independently for Background/Color (#RRGGBB), FontFamily (see fonts), FontSize (8–48 px), Align (left, center, right). Explicit column alignment overrides row alignment. To reset omit the field from the copied appearance. Prefer striped:true without a hardcoded alternateBackground for theme-aware banding. Auto ink follows custom fills. verticalLines and horizontalLines are independent. Compare totalColumns to the intended set. For visible tables check inspect_board_view for overflow before claiming visual success.",
     example: {
       headerBackground: "#183349",
       headerColor: "#FFFFFF",

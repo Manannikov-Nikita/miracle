@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { chooseSelectOption } from "./helpers/select";
 import Inspector from "../src/client/board/Inspector";
 import { createResultNode } from "../src/client/board/model";
 import { createToolNode } from "../src/client/board/canvas-tools";
@@ -337,33 +338,52 @@ describe("board inspector settings integration", () => {
     return found!;
   }
   async function choose(label: string, text: string) {
-    const trigger = select(label);
-    await act(async () => {
-      trigger.focus();
-      trigger.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "ArrowDown",
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-    });
-    const option = [
-      ...document.querySelectorAll<HTMLElement>('[role="option"]'),
-    ].find((item) => item.textContent?.trim() === text);
-    expect(option, `option ${text}`).toBeDefined();
-    await act(async () => {
-      option!.focus();
-      option!.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "Enter",
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-    });
+    await chooseSelectOption(select(label), text);
     await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
   }
+  it("uses the shared menus to set and clear chart aggregation and filtering independently", async () => {
+    const node = fixture("chart");
+    node.data.chart!.analysis = {};
+    node.data.visibleColumns = ["month", "revenue"];
+    await render(node);
+    await click(
+      container.querySelector<HTMLElement>(
+        'summary[aria-label="Отбор и группировка"]',
+      )!,
+    );
+    const aggregation = "Агрегация по оси X и серии";
+    expect(select(aggregation).textContent).toBe("Без агрегации");
+    await choose(aggregation, "Медиана");
+    await choose("Фильтр графика", "Месяц");
+    expect(current.data.chart?.analysis).toMatchObject({
+      aggregate: "median",
+      filter: { column: "month", value: "" },
+    });
+    await choose(aggregation, "Без агрегации");
+    expect(current.data.chart?.analysis?.aggregate).toBeUndefined();
+    expect(select("Фильтр графика").textContent).toBe("Месяц");
+    await choose("Фильтр графика", "Все строки таблицы");
+    expect(current.data.chart?.analysis?.filter).toBeUndefined();
+  });
+  it("changes image fit with the shared menu and respects read-only mode", async () => {
+    const image = {
+      id: "a".repeat(64),
+      name: "forest.png",
+      mimeType: "image/png" as const,
+      size: 100,
+    };
+    const node: BoardNode = {
+      ...fixture(),
+      data: { kind: "image", title: "Лес", image },
+    };
+    await render(node);
+    const placement = "Размещение изображения";
+    expect(select(placement).textContent).toBe("Вписать целиком");
+    await choose(placement, "Заполнить блок");
+    expect(current.data.image?.fit).toBe("cover");
+    await render(current, { editable: false });
+    expect(select(placement).disabled).toBe(true);
+  });
   const reshapeResult: ResultSet = {
     ...result,
     columns: [
@@ -1455,6 +1475,35 @@ describe("board inspector settings integration", () => {
     });
     expect(current.data.table).toBe(table);
     expect(uncaught).toEqual([]);
+  });
+
+  it("can prioritize legends and horizontal category labels independently", async () => {
+    const node = fixture();
+    node.data.chart = {
+      ...node.data.chart!,
+      kind: "bar",
+      orientation: "horizontal",
+      series: "month",
+    };
+    await render(node);
+    await click(button("Оформление"));
+    const legend = "Сначала раскрывать легенду";
+    const categories = "Сначала раскрывать подписи категорий";
+    expect(checkbox(legend).checked).toBe(true);
+    expect(checkbox(categories).checked).toBe(true);
+    expect(changes).toEqual([]);
+    await click(checkbox(legend));
+    expect(checkbox(categories).checked).toBe(true);
+    await click(checkbox("Легенда"));
+    expect(container.textContent).not.toContain(legend);
+    await click(checkbox(categories));
+    await click(checkbox("Легенда"));
+    expect(checkbox(legend).checked).toBe(false);
+    expect(current.data.chart).toEqual({
+      ...node.data.chart,
+      legendPriority: false,
+      categoryLabelPriority: false,
+    });
   });
 
   async function chooseChartType(label: string) {

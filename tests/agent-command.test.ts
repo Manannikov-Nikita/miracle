@@ -5,6 +5,7 @@ import {
   parseAgentCommand,
   buildAgentCommand,
   childAgentEnvironment,
+  effectiveAgentEnvironment,
 } from "../src/server/agents/command.js";
 
 describe("agent command", () => {
@@ -84,6 +85,25 @@ describe("agent command", () => {
     ).not.toMatch(/private-key|private-token/);
   });
 
+  it("reflects nested env wrappers without altering spawn inputs or treating provider arguments as assignments", () => {
+    const built = buildAgentCommand(
+      "claude",
+      "INITIAL=first /usr/bin/env -u REMOVE -- ACCESS=private env --unset=INITIAL --unset OMIT -- ACCESS='final== value' EMPTY= claude ARG=positional",
+    );
+    const spawn = childAgentEnvironment(
+      { ACCESS: "old", REMOVE: "one", OMIT: "two", KEEP: "yes" },
+      built.env,
+    );
+    expect(effectiveAgentEnvironment(built, Object.freeze(spawn))).toEqual({
+      ACCESS: "final== value",
+      EMPTY: "",
+      KEEP: "yes",
+    });
+    expect(built.preview).not.toMatch(/private|final==/);
+    expect(built.env).toEqual({ INITIAL: "first" });
+    expect(built.prefixArgs).toContain("ACCESS=final== value");
+  });
+
   it("preserves additional MCP servers configured by the user", () => {
     expect(
       buildAgentCommand(
@@ -152,6 +172,8 @@ describe("agent command", () => {
     "npx -y",
     "env --split-string 'codex --model custom'",
     "env -i codex",
+    "env --ignore-environment codex",
+    "/usr/bin/env MIRACLE_AGENT_MCP_TOKEN=other claude",
   ])(
     "rejects unsupported or incomplete launchers with a wrapper instruction: %s",
     (command) => {

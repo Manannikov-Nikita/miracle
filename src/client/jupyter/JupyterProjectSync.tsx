@@ -1,5 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useProjectSync, type OpenEditorTab } from "../agents/ProjectSync";
+import { currentAgentWork } from "../agents/useAgentWork";
+import type { AgentEntityWork } from "../../shared/agent-work";
 import type {
   JupyterNotebookChange,
   JupyterNotebookRename,
@@ -12,12 +14,14 @@ export function JupyterProjectSync({
   workspace,
   otherWorkspaces = [],
   onDeleted,
+  onFileWork,
   onRenamed,
   directory,
   visible,
 }: {
   workspace: NotebookWorkspace;
   onDeleted?: (connectionId: string, path: string) => void;
+  onFileWork?: (connectionId: string, locks: AgentEntityWork[]) => void;
   onRenamed?: (connectionId: string, change: JupyterNotebookRename) => void;
   otherWorkspaces?: Pick<
     NotebookWorkspace,
@@ -27,8 +31,8 @@ export function JupyterProjectSync({
   visible: boolean;
 }) {
   const sync = useProjectSync();
-  const latest = useRef({ workspace, otherWorkspaces, onDeleted, onRenamed, directory });
-  latest.current = { workspace, otherWorkspaces, onDeleted, onRenamed, directory };
+  const latest = useRef({ workspace, otherWorkspaces, onDeleted, onFileWork, onRenamed, directory });
+  latest.current = { workspace, otherWorkspaces, onDeleted, onFileWork, onRenamed, directory };
   const connectionId = workspace.connection?.id;
   const path = visible ? workspace.document?.path : undefined;
 
@@ -72,8 +76,14 @@ export function JupyterProjectSync({
         });
     });
     const onReconnect = sync.onReconnect(() => update());
+    // The remote file tabs and their autosave timer live above the provider.
+    latest.current.onFileWork?.(connectionId, currentAgentWork(sync));
+    const unsubscribeWork = sync.subscribeWork?.(({ locks }) => {
+      latest.current.onFileWork?.(connectionId, locks);
+    });
     return () => {
       unsubscribe();
+      unsubscribeWork?.();
       onReconnect();
     };
   }, [sync, connectionId]);

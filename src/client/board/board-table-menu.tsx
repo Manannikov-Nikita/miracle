@@ -92,7 +92,7 @@ export function preserveTableTextMenu(event: MouseEvent<HTMLElement>) {
   if (
     !event.currentTarget.contains(target) ||
     target.closest(
-      "input,textarea,select,[contenteditable=true],[contenteditable=plaintext-only]",
+      "input,textarea,select,[role=combobox],[contenteditable=true],[contenteditable=plaintext-only]",
     ) ||
     (selection &&
       !selection.isCollapsed &&

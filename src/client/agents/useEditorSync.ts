@@ -142,13 +142,16 @@ export function useEditorSync(
       throw e;
     }
   }, [sync]);
+  const cleanRecoveryKey = useRef<string | null>(null);
   useEffect(() => {
     const persist = () => {
       try {
-        localStorage.setItem(
-          recoveryKey(workspaceId),
-          json(sync.recoveryTabs()),
-        );
+        const key = recoveryKey(workspaceId);
+        const drafts = sync.recoveryTabs();
+        if (!drafts.length && cleanRecoveryKey.current === key) return;
+        cleanRecoveryKey.current = null;
+        localStorage.setItem(key, json(drafts));
+        if (!drafts.length) cleanRecoveryKey.current = key;
       } catch {
         notifyRef.current(
           "Не удалось сохранить резервный SQL-черновик в браузере",

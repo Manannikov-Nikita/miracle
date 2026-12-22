@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { detachChart, resolveChart } from "../shared/linked-charts.js";
 import { basename, extname } from "node:path";
 import { readProjectImageBytes } from "./project-files.js";
 import { storeBoardImage } from "./board-image-routes.js";
@@ -298,7 +299,8 @@ export async function previewBoardTable(
     offset: args.offset || args.columnOffset,
   });
   const [node] = selectedItems(byId(board.document.nodes), [args.nodeId]);
-  return previewTableData(services, node.data, {
+  const owner = board.document.nodes.find(n => n.id === node.data.linkedTableId);
+  return previewTableData(services, resolveChart(node, owner).data, {
     ...args,
     revision: board.revision,
     slide: node.slideId !== undefined,
@@ -450,7 +452,13 @@ export function copyBoardItems(ops: WorkspaceOperations, input: unknown) {
           "INCOMPLETE_FRAME",
         );
       const { x, y, width, height } = args.items[index];
-      const copy = copyFrameNode(node, newIds, groupIds);
+      const ownerId = node.data.linkedTableId;
+      const independent = ownerId && (slideId || (id !== sourceBoardId && !newIds.has(ownerId)));
+      const resolved = independent
+        ? detachChart(resolveChart(node,source.document.nodes.find(n => n.id === ownerId)))
+        : node;
+      const copy = copyFrameNode(resolved, newIds, groupIds);
+      delete copy.data.sourceOnly;
       const { data } = copy;
       if (
         (node.slideId !== undefined) !== (slideId !== undefined) &&
@@ -725,6 +733,8 @@ export function readBoardScene(ops: WorkspaceOperations, input: unknown) {
       ...(node.data.kind === "result" || node.data.kind === "table"
         ? {
             view: node.data.view ?? "table",
+            linkedTableId: node.data.linkedTableId,
+            sourceOnly: node.data.sourceOnly,
             chartKind:
               node.data.view === "chart" ? node.data.chart?.kind : undefined,
           }

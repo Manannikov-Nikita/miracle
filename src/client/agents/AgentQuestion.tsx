@@ -23,7 +23,10 @@ export function waitingForAnswer(
   return messages.some((message) => isPendingQuestion(message, active));
 }
 
-export function isPendingQuestion(message: AgentMessage, active: AgentTurn | null | undefined) {
+export function isPendingQuestion(
+  message: AgentMessage,
+  active: AgentTurn | null | undefined,
+) {
   return Boolean(
     active &&
     active.id === message.turnId &&
@@ -59,7 +62,7 @@ export default function AgentQuestion({
     }),
   );
   const ready = request.questions.every(
-    (question) => answers[question.id].length > 0,
+    (question) => question.optional || answers[question.id].length > 0,
   );
   const disabled = submitting || state.interactionBusy;
   if (!pending)
@@ -77,7 +80,7 @@ export default function AgentQuestion({
                 {question.isSecret
                   ? "Ответ скрыт"
                   : request.answers?.[question.id]?.join(", ") ||
-                    "Ответ отправлен"}
+                    (question.optional ? "Пропущено" : "Ответ отправлен")}
               </span>
             )}
           </div>
@@ -93,12 +96,16 @@ export default function AgentQuestion({
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          if (!ready || disabled || inFlight.current) return;
+          const decline =
+            (event.nativeEvent as SubmitEvent).submitter?.getAttribute(
+              "value",
+            ) === "decline";
+          if ((!ready && !decline) || disabled || inFlight.current) return;
           inFlight.current = true;
           setSubmitting(true);
           setError("");
           void state
-            .answerQuestion(request.id, answers)
+            .answerQuestion(request.id, decline ? {} : answers)
             .catch((failure: Error) => setError(failure.message))
             .finally(() => {
               inFlight.current = false;
@@ -108,7 +115,15 @@ export default function AgentQuestion({
       >
         {request.questions.map((question) => (
           <fieldset key={question.id} disabled={disabled}>
-            <legend>{question.question}</legend>
+            <legend>
+              {question.question}
+              {question.optional && " · необязательно"}
+            </legend>
+            {question.url?.startsWith("https://") && (
+              <a href={question.url} target="_blank" rel="noopener noreferrer">
+                Открыть {new URL(question.url).host} ↗
+              </a>
+            )}
             {question.multiSelect && (
               <small className="agent-question-hint">
                 Можно выбрать несколько
@@ -152,6 +167,19 @@ export default function AgentQuestion({
                 </label>
               ))}
             </div>
+            {question.optional &&
+              !question.multiSelect &&
+              choices[question.id]?.length > 0 && (
+                <button
+                  type="button"
+                  className="agent-question-reset"
+                  onClick={() =>
+                    setChoices((current) => ({ ...current, [question.id]: [] }))
+                  }
+                >
+                  Снять выбор
+                </button>
+              )}
             {(question.allowOther || !question.options.length) && (
               <label className="agent-question-custom">
                 <span>
@@ -206,6 +234,16 @@ export default function AgentQuestion({
         >
           {submitting ? "Отправляем…" : "Отправить ответ"}
         </button>
+        {request.questions[0]?.mcpServer && (
+          <button
+            type="submit"
+            className="agent-question-decline"
+            value="decline"
+            disabled={disabled}
+          >
+            Отклонить
+          </button>
+        )}
       </form>
     </article>
   );

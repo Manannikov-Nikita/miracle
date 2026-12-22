@@ -91,6 +91,11 @@ const composedAxis = z.strictObject({
   numberFormat: chartNumberFormat.optional(),
 });
 export const chartSpecSchema = z.object({
+  analysis: z.strictObject({
+    aggregate: z.enum(["avg", "sum", "min", "max", "median"]).optional(),
+    month: z.boolean().optional(),
+    filter: z.strictObject({ column: identifier, value: z.string().max(4096) }).optional(),
+  }).optional(),
   surface: z.strictObject({
     mode: z.enum(["transparent", "auto", "solid"]),
     color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
@@ -151,8 +156,10 @@ export const chartSpecSchema = z.object({
   legend: z.boolean(),
   legendPosition: z.enum(["top", "bottom", "left", "right"]).optional(),
   legendAlign: z.enum(["start", "center", "end"]).optional(),
+  legendPriority: z.boolean().optional(),
   showXAxis: z.boolean().optional(),
   showYAxis: z.boolean().optional(),
+  categoryLabelPriority: z.boolean().optional(),
   categoryDateFormat: z.enum(CHART_DATE_FORMATS).optional(),
   xLabelAngle: z.literal(CHART_LABEL_ANGLES).optional(),
   xLabelStep: z.literal(CHART_LABEL_STEPS).optional(),
@@ -264,6 +271,8 @@ export const slideTableSchema = z.strictObject({
 });
 const artifactDataFields = z
   .object({
+    linkedTableId: identifier.optional(),
+    sourceOnly: z.boolean().optional(),
     title: z.string().max(500),
     subtitle: z.string().max(BOARD_CARD_SUBTITLE_LIMIT).optional(),
     titleFontSize: cardHeadingFontSizeSchema.optional(),
@@ -373,6 +382,7 @@ export const boardDocumentSchema = z
             }
             if (
               data.kind === "table" &&
+              !data.linkedTableId &&
               (!data.visualTable || data.visualTable.sourceResultSetId)
             )
               context.addIssue({
@@ -533,7 +543,28 @@ export const boardDocumentSchema = z
         message: "Слайды и slideId доступны только в презентациях",
       });
     }
+    const referenced = new Set(d.nodes.map(n => n.data.linkedTableId));
     for (const [index, n] of d.nodes.entries()) {
+      const { linkedTableId, sourceOnly } = n.data;
+      if (linkedTableId) {
+        const owner = nodes.get(linkedTableId)?.data;
+        if (d.kind === "presentation" || !owner || owner.linkedTableId ||
+            !["result", "table"].includes(owner.kind) ||
+            n.data.kind !== "table" || n.data.view !== "chart" ||
+            n.data.source || n.data.resultSetId || n.data.visualTable ||
+            n.data.table || n.data.visibleColumns || n.data.slideTable)
+          ctx.addIssue({
+            ...publicBoardRule,
+            path: ["nodes", index, "data", "linkedTableId"],
+            message: "Связанному графику нужна одна исходная таблица на этой доске без вложенных ссылок и копий данных.",
+          });
+      }
+      if (sourceOnly && (!referenced.has(n.id) || linkedTableId || n.groupId))
+        ctx.addIssue({
+          ...publicBoardRule,
+          path: ["nodes", index, "data", "sourceOnly"],
+          message: "Скрытый источник должен использоваться хотя бы одним графиком вне группы.",
+        });
       if (
         (n.data.view === "custom" || n.data.customChart !== undefined) &&
         n.data.kind !== "result"

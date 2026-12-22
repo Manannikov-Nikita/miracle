@@ -97,6 +97,7 @@ describe("table snapshot rendering", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
+    Reflect.deleteProperty(navigator, "clipboard");
     Reflect.deleteProperty(HTMLElement.prototype, "scrollTo");
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -218,13 +219,25 @@ describe("table snapshot rendering", () => {
     const rows: Cell[][] = [["A", "1"], ["B", "2"]];
     const spec: TableSpec = { ...createTableSpec(result.columns), sort: { column: "name", direction: "desc" } };
     vi.mocked(api).mockResolvedValue({ result, rows });
+    const menu = createTableMenuRegistry();
     await act(async () => {
       await import("../src/client/board/SnapshotTableGrid");
-      root.render(createElement(BoardTableMenuContext.Provider, { value: createTableMenuRegistry() },
+      root.render(createElement(BoardTableMenuContext.Provider, { value: menu },
         createElement("article", { "data-board-table-card": true },
           createElement(TableView, { result, initialRows: rows, spec, boardGrid: true }))));
     });
     expect(container.querySelector(".ag-root-wrapper")).not.toBeNull();
+    expect(container.querySelector(".sql-table-footer")).toBeNull();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const copy = menu.getItems().find(
+      (item) => item.label === "Скопировать таблицу в Markdown",
+    );
+    await act(async () => copy!.onSelect!());
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining("| A |"));
     expect(container.querySelector(".sql-table-footer")).toBeNull();
     // Only the card observes the canvas. A second observer would clear its rows,
     // destroy the grid and lose its native scroll position when it moves offscreen.
@@ -339,6 +352,7 @@ describe("table snapshot rendering", () => {
     expect(button).not.toBeNull();
     await act(async () => button!.click());
     expect(writeText).toHaveBeenCalledOnce();
+    expect(container.textContent).toContain("Скопировано в Markdown");
     const copied = writeText.mock.calls[0][0] as string;
     expect(copied.startsWith("| Имя |\n| --- |\n| A0 |")).toBe(true);
     expect(copied.endsWith("| A204 |")).toBe(true);

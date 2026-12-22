@@ -4,6 +4,7 @@ import { DEFAULT_EXPORT_FOLDER } from "../../shared/query-exports";
 import type { QuerySource } from "../../shared/types";
 import { api, json } from "../api";
 import { ErrorBox, IconButton, Spinner } from "./UI";
+import { Select } from "./Select";
 import "./sql-query-export.css";
 
 export interface QueryExportReceipt {
@@ -14,20 +15,22 @@ export interface QueryExportReceipt {
 export default function SqlQueryExport({
   source,
   name,
-  fromResult,
+  snapshot,
   exportFolder = DEFAULT_EXPORT_FOLDER,
   onClose,
   onComplete,
 }: {
   source: QuerySource;
   name: string;
-  fromResult?: boolean;
+  snapshot?: { id: string; rowCount: number };
   exportFolder?: string;
   onClose: () => void;
   onComplete: (receipt: QueryExportReceipt) => void;
 }) {
   const id = useId();
   const [busy, setBusy] = useState(false);
+  const [rerun, setRerun] = useState(false);
+  const saved = !rerun && snapshot;
   const submitting = useRef(false);
   const [error, setError] = useState<Error>();
   const [receipt, setReceipt] = useState<QueryExportReceipt>();
@@ -54,7 +57,7 @@ export default function SqlQueryExport({
     try {
       const result = await api<QueryExportReceipt>("/api/query-exports", {
         method: "POST",
-        body: json({ source, path }),
+        body: json(saved ? { resultSetId: saved.id, path } : { source, path }),
       });
       setReceipt(result);
       onComplete(result);
@@ -85,9 +88,11 @@ export default function SqlQueryExport({
       </div>
       {!receipt && (
         <p className="sql-query-export-note">
-          {fromResult
-            ? `SQL для результата вкладки «${name}» выполнится повторно.`
-            : `SQL из вкладки «${name}»`}
+          {saved
+            ? `Все строки снимка «${name}» (${saved.rowCount.toLocaleString("ru-RU")}) в исходном порядке. Без повторного запроса.`
+            : snapshot
+              ? `Исходный SQL для результата «${name}» выполнится повторно. Данные могут измениться.`
+              : `SQL из вкладки «${name}»`}
         </p>
       )}
       {receipt ? (
@@ -97,6 +102,24 @@ export default function SqlQueryExport({
         </div>
       ) : (
         <form onSubmit={submit} aria-busy={busy}>
+          {snapshot && !source.dateRange && (
+            <label>
+              Данные для экспорта
+              <Select
+                aria-label="Данные для экспорта"
+                value={rerun ? "fresh" : "snapshot"}
+                options={[
+                  { value: "snapshot", label: "Сохранённый снимок" },
+                  { value: "fresh", label: "Повторить SQL-запрос" },
+                ]}
+                onValueChange={(value) => {
+                  setError(undefined);
+                  setRerun(value === "fresh");
+                }}
+                disabled={busy}
+              />
+            </label>
+          )}
           <label>
             Подпапка внутри {exportFolder}/
             <input

@@ -13,6 +13,7 @@ import type {
   JupyterNotebookRename,
 } from "../../shared/jupyter";
 import { api } from "../api";
+import { notebookWriteBody, prepareCell, prepareNotebook, prepareOutputs } from "./notebook-output-memory";
 import { useAutosaveInterval } from "../autosave-preferences";
 import { useProjectSync } from "../agents/ProjectSync";
 import {
@@ -110,7 +111,7 @@ export async function readNotebook(base: string, path: string, signal?: AbortSig
     { signal },
   );
   validateNotebook(model);
-  return model;
+  return prepareNotebook(model);
 }
 
 function withKernel(
@@ -245,6 +246,10 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
   const initialKernel = initial && connection ? preferredKernel(connection.kernels, initial) : "";
   const [kernelName, setKernelName] = useState(initialKernel);
   const [hasKernel, setHasKernel] = useState(false);
+  const [localHints, setLocalHints] = useState(() => {
+    try { return localStorage.getItem("miracle.jupyter.localHints") === "1"; }
+    catch { return false; }
+  });
   const kernelGeneration = scope.kernelGeneration;
   const [busy, setBusy] = useState("");
   const [runningCell, setRunningCell] = useState<number | null>(null);
@@ -719,7 +724,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
       !currentRuntime() ||
       operation.current ||
       signal.aborted ||
-      (!explicit && !scope.kernelId && Date.now() < scope.automaticStartAfter)
+      (!explicit && !scope.kernelId && (localHints || Date.now() < scope.automaticStartAfter))
     )
       return null;
     const kernel = await ensureKernel(document.path, kernelName);
@@ -780,12 +785,13 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     scope.openingPath = create ? null : path;
     setCheckRemote(null);
     return perform(create ? "create" : "open", async () => {
-      const model = create
+      const loaded = create
         ? await api<JupyterNotebookModel>(base + "/contents", post({ path }))
         : (initial ?? (await readNotebook(base, path)));
 
       if (create && scope.active) setRevision((value) => value + 1);
-      if (create || initial) validateNotebook(model);
+      if (create || initial) validateNotebook(loaded);
+      const model = create || initial ? prepareNotebook(loaded) : loaded;
       if (!scope.active) return;
       await releaseKernel();
       if (!scope.active) return;
@@ -873,7 +879,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
       return false;
     const cells = [...doc.content.cells],
       keys = [...scope.keys];
-    cells.splice(index, 0, newCell(doc.content.nbformat_minor, template));
+    cells.splice(index, 0, prepareCell(newCell(doc.content.nbformat_minor, template)));
     keys.splice(index, 0, crypto.randomUUID());
     setCells(doc, cells, keys);
     return true;
@@ -1063,9 +1069,10 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
       setCheckRemote({ id: connectionId, path: doc.path });
       return;
     }
+    const outputs = prepareOutputs(result.outputs);
     const withOutput = (content: JupyterNotebook) => {
       const cells = [...content.cells];
-      cells[index] = { ...cells[index], outputs: result.outputs, execution_count: result.executionCount };
+      cells[index] = { ...cells[index], outputs, execution_count: result.executionCount };
       return { ...content, cells };
     };
     const baseline = withOutput(saved);
@@ -1330,16 +1337,12 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     if (snapshot.content === scope.savedContent) return true;
     setSaving(true);
     setSaveError("");
+    const body = notebookWriteBody(snapshot);
+    const put = (body: string | Blob) =>
+      api<{ lastModified: string }>(base + "/contents", { method: "PUT", body });
     const write: NotebookWrite = {
       path: snapshot.path,
-      done: api<{ lastModified: string }>(base + "/contents", {
-        method: "PUT",
-        body: JSON.stringify({
-          path: snapshot.path,
-          content: snapshot.content,
-          expectedLastModified: snapshot.last_modified,
-        }),
-      })
+      done: (typeof body === "string" ? put(body) : body.then(put))
         .then((result) => {
           if (!scope.active || scope.version !== version || !scope.document)
             return false;
@@ -1473,6 +1476,12 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     kernelName,
     kernelGeneration,
     hasKernel,
+    localHints,
+    setLocalHints: (enabled: boolean) => {
+      setLocalHints(enabled);
+      try { localStorage.setItem("miracle.jupyter.localHints", enabled ? "1" : "0"); }
+      catch { /* The preference still applies to the current editor. */ }
+    },
     runningCell,
     runningOutputUrl: runningJob?.kernelId ? executionUrl(runningJob) : undefined,
     queuedCells,
@@ -1508,6 +1517,7 @@ export function useNotebookEditor(session: NotebookConnection, initial?: Jupyter
     mergeCellBelow,
     splitCell,
     cellKeys: scope.keys,
+    isCellOrderCurrent: (rendered: readonly string[]) => rendered === scope.keys,
     canUndoDelete: scope.deleted.length > 0,
     runCell: (index: number, onStart?: () => void) => runCells(index, onStart),
     runAllCells: () => runCells(),

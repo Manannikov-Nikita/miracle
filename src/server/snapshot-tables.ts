@@ -12,7 +12,6 @@ import {
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import type {
-  Cell,
   Column,
   Engine,
   ResultSet,
@@ -21,7 +20,10 @@ import type {
 import { LOCAL_DUCKDB_ID } from "../shared/local-duckdb.js";
 import type { Database } from "./db.js";
 import { problem } from "./project-store.js";
-import { writeRowsParquet } from "./query-export.js";
+import { exportRowsFile, writeRowsParquet, type RowFeed } from "./query-export.js";
+import type { ProjectContext } from "../shared/agents.js";
+import type { QueryExportSettings } from "../shared/query-exports.js";
+import { createBlockReader, resultChunkRows } from "./result-storage.js";
 
 export interface SnapshotTableReceipt {
   connectionId: string;
@@ -162,6 +164,53 @@ export class SnapshotTables {
     return [...this.entries.keys()].join(",");
   }
 
+  private input(result: ResultSet, signal: AbortSignal) {
+    // No credentials or live connection are required to read a snapshot.
+    const engine: Engine | undefined =
+      result.source.connectionId === LOCAL_DUCKDB_ID
+        ? "duckdb"
+        : this.db.query("SELECT engine FROM connections WHERE id=?1", [
+            result.source.connectionId,
+          ]).rows[0]?.engine;
+    const columns = snapshotColumns(result.columns);
+    const feed: RowFeed = async (append) => {
+      const readBlock = createBlockReader(this.db);
+      for (let offset = 0; offset < result.rowCount; offset += resultChunkRows) {
+        signal.throwIfAborted();
+        const expected = Math.min(resultChunkRows, result.rowCount - offset);
+        let count = 0;
+        for (const row of readBlock(result.id, offset, expected)) {
+          append(columns, row);
+          count++;
+        }
+        if (count !== expected) throw problem(409, "Снимок неполон или больше недоступен");
+        await setImmediate();
+      }
+      return columns;
+    };
+    return { engine, feed };
+  }
+
+  async exportFile(
+    context: ProjectContext,
+    result: ResultSet,
+    path: string,
+    limits: QueryExportSettings,
+    signal: AbortSignal,
+    beforeWrite: (path: string) => void,
+  ) {
+    signal.throwIfAborted();
+    if (snapshotPartial(this.db, result) !== false)
+      throw problem(409, "Для экспорта нужен полностью завершённый пакет по датам.");
+    if (result.rowCount > limits.maxRows || result.byteCount > limits.maxBytes)
+      throw problem(422, "Размер снимка превышает лимит экспорта Parquet в настройках DuckDB.");
+    const { engine, feed } = this.input(result, signal);
+    return exportRowsFile(
+      { ...context, exportFolder: limits.exportFolder },
+      path, engine, signal, feed, beforeWrite,
+    );
+  }
+
   async materialize(
     result: SnapshotResult,
     signal: AbortSignal,
@@ -197,35 +246,9 @@ export class SnapshotTables {
     mkdirSync(stage, { mode: 0o700 });
     this.writing = true;
     try {
-      // Only public type metadata is needed. Materialization also works after the source connection is deleted.
-      const engine: Engine | undefined =
-        result.source.connectionId === LOCAL_DUCKDB_ID
-          ? "duckdb"
-          : this.db.query("SELECT engine FROM connections WHERE id=?1", [
-              result.source.connectionId,
-            ]).rows[0]?.engine;
-      const columns = snapshotColumns(result.columns);
+      const { engine, feed } = this.input(result, signal);
       const { parquet, rowCount } = await writeRowsParquet(
-        stage,
-        engine,
-        signal,
-        async (append) => {
-          for (let offset = 0; offset < result.rowCount; offset += 500) {
-            signal.throwIfAborted();
-            const chunk: Cell[][] | undefined = this.db.query(
-              "SELECT rows FROM result_chunks WHERE result_set_id=?1 AND chunk_index=?2",
-              [result.id, offset / 500],
-            ).rows[0]?.rows;
-            const expected = Math.min(500, result.rowCount - offset);
-            if (!Array.isArray(chunk) || chunk.length < expected)
-              throw problem(409, "Снимок неполон или больше недоступен");
-            // A date batch can append to the final chunk while this request is running.
-            for (let i = 0; i < expected; i++) append(columns, chunk[i]!);
-            await setImmediate();
-          }
-          return columns;
-        },
-        this.quota - used,
+        stage, engine, signal, feed, this.quota - used,
       );
       signal.throwIfAborted();
       if (
