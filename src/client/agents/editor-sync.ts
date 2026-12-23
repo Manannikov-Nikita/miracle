@@ -12,6 +12,7 @@ export interface EditorTab {
   schema?: string;
   queryId?: string;
   projectPath?: string;
+  boardSource?: EditorDocument["boardSource"];
   createQueryFile?: boolean;
   revision?: number;
   documentRevision?: number;
@@ -56,6 +57,7 @@ export function tabFields(tab: EditorTab) {
     schema: tab.schema,
     queryId: tab.queryId,
     queryRevision: tab.revision,
+    boardSource: tab.boardSource,
     resultSetId: tab.resultSetId,
     runId: tab.runId,
     dateRange: tab.dateRange
@@ -347,6 +349,8 @@ export class EditorSync {
         name: local.name.trim().slice(0, 200 - suffix.length) + suffix,
         documentRevision: undefined,
         externalSqlRevision: undefined,
+        // A conflict copy must not replace the original card on execution.
+        boardSource: undefined,
         queryId: undefined,
         revision: undefined,
         createQueryFile: Boolean(local.projectPath || local.createQueryFile),

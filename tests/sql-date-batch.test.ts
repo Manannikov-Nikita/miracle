@@ -6,6 +6,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { editorApi } from "./helpers/editor-api";
 import SqlWorkspace from "../src/client/components/SqlWorkspace";
+import type { BoardSqlSource } from "../src/shared/agents";
 import * as canvases from "../src/client/canvas-workspace";
 import { createMetadataStore } from "../src/client/metadata-store";
 import type { QueryRun, ResultSet } from "../src/shared/types";
@@ -206,6 +207,8 @@ beforeEach(() => {
       editorApi(
         async (path: string, options: RequestInit = {}) => {
           requests.push({ path, options });
+          if (path === "/api/boards/report/sql-result")
+            return Response.json({ resultSetId: currentResult.id });
           if (path === "/api/query-runs" && options.method === "POST") {
             currentRun = {
               ...currentRun,
@@ -213,11 +216,11 @@ beforeEach(() => {
             };
             return new Response(JSON.stringify(currentRun));
           }
-          if (path === "/api/query-runs/run")
+          if (path === `/api/query-runs/${currentRun.id}`)
             return new Response(JSON.stringify(currentRun));
-          if (path === "/api/result-sets/result")
+          if (path === `/api/result-sets/${currentResult.id}`)
             return new Response(JSON.stringify(currentResult));
-          if (path.startsWith("/api/result-sets/result/rows"))
+          if (path.startsWith(`/api/result-sets/${currentResult.id}/rows`))
             return new Response(
               JSON.stringify({
                 result: currentResult,
@@ -265,7 +268,7 @@ afterEach(async () => {
 async function render(
   sql = source.sql,
   history?: QueryRun,
-  { seed = true } = {},
+  { seed = true, boardSource }: { seed?: boolean; boardSource?: BoardSqlSource } = {},
 ) {
   if (seed)
     localStorage.setItem(
@@ -288,9 +291,9 @@ async function render(
           },
         ],
         activeConnectionId: "c",
-        sourceToOpen: history
-          ? { source: history.source, run: history }
-          : undefined,
+        sourceToOpen: boardSource
+          ? { source: { ...source, sql }, boardSource, name: "Оборот" }
+          : history ? { source: history.source, run: history } : undefined,
         metadata,
         onConnectionChange() {},
         onSourceConsumed() {},
@@ -325,6 +328,55 @@ function button(label: string) {
       b.textContent?.includes(label) || b.getAttribute("aria-label") === label,
   )!;
 }
+it("keeps a card bound across consecutive executions and a reload, without applying selected snippets", async () => {
+  const boardSource = {
+    kind: "board", boardId: "report", nodeId: "sales", resultSetId: currentResult.id,
+  } as const;
+  const sql = "SELECT 12 AS day";
+  await render(sql, undefined, { seed: false, boardSource });
+  expect(harness.value).toBe(sql);
+  expect(vi.mocked(fetch).mock.calls.some(([url]) => url === "/api/editor-documents/query")).toBe(false);
+  const updates = () => requests.filter(({ path }) => path.endsWith("/sql-result"))
+    .map(({ options }) => JSON.parse(String(options.body)));
+  async function execute(id: string, selection = "") {
+    harness.selection = selection;
+    currentRun = { id, source: { ...source, sql }, status: "running", startedAt: "now" };
+    const before = updates();
+    await act(async () => harness.enter!());
+    expect(updates()).toEqual(before);
+    currentResult = { ...currentResult, id: "result-" + id, source: { ...source, sql: selection || sql } };
+    currentRun = { ...currentRun, status: "completed", resultSetId: currentResult.id };
+    await act(async () => vi.advanceTimersByTimeAsync(3100));
+    await act(async () => vi.advanceTimersByTimeAsync(600));
+  }
+  await execute("one");
+  await execute("two");
+  const pinned = currentResult;
+  await execute("preview", "SELECT 12");
+  expect(container.querySelector(".query-tab .unsaved-dot")).toBeNull();
+  expect(updates()).toEqual([
+    { nodeId: "sales", previousResultSetId: "result", runId: "one" },
+    { nodeId: "sales", previousResultSetId: "result-one", runId: "two" },
+  ]);
+  expect(currentRun.source.sql).toBe("SELECT 12");
+  expect(notify).toHaveBeenCalledWith("Данные «Оборот» обновлены", "success");
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  harness.selection = "";
+  const backend = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation((path, options) =>
+    path === `/api/result-sets/${pinned.id}` ? Promise.resolve(Response.json(pinned)) : backend(path, options),
+  );
+  await render(sql, undefined, { seed: false });
+  expect(harness.value).toBe(sql);
+  expect(container.querySelector(".query-tab .unsaved-dot")).toBeNull();
+  expect(button("Обновить таблицу")).toBeTruthy();
+  await execute("three");
+  expect(updates()).toHaveLength(3);
+  expect(updates()[2]).toEqual({
+    nodeId: "sales", previousResultSetId: "result-two", runId: "three",
+  });
+});
 async function input(label: string, value: string) {
   const node = document.querySelector<HTMLInputElement>(
     `[aria-label="${label}"]`,

@@ -63,6 +63,7 @@ export const BoardActions = createContext<{
   convertNotebookTable?: (id: string) => void;
   switchView?: (id: string, view: "chart" | "table") => void;
   createLinkedChart?: (id: string) => void;
+  createFilteredTable?: (id: string) => void;
   startLinkedChart?: StartLinkedChart;
   canSwitchView?: (data: BoardNodeData) => boolean;
   metadata: (result: ResultSet) => void;

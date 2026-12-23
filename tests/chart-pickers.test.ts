@@ -124,6 +124,40 @@ it("explains disabled chart types without requiring a hover", async () => {
   expect(onChange).not.toHaveBeenCalled();
 });
 
+it("keeps the metric list mounted through a WebKit button press", async () => {
+  const onChange = vi.fn();
+  await act(async () =>
+    root.render(
+      createElement(ChartYColumnPicker, {
+        columns: [amount, orders, cost],
+        value: [amount.id],
+        onChange,
+      }),
+    ),
+  );
+  const trigger = host.querySelector<HTMLButtonElement>(".chart-metric-add")!;
+  await act(async () => trigger.click());
+  const option = host.querySelector<HTMLButtonElement>(
+    '[aria-label="Добавить · Затраты"]',
+  )!;
+  const press = async (button: HTMLButtonElement) => {
+    await act(async () => {
+      // On macOS WebKit blurs the previous control without focusing a clicked button.
+      if (
+        button.dispatchEvent(
+          new MouseEvent("mousedown", { bubbles: true, cancelable: true }),
+        )
+      )
+        (document.activeElement as HTMLElement)?.blur();
+    });
+    await act(async () => button.click());
+  };
+  await press(option);
+  expect(onChange).toHaveBeenCalledExactlyOnceWith([amount.id, cost.id]);
+  await press(trigger);
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+});
+
 it("searches unselected metrics and keeps the add panel ready for the next field", async () => {
   const metrics = Array.from({ length: 25 }, (_, i) => ({
     id: String(i),

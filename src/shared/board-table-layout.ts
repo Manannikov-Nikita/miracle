@@ -28,6 +28,7 @@ function wasSnapshotLayout(
     table?.sort &&
     result?.columns.find((column) => column.id === table.sort?.column);
   return Boolean(
+    table?.nesting ||
     table?.pivot ||
     table?.reshape ||
     (table?.sort && (!sortedColumn || isDateColumn(sortedColumn))) ||

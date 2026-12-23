@@ -208,7 +208,7 @@ it("uses the frequency axis for histogram shares and preserves interval units", 
   ]);
 });
 
-it("warns only about repeated observations within one series, and discloses legacy bar sums", () => {
+it("keeps repeated observations without a warning and discloses legacy bar sums", () => {
   const repeated: Cell[][] = [...rows, ["Май", 4, 3, "А"]];
   for (const kind of ["bar", "line", "area", "composed"] as const) {
     const plain = { ...spec, kind, stacked: false };
@@ -216,7 +216,7 @@ it("warns only about repeated observations within one series, and discloses lega
       chartDuplicateWarning(chartSeries(columns, rows, plain), plain),
     ).toBeUndefined();
     const series = chartSeries(columns, repeated, plain);
-    expect(chartDuplicateWarning(series, plain)).toContain("«Май»");
+    expect(chartDuplicateWarning(series, plain)).toBeUndefined();
     expect(series[0].data).toEqual([
       ["Май", 2],
       ["Май", 4],

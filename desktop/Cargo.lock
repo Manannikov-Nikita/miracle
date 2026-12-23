@@ -1643,7 +1643,7 @@ dependencies = [
 
 [[package]]
 name = "miracle-desktop"
-version = "0.26.0-beta.1"
+version = "0.26.1-beta.1"
 dependencies = [
  "rfd",
  "serde",

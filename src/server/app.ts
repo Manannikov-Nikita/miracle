@@ -1583,9 +1583,13 @@ export async function buildApp(
     }
     registerChartDataRoutes(app, need, async (id: string): Promise<ResultSet> => getResult(id), rows);
     const sortedResultPage = createSortedResultPage(rows, createBlockReader(db));
+    const sortId = z.string().min(1).max(10000);
+    const sortOrder = z.enum(["asc", "desc"]);
+    // SQLite's 2000-column limit permits 999 key/category pairs plus row and payload.
+    const maxSortColumns = 999;
     const sortQuery = z.object({
-      sort: z.string().min(1).max(10000).optional(),
-      direction: z.enum(["asc", "desc"]).optional(),
+      sort: z.union([sortId, z.array(sortId).min(1).max(maxSortColumns)]).optional(),
+      direction: z.union([sortOrder, z.array(sortOrder).min(1).max(maxSortColumns)]).optional(),
     });
     const pageQuery = sortQuery.extend({
       offset: z.coerce.number().int().nonnegative().max(100000000).default(0),
@@ -1596,10 +1600,16 @@ export async function buildApp(
       if (sort === undefined && direction === undefined) return;
       if (sort === undefined || direction === undefined)
         throw err(400, "Укажите столбец и направление сортировки вместе.");
-      const index = result.columns.findIndex((column) => column.id === sort);
-      if (index < 0)
-        throw err(400, "Столбец сортировки не найден в результате.");
-      return { index, direction };
+      const ids = Array.isArray(sort) ? sort : [sort];
+      const directions = Array.isArray(direction) ? direction : [direction];
+      if (ids.length !== directions.length || new Set(ids).size !== ids.length)
+        throw err(400, "Укажите одно направление для каждого столбца сортировки.");
+      return ids.map((id, i) => {
+        const index = result.columns.findIndex((column) => column.id === id);
+        if (index < 0)
+          throw err(400, "Столбец сортировки не найден в результате.");
+        return { index, direction: directions[i] };
+      });
     }
     app.get("/api/result-sets/:id", async (req) => {
       need(req);
@@ -1618,8 +1628,7 @@ export async function buildApp(
               result,
               q.offset,
               q.limit,
-              sort.index,
-              sort.direction,
+              sort,
               tableRequestSignal(reply),
             )
           : await rows(id, q.offset, q.limit),
@@ -1693,7 +1702,7 @@ export async function buildApp(
         );
       const signal = tableRequestSignal(reply);
       const data = sort
-        ? await sortedResultPage(result, 0, result.rowCount, sort.index, sort.direction, signal)
+        ? await sortedResultPage(result, 0, result.rowCount, sort, signal)
         : await withTableSlot(signal, () => rows(id, 0, result.rowCount));
       if (data.length !== result.rowCount)
         throw err(
@@ -1799,6 +1808,10 @@ export async function buildApp(
       const value = operations.createBoard(req.body);
       reply.code(201);
       return value;
+    });
+    app.post("/api/boards/:id/sql-result", async (req) => {
+      need(req);
+      return operations.replaceBoardResult(uuid(req), req.body);
     });
     app.patch("/api/boards/:id", async (req) => {
       need(req);

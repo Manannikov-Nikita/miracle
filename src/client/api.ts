@@ -285,15 +285,21 @@ export async function evaluateVisualTable(
     supportsPreview ? { ...input, previewColumnId, validateAll } : input,
   );
 }
-export function resultSortQuery(sort: NonNullable<TableSpec["sort"]>) {
-  return new URLSearchParams({ sort: sort.column, direction: sort.direction }).toString();
+type ResultOrder = NonNullable<TableSpec["sort"]>;
+export function resultSortQuery(sort: ResultOrder | ResultOrder[]) {
+  const params = new URLSearchParams();
+  for (const { column, direction } of Array.isArray(sort) ? sort : [sort]) {
+    params.append("sort", column);
+    params.append("direction", direction);
+  }
+  return params.toString();
 }
 const readingMetadata = new Map<string,Promise<ResultPage>>();
 export function getResultRows(
   id: string,
   offset = 0,
   limit = 500,
-  { sort, signal }: { sort?: TableSpec["sort"]; signal?: AbortSignal } = {},
+  { sort, signal }: { sort?: ResultOrder | ResultOrder[]; signal?: AbortSignal } = {},
 ) {
   // A metadata-only reader (e.g. a chart) never needs the first page.
   if (!limit) {

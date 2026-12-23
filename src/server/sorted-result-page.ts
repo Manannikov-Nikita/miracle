@@ -10,7 +10,7 @@ import { withTableSlot } from "./table-scheduler.js";
 
 type ReadRows = (id: string, offset: number, limit: number) => Promise<Cell[][]>;
 type ReadBlock = (id: string, offset: number, limit: number) => Iterable<Cell[]> | Promise<Cell[][]>;
-type Direction = "asc" | "desc";
+type ResultOrder = { index: number; direction: "asc" | "desc" };
 type Projection = {
   read(offset: number, limit: number): Cell[][];
   close(): void;
@@ -62,34 +62,43 @@ function binaryKey(column: Column): (value: Cell) => Buffer | undefined {
  * read-only. SQLite manages the temporary file and a bounded page cache.
  * Keep the original offset as the final ascending key in both directions. */
 async function prepare(
-  readRows: ReadBlock, result: ResultSet, index: number,
-  direction: Direction, signal: AbortSignal,
+  readRows: ReadBlock, result: ResultSet, order: ResultOrder[], signal: AbortSignal,
 ): Promise<Projection> {
-  const keyOf = binaryKey(result.columns[index]);
+  // Only generated ordinals enter SQLite identifiers. Categories stay ascending
+  // so invalid and null values are last independently at each level.
+  const keys = order.map(({ index }) => binaryKey(result.columns[index]));
+  const columns = order.map((_, i) => `category${i} INTEGER NOT NULL, key${i} BLOB NOT NULL`);
+  const sort = order.map(({ direction }, i) =>
+    `category${i}, key${i} ${direction === "asc" ? "ASC" : "DESC"}`).join(", ");
   const db = new DatabaseSync(":memory:");
   try {
     db.exec(`
       PRAGMA temp_store=FILE;
       CREATE TEMP TABLE sorted(
-        category INTEGER NOT NULL, sort_key BLOB NOT NULL,
+        ${columns.join(", ")},
         original INTEGER NOT NULL, payload TEXT NOT NULL,
-        PRIMARY KEY(category,sort_key ${direction === "asc" ? "ASC" : "DESC"},original)
+        PRIMARY KEY(${sort}, original)
       ) WITHOUT ROWID;
       PRAGMA temp.cache_size=-4096;
       PRAGMA temp.journal_mode=OFF;
       BEGIN;
     `);
-    const add = db.prepare("INSERT INTO sorted VALUES(?,?,?,?)");
+    const add = db.prepare(`INSERT INTO sorted VALUES(${"?,?,".repeat(order.length)}?,?)`);
     const empty = Buffer.from([0]);
+    const args: (number | Buffer)[] = [];
     for (let start = 0; start < result.rowCount; start += resultChunkRows) {
       signal.throwIfAborted();
       const count = Math.min(resultChunkRows, result.rowCount - start);
       const rows = await readRows(result.id, start, count);
       let i = 0;
       for (const row of rows) {
-        const value = row[index];
-        const key = value == null ? undefined : keyOf(value);
-        add.run(value == null ? 2 : key ? 0 : 1, key ?? empty, start + i++, JSON.stringify(row));
+        for (let k = 0; k < order.length; k++) {
+          const value = row[order[k].index];
+          const key = value == null ? undefined : keys[k](value);
+          args[k * 2] = value == null ? 2 : key ? 0 : 1;
+          args[k * 2 + 1] = key ?? empty;
+        }
+        add.run(...args, start + i++, JSON.stringify(row));
       }
       if (i !== count)
         throw Object.assign(new Error("Снимок неполный или больше недоступен."), { statusCode: 422 });
@@ -100,7 +109,7 @@ async function prepare(
     db.exec("COMMIT");
     const page = db.prepare(`
       SELECT payload FROM sorted
-      ORDER BY category,sort_key ${direction === "asc" ? "ASC" : "DESC"},original
+      ORDER BY ${sort}, original
       LIMIT ? OFFSET ?
     `);
     return {
@@ -135,7 +144,7 @@ export function createSortedResultPage(readRows: ReadRows, readBlock: ReadBlock 
 
   async function read(
     result: ResultSet, offset: number, limit: number,
-    index: number, direction: Direction, signal?: AbortSignal,
+    order: ResultOrder[], signal?: AbortSignal,
   ): Promise<Cell[][]> {
     signal?.throwIfAborted();
     if (offset >= result.rowCount) return [];
@@ -143,11 +152,13 @@ export function createSortedResultPage(readRows: ReadRows, readBlock: ReadBlock 
       const rows = await readRows(result.id, 0, result.rowCount);
       if (rows.length !== result.rowCount)
         throw Object.assign(new Error("Снимок неполный или больше недоступен."), { statusCode: 422 });
-      return sortResultRows(rows, result.columns[index], index, direction)
-        .slice(offset, offset + limit);
+      // Stable passes from the least to the most significant column.
+      return order.reduceRight((sorted, { index, direction }) =>
+        sortResultRows(sorted, result.columns[index], index, direction), rows,
+      ).slice(offset, offset + limit);
     }
     const key = JSON.stringify([
-      result.id, result.rowCount, result.byteCount, result.createdAt, index, direction,
+      result.id, result.rowCount, result.byteCount, result.createdAt, order,
     ]);
     if (last?.key !== key) {
       if (last) retire(last);
@@ -155,7 +166,7 @@ export function createSortedResultPage(readRows: ReadRows, readBlock: ReadBlock 
       const entry: Entry = {
         key, controller, readers: 0,
         projection: withTableSlot(controller.signal, () =>
-          prepare(readBlock, result, index, direction, controller.signal)),
+          prepare(readBlock, result, order, controller.signal)),
       };
       last = entry;
       entry.projection.then((projection) => {

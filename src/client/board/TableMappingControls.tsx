@@ -81,7 +81,11 @@ export function TableMappingSource({
   value,
   disabled,
   onChange,
+  label = "Значение",
+  inputLabel = "Исходное значение",
 }: {
+  label?: string;
+  inputLabel?: string;
   value: string | null;
   disabled: boolean;
   onChange: (value: string | null) => void;
@@ -94,11 +98,11 @@ export function TableMappingSource({
   };
   return (
     <div className="table-mapping-source">
-      <label htmlFor={id}>Значение</label>
+      <label htmlFor={id}>{label}</label>
       <div className="table-mapping-source-control">
         <input
           id={id}
-          aria-label="Исходное значение"
+          aria-label={inputLabel}
           value={draft ?? ""}
           placeholder={draft === null ? "NULL" : "Пустая строка"}
           maxLength={2000}

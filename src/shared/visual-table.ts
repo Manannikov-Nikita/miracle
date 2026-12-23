@@ -427,7 +427,7 @@ export function createEmptyVisualTable(): VisualTableSpec {
     edits: [],
   };
 }
-export function createResultVisualTable(result: ResultSet): VisualTableSpec {
+export function createResultVisualTable(result: Pick<ResultSet, "id" | "columns">): VisualTableSpec {
   const names = new Set<string>();
   const columns = result.columns.map((column): VisualTableColumn => {
     let name = column.name.trim() || "Столбец",

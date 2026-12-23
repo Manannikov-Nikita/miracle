@@ -22,3 +22,10 @@
 .shape-picker-option[data-highlighted] {
   background: var(--board-raised);
 }
+.shape-picker-option[data-tool="connector"] {
+  grid-column: 1 / -1;
+  justify-content: flex-start;
+  gap: 8px;
+  padding-inline: 8px;
+  font-size: 13px;
+}

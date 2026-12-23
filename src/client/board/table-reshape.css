@@ -1,0 +1,67 @@
+.table-settings .table-reshape > .table-setting-field:first-child {
+  grid-template-columns: minmax(0, 1fr);
+}
+.reshape-option,
+.table-reshape .table-setting-field > span:first-child,
+.table-reshape-columns > span {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.table-reshape svg,
+.reshape-option svg {
+  flex: none;
+}
+.table-reshape-columns {
+  border-radius: 6px;
+  padding: 8px;
+  background: var(--board-bg);
+}
+.table-reshape-columns > span {
+  font-weight: 500;
+}
+.table-reshape-columns .table-setting-check:has(:checked) {
+  color: var(--board-text);
+}
+.reshape-example {
+  display: grid;
+  gap: 4px;
+  background: var(--board-bg);
+  border-radius: 7px;
+  padding: 8px;
+  color: var(--board-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.reshape-example > svg {
+  justify-self: center;
+  color: var(--board-accent);
+}
+.reshape-grid {
+  display: grid;
+  gap: 1px;
+  padding: 1px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--board-border);
+}
+.reshape-grid span {
+  background: var(--board-surface);
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 3px 4px;
+}
+.reshape-grid [data-header] {
+  background: var(--board-raised);
+  font-weight: 500;
+}
+.reshape-grid [data-role="category"] {
+  color: var(--board-accent);
+  background: color-mix(in srgb, var(--board-accent) 10%, var(--board-surface));
+}
+.reshape-grid [data-role="value"] {
+  font-weight: 600;
+  color: var(--board-text);
+}

@@ -29,6 +29,7 @@ import {
   runAppearance,
   styled,
   textInsets,
+  textLineLayout,
 } from "./text-block-layout";
 import { useBoardFont } from "../font-preferences";
 import {
@@ -90,6 +91,14 @@ export default function TextBlockContent({
     () => textSegments(text, textRuns),
     [text, textRuns],
   );
+  const layout = useMemo(
+    () => textLineLayout(segments, spec.fontSize),
+    [segments, spec.fontSize],
+  );
+  const contentStyle = {
+    ...textInsets(textStyle?.padding),
+    fontSize: layout.fontSize,
+  };
   // CSS cannot undo a decoration painted by a parent on just one child.
   const inlineUnderline =
     spec.underline && segments.some((run) => run.underline !== undefined);
@@ -111,10 +120,10 @@ export default function TextBlockContent({
     const offsets = pendingSelection.current ??
       readTextSelection(input) ?? { start: text.length, end: text.length };
     pendingSelection.current = undefined;
-    renderTextSegments(input, segments, text.endsWith("\n"), inlineUnderline);
+    renderTextSegments(input, layout, inlineUnderline);
     if (input.ownerDocument.activeElement === input)
       restoreTextSelection(input, offsets);
-  }, [isEditing, text, segments, inlineUnderline]);
+  }, [isEditing, text, layout, inlineUnderline]);
 
   function syncSelection() {
     const input = editor.current;
@@ -184,7 +193,7 @@ export default function TextBlockContent({
     if (next.length > BOARD_TEXT_LIMIT) {
       const input = editor.current;
       if (input) {
-        renderTextSegments(input, segments, text.endsWith("\n"), inlineUnderline);
+        renderTextSegments(input, layout, inlineUnderline);
         if (range) restoreTextSelection(input, range);
       }
       return;
@@ -384,7 +393,7 @@ export default function TextBlockContent({
           key="editor"
           ref={editor}
           className="board-text-editor nodrag nopan nowheel nokey"
-          style={textInsets(textStyle?.padding)}
+          style={contentStyle}
           role="textbox"
           aria-label="Текст блока"
           aria-multiline="true"
@@ -439,8 +448,8 @@ export default function TextBlockContent({
           }}
         />
       ) : (
-        <div key="preview" className="board-text-value" style={textInsets(textStyle?.padding)}>
-          {segments.map((segment) =>
+        <div key="preview" className="board-text-value" style={contentStyle}>
+          {layout.runs.map((segment) =>
             inlineUnderline || styled(segment) ? (
               <span
                 style={runAppearance(segment, inlineUnderline)}
@@ -452,7 +461,7 @@ export default function TextBlockContent({
               <Fragment key={segment.start}>{segment.text}</Fragment>
             ),
           )}
-          {text.endsWith("\n") && <br />}
+          {layout.trailingSize !== undefined && <br style={{ fontSize: layout.trailingSize }} />}
         </div>
       )}
       {isEditing &&

@@ -65,7 +65,14 @@ export interface TableFilter {
 }
 export type TableReshape =
   | { kind: "melt"; columns: string[]; keyName?: string; valueName?: string }
-  | { kind: "pivot"; rows: string[]; column: string; value: string };
+  | {
+      kind: "pivot";
+      rows: string[];
+      column: string;
+      value: string;
+      /** Prefix generated headings with the value field. Omitted on older boards. */
+      includeValueName?: boolean;
+    };
 /** A presentation slice is applied after filtering, reshaping and sorting. */
 export interface SlideTableSpec {
   surface?: {
@@ -95,6 +102,13 @@ export interface TableAppearance {
 export interface TableSpec {
   version: 1;
   sourceSchema: string;
+  nesting?: {
+    groupBy: string[];
+    column: string;
+    root: string | null;
+    /** Read [...groupBy, column] as ordered dimensions with subtotal rows. */
+    multilevel?: boolean;
+  };
   appearance?: TableAppearance;
   columns?: Record<string, TableColumnOptions>;
   order?: string[];
@@ -116,6 +130,8 @@ export interface TableViewColumn extends Column {
   options: TableColumnOptions;
 }
 export interface TableViewData {
+  /** Direct edges in the filtered/sorted result, before paging. A child may itself be a root. */
+  rowGroups?: { key: string; root: number; children: number[] }[];
   /** Chart responses keep the source schema, but rows carry only these columns. */
   indexes?: number[];
   groupCounts?: number[];

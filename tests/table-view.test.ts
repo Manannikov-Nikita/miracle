@@ -155,7 +155,7 @@ describe("table snapshot rendering", () => {
     );
     const measure = vi
       .spyOn(columnWidths, "measureTableColumns")
-      .mockReturnValue({ preferred: [400, 80], wrapped: undefined });
+      .mockReturnValue({ headers: [400, 80], summaries: [0, 40], preferred: [400, 80], wrapped: undefined });
     const result = resultSet();
     result.columns.push({ id: "comment", name: "Заметка", type: "String" });
     const rows: Cell[][] = [
@@ -208,7 +208,51 @@ describe("table snapshot rendering", () => {
     await act(async () => resize());
     expect(widths()).toEqual(["280px", "80px", "110px"]);
     expect(container.querySelectorAll("td")[1].style.left).toBe("280px");
+    expect(container.querySelectorAll("tfoot td")[1].style.left).toBe("280px");
     expect(measure).toHaveBeenCalledTimes(calls);
+  });
+
+  it("reserves the HTML total's width and refills only body rows when its height changes", async () => {
+    let refit!: () => void;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(readonly notify: () => void) {}
+      observe(element: Element) {
+        if (element.matches("tfoot")) refit = this.notify;
+      }
+      disconnect() {}
+    });
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(200);
+    vi.spyOn(columnWidths, "measureTableColumns").mockReturnValue({
+      headers: [90, 90], summaries: [0, 170], preferred: [90, 170], wrapped: undefined,
+    });
+    const result = resultSet();
+    const rows: Cell[][] = [["a", 1], ["b", 2]];
+    const spec: TableSpec = {
+      ...createTableSpec(result.columns), columns: { value: { summary: "sum" } },
+    };
+    vi.mocked(api).mockResolvedValue({ result, rows });
+    container.className = "react-flow__node";
+    await act(async () => root.render(createElement(
+      "article", { "data-canvas-table": true, "data-table-fill-height": true },
+      createElement(TableView, { result, initialRows: rows, spec }),
+    )));
+    const table = container.querySelector("table")!;
+    const viewport = table.parentElement!;
+    expect(table.tFoot!.rows[0].cells[1].style.width).toBe("170px");
+    expect(table.tBodies[0].rows[0].cells[1].style.width).toBe("170px");
+    Object.defineProperty(container.querySelector("article")!, "offsetWidth", { value: 202 });
+    Object.defineProperty(viewport, "clientHeight", { value: 181 });
+    Object.defineProperty(table, "offsetHeight", { get: () => Math.round(parseFloat(table.style.height)) });
+    for (const row of bodyRows()) Object.defineProperty(row, "offsetHeight", { value: 28 });
+    const heights = () => [...table.tBodies[0].rows].map(row => row.style.height);
+    table.style.height = "101.4px";
+    refit();
+    await vi.waitFor(() => expect(heights()).toEqual(["68px", "67px"]));
+    table.style.height = "132.4px";
+    refit();
+    await vi.waitFor(() => expect(heights()).toEqual(["52px", "52px"]));
+    expect(table.tFoot!.rows[0].style.height).toBe("");
+    expect(table.tFoot!.textContent).toContain("3");
   });
 
   it("keeps a full snapshot mounted in an already visited board card", async () => {

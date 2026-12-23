@@ -222,3 +222,46 @@ describe("date type settings persistence", () => {
     ).toEqual(["02.01.2025", "31.12.2024"]);
   });
 });
+
+it.each(["blur", "Enter"])(
+  "commits an edited numeric filter once on %s",
+  async (action) => {
+    const change = vi.fn();
+    await act(async () =>
+      root.render(
+        createElement(TableSettings, {
+          result,
+          spec: savedTable(),
+          target: { section: "data" },
+          onChange: change,
+        }),
+      ),
+    );
+    await choose("Условие фильтра 1", "gt");
+    const field = host.querySelector<HTMLInputElement>(
+      '[aria-label="Значение фильтра 1"]',
+    )!;
+    await act(async () => {
+      field.focus();
+      for (const draft of ["", "3", "3,5"]) {
+        Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          "value",
+        )!.set!.call(field, draft);
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    });
+    expect(change).not.toHaveBeenCalled();
+    await act(async () => {
+      if (action === "Enter")
+        field.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+        );
+      field.blur();
+    });
+    expect(change).toHaveBeenCalledTimes(1);
+    expect(change.mock.calls[0][0].filters).toEqual([
+      { column: "value", op: "gt", value: "3.5" },
+    ]);
+  },
+);

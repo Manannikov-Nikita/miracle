@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
+  ArrowDown,
   ArrowLeft,
   ArrowRight,
+  ArrowUp,
   ArrowCounterClockwise,
   CaretRight,
   Eye,
@@ -47,6 +49,7 @@ import "./table-settings.css";
 export type TableSettingsTarget = {
   section: "columns" | "data";
   columnId?: string;
+  addFilter?: boolean;
 };
 type Option = { value: string; label: string; disabled?: boolean };
 const formats: Option[] = [
@@ -149,6 +152,7 @@ function Draft({
   max,
   integer = false,
   allowEmpty = true,
+  commitUnchanged = false,
   validate,
   placeholder,
   maxLength = 200,
@@ -164,6 +168,7 @@ function Draft({
   max?: number;
   integer?: boolean;
   allowEmpty?: boolean;
+  commitUnchanged?: boolean;
   validate?: (value: string) => string | undefined;
   placeholder?: string;
   maxLength?: number;
@@ -176,7 +181,8 @@ function Draft({
     setInvalid(false);
   }, [value]);
   const commit = () => {
-    if (disabled || draft === value || validationError) return;
+    if (disabled || (!commitUnchanged && draft === value) || validationError)
+      return;
     const next = numeric ? draft.trim() : draft;
     const number = Number(next);
     if (
@@ -212,7 +218,7 @@ function Draft({
       onKeyDown={(e) => {
         if (e.key === "Enter") {
           e.preventDefault();
-          commit();
+          e.currentTarget.blur();
         }
         if (e.key === "Escape") {
           setDraft(value);
@@ -615,6 +621,17 @@ function ConditionalSettings({
     </>
   );
 }
+function settingsColumns(input: Column[], spec: TableSpec) {
+  const byId = new Map(input.map((column) => [column.id, column]));
+  const order = [...new Set([...(spec.order ?? []), ...byId.keys()])];
+  const columns = order.flatMap((id) => {
+    const column = byId.get(id);
+    return column
+      ? [{ ...column, name: spec.columns?.[id]?.label || column.name }]
+      : [];
+  });
+  return { byId, order, columns };
+}
 function ColumnSettings({
   result,
   spec,
@@ -634,14 +651,7 @@ function ColumnSettings({
   disabled: boolean;
   grid?: VisualTableSpec;
 }) {
-  const byId = new Map(result.columns.map((column) => [column.id, column]));
-  const order = [...new Set([...(spec.order ?? []), ...byId.keys()])];
-  const columns = order.flatMap((id) => {
-    const column = byId.get(id);
-    return column
-      ? [{ ...column, name: spec.columns?.[id]?.label || column.name }]
-      : [];
-  });
+  const { byId, order, columns } = settingsColumns(result.columns, spec);
   const column = (selected && byId.get(selected)) || byId.get(columns[0]?.id);
   if (!column)
     return <p className="table-setting-help">В таблице нет столбцов.</p>;
@@ -826,13 +836,288 @@ function ColumnSettings({
     </>
   );
 }
+// The schema allows 2,000 grouping keys and one final detail dimension.
+const maxNestingKeys = 2000;
+function levelColumns(levels: string[]) {
+  return { groupBy: levels.slice(0, -1), column: levels[levels.length - 1] };
+}
+
+function HierarchySettings({
+  levels,
+  defaults,
+  options,
+  available,
+  disabled,
+  change,
+}: {
+  levels: string[];
+  defaults: string[];
+  options: Option[];
+  available: Option[];
+  disabled: boolean;
+  change: (levels: string[]) => void;
+}) {
+  const labels = new Map(options.map(({ value, label }) => [value, label]));
+  const isDefault =
+    levels.length === defaults.length &&
+    levels.every((id, i) => id === defaults[i]);
+  const move = (index: number, target: number) => {
+    const next = [...levels];
+    [next[index], next[target]] = [next[target], next[index]];
+    change(next);
+  };
+  return (
+    <div className="table-setting-rule">
+      <div className="table-setting-rule-heading">
+        <span>Уровни</span>
+        <button
+          type="button"
+          className="table-setting-add"
+          title="Вернуть видимые измерения в порядке столбцов"
+          disabled={disabled || isDefault || !defaults.length}
+          onClick={() => change(defaults)}
+        >
+          <ArrowCounterClockwise size={15} aria-hidden="true" />
+          Слева направо
+        </button>
+      </div>
+      <ol className="table-nesting-levels" aria-label="Уровни вложенности">
+        {levels.map((id, index) => {
+          const label = labels.get(id) ?? id;
+          return (
+            <li key={id}>
+              <span title={label}>
+                {index + 1}. {label}
+              </span>
+              <button
+                type="button"
+                title="Выше"
+                aria-label={`Переместить ${label} выше`}
+                disabled={disabled || index === 0}
+                onClick={() => move(index, index - 1)}
+              >
+                <ArrowUp size={15} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                title="Ниже"
+                aria-label={`Переместить ${label} ниже`}
+                disabled={disabled || index === levels.length - 1}
+                onClick={() => move(index, index + 1)}
+              >
+                <ArrowDown size={15} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                title="Убрать уровень"
+                aria-label={`Убрать уровень ${label}`}
+                disabled={disabled || levels.length === 1}
+                onClick={() => change(levels.filter((level) => level !== id))}
+              >
+                <Trash size={15} aria-hidden="true" />
+              </button>
+            </li>
+          );
+        })}
+      </ol>
+      {!!available.length && levels.length <= maxNestingKeys && (
+        <Select
+          aria-label="Добавить уровень"
+          placeholder="Добавить уровень"
+          options={available}
+          disabled={disabled}
+          value=""
+          onValueChange={(id) => change([...levels, id])}
+        />
+      )}
+      <p className="table-setting-help">
+        Расположите уровни от общего к частному. Значение корня отмечает итоги
+        на всех уровнях. Кнопка × выбирает NULL.
+      </p>
+    </div>
+  );
+}
+
+function NestingSettings({
+  columns,
+  spec,
+  set,
+  disabled,
+}: {
+  columns: Column[];
+  spec: TableSpec;
+  set: (patch: Partial<TableSpec>) => void;
+  disabled: boolean;
+}) {
+  const { nesting } = spec;
+  const transformed = !!(spec.pivot || spec.reshape);
+  const ordered = settingsColumns(columns, spec).columns;
+  const visible = ordered.filter((c) => !spec.columns?.[c.id]?.hidden);
+  const dimensions = visible.filter(
+    (c) => !isNumericColumn(c) || spec.columns?.[c.id]?.dataType === "date",
+  );
+  const defaults = (dimensions.length ? dimensions : visible.slice(0, 1))
+    .slice(0, maxNestingKeys + 1)
+    .map((c) => c.id);
+  const options = columnOptions(ordered);
+  const levels = nesting ? [...nesting.groupBy, nesting.column] : [];
+  const selected = new Set(levels);
+  const available = options.filter((c) => !selected.has(c.value));
+  return (
+    <div className="table-setting-section">
+      <label className="table-setting-check">
+        <input
+          type="checkbox"
+          checked={!!nesting}
+          disabled={disabled || (!nesting && (!defaults.length || transformed))}
+          onChange={(event) =>
+            set({
+              nesting: event.target.checked
+                ? { ...levelColumns(defaults), root: "total", multilevel: true }
+                : undefined,
+            })
+          }
+        />
+        Вложенные строки
+      </label>
+      {transformed ? (
+        <p className="table-setting-help">
+          Вложенность доступна в исходной форме таблицы.
+        </p>
+      ) : (
+        nesting && (
+          <>
+            <div
+              className="table-segments"
+              role="group"
+              aria-label="Тип вложенности"
+            >
+              {[false, true].map((multilevel) => (
+                <button
+                  type="button"
+                  key={String(multilevel)}
+                  aria-pressed={!!nesting.multilevel === multilevel}
+                  disabled={disabled}
+                  onClick={() => {
+                    if (!!nesting.multilevel !== multilevel)
+                      set({ nesting: { ...nesting, multilevel } });
+                  }}
+                >
+                  {multilevel ? "Иерархия" : "Один уровень"}
+                </button>
+              ))}
+            </div>
+            <TableMappingSource
+              label="Корень"
+              inputLabel="Значение корневой строки"
+              value={nesting.root}
+              disabled={disabled}
+              onChange={(root) => set({ nesting: { ...nesting, root } })}
+            />
+            {nesting.multilevel ? (
+              <HierarchySettings
+                levels={levels}
+                defaults={defaults}
+                options={options}
+                available={available}
+                disabled={disabled}
+                change={(next) =>
+                  set({ nesting: { ...nesting, ...levelColumns(next) } })
+                }
+              />
+            ) : (
+              <>
+                <Choice
+                  label="Столбец корневой строки"
+                  caption="Искать корень в"
+                  options={options}
+                  disabled={disabled}
+                  value={nesting.column}
+                  change={(column) =>
+                    set({
+                      nesting: {
+                        ...nesting,
+                        column,
+                        groupBy: nesting.groupBy.filter((id) => id !== column),
+                      },
+                    })
+                  }
+                />
+                {nesting.groupBy.map((id, index) => (
+                  <Choice
+                    key={id}
+                    label={`Ключ группы ${index + 1}`}
+                    caption={index ? "И ещё по" : "Группировать по"}
+                    options={[
+                      { value: "", label: "Убрать ключ" },
+                      ...options.filter(
+                        (o) => o.value === id || !selected.has(o.value),
+                      ),
+                    ]}
+                    disabled={disabled}
+                    value={id}
+                    change={(value) =>
+                      set({
+                        nesting: {
+                          ...nesting,
+                          groupBy: nesting.groupBy
+                            .map((k) => (k === id ? value : k))
+                            .filter(Boolean),
+                        },
+                      })
+                    }
+                  />
+                ))}
+                {!!available.length &&
+                  nesting.groupBy.length < maxNestingKeys && (
+                    <Choice
+                      label="Добавить ключ группы"
+                      caption={
+                        nesting.groupBy.length ? "И ещё по" : "Группировать по"
+                      }
+                      options={[
+                        {
+                          value: "",
+                          label: nesting.groupBy.length
+                            ? "Добавить ключ"
+                            : "Одна группа",
+                        },
+                        ...available,
+                      ]}
+                      disabled={disabled}
+                      value=""
+                      change={(id) => {
+                        if (id)
+                          set({
+                            nesting: {
+                              ...nesting,
+                              groupBy: [...nesting.groupBy, id],
+                            },
+                          });
+                      }}
+                    />
+                  )}
+                <p className="table-setting-help">
+                  В каждой группе нужна одна корневая строка. Остальные строки
+                  можно свернуть под ней. Кнопка × выбирает NULL.
+                </p>
+              </>
+            )}
+          </>
+        )
+      )}
+    </div>
+  );
+}
 function DataSettings({
   result,
   spec,
   set,
   disabled,
   grid,
+  addFilter,
 }: {
+  addFilter?: boolean;
   grid?: VisualTableSpec;
   result: Pick<ResultSet, "columns">;
   spec: TableSpec;
@@ -844,7 +1129,24 @@ function DataSettings({
     name: spec.columns?.[c.id]?.label || c.name,
   }));
   const columns = columnOptions(namedColumns);
-  const filters = spec.filters ?? [];
+  const saved = spec.filters ?? [];
+  const emptyFilter = (): TableFilter => ({
+    column: columns[0].value,
+    op: "contains",
+    value: "",
+  });
+  const [pending, setPending] = useState<TableFilter | undefined>(() =>
+    addFilter && columns.length && saved.length < 20
+      ? emptyFilter()
+      : undefined,
+  );
+  const [editing, setEditing] = useState<{
+    index: number;
+    filter: TableFilter;
+  }>();
+  const filters = pending ? [...saved, pending] : [...saved];
+  if (editing && editing.index < saved.length)
+    filters[editing.index] = editing.filter;
   const validNumber = grid
     ? isVisualTableDecimalInput
     : (value: string) => decimal(value) !== null;
@@ -854,18 +1156,34 @@ function DataSettings({
     if (column && isNumericColumn(column)) return "number";
     return grid?.columns.find((c) => c.id === filter.column)?.type ?? "text";
   }
-  const changeFilter = (index: number, patch: Partial<TableFilter>) =>
-    set({
-      filters: filters.map((filter, i) => {
-        if (i !== index) return filter;
-        const next = { ...filter, ...patch };
-        if (operandType(next) === "number" && !validNumber(next.value ?? ""))
-          next.value = "0";
-        if (operandType(next) === "boolean")
-          next.value = String(visualTableBoolean(next.value) ?? true);
-        return next;
-      }),
-    });
+  function changeFilter(index: number, patch: Partial<TableFilter>) {
+    const filter = filters[index];
+    const next = { ...filter, ...patch };
+    const isNew = index === saved.length;
+    const needsInput =
+      !["isNull", "notNull"].includes(next.op) &&
+      operandType(next) !== "boolean";
+    if (needsInput && !("value" in patch)) {
+      if (operandType(next) === "number" && !validNumber(next.value ?? ""))
+        next.value = "";
+      if (isNew) setPending(next);
+      else setEditing({ index, filter: next });
+      return;
+    }
+    if (editing?.index === index) setEditing(undefined);
+    if (operandType(next) === "boolean")
+      next.value = String(visualTableBoolean(next.value) ?? true);
+    if (isNew) {
+      setPending(undefined);
+      set({ filters: [...saved, next] });
+    } else if (
+      saved[index].column !== next.column ||
+      saved[index].op !== next.op ||
+      saved[index].value !== next.value
+    ) {
+      set({ filters: saved.map((item, i) => (i === index ? next : item)) });
+    }
+  }
   const pivot = spec.pivot;
   const reshape = spec.reshape;
   const ids = tableReshapeIds(result.columns);
@@ -894,6 +1212,7 @@ function DataSettings({
             ...sortColumns,
           ]}
           change={(column) =>
+            column !== (spec.sort?.column ?? "") &&
             set({
               sort: column
                 ? { column, direction: spec.sort?.direction ?? "asc" }
@@ -921,6 +1240,7 @@ function DataSettings({
                   aria-pressed={spec.sort?.direction === direction}
                   disabled={disabled}
                   onClick={() =>
+                    spec.sort?.direction !== direction &&
                     set({ sort: { column: spec.sort!.column, direction } })
                   }
                 >
@@ -938,15 +1258,10 @@ function DataSettings({
             className="table-setting-add"
             aria-label="Добавить фильтр"
             type="button"
-            disabled={disabled || filters.length >= 20 || !columns.length}
-            onClick={() =>
-              set({
-                filters: [
-                  ...filters,
-                  { column: columns[0].value, op: "contains", value: "" },
-                ],
-              })
+            disabled={
+              disabled || !!pending || filters.length >= 20 || !columns.length
             }
+            onClick={() => setPending(emptyFilter())}
           >
             <Plus size={16} aria-hidden="true" /> Добавить
           </button>
@@ -973,9 +1288,13 @@ function DataSettings({
                 disabled={disabled}
                 aria-label={`Удалить фильтр ${index + 1}`}
                 title={`Удалить фильтр ${index + 1}`}
-                onClick={() =>
-                  set({ filters: filters.filter((_, i) => i !== index) })
-                }
+                onClick={() => {
+                  if (index === saved.length) setPending(undefined);
+                  else {
+                    setEditing(undefined);
+                    set({ filters: saved.filter((_, i) => i !== index) });
+                  }
+                }}
               >
                 <Trash size={16} aria-hidden="true" />
               </button>
@@ -1011,6 +1330,10 @@ function DataSettings({
                     placeholder="Значение"
                     maxLength={2000}
                     value={filter.value ?? ""}
+                    commitUnchanged={
+                      editing?.index === index ||
+                      (index === saved.length && filter.op !== "contains")
+                    }
                     disabled={disabled}
                     validate={
                       operandType(filter) === "number"
@@ -1032,6 +1355,11 @@ function DataSettings({
                 )
               )}
             </div>
+            {editing?.index === index && (
+              <p className="table-setting-help">
+                Подтвердите значение клавишей Enter или выйдите из поля.
+              </p>
+            )}
           </div>
         ))}
       </div>
@@ -1065,6 +1393,7 @@ export default function TableSettings({
 }) {
   const panel = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState<string>(target?.section ?? "columns");
+  const [startFilter, setStartFilter] = useState(target?.addFilter);
   const [selected, select] = useState(target?.columnId);
   useEffect(() => {
     if (target) setTab(target.section);
@@ -1097,7 +1426,10 @@ export default function TableSettings({
             type="button"
             key={value}
             aria-pressed={tab === value}
-            onClick={() => setTab(value)}
+            onClick={() => {
+              setStartFilter(false);
+              setTab(value);
+            }}
           >
             {label}
           </button>
@@ -1117,6 +1449,7 @@ export default function TableSettings({
       )}
       {tab === "data" && (
         <DataSettings
+          addFilter={startFilter}
           grid={grid}
           result={result}
           spec={spec}
@@ -1174,6 +1507,12 @@ export default function TableSettings({
             />
             Переносить текст
           </label>
+          <NestingSettings
+            columns={result.columns}
+            spec={spec}
+            set={set}
+            disabled={disabled}
+          />
           <TableAppearanceSettings
             appearance={spec.appearance}
             slide={slide}

@@ -8,8 +8,9 @@ import { tableTextHeight } from "./table-appearance";
 import { slideTableDefaults } from "./presentation-table-style";
 import { readFonts } from "../font-preferences";
 
+export type ShapeTool = ShapeKind | "connector";
 export type CanvasTool =
-  | { kind: "shape"; shape: ShapeKind }
+  | { kind: "shape"; shape: ShapeTool }
   | { kind: "text" | "note" | "markdown" | "table" | "frame" };
 export type CanvasPoint = { x: number; y: number };
 
@@ -94,7 +95,12 @@ export function createToolNode(
       data,
     };
   }
-  const shape = tool.kind === "shape" ? tool.shape : undefined;
+  // A connector uses the same line geometry for preview and grid placement.
+  // BoardWorkspace saves its endpoints as a native edge, never a line node.
+  const connector = tool.kind === "shape" && tool.shape === "connector";
+  const shape = tool.kind === "shape"
+    ? tool.shape === "connector" ? "line" : tool.shape
+    : undefined;
   const fonts = readFonts();
   const square = shape === "triangle" || shape === "diamond";
   const { width, height } = tool.kind === "shape"
@@ -128,6 +134,7 @@ export function createToolNode(
       ...(shape && {
         shape: {
           type: shape,
+          ...(connector && { lineEnd: "arrow" as const }),
           ...(shape !== "line" && fonts.shape !== "sans" && { fontFamily: fonts.shape }),
         },
       }),

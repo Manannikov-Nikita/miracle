@@ -3,7 +3,7 @@ import LinkedChartSettings from "./LinkedChartSettings";
 import type { StartLinkedChart } from "./board-actions";
 import { Fragment, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { BoardNode, ChartSpec, ResultSet } from "../../shared/types";
-import { ArrowsOut, Code, X } from "@phosphor-icons/react";
+import { ArrowsOut, Code, Funnel, X } from "@phosphor-icons/react";
 import ExpandedChartEditor from "./ExpandedChartEditor";
 import { ChartSettings } from "./ResultView";
 import { defaultChart } from "./model";
@@ -75,8 +75,9 @@ export default function Inspector({
   autoFocus = true,
   frameNodes = [],
   sourceNodes = [],
-  createLinkedChart, startLinkedChart, goToCard,
+  createLinkedChart, createFilteredTable, startLinkedChart, goToCard,
   canEditFrameMember = () => true,
+  convertShape,
 }: {
   boardId?: string;
   node: BoardNode;
@@ -96,9 +97,11 @@ export default function Inspector({
   frameNodes?: BoardNode[];
   sourceNodes?: BoardNode[];
   createLinkedChart?: (id:string) => void;
+  createFilteredTable?: (id: string) => void;
   startLinkedChart?: StartLinkedChart;
   goToCard?: (id:string) => void;
   canEditFrameMember?: (id: string) => boolean;
+  convertShape?: (id: string) => void;
 }) {
   const firstField = useRef<HTMLInputElement>(null);
   const panel = useRef<HTMLElement>(null);
@@ -153,7 +156,7 @@ export default function Inspector({
   // A saved pivot can render without running the sheet evaluator until its source rows are opened.
   const canShowNativeSettings =
     supportsGrid === true ||
-    (supportsGrid === "checking" && !table?.pivot && !table?.reshape);
+    (supportsGrid === "checking" && !table?.pivot && !table?.reshape && !table?.nesting);
   const grid =
     savedGrid ??
     (source &&
@@ -395,6 +398,7 @@ export default function Inspector({
             key={node.id}
             shape={node.data.shape ?? { type: "rectangle" }}
             disabled={!editable}
+            onConvert={convertShape && (() => convertShape(node.id))}
             onChange={(shape) => {
               if (editable) change({ ...node, data: { ...node.data, shape } });
             }}
@@ -462,6 +466,13 @@ export default function Inspector({
             {!presentation && createLinkedChart && goToCard && node.data.view !== "custom" &&
               <LinkedChartSettings key={"links:"+node.id} node={node} nodes={sourceNodes} create={createLinkedChart}
                 start={startLinkedChart} go={goToCard} change={change} editable={editable} ready={!!columns}/>}
+            {!presentation && editable && createFilteredTable && isBoardTableCard(node.data) && (
+              <button type="button" className="filtered-table-create"
+                onClick={() => createFilteredTable(node.id)}>
+                <Funnel size={15} aria-hidden="true" />
+                Создать таблицу с фильтрами
+              </button>
+            )}
             {!node.data.linkedTableId && <div className="board-view-tabs">
               <button
                 disabled={!editable}

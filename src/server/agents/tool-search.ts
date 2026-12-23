@@ -247,7 +247,7 @@ const aliases: [RegExp, keyof typeof groups | "jupyter" | "research"][] = [
   [/\bimage|изображ|картин/u, "image"],
   [/widget|виджет|visualize|визуализац/u, "markdown"],
   [/chart|diagram|график|диаграм/u, "chart"],
-  [/table|таблиц|формул/u, "table"],
+  [/table|таблиц|формул|вложенн[а-я]* строк|nested rows|\bnesting\b/u, "table"],
   [/present|slide|презент|слайд/u, "presentation"],
   [
     /sparkline|histogram|heatmap|stacked|stackmode|percent100|axissettings|seriesstyles|seriescolors|markrules|\b(?:kpi|axis|axes|legend|surface)\b/u,

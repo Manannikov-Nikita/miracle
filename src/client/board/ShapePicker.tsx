@@ -1,9 +1,18 @@
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import type { PointerEvent } from "react";
-import { Shapes } from "@phosphor-icons/react";
-import { SHAPE_OPTIONS, type ShapeKind } from "../../shared/shapes";
+import { ArrowRight, Shapes } from "@phosphor-icons/react";
+import { SHAPE_OPTIONS } from "../../shared/shapes";
+import type { ShapeTool } from "./canvas-tools";
 import { ShapeGlyph } from "./ShapeContent";
 import "./shape-picker.css";
+
+const tools: { type: ShapeTool; label: string }[] = [
+  { type: "connector", label: "Стрелка" },
+  ...SHAPE_OPTIONS.map(({ type, label }) => ({
+    type,
+    label: type === "arrow" ? "Фигурная стрелка" : label,
+  })),
+];
 
 export default function ShapePicker({
   disabled,
@@ -15,11 +24,11 @@ export default function ShapePicker({
   suppressClick,
 }: {
   disabled: boolean;
-  onSelect: (type: ShapeKind) => void;
+  onSelect: (type: ShapeTool) => void;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   dragging?: boolean;
-  onPointerDown?: (event: PointerEvent, type: ShapeKind) => void;
+  onPointerDown?: (event: PointerEvent, type: ShapeTool) => void;
   suppressClick?: (event: {
     preventDefault(): void;
     stopPropagation(): void;
@@ -52,10 +61,11 @@ export default function ShapePicker({
           onDragStart={(event) => event.preventDefault()}
         >
           <div className="shape-picker-options">
-            {SHAPE_OPTIONS.map(({ type, label }) => (
+            {tools.map(({ type, label }) => (
               <DropdownMenu.Item
                 key={type}
                 className="shape-picker-option"
+                data-tool={type}
                 aria-label={label}
                 title={label}
                 textValue={label}
@@ -63,7 +73,11 @@ export default function ShapePicker({
                 onClick={(event) => suppressClick?.(event)}
                 onSelect={() => onSelect(type)}
               >
-                <ShapeGlyph type={type} size={28} />
+                {type === "connector" ? (
+                  <><ArrowRight size={24} aria-hidden="true" />{label}</>
+                ) : (
+                  <ShapeGlyph type={type} size={28} />
+                )}
               </DropdownMenu.Item>
             ))}
           </div>

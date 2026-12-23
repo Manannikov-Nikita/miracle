@@ -75,6 +75,9 @@ it("discovers table column edits by control name and exposes the typed patch sch
     "Тип и SQL-выражение",
     "формат столбца",
     "ячейки таблицы",
+    "вложенные строки",
+    "nested rows",
+    "nesting",
     "checkbox",
     "formula",
   ]) {
@@ -121,6 +124,16 @@ it("discovers table column edits by control name and exposes the typed patch sch
   expect(accepts({ decimals: 13 })).toBe(false);
   expect(accepts({ type: "date" })).toBe(false);
   expect(accepts({ dataType: "date" })).toBe(true);
+  const nesting = { groupBy: ["date", "country"], column: "platform", root: "Итого" };
+  const acceptsNesting = (value: unknown) =>
+    validate({ ...request, nesting: value });
+  expect(acceptsNesting(nesting)).toBe(true);
+  expect(acceptsNesting({ ...nesting, root: null, multilevel: true })).toBe(true);
+  expect(acceptsNesting(null)).toBe(true);
+  expect(acceptsNesting({ ...nesting, multilevel: "true" })).toBe(false);
+  expect(acceptsNesting({ ...nesting, root: "x".repeat(2001) })).toBe(false);
+  expect(acceptsNesting({ ...nesting, groupBy: [""] })).toBe(false);
+  expect(acceptsNesting({ ...nesting, extra: true })).toBe(false);
 });
 
 it("projects shared action schemas for a board without changing cross-document tools", () => {

@@ -543,6 +543,56 @@ it("edits a manual sheet by ID, computes quoted references, formats cells, and k
   ).rejects.toMatchObject({ code: "REVISION_CONFLICT" });
 });
 
+it("patches nesting by ordered field IDs without rewriting rows, formulas or unrelated layout", async () => {
+  const { id, revision } = researchBoard();
+  const target = { id, nodeId: "conversion" };
+  const patch = (baseRevision: number, changes: object) =>
+    boardAgent.patchBoardTable(ops, noSql, {
+      ...target,
+      baseRevision,
+      mutationId: randomUUID(),
+      ...changes,
+    });
+  const saved = () => ops.board(id).document.nodes[0].data;
+  const original = saved();
+  const nesting = { groupBy: ["region", "country"], column: "platform", root: "Итого", multilevel: true };
+  const added = await patch(revision, {
+    newColumns: [
+      { id: "country", name: "Country", type: "text" },
+      { id: "platform", name: "Platform", type: "text" },
+    ],
+    nesting,
+  });
+  const sheet = saved().visualTable;
+  expect(saved().table?.nesting).toEqual(nesting);
+  expect(sheet?.columns.slice(0, 4)).toEqual(original.visualTable?.columns);
+  expect(sheet?.rows).toEqual(original.visualTable?.rows);
+  expect(await boardAgent.previewBoardTable(ops, noSql, target)).toMatchObject({
+    result: { rowIds: ["r1", "r2"] },
+    total: 2,
+  });
+  for (const invalid of [
+    { groupBy: ["unknown"] },
+    { column: "unknown" },
+    { groupBy: ["region", "region"] },
+    { groupBy: ["platform"] },
+  ]) {
+    await expect(
+      patch(added.revision, { nesting: { ...nesting, ...invalid } }),
+    ).rejects.toThrow();
+  }
+  expect(ops.board(id).revision).toBe(added.revision);
+  const changed = await patch(added.revision, { wrap: false });
+  expect(saved().table?.nesting).toEqual(nesting);
+  const single = { groupBy: ["region"], column: "country", root: null };
+  const replaced = await patch(changed.revision, { nesting: single });
+  expect(saved().table?.nesting).toEqual(single);
+  await patch(replaced.revision, { nesting: null });
+  expect(saved().table).not.toHaveProperty("nesting");
+  expect(saved().table?.wrap).toBe(false);
+  expect(saved().visualTable).toEqual(sheet);
+});
+
 it("adds empty and boolean columns, edits their types and restores automatic formatting", async () => {
   const { id, revision } = researchBoard();
   const target = { id, nodeId: "conversion" };

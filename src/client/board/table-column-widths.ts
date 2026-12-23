@@ -57,6 +57,7 @@ type ColumnContent = {
   name: string;
   sorted?: boolean;
   controlsWidth?: number;
+  extraWidthEm?: (index: number) => number;
   values: () => Iterable<string>;
   summary?: string;
 };
@@ -131,24 +132,28 @@ export function measureTableColumns(
   });
   ctx.font = font(rowStyle, "600");
   const summaries = columns.map(({ summary }) =>
-    summary ? ctx.measureText(summary).width + inset : 0,
+    summary ? Math.min(max, Math.ceil(ctx.measureText(summary).width + inset)) : 0,
   );
   ctx.font = font(rowStyle);
+  const em = parseFloat(rowStyle.fontSize) || 12;
   const cache = new Map<string, number>();
   const preferred = columns.map((column, index) => {
     let width = Math.max(summaries[index], wrapped?.[index] ?? headers[index]);
+    let row = 0;
     for (const text of column.values()) {
       if (width >= max) break;
-      if (!text) continue;
+      const extra = (column.extraWidthEm?.(row) ?? 0) * em;
+      row++;
+      if (!text && !extra) continue;
       let size = cache.get(text);
       if (size === undefined) {
         size = ctx.measureText(text).width + inset;
         if (cache.size < 2048) cache.set(text, size);
       }
-      width = Math.max(width, size);
+      width = Math.max(width, size + extra);
     }
     if (wrapped) wrapped[index] = Math.min(max, Math.ceil(width));
     return Math.min(max, Math.ceil(Math.max(width, headers[index])));
   });
-  return { headers, preferred, wrapped };
+  return { headers, summaries, preferred, wrapped };
 }

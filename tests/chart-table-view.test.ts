@@ -1127,7 +1127,7 @@ it("blocks a hidden metric until it is explicitly restored or replaced, even on 
   expect(pointValues()).toEqual([20, 10, 30]);
 });
 
-it("warns about repeated category values before a user interprets overlapping bars", async () => {
+it("shows each repeated value with a notch and no overlap warning", async () => {
   vi.mocked(api).mockResolvedValue({
     result,
     rows: [
@@ -1136,10 +1136,9 @@ it("warns about repeated category values before a user interprets overlapping ba
     ],
   });
   await render(createTableSpec(result.columns));
-  expect(host.querySelector(".chart-data-warning")?.textContent).toContain(
-    "сгруппируйте строки в SQL",
-  );
-  expect(host.querySelector(".chart-data-warning button")).toBeNull();
+  expect(host.querySelector(".chart-data-warning")).toBeNull();
+  const marks = host.querySelector(".bk-observation-ticks path")?.getAttribute("d");
+  expect(marks?.match(/M/g)).toHaveLength(2);
   expect(pointValues()).toEqual([10, 5]);
 });
 
@@ -1149,7 +1148,12 @@ it("dismisses a warning on one board card across plot eviction and shows a new w
   const card = (key: string, id: string | null) =>
     createElement(ChartWarningScope, {
       key,
-      children: id && createElement(ResultView, { id, view: "chart", chart, table }),
+      children: id && createElement(ResultView, {
+        id,
+        view: "chart",
+        chart: { ...chart, stacked: true, series: "feb", stackMode: id === result.id ? "absolute" : "percent" },
+        table,
+      }),
     });
   const display = (first: string | null) =>
     act(async () =>
@@ -1174,7 +1178,7 @@ it("dismisses a warning on one board card across plot eviction and shows a new w
   await act(async () => close.click());
   expect(onClick).not.toHaveBeenCalled();
   expect(warnings()).toHaveLength(1);
-  expect(pointValues()).toEqual([10, 5, 10, 5]);
+  expect(host.querySelectorAll(".bk-bar")).toHaveLength(2);
   expect(api).toHaveBeenCalledTimes(calls);
 
   await display(null);
@@ -1191,6 +1195,6 @@ it("dismisses a warning on one board card across plot eviction and shows a new w
   });
   await display(next.id);
   expect(warnings()).toHaveLength(2);
-  expect(warnings()[0].textContent).toContain("«B»");
-  expect(warnings()[1].textContent).toContain("«A»");
+  expect(warnings()[0].textContent).toContain("перед расчётом долей");
+  expect(warnings()[1].textContent).toContain("сумма");
 });

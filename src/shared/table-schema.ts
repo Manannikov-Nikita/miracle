@@ -59,6 +59,7 @@ const reshape = z.discriminatedUnion("kind", [
       rows: uniqueFields,
       column: field,
       value: field,
+      includeValueName: z.boolean().optional(),
     })
     .strict()
     .refine(
@@ -130,6 +131,13 @@ export const tableSpecSchema = z
   .object({
     version: z.literal(1),
     sourceSchema: z.string().max(1000000),
+    nesting: z.strictObject({
+      groupBy: uniqueFields,
+      column: field,
+      root: z.string().max(2000).nullable(),
+      multilevel: z.boolean().optional(),
+    }).refine((value) => !value.groupBy.includes(value.column),
+      "Столбец корневой строки не должен входить в ключ группы").optional(),
     appearance: appearance.optional(),
     columns: z
       .record(field, column)

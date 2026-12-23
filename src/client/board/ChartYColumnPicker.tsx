@@ -69,6 +69,16 @@ export function ChartYColumnPicker({
     <div
       className="chart-metric-picker"
       data-escape-scope={open || undefined}
+      onMouseDown={(event) => {
+        // WebKit can blur the search/first option before click, without
+        // transferring focus to the pressed button. Keep it inside the list.
+        if (
+          open &&
+          event.button === 0 &&
+          (event.target as Element).closest("button")
+        )
+          event.preventDefault();
+      }}
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) close();
       }}
@@ -109,7 +119,11 @@ export function ChartYColumnPicker({
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
         disabled={disabled}
-        onClick={() => (open ? close() : setOpen(true))}
+        onClick={() => {
+          if (!open) return setOpen(true);
+          close();
+          trigger.current?.focus({ preventScroll: true });
+        }}
       >
         <Icon size={15} aria-hidden="true" />
         Добавить метрику

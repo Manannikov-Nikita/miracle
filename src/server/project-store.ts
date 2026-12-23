@@ -47,10 +47,17 @@ export const agentModelSettingsSchema = z
     economical: z.literal(true).optional(),
   })
   .strict();
+const boardSqlSource = z.object({
+  kind: z.enum(["board", "presentation"]),
+  boardId: z.uuid(),
+  nodeId: z.string().min(1).max(200),
+  resultSetId: z.uuid(),
+});
 export const editorFields = z.object({
   name: z.string().trim().min(1).max(200),
   sql: z.string().max(1000000),
   connectionId: z.union([z.uuid(), z.literal("")]),
+  boardSource: boardSqlSource.optional(),
   database: z.string().max(200).optional(),
   catalog: z.string().max(200).optional(),
   schema: z.string().max(200).optional(),
@@ -342,6 +349,7 @@ export class ProjectStore {
         schema: z.string().max(200).nullable().optional(),
         queryId: z.uuid().nullable().optional(),
         queryRevision: z.number().int().nonnegative().nullable().optional(),
+        boardSource: boardSqlSource.nullable().optional(),
         resultSetId: z.uuid().nullable().optional(),
         runId: z.uuid().nullable().optional(),
         dateRange: dateRangeSchema.nullable().optional(),

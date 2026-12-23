@@ -26,6 +26,7 @@ import {
   createToolNode,
   type CanvasTool,
   type CanvasPoint,
+  type ShapeTool,
 } from "./canvas-tools";
 import { useToolDrag } from "./useToolDrag";
 import {
@@ -135,7 +136,7 @@ import ShapePicker from "./ShapePicker";
 import { presentationColors } from "./presentation-colors";
 import { splitSlideTable } from "./split-slide-table";
 import type { SlideTablePage } from "./slide-table-layout";
-import { type ShapeKind } from "../../shared/shapes";
+import { convertShapeToConnector, shapeConnector } from "./shape-connector";
 import BoardFlow from "./BoardFlow";
 import BoardEdgeView, {
   type BoardFlowEdge,
@@ -229,7 +230,7 @@ export interface BoardWorkspaceProps {
   visible?: boolean;
   onActivate?: () => void;
   onDiscussSelection?: () => void;
-  onOpenSource: (source: QuerySource, title: string) => void;
+  onOpenSource: (source: QuerySource, title: string, target: import("../../shared/agents").BoardSqlSource) => void;
   onNotify: (message: string, tone?: "error" | "success" | "info") => void;
 }
 function summary(board: BoardSummary | Board, kind: BoardKind): BoardSummary {
@@ -2147,7 +2148,25 @@ function Workspace({
         ? color
         : "#eeeff0";
   };
-  const addShape = (type: ShapeKind, point?: CanvasPoint) => {
+  const convertShape = (id: string) => {
+    const current = store.current.current;
+    const node = current?.document.nodes.find((item) => item.id === id);
+    if (
+      !current || current.id !== board?.id || !node || node.slideId !== slideId ||
+      !editableRef.current || conflictRef.current || !store.canRemoveNode(id)
+    ) return;
+    try {
+      const edgeId = crypto.randomUUID();
+      const document = convertShapeToConnector(current.document, node, edgeId);
+      validateCanvasInsertion(document);
+      change(document);
+      selectEdge(edgeId);
+      workspaceRef.current?.focus({ preventScroll: true });
+    } catch (error) {
+      notify((error as Error).message, "error");
+    }
+  };
+  const addShape = (type: ShapeTool, point?: CanvasPoint) => {
     const current = store.current.current;
     if (
       !current ||
@@ -2165,18 +2184,22 @@ function Workspace({
       id: crypto.randomUUID(),
       slideId,
     });
-    const document = {
-      ...current.document,
-      nodes: [
-        ...current.document.nodes,
-        ...placePresentationNodes([node], slide?.grid),
-      ],
-    };
+    const [placed] = placePresentationNodes([node], slide?.grid);
     try {
+      const document = type === "connector"
+        ? {
+            ...current.document,
+            edges: [...current.document.edges, shapeConnector(placed, node.id, "insert")],
+          }
+        : { ...current.document, nodes: [...current.document.nodes, placed] };
       validateCanvasInsertion(document);
       change(document);
     } catch (error) {
       notify((error as Error).message, "error");
+      return;
+    }
+    if (type === "connector") {
+      selectEdge(node.id);
       return;
     }
     setSelected(node.id);
@@ -2337,8 +2360,8 @@ function Workspace({
     if (tool.kind === "shape") addShape(tool.shape, point);
     else addText(tool.kind, point);
     if (
-      store.current.current?.document.nodes.length !==
-      current.document.nodes.length
+      store.current.current?.document.nodes.length !== current.document.nodes.length ||
+      store.current.current?.document.edges.length !== current.document.edges.length
     ) {
       onActivate?.();
       workspaceRef.current?.focus({ preventScroll: true });
@@ -2949,16 +2972,18 @@ function Workspace({
   };
   const openNodeSource = useCallback(
     (id: string) => {
-      const node = store.current.current?.document.nodes.find(
-        (n) => n.id === id,
-      );
+      const current = store.current.current;
+      if (!current) return;
+      const node = current.document.nodes.find((n) => n.id === id);
       const source = node?.data.linkedTableId
-        ? store.current.current?.document.nodes.find(n => n.id === node.data.linkedTableId)
+        ? current.document.nodes.find(n => n.id === node.data.linkedTableId)
         : node;
-      if (source?.data.source)
-        onOpenSource(source.data.source, boardCardLabel(source.data));
+      if (source?.data.source && source.data.resultSetId)
+        onOpenSource(source.data.source, boardCardLabel(source.data), {
+          kind, boardId: current.id, nodeId: source.id, resultSetId: source.data.resultSetId,
+        });
     },
-    [store.current, onOpenSource],
+    [store.current, kind, onOpenSource],
   );
   const inspectNode = useCallback(
     (id: string, focusHeading = false) => {
@@ -3089,6 +3114,36 @@ function Workspace({
       notify,
     ],
   );
+  const createFilteredTable = useCallback((id: string) => {
+    const current = store.current.current;
+    if (!current || presentation || !editableRef.current || conflictRef.current ||
+        !store.canEditNode(id)) return;
+    const { nodes } = current.document;
+    const source = nodes.find(n => n.id === id);
+    if (!source || !isBoardTableCard(source.data) || !isChartSource(source)) return;
+    // Keep the result reference and the current layout. Each view owns its
+    // filters, formulas and edits, including in an entirely manual table.
+    const node: BoardNode = {
+      id: crypto.randomUUID(),
+      type: "artifact",
+      width: source.width,
+      height: source.height,
+      position: chartPosition(source, nodes, source.width ?? 480, source.height ?? 300),
+      data: {
+        ...structuredClone(source.data),
+        title: (source.data.title || "Таблица").slice(0, 480) + " · фильтры",
+      },
+    };
+    const document = { ...current.document, nodes: [...nodes, node] };
+    try {
+      validateCanvasInsertion(document);
+      change(document);
+      goToCard(node.id);
+      setTableTarget({ nodeId: node.id, section: "data", addFilter: true });
+    } catch (error) {
+      notify((error as Error).message, "error");
+    }
+  }, [store.current, store.canEditNode, presentation, change, goToCard, notify]);
   const inspectTableSettings = useCallback(
     (id: string, section: "columns" | "data", columnId?: string) => {
       inspectNode(id);
@@ -3179,6 +3234,7 @@ function Workspace({
       openSource: openNodeSource,
       inspect: inspectNode,
       createLinkedChart,
+      createFilteredTable,
       startLinkedChart,
       inspectTableSettings,
       switchView,
@@ -3213,6 +3269,7 @@ function Workspace({
       openNodeSource,
       inspectNode,
       createLinkedChart,
+      createFilteredTable,
       startLinkedChart,
       inspectTableSettings,
       recordMetadata,
@@ -4385,8 +4442,10 @@ function Workspace({
               }
               gradientAngle={slide?.backgroundGradient?.angle}
               node={selectedNode}
+              convertShape={convertShape}
               sourceNodes={displayedDocument?.nodes}
               createLinkedChart={createLinkedChart}
+              createFilteredTable={createFilteredTable}
               startLinkedChart={startLinkedChart}
               goToCard={goToCard}
               frameNodes={visibleContent?.nodes}

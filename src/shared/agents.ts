@@ -177,9 +177,18 @@ export interface ProjectEvent {
   entityId?: string;
   data: unknown;
 }
+export interface BoardSqlSource {
+  kind: "board" | "presentation";
+  boardId: string;
+  nodeId: string;
+  /** Previous snapshot guards against replacing a card changed elsewhere. */
+  resultSetId: string;
+}
+
 export interface EditorDocument {
   /** Project-relative SQL file for an editor that writes through to its saved query. */
   projectPath?: string;
+  boardSource?: BoardSqlSource;
   id: string;
   name: string;
   sql: string;

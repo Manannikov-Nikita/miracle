@@ -111,10 +111,12 @@ function measurePage<T>(
   const columns = automatic.map((column) => {
     const definition = column.getColDef();
     const header = definition.headerComponentParams;
+    const extraWidthEm = definition.context?.extraWidthEm;
     const value = (rowNode: IRowNode<T>) =>
       api.getCellValue({ rowNode, colKey: column, useFormatter: true }) ?? "";
     return {
       name: definition.headerName ?? "",
+      extraWidthEm: extraWidthEm ? (i: number) => extraWidthEm(rows[i].data) : undefined,
       controlsWidth:
         header?.reserveActions || (header?.editable && header.openAction)
           ? 48
@@ -137,10 +139,11 @@ function measurePage<T>(
   if (!widths) return;
   widths.preferred.forEach((width, index) => {
     const column = automatic[index];
-    // Slides have a fixed frame and deliberately allow three-line captions.
+    // Keep an automatic column wide enough for the formatted total as the
+    // card narrows. Slides have a fixed frame and permit wrapped captions.
     const min = column.getMinWidth();
     measurements.set(column, {
-      minimum: widths.wrapped ? min : Math.max(min, widths.headers[index]),
+      minimum: widths.wrapped ? min : Math.max(min, widths.headers[index], widths.summaries[index]),
       preferred: Math.max(min, width),
       wrapped: widths.wrapped?.[index],
     });

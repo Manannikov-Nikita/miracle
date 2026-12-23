@@ -26,6 +26,7 @@ import { getResultRows } from "../api";
 import { ErrorBox } from "../components/UI";
 import { cellText, isNumericColumn } from "./model";
 import { tableCellDisplay, tableSummaryDisplay } from "./table-cell-display";
+import { branchColumns, branchLabel, branchWidthEm, nestedRows } from "./table-nesting";
 import { editTableColumnName } from "./table-column-rename";
 import { fitTableColumnWidths, measureTableColumns } from "./table-column-widths";
 import {
@@ -45,7 +46,7 @@ import {
 import { tableToMarkdown } from "../../shared/markdown-table";
 import { writeClipboardText } from "../clipboard-text";
 import { useBoardTableMenu } from "./board-table-menu";
-import { measureHtmlTableContent, observeBoardTableHeight } from "./table-content-size";
+import { htmlTableHeight, measureHtmlTableContent, observeBoardTableHeight } from "./table-content-size";
 import { tableAppearanceProps, tableRowHeight } from "./table-appearance";
 import { useSlideTable, useSlideTableMeasure } from "./slide-table-context";
 import { useBoardFont } from "../font-preferences";
@@ -70,7 +71,7 @@ function stretchHtmlRows(
   // A virtual spacer represents offscreen rows. Stretch only a complete page.
   if (!fill || !body.rows.length || body.querySelector(".table-view-spacer"))
     return;
-  const naturalHeight = table.offsetHeight;
+  const naturalHeight = htmlTableHeight(table);
   const space = viewport.clientHeight - naturalHeight;
   if (!naturalHeight || space <= 0) return;
 
@@ -163,6 +164,7 @@ export default function TableView({
     visualTable ||
     spec.pivot ||
     spec.reshape ||
+    spec.nesting ||
     spec.sort ||
     spec.filters?.length ||
     Object.values(spec.columns ?? {}).some(
@@ -289,17 +291,32 @@ export default function TableView({
     loadedOffset,
   ]);
   const data = prepared?.data;
-  const total = full ? (data?.rows.length ?? 0) : result.rowCount;
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const nestingKey = contentKey([result.id, spec.nesting]);
+  useEffect(() => setCollapsed(previous => previous.size ? new Set() : previous), [nestingKey]);
+  const nested = useMemo(() => data?.rowGroups?.length ? nestedRows(data, collapsed) : undefined,
+    [data, collapsed]);
+  const visibleRows = nested?.rows ?? data?.rows;
+  const toggleGroup = (key: string) => setCollapsed(previous => {
+    const next = new Set(previous);
+    if (!next.delete(key)) next.add(key);
+    return next;
+  });
+  const total = full ? (visibleRows?.length ?? 0) : result.rowCount;
   const safeOffset = slide ? offset : Math.min(
     offset,
     Math.max(0, Math.floor((total - 1) / pageSize) * pageSize),
   );
   const pageRows = useMemo(() => {
     const limit = Math.min(slide?.limit ?? pageSize, pageSize);
-    if (full) return data?.rows.slice(safeOffset, safeOffset + limit) ?? [];
-    return (slide?.limit !== undefined ? data?.rows.slice(0, limit) : data?.rows) ?? [];
-  }, [data, full, safeOffset, slide?.limit]);
+    if (full) return visibleRows?.slice(safeOffset, safeOffset + limit) ?? [];
+    return (slide?.limit !== undefined ? visibleRows?.slice(0, limit) : visibleRows) ?? [];
+  }, [visibleRows, full, safeOffset, slide?.limit]);
   const columns = data?.columns ?? [];
+  const branchIndexes = useMemo(
+    () => branchColumns(columns, spec.nesting),
+    [columns, spec.nesting],
+  );
   const displayed = slide ? { ...spec, appearance: slide.style.appearance } : spec;
   const rowHeight = tableRowHeight(displayed, slide ? 30 : 28);
   const rowFont = useBoardFont("table", spec.appearance?.rowFontFamily);
@@ -332,6 +349,9 @@ export default function TableView({
           name: column.options.label || column.name,
           sorted: spec.sort?.column === column.id,
           controlsWidth: separateSort ? 15 : undefined,
+          extraWidthEm: nested && i === branchIndexes[0]
+            ? (index: number) => branchWidthEm(nested.branches.get(pageRows[index]))
+            : undefined,
           values: function* () {
             for (const row of pageRows)
               yield tableCellDisplay(row[i], column).text;
@@ -349,6 +369,7 @@ export default function TableView({
 
     const { min, max } = tableColumnWidths.snapshot;
     let preferred: number[] | undefined;
+    let minimums: number[] | undefined;
     let wrapped: number[] | undefined;
     let preferredWidth = 0;
     let lastWidth = 0;
@@ -359,7 +380,7 @@ export default function TableView({
       const fitted = fitTableColumnWidths(
         Math.max(0, width - fixed),
         preferred,
-        min,
+        minimums ?? min,
         max,
         wrapped,
       );
@@ -375,6 +396,7 @@ export default function TableView({
       const sizes = measureTableColumns(viewport, automatic, max);
       preferred = sizes?.preferred;
       wrapped = sizes?.wrapped;
+      minimums = wrapped ? undefined : sizes?.summaries.map(width => Math.max(min, width));
       if (!preferred) {
         setFit(undefined);
         return;
@@ -399,7 +421,7 @@ export default function TableView({
       observer?.disconnect();
       fonts?.removeEventListener?.("loadingdone", measure);
     };
-  }, [measureCard, rows, pageKey, safeOffset, rowFont, headerFont, slide?.limit, separateSort]);
+  }, [measureCard, rows, pageKey, safeOffset, collapsed, rowFont, headerFont, slide?.limit, separateSort]);
   const widths = columns.map(
     (column, i) =>
       column.options.width ?? (htmlCard ? fit?.widths[i] : undefined) ?? 160,
@@ -407,6 +429,7 @@ export default function TableView({
   useEffect(() => {
     virtual.measure();
   }, [
+    collapsed,
     spec.wrap,
     rowHeight,
     rowFont,
@@ -476,7 +499,10 @@ export default function TableView({
     const table = viewport?.querySelector("table");
     if (boardGrid || busy || failure || !rowsReady || !host || !viewport || !table) return;
     const empty = viewport.querySelector<HTMLElement>(".board-loading");
-    const elements = [viewport, table, ...(empty ? [empty] : [])];
+    const elements: HTMLElement[] = [viewport, table];
+    if (table.tHead) elements.push(table.tHead);
+    if (table.tFoot) elements.push(table.tFoot);
+    if (empty) elements.push(empty);
     const stop = observeBoardTableHeight(
       host,
       elements,
@@ -609,6 +635,9 @@ export default function TableView({
               <SnapshotTableGrid
                 data={data}
                 rows={pageRows}
+                branches={nested?.branches}
+                branchIndexes={branchIndexes}
+                onToggle={toggleGroup}
                 spec={spec}
                 onSort={sort}
                 onRename={rename}
@@ -730,7 +759,9 @@ export default function TableView({
                       data-alternate={(displayed.appearance?.striped && item.index % 2 === 1) || undefined}
                     >
                       {columns.map((column, index) => {
-                        const value = pageRows[item.index][index];
+                        const row = pageRows[item.index];
+                        const value = row[index];
+                        const branch = index === branchIndexes[0] ? nested?.branches.get(row) : undefined;
                         const display = tableCellDisplay(value, column);
                         const color = display.color
                           ? tablePalette[display.color]
@@ -761,7 +792,21 @@ export default function TableView({
                                 }}
                               />
                             )}
-                            <span className="table-cell-text">
+                            <span className="table-cell-text"
+                              style={branch ? { "--table-branch-depth": branch.depth } as CSSProperties : undefined}>
+                              {branch && (branch.child ? (
+                                <span className="table-branch-child" aria-hidden="true">└</span>
+                              ) : (
+                                <button type="button" className="table-branch-toggle nodrag nopan"
+                                  aria-label={branchLabel(branch, row, columns, branchIndexes)}
+                                  aria-expanded={branch.expanded}
+                                  onClick={event => {
+                                    event.stopPropagation();
+                                    toggleGroup(branch.key);
+                                  }}>
+                                  {branch.expanded ? "▾" : "▸"}
+                                </button>
+                              ))}
                               {slide && typeof value === "boolean" && display.text === (value ? "☑" : "☐")
                                 ? value
                                   ? <CheckSquare size="1.1em" weight="fill" role="img" aria-label="Да" />

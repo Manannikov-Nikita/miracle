@@ -35,6 +35,7 @@ import {
   useSqlCommentStyle,
   useSqlRelationColors,
 } from "../sql-editor-preferences";
+import { version } from "../../../package.json";
 import "./settings-layout.css";
 import "../colors/color-settings.css";
 
@@ -249,6 +250,7 @@ export default function SettingsDialog({
       open={open}
       onOpenChange={onOpenChange}
       title="Настройки"
+      description={`Miracle ${version}`}
       className="settings-layout color-settings"
       onCloseAutoFocus={(event) => {
         if (opener.current?.isConnected) {

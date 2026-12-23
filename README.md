@@ -6,7 +6,7 @@ Miracle — локальная среда для работы с данными.
 
 ![Доска с динамикой цен, сравнением районов и выводами по синтетическим сделкам](docs/assets/screenshots/board.webp)
 
-**[Тестовый выпуск 0.26.0-beta.1](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.26.0-beta.1)** устанавливается отдельно. Доступны [приложения для macOS и Windows с WSL 2](docs/desktop.md). Для проверки используйте копию проекта. С 0.25.3 можно перейти командой `miracle update --beta --to 0.26.0-beta.1` и вернуть CLI командой `miracle rollback`. [Первая установка и ограничения отката](docs/local-installation.md#тестовая-версия-0260-beta1).
+**[Тестовый выпуск 0.26.1-beta.1](https://github.com/Manannikov-Nikita/miracle/releases/tag/v0.26.1-beta.1)** устанавливается отдельно. Доступны [приложения для macOS и Windows с WSL 2](docs/desktop.md). Для проверки используйте копию проекта. С 0.25.3 или 0.26.0-beta.1 можно перейти командой `miracle update --beta --to 0.26.1-beta.1` и вернуть CLI командой `miracle rollback`. [Первая установка и ограничения отката](docs/local-installation.md#тестовая-версия-0261-beta1).
 
 ## Быстрый старт
 

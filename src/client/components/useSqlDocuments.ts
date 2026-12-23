@@ -11,7 +11,8 @@ import type {
   QueryDocument,
   ResultSet,
 } from "../../shared/types";
-import type { EditorDocument } from "../../shared/agents";
+import type { BoardSqlSource, EditorDocument } from "../../shared/agents";
+import { useCanvasWorkspace } from "../canvas-workspace";
 import {
   MAX_SQL_FILE_CHARACTERS,
   type ProjectFileDeletion,
@@ -335,6 +336,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     },
   );
   const projectSync = useProjectSync();
+  const canvases = useCanvasWorkspace();
   useAgentWorkLocks();
   const tabsRef = useRef(tabs);
   tabsRef.current = documentSync.sync.tabs;
@@ -420,6 +422,15 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     p.onSearchNavigationConsumed?.(requestId);
   }
   const [results, setResults] = useState<Record<string, ResultSet>>({});
+  // The editor document is autosaved even before a query is applied, and its
+  // last result can be a selected fragment. Only the pinned SQL is a baseline.
+  const [boardSql, setBoardSql] = useState<Record<string, string>>({});
+  function rememberBoardSql(id: string, sql: string) {
+    setBoardSql(current => current[id] === sql ? current : { ...current, [id]: sql });
+  }
+  function boardSourceChanged(tab: Tab) {
+    return !!tab.boardSource && tab.sql.trim() !== boardSql[tab.boardSource.resultSetId]?.trim();
+  }
   const resultsRef = useRef(results);
   resultsRef.current = results;
   const [runs, setRuns] = useState<Record<string, QueryRun>>({});
@@ -428,6 +439,9 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   // Restoring a finished run is not a new failure. Arm notifications only for
   // work launched here or observed in progress, and consume them once per run.
   const pendingRunErrors = useRef(new Set<string>());
+  // Only an explicit full-source execution in this window can replace the
+  // snapshot. Restored runs, history tabs and selected snippets are previews.
+  const sourceRuns = useRef(new Map<string, BoardSqlSource>());
   const [runActions, setRunActions] = useState<
     Record<string, "resume" | "cancel">
   >({});
@@ -602,6 +616,26 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
   }, [files]);
+  async function applySourceRun(tab: Tab, runId: string, target: BoardSqlSource, sql: string) {
+    try {
+      const handle = canvases?.getCanvas(target.kind, target.boardId);
+      if (handle?.destination()?.boardId === target.boardId) await handle.flush?.();
+      const { resultSetId } = await api<{ resultSetId: string }>(
+        `/api/boards/${encodeURIComponent(target.boardId)}/sql-result`,
+        {
+          method: "POST",
+          body: json({ nodeId: target.nodeId, previousResultSetId: target.resultSetId, runId }),
+        },
+      );
+      if (!mounted.current) return;
+      rememberBoardSql(resultSetId, sql);
+      acknowledge(tab.id, tab, { boardSource: { ...target, resultSetId } }, ["boardSource"]);
+      p.onNotify(`Данные «${tab.name}» обновлены`, "success");
+    } catch (error) {
+      if (mounted.current)
+        p.onNotify(`SQL выполнен. Таблица не обновлена. ${describeError(error).details}`, "error");
+    }
+  }
   async function track(tabId: string, id: string) {
     trackedRuns.current.set(tabId, id);
     pollers.current.get(tabId)?.abort();
@@ -667,11 +701,17 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
               acknowledge(tabId, requested, { resultSetId: saved.id }, [
                 "runId",
               ]);
+              const target = sourceRuns.current.get(id);
+              if (target && update.status === "completed") {
+                sourceRuns.current.delete(id);
+                await applySourceRun(requested, id, target, saved.source.sql);
+              }
             }
           }
           failures = 0;
           clearTrackingError();
           if (terminal) {
+            if (update.status !== "paused") sourceRuns.current.delete(id);
             const notifyError = pendingRunErrors.current.delete(id);
             if (
               notifyError &&
@@ -711,7 +751,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
         pollers.current.delete(tabId);
     }
   }
-  const trackingKey = JSON.stringify(tabs.map(t => [t.id, t.resultSetId, t.runId]));
+  const trackingKey = JSON.stringify(tabs.map(t => [t.id, t.resultSetId, t.runId, t.boardSource?.resultSetId]));
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -729,7 +769,10 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     const openRuns = new Set(tabs.map(t => t.runId));
     for (const id of pendingRunErrors.current)
       if (!openRuns.has(id)) pendingRunErrors.current.delete(id);
+    for (const id of sourceRuns.current.keys())
+      if (!openRuns.has(id)) sourceRuns.current.delete(id);
     const needed = new Set<string>();
+    const pinned = new Set<string>();
     for (const [id, runId] of trackedRuns.current) {
       if (open.get(id)?.runId === runId) continue;
       pollers.current.get(id)?.abort();
@@ -740,7 +783,15 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
         void track(t.id, t.runId);
       if (t.resultSetId && results[t.id]?.id !== t.resultSetId)
         needed.add(t.resultSetId);
+      if (t.boardSource) {
+        const id = t.boardSource.resultSetId;
+        pinned.add(id);
+        if (boardSql[id] === undefined) needed.add(id);
+      }
     }
+    setBoardSql(current => Object.keys(current).every(id => pinned.has(id))
+      ? current
+      : Object.fromEntries(Object.entries(current).filter(([id]) => pinned.has(id))));
     for (const [id, read] of resultReads.current) {
       if (needed.has(id)) continue;
       read.controller.abort();
@@ -757,6 +808,8 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       void read.request
         .then(result => {
           if (controller.signal.aborted || !mounted.current) return;
+          if (result.id === id && result.source && tabsRef.current.some(t => t.boardSource?.resultSetId === id))
+            rememberBoardSql(id, result.source.sql);
           setResults(current => {
             const next = { ...current };
             for (const tab of tabsRef.current)
@@ -817,10 +870,10 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       }
     >(),
   );
-  async function createProjectEditor(
+  async function createSqlEditor(
     input:
       | { queryId: string }
-      | (QuerySource & { name?: string; runId?: string; resultSetId?: string }),
+      | (QuerySource & { name?: string; runId?: string; resultSetId?: string; boardSource?: BoardSqlSource }),
     column: SqlColumnId,
     requestId?: string,
     onRequest?: (id: string) => void,
@@ -838,7 +891,9 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       if (creatingQueries.current.get(column) === current)
         creatingQueries.current.delete(column);
     };
-    const request = api<EditorDocument>("/api/editor-documents/query", {
+    const scratch = "boardSource" in input && Boolean(input.boardSource);
+    const path = scratch ? "/api/editor-documents" : "/api/editor-documents/query";
+    const request = api<EditorDocument>(path, {
       method: "POST",
       body: json({ ...input, id: current.id }),
     });
@@ -848,7 +903,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
         forget();
         if (mounted.current) {
           tabsRef.current = documentSync.sync.tabs;
-          if (!("queryId" in input)) p.onQueriesChanged();
+          if (!scratch && !("queryId" in input)) p.onQueriesChanged();
         }
         return doc;
       })
@@ -875,7 +930,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     request?: Props["createQueryRequest"],
   ) {
     try {
-      const doc = await createProjectEditor(source, column, request?.id);
+      const doc = await createSqlEditor(source, column, request?.id);
       if (!doc || !mounted.current) return;
       if (request?.onOpen) selectDocument(doc.id, column, request.onOpen);
       else openDocument(doc.id, false, column);
@@ -900,18 +955,26 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     name: string | undefined,
     run: QueryRun | undefined,
     consumed: () => void,
+    boardSource?: BoardSqlSource,
   ) {
-    const tabName = document?.name || name || "source.sql";
+    const tabName = boardSource
+      ? (name?.trim() || "Таблица").slice(0, 200)
+      : document?.name || name || "source.sql";
     const findExisting = () =>
-      documentSync.sync.tabs.find((t) =>
-        run
+      documentSync.sync.tabs.find((t) => {
+        if (boardSource)
+          return t.boardSource?.boardId === boardSource.boardId &&
+            t.boardSource.nodeId === boardSource.nodeId &&
+            t.boardSource.resultSetId === boardSource.resultSetId;
+        if (t.boardSource) return false;
+        return run
           ? t.runId === run.id
           : document
             ? t.queryId === document.id && Boolean(t.projectPath)
             : name !== undefined &&
               t.name === tabName &&
-              !filesRef.current.some((file) => file.id === t.id),
-      );
+              !filesRef.current.some((file) => file.id === t.id);
+      });
     let cancelled = false;
     const requested = document ? p.savedTargetColumn : undefined;
     const target = requested ?? columns.current?.focused ?? 0;
@@ -923,12 +986,13 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
           p.onConnectionChange(existing.connectionId);
           if (run) void track(existing.id, run.id);
         } else {
-          const doc = await createProjectEditor(
+          const doc = await createSqlEditor(
             document
               ? { queryId: document.id }
               : {
                   ...source,
                   name: tabName,
+                  ...(boardSource && { boardSource, resultSetId: boardSource.resultSetId }),
                   ...(run && { runId: run.id, resultSetId: run.resultSetId }),
                 },
             target,
@@ -937,6 +1001,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
           openDocument(doc.id, false, target);
           p.onConnectionChange(doc.connectionId);
         }
+        if (boardSource) rememberBoardSql(boardSource.resultSetId, source.sql);
       } catch (error) {
         if (!cancelled && mounted.current)
           p.onNotify(describeError(error).details, "error");
@@ -957,6 +1022,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
         p.sourceToOpen.name,
         p.sourceToOpen.run,
         p.onSourceConsumed,
+        p.sourceToOpen.boardSource,
       );
     }
   }, [p.sourceToOpen]);
@@ -1666,11 +1732,23 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
   }
   // Only an explicit, successful close belongs in the launcher. Automatic
   // replacement and cleanup of a cancelled open also use removeEditorTab.
-  async function closeDocumentTab(id: string) {
+  async function closeDocumentTab(id: string, discard = false) {
     const file = filesRef.current.find((entry) => entry.id === id);
     const tab = documentSync.sync.tabs.find((entry) => entry.id === id);
+    if (!discard && tab?.boardSource && boardSourceChanged(tab)) {
+      const sourceId = tab.boardSource.resultSetId;
+      const pending = boardSql[sourceId] === undefined && resultReads.current.get(sourceId);
+      const saved = pending ? await pending.request.catch(() => undefined) : undefined;
+      if (!mounted.current || !documentSync.sync.tabs.some(t => t.id === id)) return;
+      if (saved?.id !== sourceId || saved.source.sql.trim() !== tab.sql.trim() ||
+          !documentSync.sync.tabs.includes(tab)) {
+        setCloseFileId(id);
+        return;
+      }
+    }
     const path = file?.path ?? tab?.projectPath;
     const removed = file ? await removeProjectFile(id) : await removeEditorTab(id);
+    if (removed && tab?.boardSource) setCloseFileId(current => current === id ? null : current);
     if (removed && path && !file?.deleted)
       p.onFileClosed?.(path, tab?.projectPath ? tab.queryId : undefined);
   }
@@ -1724,6 +1802,8 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
         ["runId"],
       );
       if (accepted?.runId !== started.id) return;
+      if (requested.boardSource && source.sql.trim() === requested.sql.trim())
+        sourceRuns.current.set(started.id, requested.boardSource);
       pendingRunErrors.current.add(started.id);
       setRuns((current) => ({ ...current, [tabId]: started }));
       void track(tabId, started.id);
@@ -1831,7 +1911,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
       );
     const tab = documentSync.sync.tabs.find((entry) => entry.id === id);
     // A personal editor with SQL can be the only durable copy of that text.
-    return Boolean(tab && (!tab.sql || tab.projectPath || tab.createQueryFile));
+    return Boolean(tab && !tab.boardSource && (!tab.sql || tab.projectPath || tab.createQueryFile));
   }
   async function releaseUnopenedTab(
     held: PendingTab,
@@ -1944,7 +2024,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
           if (signal?.aborted || !mounted.current) return;
           const doc =
             existing() ??
-            (await createProjectEditor(
+            (await createSqlEditor(
               "queryId" in target
                 ? target
                 : { ...target.source, name: "source.sql" },
@@ -2113,6 +2193,7 @@ export function useSqlDocuments(p: Props & { documents: EditorDocument[] }) {
     actOnRun,
     createQuery,
     closeDocumentTab,
+    boardSourceChanged,
     closeProjectFile,
     saveProjectFile,
     reloadProjectFile,

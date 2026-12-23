@@ -1,0 +1,70 @@
+import { visualTableResultColumns } from "../shared/board-table-layout.js";
+import { jsonValuesEqual } from "../shared/json-values.js";
+import { snapshotTableSpec, tableSourceSchema } from "../shared/tableModel.js";
+import type { BoardDocument, BoardNode, Column, ResultSet } from "../shared/types.js";
+import { createResultVisualTable, VISUAL_TABLE_LIMITS } from "../shared/visual-table.js";
+import { problem } from "./project-store.js";
+
+/** Rebind only the addressed card. Positional column IDs may be reused for a
+ * different name or type, including by charts linked to the source table. */
+export function refreshedSqlCard(
+  document: BoardDocument,
+  node: BoardNode,
+  previous: Column[],
+  result: Pick<ResultSet, "id" | "columns" | "source" | "rowCount" | "byteCount">,
+) {
+  const data = { ...node.data, resultSetId: result.id, source: result.source };
+  const previousId = node.data.resultSetId!;
+  const next = new Map(result.columns.map(c => [c.id, c]));
+  const changed = new Set(previous.filter(c => {
+    const replacement = next.get(c.id);
+    return replacement?.name !== c.name || replacement.type !== c.type;
+  }).map(c => c.id));
+  const incompatible = () => problem(409,
+    "Состав столбцов изменился. Чтобы сохранить настройки таблицы и графиков, добавьте результат отдельно.");
+  if (changed.size) {
+    if (data.customChart || data.visibleColumns?.some(id => changed.has(id))) throw incompatible();
+    for (const card of document.nodes) {
+      if (card.id !== node.id && card.data.linkedTableId !== node.id) continue;
+      const chart = card.data.chart;
+      if (chart && (
+        [chart.x, ...chart.y, chart.series, chart.analysis?.filter?.column]
+          .some(id => id && changed.has(id)) ||
+        chart.markRules?.some(({ when }) => when.field === "column" && changed.has(when.columnId))
+      )) throw incompatible();
+    }
+  }
+  const grid = data.visualTable;
+  if (grid) {
+    if (result.rowCount > VISUAL_TABLE_LIMITS.sourceRows ||
+        result.byteCount > VISUAL_TABLE_LIMITS.sourceBytes ||
+        result.rowCount * result.columns.length > VISUAL_TABLE_LIMITS.sourceCells)
+      throw problem(422, "Результат слишком велик для таблицы с формулами.");
+    // Applying an override to the same offset after a rerun could edit an unrelated row.
+    if (grid.edits.some(edit => edit.rowId.startsWith(previousId + ":")) ||
+        grid.rows?.some(row => row.beforeSourceIndex !== undefined && row.beforeSourceIndex >= result.rowCount))
+      throw problem(409, "Локальные правки привязаны к старым строкам. Добавьте результат отдельно.");
+    data.visualTable = { ...grid, sourceResultSetId: result.id };
+    if (grid.sourceSchema !== tableSourceSchema(result.columns)) {
+      const original = createResultVisualTable({ id: previousId, columns: previous });
+      const fresh = createResultVisualTable(result);
+      if (jsonValuesEqual(grid, original)) data.visualTable = fresh;
+      else {
+        if (changed.size || grid.sourceSchema !== original.sourceSchema) throw incompatible();
+        const existing = new Set(previous.map(c => c.id));
+        data.visualTable.sourceSchema = fresh.sourceSchema;
+        data.visualTable.columns = grid.columns.concat(fresh.columns.filter(c => !existing.has(c.id)));
+      }
+    }
+  }
+  if (data.table && !jsonValuesEqual(previous, result.columns)) {
+    const columns = data.visualTable
+      ? visualTableResultColumns(data.visualTable, result.columns)
+      : result.columns;
+    const layout = { ...data.table, sourceSchema: tableSourceSchema(columns) };
+    if (changed.size && !jsonValuesEqual(layout, snapshotTableSpec(columns, data.table)))
+      throw incompatible();
+    data.table = layout;
+  }
+  return { ...node, data };
+}

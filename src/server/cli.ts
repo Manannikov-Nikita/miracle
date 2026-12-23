@@ -254,7 +254,7 @@ Project
   restore DIRECTORY   Restore a backup into fresh project storage
 
 Installation
-  rollback            Return from the 0.26.0 beta to 0.25.3 without converting project files
+  rollback            Return from a 0.26.0 or 0.26.1 beta to 0.25.3 without converting project files
   list [--json]       Show running projects and URLs from any directory (alias: ls)
   update              Install the latest stable release
     --check           Check availability without installing

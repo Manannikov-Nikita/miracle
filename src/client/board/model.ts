@@ -160,7 +160,7 @@ interface StackedBarPoint {
   sum?: ReturnType<typeof decimal>;
 }
 
-/** Repeated observations remain individually inspectable except in summed bars. */
+/** Only disclose aggregation. Repeated raw observations have their own plot marks. */
 export function chartDuplicateWarning(
   series: ChartSeriesItem[],
   spec: ChartSpec,
@@ -170,31 +170,6 @@ export function chartDuplicateWarning(
       return spec.stackMode === "percent"
         ? "Строки одной категории и группы суммируются перед расчётом долей."
         : "В одной категории и группе есть несколько строк. В сегменте показана их сумма.";
-    return;
-  }
-  if (
-    spec.kind !== "bar" &&
-    spec.kind !== "line" &&
-    spec.kind !== "area" &&
-    spec.kind !== "composed"
-  )
-    return;
-  for (const item of series) {
-    const seen = new Set<string>();
-    for (const [category] of item.data) {
-      const key = String(category);
-      if (seen.has(key)) {
-        const name = item.categoryLabels?.[key] ?? key;
-        const label = name.length > 40 ? name.slice(0, 39) + "…" : name;
-        const action = spec.analysis
-          ? "Выберите агрегацию в разделе «Отбор и группировка»."
-          : spec.series
-          ? "Измените разбивку или сгруппируйте строки в SQL."
-          : "Добавьте разбивку или сгруппируйте строки в SQL.";
-        return `В категории «${label}» несколько значений одной серии. Они могут перекрываться. ${action}`;
-      }
-      seen.add(key);
-    }
   }
 }
 

@@ -1419,6 +1419,14 @@ kbd {
 .result-column-sort:has(+ .result-column-format) {
   padding-right: 32px;
 }
+.result-column-sort:has(> b) {
+  grid-template-columns: minmax(0, max-content) 13px max-content;
+}
+.result-column-sort > b {
+  color: var(--accent);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
 .result-column-sort > span,
 .result-column-sort > small {
   overflow: hidden;
