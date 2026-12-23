@@ -1,3 +1,33 @@
+/* Keep the board toolbar's button padding and minimum size out of the row. */
+:is(.board-sql-table, .table-view) :is(.ag-cell-value, td) :is(.table-branch-child, .table-branch-toggle) {
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  min-width: 0;
+  min-height: 0;
+  border: none;
+  color: inherit;
+  margin-inline-start: min(45%, calc(var(--table-branch-depth, 0) * 1.1em));
+  margin-inline-end: 0.3em;
+  width: 1.35em;
+  font: inherit;
+  line-height: 1.35;
+}
+.table-branch-child {
+  opacity: 0.55;
+}
+:is(.board-sql-table, .table-view) .table-branch-toggle {
+  background: transparent;
+  border-radius: 4px;
+  cursor: pointer;
+}
+:is(.board-sql-table, .table-view) .table-branch-toggle:focus-visible {
+  outline: 1px solid currentColor;
+  outline-offset: 1px;
+}
+:is(.board-sql-table, .table-view) .table-branch-toggle:hover {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
 .table-view .board-table-scroll td {
   position: relative;
   height: var(--table-row-height);
@@ -126,6 +156,7 @@
 .table-view .board-table-scroll tfoot {
   position: sticky;
   bottom: 0;
+  overflow-anchor: none;
   z-index: 3;
 }
 .table-view .board-table-scroll tfoot td {

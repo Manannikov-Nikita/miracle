@@ -1916,8 +1916,8 @@ export default function App() {
               focusPane(slot);
               agents.openComposer();
             }}
-            onOpenSource={(source, name) => {
-              setSourceToOpen({ source, name });
+            onOpenSource={(source, name, boardSource) => {
+              setSourceToOpen({ source, name, boardSource });
               showSql();
             }}
             onNotify={notify}

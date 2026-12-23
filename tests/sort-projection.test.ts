@@ -71,14 +71,14 @@ it.each(examples)(
         read.mockClear();
         const pages = await Promise.all(
           [0, 500, 1000, 1500].map((offset) =>
-            sorted(result, offset, 500, 1, direction),
+            sorted(result, offset, 500, [{ index: 1, direction }]),
           ),
         );
         expect(pages.flat()).toEqual(
           sortResultRows(rows, result.columns[1], 1, direction),
         );
         expect(read).toHaveBeenCalledTimes(4);
-        await sorted(result, 10, 4, 1, direction);
+        await sorted(result, 10, 4, [{ index: 1, direction }]);
         expect(read).toHaveBeenCalledTimes(4);
       }
     } finally {

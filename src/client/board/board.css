@@ -1397,7 +1397,7 @@
   color: var(--board-text);
 }
 .board-workspace .linked-chart-row > button.linked-chart-create,
-.board-workspace .board-inspector-body > button.linked-chart-create {
+.board-workspace .board-inspector-body > button:is(.linked-chart-create, .filtered-table-create) {
   color: var(--board-accent);
 }
 .board-workspace .linked-chart-row:has(details) > button {

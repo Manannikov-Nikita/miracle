@@ -20,6 +20,7 @@ export interface SqlSourceRequest {
   source: QuerySource;
   name?: string;
   run?: QueryRun;
+  boardSource?: import("../../shared/agents").BoardSqlSource;
 }
 export type SqlExplorerTarget =
   { file: ProjectTextFile } | { queryId: string } | { source: QuerySource };

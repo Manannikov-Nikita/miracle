@@ -52,6 +52,7 @@ describe("shape inspector", () => {
     editable = true,
     presentation = false,
     shape: BoardNode["data"]["shape"] = styledShape,
+    convertShape?: (id: string) => void,
   ) {
     function Board() {
       const [node, setNode] = useState<BoardNode>({
@@ -72,6 +73,7 @@ describe("shape inspector", () => {
         node,
         editable,
         presentation,
+        convertShape,
         change(next) {
           changes.push(next);
           setNode(next);
@@ -183,6 +185,18 @@ describe("shape inspector", () => {
         type === "rectangle" || type === "rounded-rectangle",
       );
     }
+  });
+
+  it.each(["arrow", "line"] as const)("offers conversion of a %s to a native edge", async (type) => {
+    const convert = vi.fn();
+    await render(true, false, { type }, convert);
+    const action = host.querySelector<HTMLButtonElement>(".shape-convert-connector button")!;
+    expect(action.textContent).toContain("Превратить в связь");
+    await act(async () => action.click());
+    expect(convert).toHaveBeenCalledWith(current.id);
+    expect(changes).toHaveLength(0);
+    await render(false, true, { type }, convert);
+    expect(host.querySelector<HTMLButtonElement>(".shape-convert-connector button")?.disabled).toBe(true);
   });
 
   it("updates fill, stroke, opacity and corners without losing other settings", async () => {

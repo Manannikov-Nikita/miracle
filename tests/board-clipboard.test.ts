@@ -394,6 +394,33 @@ describe("board clipboard", () => {
     },
   );
 
+  it("opens a new filter on a separate view without changing the source", async () => {
+    const owner = await openChartSource();
+    await act(async () => flow.actions!.sourceCapability!(owner.data.resultSetId!, true));
+    await act(async () => flow.actions!.createFilteredTable!("a"));
+    const copy = nodes().at(-1)!;
+    expect(copy.id).not.toBe(owner.id);
+    expect(copy.data.resultSetId).toBe(owner.data.resultSetId);
+    expect(copy.position.x).toBeGreaterThan(owner.position.x);
+    const input = host.querySelector<HTMLInputElement>('[aria-label="Значение фильтра 1"]')!;
+    expect(input.disabled).toBe(false);
+    await act(async () => {
+      input.focus();
+      for (const value of ["2", "25"]) {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    });
+    const filtered = () => {
+      const data = nodes().at(-1)!.data;
+      return data.visualTable?.filters ?? data.table?.filters;
+    };
+    expect(filtered()).toBeUndefined();
+    await act(async () => input.blur());
+    expect(filtered()).toMatchObject([{ op: "contains", value: "25" }]);
+    expect(nodes()[0].data).toEqual(owner.data);
+  });
+
   it("persists one SQL owner, hides it on request and restores it with undo", async () => {
     const owner = await openChartSource();
     await act(async () => flow.actions!.createLinkedChart!("a"));
@@ -566,7 +593,9 @@ describe("board clipboard", () => {
     });
     expect(next.data.visualTable).toBeUndefined();
     await act(async () => flow.actions!.openSource(firstId));
-    expect(openSql).toHaveBeenCalledWith(first.source, "Таблица");
+    expect(openSql).toHaveBeenCalledWith(first.source, "Таблица", {
+      kind: "board", boardId: "second", nodeId: firstId, resultSetId: first.id,
+    });
   });
 
   it("pastes an immutable selected snapshot with new identities/internal links, selects it and creates one undo step", async () => {

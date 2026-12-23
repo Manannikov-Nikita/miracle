@@ -71,11 +71,11 @@ function ResultTable({
     sorting: originalOrder,
   });
   const sorting = view.resultId === result.id ? view.sorting : originalOrder;
-  const sort = useMemo<TableSpec["sort"]>(() => {
-    const [order] = sorting;
-    return (
-      order && { column: order.id, direction: order.desc ? "desc" : "asc" }
-    );
+  const sort = useMemo<NonNullable<TableSpec["sort"]>[] | undefined>(() => {
+    if (!sorting.length) return;
+    return sorting.map(({ id, desc }) => ({
+      column: id, direction: desc ? "desc" : "asc",
+    }));
   }, [sorting]);
   const limit = 500;
   const offset = Math.min(
@@ -169,6 +169,8 @@ function ResultTable({
           accessorFn: (r) => r[index],
           header: ({ column }) => {
             const direction = column.getIsSorted();
+            const priority = column.getSortIndex() + 1;
+            const order = direction ? ` · Приоритет ${priority}` : "";
             const Arrow =
               direction === "asc"
                 ? ArrowUp
@@ -177,7 +179,7 @@ function ResultTable({
                   : ArrowsDownUp;
             const action =
               direction === "desc"
-                ? "Вернуть исходный порядок"
+                ? "Снять сортировку по столбцу"
                 : direction === "asc"
                   ? "Сортировать по убыванию"
                   : "Сортировать по возрастанию";
@@ -186,12 +188,13 @@ function ResultTable({
                 <button
                   type="button"
                   className="result-column-sort"
-                  aria-label={`${action} · ${col.name}`}
-                  title={`${col.name} (${col.type}) · ${action}`}
+                  aria-label={`${action} · ${col.name}${order}`}
+                  title={`${col.name} (${col.type})${order} · ${action}`}
                   onClick={column.getToggleSortingHandler()}
                 >
                   <span>{col.name}</span>
                   <Arrow size={13} weight="bold" aria-hidden="true" />
+                  {direction && <b aria-hidden="true">{priority}</b>}
                   <small>{col.type}</small>
                 </button>
                 {(numeric || date) && (
@@ -241,7 +244,7 @@ function ResultTable({
     getCoreRowModel: getCoreRowModel(),
     columnResizeMode: "onChange",
     manualSorting: true,
-    enableMultiSort: false,
+    isMultiSortEvent: () => true,
     sortDescFirst: false,
     state: { sorting },
     onSortingChange: (update) => {

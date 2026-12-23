@@ -3,6 +3,7 @@ import {
   AlignBottom,
   AlignCenterHorizontal,
   AlignTop,
+  ArrowElbowRight,
   FrameCorners,
   TextAlignCenter,
   TextAlignLeft,
@@ -398,10 +399,12 @@ export default function ShapeSettings({
   shape,
   disabled,
   onChange,
+  onConvert,
 }: {
   shape: ShapeSpec;
   disabled: boolean;
   onChange: (shape: ShapeSpec) => void;
+  onConvert?: () => void;
 }) {
   const fontFamily = useBoardFont("shape", shape.fontFamily);
   const value = resolveShape({ ...shape, fontFamily });
@@ -418,6 +421,17 @@ export default function ShapeSettings({
       onCut={(event) => event.stopPropagation()}
       onPaste={(event) => event.stopPropagation()}
     >
+      {onConvert && (isLine || value.type === "arrow") && (
+        <div className="shape-convert-connector">
+          <button type="button" disabled={disabled} onClick={onConvert}>
+            <ArrowElbowRight size={17} aria-hidden="true" />
+            Превратить в связь
+          </button>
+          <small>
+            Заменит фигуру линией с изгибом, подписью и привязкой к блокам.
+          </small>
+        </div>
+      )}
       {isLine && (
         <fieldset className="shape-settings-section">
           <legend>Линия</legend>

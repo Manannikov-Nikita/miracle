@@ -79,6 +79,7 @@ import ResultCanvasActions from "./ResultCanvasActions";
 import { Select } from "./Select";
 import { ConnectionIcon, connectionTypeNames } from "./ConnectionIcon";
 import { formatSql, sqlFileName } from "../sql-files";
+import { formatSelection } from "../sql-format-selection";
 import { sqlCommentShortcut, toggleSqlComment } from "../sql-comments";
 import { useSqlCommentStyle } from "../sql-editor-preferences";
 import { sqlStatementAt } from "../sql-statements";
@@ -292,6 +293,7 @@ function SqlColumn({
     createQuery,
     track,
     closeDocumentTab,
+    boardSourceChanged,
     closeProjectFile,
     saveProjectFile,
     reloadProjectFile,
@@ -1014,8 +1016,12 @@ function SqlColumn({
     if (!editor || !model) return;
     try {
       const source = model.getValue();
-      const formatted = formatSql(source, formatEngine, formatPreferences);
+      const formatted = formatSql(source, formatEngine, formatPreferences)
+        .replace(/\r?\n/g, model.getEOL());
       if (formatted !== source) {
+        const selection = formatSelection(
+          loadedMonaco()!, model, editor.getSelections() ?? [], source, formatted,
+        );
         editor.pushUndoStop();
         editor.executeEdits("miracle.format", [
           {
@@ -1023,10 +1029,9 @@ function SqlColumn({
             text: formatted,
             forceMoveMarkers: true,
           },
-        ]);
+        ], selection);
         editor.pushUndoStop();
       }
-      editor.setScrollLeft(0);
       editor.revealPositionInCenterIfOutsideViewport(editor.getPosition()!);
       editor.focus();
     } catch (e) {
@@ -1246,6 +1251,7 @@ function SqlColumn({
   const closingDeletedDraft = files.find(
     (file) => file.id === closeFileId && file.deleted,
   );
+  const closingSource = sqlTabs.find(t => t.id === closeFileId && t.boardSource);
   function dragTab(event: React.DragEvent, id: string) {
     event.dataTransfer.setData(
       SQL_TAB_DRAG_TYPE,
@@ -1267,6 +1273,12 @@ function SqlColumn({
         const file = files.find((file) => file.id === t.id);
         const name = file?.name ?? t.name;
         const work = workForId(t.id);
+        const draftTitle = t.boardSource
+          ? boardSourceChanged(t) && "Изменения SQL не применены к таблице"
+          : file || isFileBackedQuery(t)
+            ? (file ? file.savedContent !== t.sql : documentSync.sync.dirty(t)) &&
+              "Есть несохранённые изменения"
+            : !t.queryId && "Личный черновик";
         return (
           <div
             key={t.id}
@@ -1277,18 +1289,18 @@ function SqlColumn({
             <button
               role="tab"
               aria-selected={t.id === selectedTabId}
-              title={file?.path ?? t.projectPath ?? name}
+              title={t.boardSource
+                ? `Источник «${name}». Выполнение всего SQL обновит данные.`
+                : file?.path ?? t.projectPath ?? name}
               draggable={Boolean(p.columns)}
               onDragStart={(event) => dragTab(event, t.id)}
               onClick={() => activateTab(t.id)}
             >
-              <Code size={13} />
+              {t.boardSource ? <Table size={13} /> : <Code size={13} />}
               <span>{file?.deleted ? `${name} (черновик)` : name}</span>
               <AgentWorkIndicator work={work} compact />
               {runs[t.id]?.status === "running" && <Spinner />}
-              {(file ? file.savedContent !== t.sql : isFileBackedQuery(t) ? documentSync.sync.dirty(t) : !t.queryId) && (
-                <i className="unsaved-dot" title={file || isFileBackedQuery(t) ? "Есть несохранённые изменения" : "Личный черновик"} />
-              )}
+              {draftTitle && <i className="unsaved-dot" title={draftTitle} />}
             </button>
             <IconButton
               data-close-tab
@@ -1704,7 +1716,9 @@ function SqlColumn({
                     ? "Запускаем…"
                     : dateMode
                       ? "По датам"
-                      : "Выполнить"}
+                      : active.boardSource && executionSql.trim() === active.sql.trim()
+                        ? "Обновить таблицу"
+                        : "Выполнить"}
                   <span className="shortcut">⌘ ↵</span>
                 </button>
               )}
@@ -2016,10 +2030,13 @@ function SqlColumn({
           if (!open) setCloseFileId(null);
         }}
         title={
+          closingSource ? "Закрыть источник SQL?" :
           closingDeletedDraft ? "Закрыть черновик?" : "Сохранить изменения?"
         }
         description={
-          closingDeletedDraft
+          closingSource
+            ? `Изменения SQL не применены к таблице «${closingSource.name}». При закрытии вкладки черновик будет потерян.`
+            : closingDeletedDraft
             ? "Файл удалён с диска. Скачайте черновик, если хотите сохранить его."
             : "В файле есть несохранённые изменения."
         }
@@ -2036,12 +2053,12 @@ function SqlColumn({
               (fileSaving.has(closeFileId) || workForId(closeFileId)),
             )}
             onClick={() => {
-              if (closeFileId) void closeDocumentTab(closeFileId);
+              if (closeFileId) void closeDocumentTab(closeFileId, true);
             }}
           >
             Закрыть без сохранения
           </button>
-          {closingDeletedDraft ? (
+          {closingSource ? null : closingDeletedDraft ? (
             <button
               className="button primary"
               onClick={() => downloadProjectDraft(closingDeletedDraft)}

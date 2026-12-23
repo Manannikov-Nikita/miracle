@@ -87,6 +87,29 @@ it("includes padding in automatic width and height even on an empty line", () =>
   expect(fitted).toMatchObject({ width: 56, height: 96 });
 });
 
+it("does not reserve the large block font on wrapped lines of smaller text", () => {
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: HTMLElement) {
+      const value = this.querySelector<HTMLElement>(".board-text-value")!;
+      expect(value.style.fontSize).toBe("16px");
+      expect(value.querySelector("span")?.style.fontSize).toBe("16px");
+      return new DOMRect(0, 0, 300, 40);
+    },
+  );
+  const text = "Вот тут «максимальная» ценность\nзву";
+  const fitted = fitTextBlock({
+    ...node,
+    data: {
+      ...node.data,
+      text,
+      textStyle: { fontSize: 96 },
+      textRuns: [{ start: 0, end: text.length, fontSize: 16 }],
+    },
+  });
+  expect(fitted.height).toBe(40);
+  expect(fitted.data.textStyle?.fontSize).toBe(96);
+});
+
 it("keeps an authored width while wrapping and respects manual height changes", () => {
   const bounds = vi
     .spyOn(Element.prototype, "getBoundingClientRect")

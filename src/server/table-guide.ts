@@ -75,7 +75,7 @@ export const tableGuide = {
     cells:
       "Use appendRows for manual rows. cells uses original row IDs (result.rowIds from a narrow visual preview). For plain SQL use resultSetId:zeroBasedSnapshotIndex. Use value:true or false for checkboxes, null for a blank and reset:true to remove an override. Changing a manual column to boolean converts numeric and text 0/1 to false/true, preserving blanks. Dots mark SQL and formula overrides. Never replace a pinned snapshot to style a card.",
     layout:
-      "Set filters:[{column,op,value}], sort:{column,direction}, order:[ids], pivot or reshape directly. A supplied list replaces its previous value. Use [] to clear filters, null to clear sort, pivot or reshape. Existing formulas and cell overrides survive appearance edits.",
+      "Set filters:[{column,op,value}], sort:{column,direction}, order:[ids], pivot, reshape or nesting directly. Lists and nesting replace the previous value. Use [] to clear filters, null to clear sort, pivot, reshape or nesting. See section nesting for row hierarchies. Existing formulas and cell overrides survive appearance edits.",
     slides:
       "On slides only, slideTable replaces data.slideTable. Read dataFields:['slideTable'] first to preserve existing settings. Example: {slideTable:{surface:{mode:'solid',color:'#172033',padding:12},offset:6,limit:6}} shows rows 7–12 after filtering, reshaping and sorting. The underlying data and preview_board_table remain complete. Omit limit to include the rest. Set slideTable:null to reset the range and surface. Automatic defaults are mode:'auto', 22 px headers and 20 px rows. Set surface.padding to 0–64 whole pixels (default 0) for auto or solid. Use mode:'transparent' for no backplate or padding.",
     exampleChanges: {
@@ -168,9 +168,11 @@ export const tableGuide = {
     filters:
       "Combine up to 20 filters with AND. Plain SQL uses table.filters [{column,op,value}] and table.sort {column,direction}. An editable visual sheet uses visualTable.filters and visualTable.sort with columnId instead of column. After pivot or melt, place output sort/order on table. Filter values are raw strings, omitted for isNull/notNull.",
     pivot:
-      "Use table.pivot:{row,column,value,aggregate} to aggregate repeated keys by sum, avg, min, max or count. Alternatively use table.reshape:{kind:'pivot',rows:[...],column,value} for already unique coordinates or {kind:'melt',columns:[...],keyName,valueName} for long form. Never set both pivot and reshape. Preview again after reshaping to learn generated IDs.",
+      "Use table.pivot:{row,column,value,aggregate} to aggregate repeated keys by sum, avg, min, max or count. For unique coordinates use table.reshape:{kind:'pivot',rows:['date'],column:'platform',value:'dau',includeValueName:true} with actual column IDs. This yields one row per date with headings like 'dau iOS'. Omit includeValueName for bare platform headings. For long form use {kind:'melt',columns:[...],keyName,valueName}. Never set both pivot and reshape. Preview again after reshaping to learn generated IDs.",
   },
   layoutSchema: toolInputSchema(tableSpecSchema),
+  nesting:
+    "Set nesting:{multilevel:true,groupBy:['date','country'],column:'platform',root:'total'} in board_table_patch or data.table. Use distinct source column IDs in hierarchy order, by default left to right. The final level is column. A shared raw marker identifies subtotal rows by their trailing fields. Use root:null for SQL NULL or an exact string for a custom marker. Each row nests under the nearest unique subtotal with the same prefix. For one level omit multilevel, group by the exact groupBy tuple ([] for one group) and match root in column. Nesting uses existing rows, adds no aggregates and pauses during pivot or melt. preview_board_table returns flat rows. Check the saved layout with read_board_items. Send nesting:null in board_table_patch to disable it.",
   visualSchema: toolInputSchema(visualTableSpecSchema),
   limits: VISUAL_TABLE_LIMITS,
 };

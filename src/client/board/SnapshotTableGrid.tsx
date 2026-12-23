@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
-import { createGrid, type ColDef, type GridApi } from "ag-grid-community";
+import { createGrid, type ColDef, type GridApi, type ICellRendererParams } from "ag-grid-community";
+import { branchLabel, branchWidthEm, type TableBranch } from "./table-nesting";
 import type {
   TableSpec,
   TableViewColumn,
@@ -28,7 +29,13 @@ export default function SnapshotTableGrid({
   onSort,
   onRename,
   onResize,
+  branches,
+  branchIndexes,
+  onToggle,
 }: {
+  branches?: Map<Cell[], TableBranch>;
+  branchIndexes: number[];
+  onToggle?: (key: string) => void;
   data: TableViewData;
   rows: Cell[][];
   spec: TableSpec;
@@ -38,8 +45,8 @@ export default function SnapshotTableGrid({
 }) {
   const host = useRef<HTMLDivElement>(null);
   const grid = useRef<GridApi<Cell[]> | undefined>(undefined);
-  const callbacks = useRef({ onSort, onRename, onResize });
-  callbacks.current = { onSort, onRename, onResize };
+  const callbacks = useRef({ onSort, onRename, onResize, onToggle });
+  callbacks.current = { onSort, onRename, onResize, onToggle };
   const editable = Boolean(onRename);
   const columns = useMemo(
     () =>
@@ -68,6 +75,38 @@ export default function SnapshotTableGrid({
           pinned: index < (spec.frozenColumns ?? 0) ? "left" : null,
           wrapText: spec.wrap,
           autoHeight: spec.wrap,
+          context: branches && index === branchIndexes[0]
+            ? { extraWidthEm: (row: Cell[]) => branchWidthEm(branches.get(row)) }
+            : undefined,
+          cellRenderer: branches && index === branchIndexes[0]
+            ? ({ data: row, valueFormatted, node }: ICellRendererParams<Cell[]>) => {
+                const text = valueFormatted ?? "";
+                const branch = row && !node.rowPinned ? branches.get(row) : undefined;
+                const cell = document.createElement("span");
+                if (branch) cell.style.setProperty("--table-branch-depth", String(branch.depth));
+                if (branch?.child) {
+                  const indent = document.createElement("span");
+                  indent.className = "table-branch-child";
+                  indent.setAttribute("aria-hidden", "true");
+                  indent.textContent = "└";
+                  cell.append(indent);
+                } else if (branch && row) {
+                  const button = document.createElement("button");
+                  button.type = "button";
+                  button.className = "table-branch-toggle nodrag nopan";
+                  button.setAttribute("aria-expanded", String(branch.expanded));
+                  button.setAttribute("aria-label", branchLabel(branch, row, data.columns, branchIndexes));
+                  button.textContent = branch.expanded ? "▾" : "▸";
+                  button.onclick = event => {
+                    event.stopPropagation();
+                    callbacks.current.onToggle?.(branch.key);
+                  };
+                  cell.append(button);
+                }
+                cell.append(text);
+                return cell;
+              }
+            : undefined,
           valueGetter: (p) => p.data?.[index] ?? null,
           valueFormatter: ({ value, node }) => {
             if (!node?.rowPinned)
@@ -85,7 +124,7 @@ export default function SnapshotTableGrid({
             ),
         };
       }),
-    [data, spec.sort, spec.frozenColumns, spec.wrap, spec.appearance?.headerAlign, editable],
+    [data, branches, branchIndexes, spec.sort, spec.frozenColumns, spec.wrap, spec.appearance?.headerAlign, editable],
   );
   useLayoutEffect(() => {
     if (!host.current) return;

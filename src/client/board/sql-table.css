@@ -224,6 +224,11 @@
 [data-board-table-card] .ag-grid-pinned-top-rows {
   box-shadow: 0 -1px var(--sql-table-header-bg);
 }
+/* A changing body height must not scroll the grid to follow a pinned sum. */
+[data-canvas-table] .ag-grid-pinned-bottom-rows {
+  overflow-anchor: none;
+  box-shadow: 0 1px var(--table-row-background, var(--sql-table-bg));
+}
 .board-sql-table .ag-header-cell {
   padding-inline: var(--sql-table-column-inset);
   container: table-caption / inline-size;

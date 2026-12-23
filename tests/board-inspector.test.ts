@@ -7,6 +7,7 @@ import Inspector from "../src/client/board/Inspector";
 import { createResultNode } from "../src/client/board/model";
 import { createToolNode } from "../src/client/board/canvas-tools";
 import {
+  buildTable,
   createTableSpec,
   formatTableCell,
 } from "../src/client/board/tableModel";
@@ -996,6 +997,37 @@ describe("board inspector settings integration", () => {
     expect(uncaught).toEqual([]);
   });
 
+  it("uses the day as the pivot key and prefixes headings with the metric", async () => {
+    const node = fixture("table");
+    const source = {
+      ...result,
+      columns: [
+        { id: "day", name: "date", type: "String" },
+        { id: "platform", name: "platform", type: "String" },
+        { id: "dau", name: "dau", type: "UInt32" },
+      ],
+    };
+    node.data.table = createTableSpec(source.columns);
+    await render(node, { result: source });
+    await click(button("Данные"));
+    await choose("Форма таблицы", "В широкую · pivot");
+    const data = () => buildTable(source.columns, [
+      ["10-11", "iOS", 30],
+      ["10-11", "android", 40],
+    ], current.data.table!);
+    const view = data();
+    expect(view.columns.map(c => c.name)).toEqual(["date", "dau iOS", "dau android"]);
+    expect(view.rows).toEqual([["10-11", 30, 40]]);
+    expect(container.querySelector(".reshape-example")?.textContent).toContain("dau A");
+    await click(checkbox("Имя показателя в заголовках"));
+    expect(data().columns.map(c => c.name)).toEqual(["date", "iOS", "android"]);
+    expect(data().columns.map(c => c.id)).toEqual(view.columns.map(c => c.id));
+    await choose("Заголовки столбцов", "date");
+    expect(current.data.table?.reshape).toMatchObject({ rows: ["platform"], column: "day" });
+    await choose("Значения", "date");
+    expect(current.data.table?.reshape).toMatchObject({ rows: ["platform"], column: "dau", value: "day" });
+  });
+
   it("switches table forms without losing source formatting or filters", async () => {
     const node = fixture("table");
     node.data.table = {
@@ -1031,6 +1063,7 @@ describe("board inspector settings integration", () => {
     await click(input("В строки: Расход"));
     await edit(input("Название столбца ключей"), "Показатель");
     await edit(input("Название столбца значений"), "Сумма");
+    expect(container.querySelector(".reshape-example")?.textContent).toContain("ПоказательСумма");
     expect(current.data.table?.reshape).toEqual({
       kind: "melt",
       columns: ["revenue"],

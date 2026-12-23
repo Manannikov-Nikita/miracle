@@ -175,6 +175,35 @@ describe("standalone text content", () => {
     expect(block.style.backgroundColor).toBe("rgb(171, 205, 239)");
   });
 
+  it("uses the actual line sizes in preview and editing, including unselected breaks", async () => {
+    const text = "Ценность\nзвук\nБольшой\n";
+    const textRuns = [
+      { start: 0, end: 8, fontSize: 18 },
+      { start: 9, end: 13, fontSize: 20 },
+    ];
+    await act(async () => root.render(createElement(TextBlockContent, {
+      text,
+      textStyle: { fontSize: 96 },
+      textRuns,
+      editable: true,
+      onChange: vi.fn(),
+    })));
+    for (const selector of [".board-text-value", textEditor]) {
+      if (selector === textEditor) await edit();
+      const value = host.querySelector<HTMLElement>(selector)!;
+      expect(value.style.fontSize).toBe("18px");
+      expect(value.textContent).toBe(text);
+      expect([...value.querySelectorAll("span")].map((span) =>
+        [span.textContent, span.style.fontSize],
+      )).toEqual([
+        ["Ценность", "18px"], ["\n", "18px"],
+        ["звук", "20px"], ["\n", "20px"], ["Большой\n", "96px"],
+      ]);
+      expect(value.querySelector("br")?.style.fontSize).toBe("96px");
+    }
+    expect(textRuns[0].end).toBe(8);
+  });
+
   it("keeps a backward selection across the font popup, toggles inherited marks and resets only that selection", async () => {
     await render();
     await edit();

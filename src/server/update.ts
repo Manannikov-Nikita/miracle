@@ -254,8 +254,8 @@ async function performUpdate(
   },
 ) {
   const rollback = input.rollback === true;
-  if (rollback && (input.args.length || !/^0\.26\.0-beta\.[1-9]\d*$/.test(input.currentVersion)))
-    throw new Error("Rollback is only available from a 0.26.0 beta to 0.25.3.");
+  if (rollback && (input.args.length || !/^0\.26\.[01]-beta\.[1-9]\d*$/.test(input.currentVersion)))
+    throw new Error("Rollback is only available from a 0.26.0 or 0.26.1 beta to 0.25.3.");
   const { check, beta, to } = parseUpdateArguments(rollback ? ["--to", "0.25.3"] : input.args);
   const current = parseVersion(input.currentVersion);
   const env = input.env || process.env;

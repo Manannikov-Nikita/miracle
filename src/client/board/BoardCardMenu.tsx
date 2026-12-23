@@ -175,6 +175,16 @@ export default function BoardCardMenu({
                   Обсудить с агентом
                 </ContextMenu.Item>
               )}
+              {table && actions.createFilteredTable && actions.editable && !actions.presentation && (
+                <ContextMenu.Item disabled={!editable}
+                  onSelect={() => {
+                    focusAfterClose.current = "properties";
+                    actions.createFilteredTable?.(id);
+                  }}>
+                  <Table size={16} aria-hidden="true" />
+                  Создать таблицу с фильтрами
+                </ContextMenu.Item>
+              )}
               {actions.createLinkedChart && actions.editable && !actions.presentation && (table || data.linkedTableId) && (
                 <ContextMenu.Item disabled={!editable || actions.canSwitchView?.(data) === false}
                   onSelect={() => {

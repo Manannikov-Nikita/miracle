@@ -121,7 +121,7 @@ async function install() {
   // Internal handoff from the installed beta only. The public installer
   // accepts no rollback flags and ordinary updates still forbid downgrades.
   const rollback = options.length === 2 && options[0] === "--rollback" &&
-    version === "0.25.3" && /^0\.26\.0-beta\.[1-9]\d*$/.test(options[1]);
+    version === "0.25.3" && /^0\.26\.[01]-beta\.[1-9]\d*$/.test(options[1]);
   if (Number.isFinite(targetVersion[3])) {
     if (options.length !== 1 || options[0] !== "--beta")
       throw new Error("Beta installation requires exactly one --beta flag.");
@@ -355,7 +355,7 @@ exec "$MIRACLE_INSTALL_ROOT/versions/$miracle_version/runtime/bin/node" "$MIRACL
     await writeFile(pointer, version + "\n", { mode: 0o600 });
     await rename(pointer, join(root, "current-version"));
     showInstallation(version, activeVersion, root, bin);
-    if (Number.isFinite(targetVersion[3]) && version.startsWith("0.26.0-beta."))
+    if (Number.isFinite(targetVersion[3]) && /^0\.26\.[01]-beta\./.test(version))
       console.log("Test release. Use a copy of your project. Run miracle rollback to return to 0.25.3. This switches the program only, without converting beta documents.");
     for (const [dataDir, port] of legacyWorkspaces) {
       console.log(

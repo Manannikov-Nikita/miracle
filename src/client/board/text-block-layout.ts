@@ -67,15 +67,50 @@ export function styled(run: InlineStyle) {
   return textRunStyleKeys.some((key) => run[key] !== undefined);
 }
 
+// A line box always reserves room for the container font, even if every
+// character is smaller. Lower that minimum and explicitly size inherited
+// text. Keep the saved runs intact for selection, reset and further edits.
+export function textLineLayout(
+  segments: ReturnType<typeof textSegments>,
+  baseSize: number,
+) {
+  const fontSize = segments.reduce(
+    (size, run) => Math.min(size, run.fontSize ?? baseSize),
+    baseSize,
+  );
+  const runs: typeof segments = [];
+  for (const segment of segments) {
+    let run = segment;
+    const previousSize = runs.at(-1)?.fontSize;
+    // Selecting a line with the mouse often leaves its newline unselected.
+    // The break belongs to the preceding line, not the next paragraph.
+    if (
+      run.text.startsWith("\n") && run.fontSize === undefined &&
+      previousSize !== undefined && previousSize !== baseSize
+    ) {
+      runs.push({ ...run, end: run.start + 1, text: "\n", fontSize: previousSize });
+      if (run.text.length === 1) continue;
+      run = { ...run, start: run.start + 1, text: run.text.slice(1) };
+    }
+    runs.push(fontSize !== baseSize && run.fontSize === undefined
+      ? { ...run, fontSize: baseSize }
+      : run);
+  }
+  const last = runs.at(-1);
+  const trailingSize = last?.text.endsWith("\n")
+    ? last.fontSize ?? baseSize
+    : undefined;
+  return { runs, fontSize, trailingSize };
+}
+
 export function renderTextSegments(
   editor: HTMLElement,
-  segments: ReturnType<typeof textSegments>,
-  endsInNewline: boolean,
+  { runs, trailingSize }: ReturnType<typeof textLineLayout>,
   underline: boolean,
 ) {
   const owner = editor.ownerDocument;
   const contents = owner.createDocumentFragment();
-  for (const segment of segments) {
+  for (const segment of runs) {
     if (underline || styled(segment)) {
       const span = owner.createElement("span");
       span.textContent = segment.text;
@@ -85,7 +120,11 @@ export function renderTextSegments(
       contents.append(owner.createTextNode(segment.text));
     }
   }
-  if (endsInNewline) contents.append(owner.createElement("br"));
+  if (trailingSize !== undefined) {
+    const br = owner.createElement("br");
+    br.style.fontSize = `${trailingSize}px`;
+    contents.append(br);
+  }
   editor.replaceChildren(contents);
 }
 
@@ -123,13 +162,11 @@ export function fitTextBlock(
   });
   const value = document.createElement("div");
   value.className = "board-text-value";
-  Object.assign(value.style, textInsets(textStyle?.padding));
-  renderTextSegments(
-    value,
-    textSegments(text, textRuns),
-    text.endsWith("\n"),
-    false,
-  );
+  const layout = textLineLayout(textSegments(text, textRuns), spec.fontSize);
+  Object.assign(value.style, textInsets(textStyle?.padding), {
+    fontSize: `${layout.fontSize}px`,
+  });
+  renderTextSegments(value, layout, false);
   mirror.append(value);
   document.body.append(mirror);
   const bounds = mirror.getBoundingClientRect();

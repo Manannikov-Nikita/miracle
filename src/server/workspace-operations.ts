@@ -26,6 +26,7 @@ import {
   isBoardChartCard,
 } from "../shared/board-card-heading.js";
 import { CHART_POINT_LIMIT } from "../shared/chart-appearance.js";
+import { refreshedSqlCard } from "./board-sql-source.js";
 import { DEFAULT_CHART_SIZE, firstChartFrame } from "../shared/chart-size.js";
 import {
   changedFrameMembers,
@@ -70,7 +71,7 @@ import { LOCAL_DUCKDB_ID } from "../shared/local-duckdb.js";
 
 const querySource = sourceSchema.extend({ sql: editorFields.shape.sql });
 const openQueryEditor = z.strictObject({ id: z.uuid(), queryId: z.uuid() });
-const newQueryEditor = editorFields.omit({ queryId: true, queryRevision: true }).extend({
+const newQueryEditor = editorFields.omit({ queryId: true, queryRevision: true, boardSource: true }).extend({
   id: z.uuid(),
   name: editorFields.shape.name.optional(),
 }).strict();
@@ -658,7 +659,43 @@ export class WorkspaceOperations {
       },
     );
   }
+  /** Only a completed run can replace a pinned snapshot. Ordinary board saves
+   * still cannot rewrite the SQL, change the snapshot or move local edits. */
+  replaceBoardResult(id: string, input: unknown) {
+    const { nodeId, previousResultSetId, runId } = z.strictObject({
+      nodeId: z.string().min(1).max(200),
+      previousResultSetId: z.uuid(),
+      runId: z.uuid(),
+    }).parse(input);
+    const board = this.board(id);
+    const node = board.document.nodes.find((entry) => entry.id === nodeId);
+    if (node?.data.kind !== "result" || node.data.linkedTableId)
+      throw problem(409, "Исходная таблица недоступна.");
+    const result = this.db.query(
+      `SELECT s.id,s.columns,s.row_count AS rowCount,s.byte_count AS byteCount,s.source FROM result_sets s
+       JOIN query_runs r ON r.result_set_id=s.id WHERE r.id=?1 AND r.status='completed'`,
+      [runId],
+    ).rows[0];
+    if (!result) throw problem(409, "Нет результата завершённого запуска.");
+    if (node.data.resultSetId === result.id) return { resultSetId: result.id };
+    if (node.data.resultSetId !== previousResultSetId)
+      throw problem(409, "Данные таблицы уже изменились. Откройте её источник заново.");
+    const previous = this.db.query("SELECT columns FROM result_sets WHERE id=?1", [previousResultSetId]).rows[0];
+    if (!previous) throw problem(409, "Предыдущий снимок недоступен.");
+    const updated = refreshedSqlCard(board.document, node, previous.columns, result);
+    this.persistBoard(id, {
+      baseRevision: board.revision,
+      document: {
+        ...board.document,
+        nodes: board.document.nodes.map((item) => item === node ? updated : item),
+      },
+    }, false, nodeId);
+    return { resultSetId: result.id };
+  }
   updateBoard(id: string, input: unknown, importViewport = false): Board {
+    return this.persistBoard(id, input, importViewport);
+  }
+  private persistBoard(id: string, input: unknown, importViewport: boolean, refreshedNodeId?: string): Board {
     const b = z
       .object({
         name: name.optional(),
@@ -766,7 +803,7 @@ export class WorkspaceOperations {
           );
         const document = this.writeBoardDocument(
           boardDocumentSchema.parse({ ...merged.document, nodes: mergedNodes }),
-          current.document.nodes,
+          current.document.nodes.filter(node => node.id !== refreshedNodeId),
         );
         checkBoardSize(document);
         const nextName =

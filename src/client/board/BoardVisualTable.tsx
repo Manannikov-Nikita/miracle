@@ -36,7 +36,7 @@ export default function BoardVisualTable({
   snapshotRows?: Cell[][];
 }) {
   const { spec } = props;
-  const transformed = !!(table?.pivot || table?.reshape);
+  const transformed = !!(table?.pivot || table?.reshape || table?.nesting);
   const [editingRows, setEditingRows] = useState(false);
   const [formulaColumn, setFormulaColumn] = useState<string>();
   const canEditRows = Boolean(props.editable && props.onChange);
@@ -99,6 +99,10 @@ export default function BoardVisualTable({
       result?.columns,
       visibleColumns,
     );
+    // Nesting keeps the original columns. The header must retain the sheet's
+    // sort for the next click and when persisting a rename or resize.
+    if (layout.nesting && !layout.reshape && !layout.pivot)
+      projection.sort = layout.sort;
     return (
       <TableView
         result={{

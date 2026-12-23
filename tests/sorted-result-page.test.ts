@@ -103,6 +103,20 @@ it("orders the whole stored result before paging and copies it in identical orde
   expect(changes()).toBe(before);
 });
 
+it.each([12, 1510])("applies all priorities before paging and copying %i rows", async (length) => {
+  const data = Array.from({ length }, (_, i) => [i % 7, i % 4 === 3 ? null : i % 4, i]);
+  const id = snapshot(data, [...columns, { id: "original", name: "original", type: "Int32" }]);
+  for (const dir of ["asc", "desc"]) {
+    const query = `sort=amount-key&direction=desc&sort=0&direction=${dir}`;
+    const expected = [...data].sort((a, b) =>
+      (b[1] ?? -1) - (a[1] ?? -1) || (a[0]! - b[0]!) * (dir === "asc" ? 1 : -1));
+    const offset = length > 500 ? 495 : 1;
+    expect((await ok(id, `rows?offset=${offset}&limit=10&${query}`)).rows)
+      .toEqual(expected.slice(offset, offset + 10));
+    expect((await ok(id, `table?${query}`)).rows).toEqual(expected);
+  }
+});
+
 it("refreshes the sort order when a date batch extends its final chunk", async () => {
   const data = Array.from({ length: 501 }, (_, i) => [i, String(i + 1)]);
   const id = snapshot(data);
@@ -172,6 +186,8 @@ it("validates the column ID and both parameters even on empty snapshots", async 
       "sort=0&direction=other",
       "sort=0&sort=amount-key&direction=asc",
       "sort=0&direction=asc&direction=desc",
+      "sort=0&direction=asc&sort=0&direction=desc",
+      "sort=0&direction=asc&sort=unknown&direction=desc",
     ]) {
       const response = await read(id, `${route}?${query}`);
       expect(response.statusCode, response.body).toBe(400);

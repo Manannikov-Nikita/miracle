@@ -9,6 +9,7 @@ import {
 } from "../src/client/board/chart-kit/cartesian-focus";
 import { cartesianGeometry } from "../src/client/board/chart-kit/cartesian-geometry";
 import { denseBarPaths } from "../src/client/board/chart-kit/dense-bars";
+import { observationTicks } from "../src/client/board/chart-kit/observation-ticks";
 import { chartSeries } from "../src/client/board/model";
 import type { ChartSpec } from "../src/shared/types";
 
@@ -67,6 +68,12 @@ it.each(["vertical", "horizontal"] as const)(
     expect(d.match(/M/g)).toHaveLength(12);
     expect(d.match(/a/g)).toHaveLength(48);
     expect(d).not.toMatch(/NaN|Infinity/);
+    const ticks = svg
+      .querySelector(".bk-observation-ticks path")!
+      .getAttribute("d")!;
+    expect(ticks).not.toMatch(/NaN|Infinity/);
+    expect(ticks).toContain(g.horizontal ? "v" : "h");
+    expect(ticks.match(/M/g)!.length).toBeLessThan(4800);
     for (const column of samples) {
       for (const { mark, point } of column.slice(-2)) {
         const rect = barRect(
@@ -100,6 +107,30 @@ it.each(["vertical", "horizontal"] as const)(
     await press("Escape");
     expect(svg.querySelector(".bk-active-bar")).toBeNull();
     expect(path.getAttribute("d")).toBe(d);
+  },
+);
+
+it.each(["bar", "line", "area", "composed"] as const)(
+  "splits a shared endpoint on a %s chart and skips unpaired values",
+  (kind) => {
+    const spec = { ...plot("vertical", 0).spec, kind };
+    const series = chartSeries(
+      columns,
+      [
+        ["A", 30],
+        ["A", 30],
+        ["B", 15],
+        ["B", null],
+        ["C", 10],
+      ],
+      spec,
+    );
+    const g = cartesianGeometry({ spec, series, columns, colors }, 460, 240);
+    const mark = g.marks[0];
+    const ink = observationTicks(g, mark);
+    expect(ink.match(/M/g)).toHaveLength(2);
+    expect(ink.split(` ${mark.points[0].endPx}h`)).toHaveLength(3);
+    expect(focusColumns(g)[0]).toHaveLength(2);
   },
 );
 

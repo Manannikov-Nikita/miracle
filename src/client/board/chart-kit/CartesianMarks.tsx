@@ -13,6 +13,7 @@ import type { cartesianGeometry } from "./cartesian-geometry";
 import { formatAxisNumber } from "../chart-number";
 import { barRect, type Sample } from "./cartesian-focus";
 import { denseBarPaths, denseBarThreshold } from "./dense-bars";
+import { observationTicks } from "./observation-ticks";
 import "./hover-bar.css";
 import StackedBarMarks from "./StackedBarMarks";
 import type { useChartPaint } from "./mark-paint";
@@ -88,6 +89,18 @@ export default memo(function CartesianMarks({
     const marks = g.marks.map((m) => {
       const inside = spec.labelPosition === "inside" && m.style === "bar";
       const labelRoom = g.slot >= (g.horizontal ? 13 : 20);
+      const ticks = observationTicks(g, m);
+      const notches = ticks && (
+        <g
+          className="bk-observation-ticks"
+          fill="none"
+          pointerEvents="none"
+          aria-hidden="true"
+        >
+          <path d={ticks} stroke="var(--bk-surface)" strokeWidth={2.5} />
+          <path d={ticks} stroke="var(--bk-text)" strokeOpacity={0.72} />
+        </g>
+      );
       const path = dense?.get(m);
       if (path !== undefined)
         return (
@@ -100,6 +113,7 @@ export default memo(function CartesianMarks({
                 pointerEvents="none"
               />
             )}
+            {notches}
           </g>
         );
       return (
@@ -270,6 +284,7 @@ export default memo(function CartesianMarks({
               </Fragment>
             );
           })}
+          {notches}
         </g>
       );
     });
@@ -297,22 +312,23 @@ export default memo(function CartesianMarks({
   return (
     <>
       {content}
-      {emphasizedBars.map(({ key, mark, point, color }) =>
-        dense.has(mark) && (
-          <rect
-            key={key}
-            className="bk-bar bk-active-bar"
-            data-dense-bars=""
-            fill={color}
-            pointerEvents="none"
-            {...barRect(
-              g,
-              g.center(point.category) + mark.offset,
-              point.endPx,
-              point.basePx,
-            )}
-          />
-        ),
+      {emphasizedBars.map(
+        ({ key, mark, point, color }) =>
+          dense.has(mark) && (
+            <rect
+              key={key}
+              className="bk-bar bk-active-bar"
+              data-dense-bars=""
+              fill={color}
+              pointerEvents="none"
+              {...barRect(
+                g,
+                g.center(point.category) + mark.offset,
+                point.endPx,
+                point.basePx,
+              )}
+            />
+          ),
       )}
     </>
   );

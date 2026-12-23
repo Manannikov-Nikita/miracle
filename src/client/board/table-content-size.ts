@@ -123,6 +123,23 @@ function verticalInsets(cell: HTMLElement) {
     .reduce((sum, value) => sum + (Number.parseFloat(value) || 0), 0);
 }
 
+// While columns wrap AG Grid updates the row model before painting its
+// sticky containers. Never spend the pending total's space on body rows.
+function pinnedHeight(
+  grid: HTMLElement,
+  api: GridApi,
+  side: "top" | "bottom",
+  sizes: { headerHeight: number; rowHeight: number },
+) {
+  let height = side === "top"
+    ? gridPartHeight(grid, ".ag-header", sizes.headerHeight)
+    : 0;
+  api.forEachPinnedRow(side, row => {
+    height += row.rowHeight ?? sizes.rowHeight;
+  });
+  return Math.max(height, gridPartHeight(grid, `.ag-grid-pinned-${side}-rows`, 0));
+}
+
 /** Leave headings, pinned totals and scrollbars at their measured heights. */
 function stretchGridRows(grid: HTMLElement, api: GridApi, fill: boolean, wasStretched: boolean) {
   const viewport = grid.querySelector<HTMLElement>(".ag-grid-viewport");
@@ -138,8 +155,8 @@ function stretchGridRows(grid: HTMLElement, api: GridApi, fill: boolean, wasStre
   const sizes = api.getSizesForCurrentTheme();
   const available = fill
     ? viewport.clientHeight -
-      gridPartHeight(grid, ".ag-grid-pinned-top-rows", sizes.headerHeight) -
-      gridPartHeight(grid, ".ag-grid-pinned-bottom-rows", 0)
+      pinnedHeight(grid, api, "top", sizes) -
+      pinnedHeight(grid, api, "bottom", sizes)
     : 0;
   const rows: IRowNode[] = [];
   let naturalHeight = 0;
@@ -149,7 +166,7 @@ function stretchGridRows(grid: HTMLElement, api: GridApi, fill: boolean, wasStre
     rows.push(row);
     naturalHeight += naturalRowHeight(row, sizes.rowHeight);
   }
-  const space = Math.max(0, available - naturalHeight);
+  const space = Math.max(0, Math.floor(available - naturalHeight));
   const extra = Math.floor(space / count);
   const remainder = space % count;
   let changed = false;
@@ -168,9 +185,10 @@ function stretchGridRows(grid: HTMLElement, api: GridApi, fill: boolean, wasStre
 
 export function registerBoardTableGrid<T>(host: HTMLElement, api: GridApi<T>) {
   grids.set(host, api);
-  // The scrolling container tracks the whole page, including wrapped and virtualized rows.
+  // The container tracks the entire page. The viewport alone can shrink
+  // when a horizontal scrollbar appears during a width-only resize.
   const parts = Array.from(host.querySelectorAll<HTMLElement>(
-    ".ag-grid-scrolling-container, .ag-grid-pinned-top-rows, .ag-grid-pinned-bottom-rows",
+    ".ag-grid-viewport, .ag-grid-scrolling-container, .ag-grid-pinned-top-rows, .ag-grid-pinned-bottom-rows",
   ));
   let stretched = false;
   const stopObserving = observeBoardTableHeight(
@@ -237,6 +255,14 @@ function tableGrid(article: HTMLElement) {
   if (grid && !grid.hasAttribute("data-board-table-size-pending")) return grid;
 }
 
+// A fractional footer height can round down in offsetHeight. Giving that
+// pixel to a body row would push the total below the viewport.
+export function htmlTableHeight(table: HTMLTableElement) {
+  const measured = table.offsetHeight;
+  if (!measured || !table.tFoot) return measured;
+  return Math.max(measured, Math.ceil(Number.parseFloat(getComputedStyle(table).height) || 0));
+}
+
 /** Includes headers, summaries and virtual row spacers from the entire displayed page. */
 export function measureHtmlTableContent(article: HTMLElement, natural = false): TableContentSize | undefined {
   const viewport = article.querySelector<HTMLElement>(".table-view > .board-table-scroll");
@@ -245,7 +271,7 @@ export function measureHtmlTableContent(article: HTMLElement, natural = false): 
   const empty = viewport.querySelector<HTMLElement>(".board-loading");
   if (!table?.offsetHeight || (!empty && !table.querySelector(".table-view-row"))) return;
   // The difference includes the card chrome and any horizontal scrollbar.
-  const tableHeight = natural ? Number(table.dataset.tableNaturalHeight) || table.offsetHeight : table.offsetHeight;
+  const tableHeight = (natural && Number(table.dataset.tableNaturalHeight)) || htmlTableHeight(table);
   let height = tableHeight + article.offsetHeight - viewport.clientHeight;
   if (empty) {
     const style = getComputedStyle(empty);
@@ -306,15 +332,6 @@ export function measureBoardTableContent(
         rowsHeight -= row.rowHeight - naturalRowHeight(row, sizes.rowHeight);
     }
   }
-  let pinnedTop = 0;
-  let pinnedBottom = 0;
-  api.forEachPinnedRow("top", (row) => {
-    pinnedTop += row.rowHeight ?? sizes.rowHeight;
-  });
-  api.forEachPinnedRow("bottom", (row) => {
-    pinnedBottom += row.rowHeight ?? sizes.rowHeight;
-  });
-
   const table = grid.closest<HTMLElement>(".board-sql-table") ?? grid;
   let height = Math.max(0, article.offsetHeight - table.offsetHeight);
   // Measure fixed controls independently of how much height the grid fills.
@@ -323,15 +340,10 @@ export function measureBoardTableContent(
   )) {
     height += element.offsetHeight;
   }
-  const top = gridPartHeight(
-    grid,
-    ".ag-grid-pinned-top-rows",
-    gridPartHeight(grid, ".ag-header", sizes.headerHeight) + pinnedTop,
-  );
   height +=
     rowsHeight +
-    top +
-    gridPartHeight(grid, ".ag-grid-pinned-bottom-rows", pinnedBottom);
+    pinnedHeight(grid, api, "top", sizes) +
+    pinnedHeight(grid, api, "bottom", sizes);
 
   const chromeWidth = Math.max(0, article.offsetWidth - grid.offsetWidth);
   const horizontalOverflow = minimumWidth + chromeWidth > targetWidth;
@@ -418,8 +430,7 @@ export function slideGridMetrics(host: HTMLElement, rowHeight: number, wrap: boo
   const api = grids.get(host);
   if (!api || api.isDestroyed()) return;
   const header = gridPartHeight(host, ".ag-header", api.getSizesForCurrentTheme().headerHeight + 1);
-  const summary = gridPartHeight(host, ".ag-grid-pinned-bottom-rows",
-    api.getPinnedBottomRowCount() * rowHeight);
+  const summary = pinnedHeight(host, api, "bottom", { headerHeight: header, rowHeight });
   const widths = api.getAllDisplayedColumns().reduce((sum, col) => sum + col.getActualWidth(), 0);
   const variableHeight = wrap || host.querySelector(".sql-table-cell-editor");
   const heights = variableHeight ? Array.from({ length: api.getDisplayedRowCount() }, (_, i) => {

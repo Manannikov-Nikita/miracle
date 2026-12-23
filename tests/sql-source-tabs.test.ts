@@ -321,6 +321,81 @@ describe("chart source SQL tabs", () => {
     expect(container.textContent).toContain("exports/sales.parquet");
   });
 
+  it("keeps scratch editors separate from same-named cards and files and reuses their drafts", async () => {
+    const boardSource = { kind: "board", boardId: "report", nodeId: "a", resultSetId: "original" } as const;
+    const request = { name: "sales.sql", source, boardSource };
+    const savedResult = {
+      id: boardSource.resultSetId, columns: [], rowCount: 0, byteCount: 0,
+      source, createdAt: "now",
+    };
+    vi.mocked(fetch).mockImplementation(editorApi(async (path) =>
+      Response.json(path.includes("/rows?") ? { rows: [], total: 0, offset: 0 } : savedResult),
+      () => props.workspaceId,
+    ));
+    await render({ name: request.name, source: { ...source, sql: "select 1" } });
+    await render(request);
+    await editSql("select sum(revenue) from monthly_sales");
+    const draftPath = editor().dataset.modelPath;
+    await render({ ...request, boardSource: { ...boardSource, nodeId: "b" } });
+    expect(editorValue()).toBe(source.sql);
+    expect(editor().dataset.modelPath).not.toBe(draftPath);
+    await render({ ...request });
+    expect(editor().dataset.modelPath).toBe(draftPath);
+    expect(editorValue()).toBe("select sum(revenue) from monthly_sales");
+    expect(tabs()).toHaveLength(3);
+    const creates = vi.mocked(fetch).mock.calls.filter(([url]) => url === "/api/editor-documents/query");
+    expect(creates).toHaveLength(1);
+    expect(props.onQueriesChanged).toHaveBeenCalledOnce();
+  });
+
+  it("asks before discarding an unapplied board query, including empty SQL after autosave", async () => {
+    const boardSource = { kind: "board", boardId: "report", nodeId: "a", resultSetId: "original" } as const;
+    const request = { name: "Оборот", source, boardSource };
+    const result = { id: "original", columns: [], rowCount: 0, byteCount: 0, source, createdAt: "now" };
+    vi.mocked(fetch).mockImplementation(editorApi(async path => Response.json(
+      path.includes("/rows?") ? { rows: [], total: 0, offset: 0 } : result,
+    ), () => props.workspaceId));
+    const close = () => act(async () => closeButton(request.name).click());
+    const action = (name: string) => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
+      .find(button => button.textContent === name);
+    const dot = () => container.querySelector(".query-tab .unsaved-dot");
+    const deletes = () => vi.mocked(fetch).mock.calls.filter(([, options]) => options?.method === "DELETE");
+    await render(request);
+    expect(dot()).toBeNull();
+    await editSql("select 200");
+    expect(dot()?.getAttribute("title")).toContain("не применены");
+    await close();
+    expect(deletes()).toHaveLength(0);
+    expect(action("Сохранить и закрыть")).toBeUndefined();
+    await act(async () => action("Отмена")!.click());
+    expect(editorValue()).toBe("select 200");
+    await editSql(source.sql);
+    expect(dot()).toBeNull();
+    await close();
+    expect(tabs()).toHaveLength(0);
+    expect(deletes()).toHaveLength(1);
+    await render({ ...request });
+    vi.useFakeTimers();
+    try {
+      await editSql("");
+      await act(async () => vi.advanceTimersByTimeAsync(600));
+      const docs = await (await fetch("/api/editor-documents")).json();
+      expect(docs).toMatchObject([{ sql: "", boardSource }]);
+    } finally {
+      vi.useRealTimers();
+    }
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await render();
+    expect(dot()?.getAttribute("title")).toContain("не применены");
+    await close();
+    expect(deletes()).toHaveLength(1);
+    await act(async () => action("Закрыть без сохранения")!.click());
+    expect(deletes()).toHaveLength(2);
+    expect(tabs()).toHaveLength(0);
+    expect(props.onQueriesChanged).not.toHaveBeenCalled();
+  });
+
   it("retains a hidden SQL model and releases its URI when the tab closes", async () => {
     const dispose = vi.spyOn(DeferredEditor, "disposeEditorModel");
     try {

@@ -589,6 +589,60 @@ describe("presentation workspace routing", () => {
     ]);
   });
 
+  it("creates selected, editable connectors from the shape menu on both canvases", async () => {
+    const trigger = boardTool("Добавить фигуру");
+    const targetCanvas = host.querySelectorAll(".board-canvas")[1];
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(targetCanvas);
+    const openArrow = async () => {
+      await act(async () => trigger.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+      ));
+      expect(document.querySelector('[aria-label="Фигурная стрелка"]')).not.toBeNull();
+      return document.querySelector<HTMLElement>('[role="menuitem"][aria-label="Стрелка"]')!;
+    };
+    const dragged = await openArrow();
+    await act(async () => {
+      pointer(dragged, "pointerdown", 170, 380);
+      pointer(window, "pointermove", 800, 240);
+    });
+    expect(document.querySelector(".canvas-tool-preview .board-line-arrow-end")).not.toBeNull();
+    await act(async () => pointer(window, "pointerup", 800, 240));
+    await act(async () => vi.advanceTimersByTimeAsync(1200));
+    expect(deck.document.edges).toMatchObject([{
+      slideId: "first", sourcePoint: { y: 240 }, targetPoint: { y: 240 },
+      appearance: { endArrow: true },
+    }]);
+    expect(flow.deck.edges?.[0]).toMatchObject({ selected: true, type: "board" });
+    const clicked = await openArrow();
+    await act(async () => clicked.click());
+    expect(flow.board.edges?.[0]).toMatchObject({
+      selected: true, type: "board", data: { editable: true },
+    });
+    await act(async () => project.prepare());
+    expect(board.document.edges).toHaveLength(1);
+    expect(board.document.nodes.some((node) => node.data.kind === "shape")).toBe(false);
+    expect(deck.document.nodes.some((node) => node.data.kind === "shape")).toBe(false);
+  });
+
+  it("can undo converting a filled arrow to a connector in a single step", async () => {
+    const trigger = boardTool("Добавить фигуру");
+    const panel = trigger.closest<HTMLElement>(".board-workspace")!;
+    await act(async () => trigger.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    ));
+    const filled = document.querySelector<HTMLElement>('[role="menuitem"][aria-label="Фигурная стрелка"]')!;
+    await act(async () => filled.click());
+    const shape = flow.board.nodes?.find((node) => node.data.kind === "shape")!;
+    expect(shape.data.shape).toEqual({ type: "arrow" });
+    const convert = panel.querySelector<HTMLButtonElement>(".shape-convert-connector button")!;
+    await act(async () => convert.click());
+    expect(flow.board.nodes?.some((node) => node.id === shape.id)).toBe(false);
+    expect(flow.board.edges?.[0]).toMatchObject({ type: "board", selected: true });
+    await act(async () => applyHistory(panel));
+    expect(flow.board.edges).toHaveLength(0);
+    expect(flow.board.nodes?.find((node) => node.id === shape.id)?.data).toEqual(shape.data);
+  });
+
   it("drops the chosen ellipse after its picker closes and still supports clicking a shape", async () => {
     const trigger = boardTool("Добавить фигуру");
     const targetCanvas = host.querySelectorAll(".board-canvas")[1];

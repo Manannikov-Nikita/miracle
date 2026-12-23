@@ -77,6 +77,7 @@ const tablePatch = z.strictObject({
   order: layout.order,
   filters: layout.filters,
   sort: layout.sort.nullable(),
+  nesting: layout.nesting.nullable(),
   pivot: layout.pivot.nullable(),
   reshape: layout.reshape.nullable(),
   columns: z
@@ -127,6 +128,7 @@ export const tablePatchInputSchema = toolInputSchema(tablePatch, {
     .registry<z.core.JSONSchemaMeta>()
     .add(appearance.headerFontFamily.unwrap(), { id: "font" })
     .add(appearance.headerColor.unwrap(), { id: "hex" })
+    .add(layout.order.unwrap().element, { id: "field" })
     .add(key, { id: "key" })
     .add(scalar, { id: "cell" }),
 });
@@ -236,6 +238,15 @@ function tableChanges(
   if (args.wrap !== undefined) after.wrap = args.wrap;
   if (args.filters !== undefined) after.filters = args.filters;
   if (args.sort !== undefined) after.sort = args.sort ?? undefined;
+  if (args.nesting !== undefined) {
+    if (args.nesting) {
+      const ids = new Set(source.map((column) => column.id));
+      const levels = [...args.nesting.groupBy, args.nesting.column];
+      if (levels.some((id) => !ids.has(id)))
+        throw invalid("Для вложенных строк укажите ID исходных столбцов.");
+    }
+    after.nesting = args.nesting ?? undefined;
+  }
   if (args.pivot !== undefined) after.pivot = args.pivot ?? undefined;
   if (args.reshape !== undefined) after.reshape = args.reshape ?? undefined;
   if (args.order) {

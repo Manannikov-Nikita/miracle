@@ -173,6 +173,7 @@
 :is(.board-workspace, .md-result-settings)
   .table-setting-order
   > button:not(.select-trigger),
+:is(.board-workspace, .md-result-settings) .table-nesting-levels button,
 :is(.board-workspace, .md-result-settings)
   .table-settings
   .table-setting-remove {
@@ -193,6 +194,21 @@
   font-size: 12px;
   line-height: 1.45;
   color: var(--board-muted);
+}
+.table-nesting-levels {
+  margin: 0;
+  padding: 0;
+}
+.table-nesting-levels li {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) repeat(3, auto);
+  gap: 2px;
+}
+.table-nesting-levels span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .table-setting-section {
   border-top: 1px solid var(--board-border-subtle);

@@ -81,6 +81,15 @@ export function rawText(value: Cell): string {
 export function tableSourceSchema(columns: Column[]): string {
   return JSON.stringify(columns.map(({ id, name, type }) => [id, name, type]));
 }
+/** Rendering these layouts reads the full snapshot instead of just one page. */
+export function needsFullTableSnapshot(spec: TableSpec) {
+  return Boolean(
+    spec.pivot || spec.reshape || spec.nesting || spec.sort || spec.filters?.length ||
+    Object.values(spec.columns ?? {}).some(
+      (c) => (c.summary && c.summary !== "none") || c.display === "bar" || c.display === "color-scale",
+    ),
+  );
+}
 export function createTableSpec(
   columns: Column[],
   visibleColumns?: string[],
@@ -143,6 +152,8 @@ export function snapshotTableSpec(
         Object.entries(saved.columns).filter(([id]) => present(id)),
       ),
     order: saved.order?.filter(present),
+    nesting: saved.nesting && present(saved.nesting.column) &&
+      saved.nesting.groupBy.every(present) ? saved.nesting : undefined,
     filters: saved.filters?.filter((filter) => present(filter.column)),
     sort: sort && present(sort.column) ? sort : undefined,
     pivot: pivotFields?.every(present) ? pivot : undefined,
@@ -428,8 +439,11 @@ function validateReshape(columns: Column[], reshape: TableReshape): void {
   } else {
     if (
       Object.keys(reshape).some(
-        (key) => !["kind", "rows", "column", "value"].includes(key),
-      )
+        (key) =>
+          !["kind", "rows", "column", "value", "includeValueName"].includes(key),
+      ) ||
+      (reshape.includeValueName !== undefined &&
+        typeof reshape.includeValueName !== "boolean")
     )
       fail("неизвестная настройка широкой таблицы.");
     sourceColumn(columns, reshape.column);
@@ -740,7 +754,8 @@ function reshapeTable(
     group.values.set(key, row[valueIndex] ?? null);
   }
   const valueColumn = columns[valueIndex];
-  const { label: _label, ...inherited } = spec.columns?.[valueColumn.id] ?? {};
+  const { label, ...inherited } = spec.columns?.[valueColumn.id] ?? {};
+  const prefix = reshape.includeValueName ? `${label || valueColumn.name} ` : "";
   return {
     columns: [
       ...rowColumns.map(sourceView),
@@ -748,7 +763,7 @@ function reshapeTable(
         const id = `${ids.pivotPrefix}${key}`;
         return {
           id,
-          name: caption === null ? "NULL" : rawText(caption),
+          name: prefix + (caption === null ? "NULL" : rawText(caption)),
           type: valueColumn.type,
           sourceId: valueColumn.id,
           options: { ...inherited, ...spec.columns?.[id] },
@@ -761,6 +776,82 @@ function reshapeTable(
     ]),
   };
 }
+type RowGroup = NonNullable<TableViewData["rowGroups"]>[number];
+
+/** A subtotal covers the prefix before its trailing markers. Only actual
+ * subtotals are indexed, so neither SQL ordering nor a complete cube is required. */
+function hierarchicalGroups(rows: Cell[][], levels: number[], marker: string | null) {
+  type Prefix = { root?: number; next?: Map<string, Prefix> };
+  const tree: Prefix = {};
+  const depths = rows.map((row, index) => {
+    let depth = levels.length;
+    while (depth) {
+      const value = row[levels[depth - 1]];
+      if ((value === null ? null : rawText(value)) !== marker) break;
+      depth--;
+    }
+    if (depth < levels.length) {
+      let node = tree;
+      for (let i = 0; i < depth; i++) {
+        const key = JSON.stringify(row[levels[i]]);
+        const next: Map<string, Prefix> = node.next ??= new Map();
+        if (!next.has(key)) next.set(key, {});
+        node = next.get(key)!;
+      }
+      // Repeated totals for an identical prefix cannot own details unambiguously.
+      node.root = node.root === undefined ? index : -1;
+    }
+    return depth;
+  });
+
+  const groups = new Map<number, RowGroup>();
+  rows.forEach((row, index) => {
+    let node: Prefix | undefined = tree;
+    let root: number | undefined;
+    // Strict prefixes only. Skipping a missing or duplicate subtotal keeps
+    // its rows under the nearest unambiguous ancestor without duplicating them.
+    for (let i = 0; node && i < depths[index]; i++) {
+      if (node.root !== undefined && node.root >= 0) root = node.root;
+      node = node.next?.get(JSON.stringify(row[levels[i]]));
+    }
+    if (root === undefined) return;
+    let group = groups.get(root);
+    if (!group) {
+      const key = JSON.stringify(levels.slice(0, depths[root]).map(i => row[i]));
+      group = { key, root, children: [] };
+      groups.set(root, group);
+    }
+    group.children.push(index);
+  });
+  return [...groups.values()];
+}
+
+// Keep row identities and source order intact for charts, exports and totals.
+// Hidden grouping columns are still available before projecting the display.
+function rowGroups(columns: Column[], rows: Cell[][], nesting: NonNullable<TableSpec["nesting"]>) {
+  const field = (id: string) => columns.findIndex(c => c.id === id);
+  const by = nesting.groupBy.map(field);
+  const marker = field(nesting.column);
+  if (marker < 0 || by.includes(-1) || by.includes(marker)) return [];
+  if (nesting.multilevel)
+    return hierarchicalGroups(rows, [...by, marker], nesting.root);
+  const groups = new Map<string, RowGroup>();
+  rows.forEach((row, index) => {
+    const key = JSON.stringify(by.map(i => row[i]));
+    let group = groups.get(key);
+    if (!group) {
+      group = { key, root: -1, children: [] };
+      groups.set(key, group);
+    }
+    const value = row[marker];
+    if ((value === null ? null : rawText(value)) === nesting.root) {
+      // Multiple matching parents are ambiguous. Leave that group flat.
+      group.root = group.root === -1 ? index : -2;
+    } else group.children.push(index);
+  });
+  return [...groups.values()].filter(group => group.root >= 0 && group.children.length);
+}
+
 export function buildTable(
   columns: Column[],
   rows: Cell[][],
@@ -896,6 +987,9 @@ export function buildTable(
     }
   return {
     columns: selected.map(({ column }) => column),
+    ...(spec.nesting && !spec.pivot && !spec.reshape && {
+      rowGroups: rowGroups(transformed.columns, transformed.rows, spec.nesting),
+    }),
     rows:
       selected.length === transformed.columns.length &&
       selected.every(({ index }, i) => index === i)

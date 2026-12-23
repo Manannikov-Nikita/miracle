@@ -110,6 +110,49 @@ it("uses the new font's minimum height even when the previous stretch was exactl
   expect(api.getDisplayedRowAtIndex(0)?.rowHeight).toBe(52);
 });
 
+it("reserves the wrapped total before paint and refits when a scrollbar takes viewport space", async () => {
+  let resizeViewport!: () => void;
+  vi.stubGlobal("ResizeObserver", class {
+    card = false;
+    constructor(readonly notify: () => void) {}
+    observe(element: Element) {
+      if (element.matches("[data-canvas-table]")) this.card = true;
+      if (this.card && element.matches(".ag-grid-viewport")) resizeViewport = this.notify;
+    }
+    unobserve() {}
+    disconnect() {}
+  });
+  dispose.push(() => vi.unstubAllGlobals());
+  const { article, grid, api } = renderGrid({
+    columnDefs: [{ field: "a" }],
+    rowData: [{ a: "One" }, { a: "Two" }],
+    pinnedBottomRowData: [{ a: "Total" }],
+  }, document.createElement("div"));
+  let height = 299;
+  Object.defineProperty(grid.querySelector(".ag-grid-viewport")!, "clientHeight", { get: () => height });
+  Object.defineProperty(grid.querySelector(".ag-grid-pinned-top-rows")!, "offsetHeight", { value: 37 });
+  Object.defineProperty(grid.querySelector(".ag-grid-pinned-bottom-rows")!, "offsetHeight", { value: 30 });
+  // The model already has two lines while the bottom container still has one.
+  const total = api.getPinnedBottomRow(0)!;
+  total.setRowHeight(60);
+  const body = () => [0, 1].map(index => api.getDisplayedRowAtIndex(index)?.rowHeight);
+  article.dataset.tableFillHeight = "true";
+  await vi.waitFor(() => expect(body()).toEqual([101, 101]));
+  const natural = await measureBoardTableFit(article);
+  expect(natural?.height).toBe(58 + 37 + 60 + 60);
+  height = 282;
+  resizeViewport();
+  await vi.waitFor(() => expect(body()).toEqual([93, 92]));
+  height = 145;
+  resizeViewport();
+  await vi.waitFor(() => expect(body()).toEqual([30, 30]));
+  height = 299;
+  resizeViewport();
+  await vi.waitFor(() => expect(body()).toEqual([101, 101]));
+  expect(total.rowHeight).toBe(60);
+  expect(await measureBoardTableFit(article)).toEqual(natural);
+});
+
 it("includes unrendered variable-height rows and pinned totals in the height", () => {
   const { article, grid, api } = renderGrid({
     columnDefs: [{ field: "a", width: 340 }],
@@ -249,6 +292,31 @@ it("uses the whole formatted page for automatic widths and the card resize limit
   expect(api.getColumn("fixed")?.getActualWidth()).toBe(200);
   expect(measureBoardTableContent(article)?.width).toBe(532);
   expect(measureText).not.toHaveBeenCalled();
+});
+
+it("holds an automatic column at its formatted total width on a narrow board", async () => {
+  vi.stubGlobal("CanvasRenderingContext2D", class {});
+  dispose.push(() => vi.unstubAllGlobals());
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+    measureText: (text: string) => ({ width: text.length * 10 }),
+  } as unknown as CanvasRenderingContext2D);
+  const { article, grid, api } = renderGrid({
+    defaultColDef: { minWidth: 60, maxWidth: 800, width: 160, flex: 1 },
+    columnDefs: [
+      {
+        field: "a", headerName: "Код", headerComponent: SqlTableHeader,
+        headerComponentParams: { definition: { id: "a", name: "Код" }, editable: false },
+      },
+      { field: "b", headerName: "₽", valueFormatter: ({ value }) => value + " ₽" },
+    ],
+    rowData: [{ a: "A", b: "1" }],
+    pinnedBottomRowData: [{ a: "", b: "12 345 678" }],
+  });
+  vi.spyOn(api, "getHorizontalPixelRange").mockReturnValue({ left: 0, right: 180 });
+  article.dataset.boardTableCard = "true";
+  dispose.unshift(observeTableColumnWidths(grid, api));
+  await vi.waitFor(() => expect(api.getColumn("b")?.getActualWidth()).toBe(140));
+  expect(api.getColumn("a")?.getActualWidth()).toBe(60);
 });
 
 it("provides an empty-state row for a loaded table and skips pending data", () => {

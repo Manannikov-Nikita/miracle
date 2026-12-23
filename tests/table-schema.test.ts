@@ -70,6 +70,7 @@ describe("saved table settings contract", () => {
       valueName: "Amount",
     },
     { kind: "pivot", rows: ["0", "3"], column: "1", value: "2" },
+    { kind: "pivot", rows: ["0"], column: "1", value: "2", includeValueName: true },
     { kind: "pivot", rows: [], column: "1", value: "2" },
   ])("retains reshape settings without aggregation %#", (reshape) => {
     const table = { ...valid, pivot: undefined, reshape };

@@ -10,6 +10,15 @@
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 8px;
 }
+.shape-convert-connector {
+  display: grid;
+  gap: 6px;
+}
+.shape-convert-connector small {
+  color: var(--board-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
 .shape-settings input,
 .shape-settings .select-trigger {
   width: 100%;
